@@ -247,6 +247,37 @@ impl Screen {
             }
         }
     }
+    fn shaded_triangle(&mut self, p: [(f32,f32);3], colors: [u32;3]) {
+        if let Some(gpu)=&mut self.gpu {
+            for (point,color) in p.into_iter().zip(colors) {
+                gpu.vertex(point,color,(-1.,-1.),1.,self.width,self.height);
+            }
+            return;
+        }
+        let [a,b,c]=p;
+        let area=(b.0-a.0)*(c.1-a.1)-(b.1-a.1)*(c.0-a.0);
+        if area.abs()<0.001 {return;}
+        let left=a.0.min(b.0).min(c.0).floor().max(0.) as i32;
+        let right=a.0.max(b.0).max(c.0).ceil().min(self.width as f32) as i32;
+        let top=a.1.min(b.1).min(c.1).floor().max(0.) as i32;
+        let bottom=a.1.max(b.1).max(c.1).ceil().min(self.height as f32) as i32;
+        for y in top..bottom {
+            for x in left..right {
+                let dx=x as f32+0.5-a.0;
+                let dy=y as f32+0.5-a.1;
+                let v=(dx*(c.1-a.1)-dy*(c.0-a.0))/area;
+                let w=((b.0-a.0)*dy-(b.1-a.1)*dx)/area;
+                let u=1.-v-w;
+                if u>=0. && v>=0. && w>=0. {
+                    let channel=|shift:u32| {
+                        let [ca,cb,cc]=colors.map(|color|((color>>shift)&255) as f32);
+                        (ca*u+cb*v+cc*w).round() as u32
+                    };
+                    self.pixel(x,y,(channel(16)<<16)|(channel(8)<<8)|channel(0));
+                }
+            }
+        }
+    }
     fn text(&mut self, x: i32, y: i32, text: &str, scale: i32, color: u32) {
         let label = localization::translate(text).to_uppercase();
         let available = (self.width as i32 - x - 8).max(6);
