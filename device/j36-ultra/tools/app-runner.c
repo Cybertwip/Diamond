@@ -745,6 +745,12 @@ static bool fit_browser_window(Display *display, Window root) {
             a.map_state != IsViewable || fit_error) {
             browser_window = None;
             browser_focus = None;
+        } else {
+            unsigned height = keyboard_open ? keyboard_top : browser_height;
+            if (a.x || a.y || a.border_width || (unsigned)a.width != browser_width || (unsigned)a.height != height) {
+                if (a.border_width) XSetWindowBorderWidth(display,browser_window,0);
+                XMoveResizeWindow(display,browser_window,0,0,browser_width,height);
+            }
         }
     }
     if (XQueryTree(display, root, &root_return, &parent, &children, &count)) {
@@ -762,6 +768,7 @@ static bool fit_browser_window(Display *display, Window root) {
     XSync(display, False);
     fit_error = false;
     if (candidate) {
+        XSetWindowBorderWidth(display,candidate,0);
         XMoveResizeWindow(display, candidate, 0, 0, browser_width,
                           keyboard_open ? keyboard_top : browser_height);
         XSync(display, False);
@@ -1061,7 +1068,11 @@ int main(int argc,char **argv) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
             if (!strcmp(browser_dir,"/opt/basilisk")) {
                 fprintf(stderr,"Launching Basilisk as uid %lu\n",(unsigned long)getuid());
-                execl("/opt/basilisk/basilisk","/opt/basilisk/basilisk","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
+                char width[16], height[16];
+                snprintf(width,sizeof width,"%u",browser_width);
+                snprintf(height,sizeof height,"%u",browser_height);
+                execl("/opt/basilisk/basilisk","/opt/basilisk/basilisk","-no-remote","-profile","/tmp/home/profile",
+                      "-width",width,"-height",height,"about:blank",(char*)NULL);
                 perror("Basilisk launch"); _exit(127);
             }
             fprintf(stderr,"Launching Pale Moon as uid %lu\n",(unsigned long)getuid());

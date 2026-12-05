@@ -127,13 +127,14 @@ if [[ -n ${3:-} ]]; then
     vendor_build="$WORK/mesa-app-build"
     vendor_prefix="$WORK/mesa-app-install"
     glvnd="$WORK/mesa-glvnd-dev"
-    pc="$glvnd/usr/$LIBDIR/pkgconfig/libglvnd.pc"
-    if [[ ! -f "$pc" ]]; then
+    if [[ ! -f "$glvnd/usr/include/glvnd/libeglabi.h" ]]; then
         mkdir -p "$glvnd"
         (cd "$glvnd" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
-            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libglvnd-dev:armhf &&
-            dpkg-deb -x ./libglvnd-dev_*_armhf.deb .)
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libglvnd-core-dev:armhf &&
+            dpkg-deb -x ./libglvnd-core-dev_*.deb .)
     fi
+    pc=$(find "$glvnd/usr" -name libglvnd.pc -print -quit)
+    [[ -f "$pc" ]] || { echo "Missing libglvnd-core-dev pkg-config metadata" >&2; exit 1; }
     sed "s|^prefix=.*|prefix=$glvnd/usr|" "$pc" > "$DEPS/pkgconfig/libglvnd.pc"
     vendor_setup=()
     [[ ! -f "$vendor_build/meson-private/coredata.dat" ]] || vendor_setup=(--reconfigure)
