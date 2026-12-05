@@ -10,3 +10,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# PID 1 primarily orchestrates devices and services. Its size competes with
+# the kernel for the fixed boot slot. The dashboard keeps its rendering profile.
+[profile.boot-init]
+inherits = "release"
+opt-level = "s"

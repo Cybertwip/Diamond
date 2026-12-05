@@ -55,16 +55,17 @@ fi
 package="${J36_PACKAGE_DIR:-build/package}"
 mkdir -p "$package"/j36-ultra "$package"/mixos "$package"/tools
 mkdir -p "$package/examples/usb-debug"
-install -m 644 "$artifacts/firmware-version.txt" "$package/j36-ultra/firmware-version.txt"
 install -m 755 "$artifacts/debug-hello" "$package/examples/usb-debug/hello"
 cp device/j36-ultra/examples/usb-debug/{message.txt,expected-result.txt} "$package/examples/usb-debug/"
 install -m 755 tools/mixos-debug.py "$package"/tools/mixos-debug
 cp "$work/release-lk/mixos-lk.img" "$package"/j36-ultra/mixos-lk.img.new
 cp "$artifacts/boot.img" "$package"/j36-ultra/boot.img.new
 cp "$artifacts/mixos-usb.img" "$package"/mixos/mixos-usb.img.new
+install -m 644 "$artifacts/firmware-version.txt" "$package/j36-ultra/firmware-version.txt.new"
 mv "$package"/j36-ultra/mixos-lk.img.new "$package"/j36-ultra/mixos-lk.img
 mv "$package"/j36-ultra/boot.img.new "$package"/j36-ultra/boot.img
 mv "$package"/mixos/mixos-usb.img.new "$package"/mixos/mixos-usb.img
+mv "$package/j36-ultra/firmware-version.txt.new" "$package/j36-ultra/firmware-version.txt"
 
 # Preserve old builds and recovery images outside the release tree.
 if [[ -d build/j36-ultra && "$artifacts" != "$PWD/build/j36-ultra/artifacts" ]]; then

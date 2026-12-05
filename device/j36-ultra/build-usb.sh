@@ -13,11 +13,14 @@ fi
 rustup target add "$TARGET"
 export CARGO_TARGET_DIR="$WORK/rust-target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
-cargo build --manifest-path "$ROOT/rust/Cargo.toml" --release --target "$TARGET" --offline
-BIN="$CARGO_TARGET_DIR/$TARGET/release"
-for file in init dashboard; do
-    readelf -h "$BIN/$file" | grep -q 'Machine:.*ARM'
-    if readelf -l "$BIN/$file" | grep -q INTERP; then
+cargo_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --offline)
+cargo build "${cargo_args[@]}" --profile boot-init --bin init
+cargo build "${cargo_args[@]}" --release --bin dashboard
+init="$CARGO_TARGET_DIR/$TARGET/boot-init/init"
+dashboard="$CARGO_TARGET_DIR/$TARGET/release/dashboard"
+for file in "$init" "$dashboard"; do
+    readelf -h "$file" | grep -q 'Machine:.*ARM'
+    if readelf -l "$file" | grep -q INTERP; then
         echo "$file is dynamically linked" >&2
         exit 1
     fi
@@ -25,11 +28,11 @@ done
 stage="$(mktemp -d "$WORK/mixos-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/init/"{dev,proc,sys,usb,modules,gadget-modules,power-modules,share} "$stage/usb/"{games,config,storage,system/bin,system/assets/audio}
-install -m 755 "$BIN/init" "$stage/init/init"
+install -m 755 "$init" "$stage/init/init"
 mkdir -p "$stage/init/opt/mixos/browser-profile" "$stage/init/opt/mixos/volumes/downloads"
 install -m 644 "$ROOT/browser-profile/"{user.js,bookmarks.html} "$stage/init/opt/mixos/browser-profile/"
 mkdir -p "$stage/init/opt/mixos/"{bin,etc} "$stage/init/run/mixos-userdata"
-install -m 755 "$BIN/dashboard" "$stage/init/opt/mixos/bin/dashboard"
+install -m 755 "$dashboard" "$stage/init/opt/mixos/bin/dashboard"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
 printf 'ctrl_interface=/run/mixos-wifi\nupdate_config=1\n' > "$stage/init/opt/mixos/etc/wifi.conf"
 mkdir -p "$stage/usb/system/assets/ui"
@@ -196,7 +199,7 @@ cmdline="mixos.usb=standard maxcpus=1 mixos.smp=mp0"
 version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')
 printf '%s\n' "$version" > "$stage/init/firmware-version"
 install -m 644 "$stage/init/firmware-version" "$stage/usb/system/firmware-version"
-printf 'MixOS Virtua %s\n' "$version" > "$ARTIFACTS/firmware-version.txt"
+printf 'MixOS Virtua %s\n' "$version" > "$stage/firmware-version.txt"
 # Hash the complete staged release, including links, modes and the host-built LK.
 # The two ID files are added only after computing the digest.
 python3 - "$stage" "${J36_LK_ID:-}" "$cmdline" <<'FIRMWARE_ID'
@@ -253,7 +256,9 @@ fit_ramdisk LZ4 LZ4 lz4 -l -12 -q -c ||
     fit_ramdisk Zstandard ZSTD zstd -q -3 -c ||
     fit_ramdisk Zstandard ZSTD zstd -q -19 -c ||
     fit_ramdisk gzip GZIP gzip -n -9 -c ||
-    fit_ramdisk XZ XZ xz --check=crc32 --lzma2=dict=1MiB -c ||
+    fit_ramdisk XZ XZ xz --threads=1 --check=crc32 --lzma2=preset=9e,dict=4MiB -c ||
+    { grep -qx 'CONFIG_XZ_DEC_ARM=y' "$ARTIFACTS/kernel.config" &&
+      fit_ramdisk XZ-ARM XZ xz --threads=1 --check=crc32 --arm --lzma2=preset=9e,dict=4MiB -c; } ||
     { echo "No supported ramdisk fits the J36 BOOTIMG slot" >&2; exit 1; }
 pack_boot
 
@@ -262,7 +267,7 @@ mib=$(( (kib + kib / 8 + 4095) / 1024 ))
 truncate -s "${mib}M" "$stage/mixos-usb.img"
 mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_USB -O has_journal,resize_inode -d "$stage/usb" "$stage/mixos-usb.img"
 e2fsck -fn "$stage/mixos-usb.img"
-files=(boot.img mixos-usb.img initramfs-j36-ultra.cpio.compressed)
+files=(boot.img mixos-usb.img initramfs-j36-ultra.cpio.compressed firmware-version.txt)
 for file in "${files[@]}"; do
     mv "$stage/$file" "$ARTIFACTS/$file"
 done
