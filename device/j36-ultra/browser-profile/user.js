@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-user_pref("layers.acceleration.disabled", true);
+user_pref("layers.acceleration.disabled", false);
 user_pref("webgl.disabled", false);
 user_pref("browser.cache.disk.enable", true);
 user_pref("browser.cache.disk.parent_directory", "/tmp/home/cache");
@@ -14,3 +14,9 @@ user_pref("browser.download.folderList", 2);
 user_pref("browser.download.dir", "/downloads");
 user_pref("browser.startup.page", 0);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("dom.ipc.processCount", 1);
+user_pref("dom.ipc.processCount.webIsolated", 1);
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.newtabpage.enabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);

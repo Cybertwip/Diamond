@@ -10,6 +10,14 @@
 
 /* The EGL probe and X11 presentation exercise different parts of the stack.
  * Test the GLX path with the same credentials and libraries as the app. */
+static int probe_error;
+static int record_x_error(Display *display, XErrorEvent *event)
+{
+    (void)display;
+    probe_error = event->error_code;
+    return 0;
+}
+
 static int present(int core33)
 {
     Display *d = XOpenDisplay(NULL);
@@ -31,7 +39,14 @@ static int present(int core33)
         PFNGLXCREATECONTEXTATTRIBSARBPROC create=(void *)glXGetProcAddress((const GLubyte*)"glXCreateContextAttribsARB");
         int attribs[]={GLX_CONTEXT_MAJOR_VERSION_ARB,3,GLX_CONTEXT_MINOR_VERSION_ARB,3,
                        GLX_CONTEXT_PROFILE_MASK_ARB,GLX_CONTEXT_CORE_PROFILE_BIT_ARB,None};
-        if (create) ctx=create(d,configs[0],NULL,True,attribs);
+        if (create) {
+            XSync(d, False);
+            XErrorHandler previous = XSetErrorHandler(record_x_error);
+            ctx=create(d,configs[0],NULL,True,attribs);
+            XSync(d, False);
+            XSetErrorHandler(previous);
+            if (probe_error) return 1;
+        }
     } else ctx=glXCreateContext(d, vi, NULL, True);
     XFree(configs);
     if (!win || !ctx || !glXMakeCurrent(d, win, ctx)) return 1;

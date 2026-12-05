@@ -47,7 +47,7 @@ static bool keyboard_open;
 static bool keyboard_pending;
 static char *keyboard_pixels;
 static Window browser_window, browser_focus;
-static const char *browser_dir;
+static const char browser_dir[] = "/opt/firefox";
 static char render_node[64];
 static unsigned keyboard_top, browser_width, browser_height;
 
@@ -266,7 +266,6 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
-        browser_dir = access(ROOT "/opt/basilisk/basilisk",X_OK)==0 ? "/opt/basilisk" : "/opt/palemoon";
         char profile[128];
         snprintf(profile,sizeof profile,ROOT "%s/mixos-profile",browser_dir);
         if (bind_path("/opt/mixos/volumes", ROOT "/volumes", MS_REC)<0 ||
@@ -330,16 +329,20 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
         mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
     if (browser) {
-        const char *cache="/usb/storage/browser-cache";
-        int dir=-1;
-        if (mkdir(cache,0700)==0 || errno==EEXIST)
-            dir=open(cache,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if (mkdir(ROOT "/tmp/home/cache",0700)<0 || chown(ROOT "/tmp/home/cache",65534,65534)<0) return -1;
-        if (dir>=0) {
+        const char *const private_dirs[][2] = {
+            {"/usb/storage/browser-cache", ROOT "/tmp/home/cache"},
+            {"/usb/storage/firefox-profile", ROOT "/tmp/home/profile"},
+        };
+        for (unsigned i=0; i<2; ++i) {
+            const char *backing=private_dirs[i][0], *target=private_dirs[i][1];
+            if (mkdir(target,0700)<0 || chown(target,65534,65534)<0) return -1;
+            if (mkdir(backing,0700)<0 && errno!=EEXIST) continue;
+            int dir=open(backing,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+            if (dir<0) continue;
             char source[48];
             snprintf(source,sizeof source,"/proc/self/fd/%d",dir);
-            if (!fchown(dir,65534,65534) && !fchmod(dir,0700) && !bind_path(source,ROOT "/tmp/home/cache",0) &&
-                mount(NULL,ROOT "/tmp/home/cache",NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) {
+            if (!fchown(dir,65534,65534) && !fchmod(dir,0700) && !bind_path(source,target,0) &&
+                mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) {
                 close(dir);return -1;
             }
             close(dir);
@@ -893,25 +896,17 @@ static bool configure_app_gl(bool browser) {
 }
 static int prepare_browser(void) {
     const char *home="/tmp/home";
-    setenv("LD_LIBRARY_PATH",!strcmp(browser_dir,"/opt/basilisk") ? "/opt/basilisk:/lib/arm-linux-gnueabihf" : "/opt/palemoon:/lib/arm-linux-gnueabihf",1);
+    setenv("LD_LIBRARY_PATH","/opt/firefox:/lib/arm-linux-gnueabihf",1);
     setenv("GDK_BACKEND","x11",1);
     setenv("GSETTINGS_BACKEND","memory",1);
-    setenv("PATH",!strcmp(browser_dir,"/opt/basilisk") ? "/opt/basilisk:/usr/bin:/bin" : "/opt/palemoon:/usr/bin:/bin",1);
+    setenv("PATH","/opt/firefox:/usr/bin:/bin",1);
     setenv("XDG_CONFIG_HOME",home,1);
     setenv("XDG_CACHE_HOME","/tmp/home/cache",1);
     setenv("XDG_DATA_HOME",home,1);
     setenv("USER","mixos",1); setenv("LOGNAME","mixos",1);
-    if (mkdir("/tmp/home/profile",0700)<0) return -1;
     if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
-        copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0) return -1;
-    if (configure_app_gl(true)) {
-        FILE *prefs=fopen("/tmp/home/profile/user.js","a");
-        if (!prefs) return -1;
-        fputs("user_pref(\"layers.acceleration.disabled\",false);\n"
-              "user_pref(\"layers.acceleration.force-enabled\",true);\n"
-              "user_pref(\"webgl.force-enabled\",true);\n",prefs);
-        if (fclose(prefs)) return -1;
-    }
+        (access("/tmp/home/profile/bookmarks.html",F_OK)<0 && copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0)) return -1;
+    (void)configure_app_gl(true);
     return 0;
 }
 int main(int argc,char **argv) {
@@ -1083,17 +1078,11 @@ int main(int argc,char **argv) {
             fexecve(program,argv+2,environ);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
-            if (!strcmp(browser_dir,"/opt/basilisk")) {
-                fprintf(stderr,"Launching Basilisk as uid %lu\n",(unsigned long)getuid());
-                char width[16], height[16];
-                snprintf(width,sizeof width,"%u",browser_width);
-                snprintf(height,sizeof height,"%u",browser_height);
-                execl("/opt/basilisk/basilisk","/opt/basilisk/basilisk","-no-remote","-profile","/tmp/home/profile",
-                      "-width",width,"-height",height,"about:blank",(char*)NULL);
-                perror("Basilisk launch"); _exit(127);
-            }
-            fprintf(stderr,"Launching Pale Moon as uid %lu\n",(unsigned long)getuid());
-            execl("/opt/palemoon/palemoon","/opt/palemoon/palemoon","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
+            char width[16], height[16];
+            snprintf(width,sizeof width,"%u",browser_width);
+            snprintf(height,sizeof height,"%u",browser_height);
+            execl("/opt/firefox/firefox-esr","firefox-esr","--no-remote","--profile","/tmp/home/profile",
+                  "--width",width,"--height",height,"about:blank",(char*)NULL);
         } else {
             if (media_fd >= 0 && fcntl(media_fd,F_SETFD,0)<0) { perror("Pass media snapshot"); _exit(126); }
             const char *ext=strrchr(argv[2],'.');

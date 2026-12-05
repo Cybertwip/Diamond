@@ -5,17 +5,20 @@ pub const FIRST_TILE: u16 = 0xf000;
 pub const LAST_TILE: u16 = FIRST_TILE + 4;
 type Point = [f32; 3];
 
-pub fn bounds(w: i32, h: i32, i: usize) -> (i32, i32, i32, i32) {
-    let width = (w-60)/2;
-    let height = (h-170)/3;
-    (24+(i%2) as i32*(width+12),84+(i/2) as i32*(height+8),
-     if i==4 {w-48} else {width},height)
+pub fn offset(index: usize, position: f32) -> f32 {
+    (index as f32 - position + 2.5).rem_euclid(5.) - 2.5
 }
 
-pub struct Pointer { width: i32, height: i32, x: i32, y: i32, moved: bool }
+pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
+    let pitch = w / 3;
+    let center = w / 2 + (offset(i, position) * pitch as f32).round() as i32;
+    (center - pitch/2, 82, pitch, h-150)
+}
+
+pub struct Pointer { width: i32, height: i32, x: i32, y: i32, moved: bool, pub position: f32 }
 impl Pointer {
     pub fn new(width: usize, height: usize) -> Self {
-        Self {width:width as i32,height:height as i32,x:width as i32/2,y:height as i32/2,moved:false}
+        Self {width:width as i32,height:height as i32,x:width as i32/2,y:height as i32/2,moved:false,position:0.}
     }
     pub fn event(&mut self, kind: u16, code: u16, value: i32, keys: &mut Vec<u16>) {
         match (kind,code) {
@@ -27,7 +30,7 @@ impl Pointer {
         }
         if kind==2 { return; }
         for i in 0..5 {
-            let (x,y,w,h)=bounds(self.width,self.height,i);
+            let (x,y,w,h)=bounds(self.width,self.height,i,self.position);
             if (x..x+w).contains(&self.x) && (y..y+h).contains(&self.y) {
                 keys.push(FIRST_TILE+i as u16);
                 if kind==1 { keys.push(28); }
@@ -140,16 +143,27 @@ impl Model {
                 m.shell([6.6,8.5,4.],[2.1,2.1,1.3],0xd1d8d8,1.);
             }
             _ => {
-                m.tube(96,0x9884d6,3.0,|t| {
-                    let(s,c)=(TAU*t).sin_cos();
-                    let radius=10.3+1.65*(TAU*9.*t).cos();
-                    [radius*c,radius*s,0.]
+                // Revolve the beveled cross section around a ten-tooth rim.
+                // Each ring stores its radial and axial normal for smooth lighting.
+                let rings = [
+                    (4.4, -2.0, -1., 0.), (5.1, -2.8, -0.60, -0.80),
+                    (10.0,-2.8, 0.,-1.), (11.0,-2.1,0.71,-0.71),
+                    (11.0, 2.1,0.71,0.71), (10.0,2.8,0.,1.),
+                    (5.1,2.8,-0.60,0.80), (4.4,2.0,-1.,0.), (4.4,-2.0,-1.,0.),
+                ];
+                m.surface(120, rings.len()-1, |t,v| {
+                    let a=TAU*t;
+                    let (s,c)=a.sin_cos();
+                    let (mut radius,z,nr,nz)=rings[(v*(rings.len()-1) as f32).round() as usize];
+                    let wave=(10.*a).cos()*1.65;
+                    let mut slope=0.;
+                    if radius>=10. {
+                        radius+=1.65*(1.+wave.clamp(-1.,1.));
+                        if wave.abs()<1. { slope=-27.225*(10.*a).sin()/radius; }
+                    }
+                    Vertex { position:[radius*c,radius*s,z], normal:unit([nr*(c+s*slope),nr*(s-c*slope),nz]),
+                        color:if radius<5. {0x898e93} else {0xbac0c5} }
                 });
-                for i in 0..5 {
-                    let(s,c)=(TAU*i as f32/5.).sin_cos();
-                    m.tube(5,0x796cba,1.6,|t| [(3.+6.*t)*c,(3.+6.*t)*s,0.4]);
-                }
-                m.tube(30,0xc4b7e8,1.8,|t| {let(s,c)=(TAU*t).sin_cos();[3.8*c,3.8*s,0.8]});
             }
         }
         m
@@ -186,21 +200,26 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
     let (x,y,w,h)=bounds;
     let tint=match kind {
         Icon::Games => 0x19c991, Icon::Media => 0xeb629c, Icon::Browser => 0x47aafa,
-        Icon::Storage => 0xe99a50, _ => 0x9882ee,
+        Icon::Storage => 0xe99a50, _ => 0xbac0c5,
     };
-    let size=(h-19).clamp(24,90) as f32;
-    let cx=x+12+size as i32/2;
-    let cy=y+h/2;
-    model.draw(screen,cx as f32,cy as f32-3.*focus,size*(0.90+0.10*focus),angle);
-    let left=x+24+size as i32;
-    let available=(x+w-left-8).max(6);
+    if x+w <= 0 || x >= screen.width as i32 { return; }
+    let cx=x+w/2;
+    let size=(w-24).min(h-65).max(24) as f32;
+    let cy=y+(h-52)/2;
+    model.draw(screen,cx as f32,cy as f32,size*(0.68+0.32*focus),angle);
     let label=localization::translate(label);
-    let scale=if text_width(label,2)<=available {2} else {1};
-    let top=if value.is_empty() {cy-7} else {cy-15};
-    screen.text_case(left,top,fit_text(label,scale,available),scale,0xffffff);
-    if !value.is_empty() { screen.text_case(left,cy+7,fit_text(value,1,available),1,0xb4c6d3); }
-    if focus>0.02 {
-        screen.rect(left,top+scale*10,(text_width(label,scale).min(available) as f32*focus) as i32,2,tint);
+    let scale=if text_width(label,2)<=w-12 {2} else {1};
+    let label=fit_text(label,scale,w-12);
+    let width=text_width(label,scale);
+    let top=cy+(size*0.51) as i32+5;
+    screen.text_case(cx-width/2,top,label,scale,blend(0xa6acb2,0xffffff,focus));
+    if focus>0.05 {
+        let line=(width as f32*focus) as i32;
+        screen.rect(cx-line/2,top+20,line,2,tint);
+    }
+    if !value.is_empty() && focus>0.7 {
+        let text=fit_text(value,1,w-10);
+        screen.text_case(cx-text_width(text,1)/2,top+31,text,1,0xb4c6d3);
     }
 }
 

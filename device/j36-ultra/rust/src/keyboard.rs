@@ -12,6 +12,7 @@ impl Key {
     fn character(c: char) -> Self { Self::new(&c.to_string(), Action::Character(c), 2) }
 }
 pub const HELD_SELECT: u16 = 0x8000;
+pub const HELD_SHIFT: u16 = 0x8001;
 pub enum Outcome { Editing, Cancel, Done }
 pub struct Keyboard { page: Page, shifted: bool, caps_lock: bool, row: usize, column: usize, pub text: String, limit: usize, secret: bool, reveal: bool }
 impl Keyboard {
@@ -50,7 +51,9 @@ impl Keyboard {
             14|0x133 => { self.text.pop(); },
             0x134 if self.secret => self.reveal = !self.reveal,
             HELD_SELECT if self.page == Page::Letters && matches!(rows[self.row][self.column].action,Action::Shift) => { self.shifted = true; self.caps_lock = true; },
-            28|0x130 => match rows[self.row][self.column].action {
+            HELD_SHIFT if self.page == Page::Letters => { self.shifted = true; self.caps_lock = true; },
+            0x13b => return Outcome::Done,
+            28|0x130|0x13a => match if key == 0x13a { Action::Shift } else { rows[self.row][self.column].action } {
                 Action::Character(c) => { if self.text.len() < self.limit { self.text.push(c); self.shifted = self.caps_lock; } },
                 Action::Space => { if self.text.len() < self.limit { self.text.push(' '); } },
                 Action::Shift => match self.page { Page::Letters => { self.shifted = !self.shifted; self.caps_lock = false; }, Page::Numbers => self.page = Page::Symbols, Page::Symbols => self.page = Page::Numbers },

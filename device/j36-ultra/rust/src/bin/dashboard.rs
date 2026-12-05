@@ -501,6 +501,7 @@ fn button_hints(s: &mut Screen, mut x: i32, y: i32, width: i32, hints: &[(&str, 
 }
 
 struct FileBrowser {
+    show_hidden: bool,
     media: bool,
     root: PathBuf,
     directory: PathBuf,
@@ -520,29 +521,36 @@ impl FileBrowser {
     fn at(root: &str) -> Self {
         let media = root == library::MEDIA;
         let root = PathBuf::from(root);
-        let mut result = Self { media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
+        let mut result = Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
             preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None };
         result.refresh();
         result
+    }
+    fn set_visibility(&mut self, show_hidden: bool) {
+        if self.show_hidden != show_hidden {
+            self.show_hidden = show_hidden;
+            self.scan = None;
+            self.refresh();
+        }
     }
     fn refresh(&mut self) {
         if self.scan.is_some() || self.menu.is_some() { return; }
         let directory = self.directory.clone();
         let path = directory.clone();
         let media = self.media;
+        let show_hidden = self.show_hidden;
         let root = self.root.clone();
         let volumes = !media && directory == self.root;
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             if media || root == Path::new(library::GAMES) {
-                let _ = tx.send(library::entries(&path,&root));
+                let _ = tx.send(library::entries(&path,&root,show_hidden));
                 return;
             }
             if image_browsable() && path.starts_with("/storage/Library") {
                 let root = if media { "/share" } else { "/storage/Library" };
-                let entries = mixos_j36::virtua::list(Path::new(layout::share_image()), &path, Path::new(root));
+                let entries = mixos_j36::virtua::library_entries(Path::new(layout::share_image()), &path, Path::new(root), Some(show_hidden), None);
                 let _ = tx.send(entries.map(|mut entries| {
-                    if media { entries.retain(|(p,_)| !p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))); }
                     entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
                     entries
                 }));
@@ -551,7 +559,7 @@ impl FileBrowser {
             let parent_device = volumes.then(|| fs::metadata(&path).ok()).flatten().map(|metadata| metadata.dev());
             let mut entries: BrowserEntries = fs::read_dir(path).into_iter().flatten().flatten()
                 .filter_map(|entry| {
-                    if (media && entry.file_name().as_encoded_bytes().starts_with(b".")) || entry.file_name().as_encoded_bytes().starts_with(b".mixos-copy-") { return None; }
+                    if !library::visible(&entry,show_hidden) { return None; }
                     let kind = entry.file_type().ok()?;
                     let path = entry.path();
                     let library = !media && path == Path::new("/storage/Library");
@@ -833,6 +841,7 @@ fn keys(devices: &mut Vec<(PathBuf, File)>, mut pointer: Option<&mut home_scene:
                             let value = i32::from_ne_bytes(e[12..16].try_into().unwrap());
                             if value == 1 || matches!(key,103|108|105|106|114|115) { keys.push(key); }
                             else if matches!(key,28|0x130) { keys.push(keyboard::HELD_SELECT); }
+                            else if key == 0x13a { keys.push(keyboard::HELD_SHIFT); }
                         }
                     }
                 }
@@ -884,13 +893,14 @@ struct Settings {
     brightness: u8,
     speaker: bool,
     auto_audio: bool,
+    show_hidden: bool,
     clock_configured: bool,
     warm_boot: bool,
     language: Option<usize>,
 }
 impl Settings {
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, clock_configured: false, warm_boot: false, language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: false, language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -898,6 +908,7 @@ impl Settings {
                 "theme" => settings.light = value == "light",
                 "brightness" => settings.brightness = value.parse::<u8>().unwrap_or(DEFAULT_BRIGHTNESS).clamp(5,100),
                 "speaker" => settings.speaker = value == "1",
+                "show_hidden" => settings.show_hidden = value == "1",
                 "auto_audio" => settings.auto_audio = value == "1",
                 "clock_configured" => settings.clock_configured = value == "1",
                 "warm_boot" => settings.warm_boot = value == "1",
@@ -914,6 +925,7 @@ impl Settings {
             ("volume", self.volume.to_string()), ("muted", (self.muted as u8).to_string()),
             ("theme", if self.light { "light" } else { "dark" }.into()),
             ("brightness", self.brightness.to_string()), ("speaker", (self.speaker as u8).to_string()),
+            ("show_hidden", (self.show_hidden as u8).to_string()),
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
         ].into_iter().map(|(key, value)| (key.into(), value)).collect();
@@ -1489,6 +1501,7 @@ fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
 }
 const BACKGROUND_LIMIT: usize = 3;
 struct BackgroundApp {
+    output: Option<debug_bridge::Output>,
     identity: AppIdentity,
     child: Option<Child>,
     control: Option<AppControl>,
@@ -1503,18 +1516,30 @@ impl BackgroundApp {
         }
     }
 }
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
 impl Drop for BackgroundApp {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if matches!(child.try_wait(), Ok(Some(_))) { return; }
+            if let Ok(Some(status)) = child.try_wait() {
+                if let Some(out) = &self.output { out.exited(exit_code(status)); }
+                return;
+            }
             let deadline = request_app_exit(&child, self.control.as_ref());
+            let output = self.output.take();
             thread::spawn(move || {
                 while Instant::now() < deadline {
-                    if matches!(child.try_wait(), Ok(Some(_))) { return; }
+                    if let Ok(Some(status)) = child.try_wait() {
+                        if let Some(out) = output { out.exited(exit_code(status)); }
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(20));
                 }
                 unsafe { kill(-(child.id() as c_int), 9); }
-                let _ = child.wait();
+                if let (Ok(status), Some(out)) = (child.wait(), output) { out.exited(exit_code(status)); }
             });
         }
     }
@@ -2013,6 +2038,7 @@ fn main() -> io::Result<()> {
     let mut language_picker = settings.language.is_none();
     let mut initial_settings = false;
     let mut wifi = wifi::Wifi::new();
+    wifi.request();
     let mut status = wifi::Status::default();
     let mut settings_open = false;
     let mut home = true;
@@ -2049,6 +2075,7 @@ fn main() -> io::Result<()> {
     let mut child: Option<Child> = None;
     let mut app_control: Option<AppControl> = None;
     let mut app_exiting = None;
+    let mut active_output: Option<debug_bridge::Output> = None;
     let mut active_identity: Option<AppIdentity> = None;
     let mut background: Vec<BackgroundApp> = Vec::new();
     let mut recent_selection: Option<usize> = None;
@@ -2130,6 +2157,8 @@ fn main() -> io::Result<()> {
             }
         }
         let files_finished = notifications.poll_file_operation();
+        games.set_visibility(settings.show_hidden);
+        if let Some(browser) = &mut browsing { browser.set_visibility(settings.show_hidden); }
         if let Some(browser) = &mut browsing {
             if storage_switching || exit_pending.is_some() ||
                 (!local_ready && browser.directory.starts_with("/storage/Library")) {
@@ -2361,12 +2390,40 @@ fn main() -> io::Result<()> {
                         };
                         let path=PathBuf::from(layout::app_runner());
                         let installed=Path::new("/usb/system/apps/opt/mixos-debug").join(id);
-                        if busy || pairing.is_some() { Some(b"Dashboard is busy".to_vec()) }
-                        else if background.iter().any(|app| debug_app_id(&app.identity)==Some(id)) { Some(b"App is already open".to_vec()) }
+                        if exit_pending.is_some() || standby || power_menu || pairing.is_some() {
+                            Some(b"Finish the system dialog or wake the device to launch".to_vec())
+                        }
                         else if !installed.is_file() && !installed.is_dir() { Some(b"App is not installed".to_vec()) }
                         else {
+                            let restarting = active_identity.as_ref().and_then(debug_app_id) == Some(id);
+                            let previous_log = launch_pending.as_ref().and_then(debug_app_id).and_then(|app| debug_logs.latest(app));
+                            if child.is_some() && !restarting && app_exiting.is_none() {
+                                if browser_keyboard.take().is_some() {
+                                    if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); }
+                                }
+                                if !signal_game(&child, &mut app_control, 19) {
+                                    let _ = socket.send_to(b"Foreground app could not release the display",client);
+                                    continue;
+                                }
+                                if let Some(identity) = active_identity.take() {
+                                    if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
+                                    background.push(BackgroundApp { output: active_output.take(), identity,
+                                        child: child.take(), control: app_control.take() });
+                                }
+                            }
                             match debug_logs.begin(id) {
                                 Ok(token) => {
+                                    if let Some(log) = previous_log { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch superseded")); }
+                                    if restarting && app_exiting.is_none() {
+                                        app_exiting = child.as_ref().map(|c| request_app_exit(c, app_control.as_ref()));
+                                    }
+                                    background.retain(|app| debug_app_id(&app.identity) != Some(id));
+                                    paused = None;
+                                    recent_selection = None;
+                                    browser_keyboard = None;
+                                    native_volume_snapshot = None;
+                                    browser_running = false;
+                                    browser_retry_at = frame;
                                     screen.retire_gpu();
                                     launch_pending=Some((path,args));
                                     Some(if legacy { b"queued".to_vec() } else { format!("OK {token}").into_bytes() })
@@ -2413,6 +2470,7 @@ fn main() -> io::Result<()> {
                 native_volume_snapshot = None;
                 if let Some(index) = background.iter().position(|app| app.identity == identity) {
                     let mut app = background.remove(index);
+                    active_output = app.output.take();
                     child = app.child.take();
                     app_control = app.control.take();
                     let _ = keys(&mut devices,None);
@@ -2483,6 +2541,7 @@ fn main() -> io::Result<()> {
                 match command.spawn() {
                     Ok(mut game) => {
                         if let Some(log)=&debug_output { log.attach(&mut game); }
+                        active_output = debug_output;
                         child=Some(game);
                     }
                     Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; app_control = None; }
@@ -2508,7 +2567,7 @@ fn main() -> io::Result<()> {
                     preview_capacity = None;
                     if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                        background.push(BackgroundApp { identity, child: child.take(), control: app_control.take() });
+                        background.push(BackgroundApp { output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                     }
                     paused = None;
                     browser_running = false;
@@ -2618,7 +2677,7 @@ fn main() -> io::Result<()> {
             }
             match game.try_wait() {
                 Ok(Some(status)) => {
-                    if let Some(output)=active_identity.as_ref().and_then(debug_app_id).and_then(|id| debug_logs.latest(id)) {
+                    if let Some(output)=active_output.take() {
                         use std::os::unix::process::ExitStatusExt;
                         output.exited(status.code().unwrap_or_else(|| 128+status.signal().unwrap_or(0)));
                     }
@@ -2769,7 +2828,7 @@ fn main() -> io::Result<()> {
                                 } else if menu.selected == 1 {
                                     if let Some(identity) = active_identity.take() {
                                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                        background.push(BackgroundApp { identity, child: child.take(), control: app_control.take() });
+                                        background.push(BackgroundApp { output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                                         paused = None;
                                         browser_running = false;
                                         browser_keyboard = None;
@@ -2908,10 +2967,10 @@ fn main() -> io::Result<()> {
             if settings_open {
                 let mut changed = false;
                 match key {
-                    103 => { setting_row = if setting_row <= 3 { 0 } else { setting_row-2 }; },
+                    103 => setting_row = if setting_row < 2 { setting_row } else { setting_row - 2 },
                     108 => setting_row = (setting_row+2).min(13),
                     105 => setting_row &= !1,
-                    106 => { if (2..14).contains(&setting_row) { setting_row |= 1; } },
+                    106 => { if (0..14).contains(&setting_row) { setting_row |= 1; } },
                     1|0x131|0x13c|88 => {
                         settings_open = false;
                         if settings_dirty {
@@ -2923,6 +2982,7 @@ fn main() -> io::Result<()> {
                         let up = key != 0x133;
                         if !up && !matches!(setting_row, 0|3) { continue; }
                         match setting_row {
+                            1 => { settings.show_hidden = !settings.show_hidden; changed = true; }
                             0 => { settings.volume = if up {(settings.volume+1).min(6)} else {settings.volume.saturating_sub(1)}; settings.muted = settings.volume == 0; changed = true; }
                             11 => { settings.light = !settings.light; screen.light = settings.light; changed = true; }
                             2 => {
@@ -2993,10 +3053,8 @@ fn main() -> io::Result<()> {
             if home {
                 match key {
                     home_scene::FIRST_TILE..=home_scene::LAST_TILE => home_selected = (key-home_scene::FIRST_TILE) as usize,
-                    103 => home_selected = home_selected.saturating_sub(2),
-                    108 => home_selected = (home_selected+2).min(4),
-                    105 if home_selected % 2 == 1 => home_selected -= 1,
-                    106 if home_selected < 4 && home_selected % 2 == 0 => home_selected += 1,
+                    105|103 => home_selected = (home_selected+4)%5,
+                    106|108 => home_selected = (home_selected+1)%5,
                     28|0x130|0x13b => match home_selected {
                         0 => { home = false; games.refresh(); },
                         1 => browsing = Some(FileBrowser::new(true)),
@@ -3122,6 +3180,7 @@ fn main() -> io::Result<()> {
         screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
         let drift = (phase*0.5).sin()*20.;
         screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
+        home_pointer.position = (home_pointer.position + home_scene::offset(home_selected,home_pointer.position)*easing).rem_euclid(5.);
         for (i, focus) in home_focus.iter_mut().enumerate() {
             if home && i == home_selected {
                 home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
@@ -3192,7 +3251,7 @@ fn main() -> io::Result<()> {
             let route = if settings.auto_audio { match jack { Some(true) => "AUTO / HEADPHONES", Some(false) => "AUTO / SPEAKER", None => "AUTO / NO JACK SENSOR" } } else if settings.speaker { "SPEAKER" } else { "HEADPHONES" };
             let rows = [
                 (Icon::Volume,"VOLUME",format!("{}/6",settings.volume)),
-                (Icon::Volume,"",String::new()),
+                (Icon::Storage,"SHOW HIDDEN ITEMS",if settings.show_hidden {"ON"} else {"OFF"}.into()),
                 (Icon::Headphones,"AUDIO OUTPUT",route.into()),
                 (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
                 (Icon::Joystick,"JOYSTICK","RECENTER".into()),
@@ -3209,8 +3268,7 @@ fn main() -> io::Result<()> {
             let width=(w-56)/2;
             let row_height=((h-154)/7).max(28);
             for (i,(kind,label,value)) in rows.iter().enumerate() {
-                if i == 1 { continue; }
-                let card_width = if i==0 { width*2+8 } else { width };
+                let card_width = width;
                 menu_card(&mut screen,24+(i%2) as i32*(width+8),82+slide+(i/2) as i32*row_height,card_width,row_height-8,settings_focus[i],*kind,label,value);
             }
             if calibration {
@@ -3275,7 +3333,7 @@ fn main() -> io::Result<()> {
                 (Icon::Settings,"SETTINGS",String::new()),
             ];
             for (i,(kind,label,value)) in cards.iter().enumerate() {
-                let (x,y,width,height) = home_scene::bounds(w,h,i);
+                let (x,y,width,height) = home_scene::bounds(w,h,i,home_pointer.position);
                 home_scene::tile(&mut screen, &home_meshes[i], (x,y+slide,width,height),
                     home_angles[i], home_focus[i], *kind, label, value);
             }

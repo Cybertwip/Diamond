@@ -32,6 +32,7 @@ struct Fat {
 }
 struct Entry {
     name: String,
+    hidden: bool,
     directory: bool,
     cluster: u32,
     size: u32,
@@ -190,6 +191,7 @@ impl Fat {
                 }
                 entries.push(Entry {
                     name,
+                    hidden: b[11] & 2 != 0,
                     directory: b[11] & 16 != 0,
                     size: dword(b, 28),
                     modified: dword(b,22),
@@ -210,7 +212,7 @@ impl Fat {
 
 impl Fat {
     fn lookup(&self, path: &Path, root: &Path) -> io::Result<Entry> {
-        let mut entry = Entry { name: String::new(), directory: true, cluster: self.root, size: 0, modified:0 };
+        let mut entry = Entry { name: String::new(), hidden: false, directory: true, cluster: self.root, size: 0, modified:0 };
         for part in path.strip_prefix(root).map_err(|_| invalid())?.components() {
             let Component::Normal(name) = part else { return Err(invalid()); };
             if !entry.directory { return Err(invalid()); }
@@ -223,7 +225,7 @@ impl Fat {
 }
 
 pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
-    library_entries(image, directory, root, None)
+    library_entries(image, directory, root, None, None)
 }
 
 // Cache FAT links, never the media payload. A seek into an MP4 index at EOF
@@ -313,12 +315,13 @@ pub fn prefix(image: &Path, path: &Path, root: &Path, bytes: &mut [u8]) -> io::R
     let fat = Fat::open(File::open(image)?)?;
     fat.prefix(&fat.lookup(path,root)?, bytes)
 }
-pub fn library_entries(image: &Path, directory: &Path, root: &Path, filter: Option<fn(&[u8])->bool>) -> io::Result<Vec<(PathBuf, bool)>> {
+pub fn library_entries(image: &Path, directory: &Path, root: &Path, show_hidden: Option<bool>, filter: Option<fn(&[u8])->bool>) -> io::Result<Vec<(PathBuf, bool)>> {
     let fat = Fat::open(File::open(image)?)?;
     let entry = fat.lookup(directory, root)?;
     if !entry.directory { return Err(invalid()); }
     let mut entries = Vec::new();
     for item in fat.entries(entry.cluster)? {
+        if show_hidden.is_some_and(|show| item.name.starts_with('.') || (item.hidden && !show)) { continue; }
         if let Some(accept) = filter {
             if !item.directory {
                 let mut header = [0;52];

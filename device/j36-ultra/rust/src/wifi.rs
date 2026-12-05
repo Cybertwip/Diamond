@@ -319,7 +319,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let ready = Path::new("/sys/class/net/wlan0").exists()
-            && Path::new(ROOT).is_dir() && !Path::new("/power-transition").exists();
+            && (super::layout::preferences_ready() || Path::new(super::layout::PREFS_ERROR).exists()) && Path::new(ROOT).is_dir() && !Path::new("/power-transition").exists();
         if socket.is_none() && ready && Instant::now() >= next_start {
             next_start = Instant::now() + Duration::from_secs(5);
             let result = (|| -> io::Result<()> {
@@ -392,6 +392,14 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                         state.bssid = reply.lines().find_map(|line| line.strip_prefix("bssid=")).filter(|_| connected).map(str::to_owned);
                         if let Some((id, since)) = &pending {
                             if connected && reply.lines().any(|line| line == format!("id={id}")) {
+                                if let Ok(networks) = control(sock, "LIST_NETWORKS") {
+                                    for row in networks.lines().skip(1) {
+                                        if let Some(n) = row.split_whitespace().next().and_then(|n| n.parse::<u32>().ok()) {
+                                            let priority = u8::from(n.to_string() == *id);
+                                            let _ = ok(sock, &format!("SET_NETWORK {n} priority {priority}"));
+                                        }
+                                    }
+                                }
                                 let _ = ok(sock, "ENABLE_NETWORK all");
                                 if ok(sock, "SAVE_CONFIG").is_ok() {
                                     if let Ok(bytes) = fs::read(format!("{RUN}/wpa.conf")) { let _ = save_config(&bytes); }

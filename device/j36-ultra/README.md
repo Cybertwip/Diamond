@@ -377,7 +377,7 @@ Cut, Paste and Delete. Navigate to the destination folder before choosing
 Paste. Pendrives appear automatically. Press A on the Storage Mode card in
 Settings to change modes.
 
-Browser runs Basilisk from the private application volume in PC and Standard modes. It fills the display, resizes above the on-screen keyboard and returns to full height on dismissal. The left stick moves the pointer, A clicks and B right-clicks. Y opens the address keyboard, X opens text entry and Start confirms a field. MENU opens the application controls. Downloads go to the public downloads folder when the Library is mounted locally.
+Browser runs Firefox ESR from the private application volume in PC and Standard modes. It fills the display, resizes above the on-screen keyboard and returns to full height on dismissal. The left stick moves the pointer, A clicks and B right-clicks. Y opens the address keyboard, X opens text entry. With the keyboard open, Select toggles Shift, holding Select locks it, and Start presses Done. MENU opens the application controls. Downloads go to the public downloads folder when the Library is mounted locally.
 
 Press A, B, X or Y to change the boot diamond's color while the kernel loads.
 The panel frame interrupt drives the early LK animation. The ARM decompressor advances the diamond as it consumes gzip input. The Linux splash

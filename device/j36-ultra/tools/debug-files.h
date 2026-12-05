@@ -121,12 +121,35 @@ static void remove_app_at(int parent, const char *name)
     unlinkat(parent,name,AT_REMOVEDIR);
 }
 
-static int publish_app(int parent, const char *staged, const char *id)
+/* A verified replacement may stop its own previous instance, including a
+ * suspended one. Keep its directory intact until the runner releases it. */
+static int lock_installed_app(int old, const char *id, const char *launcher)
+{
+    if (!flock(old,LOCK_EX|LOCK_NB)) return 0;
+    if (errno!=EWOULDBLOCK) return -1;
+    char message[80], answer[16];
+    snprintf(message,sizeof message,"STOP %s",id);
+    struct dashboard_call call={.fd=-1};
+    if (dashboard_send(&call,launcher,message)) { errno=EBUSY; return -1; }
+    struct pollfd socket={.fd=call.fd,.events=POLLIN};
+    int ready=poll(&socket,1,3000);
+    ssize_t count=ready>0 ? recv(call.fd,answer,sizeof answer,0) : -1;
+    dashboard_close(&call);
+    if (count<3 || memcmp(answer,"OK ",3)) { errno=EBUSY; return -1; }
+    for (unsigned i=0; i<100; ++i) {
+        if (!flock(old,LOCK_EX|LOCK_NB)) return 0;
+        if (errno!=EWOULDBLOCK) return -1;
+        usleep(50000);
+    }
+    errno=EBUSY;
+    return -1;
+}
+static int publish_app(int parent, const char *staged, const char *id, const char *launcher)
 {
     int old=openat(parent,id,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (old<0) return errno==ENOENT ? renameat(parent,staged,parent,id) : -1;
     /* A running package can continue to open its assets until its runner exits. */
-    int result=flock(old,LOCK_EX|LOCK_NB);
+    int result=lock_installed_app(old,id,launcher);
     if (!result) {
         result=syscall(SYS_renameat2,parent,staged,parent,id,2 /* RENAME_EXCHANGE */);
         if (!result) remove_app_at(parent,staged);
@@ -157,7 +180,7 @@ static int begin_package(struct package_upload *pkg, const char *apps, const cha
     return 0;
 }
 
-static int commit_package(struct package_upload *pkg, const char *apps, const char *entry)
+static int commit_package(struct package_upload *pkg, const struct debug_paths *paths, const char *entry)
 {
     int dir=directory_at(AT_FDCWD,pkg->path,0);
     if (dir<0) return -1;
@@ -176,8 +199,8 @@ static int commit_package(struct package_upload *pkg, const char *apps, const ch
     }
     close(dir);
     if (!error) {
-        int parent=directory_at(AT_FDCWD,apps,0);
-        if (parent<0 || publish_app(parent,strrchr(pkg->path,'/')+1,pkg->id)) error=errno;
+        int parent=directory_at(AT_FDCWD,paths->apps,0);
+        if (parent<0 || publish_app(parent,strrchr(pkg->path,'/')+1,pkg->id,paths->launch)) error=errno;
         else { pkg->path[0]=pkg->id[0]=0; if (fsync(parent)) error=errno; }
         if (parent>=0) close(parent);
     }
@@ -186,7 +209,7 @@ static int commit_package(struct package_upload *pkg, const char *apps, const ch
     return error ? -1 : 0;
 }
 
-static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int app, int staged)
+static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int app, int staged, const char *launcher)
 {
     static unsigned serial;
     char tmp[64], buf[32768];
@@ -222,7 +245,7 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
             snprintf(proc_fd, sizeof proc_fd, "/proc/self/fd/%d", out);
             if (linkat(AT_FDCWD, proc_fd, parent, tmp, AT_SYMLINK_FOLLOW)) error = errno;
             else {
-                if (app ? publish_app(parent,tmp,leaf) : renameat(parent, tmp, parent, leaf)) { error = errno; unlinkat(parent, tmp, 0); }
+                if (app ? publish_app(parent,tmp,leaf,launcher) : renameat(parent, tmp, parent, leaf)) { error = errno; unlinkat(parent, tmp, 0); }
                 else if (!staged && fsync(parent)) error = errno;
             }
         }
@@ -344,13 +367,13 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
             return v2_reply(fd,"ERR","Invalid package manifest");
         int parent=directory_at(AT_FDCWD,pkg->path,0);
         if (parent<0) return v2_reply(fd,"ERR",strerror(errno));
-        int rc=receive_file(fd,parent,".mixdbg-manifest",size,0,1);
+        int rc=receive_file(fd,parent,".mixdbg-manifest",size,0,1,paths->launch);
         close(parent);
         return rc;
     }
     if (!strcmp(command,"BEGIN") || !strcmp(command,"COMMIT")) {
         int rc=!strcmp(command,"BEGIN") ? begin_package(pkg,paths->apps,args) :
-            commit_package(pkg,paths->apps,args);
+            commit_package(pkg,paths,args);
         return v2_reply(fd,rc ? "ERR" : "OK",rc ? strerror(errno) : "");
     }
     if (!strcmp(command,"RUN") || !strcmp(command,"START") || !strcmp(command,"STARTV")) {
@@ -404,7 +427,7 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
         int error=dir<0 || fchmod(dir,mode) || (!package && fsync(parent)) ? errno : 0;
         if (dir>=0) close(dir);
         rc=v2_reply(fd,error ? "ERR" : "OK",error ? strerror(error) : "");
-    } else rc=get ? send_file(fd,parent,leaf) : receive_file(fd,parent,leaf,size,app,package);
+    } else rc=get ? send_file(fd,parent,leaf) : receive_file(fd,parent,leaf,size,app,package,paths->launch);
     close(parent);
     return rc;
 }

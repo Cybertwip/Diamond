@@ -55,13 +55,39 @@ pub fn checked_local(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn entries(path: &Path, root: &Path) -> io::Result<Entries> {
+pub fn visible(entry: &fs::DirEntry, show_hidden: bool) -> bool {
+    if entry.file_name().as_encoded_bytes().starts_with(b".") { return false; }
+    if show_hidden { return true; }
+    #[cfg(target_os = "linux")]
+    {
+        use std::{ffi::{c_int, c_ulong}, os::{fd::AsRawFd, unix::fs::OpenOptionsExt}};
+        unsafe extern "C" {
+            fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+            fn fgetxattr(fd: c_int, name: *const std::ffi::c_char, value: *mut u8, size: usize) -> isize;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir() || t.is_file()) {
+            if let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(0x800 | 0x20000).open(entry.path()) {
+                let mut attr = 0u32;
+                let fd = file.as_raw_fd();
+                if unsafe { ioctl(fd, 0x80047210, &mut attr) } == 0 { return attr & 2 == 0; }
+                let mut bytes = [0;4];
+                if unsafe { fgetxattr(fd, c"system.ntfs_attrib_be".as_ptr(), bytes.as_mut_ptr(), bytes.len()) } == 4 {
+                    return u32::from_be_bytes(bytes) & 2 == 0;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn entries(path: &Path, root: &Path, show_hidden: bool) -> io::Result<Entries> {
     if !accepts(path,root) { return Err(io::ErrorKind::NotFound.into()); }
     let games = root == Path::new(GAMES);
     let mut entries = if path.starts_with("/share") && image_available() {
-        virtua::library_entries(Path::new(layout::share_image()),path,Path::new("/share"),games.then_some(game_header))
+        virtua::library_entries(Path::new(layout::share_image()),path,Path::new("/share"),Some(show_hidden),games.then_some(game_header))
     } else {
         checked_local(path).and_then(|_| fs::read_dir(path)).map(|dir| dir.flatten().filter_map(|e| {
+            if !visible(&e, show_hidden) { return None; }
             let kind = e.file_type().ok()?;
             if kind.is_dir() { return Some((e.path(), true)); }
             if !kind.is_file() { return None; }
@@ -76,6 +102,7 @@ pub fn entries(path: &Path, root: &Path) -> io::Result<Entries> {
         let mut list = entries.unwrap_or_default();
         list.push((PathBuf::from(DOWNLOADS), true));
         for e in fs::read_dir("/storage").into_iter().flatten().flatten() {
+            if !visible(&e, show_hidden) { continue; }
             if let Some(volume) = removable(&e.path()) { list.push((volume,true)); }
         }
         entries = Ok(list);
