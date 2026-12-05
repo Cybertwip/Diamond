@@ -49,8 +49,6 @@ static int decode_video(void *opaque) {
     AVPacket *pkt=av_packet_alloc();
     AVFrame *in=av_frame_alloc(),*screen=av_frame_alloc();
     if (!pkt || !in || !screen) goto done;
-    screen->format=v->format;screen->width=v->width;screen->height=v->height;
-    if (av_frame_get_buffer(screen,32)<0) goto done;
     bool drain=false, need_packet=true;
     double last=-10, next_jump=0;
     int64_t resume_key=AV_NOPTS_VALUE;
@@ -103,15 +101,19 @@ static int decode_video(void *opaque) {
             SDL_CondWait(v->space,v->lock);
         SDL_UnlockMutex(v->lock);
         if (interrupted(v)) break;
-        if (av_frame_make_writable(screen)<0) break;
+        screen->format=v->format;
+        screen->width=v->width;
+        screen->height=v->height;
+        if (av_frame_get_buffer(screen,32)<0) break;
         if (!scale_scanout(in,screen)) {
             v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
                 v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
             if (!v->scaler) break;
             sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
         }
-        AVFrame *next=av_frame_clone(screen);
+        AVFrame *next=av_frame_alloc();
         if (!next) break;
+        av_frame_move_ref(next,screen);
         SDL_LockMutex(v->lock);
         v->queue[(v->head+v->count)%FRAME_CAPACITY]=(struct picture){next,pts};
         v->count++;
@@ -185,7 +187,7 @@ static bool pump_audio(struct audio *a, uint64_t *silence, bool buffered) {
         if (SDL_QueueAudio(a->device,buf,(Uint32)n)<0) return false;
         a->bytes+=(uint64_t)n;
     }
-    if (!a->started && buffered && (a->eof || a->bytes>=MIXOS_OUTPUT_RATE*frame_bytes/5)) {
+    if (!a->started && buffered && (a->eof || SDL_GetQueuedAudioSize(a->device)>=MIXOS_OUTPUT_RATE*frame_bytes/5)) {
         SDL_PauseAudioDevice(a->device,0);a->started=true;
     }
     return true;
@@ -279,7 +281,14 @@ int main(int argc, char **argv) {
                 if(e.type!=SDL_KEYDOWN||e.key.repeat)continue;
                 switch(e.key.keysym.sym) {
                 case SDLK_q:case SDLK_ESCAPE:running=false;break;
-                case SDLK_SPACE:case SDLK_p:paused=!paused;if(a.device&&a.started)SDL_PauseAudioDevice(a.device,paused);break;
+                case SDLK_SPACE:case SDLK_p:
+                    paused=!paused;
+                    if (paused && a.device && a.started) {
+                        SDL_PauseAudioDevice(a.device,1);
+                        a.started=false;
+                    }
+                    if (!paused) { buffered=false;buffer_start=SDL_GetTicks64(); }
+                    break;
                 case SDLK_LEFT:case SDLK_RIGHT:
                     target=FFMAX(0,clock+(e.key.keysym.sym==SDLK_LEFT?-10:10));
                     if(v.duration>0)target=FFMIN(target,FFMAX(v.duration-.05,0));
@@ -289,19 +298,20 @@ int main(int argc, char **argv) {
             uint64_t now=SDL_GetPerformanceCounter();
             if(!paused && buffered)elapsed+=(now-prev)/(double)SDL_GetPerformanceFrequency();
             prev=now;
-            if(paused || !running || rerun){SDL_Delay(8);continue;}
+            if(!running || rerun) break;
             if (!buffered) {
                 SDL_LockMutex(v.lock);
-                buffered=v.count>=4 || SDL_AtomicGet(&v.eof) || SDL_GetTicks64()-buffer_start>=600;
+                buffered=v.count>=4 || SDL_AtomicGet(&v.eof) || (v.count && SDL_GetTicks64()-buffer_start>=600);
                 SDL_UnlockMutex(v.lock);
             }
             if(a.device && !audio_tail) {
-                if(!pump_audio(&a,&silence,buffered)){rc=1;running=false;break;}
+                if(!pump_audio(&a,&silence,buffered && !paused)){rc=1;running=false;break;}
                 uint64_t queued=SDL_GetQueuedAudioSize(a.device);
                 clock=target+(a.bytes>=queued ? a.bytes-queued : 0)/
                     (double)(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS*MIXOS_OUTPUT_RATE);
                 if(a.eof && !queued) {audio_tail=true;elapsed=clock-target;}
             } else clock=target+elapsed;
+            if (paused) { SDL_Delay(8);continue; }
             SDL_LockMutex(v.lock);v.clock=clock;
             AVFrame *frame=NULL;
             while (v.count && (v.queue[v.head].pts<=clock+.012 || (!presented && !frame))) {

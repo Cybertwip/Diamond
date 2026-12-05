@@ -686,10 +686,10 @@ impl FileBrowser {
         };
         if !location.is_empty() { screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb); }
         if storage_root { screen.text(26,80,if pc_mode { "PC MODE" } else { "STANDARD MODE" },2,0xb8d5eb); }
-        if self.entries.is_empty() {
+        if self.entries.is_empty() && self.scan.is_none() {
             let kind = if games { Icon::Games } else if self.media { Icon::Media } else { Icon::Storage };
             icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
-            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if (self.media || games) && !local_ready && !image_browsable() { "CHECKING STORAGE" } else if !local_ready && storage_root {
+            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if !local_ready && storage_root {
                 if pc_mode { "SWITCH TO STANDARD MODE" } else { "LOCAL STORAGE UNAVAILABLE" }
             } else { "NO FILES / ADD VIA STORAGE" };
             let caption = localization::translate(message);
@@ -2090,7 +2090,6 @@ fn main() -> io::Result<()> {
     let mut standby = false;
     let mut preview_until = None;
     let mut preview_capacity = None;
-    let mut loading_label = None;
     let mut boot_pending = std::env::var("MIXOS_BOOT_PENDING").ok().filter(|p| !p.is_empty());
     let mut clear_retry = Instant::now();
     let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
@@ -2457,8 +2456,9 @@ fn main() -> io::Result<()> {
                 }
                 let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
                 let on_share = args.get(1).is_some_and(|p| p.starts_with("/share"));
-                if media && on_share && ((!local_ready && !image_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
-                    notice = "CHECKING STORAGE".into();
+                if media && on_share && (storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
+                    launch_pending=Some((game,args));
+                    browser_retry_at=frame+Duration::from_millis(150);
                     continue;
                 }
                 let identity = (game.clone(), args.clone());
@@ -3113,26 +3113,11 @@ fn main() -> io::Result<()> {
             else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
             else { None };
-        if let Some((path,args)) = opening.filter(|_| paused.is_none() && exit_pending.is_none() && screen.gpu.is_none()) {
-            let label = match args.first().and_then(|s| s.to_str()) {
-                Some("browser") => "BROWSER",
-                Some("media") => "MEDIA",
-                Some("debug-app") => args.get(1).and_then(|id| id.to_str()).unwrap_or("APP"),
-                _ => path.file_stem().and_then(|s| s.to_str()).unwrap_or("GAMES"),
-            };
-            power_pixels.resize(boot_splash::WIDTH*boot_splash::HEIGHT,0);
-            let phase = boot_splash::spin_phase(animation_start.elapsed().as_micros());
-            if loading_label.as_deref() == Some(label) {
-                boot_splash::animate(&mut power_pixels,8,phase);
-            } else {
-                boot_splash::render_titled(&mut power_pixels,8,false,"OPENING",label,phase);
-                loading_label=Some(label.to_owned());
-            }
-            screen.present_splash(&power_pixels)?;
+        if opening.is_some() && !power_menu && paused.is_none() && exit_pending.is_none() {
+            // Keep the last dashboard frame until the application owns scanout.
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
         }
-        loading_label=None;
         if exit_pending.is_some() || (launch_pending.is_some() && paused.is_none()) {
             if let Some(code @ (72 | 73)) = exit_pending {
                 if screen.gpu_released() && gpu_pending.is_none() && child.is_none() {

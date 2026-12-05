@@ -135,12 +135,31 @@ impl Model {
                 m.shell([end[0]+1.,end[1]-0.7,end[2]+2.2],[0.7,0.7,0.55],0xf5d982,1.);
             }
             Icon::Storage => {
-                m.shell([0.,1.,-1.],[11.2,13.,3.8],0x9f6843,0.36);
-                m.shell([0.,-2.,2.6],[8.7,8.7,1.2],0xe9b48a,1.);
-                m.tube(36,0xb77d62,0.48,|t| {let(s,c)=(TAU*t).sin_cos();[6.2*c,-2.+6.2*s,3.7]});
-                m.shell([0.,-2.,3.8],[2.8,2.8,1.2],0xf4d7a8,0.8);
-                m.tube(8,0x536776,1.05,|t| [6.6-7.*t,8.5-9.*t,4.4+0.2*t]);
-                m.shell([6.6,8.5,4.],[2.1,2.1,1.3],0xd1d8d8,1.);
+                // One continuous profile, from the metal connector to the rounded end cap.
+                let rings = [
+                    (-15.,0.,0.,-1.),(-15.,5.4,1.7,-0.8),(-14.6,5.8,2.1,-0.3),
+                    (-10.5,5.8,2.1,0.),(-8.8,5.8,2.1,0.),(-6.,5.8,2.1,0.),
+                    (-5.9,7.8,3.0,-0.8),(-5.1,8.8,3.8,-0.5),(-4.,9.,4.,0.),
+                    (9.8,9.,4.,0.),(11.8,8.6,3.8,0.35),(13.2,7.4,3.4,0.7),
+                    (14.,5.2,2.7,0.9),(14.3,0.,0.,1.)
+                ];
+                m.surface(48,rings.len()-1,|u,v| {
+                    let (sin,cos)=(TAU*u).sin_cos();
+                    let row=(v*(rings.len()-1) as f32).round() as usize;
+                    let (y,width,depth,ny): (f32,f32,f32,f32)=rings[row];
+                    let x=cos.signum()*cos.abs().powf(0.42);
+                    let z=sin.signum()*sin.abs().powf(0.42);
+                    let side=(1.-ny*ny).sqrt();
+                    let radial=unit([cos.signum()*cos.abs().powf(1.58)/width.max(0.1),0.,
+                                     sin.signum()*sin.abs().powf(1.58)/depth.max(0.1)]);
+                    let color=match row {
+                        3|4 if (0.38..0.74).contains(&x.abs()) && z.abs()>0.9 => 0x48535f,
+                        0..=5 => 0xcbd5dc,
+                        6|7 => 0x814d32,
+                        _ => 0xd59257,
+                    };
+                    Vertex{position:[width*x,y,depth*z],normal:[side*radial[0],ny,side*radial[2]],color}
+                });
             }
             _ => {
                 // Revolve the beveled cross section around a ten-tooth rim.
