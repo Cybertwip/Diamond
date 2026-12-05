@@ -1,0 +1,2817 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#![deny(warnings)]
+use mixos_j36::boot_splash;
+#[path = "../clock.rs"]
+mod clock;
+use mixos_j36::layout;
+use mixos_j36::usb::{ensure_bound, PHY_DEVICE, PHY_DRIVER, controller_child, is_otg_controller_path, otg_udc, MUSB_DEVICE, MUSB_DRIVER};
+#[path = "../warm_boot.rs"]
+mod warm_boot;
+#[path = "../userdata.rs"]
+mod userdata;
+#[path = "../init_supervisor.rs"]
+mod init_supervisor;
+use std::{
+    ffi::CString,
+    fs, io::{self, Read},
+    os::fd::AsRawFd,
+    os::raw::{c_char, c_int, c_long, c_ulong, c_void},
+    os::unix::{fs::{FileExt, OpenOptionsExt}, process::ExitStatusExt},
+    path::Path,
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+extern "C" {
+    fn mount(source: *const c_char, target: *const c_char, kind: *const c_char,
+        flags: c_ulong, data: *const c_void) -> c_int;
+    fn umount(target: *const c_char) -> c_int;
+    fn umount2(target: *const c_char, flags: c_int) -> c_int;
+    fn syscall(number: c_long, ...) -> c_long;
+    fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn statvfs(path: *const c_char, buf: *mut c_void) -> c_int;
+    fn sync();
+    fn reboot(command: c_int) -> c_int;
+    fn posix_fallocate(fd: c_int, offset: i64, len: i64) -> c_int;
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    fn setpriority(which: c_int, who: c_int, prio: c_int) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn swapon(path: *const c_char, flags: c_int) -> c_int;
+}
+
+const MEDIA_MOUNT_FLAGS: c_ulong = 2 | 4; // MS_NOSUID | MS_NODEV
+const MS_RDONLY: c_ulong = 1;
+const MS_BIND: c_ulong = 4096;
+const BROWSER_VOLUMES: &str = "/opt/mixos/volumes";
+const BROWSER_DOWNLOADS: &str = "/opt/mixos/volumes/downloads";
+const MS_REMOUNT: c_ulong = 32;
+fn shutting_down() -> bool { Path::new("/power-transition").exists() }
+
+fn check_power_transition() -> io::Result<()> {
+    if shutting_down() { Err(io::Error::new(io::ErrorKind::Interrupted, "Power transition")) }
+    else { Ok(()) }
+}
+
+const EXT4_IOC_RESIZE_FS: c_ulong = 0x4008_6610; // _IOW('f', 16, __u64)
+
+fn mount_fs(source: &str, target: &str, kind: &str, flags: c_ulong) -> io::Result<()> {
+    mount_with_options(source, target, kind, flags, None)
+}
+
+fn mount_with_options(source: &str, target: &str, kind: &str, flags: c_ulong, options: Option<&str>) -> io::Result<()> {
+    let source = CString::new(source).unwrap();
+    let target = CString::new(target).unwrap();
+    let kind = CString::new(kind).unwrap();
+    let options = options.map(|s| CString::new(s).unwrap());
+    let data = options.as_ref().map_or(std::ptr::null(), |s| s.as_ptr().cast());
+    let result = unsafe { mount(source.as_ptr(), target.as_ptr(), kind.as_ptr(), flags, data) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+fn mounted_source(target: &str) -> Option<String> {
+    fs::read_to_string("/proc/self/mountinfo").ok()?.lines().rev().find_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        (mount.split_whitespace().nth(4)? == target).then(|| filesystem.split_whitespace().nth(1).map(String::from))?
+    })
+}
+
+fn removable_storage(
+    boot_name: Option<String>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    recovery: bool,
+    mut pc_probe_used: bool,
+) -> bool {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::Ordering;
+    let root = Path::new("/storage");
+    if fs::create_dir_all(root).is_err() { return false; }
+    let _ = std::os::unix::fs::symlink("/share", root.join("Library"));
+    // Retry transient sysfs availability while excluding the entire boot disk.
+    let mut boot = None;
+    if let Some(name) = boot_name {
+        loop {
+            if stop.load(Ordering::Acquire) || shutting_down() { return false; }
+            if let Ok(path) = Path::new("/sys/class/block").join(&name).canonicalize() {
+                boot = if path.join("partition").exists() { path.parent().map(Path::to_owned) } else { Some(path) };
+                if boot.is_some() { break; }
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    let boot_from_otg = boot.as_deref().is_some_and(is_otg_controller_path);
+    let mut retry_at = std::time::Instant::now();
+    let mut host_error = None;
+    let mut reported_status = "";
+    let mut saw_attachment = false;
+    let mut mirror = None::<std::process::Child>;
+    let mut mirror_retry_at = retry_at;
+    let mut mounted = BTreeMap::<String, std::path::PathBuf>::new();
+    let mut missing = BTreeSet::new();
+    let mut rejected = BTreeMap::<String, (std::path::PathBuf, Option<std::time::Instant>)>::new();
+    let mut enter_pc = false;
+    let mut upstream_since = None;
+    loop {
+        let stopping = enter_pc || stop.load(Ordering::Acquire) || shutting_down();
+        // Gadget teardown must finish before the host worker can change the PHY.
+        // Keep scanning removable SD storage if the local Library mount fails.
+        let attached = !stopping && usb_device_attached();
+        if !stopping && Path::new("/usb-hardware-ready").exists()
+            && !Path::new("/storage-cancel").exists() && active_gadget().is_none() {
+
+            let usb_mounted = mounted.values().any(|path| is_otg_controller_path(path));
+            let host_ready = usb_host_ready();
+            if !boot_from_otg && !attached && !usb_mounted && host_ready {
+                match fs::read_to_string(USB_EXTERNAL_VBUS).as_deref().map(str::trim) {
+                    Ok("0") => { pc_probe_used = false; upstream_since = None; }
+                    // This is OTG VBUS measured with our boost off. The real
+                    // gadget will distinguish a computer from a charging cable.
+                    Ok("1") if !pc_probe_used => {
+                        // Give a self-powered hub time to enumerate downstream.
+                        enter_pc = upstream_since.get_or_insert_with(std::time::Instant::now)
+                            .elapsed() >= Duration::from_secs(1);
+                    }
+                    _ => {},
+                }
+            } else {
+                upstream_since = None;
+            }
+            if !enter_pc && !boot_from_otg && !usb_storage_ready() && std::time::Instant::now() >= retry_at {
+                // Keep the root hub registered between hot-plug events.
+                match switch_usb(UsbRole::Host) {
+                    Ok(()) => {
+                        retry_at = std::time::Instant::now() + Duration::from_secs(3);
+                        host_error = None;
+                        let _ = fs::remove_file("/usb-host-error");
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {},
+                    Err(error) => {
+                        retry_at = std::time::Instant::now() + Duration::from_secs(3);
+                        let message = error.to_string();
+                        if host_error.as_ref() != Some(&message) {
+                            eprintln!("MixOS: USB host: {message}");
+                        }
+                        let _ = fs::write("/usb-host-error", &message);
+                        host_error = Some(message);
+                    }
+                }
+            }
+        }
+        if !stopping && usb_host_ready() && !recovery && std::time::Instant::now() >= mirror_retry_at {
+            mirror_retry_at = std::time::Instant::now() + Duration::from_secs(10);
+            if mirror.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_some()) { mirror = None; }
+            if mirror.is_none() && usb_display_attached() && Path::new("/usb/system/bin/j36-mixmirror").exists() {
+                let _ = fs::create_dir_all("/run/j36");
+                match load_modules("/usb/system/display-modules", true) {
+                    Ok(()) if !stop.load(Ordering::Acquire) && !shutting_down() => {
+                        mirror = Command::new("/usb/system/bin/j36-mixmirror").args(["-n", "udl"]).spawn().ok();
+                    }
+                    Ok(()) => {},
+                    Err(error) => eprintln!("MixOS: USB graphics: {error}"),
+                }
+            }
+        }
+        let stopping = stopping || enter_pc || stop.load(Ordering::Acquire) || shutting_down();
+        let devices: BTreeMap<_,_> = match fs::read_dir("/sys/class/block") {
+            Ok(entries) => entries.flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let kind = media_kind(&path)?;
+                    if boot.is_none() && kind != "USB" { return None; }
+                    let physical = path.canonicalize().ok()?;
+                    if boot.as_ref().is_some_and(|boot| physical.starts_with(boot)) { return None; }
+                    if !path.join("partition").exists() &&
+                        fs::read_dir(&path).ok()?.flatten().any(|p| p.path().join("partition").exists()) {
+                        return None;
+                    }
+                    Some((entry.file_name().into_string().ok()?, physical))
+                }).collect(),
+            Err(_) => {
+                if stopping && mounted.is_empty() { break; }
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
+        mounted.retain(|name, identity| {
+            let present = devices.get(name) == Some(identity) || identity.exists();
+            if present { missing.remove(name); }
+            // Confirm removal across two scans. A transient sysfs lookup
+            // failure must not detach a live mount during a file transfer.
+            if !stopping && (present || missing.insert(name.clone())) { return true; }
+            let path = root.join(name);
+            let target = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+            let result = if present {
+                unsafe { umount(target.as_ptr()) }
+            } else {
+                unsafe { umount2(target.as_ptr(), 2) } // MNT_DETACH after physical removal
+            };
+            if result != 0 {
+                let error = io::Error::last_os_error();
+                // EINVAL/ENOENT also cover a mount already removed externally.
+                if !matches!(error.raw_os_error(), Some(2 | 22)) { return true; }
+            }
+            let _ = fs::remove_dir(path);
+            missing.remove(name);
+            false
+        });
+        rejected.retain(|name, (identity, retry)| {
+            devices.get(name) == Some(identity) && retry.is_none_or(|at| std::time::Instant::now() < at)
+        });
+        if stopping {
+            if mounted.is_empty() { break; }
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if stop.load(Ordering::Acquire) { continue; }
+        for (name, identity) in devices {
+            if stop.load(Ordering::Acquire) || shutting_down() { break; }
+            if mounted.contains_key(&name) || rejected.contains_key(&name) { continue; }
+            if !Path::new("/dev").join(&name).exists() { continue; }
+            let target = root.join(&name);
+            if let Some(source) = mounted_source(target.to_str().unwrap_or("")) {
+                if source == format!("/dev/{name}") { mounted.insert(name, identity); }
+                continue;
+            }
+            if fs::create_dir_all(&target).is_err() { continue; }
+            let source = CString::new(format!("/dev/{name}")).unwrap();
+            let destination = CString::new(target.to_string_lossy().as_bytes()).unwrap();
+            // ext4 must not replay its journal on an external read-only mount.
+            let kind = ["vfat", "exfat", "ntfs3", "ext4"].into_iter().find(|kind| {
+                let data = match *kind {
+                    "ext4" => b"noload\0".as_ptr().cast(),
+                    "vfat" => b"utf8=1\0".as_ptr().cast(),
+                    _ => std::ptr::null(),
+                };
+                let kind = CString::new(*kind).unwrap();
+                unsafe { mount(source.as_ptr(), destination.as_ptr(), kind.as_ptr(),
+                    MEDIA_MOUNT_FLAGS | MS_RDONLY | 8, data) == 0 } // MS_NOEXEC
+            });
+            let os_media = kind.is_some() && (target.join("system/bin/dashboard").exists() || target.join("dashboard").exists() || target.join("mixos.marker").is_file());
+            if let Some(kind) = kind.filter(|_| !os_media) {
+                // Check for MixOS on a read-only mount first. Filesystems that
+                // need repair remain available for copying files out.
+                let source = format!("/dev/{name}");
+                if let Err(error) = mount_fs(&source, &target.to_string_lossy(), kind, MEDIA_MOUNT_FLAGS | MS_REMOUNT | 8) {
+                    eprintln!("MixOS: {name} remains read-only: {error}");
+                }
+                eprintln!("MixOS: mounted removable storage {name}");
+                mounted.insert(name, identity);
+            } else {
+                if os_media { unsafe { umount2(destination.as_ptr(), 2); } }
+                let _ = fs::remove_dir(target);
+                // A delayed device node or temporary I/O error must not blacklist
+                // a drive for its entire connection. OS media remain excluded.
+                let retry = (!os_media).then(|| std::time::Instant::now() + Duration::from_secs(10));
+                eprintln!("MixOS: removable storage {name}: {}", if os_media { "OS media excluded" } else { "mount failed; retrying" });
+                rejected.insert(name, (identity, retry));
+            }
+        }
+        let storage_attached = mounted.values().any(|path| is_otg_controller_path(path));
+        let connected = attached || storage_attached;
+        saw_attachment |= connected;
+        let status = if storage_attached { "USB STORAGE READY" }
+            else if attached && rejected.values().any(|(path, _)| is_otg_controller_path(path)) { "USB STORAGE UNAVAILABLE" }
+            else if connected { "USB CONNECTED" }
+            else if saw_attachment { "USB DISCONNECTED" }
+            else if host_error.is_some() { "USB HOST UNAVAILABLE" }
+            else { "" };
+        if status != reported_status && fs::write(mixos_j36::USB_HOST_STATUS, status).is_ok() {
+            reported_status = status;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    let _ = fs::remove_file("/usb-host-error");
+    let _ = fs::remove_file(mixos_j36::USB_HOST_STATUS);
+    if let Some(child) = mirror.as_mut() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // The role switch or shutdown releases the controller after the mounts close.
+    enter_pc
+}
+
+fn boot_option(option: &str) -> bool {
+    fs::read_to_string("/proc/cmdline").unwrap_or_default()
+        .split_whitespace().any(|word| word == option)
+}
+
+fn load_modules(directory: &str, best_effort: bool) -> io::Result<()> {
+    load_modules_for_role(directory, best_effort, boot_option("mixos.usb=peripheral"))
+}
+
+fn load_modules_for_role(directory: &str, best_effort: bool, peripheral: bool) -> io::Result<()> {
+    load_modules_with_gadget(directory, best_effort, peripheral, None)
+}
+
+fn load_modules_with_gadget(directory: &str, best_effort: bool, peripheral: bool, gadget_args: Option<&str>) -> io::Result<()> {
+    // Linux ARM EABI __NR_init_module.
+    const INIT_MODULE: c_long = 128;
+    let order = fs::read_to_string(Path::new(directory).join("load.order"))
+        .map_err(|e| io::Error::new(e.kind(), format!("{directory}/load.order: {e}")))?;
+    for line in order.lines().filter(|line| !line.is_empty()) {
+        if directory.starts_with("/usb/") || matches!(directory, "/gadget-modules" | "/debug-modules" | "/modules" | "/usb-phy-modules" | "/usb-pc-modules") {
+            check_power_transition()?;
+        }
+        let mut parts = line.splitn(2, ' ');
+        let name = parts.next().unwrap();
+        let args = parts.next().unwrap_or("");
+        let module = name.trim_end_matches(".ko").replace('-', "_");
+        if Path::new("/sys/module").join(module).exists() { continue; }
+        let args = if name == "j36_mt6592_usb_phy.ko" && peripheral {
+            "vbus=0 peripheral=1"
+        } else if name == "j36_mt6592_usb_phy.ko" {
+            "vbus=0"
+        } else if name == "mediatek.ko" {
+            if peripheral { "mixos_peripheral=1" } else { "mixos_peripheral=0" }
+        } else if name == "j36_mt6592_pmic.ko" {
+            // J36 Ultra has a dedicated DC inlet. OTG observations must
+            // never select a charging current or take ownership of D+/D-.
+            "dc_only=1 bc11=0 bc11_boot=0"
+        } else if matches!(name, "g_mass_storage.ko" | "g_acm_ms.ko") {
+            gadget_args.ok_or_else(|| io::Error::other("USB mass storage configuration is missing"))?
+        } else { args };
+        let args = CString::new(args).unwrap();
+        let bytes = match fs::read(Path::new(directory).join(name)) {
+            Ok(bytes) => bytes,
+            Err(error) if best_effort => { eprintln!("MixOS: module {name}: {error}"); continue; }
+            Err(e) => return Err(io::Error::new(e.kind(), format!("Reading {directory}/{name}: {e}"))),
+        };
+        let started = std::time::Instant::now();
+        eprintln!("MixOS: loading {name}");
+        let result = unsafe { syscall(INIT_MODULE, bytes.as_ptr(), bytes.len(), args.as_ptr()) };
+        let error = (result != 0).then(io::Error::last_os_error);
+        eprintln!("MixOS: {name} returned after {:?}", started.elapsed());
+        if let Some(error) = error {
+            if error.raw_os_error() == Some(17) { continue; }
+            eprintln!("MixOS: module {name}: {error}");
+            if !best_effort { return Err(io::Error::new(error.kind(), format!("Loading {name}: {error}"))); }
+        }
+    }
+    Ok(())
+}
+
+// Classify the whole disk behind a device or partition. MMC card type is
+// authoritative independently of the slot card-detect mechanism.
+fn media_kind(disk: &Path) -> Option<&'static str> {
+    let physical = disk.canonicalize().ok()?;
+    let whole = if disk.join("partition").exists() { physical.parent()? } else { &physical };
+    if whole.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.strip_prefix("usb").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+        })
+    }) {
+        return Some("USB");
+    }
+    if whole.components().any(|p| p.as_os_str() == "11230000.mmc") { return None; }
+    if fs::read_to_string(whole.join("device/type")).ok().as_deref().map(str::trim) == Some("SD") {
+        return Some("SD");
+    }
+    // This board describes only the removable MSDC1 controller. Use its
+    // verified ancestry when the card-type attribute is missing.
+    if whole.components().any(|part| part.as_os_str() == "11240000.mmc")
+        && !whole.file_name()?.to_string_lossy().contains("boot")
+        && !whole.file_name()?.to_string_lossy().contains("rpmb") {
+        return Some("SD");
+    }
+    None
+}
+
+// Raw MixOS images put ext4 directly on the media. Never grow a partition
+// or a disk with a partition table, even if it contains a copied dashboard.
+fn expandable_media_sectors(name: &str) -> Option<u64> {
+    let disk = Path::new("/sys/class/block").join(name);
+    if disk.join("partition").exists() || media_kind(&disk).is_none() {
+        return None;
+    }
+    for child in fs::read_dir(&disk).ok()? {
+        if child.ok()?.path().join("partition").exists() { return None; }
+    }
+    fs::read_to_string(disk.join("size")).ok()?.trim().parse().ok()
+}
+
+fn ext4_size(device: &str) -> io::Result<(u64, u64)> {
+    ext4_size_at(&fs::File::open(device)?, 0)
+}
+
+fn ext4_size_at(disk: &fs::File, offset: u64) -> io::Result<(u64, u64)> {
+    let mut superblock = [0u8; 1024];
+    disk.read_exact_at(&mut superblock, offset + 1024)?;
+    let u32_at = |offset: usize| u32::from_le_bytes(superblock[offset..offset + 4].try_into().unwrap());
+    let log_block_size = u32_at(24);
+    if superblock[56..58] != [0x53, 0xef] || log_block_size > 6 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid ext4 superblock"));
+    }
+    let mut blocks = u64::from(u32_at(4));
+    if u32_at(96) & 0x80 != 0 { // EXT4_FEATURE_INCOMPAT_64BIT
+        blocks |= u64::from(u32_at(0x150)) << 32;
+    }
+    Ok((blocks, 1024u64 << log_block_size))
+}
+
+// The kernel handles metadata placement and journaling through its ext4
+// online resize ioctl, avoiding a separate resize2fs binary in BOOTIMG.
+fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
+    let (blocks, block_size) = ext4_size(device)?;
+    let capacity = sectors.checked_mul(512).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "invalid media capacity")
+    })? / block_size;
+    if blocks >= capacity { return Ok(()); }
+
+    let root = fs::File::open(target)?;
+
+    let mut current = blocks;
+    // Keep each journaled transaction bounded and report actual progress.
+    // Resume from the on-disk size after an interrupted boot.
+    let step = (256 * 1024 * 1024 / block_size).max(1);
+    while current < capacity {
+        check_power_transition()?;
+        let next = current.saturating_add(step).min(capacity);
+        let message = format!("EXPANDING STORAGE {} / {} MiB",
+            next * block_size / 1048576, capacity * block_size / 1048576);
+        println!("MixOS: {message}");
+        if unsafe { ioctl(root.as_raw_fd(), EXT4_IOC_RESIZE_FS, &next as *const u64) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        root.sync_all()?;
+        current = ext4_size(device)?.0;
+        if current < next {
+            return Err(io::Error::other("ext4 resize did not reach the requested capacity"));
+        }
+    }
+    println!("MixOS: media expansion complete");
+    Ok(())
+}
+
+fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>) -> Result<(&'static str, String), String> {
+    if let Some(source) = mounted_source("/usb") {
+        if let Some(name) = source.strip_prefix("/dev/") {
+            if fs::read_to_string("/usb/mixos.marker").is_ok_and(|s| s.trim() == "MixOS J36 Ultra v1") {
+                if let Some(kind) = media_kind(&Path::new("/sys/class/block").join(name)) {
+                    return Ok((kind, name.to_owned()));
+                }
+            }
+        }
+    }
+    let mut devices: Vec<_> = match fs::read_dir("/sys/class/block") {
+        Ok(entries) => entries.flatten().filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with("sd") && !name.starts_with("mmcblk") { return None; }
+            let kind = media_kind(&entry.path())?;
+            let partition = entry.path().join("partition").exists();
+            Some((name, kind, partition))
+        }).collect(),
+        Err(error) => return Err(format!("BLOCK DEVICES: {error}")),
+    };
+    // Keep the root volume independent of OTG role changes when SD is available.
+    devices.sort_by_key(|(name, kind, partition)| (*kind != "SD", !*partition, name.clone()));
+    let mut failure = None;
+    for (name, kind, _) in devices {
+        if peripheral && kind != "SD" { continue; }
+        if kind == "SD" {
+            let disk = Path::new("/sys/class/block").join(&name);
+            if let Ok(physical) = disk.canonicalize() {
+                let whole = if disk.join("partition").exists() {
+                    physical.parent().unwrap_or(&physical)
+                } else {
+                    &physical
+                };
+                // Sequential dashboard and asset loading benefits from a
+                // larger read-ahead window on removable flash.
+                let _ = fs::write(whole.join("queue/read_ahead_kb"), "512");
+            }
+        }
+        let device = format!("/dev/{name}");
+        if let Some(splash) = splash { splash.update(7, "READING STORAGE"); }
+        if let Err(error) = ext4_size(&device) {
+            failure = Some(format!("{name}: {error}"));
+            continue;
+        }
+        if let Err(error) = mount_with_options(&device, "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_RDONLY, Some("noload")) {
+            failure = Some(format!("{name}: {error}"));
+            continue;
+        }
+        if fs::read_to_string("/usb/mixos.marker").ok().as_deref().map(str::trim) == Some("MixOS J36 Ultra v1")
+            && (Path::new(layout::path("/usb/system/bin/dashboard", "/usb/dashboard")).is_file()
+                || (Path::new(layout::DASHBOARD).is_file() && Path::new("/usb/system/apps").is_dir())) {
+            // Read-only discovery must never replay the journal before resume.
+            let snapshot = if kind == "SD" && !recover_crash { warm_boot::probe(&name) } else { None };
+            if unsafe { umount(b"/usb\0".as_ptr().cast()) } != 0 {
+                return Err(format!("{name}: cannot close discovery mount"));
+            }
+            if let Some((resume_device, offset)) = snapshot {
+                if let Some(splash) = splash { splash.update(7, "RESTORING SYSTEM"); }
+                if let Err(error) = warm_boot::resume(&resume_device, offset) { eprintln!("MixOS: resume: {error}"); }
+            }
+            mount_fs(&device, "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_RDONLY)
+                .map_err(|error| format!("{name}: {error}"))?;
+            println!("MixOS: dashboard on {kind} ({device})");
+            return Ok((kind, name));
+        }
+        failure = Some(format!("{name}: MIXOS FILES MISSING"));
+        unsafe { umount(b"/usb\0".as_ptr().cast()); }
+    }
+    Err(failure.unwrap_or_else(|| {
+        let hosts = fs::read_dir("/sys/class/mmc_host").map(|entries| entries.flatten().count()).unwrap_or(0);
+        if hosts == 0 { "SD CONTROLLER NOT READY".into() }
+        else if peripheral { "INSERT MIXOS SD CARD".into() }
+        else { "INSERT MIXOS SD OR USB MEDIA".into() }
+    }))
+}
+
+fn expand_dashboard(name: &str, retry: bool) -> io::Result<()> {
+    let marker = fs::read_to_string(layout::path("/usb/storage/expand", "/usb/mixos.expand")).unwrap_or_default();
+    if marker == "resize-failed-v1\n" && !retry {
+        return Err(io::Error::other("Previous expansion failed"));
+    }
+    if !matches!(marker.as_str(), "whole-disk-v1\n" | "expanding-v1\n" | "resize-failed-v1\n") { return Ok(()); }
+    let Some(sectors) = expandable_media_sectors(name) else { return Ok(()); };
+    write_expansion_marker("expanding-v1\n")?;
+    let result = expand_media(&format!("/dev/{name}"), "/usb", sectors);
+    write_expansion_marker(if result.is_ok() { "expanded-v1\n" }
+        else if shutting_down() { "expanding-v1\n" } else { "resize-failed-v1\n" })?;
+    result
+}
+
+fn write_expansion_marker(marker: &str) -> io::Result<()> {
+    fs::write(layout::path("/usb/storage/.expand.tmp", "/usb/.mixos.expand.tmp"), marker)?;
+    fs::File::open(layout::path("/usb/storage/.expand.tmp", "/usb/.mixos.expand.tmp"))?.sync_all()?;
+    fs::rename(layout::path("/usb/storage/.expand.tmp", "/usb/.mixos.expand.tmp"), layout::path("/usb/storage/expand", "/usb/mixos.expand"))?;
+    fs::File::open(Path::new(share_path()).parent().unwrap())?.sync_all()
+}
+
+use layout::share_image as share_path;
+// musl ARM statvfs has two unsigned longs followed by 64-bit counters.
+#[repr(C)]
+struct Space { block: c_ulong, fragment: c_ulong, blocks: u64, free: u64, available: u64, rest: [u64; 24] }
+fn share_capacity() -> io::Result<u64> {
+    let mut space: Space = unsafe { std::mem::zeroed() };
+    if unsafe { statvfs(b"/usb\0".as_ptr().cast(), (&mut space as *mut Space).cast()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(space.available.saturating_mul(space.fragment as u64) / 2 / 512 * 512)
+}
+
+const SHARE_LABEL: &[u8; 11] = b"VIRTUA     ";
+const MBR_DISK_SIGNATURE: u64 = 440;
+
+fn share_disk_signature(image: &fs::File) -> io::Result<u32> {
+    let mut bytes = [0; 4];
+    image.read_exact_at(&mut bytes, MBR_DISK_SIGNATURE)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn new_disk_signature() -> io::Result<u32> {
+    let mut random = fs::File::open("/dev/urandom")?;
+    loop {
+        let mut bytes = [0; 4];
+        random.read_exact(&mut bytes)?;
+        let signature = u32::from_le_bytes(bytes);
+        if signature != 0 { return Ok(signature); }
+    }
+}
+
+fn ensure_share_disk_signature(image: &fs::File) -> io::Result<()> {
+    if share_disk_signature(image)? == 0 {
+        image.write_all_at(&new_disk_signature()?.to_le_bytes(), MBR_DISK_SIGNATURE)?;
+        image.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn repairing_an_existing_share_changes_only_the_missing_signature() -> io::Result<()> {
+        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let path = std::env::temp_dir().join(format!("mixos-share-{}-{}", std::process::id(), timestamp.as_nanos()));
+        let image = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        fs::remove_file(path)?;
+        let mut original = [0xa5; 1024];
+        let signature = MBR_DISK_SIGNATURE as usize..MBR_DISK_SIGNATURE as usize + 4;
+        original[signature.clone()].fill(0);
+        image.write_all_at(&original, 0)?;
+
+        ensure_share_disk_signature(&image)?;
+        let written = share_disk_signature(&image)?;
+        assert_ne!(written, 0);
+        ensure_share_disk_signature(&image)?;
+        original[signature].copy_from_slice(&written.to_le_bytes());
+
+        let mut actual = [0; 1024];
+        image.read_exact_at(&mut actual, 0)?;
+        assert_eq!(actual, original);
+        Ok(())
+    }
+}
+
+// A partitioned FAT32 disk, with a 1 MiB aligned partition, mirrored FATs,
+// backup boot sector and FSInfo. The file is newly allocated and zeroed.
+fn format_share(file: &fs::File, bytes: u64) -> io::Result<()> {
+    const START: u32 = 2048;
+    const RESERVED: u32 = 32;
+    let total = u32::try_from(bytes / 512).map_err(|_| io::Error::other("FAT32 share exceeds 2 TiB"))?;
+    let sectors = total.checked_sub(START).ok_or_else(|| io::Error::other("Insufficient share space"))?;
+    let cluster = if sectors >= 67_108_864 { 64u32 } else if sectors >= 16_777_216 { 32 } else if sectors >= 1_048_576 { 8 } else { 1 };
+    let fat = ((u64::from(sectors.checked_sub(RESERVED).ok_or_else(|| io::Error::other("Insufficient share space"))?) / u64::from(cluster) + 2) * 4).div_ceil(512) as u32;
+    let clusters = sectors.checked_sub(RESERVED + 2 * fat).unwrap_or(0) / cluster;
+    if !(65525..0x0fff_fff5).contains(&clusters) { return Err(io::Error::other("Insufficient space for FAT32 share")); }
+    fn put16(b: &mut [u8], at: usize, v: u16) { b[at..at+2].copy_from_slice(&v.to_le_bytes()); }
+    fn put32(b: &mut [u8], at: usize, v: u32) { b[at..at+4].copy_from_slice(&v.to_le_bytes()); }
+    let signature = new_disk_signature()?;
+    let mut mbr = [0u8; 512];
+    put32(&mut mbr, MBR_DISK_SIGNATURE as usize, signature);
+    mbr[446..454].copy_from_slice(&[0,32,33,0,0x0c,0xfe,0xff,0xff]);
+    put32(&mut mbr,454,START); put32(&mut mbr,458,sectors);
+    mbr[510..].copy_from_slice(&[0x55,0xaa]);
+    file.write_all_at(&mbr,0)?;
+    let mut boot = [0u8;512];
+    boot[..11].copy_from_slice(b"\xeb\x58\x90MIXOS   ");
+    put16(&mut boot,11,512); boot[13]=cluster as u8; put16(&mut boot,14,RESERVED as u16);
+    boot[16]=2; boot[21]=0xf8; put16(&mut boot,24,63); put16(&mut boot,26,255);
+    put32(&mut boot,28,START); put32(&mut boot,32,sectors); put32(&mut boot,36,fat);
+    put32(&mut boot,44,2); put16(&mut boot,48,1); put16(&mut boot,50,6);
+    boot[64]=0x80; boot[66]=0x29; put32(&mut boot,67,signature);
+    boot[71..82].copy_from_slice(SHARE_LABEL); boot[82..90].copy_from_slice(b"FAT32   ");
+    boot[510..].copy_from_slice(&[0x55,0xaa]);
+    let base = u64::from(START)*512;
+    file.write_all_at(&boot,base)?; file.write_all_at(&boot,base+6*512)?;
+    let mut info=[0u8;512]; put32(&mut info,0,0x41615252); put32(&mut info,484,0x61417272);
+    put32(&mut info,488,clusters-4); put32(&mut info,492,6); put32(&mut info,508,0xaa550000);
+    file.write_all_at(&info,base+512)?; file.write_all_at(&info,base+7*512)?;
+    let mut first=[0u8;512]; put32(&mut first,0,0x0ffffff8); put32(&mut first,4,0xffffffff);
+    for cluster in 2..=5 { put32(&mut first,cluster*4,0x0fffffff); }
+    for start in [RESERVED,RESERVED+fat] { file.write_all_at(&first,base+u64::from(start)*512)?; }
+    let mut root=[0u8;512]; root[..11].copy_from_slice(SHARE_LABEL); root[11]=8; put16(&mut root,24,0x21);
+    let data = base+u64::from(RESERVED+fat*2)*512;
+    for (i,name) in [b"GAMES      ", b"MEDIA      ", b"DOWNLO~1   "].iter().enumerate() {
+        let mut offset = 32*(i+1);
+        if i == 2 {
+            // FAT needs a long-name entry for the nine-character directory.
+            let entry = &mut root[offset..offset+32];
+            entry[0] = 0x41;
+            entry[11] = 0x0f;
+            entry[13] = name.iter().fold(0u8, |sum, &byte| sum.rotate_right(1).wrapping_add(byte));
+            for (pos, unit) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().zip(
+                "downloads".encode_utf16().chain([0]).chain(std::iter::repeat(0xffff))) {
+                put16(entry, pos, unit);
+            }
+            offset += 32;
+        }
+        root[offset..offset+11].copy_from_slice(*name);
+        root[offset+11] = 0x10;
+        if i < 2 { root[offset+12] = 0x08; }
+        put16(&mut root,offset+16,0x21); put16(&mut root,offset+18,0x21); put16(&mut root,offset+24,0x21);
+        put16(&mut root,offset+26,(i+3) as u16);
+        let mut directory = vec![0u8; cluster as usize*512];
+        directory[..11].copy_from_slice(b".          ");
+        directory[11] = 0x10;
+        put16(&mut directory,16,0x21); put16(&mut directory,18,0x21); put16(&mut directory,24,0x21);
+        put16(&mut directory,26,(i+3) as u16);
+        directory[32..43].copy_from_slice(b"..         ");
+        directory[43] = 0x10;
+        put16(&mut directory,48,0x21); put16(&mut directory,50,0x21); put16(&mut directory,56,0x21);
+        file.write_all_at(&directory,data+u64::from(cluster)*512*(i+1) as u64)?;
+    }
+    file.write_all_at(&root,data)?;
+    Ok(())
+}
+
+fn prepare_share() -> io::Result<()> {
+    mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT)?;
+    if Path::new(share_path()).exists() {
+        let metadata = fs::symlink_metadata(share_path())?;
+        if !metadata.is_file() { return Err(io::Error::other("Invalid share image")); }
+        // Existing volumes keep their capacity and contents. Legacy 64 MiB
+        // shares are retained as a backup when a new partitioned disk is made.
+        let mut header = [0u8; 512];
+        fs::File::open(share_path())?.read_exact_at(&mut header, 0)?;
+        if matches!(header[450], 0x0b | 0x0c) && header[510..] == [0x55, 0xaa] {
+            let image = fs::OpenOptions::new().read(true).write(true).open(share_path())?;
+            rename_share(&image)?;
+            return ensure_share_disk_signature(&image);
+        }
+        if metadata.len() != 64*1024*1024 || Path::new(layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img")).exists() {
+            return Err(io::Error::other("Unrecognized share; back up before replacing"));
+        }
+    }
+    let temporary = layout::path("/usb/storage/.share.tmp", "/usb/.mixos-share.tmp");
+    match fs::remove_file(temporary) {
+        Ok(()) => {}, Err(error) if error.kind() == io::ErrorKind::NotFound => {}, Err(error) => return Err(error),
+    }
+    let bytes = share_capacity()?;
+    if !(36 * 1024 * 1024..=u64::from(u32::MAX) * 512).contains(&bytes) {
+        return Err(io::Error::other("Free space outside FAT32 share limits"));
+    }
+    let result = (|| {
+        let file = fs::OpenOptions::new().write(true).create_new(true).open(temporary)?;
+        // Reserve the entire backing file in ext4 unwritten extents, so host
+        // writes cannot run out of space. Report progress between allocations.
+
+        let mut reserved = 0u64;
+        while reserved < bytes {
+            check_storage_transition()?;
+            let length = (bytes - reserved).min(16 * 1024 * 1024);
+            let error = unsafe { posix_fallocate(file.as_raw_fd(), reserved as i64, length as i64) };
+            if error != 0 { return Err(io::Error::from_raw_os_error(error)); }
+            reserved += length;
+            if reserved % (256*1024*1024) == 0 || reserved == bytes {
+                eprintln!("MixOS: reserved {} / {} MiB for VIRTUA", reserved/1048576, bytes/1048576);
+            }
+        }
+        format_share(&file, bytes)?;
+        file.sync_all()?;
+        if Path::new(share_path()).exists() { fs::rename(share_path(),layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img"))?; }
+        if let Err(error) = fs::rename(temporary, share_path()) {
+            if Path::new(layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img")).exists() { let _ = fs::rename(layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img"), share_path()); }
+            return Err(error);
+        }
+        fs::File::open(Path::new(share_path()).parent().unwrap())?.sync_all()
+    })();
+    if result.is_err() { let _ = fs::remove_file(temporary); }
+    result
+}
+
+// Standard mode mounts the share locally for file management and downloads.
+// The gadget exclusively owns the FAT filesystem while it is exported.
+fn share_partition(image: &fs::File) -> io::Result<Option<(u64, u64)>> {
+    let mut header = [0u8;512];
+    image.read_exact_at(&mut header,0)?;
+    if header[510..] != [0x55,0xaa] {
+        return Err(io::Error::other("Invalid share signature"));
+    }
+    if !matches!(header[450], 0x0b | 0x0c) { return Ok(None); }
+    let offset = u64::from(u32::from_le_bytes(header[454..458].try_into().unwrap())) * 512;
+    let length = u64::from(u32::from_le_bytes(header[458..462].try_into().unwrap())) * 512;
+    if offset < 512 || length < 512 || offset + length > image.metadata()?.len() {
+        return Err(io::Error::other("Invalid FAT32 partition bounds"));
+    }
+    image.read_exact_at(&mut header, offset)?;
+    if header[510..] != [0x55,0xaa] || header[82..90] != *b"FAT32   " {
+        return Err(io::Error::other("Invalid FAT32 boot sector"));
+    }
+    Ok(Some((offset,length)))
+}
+
+// Rename an existing public volume in place while no gadget or loop mount owns
+// it. Follow the FAT root chain so labels survive ordinary host file activity.
+fn rename_share(image: &fs::File) -> io::Result<()> {
+    let (base, length) = share_partition(image)?.ok_or_else(|| io::Error::other("Expected FAT32 partition"))?;
+    let mut boot = [0u8; 512];
+    image.read_exact_at(&mut boot, base)?;
+    let u16_at = |offset: usize| u16::from_le_bytes(boot[offset..offset+2].try_into().unwrap());
+    let u32_at = |offset: usize| u32::from_le_bytes(boot[offset..offset+4].try_into().unwrap());
+    let sectors = u64::from(u32_at(32));
+    let reserved = u64::from(u16_at(14));
+    let fat = u64::from(u32_at(36));
+    let cluster_sectors = u64::from(boot[13]);
+    let backup = u64::from(u16_at(50));
+    let fat_count = u64::from(boot[16]);
+    let data_sector = reserved + fat_count * fat;
+    if u16_at(11) != 512 || !cluster_sectors.is_power_of_two() || cluster_sectors > 128
+        || reserved == 0 || fat == 0 || !(1..=2).contains(&fat_count)
+        || data_sector >= sectors || sectors > length / 512 {
+        return Err(io::Error::other("Invalid FAT32 geometry"));
+    }
+    let clusters = (sectors - data_sector) / cluster_sectors;
+    let mut cluster = u64::from(u32_at(44));
+    let active_fat = if u16_at(40) & 0x80 != 0 { u64::from(u16_at(40) & 0xf) } else { 0 };
+    if active_fat >= fat_count { return Err(io::Error::other("Invalid active FAT")); }
+    let fat_base = base + (reserved + active_fat * fat) * 512;
+    let mut visited = std::collections::BTreeSet::new();
+    let mut entry = [0u8; 32];
+    let mut free = None;
+    let mut label = None;
+    'root: while (2..clusters+2).contains(&cluster) && visited.insert(cluster) {
+        let start = base + (data_sector + (cluster - 2) * cluster_sectors) * 512;
+        for offset in (start..start + cluster_sectors * 512).step_by(32) {
+            image.read_exact_at(&mut entry, offset)?;
+            if entry[0] == 0 || entry[0] == 0xe5 {
+                free.get_or_insert(offset);
+                if entry[0] == 0 { break 'root; }
+            } else if entry[11] == 8 {
+                label = Some(offset);
+                break 'root;
+            }
+        }
+        let mut next = [0u8; 4];
+        if cluster * 4 + 4 > fat * 512 { return Err(io::Error::other("Invalid FAT root chain")); }
+        image.read_exact_at(&mut next, fat_base + cluster * 4)?;
+        cluster = u64::from(u32::from_le_bytes(next) & 0x0fff_ffff);
+        if cluster >= 0x0fff_fff8 { break; }
+    }
+    let mut changed = false;
+    if let Some(offset) = label {
+        if &entry[..11] != SHARE_LABEL { image.write_all_at(SHARE_LABEL, offset)?; changed = true; }
+    } else if let Some(offset) = free {
+        entry.fill(0);
+        entry[..11].copy_from_slice(SHARE_LABEL);
+        entry[11] = 8;
+        entry[24..26].copy_from_slice(&0x21u16.to_le_bytes());
+        image.write_all_at(&entry, offset)?;
+        changed = true;
+    }
+    if backup > 0 && backup < reserved {
+        let mut sector = [0u8; 512];
+        image.read_exact_at(&mut sector, base + backup * 512)?;
+        if sector[510..] == [0x55, 0xaa] && sector[82..90] == *b"FAT32   " && &sector[71..82] != SHARE_LABEL {
+            image.write_all_at(SHARE_LABEL, base + backup * 512 + 71)?;
+            changed = true;
+        }
+    }
+    if &boot[71..82] != SHARE_LABEL { image.write_all_at(SHARE_LABEL, base + 71)?; changed = true; }
+    if changed { image.sync_all()?; }
+    Ok(())
+}
+
+// Apply browser mount restrictions before publishing the mount to every live
+// application namespace. Games on the original VIRTUA mount remain executable.
+fn publish_downloads() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::FromRawFd;
+        const OPEN_TREE: c_long = 428;
+        const MOVE_MOUNT: c_long = 429;
+        const MOUNT_SETATTR: c_long = 442;
+        const AT_FDCWD: c_int = -100;
+        let target = CString::new(BROWSER_DOWNLOADS).unwrap();
+        let fd = unsafe { syscall(OPEN_TREE, AT_FDCWD, b"/share/downloads\0".as_ptr(), 0x80001u32) }; // CLOEXEC | CLONE
+        if fd < 0 { return Err(io::Error::last_os_error()); }
+        let tree = unsafe { fs::File::from_raw_fd(fd as c_int) };
+        let attrs = [2u64 | 4 | 8, 0, 0, 0]; // NOSUID | NODEV | NOEXEC, clear, propagation, userns
+        if unsafe { syscall(MOUNT_SETATTR, tree.as_raw_fd(), b"\0".as_ptr(), 0x1000u32,
+                            attrs.as_ptr(), std::mem::size_of_val(&attrs)) } < 0 ||
+           unsafe { syscall(MOVE_MOUNT, tree.as_raw_fd(), b"\0".as_ptr(), AT_FDCWD,
+                            target.as_ptr(), 4u32) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err(io::Error::other("Linux mount namespace required"))
+}
+
+// Configure the extent and AUTOCLEAR atomically. Storage hotplug and internal
+// settings can both ask for a loop device during the same boot.
+fn attach_loop(image: &fs::File, partition: Option<(u64, u64)>) -> io::Result<(String, fs::File)> {
+    #[repr(C)]
+    struct LoopConfig { fd: u32, block_size: u32, info: [u64; 29], reserved: [u64; 8] }
+    let mut config = LoopConfig { fd: image.as_raw_fd() as u32, block_size: 0, info: [0; 29], reserved: [0; 8] };
+    if let Some((offset, length)) = partition { config.info[3] = offset; config.info[4] = length; }
+    config.info[6] = 4u64 << 32; // lo_flags at byte 52 on little-endian ARM
+    let control = fs::OpenOptions::new().read(true).write(true).open("/dev/loop-control")?;
+    for _ in 0..8 {
+        let number = unsafe { ioctl(control.as_raw_fd(), 0x4c82u32 as c_ulong) };
+        if number < 0 { return Err(io::Error::last_os_error()); }
+        let path = format!("/dev/loop{number}");
+        let device = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        if unsafe { ioctl(device.as_raw_fd(), 0x4c0au32 as c_ulong, &config) } == 0 { return Ok((path, device)); }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(16) { return Err(error); } // EBUSY
+    }
+    Err(io::Error::new(io::ErrorKind::WouldBlock, "loop devices busy"))
+}
+
+fn mount_local_share() -> io::Result<fs::File> {
+    let image = fs::OpenOptions::new().read(true).write(true).open(share_path())?;
+    let (path, device) = attach_loop(&image, share_partition(&image)?)?;
+    if let Err(error) = mount_with_options(&path, "/share", "vfat", MEDIA_MOUNT_FLAGS,
+        Some("gid=65534,dmask=0002,fmask=0002,utf8=1")) {
+        unsafe { ioctl(device.as_raw_fd(), 0x4c01u32 as c_ulong); }
+        return Err(error);
+    }
+    // The local mount has exclusive ownership of the backing image.
+    // Preserve existing files and only create missing public directories.
+    for dir in ["/share/games", "/share/media", "/share/downloads"] {
+        if let Err(error) = fs::create_dir_all(dir) {
+            eprintln!("MixOS: share directory {dir}: {error}");
+        }
+    }
+    if let Err(error) = publish_downloads() {
+        eprintln!("MixOS: publish browser downloads: {error}");
+    }
+    let _ = fs::write("/storage-local", "1");
+    Ok(device)
+}
+
+// The SD remains mounted while the USB controller changes ownership.
+fn detach_share(local: &mut Option<fs::File>) -> io::Result<()> {
+    if let Some(device) = local.as_ref() {
+        if unsafe { umount(b"/opt/mixos/volumes/downloads\0".as_ptr().cast()) } != 0 {
+            let error = io::Error::last_os_error();
+            if !matches!(error.raw_os_error(), Some(2 | 22)) { return Err(error); }
+        }
+        if unsafe { umount(b"/share\0".as_ptr().cast()) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(22) { return Err(error); }
+        }
+        let _ = fs::remove_file("/storage-local");
+        if unsafe { ioctl(device.as_raw_fd(), 0x4c01u32 as c_ulong) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(6) { return Err(error); }
+        }
+        *local = None;
+    }
+    Ok(())
+}
+
+fn active_gadget() -> Option<&'static str> {
+    ["g_mass_storage","g_acm_ms"].into_iter().find(|name| Path::new("/sys/module").join(name).is_dir())
+}
+
+fn stop_gadget() -> io::Result<()> {
+    if let Some(name) = active_gadget() {
+        let name = CString::new(name).unwrap();
+        if unsafe { syscall(129 as c_long, name.as_ptr(), 0x800 as c_int) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let _ = fs::remove_file("/storage-exported");
+    let _ = fs::remove_file("/storage-ejected");
+    Ok(())
+}
+
+const MUSB_ROLE: &str = "/sys/module/mediatek/parameters/mixos_peripheral";
+const USB_PHY_PARAMS: &str = "/sys/module/j36_mt6592_usb_phy/parameters";
+const USB_HOST_ID: &str = "/sys/bus/platform/devices/11210800.usb-phy/otg_host";
+const USB_EXTERNAL_VBUS: &str = "/sys/bus/platform/devices/11210800.usb-phy/external_vbus";
+static USB_ROLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsbRole { Peripheral, Host }
+
+fn usb_host_requested() -> io::Result<bool> {
+    if boot_option("mixos.usb=novbus") { return Ok(true); }
+    if !Path::new(USB_PHY_PARAMS).is_dir() {
+        load_modules_for_role("/usb-phy-modules", false, false)?;
+    }
+    let id = fs::read_to_string(USB_HOST_ID)
+        .map_err(|error| io::Error::other(format!("Cannot read OTG ID: {error}")))?;
+    match id.trim() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(io::Error::other("Invalid OTG ID state")),
+    }
+}
+
+fn unbind_usb() -> io::Result<()> {
+    let driver = Path::new(MUSB_DRIVER);
+    if driver.join(MUSB_DEVICE).exists() { fs::write(driver.join("unbind"), MUSB_DEVICE)?; }
+    Ok(())
+}
+
+fn park_usb_controller() -> io::Result<bool> {
+    let _guard = USB_ROLE_LOCK.lock().map_err(|_| io::Error::other("USB role lock unavailable"))?;
+    check_storage_transition()?;
+    if usb_device_attached() { return Ok(false); }
+    unbind_usb()?;
+    Ok(true)
+}
+
+fn switch_usb(role: UsbRole) -> io::Result<()> {
+    let _guard = USB_ROLE_LOCK.lock().map_err(|_| io::Error::other("USB role lock unavailable"))?;
+    check_storage_transition()?;
+    let peripheral = role == UsbRole::Peripheral;
+    let mode = if peripheral { "1" } else { "0" };
+    let supply = if !peripheral && !boot_option("mixos.usb=novbus") { "1" } else { "0" };
+    let driver = Path::new(MUSB_DRIVER);
+    let phy = Path::new(USB_PHY_PARAMS);
+    load_modules_for_role("/usb-phy-modules", false, peripheral)?;
+    // Loading the module only registers its driver. A previously failed probe
+    // can leave the PHY device unbound, preventing the controller from probing.
+    ensure_bound(Path::new(PHY_DRIVER), PHY_DEVICE)?;
+    let configured = driver.join(MUSB_DEVICE).exists()
+        && fs::read_to_string(MUSB_ROLE).is_ok_and(|v| v.trim() == mode)
+        && fs::read_to_string(phy.join("vbus")).is_ok_and(|v| v.trim() == supply)
+        && fs::read_to_string(phy.join("peripheral")).is_ok_and(|v|
+            if peripheral { matches!(v.trim(), "Y" | "1") } else { matches!(v.trim(), "N" | "0") });
+    if !configured {
+        // power_off cancels role polling before the new supply policy is set.
+        unbind_usb()?;
+        check_storage_transition()?;
+        fs::write(phy.join("peripheral"), mode)?;
+        fs::write(phy.join("vbus"), supply)?;
+        if Path::new(MUSB_ROLE).exists() { fs::write(MUSB_ROLE, mode)?; }
+    }
+    load_modules_for_role("/usb-pc-modules", false, peripheral)?;
+    if Path::new("/sys/bus/platform/devices/usb-transceiver").is_dir() {
+        ensure_bound(Path::new("/sys/bus/platform/drivers/usb_phy_generic"), "usb-transceiver")?;
+    }
+    ensure_bound(driver, MUSB_DEVICE)?;
+    if !peripheral {
+        // A missing optional HID or filesystem module must not block the root hub.
+        load_modules_for_role("/modules", true, false)?;
+    }
+    // The glue's probe registers a child platform device. Its UDC or root
+    // hub can appear later, including after deferred probe. Keep it bound.
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        check_storage_transition()?;
+        let ready = if peripheral { validate_peripheral() }
+            else if usb_host_ready() { Ok(()) }
+            else { Err(io::Error::other("USB host controller unavailable")) };
+        if ready.is_ok() { return ready; }
+        if std::time::Instant::now() >= deadline {
+            if (peripheral && otg_udc().is_err()) || (!peripheral && !usb_host_ready()) {
+                let child = controller_child()?;
+                match fs::symlink_metadata(child.join("driver")) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        check_storage_transition()?;
+                        let name = child.file_name().expect("child directory entry");
+                        // Binding this specific child also returns the probe errno.
+                        // A bound parent otherwise makes every retry wait on the same missing UDC.
+                        fs::write("/sys/bus/platform/drivers/musb-hdrc/bind", name.as_encoded_bytes())
+                            .map_err(|e| io::Error::new(e.kind(), format!("Binding {}: {e}", name.to_string_lossy())))?;
+                        return if peripheral { validate_peripheral() } else if usb_host_ready() { Ok(()) } else { ready };
+                    }
+                    Err(error) => return Err(error),
+                    Ok(_) => {}
+                }
+            }
+            return ready;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn usb_host_ready() -> bool {
+    fs::read_to_string(MUSB_ROLE).is_ok_and(|value| value.trim() == "0") &&
+        fs::read_dir("/sys/bus/usb/devices").is_ok_and(|entries| entries.flatten().any(|entry| {
+            entry.file_name().to_string_lossy().starts_with("usb") &&
+                entry.path().canonicalize().is_ok_and(|path| is_otg_controller_path(&path))
+        }))
+}
+
+fn usb_device_attached() -> bool {
+    fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten().any(|entry| {
+        !entry.file_name().to_string_lossy().starts_with("usb") && entry.path().join("idVendor").is_file() &&
+            entry.path().canonicalize().is_ok_and(|path| is_otg_controller_path(&path))
+    })
+}
+
+// Start USB graphics only for an attached DisplayLink device. A root hub
+// alone is not a display and must not start another framebuffer owner.
+fn usb_display_attached() -> bool {
+    fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten().any(|entry| {
+        fs::read_to_string(entry.path().join("idVendor")).is_ok_and(|v| v.trim().eq_ignore_ascii_case("17e9")) &&
+            entry.path().canonicalize().is_ok_and(|path| is_otg_controller_path(&path))
+    })
+}
+
+fn usb_storage_ready() -> bool {
+    usb_host_ready() && Path::new("/sys/bus/usb/drivers/usb-storage").exists()
+        && Path::new("/sys/bus/scsi/drivers/sd").exists()
+}
+
+fn validate_peripheral() -> io::Result<()> {
+    if fs::read_to_string(MUSB_ROLE)?.trim() != "1" {
+        return Err(io::Error::other("USB device controller unavailable"));
+    }
+    otg_udc()?;
+    if fs::read_to_string("/sys/class/power_supply/usb/vbus_sourcing")?.trim() != "0" {
+        return Err(io::Error::other("USB VBUS is not confirmed off"));
+    }
+    Ok(())
+}
+
+// Linux can keep g_mass_storage registered after its first probe fails.
+// Reprobe only a positively identified, unbound gadget. The bus serializes
+// the probe against driver binding and leaves an existing driver in place.
+fn unbound_otg_gadget() -> Option<std::path::PathBuf> {
+    let udc = otg_udc().ok()?;
+    if !fs::read_to_string(udc.join("function")).ok()?.trim().is_empty() { return None; }
+    let gadget = udc.join("gadget").canonicalize().ok()?;
+    if !is_otg_controller_path(&gadget) { return None; }
+    match fs::symlink_metadata(gadget.join("driver")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(gadget),
+        _ => None,
+    }
+}
+
+enum PcDetection {
+    Releasing,
+    Switching(std::time::Instant),
+    Listening(std::time::Instant),
+}
+
+impl PcDetection {
+    fn result(&mut self, now: std::time::Instant, can_bind: bool, exported: bool, data_link: bool) -> Option<bool> {
+        if exported && data_link { return Some(true); }
+        if exported && !matches!(self, Self::Listening(_)) {
+            *self = Self::Listening(now + Duration::from_secs(8));
+        } else if can_bind && matches!(self, Self::Releasing) {
+            *self = Self::Switching(now + Duration::from_secs(12));
+        }
+        let deadline = match *self {
+            Self::Releasing => return None,
+            Self::Switching(at) | Self::Listening(at) => at,
+        };
+        (now >= deadline).then_some(false)
+    }
+}
+
+#[cfg(test)]
+mod pc_detection_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn data_link_confirms_only_the_exported_disk() {
+        let now = Instant::now();
+        let mut probe = PcDetection::Releasing;
+        assert_eq!(probe.result(now, false, false, true), None);
+        let released = now + Duration::from_secs(40);
+        assert_eq!(probe.result(released, true, false, false), None);
+        assert_eq!(probe.result(released, true, true, true), Some(true));
+    }
+
+    #[test]
+    fn charger_and_failed_bind_return_to_standard() {
+        let now = Instant::now();
+        let mut probe = PcDetection::Releasing;
+        assert_eq!(probe.result(now, true, false, false), None);
+        assert_eq!(probe.result(now + Duration::from_secs(12), true, false, false), Some(false));
+        let mut probe = PcDetection::Releasing;
+        let bound = now + Duration::from_secs(10);
+        assert_eq!(probe.result(bound, true, true, false), None);
+        assert_eq!(probe.result(bound + Duration::from_secs(7), true, true, false), None);
+        assert_eq!(probe.result(bound + Duration::from_secs(8), true, true, false), Some(false));
+    }
+}
+
+fn pc_has_data_link() -> bool {
+    otg_udc().and_then(|udc| fs::read_to_string(udc.join("current_speed")))
+        .is_ok_and(|value| matches!(value.trim(), "full-speed" | "high-speed"))
+}
+
+fn monitor_gadget_connection() {
+    thread::spawn(|| {
+        let mut last_status = String::new();
+        let mut link_seen = false;
+        let mut reported = "";
+        loop {
+            if check_storage_transition().is_err() {
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            let mut status = "";
+            if fs::read_to_string("/storage-mode").is_ok_and(|mode| mode.trim() == "pc") {
+                let exported = Path::new("/storage-exported").exists();
+                let udc = otg_udc().ok();
+                let state = udc.as_ref().and_then(|udc| fs::read_to_string(udc.join("state")).ok()).unwrap_or_default();
+                let speed = udc.as_ref().and_then(|udc| fs::read_to_string(udc.join("current_speed")).ok()).unwrap_or_default();
+                let vbus = fs::read_to_string("/sys/class/power_supply/usb/otg_vbus_present").unwrap_or_default();
+                let error = fs::read_to_string("/storage-error").unwrap_or_default();
+                // A bus reset can temporarily remove the USB configuration.
+                // The UDC clears speed when the old data link is retired.
+                let has_link = exported && matches!(speed.trim(), "full-speed" | "high-speed");
+                link_seen |= has_link;
+                if exported && state.trim() == "configured" {
+                    status = "USB CONNECTED";
+                } else if !exported && !error.trim().is_empty() {
+                    status = "VIRTUA EXPORT FAILED";
+                } else if has_link && reported == "USB CONNECTED" {
+                    status = reported;
+                } else if link_seen && (!exported || udc.is_none() || state.trim() == "not attached") {
+                    status = "USB DISCONNECTED";
+                }
+                let log_status = format!("VIRTUA exported: {exported}\nOTG VBUS: {}\nUSB state: {}\nUSB speed: {}\n{}\n", vbus.trim(), state.trim(), speed.trim(), error.trim());
+                if log_status != last_status {
+                    let log = layout::path("/usb/config/pc-mode.log", "/usb/mixos.pc-mode.log");
+                    if fs::write(log, &log_status).is_ok() { last_status = log_status; }
+                }
+            } else {
+                link_seen = false;
+                last_status.clear();
+            }
+            if status != reported && fs::write(mixos_j36::USB_PC_STATUS, status).is_ok() {
+                reported = status;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+// Linux 6.12 registers each mass-storage LUN beneath the gadget device.
+// The UDC class node and gadget.N are children of the same controller.
+fn gadget_lun() -> io::Result<std::path::PathBuf> {
+    for udc in fs::read_dir("/sys/class/udc")?.flatten() {
+        let Ok(path) = udc.path().canonicalize() else { continue; };
+        if !is_otg_controller_path(&path) { continue; }
+        // Depending on the UDC registration path, the gadget is exposed
+        // through a symlink or a sibling device under the controller.
+        for base in [udc.path(), udc.path().join("device")] {
+            let file = base.join("gadget/lun0/file");
+            if file.is_file() { return Ok(file); }
+        }
+        for parent in path.ancestors().take_while(|p| is_otg_controller_path(p)) {
+            let file = parent.join("lun0/file");
+            if file.is_file() { return Ok(file); }
+            for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name == "gadget" || name.to_string_lossy().starts_with("gadget.") {
+                    let file = entry.path().join("lun0/file");
+                    if file.is_file() { return Ok(file); }
+                }
+            }
+        }
+    }
+    Err(io::Error::other("USB mass-storage LUN unavailable"))
+}
+
+fn wait_for_stage(marker: &str) -> io::Result<()> {
+    while !Path::new(marker).exists() {
+        check_storage_transition()?;
+        thread::sleep(Duration::from_millis(50));
+    }
+    check_storage_transition()
+}
+
+fn gadget_marker() -> &'static str {
+    layout::path("/usb/config/storage-export-pending", "/usb/mixos.storage-export-pending")
+}
+
+fn mark_gadget_active() -> io::Result<()> {
+    let marker = gadget_marker();
+    fs::write(marker, "USB export active\n")?;
+    fs::File::open(marker)?.sync_all()?;
+    fs::File::open(Path::new(marker).parent().unwrap())?.sync_all()
+}
+
+fn clear_gadget_marker() {
+    if fs::remove_file(gadget_marker()).is_ok() {
+        if let Ok(dir) = fs::File::open(Path::new(gadget_marker()).parent().unwrap()) {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
+// PC mode needs the public disk image, but does not need a loop device or
+// a local VFAT mount. Check for leftover loop users before modifying/exporting.
+fn ensure_share_unmounted() -> io::Result<()> {
+    for entry in fs::read_dir("/sys/block")?.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("loop") { continue; }
+        let backing = entry.path().join("loop/backing_file");
+        match fs::read_to_string(backing) {
+            Ok(value) if value.trim() == share_path() => {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "VIRTUA loop device still in use"));
+            }
+            Ok(_) => {},
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn prepare_storage_image(device_name: &str, retry: bool) -> io::Result<()> {
+    ensure_share_unmounted()?;
+    mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT)?;
+    let existing = fs::File::open(share_path()).ok()
+        .is_some_and(|file| matches!(share_partition(&file), Ok(Some(_))));
+    if !existing {
+
+        expand_dashboard(device_name, retry)?;
+    }
+    check_storage_transition()?;
+    prepare_share()?;
+    check_storage_transition()
+}
+
+fn prepare_local_storage(device_name: &str, retry: bool) -> io::Result<fs::File> {
+    prepare_storage_image(device_name, retry)?;
+    mount_local_share()
+}
+
+// The gadget owns the backing file until composite unregistration completes.
+// Never eject or rewrite a live LUN from sysfs while host I/O is outstanding.
+fn stop_share() -> io::Result<()> {
+    stop_gadget()?;
+    if Path::new(share_path()).exists() { fs::File::open(share_path())?.sync_all()?; }
+    clear_gadget_marker();
+    Ok(())
+}
+
+fn check_storage_transition() -> io::Result<()> {
+    check_power_transition()?;
+    if Path::new("/storage-cancel").exists() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "Storage mode changed"));
+    }
+    Ok(())
+}
+
+struct DebugBridge(std::process::Child);
+impl DebugBridge {
+    fn maintain(service: &mut Option<Self>, flash: bool) -> io::Result<()> {
+        if let Some(bridge) = service {
+            if bridge.0.try_wait()?.is_none() { return Ok(()); }
+            *service = None;
+        }
+        let mut command = Command::new("/opt/mixos/bin/usb-debug");
+        if flash { command.arg("--flash"); }
+        let child = match command.spawn() {
+            Err(e) if !flash && e.kind() == io::ErrorKind::NotFound => Command::new("/usb/system/bin/usb-debug").spawn()?,
+            result => result?,
+        };
+        *service = Some(Self(child));
+        let _ = fs::write(layout::DEBUG_RUNNING, "1");
+        Ok(())
+    }
+}
+impl Drop for DebugBridge {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = fs::remove_file(layout::DEBUG_RUNNING);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StorageSession { Standard, Pc, Debug }
+
+impl StorageSession {
+    fn select(pc: bool, debug: bool) -> Self {
+        if !pc { Self::Standard } else if debug { Self::Debug } else { Self::Pc }
+    }
+
+    fn publish(self) -> io::Result<()> {
+        if self == Self::Debug {
+            fs::write(layout::DEBUG_SELECTED, "1")?;
+        } else if Path::new(layout::DEBUG_SELECTED).exists() {
+            fs::remove_file(layout::DEBUG_SELECTED)?;
+        }
+        fs::write("/storage-mode", if self == Self::Standard { "standard" } else { "pc" })
+    }
+
+    fn request(self, debug: &mut bool) -> Option<Self> {
+        fs::rename(layout::MODE_REQUEST, "/storage-mode-processing").ok()?;
+        let value = fs::read_to_string("/storage-mode-processing").unwrap_or_default();
+        let _ = fs::remove_file("/storage-mode-processing");
+        let pc = match value.trim() {
+            "standard" => false,
+            "pc" => true,
+            "debug-on" => { *debug = true; true }
+            "debug-off" => { *debug = false; self != Self::Standard }
+            _ => return None,
+        };
+        if *debug || value.trim() == "debug-off" {
+            let _ = fs::write(DEBUG_PREFERENCE_PENDING, if !*debug { "off" } else if pc { "pc" } else { "standard" });
+        }
+        let target = Self::select(pc, *debug);
+        let _ = target.publish();
+        Some(target)
+    }
+}
+
+const DEBUG_PREFERENCE_PENDING: &str = "/run/mixos-debug.pending";
+
+fn save_debug_preference() -> io::Result<()> {
+    if !layout::preferences_ready() || !Path::new(DEBUG_PREFERENCE_PENDING).exists() { return Ok(()); }
+    let marker = Path::new(layout::debug_marker());
+    let preference = fs::read_to_string(DEBUG_PREFERENCE_PENDING)?;
+    if preference == "off" {
+        if marker.try_exists()? { fs::remove_file(marker)?; }
+    } else {
+        let tmp = marker.with_extension("new");
+        fs::write(&tmp, preference)?;
+        fs::File::open(&tmp)?.sync_all()?;
+        fs::rename(tmp, marker)?;
+    }
+    fs::File::open(marker.parent().unwrap())?.sync_all()?;
+    fs::remove_file(DEBUG_PREFERENCE_PENDING)
+}
+
+fn reprobe_otg_gadget() -> io::Result<()> {
+    if let Some(gadget) = unbound_otg_gadget() {
+        if let Some(name) = gadget.file_name() {
+            fs::write("/sys/bus/gadget/drivers_probe", name.as_encoded_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+fn board_usb_serial() -> Option<String> {
+    for entry in fs::read_dir("/sys/class/block").ok()?.flatten() {
+        let device = entry.path().join("device");
+        if !fs::read_to_string(device.join("type")).is_ok_and(|kind| kind.trim() == "MMC") { continue; }
+        if let Ok(cid) = fs::read_to_string(device.join("cid")) {
+            let cid = cid.trim();
+            if cid.len()==32 && cid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                // Manufacturer and product serial from the soldered eMMC CID.
+                return Some(format!("VJ36{}{}", &cid[..2], &cid[20..28]).to_ascii_uppercase());
+            }
+        }
+    }
+    None
+}
+
+fn reader_options(debug: bool) -> String {
+    let mut args = format!("removable=1 luns=1 ro=0 stall=0 iProduct={}", if debug { "MixOS-Debug" } else { "VIRTUA" });
+    let serial = board_usb_serial();
+    if let Some(id) = serial.as_ref() {
+        let _ = fs::create_dir_all("/run/j36").and_then(|_| fs::write("/run/j36/usb-serial",id));
+    }
+    let disk = if debug { None } else { fs::File::open(share_path()).ok()
+        .and_then(|file| share_disk_signature(&file).ok()).filter(|id| *id!=0).map(|id| format!("0000{id:08X}")) };
+    if let Some(id) = disk.or(serial) { args.push_str(" iSerialNumber="); args.push_str(&id); }
+    args
+}
+
+fn arm_pc_reader() -> io::Result<()> {
+    check_storage_transition()?;
+    if active_gadget()==Some("g_acm_ms") && !pc_has_data_link() { stop_gadget()?; }
+    validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
+    if active_gadget().is_none() {
+        load_modules_with_gadget("/gadget-modules", false, true, Some(&reader_options(false)))?;
+    }
+    reprobe_otg_gadget()
+}
+
+fn arm_debug_gadget() -> io::Result<()> {
+    check_storage_transition()?;
+    if active_gadget() == Some("g_mass_storage") {
+        // Changing USB descriptors disconnects a configured host's filesystem.
+        if pc_has_data_link() && gadget_lun().is_ok_and(|lun| fs::read_to_string(lun).is_ok_and(|value| !value.trim().is_empty())) {
+            if !Path::new(layout::DEBUG_RECONNECT).exists() { fs::write(layout::DEBUG_RECONNECT, "1")?; }
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Eject VIRTUA and reconnect USB"));
+        }
+        stop_share()?;
+    }
+    if validate_peripheral().is_err() { switch_usb(UsbRole::Peripheral)?; }
+    if active_gadget().is_none() {
+        // Enumerate the debug TTY even if the public disk is absent or busy.
+        load_modules_with_gadget("/debug-modules", false, true,
+            Some(&reader_options(true)))?;
+    }
+    reprobe_otg_gadget()?;
+    if !Path::new("/dev/ttyGS0").exists() {
+        return Err(io::Error::other("USB debug serial port unavailable"));
+    }
+    Ok(())
+}
+
+// The flash Dashboard can serve diagnostics while PID 1 looks for the app
+// card. Only the SD-backed session may open a public disk image.
+fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>, pc: bool) -> Option<(StorageSession, bool)> {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let mut selected = StorageSession::select(pc, false);
+    let mut debug = false;
+    let mut chosen = false;
+    let mut restore = true;
+    let mut bridge = None;
+    let host_stop = Arc::new(AtomicBool::new(false));
+    let mut host: Option<thread::JoinHandle<bool>> = None;
+    let mut automatic: Option<PcDetection> = None;
+    let mut wait_for_unplug = false;
+    let _ = fs::write("/usb-hardware-ready", "1");
+    let _ = selected.publish();
+    while !stop.load(Ordering::Acquire) && !shutting_down() {
+        if let Some(target) = selected.request(&mut debug) {
+            selected = target;
+            chosen = true;
+            restore = false;
+            automatic = None;
+            wait_for_unplug = selected == StorageSession::Standard;
+        } else if restore && layout::preferences_ready() {
+            restore = false;
+            if let Ok(saved) = fs::read_to_string(layout::debug_marker()) {
+                debug = true;
+                selected = StorageSession::select(pc || saved.trim() == "pc", true);
+                chosen = true;
+                let _ = selected.publish();
+            }
+        }
+        let _ = save_debug_preference();
+        if selected != StorageSession::Standard { host_stop.store(true, Ordering::Release); }
+        if host.as_ref().is_some_and(|worker| worker.is_finished()) {
+            if host.take().unwrap().join().unwrap_or(false) && selected == StorageSession::Standard && !wait_for_unplug {
+                selected = StorageSession::select(true, debug);
+                automatic = Some(PcDetection::Releasing);
+            }
+        }
+        if host.is_none() {
+            let result = (|| -> io::Result<()> {
+                match selected {
+                    StorageSession::Standard => {
+                        drop(bridge.take());
+                        stop_gadget()?;
+                        host_stop.store(false, Ordering::Release);
+                        let cancel = host_stop.clone();
+                        host = Some(thread::spawn(move || removable_storage(None, cancel, false, wait_for_unplug)));
+                        wait_for_unplug = false;
+                    }
+                    StorageSession::Debug => {
+                        arm_debug_gadget()?;
+                        DebugBridge::maintain(&mut bridge, true)?;
+                    }
+                    StorageSession::Pc => {
+                        drop(bridge.take());
+                        arm_pc_reader()?;
+                    }
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => { let _ = fs::remove_file("/storage-error"); }
+                Err(error) => { let _ = fs::write("/storage-error", error.to_string()); }
+            }
+            if let Some(probe) = &mut automatic {
+                let presented = gadget_lun().is_ok();
+                if let Some(connected) = probe.result(std::time::Instant::now(), true, presented, presented && pc_has_data_link()) {
+                    automatic = None;
+                    if connected { chosen = true; }
+                    else { selected = StorageSession::Standard; wait_for_unplug = true; }
+                    let _ = selected.publish();
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    host_stop.store(true, Ordering::Release);
+    if let Some(worker) = host { let _ = worker.join(); }
+    drop(bridge);
+    chosen.then_some((selected, debug))
+}
+
+fn start_share() -> io::Result<()> {
+    check_storage_transition()?;
+    validate_peripheral()?;
+    ensure_share_unmounted()?;
+    if active_gadget().is_some() {
+        if gadget_lun().is_err() { reprobe_otg_gadget()?; }
+    } else {
+        // Keep the USB passthrough IDs and identify each public disk across
+        // reconnects using its existing MBR signature.
+        let image = fs::File::open(share_path())?;
+        let signature = share_disk_signature(&image)?;
+        // Hosts probe with SCSI commands that can produce a short data phase.
+        // Finish those replies without a bulk halt/recovery cycle on MUSB.
+        let args = format!("file={} removable=0 ro=0 luns=1 stall=0 iSerialNumber=0000{signature:08X}", share_path());
+        mark_gadget_active()?;
+        load_modules_with_gadget("/gadget-modules", false, true, Some(&args))?;
+    }
+    let mut lun = None;
+    for _ in 0..50 {
+        check_storage_transition()?;
+        if let Ok(file) = gadget_lun() { lun = Some(file); break; }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let lun = lun.ok_or_else(|| io::Error::other("USB mass storage has not bound to a UDC/LUN"))?;
+    if fs::read_to_string(&lun)?.trim().is_empty() {
+        mark_gadget_active()?;
+        fs::write(&lun, share_path())?;
+    }
+    if fs::read_to_string(&lun)?.trim() != share_path() {
+        return Err(io::Error::other("USB LUN did not open public storage"));
+    }
+    let _=fs::remove_file("/storage-ejected");
+    fs::write("/storage-exported", "1")
+}
+
+fn storage_worker(device_name: String, session: StorageSession, initial_local: Option<fs::File>, warm_recovery: bool) -> thread::JoinHandle<Option<fs::File>> {
+    thread::spawn(move || {
+        let _ = fs::remove_file("/storage-done");
+
+        let mut local = initial_local;
+        let peripheral = session != StorageSession::Standard;
+        let mut bridge = None;
+        if peripheral {
+            // Both PC profiles need the controller independently of FAT preparation.
+            // The debug profile can also enumerate its serial port with an empty LUN.
+            while check_storage_transition().is_ok() {
+                let result = if session == StorageSession::Debug {
+                    arm_debug_gadget().and_then(|_| DebugBridge::maintain(&mut bridge, false))
+                } else {
+                    arm_pc_reader()
+                };
+                match result {
+                    Ok(()) => {
+                        let _ = fs::remove_file(layout::DEBUG_RECONNECT);
+                        let _ = fs::remove_file("/storage-error");
+                        break;
+                    }
+                    Err(error) => { let _ = fs::write("/storage-error",format!("PC mode: {error}")); }
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+        if wait_for_stage("/dashboard-ready").is_err() { return local; }
+        let mut prepared = false;
+        while !prepared && check_storage_transition().is_ok() {
+            let result = (|| {
+                if session == StorageSession::Debug {
+                    arm_debug_gadget()?;
+                    DebugBridge::maintain(&mut bridge, false)?;
+                }
+                // A cancelled transition may have left the correct LUN bound.
+                // Never open or modify the backing file while a gadget owns it.
+                if warm_recovery {
+                    if !peripheral && active_gadget().is_some() { stop_gadget()?; }
+                    return Err(io::Error::other("Could not invalidate warm boot snapshot"));
+                }
+                if peripheral && active_gadget().is_some() {
+                    if gadget_lun().is_err() { reprobe_otg_gadget()?; }
+                    if gadget_lun().and_then(fs::read_to_string).is_ok_and(|s| s.trim() == share_path()) {
+                        return Ok(());
+                    }
+                }
+                if !peripheral && (active_gadget().is_some() || Path::new(gadget_marker()).exists()) {
+                    stop_share()?;
+                }
+                // A reversal can return the still-mounted local handle while
+                // an empty debug gadget remains registered. Retire it above.
+                if local.is_some() {
+                    if peripheral { detach_share(&mut local)?; }
+                    return Ok(());
+                }
+                // The local Library only needs the LUN released. Leave the
+                // idle peripheral controller in place until an OTG host adapter
+                // requests a real role change.
+                if peripheral { prepare_storage_image(&device_name, true)?; }
+                else { local = Some(prepare_local_storage(&device_name, true)?); }
+                Ok::<(), io::Error>(())
+            })();
+            match result {
+                Ok(()) => prepared = true,
+                Err(error) => {
+                    eprintln!("MixOS: storage preparation: {error}");
+                    let _ = fs::write("/storage-error", format!("Preparing VIRTUA: {error}"));
+
+                    let retry = Duration::from_secs(2);
+                    let until = std::time::Instant::now() + retry;
+                    while std::time::Instant::now() < until && check_storage_transition().is_ok() {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+        if check_storage_transition().is_err() { return local; }
+        let _ = fs::write("/storage-prepared", "1");
+        if !peripheral {
+            let _ = fs::remove_file("/storage-error");
+            let _ = fs::write("/storage-done", "1");
+            let _ = fs::write("/storage-notice", "STORAGE READY");
+            return local;
+        }
+
+        // The backing image has been checked and the local mount is released
+        // before binding. Cable insertion needs no additional idle interval.
+        let mut delay = Duration::from_secs(1);
+        while check_storage_transition().is_ok() {
+            let result = (|| {
+                detach_share(&mut local)?;
+                ensure_share_unmounted()?;
+                if validate_peripheral().is_err() {
+                    switch_usb(UsbRole::Peripheral)?;
+                }
+                if session == StorageSession::Debug {
+                    arm_debug_gadget()?;
+                    DebugBridge::maintain(&mut bridge, false)?;
+                }
+                start_share()
+            })();
+            match result {
+                Ok(()) => {
+                    let _ = fs::remove_file("/storage-error");
+                    let _ = fs::write("/storage-done", "1");
+                    // Keep the LUN armed across hot-plug cycles. The UDC
+                    // connection monitor reports host enumeration separately.
+                    // Only a mode change or shutdown retires the gadget.
+                    let mut ejected = false;
+                    let mut disconnected = false;
+                    while check_storage_transition().is_ok() {
+                        let Ok(udc)=otg_udc() else { break };
+                        if active_gadget().is_none() { break; }
+                        let file = match gadget_lun().and_then(fs::read_to_string) {
+                            Ok(value) => value,
+                            Err(_) if unbound_otg_gadget().is_some() => break,
+                            Err(_) => { thread::sleep(Duration::from_millis(250)); continue; }
+                        };
+                        if file.trim().is_empty() {
+                            if !ejected {
+                                let _=fs::remove_file("/storage-exported");
+                                let _=fs::write("/storage-ejected","1");
+                                ejected=true;
+                            }
+                            let state=fs::read_to_string(udc.join("state")).unwrap_or_default();
+                            if state.trim()=="not attached" { disconnected=true; }
+                            // Respect the host's eject until the next physical connection.
+                            if disconnected && pc_has_data_link() { break; }
+                        }
+                        if session == StorageSession::Debug && DebugBridge::maintain(&mut bridge, false).is_err() { break; }
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                    if check_storage_transition().is_err() { break; }
+                    let _ = fs::remove_file("/storage-exported");
+                    let _ = fs::remove_file("/storage-done");
+                    delay = Duration::from_secs(5);
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(16) => {
+                    let _ = fs::write("/storage-error", format!("Exporting VIRTUA: {error}"));
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("MixOS: automatic storage connection: {error}");
+                    let _ = fs::write("/storage-error", format!("Exporting VIRTUA: {error}"));
+                    // PC mode retains exclusive ownership across retries.
+                    // Do not remount the image while preparing another bind.
+                    // Retain the registered module across observation failures.
+                    // Explicit role changes and shutdown retire the gadget.
+                }
+            }
+            let until = std::time::Instant::now() + delay;
+            while std::time::Instant::now() < until && check_storage_transition().is_ok() {
+                thread::sleep(Duration::from_millis(100));
+            }
+            delay = (delay * 2).min(Duration::from_secs(30));
+        }
+        drop(bridge);
+        local
+    })
+}
+
+struct SplashFramebuffer {
+    fb: fs::File, var: [u32; 40], stride: usize, pixels: Vec<u32>, frame: Vec<u8>,
+    mapped: Option<*mut u8>,
+    previous: Option<(usize, String, String, usize)>,
+}
+impl Drop for SplashFramebuffer {
+    fn drop(&mut self) {
+        if let Some(mapped) = self.mapped {
+            unsafe { munmap(mapped.cast(), self.frame.len()); }
+        }
+    }
+}
+impl SplashFramebuffer {
+fn open() -> io::Result<Self> {
+    let fb = fs::OpenOptions::new().read(true).write(true).open("/dev/fb0")?;
+    let mut var = [0u32; 40];
+    let mut fix = [0u32; 20];
+    if unsafe { ioctl(fb.as_raw_fd(), 0x4600 as c_ulong, var.as_mut_ptr()) } != 0
+        || unsafe { ioctl(fb.as_raw_fd(), 0x4602 as c_ulong, fix.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (width, height, stride) = (var[0] as usize, var[1] as usize, fix[11] as usize);
+    let bytes = (var[6] / 8) as usize;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 ||
+        !matches!(var[6], 16 | 24 | 32) || stride < (width + var[4] as usize) * bytes ||
+        stride > 32768 || [8, 11, 14].iter().any(|&i| var[i+1] == 0 || var[i+1] > 8 || var[i]+var[i+1] > var[6]) {
+        return Err(io::Error::other("Unsupported splash framebuffer"));
+    }
+    let frame_len = stride * height;
+    // fb_fix_screeninfo.smem_len (32-bit Linux). Map only the native scanout.
+    // Keep a RAM render buffer and a shadow of the last presented frame.
+    let mapped = if var[5] == 0 && frame_len <= fix[5] as usize {
+        let ptr = unsafe { mmap(std::ptr::null_mut(), frame_len, 3, 1, fb.as_raw_fd(), 0) };
+        if ptr as isize == -1 { None } else { Some(ptr.cast::<u8>()) }
+    } else { None };
+    Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None })
+}
+fn draw_title(&mut self, stage: usize, title: &str, caption: &str, phase: usize, style: boot_splash::Style) -> io::Result<()> {
+    let language = mixos_j36::localization::current();
+    let animated = self.previous.as_ref().is_some_and(|(old_stage, old_title, old_caption, old_language)|
+        *old_stage == stage && old_title == title && old_caption == caption && *old_language == language);
+    if animated {
+        boot_splash::animate_styled(&mut self.pixels, stage, phase, style);
+    } else {
+        boot_splash::render_styled(&mut self.pixels, stage, false, title, caption, phase, style);
+        self.previous = Some((stage, title.into(), caption.into(), language));
+    }
+    self.present(animated)
+}
+fn present(&mut self, animated: bool) -> io::Result<()> {
+    let var = &self.var;
+    let (width, height, stride) = (var[0] as usize, var[1] as usize, self.stride);
+    let bytes = (var[6] / 8) as usize;
+    let offset = (var[5] as usize * stride) as u64;
+    if width == boot_splash::WIDTH && height == boot_splash::HEIGHT && bytes == 4 &&
+       var[4] == 0 && stride == width * 4 && var[8..10] == [16,8] && var[11..13] == [8,8] && var[14..16] == [0,8] {
+        let data = unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), self.pixels.len()*4) };
+        if let Some(mapped) = self.mapped {
+            // Present completed rows only. A static background is never erased
+            // in scanout while the next diamond is being rasterized.
+            let (top, bottom, left, right) = if animated {
+                (boot_splash::ANIMATION_TOP, boot_splash::ANIMATION_BOTTOM,
+                 boot_splash::ANIMATION_LEFT * 4, boot_splash::ANIMATION_RIGHT * 4)
+            } else { (0, height, 0, stride) };
+            for y in top..bottom {
+                let offset = y * stride + left;
+                let row = &data[offset..y * stride + right];
+                let previous = &mut self.frame[offset..y * stride + right];
+                if !animated || row != previous {
+                    unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), mapped.add(offset), row.len()); }
+                    previous.copy_from_slice(row);
+                }
+            }
+            return Ok(());
+        }
+        if animated {
+            let start = boot_splash::ANIMATION_TOP * stride;
+            let end = boot_splash::ANIMATION_BOTTOM * stride;
+            return self.fb.write_all_at(&data[start..end], offset + start as u64);
+        }
+        return self.fb.write_all_at(data, offset);
+    }
+    let pixels = &self.pixels;
+    let frame = &mut self.frame;
+    // Convert only the scaled dirty rectangle even on RGB565 or padded
+    // framebuffers. Retain the rest of the completed frame in RAM.
+    let (top, bottom, left, right) = if animated {
+        ((boot_splash::ANIMATION_TOP * height).div_ceil(boot_splash::HEIGHT),
+         (boot_splash::ANIMATION_BOTTOM * height).div_ceil(boot_splash::HEIGHT),
+         (boot_splash::ANIMATION_LEFT * width).div_ceil(boot_splash::WIDTH),
+         (boot_splash::ANIMATION_RIGHT * width).div_ceil(boot_splash::WIDTH))
+    } else { (0, height, 0, width) };
+    for y in top..bottom {
+        let offset = y * stride + (var[4] as usize + left) * bytes;
+        let row = &mut frame[offset..offset+(right-left)*bytes];
+        let source = &pixels[(y * boot_splash::HEIGHT / height) * boot_splash::WIDTH..];
+        for (x, destination) in row.chunks_exact_mut(bytes).enumerate() {
+            let color = source[(x + left) * boot_splash::WIDTH / width];
+            let mut packed = 0u32;
+            for (shift, index) in [(16, 8), (8, 11), (0, 14)] {
+                let channel = (color >> shift) & 255;
+                packed |= (channel >> (8-var[index+1])) << var[index];
+            }
+            if var[18] > 0 && var[18] <= 8 && var[17]+var[18] <= var[6] {
+                packed |= ((1u32 << var[18])-1) << var[17];
+            }
+            destination.copy_from_slice(&packed.to_le_bytes()[..bytes]);
+        }
+        if let Some(mapped) = self.mapped {
+            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), mapped.add(offset), row.len()); }
+        }
+    }
+    if self.mapped.is_none() {
+        let start = top * stride;
+        let end = bottom * stride;
+        self.fb.write_all_at(&frame[start..end], offset + start as u64)?;
+    }
+    Ok(())
+}
+
+}
+
+const BOOT_SPLASH_STYLE: boot_splash::Style = boot_splash::Style { zoom: 85, ..boot_splash::Style::DEFAULT };
+
+fn take_kernel_splash() -> Option<(boot_splash::Style, usize)> {
+    let path = Path::new("/sys/kernel/mixos_splash");
+    if !path.exists() { return None; }
+    if let Err(error) = fs::write(path.join("handoff"), "1") {
+        eprintln!("MixOS: kernel splash handoff: {error}");
+        return None;
+    }
+    let state = fs::read_to_string(path.join("style")).ok()?;
+    let (zoom, tint) = state.trim().split_once(' ')?;
+    let zoom = zoom.parse::<u32>().ok()?.clamp(45, 100);
+    let tint = u32::from_str_radix(tint, 16).ok()?.to_be_bytes();
+    let phase = fs::read_to_string(path.join("phase")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    Some((boot_splash::Style { zoom, tint: [tint[1], tint[2], tint[3]].map(u32::from) }, phase & 1023))
+}
+
+// The splash owns a separate evdev reader and never grabs the controller.
+struct SplashControls {
+    input: Option<fs::File>,
+    next_scan: std::time::Instant,
+    axes: [i32; 2],
+    zoom: f32,
+    tint: [u32; 3],
+}
+impl SplashControls {
+    fn new(style: boot_splash::Style) -> Self {
+        Self { input: None, next_scan: std::time::Instant::now(), axes: [0; 2],
+            zoom: style.zoom as f32, tint: style.tint }
+    }
+    fn poll(&mut self, now: std::time::Instant, elapsed: Duration) -> boot_splash::Style {
+        if self.input.is_none() && now >= self.next_scan {
+            self.input = open_boot_controller();
+            if let Some(file) = &self.input {
+                for (slot, code) in self.axes.iter_mut().zip([1, 4]) { // ABS_Y, ABS_RY
+                    let mut info = [0i32; 6]; // struct input_absinfo
+                    if unsafe { ioctl(file.as_raw_fd(), 0x80184540 + code, info.as_mut_ptr()) } >= 0 {
+                        *slot = info[0].clamp(-4096, 4096);
+                    }
+                }
+            }
+            self.next_scan = now + Duration::from_millis(250);
+        }
+        if let Some(file) = self.input.as_mut() {
+            const TIME_BYTES: usize = 2 * std::mem::size_of::<c_long>();
+            let mut event = [0u8; TIME_BYTES + 8];
+            for _ in 0..64 {
+                match file.read(&mut event) {
+                    Ok(n) if n == event.len() => {
+                        let kind = u16::from_ne_bytes(event[TIME_BYTES..TIME_BYTES+2].try_into().unwrap());
+                        let code = u16::from_ne_bytes(event[TIME_BYTES+2..TIME_BYTES+4].try_into().unwrap());
+                        let value = i32::from_ne_bytes(event[TIME_BYTES+4..].try_into().unwrap());
+                        match (kind, code, value) {
+                            (1, 0x130, 1) => self.tint = [95, 255, 145],
+                            (1, 0x131, 1) => self.tint = [255, 90, 105],
+                            (1, 0x133, 1) => self.tint = [85, 160, 255],
+                            (1, 0x134, 1) => self.tint = [255, 225, 80],
+                            (3, 1, _) => self.axes[0] = value.clamp(-4096, 4096),
+                            (3, 4, _) => self.axes[1] = value.clamp(-4096, 4096),
+                            (0, 3, _) => self.axes = [0; 2], // SYN_DROPPED
+                            _ => {}
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    _ => { self.input = None; self.axes = [0; 2]; break; }
+                }
+            }
+        }
+        let axis = *self.axes.iter().max_by_key(|axis| axis.abs()).unwrap();
+        let amount = (axis.abs() - 500).max(0) as f32 / 3596.0;
+        self.zoom = (self.zoom - axis.signum() as f32 * amount * 45.0 * elapsed.as_secs_f32().min(0.1)).clamp(45.0, 100.0);
+        boot_splash::Style { zoom: self.zoom.round() as u32, tint: self.tint }
+    }
+}
+
+// PID 1 continues to show progress while a storage operation waits on hardware.
+// Stop and join before handing the framebuffer to the dashboard.
+struct Splash {
+    state: std::sync::Arc<std::sync::Mutex<(usize, String)>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Splash {
+    fn start() -> Self { Self::boot((BOOT_SPLASH_STYLE, 0)) }
+    fn boot((style, phase): (boot_splash::Style, usize)) -> Self { Self::with_style("", Some(style), phase) }
+    fn titled(title: &'static str) -> Self { Self::with_style(title, None, 0) }
+    fn with_style(title: &'static str, style: Option<boot_splash::Style>, initial_phase: usize) -> Self {
+        use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+        let state = Arc::new(Mutex::new((7, "INITIALIZING DEVICES".to_string())));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (shared, done) = (state.clone(), stop.clone());
+        let worker = thread::spawn(move || {
+            // Avoid competing with early power initialization; boost shutdown only.
+            if !title.is_empty() { unsafe { setpriority(0, 0, -5); } }
+            const FRAME_PERIOD: Duration = Duration::from_nanos(16_666_667);
+            let started = std::time::Instant::now();
+            let mut deadline = started;
+            let mut framebuffer = None;
+            let mut reported = false;
+            let mut frames = 0u64;
+            let mut controls = style.map(SplashControls::new);
+            let mut previous_tick = started;
+            let mut next_key_check = started;
+            let mut key_released = false;
+            let mut held_since = None;
+            while !done.load(Ordering::Relaxed) {
+                let (stage, caption) = shared.lock().unwrap().clone();
+                let now = std::time::Instant::now();
+                if controls.is_some() && now >= next_key_check {
+                    next_key_check = now + Duration::from_millis(50);
+                    match power_key_pressed() {
+                        Some(false) => { key_released = true; held_since = None; }
+                        Some(true) if key_released => {
+                            if now.duration_since(*held_since.get_or_insert(now)) >= Duration::from_secs(3) {
+                                let _ = fs::write("/power-transition", "1");
+                                request_power_transition(false, false, None);
+                            }
+                        }
+                        _ => { held_since = None; key_released = false; }
+                    }
+                }
+                let phase = (initial_phase + boot_splash::spin_phase(now.duration_since(started).as_micros())) & 1023;
+                let style = controls.as_mut().map(|controls| controls.poll(now, now.duration_since(previous_tick))).unwrap_or(boot_splash::Style::DEFAULT);
+                previous_tick = now;
+                let result = (|| -> io::Result<()> {
+                    if framebuffer.is_none() { framebuffer = Some(SplashFramebuffer::open()?); }
+                    framebuffer.as_mut().unwrap().draw_title(stage, title, &caption, phase, style)
+                })();
+                if let Err(error) = result {
+                    framebuffer = None;
+                    if !reported { eprintln!("MixOS: splash: {error}"); reported = true; }
+                } else {
+                    frames += 1;
+                }
+                deadline += FRAME_PERIOD;
+                let now = std::time::Instant::now();
+                if deadline <= now {
+                    let missed = now.duration_since(deadline).as_nanos() / FRAME_PERIOD.as_nanos() + 1;
+                    deadline += FRAME_PERIOD * missed.min(u32::MAX as u128) as u32;
+                }
+                thread::sleep(deadline.saturating_duration_since(now));
+            }
+            eprintln!("MixOS: splash presented {frames} frames in {:.2}s ({:.1} FPS)",
+                started.elapsed().as_secs_f64(), frames as f64 / started.elapsed().as_secs_f64().max(0.001));
+        });
+        Self { state, stop, worker: Some(worker) }
+    }
+    fn update(&self, stage: usize, caption: &str) {
+        *self.state.lock().unwrap() = (stage, caption.to_ascii_uppercase());
+    }
+}
+impl Drop for Splash {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
+fn battery_capacity() -> Option<u32> {
+    fs::read_to_string("/sys/class/power_supply/battery/capacity")
+        .ok()?.trim().parse::<u32>().ok().filter(|v| *v <= 100)
+}
+
+const MIN_BOOT_PERCENT: u32 = 15;
+
+fn charger_boot_ready(capacity: Option<u32>) -> bool {
+    capacity.is_some_and(|v| (MIN_BOOT_PERCENT..=100).contains(&v))
+}
+
+fn battery_voltage() -> Option<u32> {
+    fs::read_to_string("/sys/class/power_supply/battery/voltage_now")
+        .ok()?.trim().parse::<u32>().ok().filter(|v| (2_500_000..=4_500_000).contains(v))
+}
+
+fn power_telemetry_ready() -> bool {
+    battery_voltage().is_some()
+}
+
+// The published gauge is the same capacity used by the dashboard. A low
+// reading limits optional compute load, never requests a system shutdown.
+fn compute_power_ready() -> bool {
+    charger_boot_ready(battery_capacity()) && power_telemetry_ready()
+}
+
+// maxcpus=1 delays secondary startup without shrinking the possible CPU set.
+// The PMIC driver exposes a one-way online operation for this platform.
+fn activate_boot_cpus() -> bool {
+    let command = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let options: Vec<_> = command.split_whitespace().collect();
+    if !options.contains(&"mixos.smp=staged")
+        || options.iter().filter(|arg| arg.starts_with("maxcpus=")).copied().collect::<Vec<_>>() != ["maxcpus=1"]
+        || options.iter().any(|arg| *arg == "nosmp" || arg.starts_with("nr_cpus=")) {
+        return false;
+    }
+    let control = Path::new("/sys/class/power_supply/usb/activate_cpu");
+    if !control.exists() { return true; }
+    // Wait for a real PMIC sample, without gating normal boot on battery voltage.
+    for _ in 0..40 {
+        if power_telemetry_ready() { break; }
+        thread::sleep(Duration::from_millis(100));
+    }
+    if !power_telemetry_ready() {
+        eprintln!("MixOS: PMIC telemetry unavailable; postponing secondary CPU startup");
+        return true;
+    }
+    let present = fs::read_to_string("/sys/devices/system/cpu/present").unwrap_or_default();
+    for range in present.trim().split(',') {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else { continue; };
+        for cpu in first..=last {
+            if cpu == 0 || fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/online")).is_ok_and(|value| value.trim() == "1") { continue; }
+            if shutting_down() || !compute_power_ready() { return true; }
+            eprintln!("MixOS: activating CPU {cpu}; battery {:?}% ({:?} uV)", battery_capacity(), battery_voltage());
+            if let Err(error) = fs::write(control, cpu.to_string()) {
+                eprintln!("MixOS: CPU {cpu} activation failed: {error}; stopping further activation");
+                return false;
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
+    eprintln!("MixOS: staged CPUs online: {}", fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default().trim());
+    false
+}
+
+fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
+    let mut gpu_pending = gpu_requested && !Path::new("/sys/module/lima").is_dir();
+    let mut wifi_attempts = if wifi_enabled { 3 } else { 0 };
+    let mut wifi_retry = std::time::Instant::now();
+    while !shutting_down() && (gpu_pending || wifi_attempts > 0) {
+        if power_telemetry_ready() {
+            if gpu_pending && Path::new("/storage-done").exists() && check_storage_transition().is_ok() && fs::read_to_string("/storage-mode").is_ok_and(|mode| mode.trim() == "standard") {
+                gpu_pending = false;
+                if Command::new(layout::path("/usb/system/gpu/mfgpower", "/usb/gpu/mfgpower")).status().is_ok_and(|s| s.success()) {
+                    if let Err(error) = load_modules(layout::path("/usb/system/gpu/modules", "/usb/gpu/modules"), false) {
+                        eprintln!("MixOS: GPU modules: {error}");
+                    }
+                }
+            }
+            if wifi_attempts > 0 && wifi_retry <= std::time::Instant::now() && Path::new(mixos_j36::WIFI_REQUEST).exists() {
+                match load_modules("/usb/system/wifi-modules", false) {
+                    Ok(()) => wifi_attempts = 0,
+                    Err(error) => {
+                        wifi_attempts -= 1;
+                        wifi_retry = std::time::Instant::now() + Duration::from_secs(5);
+                        eprintln!("MixOS: Wi-Fi modules: {error}");
+                    }
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+// Keep the charger watchdog and ADC running while parked. Save and restore
+// the policy of each existing CPU frequency domain on wake.
+fn open_boot_controller() -> Option<fs::File> {
+        if let Ok(entries) = fs::read_dir("/sys/class/input") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !name.to_string_lossy().starts_with("event") { continue; }
+                if fs::read_to_string(entry.path().join("device/phys"))
+                    .is_ok_and(|phys| phys.trim() == "j36/input0") {
+                    if let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(0x800)
+                        .open(Path::new("/dev/input").join(name)) { return Some(file); }
+                }
+            }
+        }
+    None
+}
+
+fn power_key_pressed() -> Option<bool> {
+    match fs::read_to_string("/sys/class/power_supply/usb/power_key_pressed").ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn reboot_marker() -> &'static str {
+    layout::path("/usb/config/reboot-requested", "/usb/mixos.reboot-requested")
+}
+
+fn persist_reboot_request() -> io::Result<()> {
+    let marker = reboot_marker();
+    fs::write(marker, "restart\n")?;
+    fs::File::open(marker)?.sync_all()?;
+    fs::File::open(Path::new(marker).parent().unwrap())?.sync_all()
+}
+
+fn persist_log(path: &str, contents: &[u8]) -> io::Result<()> {
+    fs::write(path, contents)?;
+    fs::File::open(path)?.sync_all()?;
+    fs::File::open(Path::new(path).parent().unwrap())?.sync_all()
+}
+
+#[derive(Default)]
+struct KernelCrashLog {
+    log: Vec<u8>,
+    records: Vec<std::path::PathBuf>,
+    fatal: bool,
+}
+
+impl KernelCrashLog {
+    fn read() -> Self {
+        let mut crash = Self::default();
+        let Ok(records) = fs::read_dir("/sys/fs/pstore") else { return crash; };
+        for entry in records.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let panic_record = name.starts_with("dmesg-ramoops");
+            if !panic_record && !name.starts_with("console-ramoops") { continue; }
+            if let Ok(bytes) = fs::read(entry.path()) {
+                crash.fatal |= panic_record && bytes.starts_with(b"Panic#");
+                crash.log.extend_from_slice(format!("\n--- {name} ---\n").as_bytes());
+                crash.log.extend_from_slice(&bytes);
+                crash.records.push(entry.path());
+            }
+        }
+        crash
+    }
+
+    fn archive(&mut self) {
+        if self.records.is_empty() { return; }
+        let path = layout::path("/usb/config/last-kernel.log", "/usb/mixos.last-kernel.log");
+        // Preserve the last failure across ordinary console-only reboots.
+        let crash = self.records.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("dmesg-ramoops")));
+        if crash || !Path::new(path).exists() {
+            if let Err(error) = persist_log(path, &self.log) {
+                eprintln!("MixOS: archive kernel log: {error}");
+                return;
+            }
+        }
+        for record in self.records.drain(..) { let _ = fs::remove_file(record); }
+    }
+}
+
+fn close_system_storage() -> bool {
+    unsafe { sync(); }
+    if unsafe { umount(b"/usb\0".as_ptr().cast()) } == 0 { return true; }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(22) { return true; }
+    eprintln!("MixOS: close system storage: {error}");
+    mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT | MS_RDONLY).is_ok()
+}
+
+fn request_power_transition(restart: bool, clean: bool, splash: Option<&Splash>) -> ! {
+    if !clean {
+        // Give the kernel a bounded chance to sync and remount if a service
+        // could not finish or a filesystem was still busy.
+        for trigger in ["s", "u"] {
+            thread::spawn(move || { let _ = fs::write("/proc/sysrq-trigger", trigger); });
+            thread::sleep(Duration::from_secs(3));
+        }
+    }
+    if restart {
+        // If a kernel device shutdown callback hangs, use an emergency restart.
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(if clean { 8 } else { 20 }));
+            eprintln!("MixOS: kernel restart stalled; emergency restart (clean={clean})");
+            let _ = fs::write("/proc/sysrq-trigger", "b");
+        });
+    }
+    if let Some(splash) = splash {
+        if !restart && power_key_pressed() == Some(true) {
+            splash.update(8, "RELEASE POWER BUTTON");
+        }
+    }
+    unsafe { reboot(if restart { 0x01234567 } else { 0x4321fedc }); }
+    eprintln!("MixOS: power transition syscall: {}", io::Error::last_os_error());
+    loop { thread::sleep(Duration::from_secs(1)); }
+}
+
+#[cfg(target_os = "linux")]
+fn setup_zram() -> io::Result<()> {
+    let sys = Path::new("/sys/block/zram0");
+    if !sys.exists() { return Ok(()); }
+    if fs::read_to_string("/proc/swaps")?.lines().any(|line| line.split_whitespace().next() == Some("/dev/zram0")) {
+        return Ok(());
+    }
+    let total = fs::read_to_string("/proc/meminfo")?.lines()
+        .find_map(|line| line.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("Missing MemTotal"))? * 1024;
+    // Keep at most a quarter of physical RAM in compressed swap. The device
+    // is private and volatile; its header is compatible with Linux swap v1.
+    const PAGE: usize = 4096;
+    let size = (total / 2 / PAGE as u64) * PAGE as u64;
+    if size < 64 * 1024 * 1024 { return Ok(()); }
+    fs::write(sys.join("reset"), "1")?;
+    fs::write(sys.join("disksize"), size.to_string())?;
+    let result = (|| -> io::Result<()> {
+        fs::write(sys.join("mem_limit"), (total / 4).to_string())?;
+        let mut header = [0u8; PAGE];
+        header[1024..1028].copy_from_slice(&1u32.to_le_bytes());
+        header[1028..1032].copy_from_slice(&((size / PAGE as u64 - 1) as u32).to_le_bytes());
+        header[PAGE-10..].copy_from_slice(b"SWAPSPACE2");
+        let file = fs::OpenOptions::new().write(true).open("/dev/zram0")?;
+        file.write_all_at(&header, 0)?;
+        let device = CString::new("/dev/zram0").unwrap();
+        if unsafe { swapon(device.as_ptr(), 0x8000 | 100) } != 0 { return Err(io::Error::last_os_error()); }
+        eprintln!("MixOS: compressed RAM swap online ({} MiB)", size / 1024 / 1024);
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::write(sys.join("reset"), "1"); }
+    result
+}
+
+fn main() {
+    if std::process::id() == 1 { init_supervisor::supervise(); }
+    let recovering_runtime = std::env::args_os().nth(1).is_some_and(|arg| arg == "--recover-runtime");
+    let started = std::time::Instant::now();
+    for (source, target, kind) in [("devtmpfs", "/dev", "devtmpfs"), ("proc", "/proc", "proc"), ("sysfs", "/sys", "sysfs")] {
+        if recovering_runtime && mounted_source(target).is_some() { continue; }
+        if let Err(error) = mount_fs(source, target, kind, 0) { eprintln!("MixOS: mount {target}: {error}"); }
+    }
+    let _ = fs::write("/proc/sys/kernel/print-fatal-signals", "1");
+    // The kernel may have entered the initramfs before /dev/console existed.
+    if let Ok(console) = fs::OpenOptions::new().read(true).write(true).open("/dev/ttyS0")
+        .or_else(|_| fs::OpenOptions::new().read(true).write(true).open("/dev/null")) {
+        for fd in 0..=2 { unsafe { dup2(console.as_raw_fd(), fd); } }
+        // Preserve standard descriptors if open() itself allocated one of them.
+        if console.as_raw_fd() <= 2 { std::mem::forget(console); }
+    }
+    std::panic::set_hook(Box::new(|info| {
+        let message = format!("MixOS init panic: {info}\n");
+        eprint!("{message}");
+        let _ = fs::write("/dev/kmsg", format!("<2>{message}"));
+        let _ = persist_log(layout::path("/usb/config/init-crash.log", "/usb/init-crash.log"), message.as_bytes());
+        std::process::exit(101);
+    }));
+    // Only this subtree propagates into the browser. The root-owned empty
+    // downloads directory becomes writable when the real FAT volume mounts.
+    if !recovering_runtime || mounted_source(BROWSER_VOLUMES).is_none() {
+    if let Err(error) = fs::create_dir_all(BROWSER_DOWNLOADS)
+        .and_then(|_| mount_fs(BROWSER_VOLUMES, BROWSER_VOLUMES, "none", MS_BIND))
+        .and_then(|_| mount_fs("none", BROWSER_VOLUMES, "none", 1 << 20)) { // MS_SHARED
+        eprintln!("MixOS: browser volume propagation: {error}");
+    }
+    }
+    if mounted_source("/sys/fs/pstore").is_none() { let _ = mount_fs("pstore", "/sys/fs/pstore", "pstore", 0); }
+    if mounted_source("/sys/kernel/debug").is_none() { let _ = mount_fs("debugfs", "/sys/kernel/debug", "debugfs", MEDIA_MOUNT_FLAGS | 8); }
+    let mut kernel_crash = KernelCrashLog::read();
+    if let Some(language) = mixos_j36::localization::boot_language() {
+        mixos_j36::localization::set(language);
+    }
+    let mut splash = Some(Splash::boot(take_kernel_splash().unwrap_or((BOOT_SPLASH_STYLE, 0))));
+    // Preserve PMIC as the first hardware probe. The framebuffer worker only
+    // accesses the existing scanout and runs concurrently with module loading.
+    eprintln!("MixOS: initializing power");
+    if let Err(error) = load_modules("/boot-power-modules", true) {
+        eprintln!("MixOS: early power module: {error}");
+    }
+    if let Err(error) = clock::restore() { eprintln!("MixOS: RTC: {error}"); }
+    if let Some(language) = mixos_j36::localization::device_language().ok().flatten()
+        .or_else(mixos_j36::localization::boot_language) {
+        mixos_j36::localization::set(language);
+    }
+    if let Err(error) = load_modules("/boot-input-modules", true) {
+        eprintln!("MixOS: early input modules: {error}");
+    }
+    if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }
+    for field in ["possible", "present", "online"] {
+        let path = format!("/sys/devices/system/cpu/{field}");
+        eprintln!("MixOS: CPUs {field}: {}", fs::read_to_string(path).unwrap_or_else(|_| "unknown".into()).trim());
+    }
+    monitor_gadget_connection();
+    if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }
+    eprintln!("MixOS: base modules ready after {:?}; CPUs online: {}", started.elapsed(),
+        fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_else(|_| "unknown".into()).trim());
+
+    let mut peripheral = boot_option("mixos.usb=peripheral");
+    println!("MixOS: insert the J36 dashboard media");
+    loop {
+        let mut animation = Some(splash.take().unwrap_or_else(Splash::start));
+        let mut flash_dashboard: Option<std::process::Child> = None;
+        let mut next_flash_attempt = std::time::Instant::now();
+        let mut flash_started = false;
+        let mut flash_preferences = None;
+        let flash_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut flash_usb = None;
+        let mut previous = String::new();
+        let mut next_boot_host_attempt = std::time::Instant::now() + Duration::from_secs(5);
+        let scan_started = std::time::Instant::now();
+        let (media, device_name) = loop {
+            if let Some(child) = flash_dashboard.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    if matches!(status.code(), Some(72 | 73)) {
+                        let _ = fs::write("/power-transition", "1");
+                        flash_stop.store(true, std::sync::atomic::Ordering::Release);
+                        request_power_transition(status.code() == Some(73), false, None);
+                    }
+                    eprintln!("MixOS: embedded dashboard exited {status}; retrying");
+                    flash_dashboard = None;
+                    let _ = fs::remove_file("/dashboard-ready");
+                }
+            }
+            if shutting_down() && flash_dashboard.is_some() {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            let pc = if flash_started {
+                fs::read_to_string("/storage-mode").map_or(peripheral, |m| m.trim() == "pc")
+            } else { peripheral };
+            match find_dashboard(pc, kernel_crash.fatal || flash_started, animation.as_ref()) {
+                Ok(media) => break media,
+                Err(error) if error != previous => { eprintln!("MixOS: storage: {error}"); previous = error; }
+                Err(_) => {},
+            }
+            if flash_dashboard.is_none() && Path::new(layout::DASHBOARD).is_file() &&
+                std::time::Instant::now() >= next_flash_attempt {
+                drop(animation.take());
+                if !flash_started && flash_preferences.is_none() { flash_preferences = userdata::prepare(false); }
+                match Command::new(layout::DASHBOARD).current_dir("/")
+                    .env("MIXOS_MEDIA", "FLASH").env("MIXOS_WIFI_ENABLED", "0").spawn() {
+                    Ok(child) => {
+                        flash_dashboard = Some(child);
+                        flash_started = true;
+                        if flash_usb.is_none() {
+                            let stop = flash_stop.clone();
+                            flash_usb = Some(thread::spawn(move || flash_usb_session(stop, peripheral)));
+                        }
+                    }
+                    Err(error) => eprintln!("MixOS: flash dashboard: {error}"),
+                }
+                next_flash_attempt = std::time::Instant::now() + Duration::from_secs(2);
+            }
+            // Prefer the built-in SD controller. USB is needed here only when
+            // no usable SD installation has appeared.
+            // The SD host can enumerate slowly on a freshly flashed card.
+            // Do not power up the OTG controller while the preferred boot
+            // medium is still coming online. USB-only boots retain a fallback.
+            let sd_grace = if peripheral { 30 } else { 5 };
+            if !flash_started && scan_started.elapsed() >= Duration::from_secs(sd_grace)
+                && std::time::Instant::now() >= next_boot_host_attempt {
+                next_boot_host_attempt = std::time::Instant::now() + Duration::from_secs(3);
+                match usb_host_requested() {
+                    Ok(true) if !usb_storage_ready() => {
+                        if let Some(a) = &animation { a.update(7, "INITIALIZING USB"); }
+                        match switch_usb(UsbRole::Host) {
+                            Ok(()) => { peripheral = false; if let Some(a) = &animation { a.update(7, "CHECKING EXTERNAL STORAGE"); } }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
+                            Err(error) => eprintln!("MixOS: USB boot modules: {error}"),
+                        }
+                    }
+                    Ok(false) if usb_host_ready() => { let _ = park_usb_controller(); }
+                    Ok(_) => {},
+                    Err(error) => eprintln!("MixOS: USB cable detection: {error}"),
+                }
+            }
+            thread::sleep(Duration::from_millis(if flash_started { 500 } else if scan_started.elapsed() < Duration::from_secs(30) { 50 } else { 250 }));
+        };
+        flash_stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(mut child) = flash_dashboard {
+            if shutting_down() {
+                let restart = child.wait().is_ok_and(|s| s.code() == Some(73));
+                request_power_transition(restart, userdata::close(), None);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let flash_selection = flash_usb.and_then(|worker| {
+            let _ = fs::write("/storage-cancel", "1");
+            let selected = worker.join().ok().flatten();
+            let _ = fs::remove_file("/storage-cancel");
+            selected
+        });
+        drop(flash_preferences);
+        let mut preferences_retry = userdata::prepare(true);
+        if mixos_j36::localization::device_language().ok().flatten().is_none()
+            && mixos_j36::localization::boot_language().is_none() {
+        if let Ok(settings) = fs::read_to_string(layout::settings()) {
+            if let Some(language) = settings.lines().find_map(|line| line.strip_prefix("language=").and_then(mixos_j36::localization::parse)) {
+                mixos_j36::localization::set(language);
+                if let Err(error) = mixos_j36::localization::save_device_language(language) {
+                    eprintln!("MixOS: migrate device language: {error}");
+                }
+            }
+        }
+        }
+        if let Some(a) = &animation { a.update(8, "OPENING DASHBOARD"); }
+        eprintln!("MixOS: opening system volume after {:?}", started.elapsed());
+        let mut writable = mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT)
+            .map_err(|error| eprintln!("MixOS: settings storage: {error}")).is_ok();
+        let mut warm_recovery = false;
+        if writable {
+            if let Err(error) = warm_boot::invalidate() {
+                eprintln!("MixOS: invalidate warm boot: {error}; starting storage recovery");
+                if let Err(error) = mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT | MS_RDONLY) {
+                    eprintln!("MixOS: remount recovery media read-only: {error}");
+                }
+                writable = false;
+                warm_recovery = true;
+            }
+        }
+        if writable {
+            kernel_crash.archive();
+            let _ = fs::remove_file(reboot_marker());
+        }
+        let _ = fs::write("/sys/module/firmware_class/parameters/path", "/usb/system/firmware");
+        let mut local_share = if recovering_runtime {
+            mounted_source("/share").filter(|p| p.starts_with("/dev/loop"))
+                .and_then(|p| fs::OpenOptions::new().read(true).write(true).open(p).ok())
+        } else { None };
+        let live_export = recovering_runtime && media == "SD" && active_gadget().is_some()
+            && gadget_lun().and_then(fs::read_to_string).is_ok_and(|s| s.trim() == share_path());
+        let live_debug = live_export && Path::new(layout::DEBUG_SELECTED).exists();
+        if local_share.is_some() { let _ = fs::write("/storage-local", "1"); }
+        let boot_pending = layout::path("/usb/config/boot-pending", "/usb/mixos.boot-pending");
+        let recovered_panic = std::mem::take(&mut kernel_crash.fatal);
+        let recovery = recovering_runtime || warm_recovery || ((recovered_panic || Path::new(boot_pending).exists()) && !boot_option("mixos.recovery=retry"));
+        if recovery {
+            let reason = if recovering_runtime { "System service restarted" } else if recovered_panic { "Previous kernel panic" } else if warm_recovery { "Warm boot invalidation failed" } else { "Previous Dashboard startup interrupted" };
+            if recovering_runtime {
+                if let Ok(fault) = fs::read(init_supervisor::FAULT) {
+                    let _ = persist_log(layout::path("/usb/config/init-crash.log", "/usb/init-crash.log"), &fault);
+                }
+            }
+            let _ = fs::write("/run/mixos-recovery-reason", reason);
+        } else {
+            let _ = fs::remove_file("/run/mixos-recovery-reason");
+        }
+        // Consume an interrupted-boot marker once. Recovery is a single boot.
+        if recovery && writable {
+            let _ = fs::remove_file(boot_pending);
+            if let Ok(dir) = fs::File::open(Path::new(boot_pending).parent().unwrap()) {
+                let _ = dir.sync_all();
+            }
+        }
+        let tracked_boot = writable && !recovery && (|| -> io::Result<()> {
+            fs::write(boot_pending, "boot initialization pending\n")?;
+            fs::File::open(boot_pending)?.sync_all()?;
+            fs::File::open(Path::new(boot_pending).parent().unwrap())?.sync_all()
+        })().map_err(|error| eprintln!("MixOS: boot recovery marker: {error}")).is_ok();
+        if recovery { eprintln!("MixOS: interrupted boot; recovery mode enabled"); }
+        // Keep the default dashboard on the framebuffer, including on media
+        // with the old, automatically installed GPU enable file.
+        let gpu_requested = !recovery && boot_option("mixos.gpu=on") && !boot_option("mixos.gpu=off");
+        let wifi_enabled = !recovery && !boot_option("mixos.wifi=off");
+        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, layout::DEBUG_RECONNECT, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::WIFI_REQUEST, mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
+            if marker == layout::MODE_REQUEST && flash_started && media == "SD" { continue; }
+            if (marker == "/storage-exported" && live_export) || (marker == "/storage-local" && local_share.is_some()) { continue; }
+            let _ = fs::remove_file(marker);
+        }
+        if media == "SD" && Path::new(layout::debug_marker()).is_file()
+            && fs::read_to_string(layout::debug_marker()).is_ok_and(|value| value.trim() == "pc") {
+            peripheral = true;
+        }
+        let flash_selection = flash_selection.filter(|_| media == "SD");
+        let mut restore_debug = media == "SD" && flash_selection.is_none() && !Path::new(layout::PREFS_READY).is_file();
+        let mut debug_enabled = flash_selection.map_or_else(|| Path::new(layout::debug_marker()).is_file(), |(_, debug)| debug);
+        if let Some((choice, _)) = flash_selection { peripheral = choice != StorageSession::Standard; }
+        if live_export {
+            peripheral = true;
+            debug_enabled = active_gadget() == Some("g_acm_ms") && (debug_enabled || live_debug);
+            restore_debug = !layout::preferences_ready();
+        }
+        let mut session = StorageSession::select(peripheral, debug_enabled);
+        let mut peripherals = Some(thread::spawn(move || {
+            let _ = fs::write("/usb-hardware-ready", "1");
+            #[cfg(target_os = "linux")]
+            if let Err(error) = setup_zram() { eprintln!("MixOS: compressed swap unavailable: {error}"); }
+            // Let the Dashboard draw before loading optional peripherals.
+            while !Path::new("/dashboard-ready").exists() {
+                if shutting_down() { return; }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if shutting_down() { return; }
+            if let Err(error) = load_modules("/usb/system/modules", true) {
+                eprintln!("MixOS: dashboard audio and backlight modules: {error}");
+            }
+            if Path::new("/dev/snd/controlC0").exists() || Path::new("/sys/class/backlight/j36-backlight").exists() {
+                let _ = fs::write("/audio-ready", "1");
+            }
+            eprintln!("MixOS: dashboard audio and backlight stage after {:?}", started.elapsed());
+            optional_hardware(gpu_requested, wifi_enabled);
+        }));
+        thread::spawn(|| {
+            while !shutting_down() {
+                if Path::new("/dashboard-ready").exists() && !activate_boot_cpus() { break; }
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+        let mut storage = Some(storage_worker(device_name.clone(), session, local_share.take(), warm_recovery));
+        let removable_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _ = fs::create_dir_all("/storage");
+        let _ = std::os::unix::fs::symlink("/share", "/storage/Library");
+        let mut removable_worker = None;
+        eprintln!("MixOS: dashboard launch after {:?}", started.elapsed());
+        drop(animation);
+        let mut dashboard_retries = 0u8;
+        let _ = session.publish();
+        let mut requested_mode = None;
+        let mut next_debug_save = std::time::Instant::now();
+        let mut wait_for_pc_unplug = false;
+        let mut auto_pc: Option<PcDetection> = None;
+        loop {
+            let _ = fs::remove_file("/dashboard-ready");
+            let launched = std::time::Instant::now();
+            let notice = if recovery || dashboard_retries > 0 { "BOOT RECOVERY" } else { "" };
+            let launched_dashboard = Command::new(layout::dashboard()).current_dir("/usb")
+                .env("MIXOS_MEDIA", media)
+                .env("MIXOS_PC_MODE", if peripheral { "1" } else { "0" })
+                .env("MIXOS_NOTICE", notice)
+                .env("MIXOS_WIFI_ENABLED", if wifi_enabled { "1" } else { "0" })
+                .env("MIXOS_GPU", if gpu_requested && dashboard_retries == 0 { "1" } else { "0" })
+                .env("MIXOS_BOOT_PENDING", if tracked_boot { boot_pending } else { "" }).spawn();
+            let spawn_failed = launched_dashboard.is_err();
+            let result = match launched_dashboard {
+                Ok(mut dashboard) => loop {
+                    // Mode requests are serviced while the dashboard keeps rendering.
+                    let mut mode_request = None;
+                    if !shutting_down() && media == "SD" {
+                        let selected = requested_mode.map_or(session, |(target, _)| target);
+                        if let Some(target) = selected.request(&mut debug_enabled) {
+                            restore_debug = false;
+                            auto_pc = None;
+                            mode_request = Some(target != StorageSession::Standard);
+                        }
+                        if Path::new(DEBUG_PREFERENCE_PENDING).exists() && std::time::Instant::now() >= next_debug_save {
+                            next_debug_save = std::time::Instant::now() + Duration::from_secs(1);
+                            if let Err(error) = save_debug_preference() {
+                                eprintln!("MixOS: saving USB debug preference: {error}");
+                            }
+                        }
+                    }
+                    if restore_debug && Path::new(layout::PREFS_READY).is_file() && !shutting_down() {
+                        restore_debug = false;
+                        if let Ok(saved) = fs::read_to_string(layout::debug_marker()) {
+                            debug_enabled = true;
+                            if saved.trim() == "pc" {
+                                mode_request = Some(true);
+                                let _ = StorageSession::Debug.publish();
+                            }
+                        }
+                    }
+                    let manual_request = mode_request.is_some();
+                    if storage.as_ref().is_some_and(|worker| worker.is_finished()) {
+                        local_share = storage.take().unwrap().join().ok().flatten();
+                    }
+                    if removable_worker.as_ref().is_some_and(|worker: &thread::JoinHandle<bool>| worker.is_finished()) {
+                        let detected_pc = removable_worker.take().unwrap().join().unwrap_or(false);
+                        if detected_pc && media == "SD" && !manual_request && requested_mode.is_none()
+                            && !shutting_down() {
+                            auto_pc = Some(PcDetection::Releasing);
+                            mode_request = Some(true);
+                        }
+                    }
+                    if let Some(probe) = auto_pc.as_mut().filter(|_| peripheral && requested_mode.is_none()) {
+                        let exported = Path::new("/storage-exported").exists();
+                        let presented = exported || gadget_lun().is_ok();
+                        let can_bind = !Path::new("/storage-local").exists() && Path::new("/storage-prepared").exists()
+                            || Path::new("/storage-error").exists();
+                        if let Some(connected) = probe.result(std::time::Instant::now(), can_bind, presented, presented && pc_has_data_link()) {
+                            auto_pc = None;
+                            if connected {
+                                let _ = session.publish();
+                            } else {
+                                mode_request = Some(false);
+                            }
+                        }
+                    }
+                    if let Some(target) = mode_request.filter(|_| !shutting_down()) {
+                        let target = StorageSession::select(target, debug_enabled);
+                        let selected = requested_mode.map_or(session, |(target, _)| target);
+                        if target != selected {
+                            let _ = fs::write("/storage-cancel", "1");
+                            removable_stop.store(true, std::sync::atomic::Ordering::Release);
+                            if auto_pc.is_none() && !manual_request {
+                                let _ = target.publish();
+                            }
+                            requested_mode = Some((target, Some(std::time::Instant::now() + Duration::from_secs(12))));
+                        }
+                    }
+                    if let Some((target, report_at)) = requested_mode.filter(|_| !shutting_down()) {
+                        if storage.is_none() && removable_worker.is_none() {
+                            for status in ["/storage-done", "/storage-prepared", "/storage-notice", mixos_j36::USB_HOST_STATUS] {
+                                let _ = fs::remove_file(status);
+                            }
+                            session = target;
+                            peripheral = session != StorageSession::Standard;
+                            if auto_pc.is_none() { let _ = session.publish(); }
+                            wait_for_pc_unplug = !peripheral;
+                            let _ = fs::remove_file(layout::DEBUG_RECONNECT);
+                            let _ = fs::remove_file("/storage-cancel");
+                            let _ = fs::remove_file("/storage-error");
+                            storage = Some(storage_worker(device_name.clone(), session, local_share.take(), warm_recovery));
+                            requested_mode = None;
+                        } else if report_at.is_some_and(|at| std::time::Instant::now() >= at) {
+                            eprintln!("MixOS: USB mode selected; previous storage operations are still closing");
+                            requested_mode = Some((target, None));
+                        }
+                    }
+                    if !shutting_down() && !peripheral && requested_mode.is_none() && removable_worker.is_none()
+                        && Path::new("/dashboard-ready").exists() {
+                        removable_stop.store(false, std::sync::atomic::Ordering::Release);
+                        let stop = removable_stop.clone();
+                        let boot = device_name.clone();
+                        let suppress_probe = wait_for_pc_unplug;
+                        removable_worker = Some(thread::spawn(move || removable_storage(Some(boot), stop, recovery, suppress_probe)));
+                    }
+                    match dashboard.try_wait() {
+                        Ok(Some(status)) => break Ok(status),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => break Err(error),
+                        Ok(None) => thread::sleep(Duration::from_millis(50)),
+                    }
+                },
+                Err(error) => Err(error),
+            };
+            let code = result.as_ref().ok().and_then(|status| status.code());
+            match &result {
+                Ok(status) => eprintln!("MixOS: dashboard exit {status}; signal {:?}", status.signal()),
+                Err(error) => eprintln!("MixOS: dashboard launch failed: {error}"),
+            }
+            if peripherals.as_ref().is_some_and(|worker| worker.is_finished()) {
+                let _ = peripherals.take().unwrap().join();
+            }
+            if storage.as_ref().is_some_and(|worker| worker.is_finished()) {
+                local_share = storage.take().unwrap().join().ok().flatten();
+            }
+            // Older dashboard builds requested a mode using an exit status.
+            if !shutting_down() && media == "SD" && matches!(code, Some(70 | 71)) {
+                let _ = fs::write("/storage-mode-request", if code == Some(70) { "pc" } else { "standard" });
+                continue;
+            }
+            let crashing = !matches!(code, Some(72 | 73));
+            if crashing {
+                let crash = format!("Dashboard exit: {result:?}; uptime: {:?}; first frame: {}; storage: prepared={}, ready={}\n",
+                    launched.elapsed(), Path::new("/dashboard-ready").exists(),
+                    Path::new("/storage-prepared").exists(), Path::new("/storage-done").exists());
+                eprint!("{crash}");
+                let _ = fs::write("/dev/kmsg", format!("<2>{crash}"));
+                if let Err(error) = persist_log(layout::path("/usb/config/dashboard-crash.log", "/usb/dashboard-crash.log"), crash.as_bytes()) {
+                    eprintln!("MixOS: archive Dashboard crash: {error}");
+                }
+                if launched.elapsed() >= Duration::from_secs(60) { dashboard_retries = 0; }
+                if !shutting_down() && (result.is_ok() || spawn_failed) && dashboard_retries < 2 {
+                    dashboard_retries += 1;
+                    let _ = fs::remove_file("/app-cpu-request");
+                    eprintln!("MixOS: relaunching Dashboard on the framebuffer (retry {dashboard_retries})");
+                    thread::sleep(Duration::from_millis(500 * u64::from(dashboard_retries)));
+                    continue;
+                }
+            }
+            let restarting = code == Some(73);
+            {
+                if let Ok(Some(language)) = mixos_j36::localization::device_language() {
+                    mixos_j36::localization::set(language);
+                }
+                let power_splash = Splash::titled(if restarting { "RESTARTING" } else { "SHUTTING DOWN" });
+                power_splash.update(5, "STOPPING SERVICES");
+                let _ = fs::write("/power-transition", "1");
+                drop(preferences_retry.take());
+                removable_stop.store(true, std::sync::atomic::Ordering::Release);
+                // Workers finish the current journaled step, then observe cancellation.
+                let deadline = std::time::Instant::now() + Duration::from_secs(15);
+                while storage.as_ref().is_some_and(|w| !w.is_finished())
+                    || peripherals.as_ref().is_some_and(|w| !w.is_finished())
+                    || removable_worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+                    if std::time::Instant::now() >= deadline { break; }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                if storage.as_ref().is_some_and(|w| !w.is_finished())
+                    || peripherals.as_ref().is_some_and(|w| !w.is_finished())
+                    || removable_worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+                    // Do not unmount a filesystem under a live worker. Request
+                    // normal kernel shutdown/restart with a timed emergency fallback.
+                    eprintln!("MixOS: service shutdown timed out");
+                    power_splash.update(8, "REQUESTING KERNEL POWER TRANSITION");
+                    request_power_transition(restarting, false, Some(&power_splash));
+                }
+                if let Some(worker) = storage.take() { local_share = worker.join().ok().flatten(); }
+                if let Some(worker) = peripherals.take() { let _ = worker.join(); }
+                if let Some(worker) = removable_worker.take() { let _ = worker.join(); }
+                if Path::new("/storage-exported").exists() {
+                    power_splash.update(6, "DISCONNECTING STORAGE");
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut share = local_share.take();
+                let warm = !crashing && media == "SD" && !recovery && warm_boot::requested(&device_name);
+                let boot_from_usb = media == "USB";
+                let progress = power_splash.state.clone();
+                let shutdown_worker = thread::spawn(move || {
+                    // Normal power requests clear the boot-recovery marker.
+                    // The separate export journal still guards host writes.
+                    if !crashing && fs::remove_file(boot_pending).is_ok() {
+                        let _ = fs::File::open(Path::new(boot_pending).parent().unwrap()).and_then(|dir| dir.sync_all());
+                    }
+                    let mut clean = true;
+                    if active_gadget().is_some() || Path::new(gadget_marker()).exists() {
+                        if let Err(error) = stop_share() {
+                            eprintln!("MixOS: gadget shutdown: {error}");
+                            clean = false;
+                        }
+                    }
+                    if let Err(error) = detach_share(&mut share) {
+                        eprintln!("MixOS: share shutdown: {error}");
+                        clean = false;
+                    }
+                    if !clean {
+                        let _ = tx.send(false);
+                        return;
+                    }
+                    if restarting {
+                        if let Err(error) = persist_reboot_request() { eprintln!("MixOS: restart marker: {error}"); }
+                    }
+                    *progress.lock().unwrap() = (7, "SAVING STORAGE".into());
+                    if !userdata::close() { let _ = tx.send(false); return; }
+                    if warm { unsafe { sync(); } }
+                    else { clean = close_system_storage(); }
+                    if clean && !boot_from_usb {
+                        *progress.lock().unwrap() = (8, "DISCONNECTING STORAGE".into());
+                        if let Err(error) = unbind_usb() {
+                            eprintln!("MixOS: USB controller shutdown: {error}");
+                            clean = false;
+                        }
+                    }
+                    let _ = tx.send(clean);
+                });
+                let clean = match rx.recv_timeout(Duration::from_secs(15)) {
+                    Ok(clean) => clean,
+                    Err(error) => {
+                        eprintln!("MixOS: storage shutdown: {error}");
+                        power_splash.update(8, "REQUESTING KERNEL POWER TRANSITION");
+                        request_power_transition(restarting, false, Some(&power_splash));
+                    }
+                };
+                let mut clean = clean && shutdown_worker.join().is_ok();
+                if warm && clean {
+                    power_splash.update(7, "SAVING SYSTEM");
+                    match warm_boot::hibernate(&device_name, restarting) {
+                        Ok(()) => {
+                            drop(power_splash);
+                            let _ = fs::remove_file("/power-transition");
+                            break;
+                        }
+                        Err(error) => eprintln!("MixOS: warm boot unavailable: {error}"),
+                    }
+                    clean = close_system_storage();
+                }
+                power_splash.update(8, "REQUESTING KERNEL POWER TRANSITION");
+                request_power_transition(restarting, clean, Some(&power_splash));
+            }
+        }
+        removable_stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = removable_worker.take() { let _ = worker.join(); }
+        if let Some(worker) = peripherals.take() { let _ = worker.join(); }
+        if let Some(worker) = storage.take() { local_share = worker.join().ok().flatten(); }
+        let _ = detach_share(&mut local_share);
+        unsafe {
+            while waitpid(-1, std::ptr::null_mut(), 1) > 0 {}
+            umount(b"/usb\0".as_ptr().cast());
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}

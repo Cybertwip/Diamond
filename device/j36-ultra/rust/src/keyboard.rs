@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+use super::Screen;
+use mixos_j36::localization::translate;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page { Letters, Numbers, Symbols }
+#[derive(Clone, Copy)]
+enum Action { Character(char), Shift, Delete, Page, Space, Done }
+struct Key { label: String, action: Action, units: i32 }
+impl Key {
+    fn new(label: &str, action: Action, units: i32) -> Self { Self { label: label.into(), action, units } }
+    fn character(c: char) -> Self { Self::new(&c.to_string(), Action::Character(c), 2) }
+}
+pub const HELD_SELECT: u16 = 0x8000;
+pub enum Outcome { Editing, Cancel, Done }
+pub struct Keyboard { page: Page, shifted: bool, caps_lock: bool, row: usize, column: usize, pub text: String, limit: usize, secret: bool, reveal: bool }
+impl Keyboard {
+    pub fn new(limit: usize, secret: bool) -> Self {
+        Self { page: Page::Letters, shifted: false, caps_lock: false, row: 0, column: 0, text: String::new(), limit, secret, reveal: false }
+    }
+    fn rows(&self) -> Vec<Vec<Key>> {
+        let letters = match self.page {
+            Page::Letters => ["qwertyuiop", "asdfghjkl", "zxcvbnm"],
+            Page::Numbers => ["1234567890", "-/:;()$&@", ".,?!'\"%"],
+            Page::Symbols => ["[]{}#^*+=_", "\\|~<>`$&@", ".,?!'\"%"],
+        };
+        let mut rows: Vec<Vec<Key>> = letters.iter().map(|row| row.chars().map(|c| {
+            Key::character(if self.shifted && self.page == Page::Letters { c.to_ascii_uppercase() } else { c })
+        }).collect()).collect();
+        rows[2].insert(0, Key::new(match self.page { Page::Letters => "", Page::Numbers => "#+=", Page::Symbols => "123" }, Action::Shift, 3));
+        rows[2].push(Key::new("DEL", Action::Delete, 3));
+        rows.push(vec![Key::new(if self.page == Page::Letters { "123" } else { "ABC" }, Action::Page, 4), Key::new("SPACE", Action::Space, 11), Key::new("DONE", Action::Done, 5)]);
+        rows
+    }
+    fn center(row: &[Key], index: usize) -> i32 {
+        let width: i32 = row.iter().map(|k| k.units).sum();
+        20 - width + 2 * row[..index].iter().map(|k| k.units).sum::<i32>() + row[index].units
+    }
+    pub fn key(&mut self, key: u16) -> Outcome {
+        let rows = self.rows();
+        match key {
+            105 => self.column = (self.column+rows[self.row].len()-1)%rows[self.row].len(),
+            106 => self.column = (self.column+1)%rows[self.row].len(),
+            103|108 => {
+                let center = Self::center(&rows[self.row], self.column);
+                self.row = if key == 103 { (self.row+3)%4 } else { (self.row+1)%4 };
+                self.column = (0..rows[self.row].len()).min_by_key(|&i| (Self::center(&rows[self.row], i)-center).abs()).unwrap();
+            }
+            1|0x131 => return Outcome::Cancel,
+            14|0x133 => { self.text.pop(); },
+            0x134 if self.secret => self.reveal = !self.reveal,
+            HELD_SELECT if self.page == Page::Letters && matches!(rows[self.row][self.column].action,Action::Shift) => { self.shifted = true; self.caps_lock = true; },
+            28|0x130 => match rows[self.row][self.column].action {
+                Action::Character(c) => { if self.text.len() < self.limit { self.text.push(c); self.shifted = self.caps_lock; } },
+                Action::Space => { if self.text.len() < self.limit { self.text.push(' '); } },
+                Action::Shift => match self.page { Page::Letters => { self.shifted = !self.shifted; self.caps_lock = false; }, Page::Numbers => self.page = Page::Symbols, Page::Symbols => self.page = Page::Numbers },
+                Action::Delete => { self.text.pop(); },
+                Action::Page => { self.page = if self.page == Page::Letters { Page::Numbers } else { Page::Letters }; self.shifted = false; self.caps_lock = false; },
+                Action::Done => return Outcome::Done,
+            },
+            _ => {}
+        }
+        Outcome::Editing
+    }
+    pub fn inline_key(&mut self, key: u16) -> (Outcome, Option<String>) {
+        let delete = matches!(key, 14|0x133) || (matches!(key, 28|0x130) && matches!(self.rows()[self.row][self.column].action, Action::Delete));
+        let outcome = self.key(key);
+        let text = std::mem::take(&mut self.text);
+        let input = if delete { Some("D\n".into()) } else if !text.is_empty() { Some(format!("T{text}\n")) } else { None };
+        (outcome, input)
+    }
+    pub fn draw(&self, s: &mut Screen, title: &str, min: usize) {
+        let (w,h) = (s.width as i32,s.height as i32);
+        s.rect(0,40,w,h-40,s.surface(0x111728));
+        s.text(24,54,if self.secret { "ENTER PASSWORD" } else { "ENTER TEXT" },3,0xf4f6ff);
+        s.text_case(24,85,&title.chars().take(((w-48)/12) as usize).collect::<String>(),2,0xaebdd6);
+        s.rounded(20,110,w-40,38,10,0x29354b);
+        let shown = if self.reveal || !self.secret { self.text.clone() } else { "*".repeat(self.text.len()) };
+        let count = ((w-64)/12).max(1) as usize;
+        let tail: String = shown.chars().skip(shown.chars().count().saturating_sub(count)).collect();
+        s.text_case(30,121,&tail,2,0xf4f6ff);
+        s.text(24,155,&format!("{} / {} {}   {} {}",self.text.len(),self.limit,translate("CHARACTERS"),translate("MIN"),min),1,0xaebdd6);
+        self.draw_panel(s, min);
+        s.text(20,h-24,if self.secret { "A TYPE  B CANCEL  X DELETE  Y SHOW/HIDE" } else { "A TYPE  B CANCEL  X DELETE" },1,0xbcc8df);
+    }
+    pub fn draw_panel(&self, s: &mut Screen, min: usize) -> i32 {
+        let (w,h) = (s.width as i32,s.height as i32);
+        let row_height = ((h-155)/4).clamp(26,48);
+        let top = h-row_height*4-38;
+        let unit = (w-32)/20;
+        s.rounded_gradient(0,top-8,w,h-top+8,0,0x27344e,0x111728);
+        s.rounded(8,top-6,w-16,h-top+6,18,0x17263d);
+        for (r,row) in self.rows().iter().enumerate() {
+            let width = row.iter().map(|k| k.units).sum::<i32>()*unit;
+            let mut x = (w-width)/2;
+            let y = top+r as i32*row_height;
+            for (c,k) in row.iter().enumerate() {
+                let key_width = k.units*unit-5;
+                let selected = self.row == r && self.column == c;
+                let color = if selected {0x257ee2} else if matches!(k.action, Action::Done) && self.text.len()>=min {0x128666} else if matches!(k.action, Action::Character(_)|Action::Space) {0x424b60} else {0x30394d};
+                s.rounded(x,y+3,key_width,row_height-6,9,0x0c1120);
+                s.rounded_gradient(x,y,key_width,row_height-7,9,super::blend(color,0xffffff,0.22),color);
+                if self.page == Page::Letters && matches!(k.action, Action::Shift) {
+                    let size = if self.shifted { 10 } else { 6 };
+                    let cx = x+key_width/2-if self.caps_lock { 6 } else { 0 };
+                    let cy = y+(row_height-7)/2;
+                    for offset in 0..size { s.rect(cx-offset,cy-size+offset,offset*2+1,1,s.foreground(0xffffff)); }
+                    s.rect(cx-size/3,cy-1,size/3*2+1,size,s.foreground(0xffffff));
+                    if self.caps_lock {
+                        s.rounded(cx+10,cy-8,9,10,3,0xffffff);
+                        s.rounded(cx+12,cy-6,5,7,2,color);
+                        s.rounded(cx+8,cy-2,13,10,2,0xffffff);
+                    }
+                    x += k.units*unit;
+                    continue;
+                }
+                let label = translate(&k.label);
+                let count = label.chars().count() as i32;
+                let scale = if count == 1 {3} else {1+(key_width>=count*12) as i32};
+                s.text_case(x+(key_width-count*6*scale)/2,y+(row_height-7-7*scale)/2,label,scale,0xffffff);
+                x += k.units*unit;
+            }
+        }
+        s.text(20,h-24,"A TYPE  B CANCEL  X DELETE",1,0xbcc8df);
+        top-8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inline_keyboard_emits_edits_without_accumulating_text() {
+        let mut keyboard = Keyboard::new(256, false);
+        assert_eq!(keyboard.inline_key(28).1.as_deref(), Some("Tq\n"));
+        assert!(keyboard.text.is_empty());
+        assert_eq!(keyboard.inline_key(0x133).1.as_deref(), Some("D\n"));
+        assert!(keyboard.inline_key(106).1.is_none());
+        assert_eq!(keyboard.inline_key(28).1.as_deref(), Some("Tw\n"));
+    }
+    #[test]
+    fn keyboard_covers_printable_ascii() {
+        let mut keyboard = Keyboard::new(63, true);
+        let mut chars = std::collections::BTreeSet::new();
+        for (page, shifted) in [(Page::Letters,false),(Page::Letters,true),(Page::Numbers,false),(Page::Symbols,false)] {
+            keyboard.page = page;
+            keyboard.shifted = shifted;
+            for key in keyboard.rows().into_iter().flatten() {
+                match key.action { Action::Character(c) => { chars.insert(c); }, Action::Space => { chars.insert(' '); }, _ => {} }
+            }
+        }
+        assert_eq!(chars, (32u8..=126).map(char::from).collect());
+    }
+    #[test]
+    fn controller_navigation_editing_and_limits() {
+        let mut keyboard = Keyboard::new(2, true);
+        keyboard.key(28); // q
+        keyboard.key(106); keyboard.key(28); // w
+        keyboard.key(28); // at limit
+        assert_eq!(keyboard.text, "qw");
+        keyboard.key(0x133);
+        assert_eq!(keyboard.text, "q");
+        keyboard.row = 2; keyboard.column = 0;
+        keyboard.key(28); // shift
+        keyboard.row = 0; keyboard.column = 0;
+        keyboard.key(28);
+        assert_eq!(keyboard.text, "qQ");
+        assert!(!keyboard.shifted);
+        keyboard.row = 3; keyboard.column = 2;
+        assert!(matches!(keyboard.key(28), Outcome::Done));
+        assert!(matches!(keyboard.key(1), Outcome::Cancel));
+    }
+}

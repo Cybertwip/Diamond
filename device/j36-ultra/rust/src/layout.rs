@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+use std::path::Path;
+pub fn path(new: &'static str, legacy: &'static str) -> &'static str {
+    if Path::new("/usb/system").is_dir() { new } else { legacy }
+}
+
+pub const DASHBOARD: &str = "/opt/mixos/bin/dashboard";
+pub const RUNNER: &str = "/opt/mixos/bin/app-runner";
+pub const PREFS: &str = "/run/mixos-userdata/mixos";
+pub const PREFS_READY: &str = "/run/mixos-preferences-ready";
+pub const PREFS_ERROR: &str = "/run/mixos-preferences-error";
+pub const SETTINGS_PENDING: &str = "/run/mixos-settings.pending";
+pub const DEVICE_FILES: &str = "/run/mixos-userdata/Files";
+pub const DEVICE_CARD: &str = "/storage/Device";
+pub fn share_image() -> &'static str { path("/usb/storage/share.img", "/usb/mixos-share.img") }
+pub fn preferences_ready() -> bool {
+    !Path::new(DASHBOARD).is_file() || Path::new(PREFS_READY).is_file()
+}
+pub fn dashboard() -> &'static str {
+    if Path::new(DASHBOARD).is_file() { DASHBOARD } else { path("/usb/system/bin/dashboard", "/usb/dashboard") }
+}
+pub fn app_runner() -> &'static str {
+    if Path::new(RUNNER).is_file() { RUNNER } else { "/usb/system/bin/app-runner" }
+}
+pub fn settings() -> &'static str {
+    if Path::new(DASHBOARD).is_file() { "/run/mixos-userdata/mixos/settings" }
+    else { path("/usb/config/settings", "/usb/mixos.settings") }
+}
+pub fn wifi_config() -> &'static str {
+    if Path::new(DASHBOARD).is_file() { "/run/mixos-userdata/mixos/wifi.conf" }
+    else { path("/usb/config/wifi.conf", "/usb/mixos.wifi.conf") }
+}
+pub fn debug_marker() -> &'static str {
+    if Path::new(DASHBOARD).is_file() { "/run/mixos-userdata/mixos/usb-debug-enabled" }
+    else { path("/usb/config/usb-debug-enabled","/usb/mixos.usb-debug") }
+}
+
+pub const DEBUG_SELECTED: &str = "/usb-debug-selected";
+pub const DEBUG_RUNNING: &str = "/run/mixos-debug-running";
+pub const DEBUG_RECONNECT: &str = "/usb-debug-reconnect";
+pub const MODE_REQUEST: &str = "/storage-mode-request";

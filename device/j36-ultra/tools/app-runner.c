@@ -1,0 +1,945 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#define _GNU_SOURCE
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/XWDFile.h>
+#include <arpa/inet.h>
+#include <sys/mman.h>
+#include <X11/keysym.h>
+#include <X11/extensions/XTest.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <time.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/file.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "debug-app.h"
+#include "app-gamepads.h"
+#define ROOT "/usb/system/apps"
+static volatile sig_atomic_t resumed;
+static int volume_level = -1;
+static uint64_t volume_until;
+static int keyboard_fd = -1;
+static bool keyboard_open;
+static Window browser_window, browser_focus;
+static unsigned keyboard_top, browser_width, browser_height;
+
+static bool read_exact_at(int fd, void *data, size_t size, off_t offset)
+{
+    char *bytes = data;
+    while (size) {
+        ssize_t n = pread(fd, bytes, size, offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        bytes += n;
+        size -= (size_t)n;
+        offset += n;
+    }
+    return true;
+}
+
+static void draw_keyboard(XImage *image)
+{
+    if (!keyboard_open || keyboard_fd < 0 || keyboard_top >= (unsigned)image->height) return;
+    if (flock(keyboard_fd, LOCK_SH | LOCK_NB) < 0) return;
+    size_t row = (size_t)image->width * 4;
+    for (unsigned y = keyboard_top; y < (unsigned)image->height; ++y) {
+        if (!read_exact_at(keyboard_fd, image->data + (size_t)y * image->bytes_per_line,
+                           row, 4 + (off_t)(y - keyboard_top) * row)) break;
+    }
+    (void)flock(keyboard_fd, LOCK_UN);
+}
+
+static uint64_t monotonic_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+static void heartbeat(uint64_t *last)
+{
+    uint64_t now = monotonic_ms();
+    if (!*last || now - *last >= 1000) {
+        if (send(STDIN_FILENO, "H\n", 2, MSG_NOSIGNAL | MSG_DONTWAIT) == 2)
+            *last = now;
+    }
+}
+
+static void draw_volume(XImage *image)
+{
+    if (volume_level < 0 || monotonic_ms() >= volume_until ||
+        image->width < 224 || image->height < 72)
+        return;
+    int left = image->width - 212;
+    for (int y = 12; y < 72; ++y) {
+        for (int x = 0; x < 200; ++x) {
+            unsigned long color = 0x111e34;
+            if (y >= 48 && y < 60 && x >= 12 && x < 188)
+                color = x < 12 + 176 * volume_level / 6 ? 0x8d79ff : 0x39334e;
+            else if (y >= 22 && y < 39 && x >= 16 && x < 30)
+                color = 0xf6f5ff;
+            else if (y >= 20 && y < 41 && x >= 30 && x < 40 &&
+                     abs(y - 30) <= x - 29)
+                color = 0xf6f5ff;
+            XPutPixel(image, left + x, y, color);
+        }
+    }
+}
+
+static bool write_pixels(int fb, const char *data, size_t size, off_t offset)
+{
+    while (size) {
+        ssize_t written = pwrite(fb, data, size, offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        data += written;
+        size -= (size_t)written;
+        offset += written;
+    }
+    return true;
+}
+
+struct scanout {
+    const char *pixels;
+    size_t stride;
+    void *mapping;
+    size_t length;
+};
+
+/* Xvfb publishes an XWD header in network order followed by the color table
+ * and native-order pixels. Its mmap buffer updates as SDL presents frames.
+ */
+static bool open_scanout(struct scanout *out, unsigned width, unsigned height) {
+    int fd = open("/tmp/scanout/Xvfb_screen0", O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd < 0) return false;
+    XWDFileHeader header;
+    struct stat info;
+    bool valid = fstat(fd,&info)==0 && read_exact_at(fd,&header,sizeof header,0)
+        && ntohl(header.file_version)==XWD_FILE_VERSION && ntohl(header.pixmap_format)==ZPixmap
+        && ntohl(header.pixmap_width)==width && ntohl(header.pixmap_height)==height
+        && ntohl(header.bits_per_pixel)==32 && ntohl(header.byte_order)==LSBFirst
+        && ntohl(header.red_mask)==0xff0000 && ntohl(header.green_mask)==0xff00
+        && ntohl(header.blue_mask)==0xff;
+    if (valid) {
+        uint64_t offset = ntohl(header.header_size) + (uint64_t)ntohl(header.ncolors)*sz_XWDColor;
+        size_t stride = ntohl(header.bytes_per_line);
+        uint64_t end = offset+(uint64_t)height*stride;
+        valid = offset>=sizeof header && stride>=(uint64_t)width*4 && end<=SIZE_MAX && end<=(uint64_t)info.st_size;
+        if (valid) {
+            out->mapping=mmap(NULL,(size_t)end,PROT_READ,MAP_SHARED,fd,0);
+            valid=out->mapping!=MAP_FAILED;
+            if (valid) {
+                out->length=(size_t)end;
+                out->pixels=(const char *)out->mapping+(size_t)offset;
+                out->stride=stride;
+            }
+        }
+    }
+    close(fd);
+    return valid;
+}
+
+static bool present_frame(int fb, const char *pixels, size_t stride,
+                          const struct fb_var_screeninfo *var, const struct fb_fix_screeninfo *fix) {
+    size_t row = (size_t)var->xres * 4;
+    off_t base = (off_t)var->yoffset*fix->line_length+(off_t)var->xoffset*4;
+    if (fix->line_length == row && stride == row)
+        return write_pixels(fb, pixels, row * var->yres, base);
+    for (unsigned y=0; y<var->yres; ++y)
+        if (!write_pixels(fb, pixels+y*stride, row, base+(off_t)y*fix->line_length)) return false;
+    return true;
+}
+static void on_resume(int signal_number) {
+    (void)signal_number;
+    resumed=1;
+}
+static int bind_path(const char *source, const char *target, unsigned long flags) {
+    if (mount(source,target,NULL,MS_BIND|flags,NULL)<0) return -1;
+    return 0;
+}
+static int copy_file(const char *source, const char *target) {
+    FILE *input = fopen(source, "rb");
+    if (!input) return -1;
+    FILE *output = fopen(target, "wb");
+    int result = -1;
+    if (output) {
+        char buffer[4096];
+        size_t size;
+        while ((size = fread(buffer, 1, sizeof buffer, input)) > 0) {
+            if (fwrite(buffer, 1, size, output) != size) break;
+        }
+        if (size == 0 && !ferror(input)) result = 0;
+        if (fclose(output) < 0) result = -1;
+    }
+    int error = errno;
+    fclose(input);
+    errno = error;
+    return result;
+}
+static int enter_runtime(bool browser, bool debug_app) {
+    if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
+        mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
+    if (browser) {
+        if (bind_path("/opt/mixos/volumes", ROOT "/volumes", MS_REC)<0 ||
+            bind_path("/opt/mixos/browser-profile", ROOT "/opt/palemoon/mixos-profile", 0)<0 ||
+            mount(NULL, ROOT "/opt/palemoon/mixos-profile", NULL,
+                  MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)<0) return -1;
+        if (umount2("/share", MNT_DETACH)<0 && errno!=EINVAL && errno!=ENOENT) return -1;
+    }
+    if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
+    if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
+    const char *nodes[]={"null","zero","random","urandom"};
+    for (unsigned i=0;i<sizeof nodes/sizeof nodes[0];i++) {
+        char source[128],target[256];
+        snprintf(source,sizeof source,"/dev/%s",nodes[i]);
+        snprintf(target,sizeof target,ROOT "/dev/%s",nodes[i]);
+        int fd=open(target,O_WRONLY|O_CREAT,0666);
+        if (fd<0) return -1;
+        close(fd);
+        if (bind_path(source,target,0)<0) return -1;
+    }
+    DIR *sound = opendir("/dev/snd");
+    if (sound) {
+        if (mkdir(ROOT "/dev/snd",0755)<0) { closedir(sound); return -1; }
+        struct dirent *entry;
+        while ((entry=readdir(sound))) {
+            char source[512],target[512];
+            struct stat info;
+            snprintf(source,sizeof source,"/dev/snd/%s",entry->d_name);
+            snprintf(target,sizeof target,ROOT "/dev/snd/%s",entry->d_name);
+            if (stat(source,&info)==0 && S_ISCHR(info.st_mode)) {
+                if (mknod(target,S_IFCHR|0660,info.st_rdev)<0 || chown(target,0,65534)<0 || chmod(target,0660)<0) {
+                    closedir(sound); return -1;
+                }
+            }
+        }
+        closedir(sound);
+    }
+    if (mkdir(ROOT "/dev/shm",01777)<0 ||
+        mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
+    if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
+    if (mkdir(ROOT "/tmp/runtime",0700)<0 || chown(ROOT "/tmp/runtime",65534,65534)<0) return -1;
+    if (debug_app) {
+        if (mkdir(ROOT "/dev/input", 0755) < 0) return -1;
+        /* The chroot has evdev nodes and inotify, without the host udev database. */
+        if (setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 1) < 0) return -1;
+        const char *exchange = ROOT "/tmp/bridge-files";
+        if (mkdir(exchange, 0755) || bind_path(DEBUG_FILES, exchange, 0) ||
+            mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
+    } else if (!browser) {
+        const char *player = "/opt/mixos/bin/music-player";
+        if (!access(player, X_OK)) {
+            const char *target = ROOT "/tmp/mixos-music";
+            int fd = open(target, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, 0755);
+            if (fd < 0) return -1;
+            close(fd);
+            if (bind_path(player,target,0) < 0 ||
+                mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL) < 0) return -1;
+        }
+        if (bind_path("/share",ROOT "/share",0)<0) return -1;
+        if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
+    }
+    if (mount("proc",ROOT "/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,"hidepid=2")<0) return -1;
+    // The distribution's resolver points to volatile network configuration.
+    if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
+        FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
+    }
+    if (chroot(ROOT)<0 || chdir(browser ? "/opt/palemoon" : debug_app ? "/tmp/home" : "/share")<0) return -1;
+    setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
+    setenv("LANG","C",1); setenv("LC_ALL","C",1);
+    setenv("PATH","/usr/bin:/bin",1);
+    setenv("XDG_RUNTIME_DIR","/tmp/runtime",1); setenv("XDG_CACHE_HOME","/tmp",1);
+    setenv("FONTCONFIG_PATH","/etc/fonts",1);
+    setenv("SDL_AUDIODRIVER","alsa",1); setenv("SDL_VIDEODRIVER","x11",1);
+    setenv("SDL_RENDER_DRIVER","software",1);
+    setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
+    setenv("LD_LIBRARY_PATH","/lib/arm-linux-gnueabihf",1);
+    return 0;
+}
+static void key(Display *display, KeySym symbol, bool pressed) {
+    KeyCode code=XKeysymToKeycode(display,symbol);
+    if (code) XTestFakeKeyEvent(display,code,pressed,CurrentTime);
+}
+static void tap(Display *display, KeySym symbol) {
+    key(display,symbol,true); key(display,symbol,false);
+}
+struct InputDevice {
+    int fd;
+    char name[64];
+    ino_t host_inode;
+    dev_t host_rdev;
+    bool pad;
+    float x, y;
+    struct input_absinfo axes[2];
+};
+
+static float stick_value(const struct input_absinfo *axis, int value) {
+    float center = ((float)axis->minimum + axis->maximum) * 0.5f;
+    float half = ((float)axis->maximum - axis->minimum) * 0.5f;
+    if (half <= 0) return 0;
+    float normalized = (value - center) / half;
+    if (normalized > 1) normalized = 1;
+    if (normalized < -1) normalized = -1;
+    if (normalized > 0.18f) return (normalized - 0.18f) / 0.82f;
+    if (normalized < -0.18f) return (normalized + 0.18f) / 0.82f;
+    return 0;
+}
+
+static void close_input(struct InputDevice *input, int gamepads) {
+    if (gamepads >= 0) {
+        fchmod(input->fd, 0400);
+        unlinkat(gamepads, input->name, 0);
+    }
+    close(input->fd);
+}
+
+/* Only the supervisor retains the host directory across chroot. Games open
+ * their own read-only evdev nodes; Browser and media use the X11 translator. */
+static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *inputs, unsigned count) {
+    if (directory < 0) return count;
+    for (unsigned i = 0; i < count;) {
+        struct stat current;
+        if (fstatat(directory, inputs[i].name, &current, AT_SYMLINK_NOFOLLOW) < 0 ||
+            current.st_ino != inputs[i].host_inode || current.st_rdev != inputs[i].host_rdev) {
+            close_input(&inputs[i], gamepads);
+            inputs[i] = inputs[--count];
+        } else ++i;
+    }
+    int scan = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (scan < 0) return count;
+    DIR *dir = fdopendir(scan);
+    if (!dir) { close(scan); return count; }
+    struct dirent *entry;
+    while (count < 32 && (entry = readdir(dir))) {
+        const char *name = entry->d_name;
+        if (strncmp(name, "event", 5) || !name[5] || name[5 + strspn(name + 5, "0123456789")] ||
+            strlen(name) >= sizeof inputs[0].name) continue;
+        bool known = false;
+        for (unsigned i = 0; i < count; i++)
+            if (!strcmp(inputs[i].name, entry->d_name)) known = true;
+        if (known) continue;
+        int fd = openat(directory, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) continue;
+        struct stat host;
+        if (fstat(fd, &host) < 0 || (gamepads >= 0 && (!S_ISCHR(host.st_mode) || !app_gamepad(fd)))) {
+            close(fd);
+            continue;
+        }
+        struct InputDevice device = { .fd = fd, .host_inode = host.st_ino, .host_rdev = host.st_rdev };
+        strcpy(device.name, name);
+        if (gamepads >= 0) {
+            device.fd = publish_gamepad(gamepads, name, host.st_rdev);
+            close(fd);
+            if (device.fd < 0) { perror("Publish game controller"); continue; }
+            inputs[count++] = device;
+            continue;
+        }
+        char hardware[128] = {0};
+        if (ioctl(fd, EVIOCGNAME(sizeof hardware), hardware) >= 0 &&
+            !strcmp(hardware, "J36 Ultra built-in gamepad") &&
+            ioctl(fd, EVIOCGABS(ABS_X), &device.axes[0]) >= 0 &&
+            ioctl(fd, EVIOCGABS(ABS_Y), &device.axes[1]) >= 0) {
+            device.pad = true;
+            device.x = stick_value(&device.axes[0], device.axes[0].value);
+            device.y = stick_value(&device.axes[1], device.axes[1].value);
+        }
+        inputs[count++] = device;
+    }
+    closedir(dir);
+    return count;
+}
+
+static void move_pointer(Display *display, int *mx, int *my, int width, int height) {
+    if (*mx < 0) *mx = 0;
+    if (*my < 0) *my = 0;
+    if (*mx >= width) *mx = width - 1;
+    if (*my >= height) *my = height - 1;
+    XTestFakeMotionEvent(display, 0, *mx, *my, CurrentTime);
+}
+
+static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool browser, int *mx, int *my, int width, int height, float dt) {
+    struct input_event event;
+    for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
+        if (browser && event.type == EV_ABS && inputs[i].pad) {
+            if (event.code == ABS_X) inputs[i].x = stick_value(&inputs[i].axes[0], event.value);
+            if (event.code == ABS_Y) inputs[i].y = stick_value(&inputs[i].axes[1], event.value);
+            continue;
+        }
+        if (browser && event.type == EV_REL) {
+            if (event.code == REL_X) *mx += event.value;
+            if (event.code == REL_Y) *my += event.value;
+            if (event.code == REL_X || event.code == REL_Y)
+                move_pointer(display, mx, my, width, height);
+            if (event.code == REL_WHEEL || event.code == REL_HWHEEL) {
+                unsigned button = event.code == REL_WHEEL ? (event.value > 0 ? 4 : 5) : (event.value > 0 ? 7 : 6);
+                int steps = event.value > 0 ? event.value : -event.value;
+                for (int j = 0; j < steps && j < 16; j++) {
+                    XTestFakeButtonEvent(display, button, True, CurrentTime);
+                    XTestFakeButtonEvent(display, button, False, CurrentTime);
+                }
+            }
+            continue;
+        }
+        if(event.type!=EV_KEY || event.code==BTN_MODE || event.code==KEY_F12 || event.code==KEY_MENU || event.code==KEY_HOMEPAGE ||
+           event.code==KEY_VOLUMEUP || event.code==KEY_VOLUMEDOWN || event.code==KEY_POWER) continue;
+        if(event.code==BTN_DPAD_UP) event.code=KEY_UP;
+        if(event.code==BTN_DPAD_DOWN) event.code=KEY_DOWN;
+        if(event.code==BTN_DPAD_LEFT) event.code=KEY_LEFT;
+        if(event.code==BTN_DPAD_RIGHT) event.code=KEY_RIGHT;
+        if(browser) {
+            if (event.code == BTN_SOUTH || event.code == BTN_LEFT)
+                XTestFakeButtonEvent(display, 1, event.value != 0, CurrentTime);
+            else if (event.code == BTN_EAST || event.code == BTN_RIGHT)
+                XTestFakeButtonEvent(display, 3, event.value != 0, CurrentTime);
+            else if (event.code == BTN_MIDDLE)
+                XTestFakeButtonEvent(display, 2, event.value != 0, CurrentTime);
+            else if(event.code==BTN_START && event.value==1) tap(display,XK_Return);
+            else if(event.code==KEY_BACKSPACE) key(display,XK_BackSpace,event.value!=0);
+            else if(event.code==KEY_ENTER) key(display,XK_Return,event.value!=0);
+            else {
+                static const KeySym letters[]={XK_q,XK_w,XK_e,XK_r,XK_t,XK_y,XK_u,XK_i,XK_o,XK_p};
+                if(event.code>=KEY_Q && event.code<=KEY_P) key(display,letters[event.code-KEY_Q],event.value!=0);
+                else if(event.code>=KEY_A && event.code<=KEY_L) {
+                    static const KeySym row[]={XK_a,XK_s,XK_d,XK_f,XK_g,XK_h,XK_j,XK_k,XK_l};
+                    key(display,row[event.code-KEY_A],event.value!=0);
+                } else if(event.code>=KEY_Z && event.code<=KEY_M) {
+                    static const KeySym row[]={XK_z,XK_x,XK_c,XK_v,XK_b,XK_n,XK_m};
+                    key(display,row[event.code-KEY_Z],event.value!=0);
+                } else if(event.code>=KEY_1 && event.code<=KEY_0) key(display,event.code==KEY_0?XK_0:XK_1+event.code-KEY_1,event.value!=0);
+                else if(event.code==KEY_SPACE) key(display,XK_space,event.value!=0);
+                else if(event.code==KEY_DOT) key(display,XK_period,event.value!=0);
+                else if(event.code==KEY_SLASH) key(display,XK_slash,event.value!=0);
+                else if(event.code==KEY_LEFTSHIFT || event.code==KEY_RIGHTSHIFT) key(display,XK_Shift_L,event.value!=0);
+            }
+        } else if(event.value==1) {
+            if(event.code==BTN_SOUTH || event.code==KEY_ENTER) tap(display,XK_space);
+            else if(event.code==BTN_EAST || event.code==KEY_ESC) tap(display,XK_q);
+            else if(event.code==KEY_LEFT) tap(display,XK_Left);
+            else if(event.code==KEY_RIGHT) tap(display,XK_Right);
+            else if(event.code==KEY_UP) tap(display,XK_Up);
+            else if(event.code==KEY_DOWN) tap(display,XK_Down);
+        }
+    }
+    if (browser) {
+        for (unsigned i = 0; i < count; i++) if (inputs[i].pad) {
+            *mx += (int)(inputs[i].x * dt * 260.f);
+            *my += (int)(inputs[i].y * dt * 260.f);
+        }
+        move_pointer(display, mx, my, width, height);
+    }
+    XFlush(display);
+}
+static void type_text(Display *display,const char *line) {
+    if (*line=='U') {
+        key(display,XK_Control_L,true); tap(display,XK_l); key(display,XK_Control_L,false);
+    }
+    for (const unsigned char *p=(const unsigned char *)line+1;*p;p++) {
+        KeySym symbol=*p;
+        KeyCode code=XKeysymToKeycode(display,symbol);
+        if (!code) continue;
+        int count=0;
+        KeySym *mapping=XGetKeyboardMapping(display,code,1,&count);
+        bool shifted=mapping && count>1 && mapping[0]!=symbol && mapping[1]==symbol;
+        if(mapping) XFree(mapping);
+        if(shifted) key(display,XK_Shift_L,true);
+        XTestFakeKeyEvent(display,code,True,CurrentTime);
+        XTestFakeKeyEvent(display,code,False,CurrentTime);
+        if(shifted) key(display,XK_Shift_L,false);
+    }
+    if (*line=='U') tap(display,XK_Return);
+    XFlush(display);
+}
+static void discard_input(Display *display, struct InputDevice *inputs, unsigned count) {
+    struct input_event event;
+    for (unsigned i=0; i<count; i++) {
+        for (unsigned n=0; n<512 && read(inputs[i].fd,&event,sizeof event)==sizeof event; n++) {}
+        if (inputs[i].pad) {
+            for (unsigned axis=0; axis<2; axis++) {
+                if (ioctl(inputs[i].fd,EVIOCGABS(axis==0 ? ABS_X : ABS_Y),&inputs[i].axes[axis])>=0) {
+                    float value=stick_value(&inputs[i].axes[axis],inputs[i].axes[axis].value);
+                    if (axis==0) inputs[i].x=value; else inputs[i].y=value;
+                }
+            }
+        }
+    }
+    if (!display) return;
+    char keys[32];
+    XQueryKeymap(display,keys);
+    for (unsigned code=8; code<256; code++)
+        if (keys[code/8] & (1u << (code%8))) XTestFakeKeyEvent(display,code,False,CurrentTime);
+    for (unsigned button=1; button<=3; button++) XTestFakeButtonEvent(display,button,False,CurrentTime);
+    XFlush(display);
+}
+/* The browser chrome publishes only the field type, never its contents.
+ * The per-launch tmpfs is private to the application and its renderer. */
+static void browser_keyboard_request(void) {
+    const char *path = "/tmp/home/keyboard-request";
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat info;
+    char kind;
+    bool valid = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+        info.st_size == 1 && info.st_uid == 65534 && read(fd, &kind, 1) == 1;
+    close(fd);
+    if (!valid || (kind != 'P' && kind != 'T')) { unlink(path); return; }
+    char message[] = {'K', kind, '\n'};
+    if (send(STDIN_FILENO, message, sizeof message, MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof message)
+        unlink(path);
+}
+enum control_status { CONTROL_READY, CONTROL_CLOSED, CONTROL_FAILED };
+
+static enum control_status control_input(Display *display, pid_t app, struct InputDevice *inputs, unsigned count, bool *paused, int fb, bool has_frame) {
+    static char line[258];
+    static size_t length=0;
+    char byte;
+    ssize_t received;
+    while((received=read(STDIN_FILENO,&byte,1))==1) {
+        if(byte=='\n') {
+            line[length]=0;
+            if (length==9 && (line[0]=='P' || line[0]=='R')) {
+                bool pause=line[0]=='P';
+                if (pause != *paused) {
+                    if (pause) {
+                        discard_input(display,inputs,count);
+                        if (app <= 0 || kill(app,SIGSTOP)==0) {
+                            if (flock(fb,LOCK_UN)<0) return CONTROL_FAILED;
+                            *paused=true;
+                        }
+                    } else {
+                        // The dashboard may still be finishing its last CPU frame.
+                        // Wait briefly for exclusive scanout before resuming the app.
+                        uint64_t deadline = monotonic_ms() + 1500;
+                        while (has_frame && flock(fb,LOCK_EX|LOCK_NB)<0) {
+                            if (errno != EWOULDBLOCK && errno != EINTR) return CONTROL_FAILED;
+                            if (monotonic_ms() >= deadline) return CONTROL_FAILED;
+                            usleep(5000);
+                        }
+                        if (app <= 0 || kill(app,SIGCONT)==0) {
+                            *paused=false;
+                            discard_input(display,inputs,count);
+                        } else {
+                            (void)flock(fb,LOCK_UN);
+                        }
+                    }
+                }
+                // Acknowledge only after the last scanout write has completed.
+                if (pause==*paused) {
+                    line[length]='\n';
+                    (void)send(STDIN_FILENO,line,length+1,MSG_NOSIGNAL);
+                }
+            } else if (length == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '6') {
+                volume_level = line[1] - '0';
+                volume_until = monotonic_ms() + 2000;
+            } else if (length && !*paused && display && app > 0) {
+                if (length == 1 && line[0] == 'K' && keyboard_fd >= 0) {
+                    unsigned top;
+                    if (read_exact_at(keyboard_fd, &top, sizeof top, 0) && top < browser_height && top >= 64) {
+                        if (!keyboard_open) discard_input(display,inputs,count);
+                        if ((!keyboard_open || top != keyboard_top) && browser_window)
+                            XMoveResizeWindow(display,browser_window,0,0,browser_width,top);
+                        keyboard_top = top;
+                        keyboard_open = true;
+                    }
+                } else if (length == 1 && line[0] == 'O') {
+                    if (keyboard_open && browser_window)
+                        XMoveResizeWindow(display,browser_window,0,0,browser_width,browser_height);
+                    keyboard_open = false;
+                    discard_input(display,inputs,count);
+                    unlink("/tmp/home/keyboard-request");
+                } else if (length == 1 && line[0] == 'D') tap(display,XK_BackSpace);
+                else if (length == 1 && line[0] == 'F') {
+                    key(display,XK_Control_L,true); tap(display,XK_l); key(display,XK_Control_L,false);
+                } else if (length == 1 && line[0] == 'E') tap(display,XK_Return);
+                else if (line[0]=='U'||line[0]=='T') type_text(display,line);
+                XFlush(display);
+            }
+            length=0;
+        } else if(length<sizeof line-1) line[length++]=byte;
+    }
+    if (received==0) return CONTROL_CLOSED;
+    if (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR) return CONTROL_READY;
+    return CONTROL_FAILED;
+}
+static int terminated(pid_t pid) { int status; return waitpid(pid,&status,WNOHANG)==pid; }
+static void terminate_child(pid_t pid, int signal_number) {
+    if (signal_number == SIGTERM) {
+        kill(pid, SIGTERM);
+        kill(pid, SIGCONT);
+        uint64_t deadline = monotonic_ms() + 1000;
+        while (monotonic_ms() < deadline) {
+            pid_t result = waitpid(pid, NULL, WNOHANG);
+            if (result == pid || (result < 0 && errno != EINTR)) return;
+            usleep(10000);
+        }
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0)<0 && errno==EINTR) {}
+}
+static void stop_with_parent(pid_t parent) {
+    if (prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || getppid()!=parent) _exit(126);
+}
+static bool fitting_window, fit_error;
+static int report_x_error(Display *display,XErrorEvent *error) {
+    char message[256];
+    XGetErrorText(display,error->error_code,message,sizeof message);
+    fprintf(stderr,"X11 request %u: %s\n",error->request_code,message);
+    if(fitting_window) fit_error=true;
+    return 0;
+}
+static int report_x_io_error(Display *display) {
+    (void)display;
+    fprintf(stderr,"X11 display connection lost\n");
+    _exit(125);
+}
+
+static bool fit_browser_window(Display *display, Window root) {
+    Window parent, root_return, *children = NULL, candidate = None;
+    unsigned count = 0;
+    unsigned long largest = 0;
+    fitting_window = true;
+    fit_error = false;
+    if (browser_window) {
+        XWindowAttributes a;
+        if (!XGetWindowAttributes(display, browser_window, &a) ||
+            a.map_state != IsViewable || fit_error) {
+            browser_window = None;
+            browser_focus = None;
+        }
+    }
+    if (XQueryTree(display, root, &root_return, &parent, &children, &count)) {
+        for (unsigned i = 0; !browser_window && i < count; ++i) {
+            XWindowAttributes a;
+            Window transient;
+            if (!XGetWindowAttributes(display, children[i], &a) ||
+                a.map_state != IsViewable || a.override_redirect ||
+                a.class != InputOutput || a.width <= 100 || a.height <= 100 ||
+                XGetTransientForHint(display, children[i], &transient)) continue;
+            unsigned long area = (unsigned long)a.width * a.height;
+            if (area > largest) { largest = area; candidate = children[i]; }
+        }
+    }
+    XSync(display, False);
+    fit_error = false;
+    if (candidate) {
+        XMoveResizeWindow(display, candidate, 0, 0, browser_width,
+                          keyboard_open ? keyboard_top : browser_height);
+        XSync(display, False);
+        if (!fit_error) browser_window = candidate;
+    }
+    // Xvfb has no window manager. Give the topmost mapped dialog keyboard
+    // focus so browser prompts can accept input, then restore the main window.
+    Window focus = browser_window;
+    for (unsigned i = count; browser_window && children && i > 0; --i) {
+        Window window = children[i - 1], owner;
+        XWindowAttributes a;
+        if (window != browser_window && XGetTransientForHint(display, window, &owner) &&
+            XGetWindowAttributes(display, window, &a) && a.map_state == IsViewable &&
+            !a.override_redirect && a.class == InputOutput) {
+            focus = window;
+            break;
+        }
+    }
+    if (children) XFree(children);
+    if (focus && focus != browser_focus) {
+        XSync(display, False);
+        fit_error = false;
+        XSetInputFocus(display, focus, RevertToParent, CurrentTime);
+        XSync(display, False);
+        if (!fit_error) browser_focus = focus;
+    }
+    fitting_window = false;
+    return browser_window != None;
+}
+/* SDL maps its player window after opening the input streams. Keep the
+ * dashboard animation on screen while the X server still has only its root.
+ */
+static bool media_window_ready(Display *display, Window root) {
+    Window returned, parent, *children = NULL;
+    unsigned count = 0;
+    bool ready = false;
+    if (XQueryTree(display,root,&returned,&parent,&children,&count)) {
+        for (unsigned i=0; i<count && !ready; ++i) {
+            XWindowAttributes a;
+            ready = XGetWindowAttributes(display,children[i],&a) &&
+                    a.class == InputOutput && a.map_state == IsViewable && a.width>1 && a.height>1;
+            if (ready) XSetInputFocus(display,children[i],RevertToParent,CurrentTime);
+        }
+    }
+    if (children) XFree(children);
+    return ready;
+}
+
+static int prepare_browser(void) {
+    const char *home="/tmp/home";
+    setenv("LD_LIBRARY_PATH","/opt/palemoon:/lib/arm-linux-gnueabihf",1);
+    setenv("PATH","/opt/palemoon:/usr/bin:/bin",1);
+    setenv("XDG_CONFIG_HOME",home,1);
+    setenv("XDG_CACHE_HOME",home,1);
+    setenv("XDG_DATA_HOME",home,1);
+    setenv("USER","mixos",1); setenv("LOGNAME","mixos",1);
+    if (mkdir("/tmp/home/profile",0700)<0) return -1;
+    if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
+        copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0) return -1;
+    return 0;
+}
+int main(int argc,char **argv) {
+    bool browser=argc==2 && !strcmp(argv[1],"browser");
+    bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
+    if (!browser && !debug_app && (argc!=3 || strcmp(argv[1],"media") || strncmp(argv[2],"/share/media/",13))) return 2;
+    int fb=open("/dev/fb0",O_RDWR|O_CLOEXEC);
+    struct fb_var_screeninfo var;
+    struct fb_fix_screeninfo fix;
+    if(fb<0 || ioctl(fb,FBIOGET_VSCREENINFO,&var)<0 || ioctl(fb,FBIOGET_FSCREENINFO,&fix)<0) { perror("Application framebuffer"); return 1; }
+    if(var.bits_per_pixel!=32) { fprintf(stderr,"Unsupported framebuffer depth: %u\n",var.bits_per_pixel); return 1; }
+    browser_width = var.xres;
+    browser_height = var.yres;
+    if (browser) {
+        // The browser may be the first service to use this volatile directory.
+        if ((mkdir("/run",0755)<0 && errno!=EEXIST) ||
+            (mkdir("/run/j36",0755)<0 && errno!=EEXIST)) {
+            perror("Browser runtime directory"); return 1;
+        }
+        keyboard_fd = open("/run/j36/browser-keyboard",O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
+        if (keyboard_fd < 0) { perror("Browser keyboard overlay"); return 1; }
+    }
+    struct InputDevice inputs[32];
+    int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
+    fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
+    if(enter_runtime(browser, debug_app)<0) { perror("MixOS app environment"); return 1; }
+    int gamepads = -1;
+    if (debug_app) {
+        gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (gamepads < 0) { perror("Game controller directory"); return 1; }
+    }
+    unsigned count = refresh_inputs(input_directory, gamepads, inputs, 0);
+    char executable[1024] = {0};
+    int package = -1, program = -1;
+    if (debug_app) {
+        char path[96];
+        snprintf(path,sizeof path,"/opt/mixos-debug/%s",argv[2]);
+        package=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        if (package<0 || flock(package,LOCK_SH|LOCK_NB) ||
+            (program=installed_executable(package,executable,sizeof executable))<0) {
+            perror("Open deployed application"); return 1;
+        }
+    }
+    char resolution[64], display_name[32];
+    snprintf(resolution,sizeof resolution,"%ux%ux24",var.xres,var.yres);
+    // The X11 abstract socket namespace is shared across mount namespaces.
+    // Give each runner its own display so a stale server cannot be reused.
+    pid_t runner=getpid();
+    snprintf(display_name,sizeof display_name,":%ld",1000L+(long)runner%50000L);
+    if(setenv("DISPLAY",display_name,1)<0) return 1;
+    if (!browser && mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
+    pid_t server=fork();
+    if(server==0) { stop_with_parent(runner);
+        if(!browser) {
+            execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset","-extension","GLX",(char*)NULL);
+            perror("Media Xvfb launch"); _exit(127);
+        }
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-nolisten","tcp","-ac","-noreset","-extension","GLX",(char*)NULL); perror("Xvfb launch"); _exit(127); }
+    if(server<0) { perror("Xvfb fork"); return 1; }
+    Display *display=NULL;
+    bool paused=false, has_frame=false;
+    uint64_t last_heartbeat = 0;
+    for(int i=0;i<200 && !display;) {
+        enum control_status control = control_input(NULL,0,inputs,count,&paused,fb,has_frame);
+        if (control != CONTROL_READY) {
+            terminate_child(server,SIGTERM);
+            return control == CONTROL_CLOSED ? 0 : 1;
+        }
+        if (paused) { usleep(16000); continue; }
+        i++;
+        if(terminated(server)) { fprintf(stderr,"Xvfb exited during initialization\n"); return 1; }
+        usleep(50000); display=XOpenDisplay(display_name);
+    }
+    if(!display) { fprintf(stderr,"Xvfb display connection timed out\n"); terminate_child(server,SIGTERM); return 1; }
+    XSetErrorHandler(report_x_error);
+    XSetIOErrorHandler(report_x_io_error);
+    Window root=DefaultRootWindow(display);
+    struct scanout scan = {0};
+    if (!browser && open_scanout(&scan,var.xres,var.yres)) fprintf(stderr,"Media framebuffer mapped\n");
+    fprintf(stderr,"X11 display ready (%ux%u)\n",var.xres,var.yres);
+    pid_t app=fork();
+    if(app==0) {
+        stop_with_parent(runner);
+        // Applications receive the shared filesystem and private temporary storage.
+        // They run without root privileges inside the isolated runtime.
+        close(ConnectionNumber(display));
+        if (keyboard_fd >= 0) close(keyboard_fd);
+        if (input_directory >= 0) close(input_directory);
+        for (unsigned i = 0; i < count; i++) close(inputs[i].fd);
+        if(setgroups(0,NULL)<0 || setgid(65534)<0 || setuid(65534)<0) { perror("Application credentials"); _exit(126); }
+        // Linux clears the parent-death signal when credentials change.
+        stop_with_parent(runner);
+        if (debug_app) {
+            if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || (*executable && fchdir(package))) {
+                perror("Debug application environment"); _exit(126);
+            }
+            if (setenv("MIXOS_DEBUG_APP_ID",argv[2],1) || setenv("MIXOS_EXCHANGE","/tmp/bridge-files",1) ||
+                (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
+                perror("Debug application environment"); _exit(126);
+            }
+            if (*executable) argv[2]=executable;
+            fexecve(program,argv+2,environ);
+        } else if(browser) {
+            if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
+            fprintf(stderr,"Launching Pale Moon as uid %lu\n",(unsigned long)getuid());
+            execl("/opt/palemoon/palemoon","/opt/palemoon/palemoon","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
+        } else {
+            const char *ext=strrchr(argv[2],'.');
+            bool image=ext && (!strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".png") || !strcasecmp(ext,".bmp") || !strcasecmp(ext,".webp"));
+            if(image) execl("/usr/bin/ffplay","ffplay","-fs","-loglevel","error","-loop","0",argv[2],(char*)NULL);
+            else {
+                char width[16], height[16], filter[160];
+                snprintf(width,sizeof width,"%u",var.xres);
+                snprintf(height,sizeof height,"%u",var.yres);
+                snprintf(filter,sizeof filter,
+                         "scale=w='min(iw,%u)':h='min(ih,%u)':force_original_aspect_ratio=decrease:flags=fast_bilinear,format=bgra",
+                         var.xres,var.yres);
+                if (ext && !strcasecmp(ext,".mp3") && !access("/tmp/mixos-music",X_OK))
+                    execl("/tmp/mixos-music","mixos-music",argv[2],width,height,(char*)NULL);
+                execl("/usr/bin/ffplay","ffplay","-noborder","-left","0","-top","0",
+                      "-x",width,"-y",height,"-vf",filter,"-sync","video","-noframedrop",
+                      "-af","volume=6dB,alimiter=limit=0.96:level=0",
+                      "-loglevel","warning","-autoexit",argv[2],(char*)NULL);
+            }
+        }
+        perror("MixOS launch"); _exit(127);
+    }
+    if (debug_app && app>0) {
+        char message[32];
+        int length=snprintf(message,sizeof message,"I%ld\n",(long)app);
+        send(STDIN_FILENO,message,length,MSG_NOSIGNAL);
+    }
+    int mx=var.xres/2,my=var.yres/2;
+    struct sigaction resume_action={0};
+    resume_action.sa_handler=on_resume;
+    sigemptyset(&resume_action.sa_mask);
+    sigaction(SIGCONT,&resume_action,NULL);
+    bool fitted=false;
+    uint64_t next_window_check = 0;
+    int result=1,status;
+    if(app<0) perror("Application fork");
+    struct timespec previous_time;
+    clock_gettime(CLOCK_MONOTONIC, &previous_time);
+    unsigned input_frames = 0;
+    if(app>0) for(;;) {
+        if ((browser || debug_app) && input_frames++ % 15 == 0)
+            count = refresh_inputs(input_directory, gamepads, inputs, count);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        float dt = (float)(now.tv_sec - previous_time.tv_sec) +
+                   (float)(now.tv_nsec - previous_time.tv_nsec) / 1000000000.f;
+        previous_time = now;
+        if (dt > 0.05f) dt = 0.05f;
+        if(waitpid(app,&status,WNOHANG)==app) {
+            result=WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):1;
+            if (WIFSIGNALED(status)) fprintf(stderr,"Application terminated by signal %d\n",WTERMSIG(status));
+            else fprintf(stderr,"Application exit code %d\n",result);
+            break;
+        }
+        if(terminated(server)) { fprintf(stderr,"Xvfb exited while application was running\n"); server=-1; terminate_child(app,SIGKILL); break; }
+        enum control_status control = control_input(display,app,inputs,count,&paused,fb,has_frame);
+        if (control != CONTROL_READY) {
+            if (control == CONTROL_CLOSED) result = 0;
+            else fprintf(stderr,"Application control or scanout handoff failed\n");
+            terminate_child(app, control == CONTROL_CLOSED ? SIGTERM : SIGKILL);
+            break;
+        }
+        if (paused) {
+            struct input_event ignored;
+            for (unsigned i=0; i<count; i++)
+                for (unsigned n=0; n<512 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; n++) {}
+            usleep(16000);
+            continue;
+        }
+        if (browser && !keyboard_open && fitted) browser_keyboard_request();
+        else if (keyboard_open) unlink("/tmp/home/keyboard-request");
+        if (browser && monotonic_ms() >= next_window_check) {
+            fitted = fit_browser_window(display, root);
+            next_window_check = monotonic_ms() + (fitted ? 250 : 100);
+        }
+        if(resumed) {
+            resumed=0;
+            struct input_event event;
+            for(unsigned i=0;i<count;i++) {
+                for(unsigned n=0;n<512 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {}
+                if (inputs[i].pad) {
+                    for (unsigned axis = 0; axis < 2; axis++)
+                        if (ioctl(inputs[i].fd, EVIOCGABS(axis == 0 ? ABS_X : ABS_Y), &inputs[i].axes[axis]) >= 0) {
+                            float value = stick_value(&inputs[i].axes[axis], inputs[i].axes[axis].value);
+                            if (axis == 0) inputs[i].x = value; else inputs[i].y = value;
+                        }
+                }
+            }
+            if(browser) for (unsigned button = 1; button <= 3; button++)
+                XTestFakeButtonEvent(display,button,False,CurrentTime);
+        }
+        if (!browser && !fitted) fitted=media_window_ready(display,root);
+        if (!fitted) { usleep(16000); continue; }
+        if (!has_frame) {
+            if (flock(fb,LOCK_EX|LOCK_NB)<0) {
+                if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }
+                perror("Application scanout lock"); terminate_child(app,SIGTERM); break;
+            }
+            has_frame=true;
+        }
+        if (keyboard_open) {
+            // The dashboard receives the same evdev events and owns keyboard navigation.
+            struct input_event ignored;
+            for (unsigned i=0; i<count; ++i)
+                for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
+        } else if (!debug_app) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
+        if (scan.pixels && (volume_level<0 || monotonic_ms()>=volume_until)) {
+            if (!present_frame(fb,scan.pixels,scan.stride,&var,&fix)) {
+                perror("Media framebuffer write"); terminate_child(app,SIGTERM); break;
+            }
+            heartbeat(&last_heartbeat);
+            usleep(16000);
+            continue;
+        }
+        XImage *image=XGetImage(display,root,0,0,var.xres,var.yres,AllPlanes,ZPixmap);
+        if(image) {
+            if(image->bits_per_pixel==32 && image->red_mask==0xff0000 && image->green_mask==0xff00 && image->blue_mask==0xff) {
+                if(browser) {
+                    // XGetImage excludes the hardware cursor.
+                    for(int y=0;y<15;y++) for(int x=0;x<=y/2;x++) {
+                        if(mx+x<(int)var.xres && my+y<(int)var.yres)
+                            XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==14?0x182335:0xffffff);
+                    }
+                }
+                draw_keyboard(image);
+                draw_volume(image);
+                if (present_frame(fb, image->data, (size_t)image->bytes_per_line, &var, &fix)) heartbeat(&last_heartbeat);
+            }
+            XDestroyImage(image);
+        }
+        usleep(browser ? 40000 : 33000);
+    }
+    for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
+    if (gamepads >= 0) close(gamepads);
+    if (input_directory >= 0) close(input_directory);
+    if(scan.pixels) munmap(scan.mapping,scan.length);
+    if(server>0) { XCloseDisplay(display); terminate_child(server,SIGTERM); }
+    return result;
+}

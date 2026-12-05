@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Inspect MixOS, transfer files and launch Linux GUI apps over USB CDC ACM."""
+import argparse
+import base64
+import hashlib
+import json
+import socket
+import stat
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import time
+import struct
+import tempfile
+import zlib
+
+PRODUCT = "MixOS-Debug"
+PRODUCT_NAMES = (PRODUCT, "MixOS_Debug")
+COMMANDS = ("devices", "status", "usb", "power", "kernel", "last-kernel", "dashboard-crash", "init-crash", "pc-log", "browser", "media")
+
+
+def ports():
+    if sys.platform == "darwin":
+        # Limit the XML to the gadget. Unrelated drivers sometimes return
+        # strings that cannot be represented in an XML property list.
+        tree = []
+        for product in PRODUCT_NAMES:
+            data = subprocess.check_output(["ioreg", "-a", "-r", "-l", "-n", product])
+            if data.strip():
+                tree.extend(plistlib.loads(data))
+        def visit(node, matched=False):
+            if "idVendor" in node and "idProduct" in node and "USB Product Name" in node:
+                matched = (node["idVendor"], node["idProduct"]) == (0x1d6b, 0x0106) and node["USB Product Name"] in PRODUCT_NAMES
+            if matched and "IOCalloutDevice" in node:
+                yield node["IOCalloutDevice"]
+            for child in node.get("IORegistryEntryChildren", []):
+                yield from visit(child, matched)
+        return sorted({port for node in tree for port in visit(node)})
+    if sys.platform.startswith("linux"):
+        found = []
+        for tty in Path("/sys/class/tty").glob("ttyACM*"):
+            for parent in (tty / "device").resolve().parents:
+                if (parent / "idVendor").exists():
+                    try:
+                        ids = [(parent / key).read_text().strip() for key in ("idVendor", "idProduct", "product")]
+                    except OSError:
+                        break
+                    if ids[:2] == ["1d6b", "0106"] and ids[2] in PRODUCT_NAMES:
+                        found.append("/dev/" + tty.name)
+                    break
+        return sorted(found)
+    from serial.tools import list_ports
+    return sorted(p.device for p in list_ports.comports()
+                  if (p.vid, p.pid) == (0x1d6b, 0x0106) and (not p.product or p.product in PRODUCT_NAMES))
+
+
+@contextmanager
+def serial_transport(port):
+    if os.name == "nt":
+        import serial
+        with serial.Serial(port, 115200, timeout=3, write_timeout=3) as channel:
+            channel.reset_input_buffer()
+            yield channel.read, channel.write
+        return
+    import select
+    import termios
+    import tty
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        saved = termios.tcgetattr(fd)
+        tty.setraw(fd)
+        def read(count):
+            if not select.select([fd], [], [], 3)[0]:
+                raise TimeoutError("Bridge response timed out")
+            return os.read(fd, count)
+        def write(data):
+            if not select.select([], [fd], [], 3)[1]:
+                raise TimeoutError("Bridge write timed out")
+            return os.write(fd, data)
+        try:
+            yield read, write
+        finally:
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, saved)
+            except termios.error:
+                pass  # Unplugged during the request.
+    finally:
+        os.close(fd)
+
+
+def config_dir():
+    default = Path(os.environ.get("APPDATA", Path.home() / ".config")) if os.name == "nt" else Path.home() / ".config"
+    return Path(os.environ.get("XDG_CONFIG_HOME", default)) / "mixos-debug"
+
+
+def port_record(port):
+    name = hashlib.sha256(os.path.realpath(port).encode("utf-8")).hexdigest()[:24]
+    directory = config_dir() / "ports"
+    directory.mkdir(parents=True,mode=0o700,exist_ok=True)
+    return directory / name
+
+
+class PortBusy(OSError):
+    pass
+
+
+@contextmanager
+def connection(port, timeout=5):
+    # Every process sharing a CDC stream must finish its frame before another
+    # can begin authentication or a transfer. Followers release each poll.
+    with port_record(port).with_suffix(".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            if not lock.tell():
+                lock.write(b"0")
+                lock.flush()
+            def acquire():
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            def acquire():
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        deadline=time.monotonic()+timeout
+        while True:
+            try:
+                acquire()
+                break
+            except (BlockingIOError,PermissionError):
+                if time.monotonic()>=deadline:
+                    raise PortBusy("MixOS debug port is busy") from None
+                time.sleep(.05)
+        with serial_transport(port) as channel:
+            yield channel
+
+
+class CommandError(Exception):
+    pass
+
+
+def write_all(channel, data):
+    view = memoryview(data)
+    while view:
+        n = channel[1](view)
+        if not n:
+            raise OSError("USB disconnected during write")
+        view = view[n:]
+
+
+def exact(channel, size):
+    result = bytearray()
+    while len(result) < size:
+        chunk = channel[0](size - len(result))
+        if not chunk:
+            raise OSError("USB disconnected or response timed out")
+        result.extend(chunk)
+    return bytes(result)
+
+
+def response_header(channel, version):
+    header = bytearray()
+    while len(header) < 64 and not header.endswith(b"\n"):
+        header.extend(exact(channel, 1))
+    match = re.fullmatch(rb"MIXDBG/" + version + rb" (OK|ERR|READY) ([0-9]{1,19})\n", header)
+    if not match:
+        raise OSError("Invalid MixOS debug response")
+    return match[1], int(match[2])
+
+
+def request(channel, command):
+    write_all(channel, f"MIXDBG/1 {command}\n".encode("utf-8"))
+    status, size = response_header(channel, b"1")
+    if status == b"READY" or size > 65536:
+        raise OSError("Invalid diagnostic response")
+    body = exact(channel, size).decode("utf-8", errors="replace")
+    if status == b"ERR":
+        raise CommandError(body.strip())
+    return body
+
+
+def transfer_header(channel, expected):
+    status, size = response_header(channel, b"2")
+    if status == b"ERR" and size <= 4096:
+        raise CommandError(exact(channel, size).decode("utf-8", errors="replace"))
+    if status != expected or size > (1 << 63) - 1:
+        raise OSError("Unexpected file transfer response")
+    return size
+
+
+def ssh_field(data):
+    if len(data) < 4:
+        raise CommandError("Incomplete OpenSSH signature")
+    size = int.from_bytes(data[:4], "big")
+    if size > len(data)-4:
+        raise CommandError("Truncated OpenSSH field")
+    return data[4:4+size], data[4+size:]
+
+
+def host_identity(create):
+    config = config_dir()
+    key = config / "id_ed25519"
+    if not key.exists():
+        if not create:
+            raise CommandError("Pair this computer first with mixos-debug pair")
+        config.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=config) as tmp:
+            new = Path(tmp) / "key"
+            subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(new)], check=True)
+            try:
+                os.link(new, key)
+            except FileExistsError:
+                pass
+    fields = subprocess.check_output(["ssh-keygen","-y","-P","","-f",str(key)]).split()
+    algorithm, rest = ssh_field(base64.b64decode(fields[1], validate=True))
+    public, end = ssh_field(rest)
+    if algorithm != b"ssh-ed25519" or len(public) != 32 or end:
+        raise CommandError("Invalid MixOS host identity")
+    return key, public
+
+
+def sign_challenge(key, nonce):
+    result = subprocess.run(["ssh-keygen","-Y","sign","-n","mixos-usb","-O","hashalg=sha512","-f",str(key)],
+                            input=nonce, capture_output=True, check=True)
+    lines = result.stdout.splitlines()
+    data = base64.b64decode(b"".join(lines[1:-1]), validate=True)
+    if not data.startswith(b"SSHSIG\0\0\0\1"):
+        raise CommandError("Invalid OpenSSH signature")
+    rest = data[10:]
+    fields = []
+    for _ in range(5):
+        value, rest = ssh_field(rest)
+        fields.append(value)
+    kind, value = ssh_field(fields[4])
+    signature, end = ssh_field(value)
+    if rest or end or fields[1:4] != [b"mixos-usb", b"", b"sha512"] or kind != b"ssh-ed25519" or len(signature)!=64:
+        raise CommandError("Unexpected OpenSSH signature format")
+    return signature
+
+
+def computer_name():
+    if sys.platform == "darwin":
+        p = subprocess.run(["scutil","--get","ComputerName"], capture_output=True, text=True)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
+    return socket.gethostname()
+
+
+def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
+    if "pair-v1" not in capabilities:
+        if enroll:
+            raise CommandError("The running firmware predates USB pairing")
+        return False
+    if inspect and not (config_dir() / "id_ed25519").exists():
+        return False
+    key, public = host_identity(enroll)
+    nonce = request(channel,"challenge")
+    if not re.fullmatch("[0-9a-f]{64}",nonce):
+        raise CommandError("Invalid handheld challenge")
+    signature = sign_challenge(key,bytes.fromhex(nonce))
+    state = request(channel,f"prove {public.hex()} {signature.hex()}").strip()
+    if state == "trusted":
+        if enroll:
+            output("This computer is already paired.\n")
+        return True
+    if inspect and state=="unpaired":
+        return False
+    if state != "unpaired" or not enroll:
+        raise CommandError("The handheld has not approved this computer. Run mixos-debug pair.")
+    name = name or computer_name()
+    if not name.strip() or len(name.encode("utf-8")) > 63 or not name.isprintable():
+        raise CommandError("Use --name with a printable computer name of 1 to 63 UTF-8 bytes")
+    if request(channel,"pair "+name).strip() != "pending":
+        raise CommandError("The handheld could not open the pairing request")
+    fingerprint = hashlib.sha256(public).hexdigest()[:24].upper()
+    output(f"Confirm {name} on the handheld. Key {' '.join(fingerprint[i:i+4] for i in range(0,24,4))}\n")
+    deadline = time.monotonic()+70
+    while time.monotonic() < deadline:
+        result = request(channel,"pair-result").strip()
+        if result in ("paired","paired for this boot"):
+            output(result.capitalize()+"\n")
+            return True
+        if result != "pending":
+            raise CommandError("Unexpected pairing response")
+        time.sleep(.25)
+    raise CommandError("Pairing request expired")
+
+
+def greet(channel):
+    if request(channel,"hello")!="MixOS J36 debug 1\n":
+        raise OSError("Unexpected bridge identity")
+    try:
+        return request(channel,"capabilities").split()
+    except CommandError:
+        return []
+
+
+def describe_port(port):
+    device={"port":port,"name":"Virtua J36 Ultra","platform":"linux","architecture":"armv7hf",
+            "version":None,"serial":None,"paired":False,"busy":False}
+    cache=port_record(port).with_suffix(".json")
+    try:
+        with connection(port,timeout=0) as channel:
+            caps=greet(channel)
+            if "identity-v1" in caps:
+                fields = dict(line.split(": ",1) for line in request(channel,"identity").splitlines() if ": " in line)
+                for prop in ("name","platform","architecture","serial","version"):
+                    if fields.get(prop.capitalize()):
+                        device[prop]=fields[prop.capitalize()]
+            device["paired"]=authenticate(channel,caps,inspect=True)
+            device["capabilities"]=caps
+            with tempfile.NamedTemporaryFile(mode="w",dir=cache.parent,delete=False) as out:
+                json.dump(device,out)
+                tmp=Path(out.name)
+            try:
+                os.replace(tmp,cache)
+            finally:
+                tmp.unlink(missing_ok=True)
+    except PortBusy:
+        try:
+            device.update(json.loads(cache.read_text()))
+        except (ValueError,OSError):
+            pass
+        device["busy"]=True
+    except (OSError,CommandError,subprocess.SubprocessError) as error:
+        device["error"]=str(error)
+    return device
+
+
+def send_command(channel, text):
+    if any(ord(c)<32 or ord(c)==127 for c in text):
+        raise CommandError("Invalid control character in device path")
+    header = ("MIXDBG/2 " + text + "\n").encode("utf-8")
+    if len(header)>1023:
+        raise CommandError("Device path is too long")
+    write_all(channel,header)
+
+
+def reply_command(channel, command, limit=8192):
+    send_command(channel,command)
+    count=transfer_header(channel,b"OK")
+    if count>limit:
+        raise OSError("Invalid bridge reply length")
+    return exact(channel,count)
+
+
+def upload(channel, command, source, remote):
+    with source.open("rb") as file:
+        remaining=os.fstat(file.fileno()).st_size
+        send_command(channel,f"{command} {remaining} {remote}")
+        if transfer_header(channel,b"READY")!=0:
+            raise OSError("Unexpected upload handshake")
+        crc=0
+        while remaining:
+            data=file.read(min(65536,remaining))
+            if not data:
+                raise OSError("Local file changed during upload")
+            write_all(channel,data)
+            crc=zlib.crc32(data,crc)
+            remaining-=len(data)
+        write_all(channel,struct.pack("!I",crc))
+        if transfer_header(channel,b"OK")!=0:
+            raise OSError("Unexpected upload acknowledgement")
+
+
+def directory_tree(source):
+    tree=[]
+    def visit(directory):
+        for path in sorted(directory.iterdir()):
+            mode=path.lstat().st_mode
+            directory_entry=stat.S_ISDIR(mode)
+            relative=path.relative_to(source).as_posix()
+            if not directory_entry and not stat.S_ISREG(mode):
+                raise CommandError(f"Only regular files and directories can be uploaded: {relative}")
+            if path.name.startswith(".mixdbg-") or any(ord(c)<32 or ord(c)==127 for c in relative):
+                raise CommandError(f"Unsupported package path: {relative!r}")
+            if len(path.relative_to(source).parts)>32:
+                raise CommandError("Upload directory nesting exceeds 32 levels")
+            tree.append((relative,directory_entry))
+            if directory_entry:
+                visit(path)
+    visit(source)
+    return tree
+
+
+def operation(channel, name, args, capabilities, entry=None):
+    required = "apps-v2" if name in ("deploy","run") else "files-v2"
+    if "flash-diagnostics" in capabilities:
+        raise CommandError("MixOS app storage is offline. USB diagnostics are available.")
+    if required not in capabilities:
+        raise CommandError("Install the matching MixOS USB debug service on the handheld")
+    if name in ("deploy","push"):
+        source=Path(args[0])
+        mode=source.lstat().st_mode
+        remote=args[1]
+        if stat.S_ISREG(mode):
+            if entry:
+                raise CommandError("--exec selects the executable inside a package directory")
+            upload(channel,"INSTALL" if name=="deploy" else "PUT",source,remote)
+            return
+        if not stat.S_ISDIR(mode):
+            raise CommandError("Select a regular file or a directory")
+        package=name=="deploy"
+        if ("packages-v3" if package else "dirs-v3") not in capabilities:
+            raise CommandError("Install the directory-capable USB bridge on the handheld")
+        tree=directory_tree(source)
+        if package and (entry,False) not in tree:
+            raise CommandError("--exec must name a regular file relative to the package root")
+        reply_command(channel,("BEGIN " if package else "MKDIR ")+remote)
+        for relative,directory in tree:
+            target=relative if package else remote+"/"+relative
+            if directory:
+                reply_command(channel,("PDIR " if package else "MKDIR ")+target)
+            else:
+                upload(channel,"PPUT" if package else "PUT",source/relative,target)
+        if package:
+            reply_command(channel,"COMMIT "+entry)
+        return
+    if name=="run":
+        output(reply_command(channel,"RUN "+args[0]).decode()+"\n")
+        return
+    remote=args[0]
+    dest = Path(args[1])
+    with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".mixdbg-", delete=False) as out:
+        temp = Path(out.name)
+    try:
+        send_command(channel,"GET " + remote)
+        count = transfer_header(channel, b"OK")
+        with temp.open("wb") as out:
+            crc = 0
+            while count:
+                data = exact(channel, min(65536, count))
+                out.write(data)
+                crc = zlib.crc32(data, crc)
+                count -= len(data)
+            if struct.unpack("!I", exact(channel, 4))[0] != crc:
+                raise OSError("Download checksum mismatch")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def output(text):
+    sys.stdout.write("".join(c if c.isprintable() or c in "\n\t" else " " for c in text))
+    sys.stdout.flush()
+
+
+def appended(previous, current):
+    if current.startswith(previous):
+        return current[len(previous):]
+    # The kernel log is a ring. Locate the last complete records in the new snapshot.
+    anchor = previous.splitlines(keepends=True)[-3:]
+    marker = "".join(anchor)
+    offset = current.find(marker) if marker else -1
+    return current[offset + len(marker):] if offset >= 0 else current
+
+
+class LaunchLogs:
+    def __init__(self, app):
+        self.app=app
+        self.run="latest"
+        self.offsets={"stdout":0,"stderr":0}
+
+    def read(self, channel):
+        # A noisy game must release the serial lease for a concurrent Stop.
+        for _ in range(16):
+            ended=True
+            busy=False
+            for stream,offset in self.offsets.items():
+                data=reply_command(channel,f"LOG {self.app} {self.run} {stream} {offset}")
+                header,sep,body=data.partition(b"\n")
+                fields=header.split()
+                if not sep or len(fields)!=3:
+                    raise OSError("Invalid application log response")
+                token,start,state=fields
+                run=token.decode("ascii")
+                if not re.fullmatch(r"[0-9a-f]{16}",run) or self.run not in ("latest",run):
+                    raise CommandError("The selected launch has expired")
+                self.run=run
+                start=int(start)
+                if start<offset or state not in (b"open",b"closed"):
+                    raise OSError("Invalid application log cursor")
+                if start>offset:
+                    print(f"[{stream}: {start-offset} earlier bytes expired]",file=sys.stderr,flush=True)
+                target=sys.stdout.buffer if stream=="stdout" else sys.stderr.buffer
+                target.write(body)
+                target.flush()
+                self.offsets[stream]=start+len(body)
+                busy |= len(body)>=4096
+                ended &= state==b"closed"
+            if busy:
+                continue
+            return ended
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=COMMANDS + ("pair","unpair","push","pull","deploy","run","logs","app-status","stop"), nargs="?", default="status")
+    parser.add_argument("paths", nargs="*", help="push LOCAL REMOTE, pull REMOTE LOCAL, deploy SOURCE APP_ID, run/logs APP_ID")
+    parser.add_argument("--port", help="Use a specific serial port")
+    parser.add_argument("--json", action="store_true", help="Machine-readable discovery or application status")
+    parser.add_argument("--name", help="Computer name shown on the handheld when pairing")
+    parser.add_argument("--exec", dest="entry", metavar="PATH", help="Executable relative to the app package root")
+    parser.add_argument("--arg", action="append", default=[], metavar="VALUE", help="Literal app argument; repeat for each launcher argument")
+    parser.add_argument("--run", action="store_true", help="Launch the app after deployment")
+    parser.add_argument("-f","--follow", action="store_true", help="Follow diagnostics or a launch's stdout and stderr")
+    args=parser.parse_intermixed_args()
+    counts={"push":2,"pull":2,"deploy":2,"run":1,"logs":1,"app-status":1,"stop":1}
+    if len(args.paths)!=counts.get(args.command,0):
+        parser.error(f"{args.command} expects {counts.get(args.command,0)} arguments")
+    if args.arg and not (args.command=="run" or (args.command=="deploy" and args.run)):
+        parser.error("--arg requires run or deploy --run")
+    if len(args.arg)>32 or any("\0" in value for value in args.arg):
+        parser.error("Invalid app argument list")
+    if (args.entry or args.run) and args.command!="deploy":
+        parser.error("--exec and --run apply to deploy")
+    if args.name and args.command!="pair":
+        parser.error("--name applies to pair")
+    if args.follow and (args.command in ("pair","unpair","devices","push","pull","app-status","stop") or (args.command=="deploy" and not args.run)):
+        parser.error("--follow requires diagnostics, logs, run, or deploy --run")
+    if args.json and args.command not in ("devices","app-status"):
+        parser.error("--json applies to devices and app-status")
+    if args.command=="devices":
+        candidates=[args.port] if args.port else ports()
+        if args.json:
+            print(json.dumps([describe_port(port) for port in candidates]))
+        else:
+            output("".join(p+"\n" for p in candidates))
+        return
+    app=args.paths[-1] if args.command in ("deploy","run","logs","app-status","stop") else None
+    logs=LaunchLogs(app) if app else None
+    deployed=False
+    started=False
+    previous = ""
+    last_error = None
+    while True:
+        try:
+            candidates = [args.port] if args.port else ports()
+            if len(candidates) > 1:
+                raise SystemExit("Several J36 devices are connected. Select one with --port.")
+            if not candidates:
+                raise OSError("No MixOS debug interface detected")
+            with connection(candidates[0]) as channel:
+                caps=greet(channel)
+                authenticate(channel,caps,args.command=="pair",args.name)
+                if args.command=="pair":
+                    return
+                if args.command=="unpair":
+                    output(request(channel,"unpair"))
+                    return
+                if args.command in ("app-status","stop"):
+                    if "control-v1" not in caps:
+                        raise CommandError("Update the handheld firmware for application control")
+                    verb="APPSTATUS" if args.command=="app-status" else "STOP"
+                    result=reply_command(channel,f"{verb} {app}").decode()
+                    if result:
+                        output(result+"\n")
+                    return
+                if args.command in counts:
+                    if args.command=="deploy" and not deployed:
+                        operation(channel,"deploy",args.paths,caps,args.entry)
+                        deployed=True
+                        if not args.run:
+                            return
+                    if args.command in ("run","deploy","logs"):
+                        if "logs-v3" not in caps:
+                            if args.follow or args.arg or args.command=="logs":
+                                raise CommandError("The running firmware does not support launch logs")
+                            operation(channel,"run",[app],caps)
+                            return
+                        if args.command!="logs" and not started:
+                            # Once a launch is submitted, a lost acknowledgement must never relaunch it.
+                            command="START "+app
+                            if args.arg:
+                                if "argv-v1" not in caps:
+                                    raise CommandError("Update the handheld firmware for launch arguments")
+                                command="STARTV "+app+" "+" ".join(value.encode().hex() for value in args.arg)
+                            started=True
+                            logs.run=reply_command(channel,command).decode("ascii")
+                            if not re.fullmatch(r"[0-9a-f]{16}",logs.run):
+                                raise OSError("Invalid launch ID")
+                            if not args.follow:
+                                output(f"Queued {app} ({logs.run})\n")
+                                return
+                        if logs.read(channel) or not args.follow:
+                            return
+                    else:
+                        operation(channel,args.command,args.paths,caps)
+                        return
+                else:
+                    current=request(channel,args.command)
+                    if current!=previous:
+                        update=current if args.command in ("status","power","usb") else appended(previous,current)
+                        output(update)
+                    if not args.follow:
+                        return
+                    previous=current
+                last_error=None
+            time.sleep(.2 if app else 1)
+        except (OSError, CommandError, subprocess.SubprocessError) as error:
+            if not args.follow or isinstance(error, CommandError):
+                raise SystemExit(str(error)) from None
+            if str(error) != last_error:
+                print(error, file=sys.stderr, flush=True)
+            last_error = str(error)
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error)) from None
+    except ModuleNotFoundError as error:
+        raise SystemExit("Windows serial transport requires pyserial (py -m pip install pyserial).") from error

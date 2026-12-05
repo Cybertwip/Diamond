@@ -1,0 +1,3193 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#![deny(warnings)]
+#[path = "../wifi.rs"]
+mod wifi;
+#[path = "../clock.rs"]
+mod clock;
+#[path = "../preferences.rs"]
+mod preferences;
+#[path = "../keyboard.rs"]
+mod keyboard;
+#[path = "../debug_bridge.rs"]
+mod debug_bridge;
+use mixos_j36::layout;
+#[path = "../power.rs"]
+mod power;
+#[path = "../storage.rs"]
+mod storage;
+use mixos_j36::{boot_splash, localization};
+const ATLAS_SIDE: usize = 1024;
+const FONT_ATLAS: &[u8; ATLAS_SIDE * ATLAS_SIDE] = include_bytes!("../../../assets/ui/font.a8");
+use preferences::Fields;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::{fd::{AsRawFd, OwnedFd}, raw::{c_int, c_ulong}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}, net::UnixStream, process::CommandExt}},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Arc, Mutex, Condvar},
+    thread,
+    time::{Duration, Instant},
+};
+
+extern "C" { fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int; fn kill(pid: c_int, signal: c_int) -> c_int; }
+extern "C" { fn flock(fd: c_int, operation: c_int) -> c_int; }
+#[cfg(target_os = "linux")]
+extern "C" { fn prctl(option: c_int, ...) -> c_int; fn getppid() -> c_int; }
+
+// A small GLES2 worker keeps the Rust dashboard statically linked. The socket
+// carries one batch of position/colour vertices per frame, then a status byte.
+struct Gpu {
+    child: Option<Child>,
+    frames: mpsc::SyncSender<Vec<u8>>,
+    results: mpsc::Receiver<io::Result<()>>,
+    in_flight: bool,
+    vertices: Vec<u8>,
+}
+impl Gpu {
+    fn open(width: usize, height: usize) -> io::Result<Self> {
+        let (channel, worker) = UnixStream::pair()?;
+        channel.set_read_timeout(Some(Duration::from_secs(10)))?;
+        channel.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let input = OwnedFd::from(worker.try_clone()?);
+        let output = OwnedFd::from(worker);
+        let child = Command::new(layout::path("/usb/system/gpu/lib/ld-linux-armhf.so.3", "/usb/gpu/lib/ld-linux-armhf.so.3"))
+            .args(["--library-path", layout::path("/usb/system/gpu/lib", "/usb/gpu/lib"), layout::path("/usb/system/gpu/render", "/usb/gpu/render")])
+            .arg(width.to_string()).arg(height.to_string())
+            .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
+            .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
+            .env("MESA_SHADER_CACHE_DISABLE", "true")
+            .stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
+        let mut status = [0];
+        let mut channel = channel;
+        let mut child = child;
+        let startup = channel.write_all(FONT_ATLAS).and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
+            if status[0] == 3 { Ok(()) } else { Err(io::Error::other("Mali renderer protocol mismatch")) }
+        });
+        if let Err(error) = startup {
+            let _ = child.kill();
+            thread::spawn(move || { let _ = child.wait(); });
+            return Err(error);
+        }
+        channel.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let (frames, incoming) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (done, results) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            while let Ok(vertices) = incoming.recv() {
+                let result = (|| {
+                    channel.write_all(&((vertices.len() / 40) as u32).to_le_bytes())?;
+                    channel.write_all(&vertices)?;
+                    channel.read_exact(&mut status)?;
+                    if status[0] == 1 { Ok(()) } else { Err(io::Error::other("Mali frame failed")) }
+                })();
+                let failed = result.is_err();
+                if done.send(result).is_err() || failed { break; }
+            }
+        });
+        Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new() })
+    }
+    fn vertex(&mut self, point: (f32, f32), rgb: u32, uv: (f32, f32), alpha: f32, width: usize, height: usize) {
+        let color = [((rgb >> 16) & 255) as f32 / 255., ((rgb >> 8) & 255) as f32 / 255., (rgb & 255) as f32 / 255.];
+        for value in [2. * point.0 / width as f32 - 1., 1. - 2. * point.1 / height as f32, 0., 1., color[0], color[1], color[2], uv.0, uv.1, alpha] {
+            self.vertices.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    fn triangle(&mut self, points: [(f32, f32); 3], rgb: u32, width: usize, height: usize) {
+        for point in points { self.vertex(point, rgb, (-1.,-1.), 1., width, height); }
+    }
+    fn glyph(&mut self, x: i32, y: i32, w: i32, h: i32, sx: usize, sy: usize, sw: usize, sh: usize, color: u32, width: usize, height: usize) {
+        let points = [(x,y,sx,sy),(x+w,y,sx+sw,sy),(x+w,y+h,sx+sw,sy+sh),(x,y+h,sx,sy+sh)];
+        for i in [0,1,2,0,2,3] {
+            let (px,py,u,v) = points[i];
+            self.vertex((px as f32,py as f32),color,(u as f32/ATLAS_SIDE as f32,v as f32/ATLAS_SIDE as f32),1.,width,height);
+        }
+    }
+    fn retire(mut self) -> Option<Child> {
+        let mut child = self.child.take()?;
+        let _ = child.kill();
+        Some(child)
+    }
+    fn present(&mut self) -> io::Result<()> {
+        if self.in_flight {
+            match self.results.try_recv() {
+                Ok(result) => { self.in_flight = false; result?; }
+                Err(mpsc::TryRecvError::Empty) => { self.vertices.clear(); return Ok(()); }
+                Err(mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("Mali worker stopped")),
+            }
+        }
+        self.frames.try_send(std::mem::take(&mut self.vertices))
+            .map_err(|_| io::Error::other("Mali worker unavailable"))?;
+        self.in_flight = true;
+        Ok(())
+    }
+}
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            // A stalled GPU ioctl must not prevent the CPU renderer from resuming.
+            thread::spawn(move || { let _ = child.wait(); });
+        }
+    }
+}
+
+fn glyph_scale(c: char, scale: i32) -> i32 {
+    if ('\u{2e80}'..='\u{9fff}').contains(&c) || ('\u{ac00}'..='\u{d7af}').contains(&c) {
+        scale.max(2)
+    } else { scale }
+}
+fn text_width(text: &str, scale: i32) -> i32 {
+    text.chars().map(|c| 6 * glyph_scale(c, scale)).sum()
+}
+fn fit_text(text: &str, scale: i32, width: i32) -> &str {
+    let mut used = 0;
+    for (offset, c) in text.char_indices() {
+        used += 6 * glyph_scale(c, scale);
+        if used > width { return &text[..offset]; }
+    }
+    text
+}
+
+struct Screen {
+    file: File,
+    width: usize,
+    height: usize,
+    stride: usize,
+    pixels: Vec<u8>,
+    gpu: Option<Gpu>,
+    retiring: Option<Child>,
+    gpu_failed: bool,
+    framebuffer_retry: Instant,
+    dashboard_ready: bool,
+    light: bool,
+}
+impl Screen {
+    fn open() -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open("/dev/fb0")?;
+        let mut var = [0u32; 40];
+        let mut fix = [0u32; 20];
+        if unsafe { ioctl(file.as_raw_fd(), 0x4600, var.as_mut_ptr()) } < 0
+            || unsafe { ioctl(file.as_raw_fd(), 0x4602, fix.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let (width, height, stride) = (var[0] as usize, var[1] as usize, fix[11] as usize);
+        if var[6] != 32 || var[8] != 16 || var[11] != 8 || var[14] != 0
+            || var[4] != 0 || var[5] != 0 || width < 320 || height < 240 || stride < width * 4 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "Expected J36 x8r8g8b8 framebuffer"));
+        }
+        Ok(Self { file, width, height, stride, pixels: vec![0; stride * height], gpu: None, retiring: None, gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
+    }
+    fn retire_gpu(&mut self) {
+        if let Some(gpu) = self.gpu.take() { self.retiring = gpu.retire(); }
+    }
+    fn gpu_released(&mut self) -> bool {
+        if let Some(child) = &mut self.retiring {
+            if !matches!(child.try_wait(), Ok(Some(_))) { return false; }
+            self.retiring = None;
+        }
+        true
+    }
+    fn surface(&self, color: u32) -> u32 {
+        let r = (color >> 16) & 255;
+        let g = (color >> 8) & 255;
+        let b = color & 255;
+        if !self.light {
+            let gray = (r*54 + g*183 + b*19) / 256;
+            return gray * 0x010101;
+        }
+        let saturation = r.max(g).max(b) - r.min(g).min(b);
+        blend(0xf4f7fc, color, if saturation > 45 { 0.32 } else { 0.12 })
+    }
+    fn foreground(&self, color: u32) -> u32 {
+        if self.light { blend(0x101b31, color, 0.10) } else { color }
+    }
+    fn pixel(&mut self, x: i32, y: i32, rgb: u32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 { return; }
+        let offset = y as usize * self.stride + x as usize * 4;
+        self.pixels[offset..offset+4].copy_from_slice(&rgb.to_le_bytes());
+    }
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        if self.gpu.is_some() {
+            let (a,b,c,d) = ((x as f32,y as f32),((x+w) as f32,y as f32),((x+w) as f32,(y+h) as f32),(x as f32,(y+h) as f32));
+            self.triangle(a,b,c,color); self.triangle(a,c,d,color);
+            return;
+        }
+        let left = x.max(0).min(self.width as i32) as usize * 4;
+        let right = (x+w).max(0).min(self.width as i32) as usize * 4;
+        if left >= right { return; }
+        let color = color.to_le_bytes();
+        for j in y.max(0)..(y+h).min(self.height as i32) {
+            let offset = j as usize * self.stride;
+            for pixel in self.pixels[offset+left..offset+right].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
+        }
+    }
+    fn triangle(&mut self, a: (f32,f32), b: (f32,f32), c: (f32,f32), color: u32) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.triangle([a,b,c], color, self.width, self.height);
+            return;
+        }
+        let edge = |p: (f32,f32), q: (f32,f32), x: f32, y: f32|
+            (q.0-p.0)*(y-p.1)-(q.1-p.1)*(x-p.0);
+        let sign = edge(a,b,c.0,c.1).signum();
+        let min_x = a.0.min(b.0).min(c.0).floor().max(0.) as i32;
+        let max_x = a.0.max(b.0).max(c.0).ceil().min(self.width as f32) as i32;
+        let min_y = a.1.min(b.1).min(c.1).floor().max(0.) as i32;
+        let max_y = a.1.max(b.1).max(c.1).ceil().min(self.height as f32) as i32;
+        for y in min_y..max_y {
+            for x in min_x..max_x {
+                let (x0,y0) = (x as f32+0.5,y as f32+0.5);
+                if edge(a,b,x0,y0)*sign >= 0. && edge(b,c,x0,y0)*sign >= 0.
+                    && edge(c,a,x0,y0)*sign >= 0. { self.pixel(x,y,color); }
+            }
+        }
+    }
+    fn text(&mut self, x: i32, y: i32, text: &str, scale: i32, color: u32) {
+        let label = localization::translate(text).to_uppercase();
+        let available = (self.width as i32 - x - 8).max(6);
+        let scale = (1..=scale.max(1)).rev().find(|&size| text_width(&label, size) <= available).unwrap_or(1);
+        self.text_case(x,y,fit_text(&label,scale,available),scale,color);
+    }
+    fn rounded(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) {
+        self.rounded_gradient(x,y,w,h,radius,color,color);
+    }
+    fn rounded_gradient(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, bottom: u32) {
+        if w <= 0 || h <= 0 { return; }
+        self.rounded_colors(x,y,w,h,radius,self.surface(top),self.surface(bottom));
+    }
+    fn rounded_colors(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, bottom: u32) {
+        if w <= 0 || h <= 0 { return; }
+        let r = radius.max(0).min(w/2).min(h/2) as f32;
+        if let Some(gpu) = &mut self.gpu {
+            let mut points = Vec::with_capacity(36);
+            for (cx,cy,start) in [(x as f32+w as f32-r,y as f32+r,-90.),(x as f32+w as f32-r,y as f32+h as f32-r,0.),(x as f32+r,y as f32+h as f32-r,90.),(x as f32+r,y as f32+r,180.)] {
+                for i in 0..=8 {
+                    let angle = (start+i as f32*90./8.).to_radians();
+                    points.push((cx+r*angle.cos(),cy+r*angle.sin()));
+                }
+            }
+            let center = (x as f32+w as f32/2.,y as f32+h as f32/2.);
+            let color = |p: (f32,f32)| blend(top,bottom,((p.1-y as f32)/h as f32).clamp(0.,1.));
+            for i in 0..points.len() {
+                let a=points[i]; let b=points[(i+1)%points.len()];
+                for p in [center,a,b] { gpu.vertex(p,color(p),(-1.,-1.),1.,self.width,self.height); }
+                let outer = |p: (f32,f32)| {
+                    let dx = p.0-center.0; let dy=p.1-center.1;
+                    let len = dx.hypot(dy).max(1.);
+                    (p.0+dx/len,p.1+dy/len)
+                };
+                for (p,alpha) in [(a,1.),(b,1.),(outer(b),0.),(a,1.),(outer(b),0.),(outer(a),0.)] {
+                    gpu.vertex(p,color(p),(-1.,-1.),alpha,self.width,self.height);
+                }
+            }
+            return;
+        }
+        for row in 0..h {
+            let dy=(r-(row as f32+0.5)).max(r-(h as f32-row as f32-0.5)).max(0.);
+            let inset=if dy>0. {r-(r*r-dy*dy).max(0.).sqrt()} else {0.};
+            let color=blend(top,bottom,row as f32/(h-1).max(1) as f32);
+            let inner=inset.ceil() as i32;
+            self.rect(x+inner,y+row,w-2*inner,1,color);
+            if inner>0 {
+                let alpha=inner as f32-inset;
+                self.blend_pixel(x+inner-1,y+row,color,alpha);
+                self.blend_pixel(x+w-inner,y+row,color,alpha);
+            }
+        }
+    }
+    fn blend_pixel(&mut self, x: i32, y: i32, color: u32, alpha: f32) {
+        if x<0 || y<0 || x>=self.width as i32 || y>=self.height as i32 { return; }
+        let at=y as usize*self.stride+x as usize*4;
+        let background=u32::from_le_bytes(self.pixels[at..at+4].try_into().unwrap());
+        self.pixel(x,y,blend(background,color,alpha));
+    }
+    fn text_case(&mut self, x: i32, y: i32, text: &str, scale: i32, color: u32) {
+        if scale <= 0 { return; }
+        let color = self.foreground(color);
+        let mut left = x;
+        for c in text.chars() {
+            // CJK strokes need a larger minimum cell even in compact labels.
+            let draw_scale = glyph_scale(c,scale);
+            let w = 6 * draw_scale;
+            let h = 7 * draw_scale;
+            if left >= self.width as i32 { break; }
+            if c != ' ' {
+                let atlas_scale = draw_scale.clamp(1, 3) as usize;
+                let (sw, sh) = (6 * atlas_scale, 7 * atlas_scale);
+                let columns = ATLAS_SIDE / (sw + 2);
+                let index = mixos_j36::font::glyph_index(c)
+                    .or_else(|| mixos_j36::font::glyph_index('?')).unwrap_or(0);
+                let sx = index % columns * (sw + 2) + 1;
+                let sy = [0, 80, 288][atlas_scale - 1] + index / columns * (sh + 2) + 1;
+                if sx + sw > ATLAS_SIDE || sy + sh > ATLAS_SIDE { left += w; continue; }
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.glyph(left, y, w, h, sx, sy, sw, sh, color, self.width, self.height);
+                } else {
+                    for dy in 0..h {
+                        for dx in 0..w {
+                            let alpha = FONT_ATLAS[(sy + dy as usize * sh / h as usize) * ATLAS_SIDE + sx + dx as usize * sw / w as usize];
+                            if alpha != 0 { self.blend_pixel(left+dx,y+dy,color,alpha as f32/255.); }
+                        }
+                    }
+                }
+            }
+            left += w;
+        }
+    }
+    fn cube(&mut self, cx: f32, cy: f32, size: f32, angle: f32, palette: [u32;6]) {
+        let (s,c) = angle.sin_cos();
+        let (sx,cx2) = (0.40f32.sin(),0.40f32.cos());
+        let vertices = [(-1.,-1.,-1.),(1.,-1.,-1.),(1.,1.,-1.),(-1.,1.,-1.),
+                        (-1.,-1.,1.),(1.,-1.,1.),(1.,1.,1.),(-1.,1.,1.)];
+        let points = vertices.map(|(x,y,z)| {
+            let (x,z) = (x*c+z*s,-x*s+z*c);
+            let (y,z) = (y*cx2-z*sx,y*sx+z*cx2);
+            let perspective = size/(4.5+z);
+            (cx+x*perspective,cy+y*perspective,z)
+        });
+        let faces = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5]];
+        let mut order = [0,1,2,3,4,5];
+        let depth = |i:usize| faces[i].iter().map(|&v|points[v].2).sum::<f32>();
+        order.sort_by(|&a,&b|depth(b).total_cmp(&depth(a)));
+        for i in order {
+            let [a,b,c,d] = faces[i].map(|v|points[v]);
+            let xy = |p: (f32,f32,f32)| (p.0,p.1);
+            self.triangle(xy(a),xy(b),xy(c),palette[i]);
+            self.triangle(xy(a),xy(c),xy(d),palette[i]);
+        }
+    }
+    fn present_splash(&mut self, pixels: &[u32]) -> io::Result<()> {
+        for (y,row) in self.pixels.chunks_exact_mut(self.stride).take(self.height).enumerate() {
+            let index = y * boot_splash::HEIGHT / self.height * boot_splash::WIDTH;
+            let source = &pixels[index..index + boot_splash::WIDTH];
+            if self.width == source.len() {
+                // The display and ARM userspace both use little-endian XRGB8888.
+                let bytes = unsafe { std::slice::from_raw_parts(source.as_ptr().cast(),self.width*4) };
+                row[..bytes.len()].copy_from_slice(bytes);
+            } else {
+                for (x,pixel) in row.chunks_exact_mut(4).take(self.width).enumerate() {
+                    pixel.copy_from_slice(&source[x*source.len()/self.width].to_le_bytes());
+                }
+            }
+        }
+        self.present()
+    }
+    fn present(&mut self) -> io::Result<()> {
+        if let Some(gpu) = &mut self.gpu {
+            if let Err(error) = gpu.present() {
+                eprintln!("MixOS: Mali frame failed: {error}; switching to CPU");
+                self.gpu_failed = true;
+                self.retire_gpu();
+            }
+            return Ok(());
+        }
+        // A retiring GPU may be stalled inside EGL. The scanout lock is
+        // acquired only around writes, so CPU frames can safely continue.
+        let fd = self.file.as_raw_fd();
+        if unsafe { flock(fd, 2 | 4) } != 0 {
+            let error = io::Error::last_os_error();
+            if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) { return Ok(()); }
+            self.recover_framebuffer(error);
+            return Ok(());
+        }
+        let result = self.file.write_all_at(&self.pixels,0);
+        unsafe { flock(fd, 8); }
+        match result {
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) || error.raw_os_error() == Some(16) => Ok(()),
+            Err(error) => { self.recover_framebuffer(error); Ok(()) },
+            Ok(()) => {
+                // Storage and hardware workers depend on an actual scanout write.
+                if !self.dashboard_ready {
+                    self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
+                    if let Ok(uptime) = fs::read_to_string("/proc/uptime") {
+                        if let Some(seconds) = uptime.split_whitespace().next() {
+                            if let Ok(mut file) = File::create_new("/first-dashboard-frame") {
+                                let _ = file.write_all(seconds.as_bytes());
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+        }
+    }
+    fn recover_framebuffer(&mut self, error: io::Error) {
+        if Instant::now() < self.framebuffer_retry { return; }
+        self.framebuffer_retry = Instant::now() + Duration::from_secs(2);
+        eprintln!("MixOS: framebuffer write: {error}; retrying display");
+        if let Ok(reopened) = Self::open() {
+            if (self.width, self.height, self.stride) == (reopened.width, reopened.height, reopened.stride) {
+                self.file = reopened.file;
+            }
+        }
+    }
+}
+
+type BrowserEntries = Vec<(PathBuf, bool)>;
+
+#[derive(Clone, Copy)]
+enum FileCommand { Copy, Cut, Paste, Delete }
+
+impl FileCommand {
+    fn label(self) -> &'static str {
+        match self { Self::Copy => "COPY", Self::Cut => "CUT", Self::Paste => "PASTE", Self::Delete => "DELETE" }
+    }
+}
+
+enum FileMenu {
+    Commands(usize),
+    ConfirmDelete(storage::Selection),
+}
+
+fn button_hints(s: &mut Screen, mut x: i32, y: i32, width: i32, hints: &[(&str, &str)]) {
+    if hints.is_empty() { return; }
+    let badge = |key: &str| if key == "MENU" { 40 } else { 24 };
+    let fixed: i32 = hints.iter().map(|(key,_)| badge(key)+18).sum();
+    let scale = if fixed + hints.iter().map(|(_,label)| text_width(localization::translate(label),2)).sum::<i32>() <= width { 2 } else { 1 };
+    let mut room = width;
+    for (i, &(key,label)) in hints.iter().enumerate() {
+        let cap = badge(key);
+        let label = localization::translate(label);
+        let remaining = &hints[i+1..];
+        let reserved: i32 = remaining.iter().map(|(k,l)| badge(k)+18+text_width(localization::translate(l),scale)).sum();
+        let label = fit_text(label,scale,(room-reserved-cap-12).max(0));
+        let fill = match key { "A"=>0x81e2b3, "B"=>0xffa2a0, "X"=>0x9bc6ff, "Y"=>0xf7ce7b, _=>0xc4cddd };
+        s.rounded_colors(x,y,cap,24,if key=="PAD" { 6 } else { 12 },fill,blend(fill,0x334858,0.16));
+        if key=="PAD" {
+            s.rect(x+10,y+4,4,16,0x243443);
+            s.rect(x+4,y+10,16,4,0x243443);
+        } else {
+            let glyph = if key=="MENU" {1} else {2};
+            s.text_case(x+(cap-text_width(key,glyph))/2,y+(24-7*glyph)/2,key,glyph,0x162537);
+        }
+        s.text_case(x+cap+6,y+(24-7*scale)/2,label,scale,0xe5edf5);
+        let used = cap+18+text_width(label,scale);
+        x+=used;
+        room-=used;
+    }
+}
+
+struct FileBrowser {
+    media: bool,
+    root: PathBuf,
+    directory: PathBuf,
+    entries: BrowserEntries,
+    selected: usize,
+    preferred: Option<PathBuf>,
+    scan: Option<(PathBuf, mpsc::Receiver<io::Result<BrowserEntries>>)>,
+    scan_failed: bool,
+    menu: Option<FileMenu>,
+    clipboard: Option<(storage::Selection, bool)>,
+}
+impl FileBrowser {
+    fn new(media: bool) -> Self {
+        let root = PathBuf::from(if media { "/share/media" } else { "/storage" });
+        let mut result = Self { media, directory: root.clone(), root, entries: Vec::new(), selected: 0,
+            preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None };
+        result.refresh();
+        result
+    }
+    fn refresh(&mut self) {
+        if self.scan.is_some() || self.menu.is_some() { return; }
+        let directory = self.directory.clone();
+        let path = directory.clone();
+        let media = self.media;
+        let volumes = !media && directory == self.root;
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            if !media && path.starts_with("/storage/Library") && pc_browsable() {
+                let entries = mixos_j36::virtua::list(Path::new(layout::share_image()), &path, Path::new("/storage/Library"));
+                let _ = tx.send(entries.map(|mut entries| {
+                    entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
+                    entries
+                }));
+                return;
+            }
+            let parent_device = volumes.then(|| fs::metadata(&path).ok()).flatten().map(|metadata| metadata.dev());
+            let mut entries: BrowserEntries = fs::read_dir(path).into_iter().flatten().flatten()
+                .filter_map(|entry| {
+                    if entry.file_name().as_encoded_bytes().starts_with(b".mixos-copy-") { return None; }
+                    let kind = entry.file_type().ok()?;
+                    let path = entry.path();
+                    let library = !media && path == Path::new("/storage/Library");
+                    let device = volumes && path == Path::new(layout::DEVICE_CARD)
+                        && layout::preferences_ready() && path.is_dir();
+                    if let Some(parent_device) = parent_device {
+                        if !library && !device && entry.metadata().ok()?.dev() == parent_device { return None; }
+                    }
+                    if kind.is_dir() || kind.is_file() || library || device {
+                        Some((path, kind.is_dir() || library || device))
+                    } else { None }
+                }).collect();
+            entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
+            let _ = tx.send(Ok(entries));
+        });
+        self.scan = Some((directory, rx));
+    }
+    fn poll(&mut self) {
+        if self.menu.is_some() { return; }
+        let Some((directory, rx)) = &self.scan else { return; };
+        let entries = match rx.try_recv() {
+            Ok(entries) => entries,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::ErrorKind::Interrupted.into()),
+        };
+        let current = *directory == self.directory;
+        self.scan = None;
+        if !current { self.refresh(); return; }
+        let previous = self.preferred.take().or_else(|| self.entries.get(self.selected).map(|entry| entry.0.clone()));
+        self.scan_failed = entries.is_err();
+        self.entries = entries.unwrap_or_default();
+        self.selected = previous.and_then(|p| self.entries.iter().position(|entry| entry.0 == p)).unwrap_or(0);
+    }
+    fn back(&mut self) -> bool {
+        if self.directory == self.root { return false; }
+        self.preferred = Some(self.directory.clone());
+        self.directory.pop();
+        self.entries.clear();
+        self.selected = 0;
+        self.refresh();
+        true
+    }
+    fn commands(&self) -> Vec<FileCommand> {
+        let mut commands = Vec::new();
+        if self.directory == self.root || (self.directory.starts_with("/storage/Library") &&
+            !Path::new("/storage-local").exists()) { return commands; }
+        if self.entries.get(self.selected).is_some() {
+            commands.extend([FileCommand::Copy, FileCommand::Cut]);
+        }
+        if self.clipboard.is_some() { commands.push(FileCommand::Paste); }
+        if self.entries.get(self.selected).is_some() { commands.push(FileCommand::Delete); }
+        commands
+    }
+    fn menu_key(&mut self, key: u16, notifications: &mut Notifications) -> Option<&'static str> {
+        let menu = self.menu.take()?;
+        if matches!(key, 1 | 0x131 | 0x134) { return None; }
+        match menu {
+            FileMenu::Commands(row) => {
+                let commands = self.commands();
+                if commands.is_empty() { return None; }
+                let row = row.min(commands.len() - 1);
+                match key {
+                    103 => self.menu = Some(FileMenu::Commands(row.saturating_sub(1))),
+                    108 => self.menu = Some(FileMenu::Commands((row + 1).min(commands.len() - 1))),
+                    28 | 0x130 | 0x13b => match commands[row] {
+                        FileCommand::Paste => {
+                            let Some((source, cut)) = self.clipboard.as_ref() else { return None; };
+                            let source = source.clone();
+                            let (directory, cut) = (self.directory.clone(), *cut);
+                            let progress = Arc::new(storage::CopyProgress::default());
+                            let worker_progress = Arc::clone(&progress);
+                            notifications.start_file_operation(Some(progress), move || {
+                                storage::paste(&source, &directory, cut, &worker_progress)
+                            });
+                        }
+                        command => {
+                            let (path, _) = self.entries.get(self.selected)?;
+                            let source = match storage::Selection::new(path.clone()) {
+                                Ok(source) => source,
+                                Err(error) => { eprintln!("MixOS: storage selection: {error}"); return Some("FILE UNAVAILABLE"); }
+                            };
+                            match command {
+                                FileCommand::Copy | FileCommand::Cut => {
+                                    self.clipboard = Some((source, matches!(command, FileCommand::Cut)));
+                                    return Some("SELECT DESTINATION AND PASTE");
+                                }
+                                FileCommand::Delete => self.menu = Some(FileMenu::ConfirmDelete(source)),
+                                FileCommand::Paste => unreachable!(),
+                            }
+                        }
+                    },
+                    _ => self.menu = Some(FileMenu::Commands(row)),
+                }
+            }
+            FileMenu::ConfirmDelete(source) => {
+                if matches!(key, 28 | 0x130 | 0x13b) {
+                    if self.clipboard.as_ref().is_some_and(|(file, _)| file.path.starts_with(&source.path)) {
+                        self.clipboard = None;
+                    }
+                    notifications.start_file_operation(None, move || storage::delete(&source).map(|()| storage::Transfer::Complete));
+                } else { self.menu = Some(FileMenu::ConfirmDelete(source)); }
+            }
+        }
+        None
+    }
+    fn draw(&self, screen: &mut Screen, pc_mode: bool, local_ready: bool, usb_status: &str, operation_busy: bool) {
+        let (w,h) = (screen.width as i32,screen.height as i32);
+        let storage_root = !self.media && self.directory == self.root;
+        let show_usb_status = storage_root && !usb_status.is_empty();
+        let location = if self.directory == self.root {
+            String::new()
+        } else if self.directory == Path::new("/storage/Library") {
+            "VIRTUA".to_owned()
+        } else {
+            self.directory.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        };
+        if !location.is_empty() { screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb); }
+        if storage_root { screen.text(26,80,if pc_mode { "PC MODE" } else { "STANDARD MODE" },2,0xb8d5eb); }
+        if (!local_ready && self.media) || self.entries.is_empty() {
+            let kind = if self.media { Icon::Media } else { Icon::Storage };
+            icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
+            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if !local_ready && (self.media || storage_root) {
+                if pc_mode { "SWITCH TO STANDARD MODE" } else { "LOCAL STORAGE UNAVAILABLE" }
+            } else { "NO FILES / ADD VIA STORAGE" };
+            let caption = localization::translate(message);
+            let scale = if text_width(caption,2)<=w-48 {2} else {1};
+            screen.text_case((w-text_width(caption,scale))/2,h/2+8,caption,scale,0xd1dfeb);
+        } else {
+            let row = if storage_root { 62 } else { 44 };
+            let list_bottom = if show_usb_status { h-91 } else { h-57 };
+            let count = ((list_bottom-106)/row).max(1) as usize;
+            let start = self.selected.saturating_sub(count-1);
+            for (i,(path,is_dir)) in self.entries.iter().enumerate().skip(start).take(count) {
+                let y = 106+(i-start) as i32*row;
+                let active = i == self.selected;
+                let library = path == Path::new("/storage/Library");
+                let name = if library { std::borrow::Cow::Borrowed("VIRTUA") } else { path.file_name().unwrap_or_default().to_string_lossy() };
+                let accent = if storage_root {0x6fd6bd} else if *is_dir {0xffce7d} else {0x9ec9ff};
+                let accent = if screen.light { blend(accent,0x153959,0.55) } else { accent };
+                screen.rounded(24,y,w-48,row-5,10,if active {0x8397ad} else {0x263846});
+                screen.rounded_gradient(25,y+1,w-50,row-7,9,if active {0x344c61} else {0x1e2b39},if active {0x253b4d} else {0x17232f});
+                if active { screen.rounded_colors(26,y+10,3,row-25,2,accent,accent); }
+                if storage_root {
+                    icon(screen,38,y+10,35,Icon::Storage,accent);
+                    let origin = if library { if local_ready { "LOCAL STORAGE" } else if pc_mode { "SHARED WITH COMPUTER / READ ONLY" } else { "LOCAL STORAGE UNAVAILABLE" } }
+                        else if path == Path::new(layout::DEVICE_CARD) { "INTERNAL STORAGE" }
+                        else if name.starts_with("mmcblk") { "SD" } else { "USB" };
+                    screen.text(86,y+33,origin,1,0xb4c6d3);
+                } else if *is_dir {
+                    screen.rounded_colors(39,y+8,13,8,3,accent,accent);
+                    screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
+                } else if self.media {
+                    icon(screen,39,y+5,27,Icon::Media,accent);
+                } else {
+                    screen.rounded_colors(42,y+6,19,26,3,accent,blend(accent,0x546e93,0.2));
+                    screen.rect(46,y+14,11,2,0x385578);
+                    screen.rect(46,y+20,8,2,0x385578);
+                }
+                let tx=if storage_root {86} else {80};
+                screen.text_case(tx,y+12,fit_text(&name,2,w-tx-58),2,0xf2f6fc);
+                if *is_dir {
+                    let mx=w-46;
+                    let my=y+(row-5)/2;
+                    screen.triangle((mx as f32,(my-4) as f32),((mx+5) as f32,my as f32),(mx as f32,(my+4) as f32),accent);
+                }
+            }
+        }
+        if show_usb_status { screen.text(26,h-82,usb_status,2,0xb7c4d9); }
+        let hints: &[(&str,&str)] = match &self.menu {
+            Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
+            Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
+            None if self.media && local_ready => &[("A","OPEN/PLAY"),("B","BACK")],
+            None if self.media => &[("B","BACK")],
+            None if pc_mode && !local_ready && self.directory.starts_with("/storage/Library") => &[("A","OPEN"),("B","BACK")],
+            None if !operation_busy && !self.commands().is_empty() => &[("A","OPEN"),("Y","COMMANDS"),("B","BACK")],
+            None => &[("A","OPEN"),("B","BACK")],
+        };
+        button_hints(screen,24,h-45,w-48,hints);
+        if let Some(menu) = &self.menu {
+            let width = (w-48).min(390);
+            let x = (w-width)/2;
+            let y = h/2-88;
+            screen.rounded(x,y,width,176,14,0x18243d);
+            match menu {
+                FileMenu::Commands(row) => for (i, command) in self.commands().iter().enumerate() {
+                    let top = y+12+i as i32*38;
+                    if i == *row { screen.rounded(x+12,top,width-24,33,8,0x2469ac); }
+                    screen.text(x+24,top+6,command.label(),2,0xffffff);
+                },
+                FileMenu::ConfirmDelete(selection) => {
+                    screen.text(x+20,y+20,"DELETE SELECTED ITEM?",2,0xffffff);
+                    let name = selection.path.file_name().unwrap_or_default().to_string_lossy();
+                    screen.text_case(x+20,y+62,fit_text(&name,2,width-40),2,0xffffff);
+
+                }
+            }
+        }
+    }
+}
+struct PauseMenu {
+    snapshot: Vec<u8>,
+    started: Instant,
+    selected: usize,
+}
+impl PauseMenu {
+    fn new(screen: &Screen) -> Self {
+        let mut snapshot = vec![0;screen.pixels.len()];
+        let _ = screen.file.read_exact_at(&mut snapshot,0);
+        Self { snapshot, started: Instant::now(), selected: 0 }
+    }
+    fn draw(&self, screen: &mut Screen, status: &wifi::Status) -> io::Result<()> {
+        screen.pixels.copy_from_slice(&self.snapshot);
+        let (w,h) = (screen.width as i32,screen.height as i32);
+        let progress = (self.started.elapsed().as_secs_f32()*5.).min(1.);
+        let slide = ((1.-progress).powi(3)*140.) as i32;
+        screen.rounded_gradient(0,0,w,((1.-(1.-progress).powi(3))*44.) as i32,0,0x243855,0x111e34);
+        if progress > 0.7 { status.draw(screen); }
+        let y = h/2-75+slide;
+        let panel_width = (w-24).min(426);
+        let left = (w-panel_width)/2;
+        screen.rounded(left+3,y+7,panel_width,150,23,0x090c1b);
+        screen.rounded_gradient(left,y,panel_width,150,22,0x9185c9,0x354164);
+        screen.rounded_gradient(left+2,y+2,panel_width-4,146,20,0x3a395f,0x14192e);
+        screen.rounded_gradient(left+18,y+6,panel_width-36,3,2,0xc1b4f9,0x61558f);
+        screen.text(w/2-54,y+16,"PAUSED",3,0xffffff);
+        let button_width = (panel_width-32)/3;
+        for (i,label) in ["RESUME","DASHBOARD","CLOSE"].iter().enumerate() {
+            let x = left+8+i as i32*(button_width+8);
+            let focused = i == self.selected;
+            screen.rounded(x,y+82,button_width,48,12,0x101426);
+            screen.rounded_gradient(x,y+78,button_width,48,12,if focused {0xb0a0ff} else {0x526083},if focused {0x6550b9} else {0x29334f});
+            let label = localization::translate(label);
+            let scale = if text_width(&label,2) <= button_width-12 { 2 } else { 1 };
+            let label = fit_text(&label,scale,button_width-12);
+            screen.text(x+(button_width-text_width(label,scale))/2,y+78+17,label,scale,0xffffff);
+        }
+        screen.present()
+    }
+}
+fn games() -> Vec<PathBuf> {
+    if !Path::new("/storage-done").exists() || !Path::new("/storage-local").exists() { return Vec::new(); }
+    let mut games: Vec<_> = fs::read_dir("/share/games").into_iter().flatten().flatten()
+        .map(|entry|entry.path())
+        .filter(|path| {
+            if !path.is_file() || !path.metadata().is_ok_and(|m|m.permissions().mode()&0o111!=0) { return false; }
+            let mut header = [0u8;20];
+            File::open(path).and_then(|mut file|file.read_exact(&mut header)).is_ok()
+                && &header[..6] == b"\x7fELF\x01\x01" && u16::from_le_bytes([header[18],header[19]]) == 40
+        }).collect();
+    games.sort(); games
+}
+fn refresh_inputs(devices: &mut Vec<(PathBuf, File)>) {
+    devices.retain(|(path, _)| path.exists());
+    for entry in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !entry.file_name().to_string_lossy().starts_with("event") ||
+            devices.iter().any(|(existing, _)| *existing == path) { continue; }
+        if let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
+            devices.push((path, file));
+        }
+    }
+}
+
+fn keys(devices: &mut Vec<(PathBuf, File)>) -> Vec<u16> {
+    let mut keys = Vec::new();
+    let mut bytes = [0u8;16*32];
+    devices.retain_mut(|(_, file)| {
+        // ARM32 kernel evdev ABI: 8-byte timeval, type/code, signed value.
+        // Bound each descriptor's work even while analog axes are noisy.
+        for _ in 0..8 {
+            match file.read(&mut bytes) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    for e in bytes[..n].chunks_exact(16) {
+                        if u16::from_ne_bytes([e[8],e[9]]) == 1 &&
+                            matches!(i32::from_ne_bytes(e[12..16].try_into().unwrap()), 1 | 2) {
+                            let key = u16::from_ne_bytes([e[10],e[11]]);
+                            let key = match key { 0x220 => 103, 0x221 => 108, 0x222 => 105, 0x223 => 106, 139 | 172 => 0x13c, _ => key };
+                            let value = i32::from_ne_bytes(e[12..16].try_into().unwrap());
+                            if value == 1 || matches!(key,103|108|105|106|114|115) { keys.push(key); }
+                            else if matches!(key,28|0x130) { keys.push(keyboard::HELD_SELECT); }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => return false,
+            }
+        }
+        true
+    });
+    keys
+}
+
+// Each potentially blocking service owns a separate coalescing mailbox.
+// The UI never waits for storage, a mixer process, or a sysfs transaction.
+#[derive(Clone)]
+struct Service<T> {
+    pending: Arc<(Mutex<Option<T>>, Condvar)>,
+}
+impl<T: Send + 'static> Service<T> {
+    fn new(mut action: impl FnMut(T) + Send + 'static) -> Self {
+        let pending = Arc::new((Mutex::new(None), Condvar::new()));
+        let mailbox = Arc::clone(&pending);
+        thread::spawn(move || loop {
+            let (lock, ready) = &*mailbox;
+            let mut item = lock.lock().unwrap();
+            while item.is_none() { item = ready.wait(item).unwrap(); }
+            let task = item.take().unwrap();
+            drop(item);
+            action(task);
+        });
+        Self { pending }
+    }
+    fn submit(&self, item: T) {
+        let (lock, ready) = &*self.pending;
+        *lock.lock().unwrap() = Some(item);
+        ready.notify_one();
+    }
+}
+
+const BACKLIGHT: &str = "/sys/class/backlight/j36-backlight";
+const DEFAULT_BRIGHTNESS: u8 = 40;
+
+#[derive(Clone)]
+struct Settings {
+    volume: u8,
+    muted: bool,
+    light: bool,
+    brightness: u8,
+    speaker: bool,
+    auto_audio: bool,
+    clock_configured: bool,
+    warm_boot: bool,
+    language: Option<usize>,
+}
+impl Settings {
+    fn from_fields(fields: &Fields) -> Self {
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, clock_configured: false, warm_boot: false, language: None };
+        for (key, value) in fields {
+            match key.as_str() {
+                "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
+                "muted" => settings.muted = value == "1",
+                "theme" => settings.light = value == "light",
+                "brightness" => settings.brightness = value.parse::<u8>().unwrap_or(DEFAULT_BRIGHTNESS).clamp(5,100),
+                "speaker" => settings.speaker = value == "1",
+                "auto_audio" => settings.auto_audio = value == "1",
+                "clock_configured" => settings.clock_configured = value == "1",
+                "warm_boot" => settings.warm_boot = value == "1",
+                "language" => settings.language = localization::parse(value),
+                _ => {}
+            }
+        }
+        if settings.muted { settings.volume = 0; }
+        settings.muted = settings.volume == 0;
+        settings
+    }
+    fn fields(&self) -> Fields {
+        let mut fields: Fields = [
+            ("volume", self.volume.to_string()), ("muted", (self.muted as u8).to_string()),
+            ("theme", if self.light { "light" } else { "dark" }.into()),
+            ("brightness", self.brightness.to_string()), ("speaker", (self.speaker as u8).to_string()),
+            ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
+            ("clock_configured", (self.clock_configured as u8).to_string()),
+        ].into_iter().map(|(key, value)| (key.into(), value)).collect();
+        if let Some(language) = self.language { fields.insert("language".into(), localization::CODES[language].into()); }
+        fields
+    }
+    fn audio(&self, jack: Option<bool>) -> io::Result<()> {
+        let speaker = if self.auto_audio { jack.map(|inserted| !inserted).unwrap_or(self.speaker) } else { self.speaker };
+        let status = Command::new(layout::path("/usb/system/bin/mixer", "/usb/system/mixer"))
+            .args([self.volume.to_string(), ((!self.muted) as u8).to_string(), (speaker as u8).to_string()])
+            .status()?;
+        if status.success() { Ok(()) } else { Err(io::Error::other("Audio mixer unavailable")) }
+    }
+    fn display(&self) -> io::Result<()> {
+        let max: u32 = fs::read_to_string(format!("{BACKLIGHT}/max_brightness"))?.trim().parse()
+            .map_err(|_| io::Error::other("Invalid brightness range"))?;
+        fs::write(format!("{BACKLIGHT}/brightness"), (max * u32::from(self.brightness) / 100).max(1).to_string())
+    }
+}
+struct SettingsSave {
+    changes: preferences::Changes,
+    disk: Service<(u64, Fields)>,
+}
+impl SettingsSave {
+    fn submit(&mut self, generation: u64, settings: &Settings) {
+        self.changes.record(settings.fields());
+        if !self.changes.pending.is_empty() {
+            // /run is private to this boot. Stage before Home is shown so a
+            // Dashboard relaunch can resume even during card discovery.
+            if let Err(e) = preferences::write(Path::new(layout::SETTINGS_PENDING), &self.changes.pending) {
+                eprintln!("MixOS: staging settings: {e}");
+            }
+        }
+        self.disk.submit((generation, self.changes.pending.clone()));
+    }
+}
+// Query the current switch state, including a plug inserted before boot.
+// Unsupported devices must return None rather than reporting an unplugged jack.
+fn jack_inserted() -> Option<bool> {
+    for entry in fs::read_dir("/sys/class/input").into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("event") { continue; }
+        let caps = fs::read_to_string(entry.path().join("device/capabilities/sw")).unwrap_or_default();
+        let mask = caps.split_whitespace().last().and_then(|s| u64::from_str_radix(s,16).ok()).unwrap_or(0);
+        if mask & (1 << 2) == 0 { continue; } // SW_HEADPHONE_INSERT
+        if let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(Path::new("/dev/input").join(name)) {
+            let mut switches = [0u8; 8];
+            // EVIOCGSW(8): _IOC(_IOC_READ, 'E', 0x1b, 8).
+            if unsafe { ioctl(file.as_raw_fd(), 0x8008_451b, switches.as_mut_ptr()) } >= 0 { return Some(switches[0] & (1 << 2) != 0); }
+        }
+    }
+    for entry in fs::read_dir("/sys/class/extcon").into_iter().flatten().flatten() {
+        if let Ok(state) = fs::read_to_string(entry.path().join("state")) {
+            for line in state.lines() {
+                match line.trim() { "HEADPHONE=1" => return Some(true), "HEADPHONE=0" => return Some(false), _ => {} }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme }
+fn icon(s: &mut Screen, x: i32, y: i32, size: i32, kind: Icon, color: u32) {
+    // The lower atlas rows contain original 80px antialiased icon masks.
+    let sx = kind as usize * 84 + 2;
+    let sy = 802;
+    if let Some(gpu) = &mut s.gpu {
+        gpu.glyph(x,y,size,size,sx,sy,80,80,color,s.width,s.height);
+    } else {
+        for dy in 0..size {
+            for dx in 0..size {
+                let alpha = FONT_ATLAS[(sy + dy as usize * 80 / size as usize) * ATLAS_SIDE
+                    + sx + dx as usize * 80 / size as usize];
+                if alpha != 0 { s.blend_pixel(x+dx,y+dy,color,alpha as f32/255.); }
+            }
+        }
+    }
+}
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let channel = |shift: u32| {
+        let x = ((a >> shift) & 255) as f32;
+        let y = ((b >> shift) & 255) as f32;
+        ((x + (y-x)*t).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: Icon, label: &str, value: &str) {
+    let accent = match kind {
+        Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Browser => 0x078fe5, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
+        Icon::Storage => 0xe07832, Icon::Volume => 0x326bdc,
+        Icon::Headphones => 0x9c4ddc, Icon::Brightness => 0xd68b23,
+        Icon::Joystick => 0x0ba77e, Icon::Clock => 0x216ac4, Icon::Theme => 0x887bd9,
+    };
+    let lift = (focus*4.) as i32;
+    let (x,y,w,h) = (x-lift,y-lift,w+lift*2,h+lift*2);
+    let fill = blend(0x141414, 0x303030, focus);
+    s.rounded(x+2,y+5,w,h,19,0x080808);
+    let border = blend(0x353535,0xe8e8e8,focus);
+    s.rounded(x,y,w,h,16,border);
+    let inset = if focus > 0.5 {3} else {1};
+    s.rounded_gradient(x+inset,y+inset,w-2*inset,h-2*inset,16-inset,
+        blend(fill,0x505050,0.30+focus*0.16),fill);
+    let size = (h-20).clamp(20,72).min((w/3).max(20));
+    let icon_y = y+(h-size)/2;
+    icon(s,x+12,icon_y,size,kind,if s.light { blend(accent,0x17243e,0.30) } else { blend(accent,0xffffff,0.22+focus*0.13) });
+    let tx = x+24+size;
+    let available = (x+w-tx-8).max(6);
+    let label = localization::translate(label.trim()).to_uppercase();
+    let value = if value.trim().is_empty() { String::new() }
+        else { localization::translate(value.trim()).to_uppercase() };
+    let title_scale = if text_width(&label,2) <= available {2} else {1};
+    let subtitle = !value.is_empty() && value != label;
+    let title_y = if subtitle { y+h/2-16 } else { y+(h-7*title_scale)/2 };
+    s.text_case(tx,title_y,fit_text(&label,title_scale,available),title_scale,0xffffff);
+    if subtitle { s.text_case(tx,y+h/2+6,fit_text(&value,1,available),1,0xe0edff); }
+}
+fn draw_language_picker(s: &mut Screen, selected: usize) {
+    let w = s.width as i32;
+    let h = s.height as i32;
+    s.text(24,88,"CHOOSE LANGUAGE",2,0xffffff);
+    let cell = (w-64)/3;
+    let height = ((h-180)/3).max(56);
+    // Flag artwork from Flagcdn, in language order: GB ES FR IT PT DE JP KR CN.
+    const FLAGS: &[u8; 9 * 48 * 30 * 4] = include_bytes!("../../../assets/ui/language-flags.rgba");
+    for (i,name) in localization::NAMES.iter().enumerate() {
+        let x=24+(i%3) as i32*(cell+8);
+        let y=120+(i/3) as i32*height;
+        s.rounded(x,y,cell,height-8,12,if i==selected {0x438ed8} else {0x273b58});
+        let fx=x+12; let fy=y+10;
+        let flag = &FLAGS[i*48*30*4..(i+1)*48*30*4];
+        for row in 0..30 {
+            let mut col = 0;
+            while col < 48 {
+                let offset = (row*48+col)*4;
+                let rgba = &flag[offset..offset+4];
+                let mut end = col+1;
+                while end < 48 && &flag[(row*48+end)*4..(row*48+end+1)*4] == rgba { end += 1; }
+                if rgba[3] != 0 {
+                    let rgb = u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]);
+                    s.rect(fx+col as i32, fy+row as i32, (end-col) as i32, 1, rgb);
+                }
+                col = end;
+            }
+        }
+        s.text_case(x+12,y+46,name,2,0xffffff);
+    }
+    s.text(24,h-45,"A SELECT   B BACK",2,0xc9dbef);
+}
+fn draw_clock_editor(s: &mut Screen, value: &[u64;5], field: usize, first: bool, busy: bool) {
+    let (w,h) = (s.width as i32,s.height as i32);
+    s.rounded_gradient(16,h/2-91,w-32,182,18,0x344c70,0x202e48);
+    s.text(32,h/2-76,if first {"WELCOME / DATE AND TIME"} else {"DATE AND TIME"},3,0xf4f6ff);
+    s.text(32,h/2-47,"SET THE CURRENT UTC DATE AND TIME",1,0xaebdd6);
+    let labels = [format!("{:04}",value[0]),format!("{:02}",value[1]),format!("{:02}",value[2]),format!("{:02}",value[3]),format!("{:02}",value[4])];
+    let width = (w-66)/5;
+    for (i,label) in labels.iter().enumerate() {
+        let x=28+i as i32*width;
+        s.text(x+4,h/2-25,["YEAR","MONTH","DAY","HOUR","MINUTE"][i],1,0xaebdd6);
+        s.rounded(x,h/2-12,width-5,40,10,if i==field {0x1787bf} else {0x172238});
+        let scale=if width>=85 {3} else {2};
+        s.text(x+(width-5-label.len() as i32*6*scale)/2,h/2-12+(40-7*scale)/2,label,scale,0xffffff);
+    }
+    s.text(32,h/2+49,if busy {"SAVING CLOCK..."} else if first {"D-PAD EDIT   A CONTINUE"} else {"D-PAD EDIT   A SAVE   B CANCEL"},2,0xf4f6ff);
+}
+
+fn recalibrate() -> io::Result<()> {
+    let devices = fs::read_dir("/sys/bus/platform/drivers/j36-mt6592-input")?;
+    for device in devices.flatten() {
+        let attr = device.path().join("recenter");
+        if attr.exists() { return fs::write(attr, "1"); }
+    }
+    Err(io::Error::other("Joystick calibration unavailable"))
+}
+fn volume_overlay(screen: &mut Screen, settings: &Settings, game: bool) -> io::Result<()> {
+    let x = screen.width as i32 - 212;
+    let y = 12;
+    screen.rounded(x,y,200,60,14,0x111e34);
+    screen.text(x+12,y+8,if settings.muted { "SILENT" } else { "VOLUME" },2,0xf6f5ff);
+    screen.rounded(x+12,y+36,176,12,6,0x39334e);
+    if !settings.muted { screen.rounded(x+12,y+36,176*i32::from(settings.volume)/6,12,6,0x8d79ff); }
+    if game {
+        // Write only the overlay rectangle, leaving the game's other pixels intact.
+        for row in y as usize..(y+60) as usize {
+            let start = row * screen.stride + x as usize * 4;
+            if let Err(error) = screen.file.write_all_at(&screen.pixels[start..start+800],start as u64) {
+                eprintln!("MixOS: volume overlay: {error}");
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+fn power_pressed() -> Option<bool> {
+    match fs::read_to_string("/sys/class/power_supply/usb/power_key_pressed").ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+enum PowerAction { Sleep, Wake, Menu, Shutdown }
+
+struct PowerButton {
+    since: Option<Instant>,
+    unavailable_since: Option<Instant>,
+    consumed: bool,
+}
+
+impl PowerButton {
+    fn new() -> Self {
+        // The power-on press may still be held when the first frame appears.
+        Self { since: None, unavailable_since: None, consumed: true }
+    }
+
+    fn require_release(&mut self) {
+        self.since = None;
+        self.consumed = true;
+    }
+
+    fn sample(&mut self, at: Instant, pressed: Option<bool>, standby: bool, menu_open: bool, enabled: bool) -> Option<PowerAction> {
+        let Some(pressed) = pressed else {
+            let unavailable = *self.unavailable_since.get_or_insert(at);
+            if at.duration_since(unavailable) >= Duration::from_millis(250) { self.require_release(); }
+            return None;
+        };
+        self.unavailable_since = None;
+        if !enabled {
+            self.since = None;
+            self.consumed = pressed;
+            return None;
+        }
+        if !pressed {
+            let since = self.since.take();
+            let consumed = std::mem::take(&mut self.consumed);
+            if consumed || menu_open { return None; }
+            return since.map(|start| if at.duration_since(start) >= Duration::from_secs(1) {
+                PowerAction::Menu
+            } else { PowerAction::Sleep });
+        }
+        if self.consumed { return None; }
+        if standby {
+            self.since = None;
+            self.consumed = true;
+            return Some(PowerAction::Wake);
+        }
+        let held = at.duration_since(*self.since.get_or_insert(at));
+        if !menu_open && held >= Duration::from_secs(1) {
+            self.require_release();
+            return Some(PowerAction::Menu);
+        }
+        if menu_open && held >= Duration::from_secs(2) {
+            self.require_release();
+            return Some(PowerAction::Shutdown);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod power_button_tests {
+    use super::*;
+
+    #[test]
+    fn tap_sleeps_and_next_press_wakes() {
+        let now = Instant::now();
+        let mut button = PowerButton::new();
+        assert_eq!(button.sample(now, Some(false), false, false, true), None);
+        assert_eq!(button.sample(now, Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_millis(150), Some(false), false, false, true), Some(PowerAction::Sleep));
+        assert_eq!(button.sample(now + Duration::from_secs(2), Some(true), true, false, true), Some(PowerAction::Wake));
+        assert_eq!(button.sample(now + Duration::from_secs(4), Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(5), Some(false), false, false, true), None);
+    }
+
+    #[test]
+    fn holding_opens_the_menu_before_release() {
+        let now = Instant::now();
+        let mut button = PowerButton::new();
+        assert_eq!(button.sample(now, Some(false), false, false, true), None);
+        assert_eq!(button.sample(now, Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_millis(950), None, false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(1), Some(true), false, false, true), Some(PowerAction::Menu));
+        assert_eq!(button.sample(now + Duration::from_secs(3), Some(true), false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(4), Some(false), false, true, true), None);
+    }
+
+    #[test]
+    fn transition_consumes_held_button() {
+        let now = Instant::now();
+        let mut button = PowerButton::new();
+        assert_eq!(button.sample(now, Some(false), false, false, true), None);
+        assert_eq!(button.sample(now, Some(true), false, false, false), None);
+        assert_eq!(button.sample(now + Duration::from_secs(2), Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(3), Some(false), false, false, true), None);
+    }
+
+    #[test]
+    fn power_on_hold_never_sleeps_or_opens_the_menu() {
+        let now = Instant::now();
+        let mut button = PowerButton::new();
+        assert_eq!(button.sample(now, Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(1), Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(3), Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(4), Some(false), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(5), Some(true), false, false, true), None);
+        assert_eq!(button.sample(now + Duration::from_millis(5200), Some(false), false, false, true), Some(PowerAction::Sleep));
+    }
+
+    #[test]
+    fn shutdown_requires_a_fresh_hold_without_failed_samples() {
+        let now = Instant::now();
+        let mut button = PowerButton::new();
+        assert_eq!(button.sample(now, Some(false), false, true, true), None);
+        assert_eq!(button.sample(now, Some(true), false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_millis(450), None, false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_millis(750), None, false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(2), Some(true), false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(3), Some(false), false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(4), Some(true), false, true, true), None);
+        assert_eq!(button.sample(now + Duration::from_secs(6), Some(true), false, true, true), Some(PowerAction::Shutdown));
+        assert_eq!(button.sample(now + Duration::from_secs(7), Some(false), false, true, true), None);
+    }
+}
+
+struct AppControl {
+    channel: UnixStream,
+    sequence: u32,
+    incoming: Vec<u8>,
+    last_progress: Instant,
+    ready: bool,
+    app_pid: Option<u32>,
+    keyboard_request: Option<bool>,
+    suspended: bool,
+}
+impl AppControl {
+    fn record_progress(&mut self) {
+        self.last_progress = Instant::now();
+    }
+
+    fn observe(&mut self, response: &[u8]) {
+        match response {
+            b"H\n" => { self.ready=true; self.record_progress(); }
+            b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
+            _ => if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
+                if let Some(pid)=std::str::from_utf8(value).ok().and_then(|v| v.parse::<u32>().ok()).filter(|pid| *pid>1) {
+                    self.app_pid=Some(pid);
+                }
+            }
+        }
+    }
+
+    fn poll(&mut self) -> io::Result<()> {
+        if self.suspended { return Ok(()); }
+        self.channel.set_nonblocking(true)?;
+        let result = (|| {
+            let mut bytes = [0; 256];
+            for _ in 0..16 {
+                match self.channel.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(size) => self.incoming.extend_from_slice(&bytes[..size]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            while let Some(end) = self.incoming.iter().position(|b| *b == b'\n') {
+                let response: Vec<_> = self.incoming.drain(..=end).collect();
+                self.observe(&response);
+            }
+            Ok(())
+        })();
+        self.channel.set_nonblocking(false)?;
+        result
+    }
+
+    fn request(&mut self, pause: bool) -> io::Result<()> {
+        self.sequence = self.sequence.wrapping_add(1);
+        let command = format!("{}{:08x}\n", if pause { 'P' } else { 'R' }, self.sequence);
+        self.channel.write_all(command.as_bytes())?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            while let Some(end) = self.incoming.iter().position(|b| *b == b'\n') {
+                let response: Vec<_> = self.incoming.drain(..=end).collect();
+                self.observe(&response);
+                if response == command.as_bytes() {
+                    self.record_progress();
+                    return Ok(());
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut, "Application pause handshake")); }
+            self.channel.set_read_timeout(Some(remaining))?;
+            let mut bytes = [0; 64];
+            let size = self.channel.read(&mut bytes)?;
+            if size == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Application control closed")); }
+            self.incoming.extend_from_slice(&bytes[..size]);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn application_control_matches_acknowledgement_sequence() {
+    let (channel, mut peer) = UnixStream::pair().unwrap();
+    let worker = thread::spawn(move || {
+        let mut command = [0; 10];
+        peer.read_exact(&mut command).unwrap();
+        assert_eq!(&command, b"P00000001\n");
+        peer.write_all(b"R00000000\nP0000").unwrap();
+        peer.write_all(b"0001\n").unwrap();
+        peer.read_exact(&mut command).unwrap();
+        assert_eq!(&command, b"R00000002\n");
+        peer.write_all(&command).unwrap();
+    });
+    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false };
+    control.request(true).unwrap();
+    control.request(false).unwrap();
+    assert!(!control.ready, "a pause ACK is not a rendered frame");
+    worker.join().unwrap();
+}
+
+// The managed renderer releases scanout before the entire application group
+// is frozen. The dashboard and its system service threads remain runnable.
+fn group_stopped(pid: u32) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else { return false; };
+    let mut found = false;
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().parse::<u32>().is_err() { continue; }
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else { continue; };
+        let Some((_, tail)) = stat.rsplit_once(") ") else { continue; };
+        let mut fields = tail.split_whitespace();
+        let state = fields.next();
+        if fields.nth(1).and_then(|s| s.parse::<u32>().ok()) != Some(pid) { continue; }
+        found = true;
+        if !matches!(state, Some("T" | "t" | "Z" | "X")) { return false; }
+    }
+    found
+}
+
+fn publish_keyboard(screen: &mut Screen, editor: &keyboard::Keyboard, control: &mut AppControl) -> io::Result<()> {
+    let top = editor.draw_panel(screen, 0) as usize;
+    let file = OpenOptions::new().write(true).open("/run/j36/browser-keyboard")?;
+    if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 { return Err(io::Error::last_os_error()); }
+    let result: io::Result<()> = (|| {
+        file.write_all_at(&(top as u32).to_le_bytes(), 0)?;
+        let row = screen.width * 4;
+        for y in top..screen.height {
+            let offset = y * screen.stride;
+            file.write_all_at(&screen.pixels[offset..offset+row], (4+(y-top)*row) as u64)?;
+        }
+        Ok(())
+    })();
+    unsafe { flock(file.as_raw_fd(), 8); }
+    result?;
+    control.channel.write_all(b"K\n")
+}
+
+fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c_int) -> bool {
+    let Some(game) = game else { return true; };
+    let group = -(game.id() as c_int);
+    let result = (|| -> io::Result<()> {
+        if signal == 19 {
+            if let Some(control) = control.as_mut() {
+                if control.suspended { return Ok(()); }
+                control.request(true)?;
+                control.suspended = true;
+                return Ok(());
+            }
+            if unsafe { kill(group, 19) } != 0 { return Err(io::Error::last_os_error()); }
+            let deadline = Instant::now() + Duration::from_millis(350);
+            while !group_stopped(game.id()) {
+                if Instant::now() >= deadline { return Err(io::Error::other("Application group did not suspend")); }
+                thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(control) = control.as_mut() { control.suspended = true; }
+        } else if signal == 18 {
+            if let Some(control) = control.as_mut() {
+                if control.suspended { control.request(false)?; }
+                control.suspended = false;
+                control.last_progress = Instant::now();
+            } else if unsafe { kill(group, 18) } != 0 { return Err(io::Error::last_os_error()); }
+        } else if unsafe { kill(group, signal) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("MixOS: application lifecycle: {error}");
+        // Ownership is uncertain after a failed handshake. Reap the group
+        // before allowing the dashboard to paint again.
+        unsafe { kill(group, 9); }
+        return false;
+    }
+    true
+}
+
+fn request_app_exit(child: &Child, control: Option<&AppControl>) -> Instant {
+    // The managed runner owns both the X server and the application's mounts.
+    // Closing its input lets it reap the children before releasing scanout.
+    if !control.is_some_and(|control| control.channel.shutdown(Shutdown::Write).is_ok()) {
+        unsafe { kill(-(child.id() as c_int), 9); }
+    }
+    Instant::now() + Duration::from_secs(3)
+}
+
+// Native games own their display directly. Stop drawing the loading screen as
+// soon as a game opens scanout, including a game using DRM instead of fbdev.
+fn watch_native_display() -> Option<File> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::FromRawFd;
+        extern "C" {
+            fn inotify_init1(flags: c_int) -> c_int;
+            fn inotify_add_watch(fd: c_int, path: *const std::ffi::c_char, mask: u32) -> c_int;
+        }
+        let fd = unsafe { inotify_init1(0x800 | 0x80000) }; // NONBLOCK | CLOEXEC
+        if fd < 0 { return None; }
+        let watch = unsafe { File::from_raw_fd(fd) };
+        let mut active = false;
+        for path in [b"/dev/fb0\0".as_slice(), b"/dev/dri/card0\0", b"/dev/dri/renderD128\0"] {
+            active |= unsafe { inotify_add_watch(fd,path.as_ptr().cast(),0x20) } >= 0; // IN_OPEN
+        }
+        active.then_some(watch)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+type AppIdentity = (PathBuf, Vec<PathBuf>);
+fn pc_browsable() -> bool { Path::new("/storage-exported").exists() || Path::new("/storage-ejected").exists() }
+fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
+    if identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|p| p==Path::new("debug-app")) {
+        identity.1.get(1)?.to_str()
+    } else { None }
+}
+const BACKGROUND_LIMIT: usize = 3;
+struct BackgroundApp {
+    identity: AppIdentity,
+    child: Option<Child>,
+    control: Option<AppControl>,
+}
+impl BackgroundApp {
+    fn label(&self) -> String {
+        let (path, args) = &self.identity;
+        match args.first().and_then(|arg| arg.to_str()) {
+            Some("browser") => localization::translate("BROWSER").to_owned(),
+            Some("media") => args.get(1).and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("MEDIA").to_owned()),
+            _ => path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("GAMES").to_owned()),
+        }
+    }
+}
+impl Drop for BackgroundApp {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(Some(_))) { return; }
+            let deadline = request_app_exit(&child, self.control.as_ref());
+            thread::spawn(move || {
+                while Instant::now() < deadline {
+                    if matches!(child.try_wait(), Ok(Some(_))) { return; }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                unsafe { kill(-(child.id() as c_int), 9); }
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+fn power_overlay(screen: &mut Screen, selected: usize, game: bool) -> io::Result<()> {
+    let x = screen.width as i32 / 2 - 148;
+    let y = screen.height as i32 / 2 - 106;
+    screen.rounded(x,y,296,212,18,0x111e34);
+    screen.text(x+16,y+12,"POWER",3,0xf6f5ff);
+    for (i,label) in ["SHUTDOWN","REBOOT","SUSPEND"].iter().enumerate() {
+        let top = y+44+i as i32*42;
+        let background = if selected==i {0x2469ac} else {0x243855};
+        screen.rounded(x+12,top,272,37,9,background);
+        let (cx,cy) = (x+33,top+18);
+        for dy in -11i32..=11 {
+            for dx in -11i32..=11 {
+                let r = dx*dx+dy*dy;
+                let on = match i {
+                    0 => (64..=121).contains(&r) && !(dy < -3 && dx.abs()<5) || dx.abs()<=1 && (-12..=0).contains(&dy),
+                    1 => (64..=121).contains(&r) && !(dy < 0 && dx>2) || dx>=3 && dx<=11 && dy>=-7 && dy<=-3 && dx+dy<=7,
+                    _ => r<=110 && (dx-5)*(dx-5)+(dy+5)*(dy+5)>81,
+                };
+                if on { screen.rect(cx+dx,cy+dy,1,1,0x9f92ff); }
+            }
+        }
+        screen.text(x+56,top+10,label,2,0xf6f5ff);
+    }
+    screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);
+    if game {
+        for row in y as usize..(y+212) as usize {
+            let start = row*screen.stride+x as usize*4;
+            if let Err(error) = screen.file.write_all_at(&screen.pixels[start..start+296*4],start as u64) {
+                eprintln!("MixOS: power overlay: {error}");
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn device_info() -> Vec<(String, String)> {
+    fn read(path: &str) -> String {
+        fs::read_to_string(path).ok().map(|v| v.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_owned())
+            .filter(|v| !v.is_empty()).unwrap_or_else(|| "Unavailable".into())
+    }
+    fn field(text: &str, name: &str) -> Option<String> {
+        text.lines().filter_map(|line| line.split_once(':')).find(|(key,_)| key.trim() == name)
+            .map(|(_,value)| value.trim().to_owned())
+    }
+    fn count_cpus(text: &str) -> Option<usize> {
+        let mut count = 0usize;
+        for entry in text.split(',') {
+            let (first,last) = entry.split_once('-').unwrap_or((entry,entry));
+            let (first,last) = (first.parse::<usize>().ok()?, last.parse::<usize>().ok()?);
+            count = count.checked_add(last.checked_sub(first)?.checked_add(1)?)?;
+        }
+        Some(count)
+    }
+    let cpu = read("/proc/cpuinfo");
+    let model = field(&cpu,"model name").or_else(|| field(&cpu,"Hardware"))
+        .or_else(|| field(&cpu,"Processor")).unwrap_or_else(|| "Unavailable".into());
+    let online = count_cpus(&read("/sys/devices/system/cpu/online"));
+    let possible = count_cpus(&read("/sys/devices/system/cpu/possible"));
+    let cores = format!("{} {} / {} {}", online.map_or("?".into(), |v| v.to_string()), localization::translate("ONLINE"), possible.map_or("?".into(), |v| v.to_string()), localization::translate("DETECTED"));
+    let mem = read("/proc/meminfo");
+    let memory = |name| field(&mem,name).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+        .map_or("Unavailable".into(), |kb| format!("{} MiB",kb/1024));
+    let mut rows = vec![
+        ("Device".into(),read("/proc/device-tree/model")),
+        ("Linux kernel".into(),read("/proc/sys/kernel/osrelease")),
+        ("Processor".into(),model),
+        ("CPU cores".into(),cores),
+        ("System memory".into(),memory("MemTotal")),
+        ("Available memory".into(),memory("MemAvailable")),
+    ];
+    let version = |path| fs::read_to_string(path).ok().map(|v| v.trim().to_owned());
+    let boot = version("/firmware-version");
+    let system = version("/usb/system/firmware-version");
+    rows.push(("Firmware".into(), format!("MixOS Virtua {}", boot.as_deref().unwrap_or("(earlier build)"))));
+    if boot != system {
+        rows.push(("System card".into(), system.unwrap_or_else(|| if Path::new("/usb/system").is_dir() {
+            "Earlier build".into()
+        } else { "Offline".into() })));
+    }
+    if let Ok(seconds) = fs::read_to_string("/first-dashboard-frame") {
+        rows.push(("Kernel to dashboard".into(), format!("{} s",seconds.trim())));
+    }
+    if let Ok(error) = fs::read_to_string(layout::PREFS_ERROR) {
+        rows.push(("Settings storage".into(), error.trim().to_owned()));
+    }
+    if let Ok(mode) = fs::read_to_string("/storage-mode") {
+        rows.push(("USB mode".into(), if mode.trim()=="pc" { "PC / OTG device" } else { "Standard / OTG host" }.into()));
+        if let Ok(source) = fs::read_to_string("/sys/class/power_supply/usb/source_kind") {
+            rows.push(("Power source".into(),source.trim().to_owned()));
+        }
+        let udc = mixos_j36::usb::otg_udc().ok();
+        if mode.trim() == "pc" && udc.is_none() {
+            let controller = match mixos_j36::usb::controller_child() {
+                Ok(path) if path.join("driver").exists() => "MUSB driver bound, no UDC".into(),
+                Ok(_) => "MUSB child has no driver".into(),
+                Err(error) => error.to_string(),
+            };
+            rows.push(("USB controller".into(), controller));
+        }
+        let state = if mode.trim() == "standard" {
+            let mut devices = None;
+            if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
+                for path in entries.flatten().map(|e| e.path()) {
+                    if path.join("idVendor").is_file() && path.canonicalize().is_ok_and(|p| mixos_j36::usb::is_otg_controller_path(&p)) {
+                        let count = devices.get_or_insert(0);
+                        if !path.file_name().unwrap_or_default().to_string_lossy().starts_with("usb") { *count += 1; }
+                    }
+                }
+            }
+            devices.map_or_else(|| "Host controller offline".into(), |n| format!("Host / {n} devices"))
+        } else { udc.map_or_else(|| "Unavailable".into(), |path| {
+            let field = |name| fs::read_to_string(path.join(name)).unwrap_or_default().trim().to_owned();
+            format!("{} / {}",field("state"),field("current_speed"))
+        }) };
+        rows.push(("USB link".into(),state));
+        let debug = if !Path::new(layout::DEBUG_SELECTED).exists() { "Off" }
+            else if Path::new(layout::DEBUG_RUNNING).exists() { "Service ready" } else { "Offline" };
+        rows.push(("USB debug bridge".into(), debug.into()));
+        rows.push(("VIRTUA".into(), if Path::new("/storage-exported").exists() { "Exported" } else if Path::new("/storage-ejected").exists() { "Ejected by computer" } else if Path::new("/storage-local").exists() { "Local" } else { "Offline" }.into()));
+        if let Ok(error) = fs::read_to_string("/usb-host-error") { rows.push(("Host error".into(),error)); }
+        if let Ok(error) = fs::read_to_string("/storage-error") { rows.push(("USB error".into(),error)); }
+    }
+    let mut thermal = Vec::new();
+    if let Ok(zones) = fs::read_dir("/sys/class/thermal") {
+        for zone in zones.flatten().filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone")) {
+            let name = fs::read_to_string(zone.path().join("type")).unwrap_or_else(|_| zone.file_name().to_string_lossy().into_owned());
+            let value = fs::read_to_string(zone.path().join("temp")).ok().and_then(|v| v.trim().parse::<i64>().ok())
+                .map_or("Unavailable".into(), |v| format!("{:.1} C",v as f64/1000.));
+            thermal.push((name.trim().to_owned(),value));
+        }
+    }
+    thermal.sort();
+    if thermal.is_empty() { rows.push(("Thermals".into(),"No sensors reported".into())); }
+    rows.extend(thermal);
+    rows
+}
+
+#[derive(Clone, Copy)]
+enum NoticeAction { Dismiss, Save, Clock, Storage }
+
+struct FileOperation {
+    result: mpsc::Receiver<io::Result<storage::Transfer>>,
+    progress: Option<Arc<storage::CopyProgress>>,
+    started: Instant,
+}
+
+struct Notification {
+    message: String,
+    action: NoticeAction,
+    started: Option<Instant>,
+    copy_complete: bool,
+}
+
+#[derive(Default)]
+struct Notifications {
+    previous: String,
+    previous_storage: String,
+    previous_usb: &'static str,
+    pending: std::collections::VecDeque<(String, NoticeAction)>,
+    active: Option<Notification>,
+    operation: Option<FileOperation>,
+}
+impl Notifications {
+    fn enqueue(&mut self, message: &str) {
+        if message.is_empty() { return; }
+        let action = if message.contains("SETTINGS") && !message.contains("STORAGE") && (message.contains("RETRY") || message == "SETTINGS SAVE PENDING" || message.contains(':')) { NoticeAction::Save }
+            else if message.starts_with("CLOCK:") || message == "CLOCK ERROR / RETRY" { NoticeAction::Clock }
+            else if message.contains("STORAGE") { NoticeAction::Storage }
+            else { NoticeAction::Dismiss };
+        if self.active.as_ref().is_some_and(|n| n.message == message) || self.pending.iter().any(|(pending, _)| pending == message) { return; }
+        if self.pending.len() >= 6 { self.pending.pop_front(); }
+        self.pending.push_back((message.into(), action));
+    }
+    fn update(&mut self, notice: &str, storage: &str) {
+        if self.previous != notice { self.previous = notice.into(); self.enqueue(notice); }
+        if self.previous_storage != storage {
+            if !storage.is_empty() {
+                self.previous_storage = storage.into();
+                self.enqueue(storage);
+                let _ = fs::write("/storage-notice-seen", storage);
+            }
+        }
+        if self.active.as_ref().is_some_and(|n| n.started.is_some_and(|start| start.elapsed() >= Duration::from_secs(6))) { self.active = None; }
+        if self.active.is_none() {
+            self.active = self.pending.pop_front().map(|(message, action)| Notification { message, action, started: None, copy_complete: false });
+        }
+    }
+    fn update_usb(&mut self, message: &'static str) {
+        if message == self.previous_usb { return; }
+        let old = self.previous_usb;
+        self.previous_usb = message;
+        self.pending.retain(|(pending, _)| pending != old);
+        if self.active.as_ref().is_some_and(|active| active.message == old) { self.active = None; }
+        self.enqueue(message);
+    }
+    fn start_file_operation(&mut self, progress: Option<Arc<storage::CopyProgress>>,
+        run: impl FnOnce() -> io::Result<storage::Transfer> + Send + 'static) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || { let _ = tx.send(run()); });
+        self.operation = Some(FileOperation { result: rx, progress, started: Instant::now() });
+    }
+    fn poll_file_operation(&mut self) -> bool {
+        let Some(op) = &self.operation else { return false; };
+        let result = match op.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("Storage worker exited")),
+        };
+        let copy_complete = op.progress.is_some() && matches!(result, Ok(storage::Transfer::Complete));
+        let message = match result {
+            Ok(storage::Transfer::Complete) => "FILE OPERATION COMPLETE",
+            Ok(storage::Transfer::SourceCleanupFailed(error)) => {
+                eprintln!("MixOS: cut source cleanup: {error}");
+                "COPIED / CUT INCOMPLETE"
+            }
+            Err(error) => {
+                eprintln!("MixOS: file operation: {error}");
+                match error.kind() {
+                    io::ErrorKind::AlreadyExists => "DESTINATION ALREADY EXISTS",
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "STORAGE IS READ-ONLY",
+                    io::ErrorKind::StorageFull => "NOT ENOUGH SPACE",
+                    io::ErrorKind::FileTooLarge => "FILE TOO LARGE",
+                    io::ErrorKind::NotFound => "FILE UNAVAILABLE",
+                    _ => "FILE OPERATION FAILED",
+                }
+            }
+        };
+        self.operation = None;
+        self.active = Some(Notification { message: message.into(), action: NoticeAction::Dismiss,
+            started: None, copy_complete });
+        true
+    }
+    fn take_action(&mut self) -> Option<NoticeAction> {
+        if self.operation.as_ref().is_some_and(|op| op.progress.is_some()) { return None; }
+        self.active.take().map(|n| n.action)
+    }
+    fn draw_transfer(screen: &mut Screen, message: &str, percent: Option<u32>, start: Instant) {
+        let width = (screen.width as i32 - 32).min(420);
+        let x = (screen.width as i32 - width) / 2;
+        screen.rounded_gradient(x,12,width,62,13,0x355d86,0x182c48);
+        screen.text_case(x+16,22,fit_text(localization::translate(message),2,width-85),2,0xf4f6ff);
+        let track = width - 32;
+        screen.rounded(x+16,53,track,8,4,0x102033);
+        if let Some(value) = percent {
+            screen.text_case(x+width-64,22,&format!("{value}%"),2,0x9cebd6);
+            let filled = (track * value as i32) / 100;
+            if filled > 0 { screen.rounded(x+16,53,filled,8,4,0x79e9c4); }
+        } else {
+            let offset = (start.elapsed().as_millis() % 1200) as i32 * (track-48) / 1200;
+            screen.rounded(x+16+offset,53,48,8,4,0x79e9c4);
+        }
+    }
+    fn draw(&mut self, screen: &mut Screen, show_action: bool) {
+        if let Some(op) = &self.operation {
+            if let Some(progress) = &op.progress {
+                Self::draw_transfer(screen, "TRANSFERRING FILES", progress.percent(), op.started);
+                return;
+            }
+        }
+        let Some(n) = &mut self.active else { return; };
+        if n.copy_complete {
+            Self::draw_transfer(screen, &n.message, Some(100), *n.started.get_or_insert_with(Instant::now));
+            return;
+        }
+        let width = (screen.width as i32 - 32).min(420);
+        let elapsed = n.started.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+        let progress = (elapsed / 0.45).clamp(0., 1.).min(((6. - elapsed) / 0.35).clamp(0., 1.));
+        let x = (screen.width as i32 - width) / 2;
+        let y = -76 + (88. * progress * progress * (3. - 2. * progress)).round() as i32;
+        screen.rounded_gradient(x, y, width, 72, 13, 0x355d86, 0x182c48);
+        screen.rounded(x+9, y+10, 4, 52, 2, 0x79e9c4);
+        let message = localization::translate(&n.message);
+        let first = fit_text(message,2,width-35);
+        let second = fit_text(message[first.len()..].trim_start(),2,width-35);
+        screen.text_case(x+22,y+9,first,2,0xf4f6ff);
+        screen.text_case(x+22,y+27,second,2,0xf4f6ff);
+        if show_action {
+            let action = match n.action { NoticeAction::Dismiss => "DISMISS", NoticeAction::Save => "RETRY SAVE",
+                NoticeAction::Clock => "SET DATE/TIME", NoticeAction::Storage => "OPEN STORAGE" };
+            button_hints(screen,x+22,y+45,width-35,&[("Y",action)]);
+        }
+    }
+}
+
+fn debug_launch(message: &str) -> Option<(&str, Vec<PathBuf>, bool)> {
+    let (body, encoded, legacy) = if let Some(args)=message.strip_prefix("STARTV ") { (args,true,false) }
+        else if let Some(id)=message.strip_prefix("START ") { (id,false,false) } else { (message,false,true) };
+    let mut fields=body.split(' ');
+    let id=fields.next()?;
+    if !(1..=64).contains(&id.len()) || id.starts_with('.') ||
+        !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { return None; }
+    let mut args=vec![PathBuf::from("debug-app"),PathBuf::from(id)];
+    for word in fields {
+        if !encoded || args.len()>=34 || word.len()%2!=0 || !word.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        let bytes=(0..word.len()).step_by(2).map(|i| u8::from_str_radix(&word[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
+        if bytes.contains(&0) { return None; }
+        args.push(PathBuf::from(String::from_utf8(bytes).ok()?));
+    }
+    Some((id,args,legacy))
+}
+
+#[test]
+fn debug_launch_preserves_literals_and_refuses_invalid_argv() {
+    let (id,args,legacy)=debug_launch("STARTV test 2d2d6465627567 612062  2431").unwrap();
+    assert_eq!(id,"test");
+    assert_eq!(args,["debug-app","test","--debug","a b","","$1"].map(PathBuf::from));
+    assert!(!legacy);
+    for invalid in ["START ../escape","STARTV app ff","STARTV app 00","START app extra","STARTV app xyz"] {
+        assert!(debug_launch(invalid).is_none());
+    }
+}
+
+struct PairPrompt {
+    peer: PathBuf,
+    name: String,
+    fingerprint: String,
+    expires: Instant,
+}
+impl PairPrompt {
+    fn new(peer: &Path, request: &str) -> Option<Self> {
+        let (key,name)=request.split_once(' ')?;
+        if key.len()!=24 || !key.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() ||
+            name.len()>63 || name.chars().any(char::is_control) { return None; }
+        let fingerprint=(0..24).step_by(4).map(|i| key[i..i+4].to_ascii_uppercase()).collect::<Vec<_>>().join(" ");
+        Some(Self { peer: peer.to_owned(), name: name.into(), fingerprint, expires: Instant::now()+Duration::from_secs(60) })
+    }
+    fn draw(&self, screen: &mut Screen) {
+        let (w,h)=(screen.width as i32,screen.height as i32);
+        screen.rounded_gradient(0,0,w,h,0,0x101622,0x192638);
+        let x=28;
+        let width=w-2*x;
+        let y=(h-222)/2;
+        screen.rounded_gradient(x,y,width,222,14,0x263b51,0x192638);
+        screen.rounded(x+16,y+16,4,34,2,0x71d7bd);
+        screen.text(x+30,y+24,"PAIR USB COMPUTER",2,0xf1f5fc);
+        let name=fit_text(&self.name,2,width-54);
+        screen.text_case(x+24,y+64,name,2,0xf2dfac);
+        screen.text_case(x+24,y+87,fit_text(&self.name[name.len()..],2,width-54),2,0xf2dfac);
+        screen.text(x+24,y+119,"COMPUTER KEY",1,0xb6c5d7);
+        screen.text_case(x+24,y+139,&self.fingerprint,2,0xe1f1f6);
+        button_hints(screen,x+24,y+179,width-48,&[("Y","TRUST COMPUTER"),("B","DENY")]);
+    }
+}
+
+fn main() -> io::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("MixOS dashboard panic: {info}");
+        let _ = fs::write(layout::path("/usb/config/dashboard-panic.log", "/usb/dashboard-panic.log"), info.to_string());
+    }));
+    // The scanout may still be coming up after the kernel splash handoff.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut waiting = false;
+    let mut screen = loop {
+        match Screen::open() {
+            Ok(screen) => break screen,
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(error.kind(), format!("Dashboard framebuffer unavailable: {error}")));
+                }
+                if !waiting {
+                    eprintln!("MixOS: waiting for Dashboard framebuffer: {error}");
+                    waiting = true;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    let mut power_policy = power::Policy::new();
+    let mut devices = Vec::new();
+    refresh_inputs(&mut devices);
+    let mut library = Vec::new();
+    let (library_tx, library_rx) = mpsc::sync_channel(1);
+    thread::spawn(move || loop {
+        if let Err(mpsc::TrySendError::Disconnected(_)) = library_tx.try_send(games()) { break; }
+        thread::sleep(Duration::from_secs(2));
+    });
+    let (power_tx, power_rx) = mpsc::channel();
+    thread::spawn(move || loop {
+        let pressed = power_pressed();
+        if power_tx.send((Instant::now(), pressed)).is_err() { break; }
+        thread::sleep(Duration::from_millis(50));
+    });
+    let (status_tx, status_rx) = mpsc::sync_channel(1);
+    thread::spawn(move || loop {
+        let snapshot = wifi::Status::read();
+        if let Err(mpsc::TrySendError::Disconnected(_)) = status_tx.try_send(snapshot) { break; }
+        thread::sleep(Duration::from_millis(500));
+    });
+    let (notice_tx, notice_rx) = mpsc::sync_channel::<String>(8);
+    let reporter = |name: &'static str, result: io::Result<()>, tx: &mpsc::SyncSender<String>| {
+        if let Err(error) = result {
+            eprintln!("MixOS: {name}: {error}");
+            let _ = tx.try_send(format!("{name} ERROR"));
+        }
+    };
+    let audio_tx = notice_tx.clone();
+    let audio = Service::new(move |(s, jack): (Settings, Option<bool>)| reporter("AUDIO", s.audio(jack), &audio_tx));
+    let display_tx = notice_tx.clone();
+    let display = Service::new(move |s: Option<Settings>| reporter("DISPLAY",
+        match s { Some(s) => s.display(), None => fs::write(format!("{BACKLIGHT}/brightness"), "0") }, &display_tx));
+    let factory = preferences::read(Path::new("/opt/mixos/etc/settings")).unwrap_or_default();
+    let path = Path::new(layout::settings());
+    let internal = layout::preferences_ready().then(|| preferences::read(path));
+    let mut loaded_preferences = matches!(internal, Some(Ok(_)));
+    let mut fields = factory.clone();
+    if let Some(Ok(internal)) = internal { fields.extend(internal); }
+    let pending = preferences::read(Path::new(layout::SETTINGS_PENDING)).unwrap_or_default();
+    fields.extend(pending.clone());
+    let mut settings = Settings::from_fields(&fields);
+    let (save_tx, save_rx) = mpsc::channel();
+    let mut save = SettingsSave {
+        changes: preferences::Changes { previous: settings.fields(), pending },
+        disk: Service::new(move |(generation, edits): (u64, Fields)| {
+            let result = if layout::preferences_ready() {
+                preferences::merge(path, &factory, &edits).map(|fields| Settings::from_fields(&fields))
+            } else { Err(io::Error::new(io::ErrorKind::NotConnected, "internal preferences unavailable")) };
+            let _ = save_tx.send((generation, result));
+        }),
+    };
+    let splash_locale = Service::new(|language| {
+        if let Err(e) = localization::save_device_language(language) { eprintln!("MixOS: boot splash language: {e}"); }
+    });
+    if let Some(language) = settings.language { splash_locale.submit(language); }
+    let (clock_tx, clock_rx) = mpsc::channel();
+    let clock_service = Service::new(move |value| { let _ = clock_tx.send(clock::set(value)); });
+    let calibration_service = Service::new(move |()| {
+        let _ = notice_tx.try_send(recalibrate().map(|_| "STICKS RECENTERED".into()).unwrap_or_else(|error| { eprintln!("MixOS: calibration: {error}"); "CALIBRATION FAILED".into() }));
+    });
+    let mut generation = u64::from(!save.changes.pending.is_empty());
+    let mut committed = 0;
+    let mut failed = None;
+    let mut next_save_attempt = None;
+    let mut next_preferences_check = Instant::now();
+    let mut read_on_mount = !loaded_preferences;
+    let mut pending_notice = false;
+    if generation > 0 { save.submit(generation, &settings); }
+    let mut exit_pending: Option<i32> = None;
+    let mut power_requested = None;
+    let mut power_exit_started = None;
+    let mut power_pixels = Vec::new();
+    let debug_launcher = (|| -> io::Result<std::os::unix::net::UnixDatagram> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = "/run/j36/debug-launch";
+        fs::create_dir_all("/run/j36")?;
+        if let Err(e) = fs::remove_file(path) {
+            if e.kind() != io::ErrorKind::NotFound { return Err(e); }
+        }
+        let s = std::os::unix::net::UnixDatagram::bind(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        s.set_nonblocking(true)?;
+        Ok(s)
+    })().inspect_err(|e| eprintln!("MixOS: debug app launcher: {e}")).ok();
+    let mut pairing: Option<PairPrompt> = None;
+    let mut debug_logs = debug_bridge::Launches::default();
+    let mut launch_pending: Option<(PathBuf, Vec<PathBuf>)> = None;
+    let mut browsing: Option<FileBrowser> = None;
+    let mut paused: Option<PauseMenu> = None;
+    let mut browser_running = false;
+    let mut browser_start_retried = false;
+    let mut browser_retry_at = Instant::now();
+    let mut native_display = None;
+    let mut browser_keyboard: Option<(keyboard::Keyboard, bool)> = None;
+    let mut carousel = 0.0f32;
+    let mut selected = 0usize;
+    let mut last_scan = Instant::now();
+    let mut notice = std::env::var("MIXOS_NOTICE").unwrap_or_default();
+    let mut notifications = Notifications { previous_storage: fs::read_to_string("/storage-notice-seen").unwrap_or_default(), ..Notifications::default() };
+    let mut settings_dirty = false;
+    let mut settings_completion = (generation > 0).then_some(generation);
+
+    let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
+    let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
+    let mut mode_pending: Option<&str> = None;
+    screen.light = settings.light;
+    // A retained RTC locale preselects the flag on fresh media, but only a
+    // saved installation preference completes its first-run language setup.
+    let mut language_selected = settings.language
+        .or_else(|| localization::device_language().ok().flatten())
+        .or_else(localization::boot_language).unwrap_or(0);
+    localization::set(language_selected);
+    let mut language_picker = settings.language.is_none();
+    let mut initial_settings = false;
+    let mut wifi = wifi::Wifi::new();
+    let mut status = wifi::Status::default();
+    let mut settings_open = false;
+    let mut home = true;
+    let mut home_selected = 0usize;
+    let mut home_focus = [0.0f32;5];
+    let mut settings_focus = [0.0f32;14];
+    let animation_start = Instant::now();
+    let mut page_started = Instant::now();
+    let mut last_page = 255u8;
+    let mut last_frame = Instant::now();
+    let mut cue: Option<(Child, Instant)> = None;
+    let mut last_cue = Instant::now();
+    let mut setup_required = !settings.clock_configured || language_picker;
+    let mut clock_busy = false;
+    let mut jack = None;
+    let (jack_tx, jack_rx) = mpsc::sync_channel(1);
+    thread::spawn(move || loop {
+        if let Err(mpsc::TrySendError::Disconnected(_)) = jack_tx.try_send(jack_inserted()) { break; }
+        thread::sleep(Duration::from_millis(350));
+    });
+    let mut setting_row: usize = 0;
+    let mut device_info_open = false;
+    let mut info_scroll = 0usize;
+    let mut info_rows = Vec::new();
+    let mut info_rx: Option<mpsc::Receiver<Vec<(String,String)>>> = None;
+    let mut next_info = Instant::now();
+    let mut calibration = false;
+    let mut clock_editor: Option<([u64; 5], usize)> = if !language_picker && !settings.clock_configured {
+        Some((clock::now().unwrap_or([2020,1,1,0,0]),0))
+    } else { None };
+    let mut child: Option<Child> = None;
+    let mut app_control: Option<AppControl> = None;
+    let mut app_exiting = None;
+    let mut active_identity: Option<AppIdentity> = None;
+    let mut background: Vec<BackgroundApp> = Vec::new();
+    let mut recent_selection: Option<usize> = None;
+    let mut native_volume_snapshot: Option<Vec<u8>> = None;
+    let mut overlay_until = Instant::now();
+    let gpu_requested = std::env::var("MIXOS_GPU").as_deref() == Ok("1");
+    let mut gpu_retry = Instant::now() + Duration::from_secs(15);
+    let mut gpu_pending: Option<mpsc::Receiver<io::Result<Gpu>>> = None;
+    let mut power_button = PowerButton::new();
+    let mut power_menu = false;
+    let mut power_row = 0usize;
+    let mut standby = false;
+    let mut preview_until = None;
+    let mut preview_capacity = None;
+    let mut loading_label = None;
+    let mut boot_pending = std::env::var("MIXOS_BOOT_PENDING").ok().filter(|p| !p.is_empty());
+    let mut stable_since = None;
+    let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
+    let mut boot_clear_in_flight = false;
+    let mut boot_complete = false;
+    let mut storage_idle_since = None;
+    let mut last_storage_refresh = Instant::now();
+    loop {
+        let frame = Instant::now();
+        if exit_pending.is_none() {
+            if let Some(code) = power_requested.take() {
+                if committed < generation {
+                    generation += 1;
+                    save.submit(generation, &settings);
+                }
+                if standby { display.submit(Some(settings.clone())); }
+                app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
+                wifi.stop();
+                screen.retire_gpu();
+                power_exit_started = Some(frame);
+                let _ = fs::write("/power-transition", "1");
+                exit_pending = Some(code);
+                notice = "POWER TRANSITION".into();
+            }
+        }
+        let storage_switching = Path::new("/storage-cancel").exists();
+        let storage_ready = !storage_switching && Path::new("/storage-done").exists();
+        let storage_failed = !storage_switching && !storage_ready && Path::new("/storage-error").exists();
+        let local_ready = storage_ready && Path::new("/storage-local").exists();
+        if storage_ready {
+            if storage_idle_since.is_none() {
+                if let Some(browser) = &mut browsing { browser.refresh(); }
+            }
+            storage_idle_since.get_or_insert(frame);
+        } else {
+            storage_idle_since = None;
+        }
+        // First-flash resize and share creation are part of the boot transaction.
+        if let Ok(result) = boot_clear_rx.try_recv() {
+            boot_clear_in_flight = false;
+            match result {
+                Ok(()) => boot_pending = None,
+                Err(error) => { eprintln!("MixOS: boot marker: {error}"); stable_since = None; }
+            }
+        }
+        if !boot_clear_in_flight && boot_pending.is_some() && screen.dashboard_ready && Path::new("/dashboard-ready").exists() {
+            if stable_since.get_or_insert(frame).elapsed() >= Duration::from_secs(5) {
+                if let Some(path) = boot_pending.clone() {
+                    boot_clear_in_flight = true;
+                    let tx = boot_clear_tx.clone();
+                    thread::spawn(move || {
+                        let result = (|| -> io::Result<()> {
+                            match fs::remove_file(&path) {
+                                Ok(()) => {},
+                                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+                                Err(e) => return Err(e),
+                            }
+                            if let Some(parent) = Path::new(&path).parent() { File::open(parent)?.sync_all()?; }
+                            Ok(())
+                        })();
+                        let _ = tx.send(result);
+                    });
+                }
+            }
+        }
+        let files_finished = notifications.poll_file_operation();
+        if let Some(browser) = &mut browsing {
+            if storage_switching || exit_pending.is_some() ||
+                (!local_ready && browser.directory.starts_with("/storage/Library")) {
+                browser.clipboard = None;
+                browser.menu = None;
+            } else if !local_ready && browser.clipboard.as_ref()
+                .is_some_and(|(file, _)| file.path.starts_with("/storage/Library")) {
+                browser.clipboard = None;
+            }
+            if files_finished {
+                if browser.clipboard.as_ref().is_some_and(|(file, cut)| *cut && !file.path.exists()) {
+                    browser.clipboard = None;
+                }
+                browser.scan = None;
+                browser.refresh();
+            }
+            browser.poll();
+        }
+        if last_storage_refresh.elapsed() >= Duration::from_secs(1) {
+            if let Some(browser) = &mut browsing { browser.refresh(); }
+            last_storage_refresh = frame;
+        }
+        let delta = frame.duration_since(last_frame).as_secs_f32().min(0.12);
+        last_frame = frame;
+        let easing = 1. - (-delta*15.).exp();
+        wifi.poll();
+        if let Ok(snapshot) = status_rx.try_recv() { status = snapshot; }
+        if let Some(rx) = &info_rx {
+            match rx.try_recv() {
+                Ok(rows) => { info_rows = rows; info_rx = None; }
+                Err(mpsc::TryRecvError::Disconnected) => info_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if device_info_open && info_rx.is_none() && Instant::now() >= next_info {
+            next_info = Instant::now() + Duration::from_secs(2);
+            let (tx,rx) = mpsc::channel();
+            thread::spawn(move || { let _ = tx.send(device_info()); });
+            info_rx = Some(rx);
+        }
+        let storage_notice = if storage_failed {
+            if pc_mode { "VIRTUA EXPORT FAILED" } else { "LOCAL STORAGE UNAVAILABLE" }.into()
+        } else {
+            fs::read_to_string("/storage-notice").unwrap_or_default()
+        };
+        status.update_wifi(&wifi);
+        status.update_clock();
+
+        if let Ok(message) = notice_rx.try_recv() { notice = message; }
+        while let Ok((target, result)) = save_rx.try_recv() {
+            if target != generation { continue; }
+            match result {
+                Ok(restored) => {
+                    committed = target;
+                    failed = None;
+                    next_save_attempt = None;
+                    if !save.changes.pending.is_empty() {
+                        if let Err(e) = fs::remove_file(layout::SETTINGS_PENDING) {
+                            if e.kind() != io::ErrorKind::NotFound { eprintln!("MixOS: clear staged settings: {e}"); }
+                        }
+                        save.changes.pending.clear();
+                    }
+                    if pending_notice {
+                        notifications.pending.retain(|(message, _)| message != "SETTINGS SAVE PENDING");
+                        if notifications.active.as_ref().is_some_and(|n| n.message == "SETTINGS SAVE PENDING") { notifications.active = None; }
+                        settings_completion = Some(target);
+                        pending_notice = false;
+                    }
+                    if !loaded_preferences {
+                        loaded_preferences = true;
+                        read_on_mount = false;
+                        settings = restored;
+                        save.changes.previous = settings.fields();
+                        screen.light = settings.light;
+                        if !standby { display.submit(Some(settings.clone())); }
+                        if initial_settings { audio.submit((settings.clone(), jack)); }
+                        if let Some(language) = settings.language {
+                            language_selected = language;
+                            localization::set(language);
+                            splash_locale.submit(language);
+                            if setup_required {
+                                language_picker = false;
+                                if settings.clock_configured && !clock_busy {
+                                    clock_editor = None;
+                                    setup_required = false;
+                                } else if !settings.clock_configured && clock_editor.is_none() {
+                                    clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0));
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    failed = Some(target);
+                    next_save_attempt = Some(frame + Duration::from_secs(3));
+                    if !pending_notice && !save.changes.pending.is_empty() {
+                        pending_notice = true;
+                        eprintln!("MixOS: saving settings: {error}");
+                        notifications.enqueue("SETTINGS SAVE PENDING");
+                    }
+                }
+            }
+        }
+        if exit_pending.is_none() && frame >= next_preferences_check {
+            next_preferences_check = frame + Duration::from_secs(1);
+            let mounted = read_on_mount && layout::preferences_ready();
+            if mounted || next_save_attempt.is_some_and(|when| frame >= when) {
+                if mounted { read_on_mount = false; }
+                next_save_attempt = None;
+                save.disk.submit((generation, save.changes.pending.clone()));
+            }
+        }
+        if settings_completion.is_some_and(|target| committed >= target) {
+            settings_completion = None;
+            notifications.enqueue("SETTINGS SAVED");
+        }
+        notifications.update(&notice, &storage_notice);
+        if !setup_required && !Path::new("/setup-complete").exists() {
+            let _ = fs::write("/setup-complete", "1");
+        }
+        if let Ok(detected) = jack_rx.try_recv() {
+            if jack != detected { jack = detected; if initial_settings && settings.auto_audio { audio.submit((settings.clone(), jack)); } }
+        }
+        if let Ok(result) = clock_rx.try_recv() {
+            clock_busy = false;
+            match result {
+                Ok(warning) => {
+                    clock_editor = None;
+                    if let Some(warning) = warning { notice = warning; }
+                    if setup_required || !settings.clock_configured {
+                        settings.clock_configured = true;
+                        generation += 1;
+                        save.submit(generation, &settings);
+                        settings_completion = Some(generation);
+                        setup_required = false;
+                        settings_open = false;
+                        home = true;
+                    } else {
+                        settings_dirty = true;
+                    }
+                }
+                Err(error) => { eprintln!("MixOS: clock: {error}"); notice = "CLOCK ERROR / RETRY".into(); },
+            }
+        }
+        if let Some((player, started)) = &mut cue {
+            if exit_pending.is_some() || mode_pending.is_some() || storage_switching || settings.muted
+                || started.elapsed() > Duration::from_millis(700) {
+                let _ = player.kill();
+            }
+            if !matches!(player.try_wait(), Ok(None)) { cue = None; }
+        }
+        if let Ok(mode) = fs::read_to_string("/storage-mode") {
+            pc_mode = mode.trim() == "pc";
+        }
+        let usb_status = if storage_switching { String::new() } else {
+            fs::read_to_string(if pc_mode { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS }).unwrap_or_default()
+        };
+        let usb_status = usb_status.trim();
+        let usb_event = match usb_status {
+            "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
+            "USB DISCONNECTED" => "USB DISCONNECTED",
+            "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",
+            _ => "",
+        };
+        notifications.update_usb(usb_event);
+        background.retain_mut(|app| app.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))));
+        if exit_pending.is_some() { background.clear(); recent_selection = None; }
+        else if mode_pending.is_some() {
+            background.retain(|app| app.identity.0 == Path::new(layout::app_runner()) &&
+                app.identity.1.first().is_some_and(|arg| arg == Path::new("browser")));
+            recent_selection = None;
+        }
+        if background.is_empty() { recent_selection = None; }
+        else if let Some(selected) = &mut recent_selection { *selected = (*selected).min(background.len()-1); }
+        if let Some(request) = mode_pending.take().filter(|_| exit_pending.is_none()) {
+            let pending = "/storage-mode-request.tmp";
+            if fs::write(pending, request).and_then(|_| fs::rename(pending, layout::MODE_REQUEST)).is_err() {
+                notice = "STORAGE UNAVAILABLE".into();
+            }
+        }
+        if let Some(socket) = &debug_launcher {
+            let enabled=Path::new(layout::DEBUG_SELECTED).exists();
+            let busy=child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby || power_menu;
+            if pairing.as_ref().is_some_and(|p| !enabled || busy || frame>=p.expires || !p.peer.exists()) {
+                if let Some(p)=pairing.take() { let _=socket.send_to(b"deny",p.peer); }
+            }
+            let mut packet=[0u8;1024];
+            if let Ok((n,peer))=socket.recv_from(&mut packet) {
+                if let Some(client)=peer.as_pathname() {
+                    let message=std::str::from_utf8(&packet[..n]).unwrap_or("");
+                    let answer=if !enabled { Some(b"USB Debug is off".to_vec()) }
+                    else if let Some(args)=message.strip_prefix("LOG ") { Some(debug_logs.reply(args)) }
+                    else if message.starts_with("APPSTATUS ") || message.starts_with("STOP ") {
+                        let (action,id)=message.split_once(' ').unwrap();
+                        let active=active_identity.as_ref().and_then(debug_app_id)==Some(id);
+                        let pending=launch_pending.as_ref().and_then(debug_app_id)==Some(id);
+                        let parked=background.iter().position(|app| debug_app_id(&app.identity)==Some(id));
+                        if action=="STOP" {
+                            if active && app_exiting.is_none() {
+                                app_exiting=child.as_ref().map(|c| request_app_exit(c,app_control.as_ref()));
+                            } else if let Some(pos)=parked { background.remove(pos); }
+                            else if pending {
+                                launch_pending=None;
+                                if let Some(log)=debug_logs.latest(id) { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch cancelled")); }
+                            }
+                            Some(b"OK ".to_vec())
+                        } else {
+                            let control=if active { app_control.as_ref() } else { parked.and_then(|i| background[i].control.as_ref()) };
+                            let pid=control.and_then(|c| c.app_pid);
+                            let running=(active && child.is_some()) || parked.is_some() || pending;
+                            let code=debug_logs.latest(id).and_then(|log| log.exit_code());
+                            let number=|v: Option<i64>| v.map_or_else(||"null".to_owned(),|n| n.to_string());
+                            Some(format!("OK {{\"running\":{running},\"pid\":{},\"exit_code\":{}}}",number(pid.map(i64::from)),number(code.map(i64::from))).into_bytes())
+                        }
+                    }
+                    else if let Some(request)=message.strip_prefix("PAIR ") {
+                        if busy || pairing.is_some() { Some(b"Return to the idle Dashboard to pair".to_vec()) }
+                        else if let Some(prompt)=PairPrompt::new(client,request) {
+                            let _=keys(&mut devices);
+                            pairing=Some(prompt);
+                            None
+                        } else { Some(b"Invalid pairing request".to_vec()) }
+                    } else {
+                        let Some((id,args,legacy))=debug_launch(message) else {
+                            let _=socket.send_to(b"Invalid application or arguments",client);
+                            continue;
+                        };
+                        let path=PathBuf::from(layout::app_runner());
+                        let installed=Path::new("/usb/system/apps/opt/mixos-debug").join(id);
+                        if busy || pairing.is_some() { Some(b"Dashboard is busy".to_vec()) }
+                        else if background.iter().any(|app| debug_app_id(&app.identity)==Some(id)) { Some(b"App is already open".to_vec()) }
+                        else if !installed.is_file() && !installed.is_dir() { Some(b"App is not installed".to_vec()) }
+                        else {
+                            match debug_logs.begin(id) {
+                                Ok(token) => {
+                                    screen.retire_gpu();
+                                    launch_pending=Some((path,args));
+                                    Some(if legacy { b"queued".to_vec() } else { format!("OK {token}").into_bytes() })
+                                }
+                                Err(e) => Some(e.to_string().into_bytes()),
+                            }
+                        }
+                    };
+                    if let Some(answer)=answer { let _=socket.send_to(&answer,client); }
+                }
+            }
+        }
+        let gpu_released = screen.gpu_released();
+        if let Some(code) = exit_pending {
+            if power_exit_started.is_some_and(|start: Instant| start.elapsed() >= Duration::from_secs(8)) {
+                eprintln!("MixOS: dashboard service shutdown deadline reached");
+                std::process::exit(code);
+            }
+            if (committed >= generation || failed == Some(generation)) && gpu_released && gpu_pending.is_none() && child.is_none() && cue.is_none() && wifi.stopped()
+                && notifications.operation.is_none() {
+                std::process::exit(code);
+            }
+        }
+        if child.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
+            if let Some((game,args)) = launch_pending.take() {
+                let managed = game == Path::new(layout::app_runner());
+                let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
+                let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
+                if managed && !launches_browser && !launches_debug && (pc_mode || !local_ready || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
+                    notice = if pc_mode { "SWITCH TO STANDARD MODE" } else { "CHECKING STORAGE" }.into();
+                    continue;
+                }
+                let identity = (game.clone(), args.clone());
+                active_identity = Some(identity.clone());
+                browser_running = launches_browser;
+                app_control = None;
+                app_exiting = None;
+                recent_selection = None;
+                native_volume_snapshot = None;
+                if let Some(index) = background.iter().position(|app| app.identity == identity) {
+                    let mut app = background.remove(index);
+                    child = app.child.take();
+                    app_control = app.control.take();
+                    let _ = keys(&mut devices);
+                    if !signal_game(&child, &mut app_control, 18) {
+                        app_exiting = Some(Instant::now());
+                        if browser_running {
+                            // A suspended runner can disappear before its resume ACK.
+                            // Reap it before launching a fresh browser and display.
+                            launch_pending = Some(identity);
+                        }
+                    }
+                    continue;
+                }
+                while !background.is_empty() && fs::read_to_string("/proc/meminfo").ok()
+                    .and_then(|text| text.lines().find_map(|line| line.strip_prefix("MemAvailable:").and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok())))
+                    .is_some_and(|available| available < 96*1024) {
+                    background.remove(0);
+                }
+                let debug_output = if launches_debug { args.get(1).and_then(|id| id.to_str()).and_then(|id| debug_logs.latest(id)) } else { None };
+                let mut command = Command::new(&game);
+                if managed {
+                    let channel = (|| -> io::Result<_> {
+                        let (channel, peer) = UnixStream::pair()?;
+                        channel.set_write_timeout(Some(Duration::from_millis(150)))?;
+                        command.stdin(Stdio::from(OwnedFd::from(peer)));
+                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false })
+                    })();
+                    match channel {
+                        Ok(channel) => app_control = Some(channel),
+                        Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; continue; }
+                    }
+                    command.env("LD_LIBRARY_PATH", "/usb/system/apps/lib/arm-linux-gnueabihf");
+                    let log = if browser_running { "/usb/config/browser.log" } else { "/usb/config/media.log" };
+                    if debug_output.is_some() {
+                        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                    } else if let Ok(file) = OpenOptions::new().create(true).append(true).open(log) {
+                        let _ = (&file).write_all(b"\n--- Application launch ---\n");
+                        if let Ok(output) = file.try_clone() { command.stdout(Stdio::from(output)); }
+                        command.stderr(Stdio::from(file));
+                    }
+                }
+                command.args(args).current_dir(game.parent().unwrap_or(Path::new("/share"))).process_group(0);
+                #[cfg(target_os = "linux")]
+                {
+                    let parent = std::process::id() as c_int;
+                    unsafe { command.pre_exec(move || {
+                        if prctl(1, 9 as c_ulong, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if getppid() != parent { return Err(io::Error::other("Dashboard exited")); }
+                        Ok(())
+                    }); }
+                }
+                power_policy.prepare_game(&mut command);
+                native_display = if managed { None } else { watch_native_display() };
+                match command.spawn() {
+                    Ok(mut game) => {
+                        if let Some(log)=&debug_output { log.attach(&mut game); }
+                        child=Some(game);
+                    }
+                    Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; app_control = None; }
+                }
+            }
+        }
+        if !initial_settings && Path::new("/audio-ready").exists() {
+            initial_settings = true;
+            display.submit(if standby && preview_until.is_none() { None } else { Some(settings.clone()) });
+            audio.submit((settings.clone(), jack));
+        }
+        if exit_pending.is_some() { standby = false; power_menu = false; }
+        for (sample_at, pressed) in power_rx.try_iter() {
+            let enabled = screen.dashboard_ready && exit_pending.is_none() && launch_pending.is_none();
+            match power_button.sample(sample_at, pressed, standby, power_menu, enabled) {
+                Some(PowerAction::Shutdown) => {
+                    power_requested = Some(72);
+                    break;
+                }
+                Some(PowerAction::Wake) => {
+                    standby = false;
+                    preview_until = None;
+                    preview_capacity = None;
+                    if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
+                        if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
+                        background.push(BackgroundApp { identity, child: child.take(), control: app_control.take() });
+                    }
+                    paused = None;
+                    browser_running = false;
+                    browser_keyboard = None;
+                    native_volume_snapshot = None;
+                    browsing = None;
+                    settings_open = false;
+                    device_info_open = false;
+                    recent_selection = None;
+                    home = true;
+                    let _ = keys(&mut devices);
+                    display.submit(Some(settings.clone()));
+                }
+                Some(PowerAction::Menu) => {
+                    if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
+                    if signal_game(&child,&mut app_control,19) {
+                        native_volume_snapshot = None;
+                        power_menu = true;
+                        mode_pending = None;
+                        power_row = 0;
+                    }
+                }
+                Some(PowerAction::Sleep) => {
+                    if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
+                    if signal_game(&child,&mut app_control,19) {
+                        native_volume_snapshot = None;
+                        standby = true;
+                        screen.retire_gpu();
+                        power_menu = false;
+                        display.submit(None);
+                    }
+                }
+                None => {}
+            }
+        }
+        // A runtime role change keeps the running Dashboard's CPU policy.
+        boot_complete |= (storage_ready || storage_failed) && Path::new("/dashboard-ready").exists();
+        if native_volume_snapshot.is_some() && frame >= overlay_until && !standby && !power_menu && paused.is_none() {
+            if let Some(snapshot) = native_volume_snapshot.take() {
+                screen.pixels.copy_from_slice(&snapshot);
+                let _ = screen.present();
+                let _ = keys(&mut devices);
+                signal_game(&child,&mut app_control,18);
+            }
+        }
+        let app_active = child.is_some() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() && native_volume_snapshot.is_none();
+        let native_game = app_active && app_control.is_none();
+        power_policy.update(native_game, standby, !boot_complete, child.as_ref().map(|app| app.id()));
+        if standby {
+            if last_scan.elapsed() >= Duration::from_secs(3) {
+                refresh_inputs(&mut devices);
+                last_scan = frame;
+            }
+            let show = keys(&mut devices).into_iter().any(|key| key != 116);
+            if show { preview_until = Some(frame + Duration::from_secs(15)); }
+            if let Some(until) = preview_until {
+                if frame >= until {
+                    display.submit(None);
+                    preview_until = None;
+                    preview_capacity = None;
+                } else if screen.gpu_released() && preview_capacity != Some(status.capacity) {
+                    power_pixels.resize(boot_splash::WIDTH * boot_splash::HEIGHT,0);
+                    boot_splash::render_charge_park(&mut power_pixels, status.capacity.map_or(-1,i32::from),
+                                                    "PRESS POWER TO RESUME");
+                    screen.present_splash(&power_pixels)?;
+                    display.submit(Some(settings.clone()));
+                    preview_capacity = Some(status.capacity);
+                }
+            }
+            thread::sleep(Duration::from_millis(40));
+            continue;
+        }
+        if gpu_requested && !pc_mode && !screen.gpu_failed && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
+            gpu_retry = frame + Duration::from_secs(10);
+            let (tx,rx) = mpsc::channel();
+            let (w,h) = (screen.width,screen.height);
+            thread::spawn(move || { let _ = tx.send(Gpu::open(w,h)); });
+            gpu_pending = Some(rx);
+        }
+        if let Some(rx) = &gpu_pending {
+            match rx.try_recv() {
+                Ok(Ok(gpu)) => { if child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode { screen.gpu = Some(gpu); } else { screen.retiring = gpu.retire(); } gpu_pending = None; }
+                Ok(Err(error)) => { eprintln!("MixOS: Mali startup: {error}"); notice = "GRAPHICS FALLBACK ACTIVE".into(); gpu_pending = None; screen.gpu_failed = true; }
+                Err(mpsc::TryRecvError::Disconnected) => { gpu_pending = None; screen.gpu_failed = true; }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if last_scan.elapsed() >= Duration::from_secs(3) {
+            refresh_inputs(&mut devices);
+            last_scan = Instant::now();
+        }
+        if let Ok(updated) = library_rx.try_recv() {
+            let previous = library.get(selected).cloned();
+            library = updated;
+            selected = previous.and_then(|path| library.iter().position(|item| *item == path))
+                .unwrap_or_else(|| selected.min(library.len().saturating_sub(1)));
+        }
+        if let Some(game) = &mut child {
+            if let Some(deadline) = app_exiting {
+                if Instant::now() >= deadline {
+                    unsafe { kill(-(game.id() as c_int), 9); }
+                }
+            } else if let Some(control) = &mut app_control {
+                let timeout = Duration::from_secs(if control.ready { 30 } else { 90 });
+                if let Err(error) = control.poll() {
+                    eprintln!("MixOS: application control polling: {error}");
+                    unsafe { kill(-(game.id() as c_int), 9); }
+                }
+                if !control.suspended && control.last_progress.elapsed() >= timeout {
+                    eprintln!("MixOS: application renderer stalled; stopping process group");
+                    unsafe { kill(-(game.id() as c_int), 9); }
+                }
+            }
+            match game.try_wait() {
+                Ok(Some(status)) => {
+                    if let Some(output)=active_identity.as_ref().and_then(debug_app_id).and_then(|id| debug_logs.latest(id)) {
+                        use std::os::unix::process::ExitStatusExt;
+                        output.exited(status.code().unwrap_or_else(|| 128+status.signal().unwrap_or(0)));
+                    }
+                    unsafe { kill(-(game.id() as c_int), 9); }
+                    notice = if status.success() || app_exiting.is_some() { String::new() }
+                    else if browser_running { eprintln!("MixOS: browser exited: {status}; config/browser.log"); "BROWSER EXITED".into() }
+                    else { eprintln!("MixOS: application exited: {status}"); "APPLICATION EXITED".into() };
+                    let retry = browser_running && app_exiting.is_none() && !status.success() && !browser_start_retried
+                        && !standby && !power_menu && paused.is_none() && exit_pending.is_none();
+                    if retry {
+                        browser_start_retried = true;
+                        launch_pending = active_identity.clone();
+                        browser_retry_at = Instant::now() + Duration::from_secs(2);
+                        notice.clear();
+                        eprintln!("MixOS: retrying browser after abnormal exit: {status}");
+                    }
+                    child = None;
+                    active_identity = None;
+                    native_volume_snapshot = None;
+                    app_control = None;
+                    app_exiting = None;
+                    let _ = keys(&mut devices);
+                    paused = None;
+                    browser_keyboard = None;
+                    browser_running = false;
+                }
+                Ok(None) => {},
+                Err(error) => { eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices); }
+            }
+        }
+        if browser_running && app_exiting.is_none() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() {
+            let request = app_control.as_mut().and_then(|control| control.keyboard_request.take());
+            if let Some(secret) = request {
+                if let Some(control) = &mut app_control {
+                    let editor = keyboard::Keyboard::new(256, secret);
+                    if publish_keyboard(&mut screen, &editor, control).is_ok() {
+                        browser_keyboard = Some((editor, false));
+                        let _ = keys(&mut devices);
+                    }
+                }
+            }
+        }
+        for key in keys(&mut devices) {
+            if pairing.is_some() && !standby && !power_menu && exit_pending.is_none() {
+                let answer=match key { 0x134|21 => Some("allow"), 1|0x131 => Some("deny"), _=>None };
+                if let (Some(answer),Some(socket))=(answer,&debug_launcher) {
+                    if let Some(p)=pairing.take() { let _=socket.send_to(answer.as_bytes(),p.peer); }
+                }
+                continue;
+            }
+            if exit_pending.is_some() || launch_pending.is_some() || app_exiting.is_some() { continue; }
+            if child.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
+                && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
+                let sound = match key {
+                    103|108|105|106 => Some("move"),
+                    28|0x130|0x13b if !home && !settings_open && !setup_required && !library.is_empty() => Some("launch"),
+                    28|0x130|0x13b => Some("select"),
+                    1|0x131 => Some("back"),
+                    _ => None,
+                };
+                if let Some(sound) = sound {
+                    if let Ok(player) = Command::new("/usb/system/bin/ui-sound")
+                        .arg(format!("/usb/system/assets/audio/{sound}.pcm"))
+                        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                        cue = Some((player, Instant::now()));
+                    }
+                    last_cue = Instant::now();
+                }
+            }
+            if matches!(key, 114 | 115) {
+                settings.volume = if key == 114 { settings.volume.saturating_sub(1) } else { (settings.volume+1).min(6) };
+                settings.muted = settings.volume == 0;
+                audio.submit((settings.clone(), jack));
+                if !setup_required { generation += 1; save.submit(generation, &settings); }
+                overlay_until = Instant::now() + Duration::from_secs(2);
+                if let Some(control) = &mut app_control {
+                    let level = if settings.muted { 0 } else { settings.volume };
+                    let _ = control.channel.write_all(format!("V{level}\n").as_bytes());
+                } else if child.is_some() && native_volume_snapshot.is_none() && paused.is_none() && !power_menu {
+                    if signal_game(&child, &mut app_control, 19) {
+                        let mut snapshot = vec![0; screen.pixels.len()];
+                        let _ = screen.file.read_exact_at(&mut snapshot, 0);
+                        native_volume_snapshot = Some(snapshot);
+                    }
+                }
+                continue;
+            }
+            if power_menu {
+                match key {
+                    103 => power_row = power_row.saturating_sub(1),
+                    108 => power_row = (power_row+1).min(2),
+                    1|0x131 => { power_menu = false; if paused.is_none() && browser_keyboard.is_none() { signal_game(&child,&mut app_control,18); } },
+                    28|0x130 => {
+                        power_menu = false;
+                        if power_row < 2 {
+                            power_requested = Some(72+power_row as i32);
+                            break;
+                        } else {
+                            // Without a verified PMIC wake IRQ, suspend-to-RAM can
+                            // strand the board. Keep PWRKEY polling in screen-off standby.
+                            standby = true;
+                        screen.retire_gpu();
+                            display.submit(None);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if child.is_some() {
+                if let Some((editor,url)) = &mut browser_keyboard {
+                    let (outcome, input) = if matches!(key,0x13c|88) { (keyboard::Outcome::Cancel, None) } else { editor.inline_key(key) };
+                    if let Some(control) = &mut app_control {
+                        if let Some(input) = input { let _ = control.channel.write_all(input.as_bytes()); }
+                        if matches!(outcome, keyboard::Outcome::Editing) {
+                            let _ = publish_keyboard(&mut screen, editor, control);
+                        } else {
+                            let _ = control.channel.write_all(if *url && matches!(outcome, keyboard::Outcome::Done) { b"O\nE\n" } else { b"O\n" });
+                            control.keyboard_request = None;
+                        }
+                    }
+                    if !matches!(outcome, keyboard::Outcome::Editing) { browser_keyboard = None; break; }
+                } else if let Some(menu) = &mut paused {
+                    match key {
+                        105|103 => menu.selected = (menu.selected + 2) % 3,
+                        106|108 => menu.selected = (menu.selected + 1) % 3,
+                        0x13c|88|1|0x131 => {
+                            screen.pixels.copy_from_slice(&menu.snapshot);
+                            let _ = screen.present();
+                            paused = None;
+                            signal_game(&child,&mut app_control,18);
+                            break;
+                        }
+                        28|0x130|0x13b => {
+                            if menu.selected == 0 {
+                                screen.pixels.copy_from_slice(&menu.snapshot);
+                                let _ = screen.present();
+                                paused = None;
+                                signal_game(&child,&mut app_control,18);
+                            } else {
+                                if menu.selected == 1 {
+                                    if let Some(identity) = active_identity.take() {
+                                        if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
+                                        background.push(BackgroundApp { identity, child: child.take(), control: app_control.take() });
+                                        paused = None;
+                                        browser_running = false;
+                                        browser_keyboard = None;
+                                        let _ = keys(&mut devices);
+                                    } else {
+                                        app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
+                                    }
+                                } else {
+                                    app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
+                                }
+                                home = true;
+                                browsing = None;
+                                settings_open = false;
+                            }
+                            break;
+                        }
+                        _ => {}
+                    }
+                } else if browser_running && matches!(key,0x133|0x134) {
+                    if let Some(control) = &mut app_control {
+                        let editor = keyboard::Keyboard::new(256,false);
+                        if publish_keyboard(&mut screen, &editor, control).is_ok() {
+                            if key == 0x134 { let _ = control.channel.write_all(b"F\n"); }
+                            browser_keyboard = Some((editor,key==0x134));
+                        }
+                    }
+                    break;
+                } else if matches!(key,0x13c|88) {
+                    if !signal_game(&child,&mut app_control,19) { break; }
+                    paused = Some(if let Some(snapshot) = native_volume_snapshot.take() {
+                        PauseMenu { snapshot, started: Instant::now(), selected: 0 }
+                    } else { PauseMenu::new(&screen) });
+                    if !settings.muted && settings.volume > 0 && cue.is_none() {
+                        if let Ok(player) = Command::new("/usb/system/bin/ui-sound")
+                            .arg("/usb/system/assets/audio/pause.pcm")
+                            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                            cue = Some((player,Instant::now()));
+                        }
+                    }
+                    break;
+                }
+                continue;
+            }
+            if language_picker {
+                match key {
+                    105 => language_selected = (language_selected+8)%9,
+                    106 => language_selected = (language_selected+1)%9,
+                    103 => language_selected = (language_selected+6)%9,
+                    108 => language_selected = (language_selected+3)%9,
+                    28|0x130 => {
+                        settings.language = Some(language_selected);
+                        localization::set(language_selected);
+                        splash_locale.submit(language_selected);
+                        generation += 1;
+                        save.submit(generation, &settings);
+                        language_picker = false;
+                        if setup_required && !settings.clock_configured {
+                            clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0));
+                        } else if setup_required {
+                            setup_required = false;
+                            settings_completion = Some(generation);
+                        } else {
+                            settings_dirty = true;
+                        }
+                    },
+                    1|0x131 if !setup_required => language_picker = false,
+                    _ => {}
+                }
+                continue;
+            }
+            if wifi.active() { wifi.key(key); continue; }
+            if let Some(selected) = &mut recent_selection {
+                match key {
+                    103 | 105 => *selected = selected.saturating_sub(1),
+                    108 | 106 => *selected = (*selected+1).min(background.len().saturating_sub(1)),
+                    28 | 0x130 | 0x13b => if let Some(app) = background.get(*selected) {
+                        browser_start_retried = false;
+                        browser_retry_at = Instant::now();
+                        launch_pending = Some(app.identity.clone());
+                        screen.retire_gpu();
+                        recent_selection = None;
+                    },
+                    0x133 => if *selected < background.len() { background.remove(*selected); },
+                    0x13c | 88 | 1 | 0x131 => recent_selection = None,
+                    _ => {},
+                }
+                continue;
+            }
+            if key == 0x134 && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration
+                && browsing.as_ref().is_none_or(|browser| browser.media || (pc_mode && browser.directory == browser.root)) {
+                if let Some(action) = notifications.take_action() {
+                    match action {
+                        NoticeAction::Dismiss => {},
+                        NoticeAction::Save => { generation += 1; save.submit(generation, &settings); notice.clear(); },
+                        NoticeAction::Clock => { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
+                        NoticeAction::Storage => { settings_open = false; device_info_open = false; home = true; browsing = Some(FileBrowser::new(false)); },
+
+                    }
+                    continue;
+                }
+            }
+            if let Some((value, field)) = &mut clock_editor {
+                if clock_busy { continue; }
+                match key {
+                    105 => *field = field.saturating_sub(1),
+                    106 => *field = (*field+1).min(4),
+                    103|108 => {
+                        let (lo,hi) = match *field { 0 => (2020,2095), 1 => (1,12), 2 => (1,clock::days_in_month(value[0],value[1])), 3 => (0,23), _ => (0,59) };
+                        value[*field] = if key == 103 { if value[*field] == hi {lo} else {value[*field]+1} } else if value[*field] == lo {hi} else {value[*field]-1};
+                        value[2] = value[2].min(clock::days_in_month(value[0],value[1]));
+                    }
+                    28|0x130 => { clock_service.submit(*value); clock_busy = true; }
+                    1|0x131 if !setup_required => clock_editor = None,
+                    _ => {}
+                }
+                continue;
+            }
+            if setup_required { continue; }
+            if calibration {
+                if matches!(key, 28 | 0x130) {
+                    calibration_service.submit(());
+                    notice = "RECENTERING".into();
+                    calibration = false;
+                } else if matches!(key, 1 | 0x131) { calibration = false; }
+                continue;
+            }
+            if device_info_open {
+                match key {
+                    103 => info_scroll = info_scroll.saturating_sub(1),
+                    108 => info_scroll = (info_scroll+1).min(info_rows.len().saturating_sub(1)),
+                    1|0x131|0x13c|88 => device_info_open = false,
+                    _ => {}
+                }
+                continue;
+            }
+            if settings_open {
+                let mut changed = false;
+                match key {
+                    103 => { setting_row = if setting_row <= 3 { 0 } else { setting_row-2 }; },
+                    108 => setting_row = (setting_row+2).min(13),
+                    105 => setting_row &= !1,
+                    106 => { if (2..14).contains(&setting_row) { setting_row |= 1; } },
+                    1|0x131|0x13c|88 => {
+                        settings_open = false;
+                        if settings_dirty {
+                            settings_dirty = false;
+                            settings_completion = Some(generation);
+                        }
+                    },
+                    28|0x130|0x133 => {
+                        let up = key != 0x133;
+                        if !up && !matches!(setting_row, 0|3) { continue; }
+                        match setting_row {
+                            0 => { settings.volume = if up {(settings.volume+1).min(6)} else {settings.volume.saturating_sub(1)}; settings.muted = settings.volume == 0; changed = true; }
+                            11 => { settings.light = !settings.light; screen.light = settings.light; changed = true; }
+                            2 => {
+                                if settings.auto_audio { settings.auto_audio = false; settings.speaker = true; }
+                                else if settings.speaker { settings.speaker = false; }
+                                else { settings.auto_audio = true; settings.speaker = true; }
+                                changed = true;
+                            }
+                            3 => { settings.brightness = if up {(settings.brightness+5).min(100)} else {settings.brightness.saturating_sub(5).max(5)}; changed = true; }
+                            4 => calibration = true,
+                            5 => if matches!(key,28|0x130) { if can_switch_usb { mode_pending = Some(if pc_mode { "standard" } else { "pc" }); } else { notice = "BOOT FROM SD TO USE PC MODE".into(); } },
+                            6 => if matches!(key,28|0x130) { wifi.open(); },
+                            7 => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
+                            8 => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
+                            9 => { language_picker = true; language_selected = settings.language.unwrap_or(0); },
+                            10 => { settings.warm_boot = !settings.warm_boot; changed = true; },
+                            12 => { power_menu = true; power_row = 0; },
+                            13 => {
+                                if can_switch_usb {
+                                    mode_pending = Some(if Path::new(layout::DEBUG_SELECTED).exists() { "debug-off" } else { "debug-on" });
+                                } else {
+                                    notice = "BOOT FROM SD TO USE PC MODE".into();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                if changed {
+                    settings_dirty = true;
+                    if setting_row == 3 { display.submit(Some(settings.clone())); }
+                    else if matches!(setting_row, 0|2) { audio.submit((settings.clone(), jack)); }
+                    generation += 1; save.submit(generation, &settings);
+                    if matches!(setting_row, 0|2) { overlay_until = Instant::now()+Duration::from_secs(2); }
+                }
+                continue;
+            }
+            if let Some(browser) = &mut browsing {
+                if storage_switching { browser.menu = None; }
+                if browser.menu.is_some() {
+                    if let Some(message) = browser.menu_key(key, &mut notifications) { notice = message.into(); }
+                    continue;
+                }
+                match key {
+                    103 => browser.selected = browser.selected.saturating_sub(1),
+                    108 => browser.selected = (browser.selected+1).min(browser.entries.len().saturating_sub(1)),
+                    1|0x131 => if !browser.back() { browsing = None; },
+                    0x134 if notifications.operation.is_none() && !storage_switching && !browser.media && (local_ready || !browser.directory.starts_with("/storage/Library")) => {
+                        if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
+                    }
+                    28|0x130|0x13b => {
+                        if !local_ready && (browser.media || (!pc_browsable() &&
+                            (browser.directory.starts_with("/storage/Library") || browser.entries.get(browser.selected).is_some_and(|(p,_)| p == Path::new("/storage/Library"))))) {
+                            notice = "LOCAL STORAGE UNAVAILABLE".into();
+                        } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {
+                            if is_dir { browser.directory = path; browser.entries.clear(); browser.selected = 0; browser.refresh(); }
+                            else if browser.media {
+                                screen.retire_gpu();
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("media"),path]));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if home {
+                match key {
+                    103 => home_selected = home_selected.saturating_sub(2),
+                    108 => home_selected = (home_selected+2).min(4),
+                    105 if home_selected % 2 == 1 => home_selected -= 1,
+                    106 if home_selected < 4 && home_selected % 2 == 0 => home_selected += 1,
+                    28|0x130|0x13b => match home_selected {
+                        0 => home = false,
+                        1 => browsing = Some(FileBrowser::new(true)),
+                        2 => {
+                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                                notice = "INSERT MIXOS SD OR USB MEDIA".into();
+                            } else {
+                                wifi.request();
+                                screen.retire_gpu();
+                                browser_start_retried = false;
+                                browser_retry_at = Instant::now();
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("browser")]));
+                            }
+                        }
+                        3 => browsing = Some(FileBrowser::new(false)),
+                        _ => { settings_open = true; setting_row = 0; },
+                    },
+                    0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),
+                    0x13c|88|0x134 => { settings_open = true; setting_row = 0; },
+                    _ => {}
+                }
+                continue;
+            }
+            match key {
+                0x13c|88|0x134 => { settings_open = true; notice.clear(); },
+                103|105 => selected=selected.saturating_sub(1),
+                106|108 => selected=(selected+1).min(library.len().saturating_sub(1)),
+                28|0x130|0x13b if local_ready => if let Some(game)=library.get(selected) {
+                    screen.retire_gpu();
+                    launch_pending = Some((game.clone(), Vec::new()));
+                },
+                1|0x131 => { home=true; notice.clear(); },
+                _=>{},
+            }
+        }
+        if child.is_none() || standby || paused.is_some() || power_menu || native_volume_snapshot.is_some() {
+            native_display = None;
+        } else if let Some(watch) = native_display.as_mut() {
+            let mut events = [0u8;256];
+            if !matches!(watch.read(&mut events),Err(error) if error.kind()==io::ErrorKind::WouldBlock) {
+                native_display = None;
+            }
+        }
+        let opening = if child.is_none() { launch_pending.as_ref() }
+            else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
+                && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
+            else { None };
+        if let Some((path,args)) = opening.filter(|_| exit_pending.is_none() && screen.gpu.is_none()) {
+            let label = match args.first().and_then(|s| s.to_str()) {
+                Some("browser") => "BROWSER",
+                Some("media") => "MEDIA",
+                Some("debug-app") => args.get(1).and_then(|id| id.to_str()).unwrap_or("APP"),
+                _ => path.file_stem().and_then(|s| s.to_str()).unwrap_or("GAMES"),
+            };
+            power_pixels.resize(boot_splash::WIDTH*boot_splash::HEIGHT,0);
+            let phase = boot_splash::spin_phase(animation_start.elapsed().as_micros());
+            if loading_label.as_deref() == Some(label) {
+                boot_splash::animate(&mut power_pixels,8,phase);
+            } else {
+                boot_splash::render_titled(&mut power_pixels,8,false,"OPENING",label,phase);
+                loading_label=Some(label.to_owned());
+            }
+            screen.present_splash(&power_pixels)?;
+            thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        loading_label=None;
+        if exit_pending.is_some() || launch_pending.is_some() {
+            if let Some(code @ (72 | 73)) = exit_pending {
+                if screen.gpu_released() && gpu_pending.is_none() && child.is_none() {
+                    power_pixels.resize(boot_splash::WIDTH * boot_splash::HEIGHT, 0);
+                    let elapsed = power_exit_started.unwrap_or(frame).elapsed();
+                    boot_splash::render_titled(&mut power_pixels, 8, false,
+                        if code == 72 { "SHUTTING DOWN" } else { "RESTARTING" },
+                        "STOPPING SERVICES", boot_splash::spin_phase(elapsed.as_micros()));
+                    screen.present_splash(&power_pixels)?;
+                }
+            } else if child.is_none() && screen.gpu_released() {
+                screen.rect(0,0,screen.width as i32,screen.height as i32,screen.surface(0x10192c));
+                notifications.draw(&mut screen, true);
+                screen.present()?;
+            }
+            thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if child.is_some() {
+            if power_menu { let _ = power_overlay(&mut screen,power_row,true); }
+            else if let Some(menu) = &paused {
+                if let Err(error) = menu.draw(&mut screen, &status) { eprintln!("MixOS: application pause overlay: {error}"); }
+                if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
+            } else if let Some(snapshot) = &native_volume_snapshot {
+                screen.pixels.copy_from_slice(snapshot);
+                volume_overlay(&mut screen,&settings,false)?;
+                screen.present()?;
+            }
+            thread::sleep(Duration::from_millis(40));
+            continue;
+        }
+        if let Some(prompt)=pairing.as_ref().filter(|_| !power_menu && !standby) {
+            prompt.draw(&mut screen);
+            screen.present()?;
+            thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if language_picker { screen.retire_gpu(); }
+        let (w,h) = (screen.width as i32,screen.height as i32);
+        let page = if setup_required { 0 } else if device_info_open { 5 } else if settings_open { 1 } else if browsing.is_some() { 4 } else if home { 2 } else { 3 };
+        if page != last_page { last_page = page; page_started = frame; }
+        let progress = (page_started.elapsed().as_secs_f32()*4.5).min(1.);
+        let slide = ((1.-progress).powi(3)*22.) as i32;
+        let phase = animation_start.elapsed().as_secs_f32();
+        screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
+        let drift = (phase*0.5).sin()*20.;
+        screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
+        for (i, focus) in home_focus.iter_mut().enumerate() {
+            *focus += ((i == home_selected) as u8 as f32 - *focus)*easing;
+        }
+        for (i, focus) in settings_focus.iter_mut().enumerate() {
+            *focus += ((i == setting_row) as u8 as f32 - *focus)*easing;
+        }
+        status.draw(&mut screen);
+        screen.rect(24,35,w-48,1,0x383838);
+        screen.text(24,49,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" },2,0xb7c4d9);
+        if language_picker {
+            draw_language_picker(&mut screen,language_selected);
+            notifications.draw(&mut screen, true);
+            if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if setup_required {
+            if let Some((value,field)) = &clock_editor {
+                draw_clock_editor(&mut screen,value,*field,true,clock_busy);
+            } else {
+                screen.text(24,h/2-12,"INITIALIZING CLOCK...",2,0xf4f6ff);
+            }
+            if !wifi.active() && mode_pending.is_none() && !calibration { notifications.draw(&mut screen, true); }
+        if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if device_info_open {
+            let row_height = 42;
+            let visible = ((h-150)/row_height).max(1) as usize;
+            info_scroll = info_scroll.min(info_rows.len().saturating_sub(visible));
+            if info_rows.is_empty() { screen.text(36,96,"READING DEVICE INFORMATION",2,0xb7c4d9); }
+            for (i,(label,value)) in info_rows.iter().skip(info_scroll).take(visible).enumerate() {
+                let y=82+i as i32*row_height;
+                screen.rounded(24,y,w-48,row_height-5,9,0x263b5a);
+                screen.text(36,y+5,label,1,0xb7c4d9);
+                let value = localization::translate(value);
+                let scale = if value.chars().count() as i32 * 12 <= w-76 { 2 } else { 1 };
+                let value: String = value.chars().take(((w-76)/(6*scale)).max(1) as usize).collect();
+                screen.text_case(36,y+18,&value,scale,0xf0efff);
+            }
+            button_hints(&mut screen,24,h-45,w-48,&[("PAD","SCROLL"),("B","BACK")]);
+            if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
+        if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if settings_open {
+            let route = if settings.auto_audio { match jack { Some(true) => "AUTO / HEADPHONES", Some(false) => "AUTO / SPEAKER", None => "AUTO / NO JACK SENSOR" } } else if settings.speaker { "SPEAKER" } else { "HEADPHONES" };
+            let rows = [
+                (Icon::Volume,"VOLUME",format!("{}/6",settings.volume)),
+                (Icon::Volume,"",String::new()),
+                (Icon::Headphones,"AUDIO OUTPUT",route.into()),
+                (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
+                (Icon::Joystick,"JOYSTICK","RECENTER".into()),
+                (Icon::Storage,"STORAGE MODE",if pc_mode {"PC MODE"} else {"STANDARD MODE"}.into()),
+                (Icon::Wifi,"WI-FI",wifi.label()),
+                (Icon::Clock,"DATE / TIME","SET UTC".into()),
+                (Icon::Settings,"DEVICE INFO","SYSTEM / THERMALS".into()),
+                (Icon::Settings,"LANGUAGE",localization::NAMES[settings.language.unwrap_or(0)].into()),
+                (Icon::Clock,"WARM BOOT",if settings.warm_boot {"ON"} else {"OFF"}.into()),
+                (Icon::Theme,"THEME",if settings.light {"LIGHT"} else {"DARK"}.into()),
+                (Icon::Settings,"POWER",String::new()),
+                (Icon::Storage,"USB DEBUG",if !Path::new(layout::DEBUG_SELECTED).exists() {"OFF"} else if Path::new(layout::DEBUG_RECONNECT).exists() {"EJECT AND RECONNECT"} else {"ON"}.into()),
+            ];
+            let width=(w-56)/2;
+            let row_height=((h-154)/7).max(28);
+            for (i,(kind,label,value)) in rows.iter().enumerate() {
+                if i == 1 { continue; }
+                let card_width = if i==0 { width*2+8 } else { width };
+                menu_card(&mut screen,24+(i%2) as i32*(width+8),82+slide+(i/2) as i32*row_height,card_width,row_height-8,settings_focus[i],*kind,label,value);
+            }
+            if calibration {
+                screen.rounded(24,h/2-32,w-48,76,16,0x2469ac);
+                screen.text(36,h/2-20,"RELEASE BOTH STICKS",2,0xf0efff);
+                screen.text(36,h/2+6,"A RECENTER   B CANCEL",2,0xf0efff);
+            }
+            if let Some((value, field)) = &clock_editor { draw_clock_editor(&mut screen,value,*field,false,clock_busy); }
+            button_hints(&mut screen,24,h-45,w-48,if setting_row == 5 && pc_mode { &[("A","STANDARD MODE"),("B","BACK")] } else if setting_row == 5 { &[("A","PC MODE"),("B","BACK")] } else if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
+            if wifi.active() { wifi.draw(&mut screen); }
+            if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
+        if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if let Some(browser) = &browsing {
+            browser.draw(&mut screen,pc_mode,local_ready,usb_status,notifications.operation.is_some());
+            if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration {
+                notifications.draw(&mut screen, browser.media || (pc_mode && browser.directory == browser.root));
+            }
+        if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if let Some(selected) = recent_selection {
+            screen.rounded_gradient(24,78,w-48,h-145,18,0x263e64,0x111e34);
+            screen.text(40,90,"RECENT APPS",3,0xffffff);
+            let row_height = ((h-235)/BACKGROUND_LIMIT as i32).clamp(35,65);
+            for (index, app) in background.iter().enumerate() {
+                let y = 132+index as i32*(row_height+6);
+                screen.rounded(40,y,w-80,row_height,12,if index == selected {0x2469ac} else {0x243855});
+                let label = app.label();
+                screen.text(52,y+(row_height-16)/2,fit_text(&label,2,w-104),2,0xffffff);
+            }
+            button_hints(&mut screen,40,h-47,w-80,&[("A","RESUME"),("X","CLOSE"),("B","BACK")]);
+            if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if home {
+            let mode = if pc_mode { "PC MODE" } else { "STANDARD MODE" };
+            let link = match usb_event {
+                "USB CONNECTED" => "CONNECTED",
+                "USB DISCONNECTED" => "DISCONNECTED",
+                "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",
+                _ => "",
+            };
+            let storage_status = if link.is_empty() { mode.into() } else {
+                format!("{} / {}", localization::translate(mode), localization::translate(link))
+            };
+            let cards = [
+                (Icon::Games,"GAMES",format!("{} {}",library.len(),localization::translate("TITLES"))),
+                (Icon::Media,"MEDIA",String::new()),
+                (Icon::Browser,"BROWSER",String::new()),
+                (Icon::Storage,"STORAGE",storage_status),
+                (Icon::Settings,"SETTINGS",String::new()),
+            ];
+            let width = (w-60)/2;
+            let height = (h-170)/3;
+            for (i,(kind,label,value)) in cards.iter().enumerate() {
+                menu_card(&mut screen,24+(i%2) as i32*(width+12),84+slide+(i/2) as i32*(height+8),if i == 4 {w-48} else {width},height,home_focus[i],*kind,label,value);
+            }
+            button_hints(&mut screen,24,h-45,w-48,if background.is_empty() { &[("PAD","SELECT"),("A","OPEN")] } else { &[("A","OPEN"),("MENU","RECENT APPS")] });
+            if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
+        if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        let center_y = h/2;
+        let angle = 0.65 + phase*0.45;
+        carousel += (selected as f32 - carousel) * (1. - (-frame.elapsed().as_secs_f32().max(0.04)*10.).exp());
+        if (selected as f32 - carousel).abs() < 0.005 { carousel = selected as f32; }
+        let mut indices: Vec<Option<usize>> = if library.is_empty() { vec![None] } else {
+            let first = (carousel.floor() as usize).saturating_sub(2);
+            (first..(first+6).min(library.len())).map(Some).collect()
+        };
+        indices.sort_by(|a,b| {
+            let distance = |i: &Option<usize>| i.map(|i| (i as f32-carousel).abs()).unwrap_or(0.);
+            distance(b).total_cmp(&distance(a))
+        });
+        for index in &indices {
+            let offset = index.map(|i| i as f32-carousel).unwrap_or(0.);
+            if offset.abs() > 1.8 { continue; }
+            let active = library.is_empty() || *index==Some(selected);
+            let x = (w as f32/2. + offset*w as f32*0.26) as i32;
+            let scale = 1. / (1. + offset.abs()*0.47);
+            let width = (w as f32*0.33*scale) as i32;
+            let height = (h as f32*0.50*scale) as i32;
+            let card_width=(width as f32*(1.-offset.abs().min(1.)*0.16)) as i32;
+            let (left,top)=(x-card_width/2,center_y-height/2);
+            let face=if active {0x354a73} else {0x1b2944};
+            screen.rounded(left+5,top+7,card_width,height,22,0x080d18);
+            screen.rounded(left,top,card_width,height,20,if active {0x9fafff} else {0x405375});
+            screen.rounded_gradient(left+2,top+2,card_width-4,height-4,18,face,0x152238);
+            screen.cube(x as f32,(center_y-12) as f32,if active {height as f32*1.05} else {height as f32*0.90},
+                angle+offset,[0x6479d4,0x273b72,0xc0d9ff,0x182945,0x5479ad,0x77dfd6]);
+            let label = index.and_then(|i|library[i].file_stem()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"GAME LIBRARY".into());
+            let limit = (width/12).max(1) as usize;
+            let label: String = label.chars().take(limit).collect();
+            screen.text(x-(label.chars().count() as i32*12)/2,center_y+height/2-26,&label,2,0xf0efff);
+        }
+        let footer = if library.is_empty() {"ADD GAMES /GAMES   B HOME"} else {"D-PAD SELECT   A PLAY   B HOME"};
+        screen.text(24,h-52,footer,2,0xa3a4c8);
+        if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
+        if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+        screen.present()?;
+        thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+    }
+}

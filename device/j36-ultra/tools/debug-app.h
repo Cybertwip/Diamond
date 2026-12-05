@@ -1,0 +1,67 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+#ifndef MIXOS_DEBUG_APP_H
+#define MIXOS_DEBUG_APP_H
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#define DEBUG_FILES "/usb/config/debug-files"
+#define DEBUG_APPS "/usb/system/apps/opt/mixos-debug"
+#define DEBUG_LAUNCH "/run/j36/debug-launch"
+static int app_name(const char *name)
+{
+    size_t n = strlen(name);
+    return n && n <= 64 && name[0] != '.' &&
+        strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == n;
+}
+
+#define DEBUG_ENTRY ".mixdbg-entry"
+#define DEBUG_MAX_DEPTH 32
+
+static int debug_component(const char *name)
+{
+    size_t len = strlen(name);
+    if (!len || len > NAME_MAX || !strcmp(name, ".") || !strcmp(name, "..") || !strncmp(name, ".mixdbg-", 8)) return 0;
+    for (size_t i=0; i<len; ++i) if ((unsigned char)name[i]<32 || (unsigned char)name[i]==127) return 0;
+    return 1;
+}
+
+/* Open a package-relative file, pinning every directory. The caller owns the result. */
+static int package_file(int root, const char *relative)
+{
+    char copy[1024];
+    if (strlen(relative) >= sizeof copy) { errno=ENAMETOOLONG; return -1; }
+    strcpy(copy, relative);
+    int dir=dup(root);
+    char *path=copy, *part;
+    unsigned depth=0;
+    while (dir>=0 && (part=strsep(&path,"/"))) {
+        if (!debug_component(part) || ++depth > DEBUG_MAX_DEPTH) { close(dir); errno=EINVAL; return -1; }
+        int next=openat(dir,part,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|(path ? O_DIRECTORY : 0));
+        int error=errno;
+        close(dir);
+        if (next<0 || !path) { errno=error; return next; }
+        dir=next;
+    }
+    return -1;
+}
+
+static int installed_executable(int app, char *entry, size_t capacity)
+{
+    struct stat st;
+    if (fstat(app,&st)) return -1;
+    if (S_ISREG(st.st_mode)) { entry[0]=0; return fcntl(app,F_DUPFD_CLOEXEC,3); }
+    if (!S_ISDIR(st.st_mode)) { errno=ENOEXEC; return -1; }
+    int fd=openat(app,DEBUG_ENTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return -1;
+    ssize_t n=read(fd,entry,capacity);
+    close(fd);
+    if (n<=0 || (size_t)n>=capacity || memchr(entry,0,n)) { errno=ENOEXEC; return -1; }
+    entry[n]=0;
+    return package_file(app,entry);
+}
+
+#endif

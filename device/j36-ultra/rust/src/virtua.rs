@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+//! Read directory entries directly from the exported FAT32 image. The computer
+//! owns the writable filesystem. Each scan opens the backing file read-only.
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io,
+    os::unix::fs::FileExt,
+    path::{Component, Path, PathBuf},
+};
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Invalid VIRTUA directory or geometry",
+    )
+}
+fn word(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([b[i], b[i + 1]])
+}
+fn dword(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+
+struct Fat {
+    image: File,
+    fat: u64,
+    data: u64,
+    cluster_bytes: u64,
+    clusters: u32,
+    root: u32,
+}
+struct Entry {
+    name: String,
+    directory: bool,
+    cluster: u32,
+}
+impl Fat {
+    fn open(image: File) -> io::Result<Self> {
+        let mut block = [0; 512];
+        image.read_exact_at(&mut block, 0)?;
+        if word(&block, 510) != 0xaa55 || !matches!(block[450], 0x0b | 0x0c) {
+            return Err(invalid());
+        }
+        let base = u64::from(dword(&block, 454)) * 512;
+        let length = u64::from(dword(&block, 458)) * 512;
+        if base < 512 || base + length > image.metadata()?.len() {
+            return Err(invalid());
+        }
+        image.read_exact_at(&mut block, base)?;
+        let sectors = u64::from(dword(&block, 32));
+        let reserved = u64::from(word(&block, 14));
+        let fats = u64::from(block[16]);
+        let fat_size = u64::from(dword(&block, 36));
+        let step = u64::from(block[13]);
+        let first = reserved + fats * fat_size;
+        let flags = word(&block, 40);
+        let active = if flags & 0x80 != 0 {
+            u64::from(flags & 15)
+        } else {
+            0
+        };
+        if word(&block, 510) != 0xaa55
+            || word(&block, 11) != 512
+            || !step.is_power_of_two()
+            || step > 128
+            || !(1..=2).contains(&fats)
+            || active >= fats
+            || reserved == 0
+            || fat_size == 0
+            || sectors <= first
+            || sectors * 512 > length
+        {
+            return Err(invalid());
+        }
+        let clusters = (sectors - first) / step;
+        let root = dword(&block, 44);
+        if clusters + 2 > fat_size * 128
+            || clusters + 2 > 0x0fff_fff0
+            || !(2..clusters + 2).contains(&u64::from(root))
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            image,
+            fat: base + (reserved + active * fat_size) * 512,
+            data: base + first * 512,
+            cluster_bytes: step * 512,
+            clusters: clusters as u32,
+            root,
+        })
+    }
+
+    fn entries(&self, mut cluster: u32) -> io::Result<Vec<Entry>> {
+        let mut entries = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut block = vec![0; self.cluster_bytes as usize];
+        let mut lfn = [0xffffu16; 260];
+        let (mut next, mut checksum) = (0u8, 0u8);
+        let mut long = false;
+        let mut slots = 0usize;
+        loop {
+            if !(2..self.clusters + 2).contains(&cluster) || !visited.insert(cluster) {
+                return Err(invalid());
+            }
+            self.image.read_exact_at(
+                &mut block,
+                self.data + u64::from(cluster - 2) * self.cluster_bytes,
+            )?;
+            for b in block.chunks_exact(32) {
+                slots += 1;
+                if slots > 65536 {
+                    return Err(invalid());
+                }
+                if b[0] == 0 {
+                    return Ok(entries);
+                }
+                if b[0] == 0xe5 {
+                    long = false;
+                    continue;
+                }
+                if b[11] == 15 {
+                    let seq = b[0] & 31;
+                    if b[0] & 0x40 != 0 {
+                        lfn.fill(0xffff);
+                        next = seq;
+                        checksum = b[13];
+                        long = true;
+                    }
+                    if !(1..=20).contains(&seq)
+                        || next != seq
+                        || checksum != b[13]
+                        || b[12] != 0
+                        || word(b, 26) != 0
+                    {
+                        long = false;
+                    }
+                    if long {
+                        let start = usize::from(seq - 1) * 13;
+                        for (i, at) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
+                            .iter()
+                            .enumerate()
+                        {
+                            lfn[start + i] = word(b, *at);
+                        }
+                        next -= 1;
+                    }
+                    continue;
+                }
+                let valid_lfn = long
+                    && next == 0
+                    && checksum
+                        == b[..11]
+                            .iter()
+                            .fold(0u8, |v, c| v.rotate_right(1).wrapping_add(*c));
+                long = false;
+                if b[11] & 8 != 0 || b[0] == b'.' {
+                    continue;
+                }
+                let name = if valid_lfn {
+                    String::from_utf16_lossy(
+                        &lfn[..lfn
+                            .iter()
+                            .position(|v| *v == 0 || *v == 0xffff)
+                            .unwrap_or(255)
+                            .min(255)],
+                    )
+                } else {
+                    let part = |s: &[u8], lower| {
+                        let raw = String::from_utf8_lossy(s);
+                        let s = raw.trim_end();
+                        if lower {
+                            s.to_ascii_lowercase()
+                        } else {
+                            s.to_string()
+                        }
+                    };
+                    let mut n = part(&b[..8], b[12] & 8 != 0);
+                    let ext = part(&b[8..11], b[12] & 16 != 0);
+                    if !ext.is_empty() {
+                        n.push('.');
+                        n.push_str(&ext);
+                    }
+                    n
+                };
+                if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+                    continue;
+                }
+                entries.push(Entry {
+                    name,
+                    directory: b[11] & 16 != 0,
+                    cluster: ((u32::from(word(b, 20)) << 16) | u32::from(word(b, 26)))
+                        & 0x0fff_ffff,
+                });
+            }
+            let mut link = [0; 4];
+            self.image
+                .read_exact_at(&mut link, self.fat + 4 * u64::from(cluster))?;
+            cluster = dword(&link, 0) & 0x0fff_ffff;
+            if cluster >= 0x0fff_fff8 {
+                return Ok(entries);
+            }
+        }
+    }
+}
+
+pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
+    let fat = Fat::open(File::open(image)?)?;
+    let mut cluster = fat.root;
+    for part in directory
+        .strip_prefix(root)
+        .map_err(|_| invalid())?
+        .components()
+    {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        cluster = fat
+            .entries(cluster)?
+            .into_iter()
+            .find(|e| e.directory && name == e.name.as_str())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
+            .cluster;
+    }
+    Ok(fat
+        .entries(cluster)?
+        .into_iter()
+        .map(|e| (directory.join(e.name), e.directory))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::OpenOptions;
+
+    #[test]
+    fn reads_long_names_and_changes_without_mounting_the_image() {
+        let path = std::env::temp_dir().join(format!("mixos-fat-view-{}", std::process::id()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        file.set_len(33 * 512).unwrap();
+        let mut b = [0u8; 512];
+        b[450] = 12;
+        b[454..458].copy_from_slice(&1u32.to_le_bytes());
+        b[458..462].copy_from_slice(&32u32.to_le_bytes());
+        b[510..].copy_from_slice(&[0x55, 0xaa]);
+        file.write_all_at(&b, 0).unwrap();
+        b = [0; 512];
+        b[11..13].copy_from_slice(&512u16.to_le_bytes());
+        b[13] = 1;
+        b[14] = 1;
+        b[16] = 1;
+        b[32] = 32;
+        b[36] = 1;
+        b[44] = 2;
+        b[510..].copy_from_slice(&[0x55, 0xaa]);
+        file.write_all_at(&b, 512).unwrap();
+        b = [0; 512];
+        b[..11].copy_from_slice(b"MEDIA      ");
+        b[11] = 16;
+        b[12] = 8;
+        b[26] = 3;
+        file.write_all_at(&b, 3 * 512).unwrap();
+        let base = Path::new("/storage/Library");
+        let media = base.join("media");
+        assert_eq!(list(&path, base, base).unwrap(), [(media.clone(), true)]);
+        let short = b"SONG~1  MP3";
+        b = [0; 512];
+        b[0] = 0x41;
+        b[11] = 15;
+        b[13] = short
+            .iter()
+            .fold(0u8, |v, c| v.rotate_right(1).wrapping_add(*c));
+        let name = "Noche 夜.mp3";
+        let mut chars = name
+            .encode_utf16()
+            .chain([0])
+            .chain(std::iter::repeat(0xffff));
+        for i in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30] {
+            b[i..i + 2].copy_from_slice(&chars.next().unwrap().to_le_bytes());
+        }
+        b[32..43].copy_from_slice(short);
+        b[43] = 32;
+        file.write_all_at(&b, 4 * 512).unwrap();
+        assert_eq!(
+            list(&path, &media, base).unwrap(),
+            [(media.join(name), false)]
+        );
+        b[0] = 0xe5;
+        b[32] = 0xe5;
+        file.write_all_at(&b, 4 * 512).unwrap();
+        assert!(list(&path, &media, base).unwrap().is_empty());
+        b = [0xe5; 512];
+        file.write_all_at(&b, 4 * 512).unwrap();
+        file.write_all_at(&3u32.to_le_bytes(), 2 * 512 + 12)
+            .unwrap();
+        assert!(list(&path, &media, base).is_err());
+    }
+}

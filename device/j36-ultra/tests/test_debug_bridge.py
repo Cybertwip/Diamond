@@ -1,0 +1,346 @@
+"""Exercise the production host/handheld protocol over a Linux pseudo-terminal."""
+import importlib.util
+import json
+import fcntl
+import shutil
+from unittest.mock import patch
+import os
+from pathlib import Path
+import pty
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+BOARD = Path(__file__).resolve().parents[1]
+CLIENT = BOARD.parents[1] / "tools" / "mixos-debug.py"
+spec = importlib.util.spec_from_file_location("mixos_debug", CLIENT)
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux gadget and O_TMPFILE required")
+class BridgeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory()
+        src = Path(cls.build.name) / "gadget.c"
+        src.write_text('''#define main production_main
+#include "usb-debug.c"
+#undef main
+int main(int argc, char **argv) {
+    if (argc != 8) return 2;
+    struct debug_paths paths = { argv[2], argv[3], argv[4] };
+    struct trust_paths trust = {argv[5], argv[6], argv[7], argv[4]};
+    serve(atoi(argv[1]), !strcmp(argv[2], "-") ? NULL : &paths, &trust);
+    return 0;
+}
+''')
+        cls.gadget = src.with_name("gadget")
+        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-I", str(BOARD / "tools"),
+                        str(src), "-l:libsodium.so.23", "-o", str(cls.gadget)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.apps = self.base / "apps"
+        self.files = self.base / "files"
+        self.launch = self.base / "launcher"
+        self.apps.mkdir()
+        self.files.mkdir()
+        self.trust=self.base/"trusted"
+        self.ready=self.base/"ready"
+        self.ready.touch()
+        self.env=patch.dict(os.environ, XDG_CONFIG_HOME=str(self.base/"host"))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.start(self.files)
+        if self._testMethodName != "test_pairing":
+            result=self.enroll()
+            self.assertEqual(result.returncode,0,result.stderr)
+
+    def start(self, files):
+        master, slave = pty.openpty()
+        # Host uses the normal serial connection on the slave. The device end
+        # uses the master, which supports termios and poll like ttyGS0.
+        self.port = os.ttyname(slave)
+        self.proc = subprocess.Popen([self.gadget, str(master), files, self.apps, self.launch, self.trust, self.base/"temporary", self.ready],
+                                     pass_fds=[master])
+        os.close(master)
+        self.addCleanup(os.close, slave)
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        self.proc.wait(timeout=2)
+
+    def cli(self, *args, check=True):
+        return subprocess.run([sys.executable, str(CLIENT), "--port", self.port, *map(str, args)],
+                              capture_output=True, check=check, timeout=15)
+
+    def enroll(self, allow=True):
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as dashboard:
+            dashboard.bind(str(self.launch))
+            dashboard.settimeout(5)
+            messages=[]
+            def consent():
+                data,peer=dashboard.recvfrom(256)
+                messages.append(data.decode())
+                dashboard.sendto(b"allow" if allow else b"deny",peer)
+            worker=threading.Thread(target=consent)
+            worker.start()
+            try:
+                result=self.cli("pair","--name","Studio Mac",check=False)
+            finally:
+                worker.join(6)
+                self.launch.unlink()
+            self.assertRegex(messages[0],r"^PAIR [0-9a-f]{24} Studio Mac$")
+            fingerprint=messages[0].split()[1].upper()
+            self.assertIn(fingerprint,result.stdout.decode().replace(" ",""))
+            return result
+
+    def login(self,ch):
+        bridge.request(ch,"hello")
+        bridge.authenticate(ch,bridge.request(ch,"capabilities").split())
+
+    def test_pairing(self):
+        self.assertNotEqual(self.cli("status",check=False).returncode,0)
+        with bridge.connection(self.port) as ch:
+            bridge.write_all(ch,b"MIXDBG/2 GET file\n")
+            with self.assertRaisesRegex(bridge.CommandError,"Pair"):
+                bridge.transfer_header(ch,b"OK")
+            with self.assertRaises(bridge.CommandError):
+                bridge.request(ch,"kernel")
+        self.assertNotEqual(self.enroll(False).returncode,0)
+        self.assertFalse(self.trust.exists())
+        self.assertEqual(self.enroll().returncode,0)
+        self.assertEqual(next(self.trust.iterdir()).read_text(),"Studio Mac")
+        self.assertIn(b"VIRTUA",self.cli("status").stdout)
+        self.assertIn(b"already paired",self.cli("pair").stdout)
+        key,public=bridge.host_identity(False)
+        with bridge.connection(self.port) as ch:
+            nonce=bridge.request(ch,"challenge")
+            proof=bridge.sign_challenge(key,bytes.fromhex(nonce))
+            self.assertNotEqual(nonce,bridge.request(ch,"challenge"))
+            with self.assertRaises(bridge.CommandError):
+                bridge.request(ch,f"prove {public.hex()} {proof.hex()}")
+            with self.assertRaises(bridge.CommandError):
+                bridge.request(ch,"status")
+        self.cli("unpair")
+        self.assertNotEqual(self.cli("usb",check=False).returncode,0)
+        self.ready.unlink()
+        self.assertIn(b"for this boot",self.enroll().stdout)
+        self.assertFalse(any(self.trust.iterdir()))
+        self.assertIn(b"VIRTUA",self.cli("status").stdout)
+
+    def test_engine_discovery_and_control(self):
+        device=json.loads(self.cli("devices","--json").stdout)[0]
+        self.assertEqual((device["name"],device["platform"],device["architecture"]),("Virtua J36 Ultra","linux","armv7hf"))
+        self.assertTrue(device["paired"])
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            cached=json.loads(self.cli("devices","--json").stdout)[0]
+            self.assertTrue(cached["paired"] and cached["busy"])
+            self.assertIn("VIRTUA",bridge.request(ch,"status"))
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sdk:
+            sdk.bind(str(self.launch))
+            sdk.settimeout(6)
+            def control():
+                for expected,reply in [(b"APPSTATUS demo",b'OK {"running":true,"pid":42,"exit_code":null}'),(b"STOP demo",b"OK ")]:
+                    data,addr=sdk.recvfrom(512)
+                    sdk.sendto(reply if data==expected else b"wrong command",addr)
+            worker=threading.Thread(target=control)
+            worker.start()
+            try:
+                self.assertEqual(json.loads(self.cli("app-status","demo","--json").stdout)["pid"],42)
+                self.cli("stop","demo")
+            finally:
+                worker.join(7)
+
+    def test_directories_and_packages(self):
+        src=self.base/"bundle"
+        (src/"bin").mkdir(parents=True)
+        (src/"data"/"empty").mkdir(parents=True)
+        asset=src/"data"/"a b"
+        asset.write_bytes(b"package asset")
+        elf=src/"bin"/"player"
+        elf.write_bytes(self.elf())
+        self.cli("push",src,"copy/test")
+        self.assertTrue((self.files/"copy/test/data/empty").is_dir())
+        self.assertEqual((self.files/"copy/test/data/a b").read_bytes(),asset.read_bytes())
+        self.cli("deploy",elf,"app")
+        self.cli("deploy",src,"app","--exec","bin/player")
+        installed=self.apps/"app"
+        self.assertEqual((installed/".mixdbg-entry").read_text(),"bin/player")
+        self.assertEqual((installed/"bin/player").stat().st_mode & 0o777,0o555)
+        self.assertEqual((installed/"data/a b").read_bytes(),b"package asset")
+        asset.write_bytes(b"generation two")
+        dirfd=os.open(installed,os.O_DIRECTORY)
+        try:
+            fcntl.flock(dirfd,fcntl.LOCK_SH)
+            self.assertNotEqual(self.cli("deploy",src,"app","--exec","bin/player",check=False).returncode,0)
+        finally:
+            os.close(dirfd)
+        elf.write_bytes(b"bad elf")
+        self.assertNotEqual(self.cli("deploy",src,"app","--exec","bin/player",check=False).returncode,0)
+        self.assertEqual((installed/"data/a b").read_bytes(),b"package asset")
+        elf.write_bytes(self.elf())
+        self.cli("deploy",src,"app","--exec","bin/player")
+        self.assertEqual((installed/"data/a b").read_bytes(),b"generation two")
+        (src/"unsafe").symlink_to(self.base)
+        self.assertNotEqual(self.cli("push",src,"copy",check=False).returncode,0)
+        (src/"unsafe").unlink()
+        self.assertNotEqual(self.cli("deploy",src,"app","--exec","../outside",check=False).returncode,0)
+        self.cli("deploy",elf,"app")
+        self.assertEqual(installed.read_bytes(),self.elf())
+        self.assertEqual(list(self.apps.iterdir()),[installed])
+
+    @staticmethod
+    def elf():
+        if os.environ.get("MIXOS_TEST_APP"):
+            return Path(os.environ["MIXOS_TEST_APP"]).read_bytes()
+        header=struct.pack("<16sHHIIIIIHHHHHH",b"\x7fELF\x01\x01\x01",2,40,1,0x1000,52,0,0,52,32,1,0,0,0)
+        return header+struct.pack("<8I",1,0,0x1000,0,84,84,5,4)
+
+    def test_flash_diagnostics(self):
+        self.stop()
+        self.start("-")
+        self.assertIn(b"VIRTUA", self.cli("status").stdout)
+        self.assertIn(b"app storage is offline", self.cli("run", "demo", check=False).stderr)
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            bridge.write_all(ch, b"MIXDBG/2 PUT 1 file\n")
+            with self.assertRaisesRegex(bridge.CommandError, "storage is offline"):
+                bridge.transfer_header(ch, b"READY")
+        self.assertEqual(list(self.files.iterdir()), [])
+
+    def test_files(self):
+        src = self.base / "input"
+        dst = self.base / "download"
+        for payload in [b"", bytes(range(256)) * 8193, b"short replacement\x00\n"]:
+            src.write_bytes(payload)
+            self.cli("push", src, "folder with space/test.bin")
+            self.cli("pull", "folder with space/test.bin", dst)
+            self.assertEqual(dst.read_bytes(), payload)
+        self.assertNotEqual(self.cli("pull", "missing", dst, check=False).returncode, 0)
+        self.assertEqual(dst.read_bytes(), payload)
+        os.symlink(self.base, self.files / "alias")
+        for remote in ["../secret", "/outside", "alias/input", "folder/../escape", "alias"]:
+            self.assertNotEqual(self.cli("pull", remote, dst, check=False).returncode, 0)
+        self.assertNotEqual(self.cli("push", src, "alias/outside", check=False).returncode, 0)
+        self.assertFalse((self.base / "outside").exists())
+        self.assertIn(b"VIRTUA", self.cli("status").stdout)
+
+    def test_upload_integrity(self):
+        current = self.files / "kept"
+        current.write_bytes(b"old")
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            bridge.write_all(ch, b"MIXDBG/2 PUT 4 kept\n")
+            self.assertEqual(bridge.transfer_header(ch, b"READY"), 0)
+            bridge.write_all(ch, b"data\x00\x00\x00\x00")
+            with self.assertRaises(bridge.CommandError):
+                bridge.transfer_header(ch, b"OK")
+            bridge.write_all(ch, b"MIXDBG/2 PUT 103 kept\n")
+            self.assertEqual(bridge.transfer_header(ch, b"READY"), 0)
+            bridge.write_all(ch, b"partial")
+            self.stop()
+        self.assertEqual(current.read_bytes(), b"old")
+        self.assertEqual(list(self.files.iterdir()), [current])
+
+    def test_deploy_and_launch(self):
+        exe = self.base / "hello"
+        exe.write_bytes(self.elf())
+        self.cli("deploy", exe, "hello")
+        installed = self.apps / "hello"
+        self.assertEqual(installed.read_bytes(), exe.read_bytes())
+        self.assertEqual(installed.stat().st_mode & 0o777, 0o555)
+        exe.write_text("not an ARM app")
+        self.assertNotEqual(self.cli("deploy", exe, "hello", check=False).returncode, 0)
+        self.assertTrue(installed.read_bytes().startswith(b"\x7fELF"))
+        self.assertNotEqual(self.cli("deploy", exe, "../hello", check=False).returncode, 0)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.bind(str(self.launch))
+            sock.settimeout(5)
+            def dashboard():
+                for request in (b"START hello",b"STARTV hello 2d2d6465627567 612062 "):
+                    data,peer=sock.recvfrom(256)
+                    sock.sendto(b"OK 0123456789abcdef" if data==request else b"wrong ID",peer)
+            worker = threading.Thread(target=dashboard)
+            worker.start()
+            try:
+                self.assertEqual(self.cli("run", "hello").stdout, b"Queued hello (0123456789abcdef)\n")
+                self.cli("run","hello","--arg=--debug","--arg=a b","--arg=")
+            finally:
+                worker.join(6)
+        self.assertNotEqual(self.cli("run", "missing", check=False).returncode, 0)
+
+    @unittest.skipUnless(all(os.environ.get(k) for k in ("DISPLAY", "MIXOS_TEST_APP", "MIXOS_QEMU_SYSROOT")),
+                         "requires an ARM GUI executable, its sysroot and a running X server")
+    def test_gui_round_trip(self):
+        example = BOARD / "examples" / "usb-debug"
+        package=self.base/"gui"
+        (package/"bin").mkdir(parents=True)
+        shutil.copy(os.environ["MIXOS_TEST_APP"],package/"bin/demo")
+        shutil.copy(example/"message.txt",package/"message.txt")
+        self.cli("push",package,"assets")
+        self.cli("deploy",package,"demo","--exec","bin/demo")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as launcher:
+            launcher.bind(str(self.launch))
+            launcher.settimeout(10)
+            children=[]
+            def launch():
+                request,peer=launcher.recvfrom(128)
+                if request!=b"START demo":
+                    launcher.sendto(b"unknown app",peer)
+                    return
+                root=self.apps/"demo"
+                prog=root/(root/".mixdbg-entry").read_text()
+                process=subprocess.Popen(["qemu-arm-static","-L",os.environ["MIXOS_QEMU_SYSROOT"],prog],
+                    cwd=root,env=dict(os.environ,MIXOS_EXCHANGE=str(self.files)),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                children.append(process)
+                launcher.sendto(b"OK abcdef0123456789",peer)
+                for channel in ("stdout","stderr"):
+                    message,peer=launcher.recvfrom(256)
+                    if message != f"LOG demo abcdef0123456789 {channel} 0".encode():
+                        launcher.sendto(b"Bad cursor",peer)
+                        break
+                    data=getattr(process,channel).readline()
+                    launcher.sendto(b"OK abcdef0123456789 0 closed\n"+data,peer)
+            worker=threading.Thread(target=launch)
+            worker.start()
+            try:
+                run=self.cli("run","demo","--follow")
+                self.assertIn(b"Displayed:",run.stdout)
+                self.assertIn(b"Frame presented",run.stderr)
+                deadline = time.monotonic() + 20
+                expected = (example / "expected-result.txt").read_bytes()
+                while time.monotonic() < deadline:
+                    result = self.files / "result.txt"
+                    if result.exists() and result.read_bytes() == expected:
+                        break
+                    time.sleep(.05)
+                local = self.base / "result.txt"
+                self.cli("pull", "result.txt", local)
+                self.assertEqual(local.read_bytes(), expected)
+            finally:
+                worker.join(6)
+                for process in children:
+                    process.terminate()
+                    process.wait(timeout=5)
+                    process.stdout.close()
+                    process.stderr.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

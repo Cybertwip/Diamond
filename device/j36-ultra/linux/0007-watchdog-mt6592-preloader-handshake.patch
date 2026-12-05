@@ -1,0 +1,114 @@
+Preserve the J36 preloader watchdog handshake and pass orderly restart intent to LK.
+
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -27,10 +27,13 @@
+ #include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/reset-controller.h>
+ #include <linux/types.h>
+ #include <linux/watchdog.h>
+ #include <linux/interrupt.h>
++
++#include "j36_boot_intent.h"
+ 
+ #define WDT_MAX_TIMEOUT		31
+ #define WDT_MIN_TIMEOUT		2
+@@ -56,6 +59,9 @@
+ #define WDT_SWRST		0x14
+ #define WDT_SWRST_KEY		0x1209
+ 
++#define WDT_NONRST_SW_BOOT	BIT(1)
++#define WDT_NONRST_KERNEL_INIT	BIT(2)
++
+ #define WDT_SWSYSRST		0x18U
+ #define WDT_SWSYS_RST_KEY	0x88000000
+ 
+@@ -77,6 +83,8 @@
+ 	bool disable_wdt_extrst;
+ 	bool reset_by_toprgu;
+ 	bool has_swsysrst_en;
++	struct notifier_block mt6592_reboot_nb;
++	bool restart_requested;
+ };
+ 
+ struct mtk_wdt_data {
+@@ -225,6 +233,19 @@
+ 	return ret;
+ }
+ 
++/* Panic, SysRq-b and the charger power-off fallback bypass these orderly
++ * notifications. Hibernation in reboot mode calls kernel_restart() too.
++ */
++static int mt6592_reboot_notify(struct notifier_block *nb,
++				unsigned long action, void *data)
++{
++	struct mtk_wdt_dev *wdt = container_of(nb, struct mtk_wdt_dev,
++					       mt6592_reboot_nb);
++
++	WRITE_ONCE(wdt->restart_requested, action == SYS_RESTART);
++	return NOTIFY_DONE;
++}
++
+ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
+ 			   unsigned long action, void *data)
+ {
+@@ -237,6 +258,26 @@
+ 	/* Enable reset in order to issue a system reset instead of an IRQ */
+ 	reg = readl(wdt_base + WDT_MODE);
+ 	reg &= ~WDT_MODE_IRQ_EN;
++	if (of_device_is_compatible(wdt_dev->parent->of_node, "mediatek,mt6592-wdt")) {
++		/* Stock wdt_arch_reset reloads the timer and requests an external
++		 * reset. NONRST bit 1 carries a software boot past key release.
++		 */
++		u32 nonrst = readl(wdt_base + J36_WDT_NONRST);
++
++		writel(WDT_RST_RELOAD, wdt_base + WDT_RST);
++		reg &= ~(WDT_MODE_EN | WDT_MODE_DUAL_EN | BIT(7));
++		reg |= WDT_MODE_EXRST_EN;
++		if (data && !strcmp(data, "j36-charge-park"))
++			nonrst = j36_mark_charge_park(nonrst);
++		else if (READ_ONCE(mtk_wdt->restart_requested) || (data && !strcmp(data, "j36-power-key")))
++			nonrst = j36_mark_restart(nonrst);
++		else
++			nonrst = j36_clear_restart(nonrst);
++		writel(nonrst | WDT_NONRST_SW_BOOT, wdt_base + J36_WDT_NONRST);
++		if (j36_restart_pending(nonrst) &&
++		    !j36_restart_pending(readl(wdt_base + J36_WDT_NONRST)))
++			dev_warn(wdt_dev->parent, "restart intent did not latch\n");
++	}
+ 	writel(reg | WDT_MODE_KEY, wdt_base + WDT_MODE);
+ 
+ 	while (1) {
+@@ -466,6 +505,20 @@
+ 	mtk_wdt->reset_by_toprgu =
+ 		of_property_read_bool(dev->of_node, "mediatek,reset-by-toprgu");
+ 
++	/* The preloader uses this flag to clear its hardware-reset failure
++	 * counter. Preserve the other boot and reset flags.
++	 */
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt6592-wdt")) {
++		u32 nonrst = readl(mtk_wdt->wdt_base + J36_WDT_NONRST);
++
++		writel(j36_clear_restart(nonrst) | WDT_NONRST_KERNEL_INIT,
++		       mtk_wdt->wdt_base + J36_WDT_NONRST);
++		mtk_wdt->mt6592_reboot_nb.notifier_call = mt6592_reboot_notify;
++		err = devm_register_reboot_notifier(dev, &mtk_wdt->mt6592_reboot_nb);
++		if (err)
++			return err;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -494,6 +547,7 @@
+ static const struct of_device_id mtk_wdt_dt_ids[] = {
+ 	{ .compatible = "mediatek,mt2712-wdt", .data = &mt2712_data },
+ 	{ .compatible = "mediatek,mt6589-wdt" },
++	{ .compatible = "mediatek,mt6592-wdt" },
+ 	{ .compatible = "mediatek,mt6735-wdt", .data = &mt6735_data },
+ 	{ .compatible = "mediatek,mt6795-wdt", .data = &mt6795_data },
+ 	{ .compatible = "mediatek,mt7986-wdt", .data = &mt7986_data },

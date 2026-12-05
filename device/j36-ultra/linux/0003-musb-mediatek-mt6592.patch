@@ -1,0 +1,400 @@
+usb: musb: mediatek: select and safely switch J36 USB roles
+
+Program the MAC after PHY power-on, keep glue clocks active until
+the child exits, and route DMA interrupts only for active DMA controllers.
+J36 PC mode uses the Inventra engine for aligned high-speed reads.
+Standard mode uses DMA for bulk endpoints and restores host data toggles.
+
+diff --git a/drivers/usb/musb/mediatek.c b/drivers/usb/musb/mediatek.c
+--- a/drivers/usb/musb/mediatek.c
++++ b/drivers/usb/musb/mediatek.c
+@@ -43,7 +43,6 @@
+ 	struct device *dev;
+ 	struct musb *musb;
+ 	struct platform_device *musb_pdev;
+-	struct platform_device *usb_phy;
+ 	struct phy *phy;
+ 	struct usb_phy *xceiv;
+ 	enum phy_mode phy_mode;
+@@ -163,8 +162,24 @@
+ 		musb_writeb(musb->mregs, MUSB_FADDR, 0);
+ 	}
+ 
++	if (musb_j36_peripheral(musb)) {
++		/* These events can only drive the host state machine. */
++		u8 host_irqs = MUSB_INTR_CONNECT | MUSB_INTR_SESSREQ |
++			      MUSB_INTR_VBUSERROR;
++
++		if (musb->int_usb & host_irqs)
++			retval = IRQ_HANDLED;
++		musb->int_usb &= ~host_irqs;
++
++		/* MT6592 latches status even for disabled endpoints. An IRQ
++		 * from the old configuration can arrive with RESET/EP0.
++		 */
++		musb->int_tx &= musb->intrtxe;
++		musb->int_rx &= musb->intrrxe;
++	}
++
+ 	if (musb->int_usb || musb->int_tx || musb->int_rx)
+-		retval = musb_interrupt(musb);
++		retval |= musb_interrupt(musb);
+ 
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+@@ -184,8 +199,8 @@
+ 		retval = generic_interrupt(irq, musb);
+ 
+ #if defined(CONFIG_USB_INVENTRA_DMA)
+-	if (l1_ints & DMA_INT_STATUS)
+-		retval = dma_controller_irq(irq, musb->dma_controller);
++	if ((l1_ints & DMA_INT_STATUS) && musb->dma_controller)
++		retval |= dma_controller_irq(irq, musb->dma_controller);
+ #endif
+ 	return retval;
+ }
+@@ -262,11 +277,9 @@
+ 	musb->phy = glue->phy;
+ 	musb->xceiv = glue->xceiv;
+ 	musb->is_host = false;
++	musb->is_j36 = of_device_is_compatible(dev->parent->of_node,
++					      "mediatek,mt6592-musb");
+ 	musb->isr = mtk_musb_interrupt;
+-
+-	/* Set TX/RX toggle enable */
+-	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
+-	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
+ 
+ 	if (musb->port_mode == MUSB_OTG) {
+ 		ret = mtk_otg_switch_init(glue);
+@@ -282,16 +295,30 @@
+ 	if (ret)
+ 		goto err_phy_power_on;
+ 
+-	phy_set_mode(glue->phy, glue->phy_mode);
+-
+-#if defined(CONFIG_USB_INVENTRA_DMA)
+-	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
+-		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
+-#endif
+-	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
+-		    USBCOM_INT_STATUS | DMA_INT_STATUS);
++	ret = phy_set_mode(glue->phy, glue->phy_mode);
++	if (ret)
++		goto err_phy_set_mode;
++
++	/*
++	 * Set TX/RX toggle enable -- after phy_init(), not before it.  On a SoC
++	 * whose USB PHY driver is also what ungates the controller's clock,
++	 * and MT6592 is one, a MUSB register access issued ahead of phy_init()
++	 * is an APB access to a gated peripheral: on MediaTek that does not
++	 * fault, it stalls the bus until the watchdog resets the board.  The
++	 * toggle registers are only read during transfers, so programming them
++	 * here instead is later than needed on every SoC and too early on none.
++	 */
++	musb_writew(musb->mregs, MUSB_TXTOGEN,
++		    musb_j36_peripheral(musb) ? 0 : MTK_TOGGLE_EN);
++	musb_writew(musb->mregs, MUSB_RXTOGEN,
++		    musb_j36_peripheral(musb) ? 0 : MTK_TOGGLE_EN);
++
++	musb_writel(musb->mregs, USB_L1INTM,
++		    TX_INT_STATUS | RX_INT_STATUS | USBCOM_INT_STATUS);
+ 	return 0;
+ 
++err_phy_set_mode:
++	phy_power_off(glue->phy);
+ err_phy_power_on:
+ 	phy_exit(glue->phy);
+ err_phy_init:
+@@ -318,13 +345,14 @@
+ 
+ 	toggle = usb_gettoggle(urb->dev, qh->epnum, is_out);
+ 
++	/* The same hardware endpoint can serve a new device starting at DATA0. */
+ 	if (is_out) {
+ 		value = musb_readw(musb->mregs, MUSB_TXTOG);
+-		value |= toggle << epnum;
++		value = (value & ~BIT(epnum)) | (toggle << epnum);
+ 		musb_writew(musb->mregs, MUSB_TXTOG, value);
+ 	} else {
+ 		value = musb_readw(musb->mregs, MUSB_RXTOG);
+-		value |= toggle << epnum;
++		value = (value & ~BIT(epnum)) | (toggle << epnum);
+ 		musb_writew(musb->mregs, MUSB_RXTOG, value);
+ 	}
+ 
+@@ -339,12 +367,26 @@
+ 	mtk_otg_switch_exit(glue);
+ 	phy_power_off(glue->phy);
+ 	phy_exit(glue->phy);
+-	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
+-
+-	pm_runtime_put_sync(dev);
+-	pm_runtime_disable(dev);
++	/* The parent owns the clocks; the MUSB core owns child runtime PM. */
+ 	return 0;
+ }
++
++#ifdef CONFIG_USB_INVENTRA_DMA
++static struct dma_controller *mtk_musb_dma_init(struct musb *musb,
++					       void __iomem *base)
++{
++	struct dma_controller *controller;
++
++	controller = musbhs_dma_controller_create_noirq(musb, base);
++	if (controller) {
++		musb_writel(base, MUSB_HSDMA_INTR,
++			    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
++		musb_writel(base, USB_L1INTM,
++			    musb_readl(base, USB_L1INTM) | DMA_INT_STATUS);
++	}
++	return controller;
++}
++#endif
+ 
+ static const struct musb_platform_ops mtk_musb_ops = {
+ 	.quirks = MUSB_DMA_INVENTRA,
+@@ -353,7 +395,7 @@
+ 	.set_toggle = mtk_musb_set_toggle,
+ 	.exit = mtk_musb_exit,
+ #ifdef CONFIG_USB_INVENTRA_DMA
+-	.dma_init = musbhs_dma_controller_create_noirq,
++	.dma_init = mtk_musb_dma_init,
+ 	.dma_exit = musbhs_dma_controller_destroy,
+ #endif
+ 	.clearb = mtk_musb_clearb,
+@@ -397,6 +439,15 @@
+ 	.dma_mask = DMA_BIT_MASK(32),
+ };
+ 
++/* J36: set while the controller is unbound. -1 preserves the DT role. */
++static int mixos_peripheral = -1;
++module_param(mixos_peripheral, int, 0644);
++
++static void mtk_unregister_usb_phy(void *data)
++{
++	usb_phy_generic_unregister(data);
++}
++
+ static int mtk_musb_probe(struct platform_device *pdev)
+ {
+ 	struct musb_hdrc_platform_data *pdata;
+@@ -415,18 +466,21 @@
+ 	if (!pdata)
+ 		return -ENOMEM;
+ 
+-	ret = of_platform_populate(np, NULL, NULL, dev);
++	ret = devm_of_platform_populate(dev);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret,
+ 				"failed to create child devices at %p\n", np);
+ 
+ 	ret = mtk_musb_clks_get(glue);
+ 	if (ret)
+-		return ret;
++		return dev_err_probe(dev, ret, "get MUSB clocks\n");
+ 
+ 	pdata->config = &mtk_musb_hdrc_config;
+ 	pdata->platform_ops = &mtk_musb_ops;
+ 	pdata->mode = usb_get_dr_mode(dev);
++	if (of_device_is_compatible(np, "mediatek,mt6592-musb") &&
++	    mixos_peripheral >= 0)
++		pdata->mode = mixos_peripheral ? USB_DR_MODE_PERIPHERAL : USB_DR_MODE_HOST;
+ 
+ 	if (IS_ENABLED(CONFIG_USB_MUSB_HOST))
+ 		pdata->mode = USB_DR_MODE_HOST;
+@@ -456,17 +510,23 @@
+ 		return dev_err_probe(dev, PTR_ERR(glue->phy),
+ 				"fail to getting phy\n");
+ 
+-	glue->usb_phy = usb_phy_generic_register();
+-	if (IS_ERR(glue->usb_phy))
+-		return dev_err_probe(dev, PTR_ERR(glue->usb_phy),
+-				"fail to registering usb-phy\n");
+-
+-	glue->xceiv = devm_usb_get_phy(dev, USB_PHY_TYPE_USB2);
+-	if (IS_ERR(glue->xceiv)) {
+-		ret = PTR_ERR(glue->xceiv);
+-		dev_err(dev, "fail to getting usb-phy %d\n", ret);
+-		goto err_unregister_usb_phy;
+-	}
++	if (of_property_present(np, "usb-phy")) {
++		glue->xceiv = devm_usb_get_phy_by_phandle(dev, "usb-phy", 0);
++	} else {
++		struct platform_device *provider = usb_phy_generic_register();
++
++		if (IS_ERR(provider))
++			return dev_err_probe(dev, PTR_ERR(provider),
++					     "register USB2 transceiver\n");
++		/* Release the reference before removing the provider. */
++		ret = devm_add_action_or_reset(dev, mtk_unregister_usb_phy, provider);
++		if (ret)
++			return ret;
++		glue->xceiv = devm_usb_get_phy(dev, USB_PHY_TYPE_USB2);
++	}
++	if (IS_ERR(glue->xceiv))
++		return dev_err_probe(dev, PTR_ERR(glue->xceiv),
++				     "get USB2 transceiver\n");
+ 
+ 	platform_set_drvdata(pdev, glue);
+ 	pm_runtime_enable(dev);
+@@ -499,18 +559,17 @@
+ err_enable_clk:
+ 	pm_runtime_put_sync(dev);
+ 	pm_runtime_disable(dev);
+-err_unregister_usb_phy:
+-	usb_phy_generic_unregister(glue->usb_phy);
+ 	return ret;
+ }
+ 
+ static void mtk_musb_remove(struct platform_device *pdev)
+ {
+ 	struct mtk_glue *glue = platform_get_drvdata(pdev);
+-	struct platform_device *usb_phy = glue->usb_phy;
+ 
+ 	platform_device_unregister(glue->musb_pdev);
+-	usb_phy_generic_unregister(usb_phy);
++	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
++	pm_runtime_put_sync(&pdev->dev);
++	pm_runtime_disable(&pdev->dev);
+ }
+ 
+ #ifdef CONFIG_OF
+diff --git a/drivers/usb/musb/musbhsdma.c b/drivers/usb/musb/musbhsdma.c
+--- a/drivers/usb/musb/musbhsdma.c
++++ b/drivers/usb/musb/musbhsdma.c
+@@ -203,7 +203,7 @@
+ 	 * Fail such DMA transfers, so that the backup PIO mode
+ 	 * can carry out the transfer
+ 	 */
+-	if ((musb->hwvers >= MUSB_HWVERS_1800) && (dma_addr % 4))
++	if ((musb->hwvers >= MUSB_HWVERS_1800 || musb->is_j36) && (dma_addr % 4))
+ 		return false;
+ 
+ 	channel->actual_len = 0;
+@@ -227,7 +227,9 @@
+ 	int offset;
+ 	u16 csr;
+ 
+-	if (channel->status == MUSB_DMA_STATUS_BUSY) {
++	if ((musb->is_j36 && channel->status == MUSB_DMA_STATUS_CORE_ABORT) ||
++	    channel->status == MUSB_DMA_STATUS_BUSY ||
++	    channel->status == MUSB_DMA_STATUS_BUS_ABORT) {
+ 		if (musb_channel->transmit) {
+ 			offset = musb->io.ep_offset(musb_channel->epnum,
+ 						MUSB_TXCSR);
+@@ -312,14 +314,19 @@
+ 			musb_channel = (struct musb_dma_channel *)
+ 					&(controller->channel[bchannel]);
+ 			channel = &musb_channel->channel;
++			if (musb->is_j36 &&
++			    channel->status != MUSB_DMA_STATUS_BUSY)
++				continue;
+ 
+ 			csr = musb_readw(mbase,
+ 					MUSB_HSDMA_CHANNEL_OFFSET(bchannel,
+ 							MUSB_HSDMA_CONTROL));
+ 
+ 			if (csr & (1 << MUSB_HSDMA_BUSERROR_SHIFT)) {
+-				musb_channel->channel.status =
+-					MUSB_DMA_STATUS_BUS_ABORT;
++				channel->status = MUSB_DMA_STATUS_BUS_ABORT;
++				if (musb->is_j36)
++					musb_dma_completion(musb, musb_channel->epnum,
++							    musb_channel->transmit);
+ 			} else {
+ 				addr = musb_read_hsdma_addr(mbase,
+ 						bchannel);
+diff --git a/drivers/usb/musb/musb_host.c b/drivers/usb/musb/musb_host.c
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -691,6 +691,21 @@
+ 
+ 	musb_ep_select(mbase, epnum);
+ 
++	/* Inventra consumes one linear DMA address. Queued URBs sharing
++	 * an endpoint can alternate between PIO and DMA.
++	 */
++	if (musb->is_j36 && (qh->type != USB_ENDPOINT_XFER_BULK || !len ||
++			      (urb->transfer_flags & URB_DMA_MAP_SG))) {
++		struct dma_channel **channel = is_out ?
++			&hw_ep->tx_channel : &hw_ep->rx_channel;
++
++		if (*channel) {
++			musb->dma_controller->channel_release(*channel);
++			*channel = NULL;
++		}
++		use_dma = 0;
++	}
++
+ 	if (is_out && !len) {
+ 		use_dma = 0;
+ 		csr = musb_readw(epio, MUSB_TXCSR);
+@@ -1224,7 +1239,10 @@
+ 			dma ? ", dma" : "");
+ 
+ 	/* check for errors */
+-	if (tx_csr & MUSB_TXCSR_H_RXSTALL) {
++	if (musb->is_j36 && dma_channel_status(dma) == MUSB_DMA_STATUS_BUS_ABORT) {
++		musb->dma_controller->channel_abort(dma);
++		status = -EIO;
++	} else if (tx_csr & MUSB_TXCSR_H_RXSTALL) {
+ 		/* dma was disabled, fifo flushed */
+ 		musb_dbg(musb, "TX end %d stall", epnum);
+ 
+@@ -1619,6 +1637,16 @@
+ 	rx_count = musb_readw(epio, MUSB_RXCOUNT);
+ 	pipe = urb->pipe;
+ 
++	if (musb->is_j36 && usb_pipebulk(pipe) &&
++	    (!rx_count || rx_count > urb->transfer_buffer_length - urb->actual_length)) {
++		/* The PIO receive path accepts ZLPs and reports overflow
++		 * without DMA reaching beyond the mapped URB.
++		 */
++		dma->channel_release(channel);
++		hw_ep->rx_channel = NULL;
++		return false;
++	}
++
+ 	if (usb_pipeisoc(pipe)) {
+ 		int d_status = 0;
+ 		struct usb_iso_packet_descriptor *d;
+@@ -1767,7 +1795,10 @@
+ 
+ 	/* check for errors, concurrent stall & unlink is not really
+ 	 * handled yet! */
+-	if (rx_csr & MUSB_RXCSR_H_RXSTALL) {
++	if (musb->is_j36 && dma_channel_status(dma) == MUSB_DMA_STATUS_BUS_ABORT) {
++		musb->dma_controller->channel_abort(dma);
++		status = -EIO;
++	} else if (rx_csr & MUSB_RXCSR_H_RXSTALL) {
+ 		musb_dbg(musb, "RX end %d STALL", epnum);
+ 
+ 		/* stall; record URB status */
+@@ -1925,7 +1956,7 @@
+ 							   xfer_len, iso_err))
+ 				goto finish;
+ 			else
+-				dev_err(musb->controller, "error: rx_dma failed\n");
++				dma = hw_ep->rx_channel; /* May have been released for PIO. */
+ 		}
+ 
+ 		if (!dma) {
+@@ -2631,7 +2662,7 @@
+ 	 * For such engine implemented (un)map_urb_for_dma hooks.
+ 	 * Do not use these hooks for RTL<1.8
+ 	 */
+-	if (musb->hwvers < MUSB_HWVERS_1800)
++	if (!musb->dma_controller || (!musb->is_j36 && musb->hwvers < MUSB_HWVERS_1800))
+ 		return usb_hcd_map_urb_for_dma(hcd, urb, mem_flags);
+ 
+ 	ret = musb_alloc_temp_buffer(urb, mem_flags);
+@@ -2652,7 +2683,7 @@
+ 	usb_hcd_unmap_urb_for_dma(hcd, urb);
+ 
+ 	/* Do not use this hook for RTL<1.8 (see description above) */
+-	if (musb->hwvers < MUSB_HWVERS_1800)
++	if (!musb->dma_controller || (!musb->is_j36 && musb->hwvers < MUSB_HWVERS_1800))
+ 		return;
+ 
+ 	musb_free_temp_buffer(urb);

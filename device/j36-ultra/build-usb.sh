@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+WORK="$1"
+ARTIFACTS="$2"
+export PATH="$HOME/.cargo/bin:$PATH"
+TARGET=armv7-unknown-linux-musleabihf
+if ! command -v cargo >/dev/null || ! command -v rustup >/dev/null; then
+    echo "Install Rust with rustup (minimal profile) before building the USB dashboard." >&2
+    exit 1
+fi
+rustup target add "$TARGET"
+export CARGO_TARGET_DIR="$WORK/rust-target"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
+cargo build --manifest-path "$ROOT/rust/Cargo.toml" --release --target "$TARGET" --offline
+BIN="$CARGO_TARGET_DIR/$TARGET/release"
+for file in init dashboard; do
+    readelf -h "$BIN/$file" | grep -q 'Machine:.*ARM'
+    if readelf -l "$BIN/$file" | grep -q INTERP; then
+        echo "$file is dynamically linked" >&2
+        exit 1
+    fi
+done
+stage="$(mktemp -d "$WORK/mixos-stage.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/init/"{dev,proc,sys,usb,modules,gadget-modules,power-modules,share} "$stage/usb/"{games,config,storage,system/bin,system/assets/audio}
+install -m 755 "$BIN/init" "$stage/init/init"
+mkdir -p "$stage/init/opt/mixos/browser-profile" "$stage/init/opt/mixos/volumes/downloads"
+install -m 644 "$ROOT/browser-profile/"{user.js,bookmarks.html} "$stage/init/opt/mixos/browser-profile/"
+mkdir -p "$stage/init/opt/mixos/"{bin,etc} "$stage/init/run/mixos-userdata"
+install -m 755 "$BIN/dashboard" "$stage/init/opt/mixos/bin/dashboard"
+printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
+printf 'ctrl_interface=/run/mixos-wifi\nupdate_config=1\n' > "$stage/init/opt/mixos/etc/wifi.conf"
+mkdir -p "$stage/usb/system/assets/ui"
+cp "$ROOT/assets/ui/font.a8" "$ROOT/assets/ui/LICENSE_DEJAVU" "$ROOT/assets/ui/LICENSE_UNIFONT" "$stage/usb/system/assets/ui/"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mixer.c" -o "$stage/usb/system/bin/mixer"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/ui-sound.c" -o "$stage/usb/system/bin/ui-sound"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/j36-mixmirror.c" -o "$stage/usb/system/bin/j36-mixmirror"
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/display-modules" udl
+python3 "$ROOT/generate-ui-sounds.py" "$stage/usb/system/assets/audio"
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/modules" j36_mt6592_pmic j36_mt6592_backlight j36_mt6592_audio
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/wifi-modules" j36_mt6592_wifi
+cp -a "$ROOT/firmware" "$stage/usb/system/firmware"
+# Package only the ARM network executables and their shared library closure.
+SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
+network="$stage/usb/system/network"
+mkdir -p "$network/bin"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/wifi-psk.c" \
+    -Wl,-rpath-link,"$SYSROOT/usr/lib/arm-linux-gnueabihf" \
+    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libcrypto.so.3" -o "$network/bin/mixos-psk"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/dhcp-hook.c" -o "$network/dhcp-hook"
+python3 "$ROOT/stage-network.py" "$SYSROOT" "$network"
+# Fullscreen applications run in an isolated ARM runtime, with only the public
+# FAT share bound into their filesystem.
+apps="$stage/usb/system/apps"
+python3 "$ROOT/stage-apps.py" "$SYSROOT" "$ROOT/../../software/palemoon" "$apps"
+music_headers="$SYSROOT"
+if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then
+    music_headers="$WORK/armhf-music-dev"
+    if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then
+        mkdir -p "$stage/music-dev" "$music_headers"
+        (cd "$stage/music-dev" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libsdl2-dev:armhf libmpg123-dev:armhf)
+        for deb in "$stage"/music-dev/*.deb; do dpkg-deb -x "$deb" "$music_headers"; done
+    fi
+fi
+arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
+arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
+    -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" \
+    -I"$SYSROOT/usr/include/freetype2" "$ROOT/tools/music-player.c" \
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
+    "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libmpg123.so.0" \
+    "$arm_lib/libfreetype.so.6" -lm -o "$stage/init/opt/mixos/bin/music-player"
+mkdir -p "$stage/usb/system/bin"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+    -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \
+    "$ROOT/tools/app-runner.c" \
+    -Wl,-rpath-link,"$SYSROOT/usr/lib/arm-linux-gnueabihf" \
+    -Wl,--dynamic-linker=/usb/system/apps/lib/ld-linux-armhf.so.3 \
+    -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
+    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libX11.so.6" \
+    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libXtst.so.6" \
+    -o "$stage/init/opt/mixos/bin/app-runner"
+mkdir -p "$apps/opt/mixos-debug" "$stage/usb/config/debug-files"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s \
+    -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \
+    -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/examples/usb-debug/hello.c" \
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
+    "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libX11.so.6" -o "$ARTIFACTS/debug-hello"
+ln -s /opt/mixos/bin/app-runner "$stage/usb/system/bin/app-runner"
+
+
+printf 'MixOS J36 Ultra v1\n' > "$stage/usb/mixos.marker"
+printf 'whole-disk-v1\n' > "$stage/usb/storage/expand"
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/modules"
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-phy-modules" j36_mt6592_usb_phy
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-pc-modules" mediatek
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/gadget-modules" g_mass_storage
+# ACM is obtained by function name at bind time and does not appear in modinfo depends.
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/debug-modules" usb_f_acm g_acm_ms
+# Diagnostics start from flash even with the app card removed. Use the ARM
+# sysroot's musl headers and static library, caching them on older build VMs.
+musl_root="$SYSROOT"
+if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
+    musl_root="$WORK/armhf-musl"
+    if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
+        mkdir -p "$stage/musl" "$musl_root"
+        (cd "$stage/musl" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download musl-dev:armhf)
+        dpkg-deb -x "$stage"/musl/musl-dev_*_armhf.deb "$musl_root"
+    fi
+fi
+musl_lib="$musl_root/usr/lib/arm-linux-musleabihf"
+bash "$ROOT/build-debug-crypto.sh" "$WORK" "$SYSROOT" "$musl_root"
+arm-linux-gnueabihf-gcc -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" -nostdlib \
+    "$musl_lib/crt1.o" "$musl_lib/crti.o" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
+    -Wl,--start-group "$WORK/bridge-crypto/libsodium.a" "$musl_lib/libc.a" -lgcc -Wl,--end-group "$musl_lib/crtn.o" \
+    -o "$stage/init/opt/mixos/bin/usb-debug"
+install -m 755 "$stage/init/opt/mixos/bin/usb-debug" "$stage/usb/system/bin/usb-debug"
+mkdir -p "$stage/init/opt/mixos/licenses"
+install -m 644 "$musl_root/usr/share/doc/musl-dev/copyright" "$stage/init/opt/mixos/licenses/musl"
+install -m 644 "$WORK/bridge-crypto/LICENSE" "$stage/init/opt/mixos/licenses/libsodium"
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/power-modules" j36_mt6592_pmic j36_mt6592_backlight j36_mt6592_input
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/boot-power-modules" j36_mt6592_pmic
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/boot-input-modules" j36_mt6592_input
+# Store identical module payloads once in the newc archive while retaining
+# each independent load order. The kernel reconstructs the hard links.
+python3 - "$stage/init" <<'MODULE_LINKS'
+import hashlib
+import os
+from pathlib import Path
+import sys
+seen = {}
+for path in sorted(Path(sys.argv[1]).rglob("*.ko")):
+    key = (path.name, hashlib.sha256(path.read_bytes()).digest())
+    if key in seen:
+        path.unlink()
+        os.link(seen[key], path)
+    else:
+        seen[key] = path
+MODULE_LINKS
+# Always package the working Lima GPU runtime before fingerprinting the release.
+bash "$ROOT/build-mali.sh" "$WORK" "$stage/usb/system/gpu"
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gpu/modules" lima
+# Keep the hardware in passive peripheral mode until userspace selects its role.
+cp "$ARTIFACTS/mt6592-j36-ultra.dtb" "$stage/release.dtb"
+fdtput -t s "$stage/release.dtb" /usb@11200000 dr_mode peripheral
+cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
+cmdline="mixos.usb=standard maxcpus=1 mixos.smp=staged"
+# Use a sortable, numeric UTC build version for support and retain the content
+# signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
+version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')
+printf '%s\n' "$version" > "$stage/init/firmware-version"
+install -m 644 "$stage/init/firmware-version" "$stage/usb/system/firmware-version"
+printf 'MixOS Virtua %s\n' "$version" > "$ARTIFACTS/firmware-version.txt"
+# Hash the complete staged release, including links, modes and the host-built LK.
+# The two ID files are added only after computing the digest.
+python3 - "$stage" "${J36_LK_ID:-}" "$cmdline" <<'FIRMWARE_ID'
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+root = Path(sys.argv[1])
+h = hashlib.sha256()
+def field(value):
+    h.update(len(value).to_bytes(8, 'little'))
+    h.update(value)
+field(b'MixOS firmware identity v1')
+field(sys.argv[2].encode())
+field(sys.argv[3].encode())
+for path in [root / 'release.zImage', *sorted((root / 'init').rglob('*')), *sorted((root / 'usb').rglob('*'))]:
+    field(os.fsencode(path.relative_to(root)))
+    mode = path.lstat().st_mode
+    field(str(mode).encode())
+    if stat.S_ISLNK(mode):
+        field(os.fsencode(os.readlink(path)))
+    elif stat.S_ISREG(mode):
+        field(bytes.fromhex(hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()))
+identity = h.hexdigest() + '\n'
+(root / 'init/firmware-id').write_text(identity)
+(root / 'usb/system/firmware-id').write_text(identity)
+FIRMWARE_ID
+# Prefer fast initramfs decompression when the fixed BOOTIMG partition permits it.
+grep -q '^CONFIG_RD_GZIP=y$' "$ARTIFACTS/kernel.config"
+grep -q '^CONFIG_RD_XZ=y$' "$ARTIFACTS/kernel.config"
+(cd "$stage/init"; find . -print0 | LC_ALL=C sort -z | cpio --null -o --format=newc --owner=0:0 2>/dev/null) > "$stage/initramfs.cpio"
+ramdisk="$stage/initramfs-j36-ultra.cpio.compressed"
+pack_boot() {
+    python3 "$ROOT/create_boot_image.py" --kernel "$stage/release.zImage" \
+        --ramdisk "$ramdisk" --extra-cmdline "$cmdline" --output "$stage/boot.img"
+}
+budget=$(python3 "$ROOT/create_boot_image.py" --kernel "$stage/release.zImage" --ramdisk-budget)
+fit_ramdisk() {
+    local codec="$1" decoder="$2"
+    shift 2
+    grep -qx "CONFIG_RD_${decoder}=y" "$ARTIFACTS/kernel.config" || return 1
+    command -v "$1" >/dev/null || return 1
+    "$@" < "$stage/initramfs.cpio" > "$ramdisk" || exit 1
+    local bytes
+    bytes=$(stat -c %s "$ramdisk")
+    printf '%s ramdisk: %s bytes, slot budget %s bytes\n' "$codec" "$bytes" "$budget"
+    (( bytes <= budget )) || return 1
+    echo "Boot ramdisk: $codec"
+}
+# Prefer cheap decoding on the handheld. Higher Zstandard levels spend the
+# extra time on the build machine and can fit where both -3 and gzip overflow.
+fit_ramdisk LZ4 LZ4 lz4 -l -12 -q -c ||
+    fit_ramdisk Zstandard ZSTD zstd -q -3 -c ||
+    fit_ramdisk Zstandard ZSTD zstd -q -19 -c ||
+    fit_ramdisk gzip GZIP gzip -n -9 -c ||
+    fit_ramdisk XZ XZ xz --check=crc32 --lzma2=dict=1MiB -c ||
+    { echo "No supported ramdisk fits the J36 BOOTIMG slot" >&2; exit 1; }
+pack_boot
+
+kib=$(du -sk "$stage/usb" | awk '{print $1}')
+mib=$(( (kib + kib / 8 + 4095) / 1024 ))
+truncate -s "${mib}M" "$stage/mixos-usb.img"
+mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_USB -O has_journal,resize_inode -d "$stage/usb" "$stage/mixos-usb.img"
+e2fsck -fn "$stage/mixos-usb.img"
+files=(boot.img mixos-usb.img initramfs-j36-ultra.cpio.compressed)
+for file in "${files[@]}"; do
+    mv "$stage/$file" "$ARTIFACTS/$file"
+done
+(cd "$ARTIFACTS"; sha256sum "${files[@]}" zImage zImage-j36-ultra mt6592-j36-ultra.dtb kernel.config > SHA256SUMS)
+# Keep previously built diagnostic firmware recoverable, outside the release.
+for file in boot-pc.img boot-charge.img boot-novbus.img boot-1cpu.img boot-4cpu.img mixos-usb-mali.img; do
+    if [[ -f "$ARTIFACTS/$file" ]]; then
+        recovery="${recovery:-$(mktemp -d "$(dirname "$ARTIFACTS")/previous-images.XXXXXX")}"
+        mv "$ARTIFACTS/$file" "$recovery/$file"
+    fi
+done
+(cd "$ARTIFACTS"; ls -lh "${files[@]}")

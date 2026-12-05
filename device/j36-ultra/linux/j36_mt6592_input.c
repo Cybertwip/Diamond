@@ -1,0 +1,939 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Minimal J36 Ultra input adapter for MediaTek MT6592.
+ *
+ * This intentionally mirrors the polling paths in PowerEngine
+ * OS/MVII/Kernel/ARM/MediaTek/J36Ultra/Drivers/mt6592_keys.c:
+ *   - direct active-low buttons are read from GPIO DIN, with a pull-up armed so
+ *     "active low" has a defined idle to be low against;
+ *   - matrix buttons are read from the five KPD_MEM scan words;
+ *   - joystick axes are read from AUXADC channels after a fresh stop/start.
+ *
+ * IT DOES WRITE PINMUX, and it has to. This driver used to say "no pinmux writes
+ * are performed, preserving the preloader/LK setup", and that was a description
+ * of a broken keypad: the boot chain leaves three of the block's eight pads
+ * parked as plain GPIO -- KPROW3 (11), KPCOL3 (12) and KPCOL4 (2) -- so the block
+ * scans two rows against three columns and only matrix bits {0,1,2,9,10,11} ever
+ * change. VOL-, VOL+, SELECT, START, MENU, R2 and A read as never pressed, with a
+ * perfectly correct keymap sitting above them. The pads and their per-pad modes
+ * come from the keypad node (j36,kpd-strobe-pads / -sense-pads), and the rule is
+ * as narrow as MVII's: touch a pad only if its mode is wrong, and log the before
+ * and after of every write. A pad already in its wanted mode is left exactly as
+ * found, floating sense line or not.
+ *
+ * AND ONE PAD CANNOT BE READ AT ALL WITHOUT DRIVING IT. GPIO 93 is D-pad UP's
+ * EINT (it is KPROW2's pad, which is why matrix row 2 is dead on this board) and
+ * it reads 0 with the internal pull-up armed and verified in the register
+ * readback, held or released -- something loads it harder than that resistor can
+ * fight. A pad that already reads 0 has nowhere to move when its switch closes,
+ * so it gets driven high for about a microsecond per poll and sampled while
+ * driven. Which pads need that is MEASURED at probe, not hardcoded: every mapped
+ * button pad is armed, given time to settle, and read. That keeps a board
+ * revision which populates the missing pull-up off this path entirely.
+ */
+
+#include <linux/bitops.h>
+#include <linux/delay.h>
+#include <linux/device.h>
+#include <linux/err.h>
+#include <linux/input.h>
+#include <linux/io.h>
+#include <linux/jiffies.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+#include <linux/workqueue.h>
+#include "j36_mt6592_pmic.h"
+
+#define J36_GPIO_DIR_BASE             0x0000
+#define J36_GPIO_PULLEN_BASE          0x0100
+#define J36_GPIO_PULLSEL_BASE         0x0200
+#define J36_GPIO_DOUT_BASE            0x0400
+#define J36_GPIO_DIN_BASE             0x0500
+#define J36_GPIO_BANK_STRIDE          0x0010
+#define J36_GPIO_PINS_PER_BANK        16
+/* Every 16-pin GPIO register has a write-1-to-set at +4 and a write-1-to-reset at
+ * +8, so one pad is changed without reading the register and without disturbing
+ * its neighbours. MODE is the exception and is read-modify-written below. */
+#define J36_GPIO_BANK_SET             0x0004
+#define J36_GPIO_BANK_RST             0x0008
+#define J36_GPIO_MODE_BASE            0x0600
+#define J36_GPIO_MODE_STRIDE          0x0010
+#define J36_GPIO_MODE_BITS            3
+#define J36_GPIO_MODE_PER_REG         5
+#define J36_GPIO_MODE_MASK            0x7
+/* The highest pad the hardware decodes: both the preloader's mt_set_gpio_mode and
+ * stock LK's reject anything above this before touching a register. */
+#define J36_GPIO_MAX                  168
+/* Roughly a microsecond. Long enough for a pad to settle against its own few tens
+ * of picofarads, short enough that driving a held button's pad to ground for the
+ * duration is a duty cycle under a thousandth of the 5 ms poll. */
+#define J36_GPIO_SETTLE_US            1
+#define J36_PULLUP_SETTLE_US          64
+#define J36_PAD_MAX                   16
+
+#define J36_KPD_MEM1                  0x0004
+#define J36_KPD_DEBOUNCE              0x0018
+#define J36_KPD_SEL                   0x0020
+#define J36_KPD_EN                    0x0024
+#define J36_KPD_DEBOUNCE_DEFAULT      0x0400
+#define J36_KPD_DEBOUNCE_MASK         0x3fff
+#define J36_KPD_SEL_DOUBLE_KEY        BIT(0)
+
+/* MT6323 register 0x40, bit 0: the keypad's 32 kHz clock gate. Read-modify-write
+ * rather than an assignment, because 0x40 gates more than the keypad and the
+ * vendor only ever clears this one bit. */
+#define J36_PMIC_KPD_CLK_GATE_REG     0x0040
+#define J36_PMIC_KPD_CLK_GATE_BIT     BIT(0)
+
+#define J36_AUXADC_CON1_SET           0x0008
+#define J36_AUXADC_CON1_CLR           0x000c
+#define J36_AUXADC_CON2               0x0010
+#define J36_AUXADC_CON2_BUSY          BIT(0)
+#define J36_AUXADC_DAT0               0x0014
+#define J36_AUXADC_DAT_STRIDE         0x0004
+#define J36_AUXADC_DAT_READY          BIT(12)
+#define J36_AUXADC_DAT_MASK           0x0fff
+#define J36_AUXADC_CHANNELS           16
+#define J36_AUXADC_POLL_LIMIT         96
+#define J36_AUXADC_SETTLE_US          25
+
+#define J36_PERI_PDN0_CLR             0x0010
+#define J36_PERI_PDN0_AUXADC_BITS     0x0ff00000
+
+#define J36_AXIS_FULL_SCALE           4096
+
+struct j36_key_map {
+	u32 source;
+	u32 code;
+	struct input_dev *input;
+	bool state;
+	/* Set by the probe below for a pad that will not idle high on its own
+	 * pull-up, and therefore has to be driven high to be read at all. */
+	bool driven;
+};
+
+struct j36_axis_map {
+	u32 channel;
+	u32 code;
+	bool invert;
+	u32 center;
+	bool center_valid;
+	bool recenter_pending;
+	int last_value;
+	bool value_valid;
+};
+
+struct j36_input {
+	struct device *dev;
+	void __iomem *gpio;
+	void __iomem *keypad;
+	void __iomem *auxadc;
+	void __iomem *pericfg;
+	struct input_dev *input;
+	struct input_dev *system_keys;
+	struct delayed_work poll_work;
+	struct input_dev *jack_input;
+	u32 jack_pad;
+	bool jack_active_low;
+	bool jack_state;
+	bool jack_candidate;
+	unsigned long jack_sample_at;
+	atomic_t recenter;
+	unsigned int poll_ms;
+
+	struct j36_key_map *direct;
+	unsigned int direct_count;
+	struct j36_key_map *matrix;
+	unsigned int matrix_count;
+	struct j36_axis_map *axes;
+	unsigned int axis_count;
+
+	/* Pads the keypad block owns. Nothing else in this driver may drive, pull
+	 * or read them as GPIO; the one exception is the mux pass at probe, which
+	 * runs before the scanner is enabled and only on a pad whose mode is
+	 * wrong. The last time a loop here ran over a list that happened to
+	 * include a column pad, that column stopped scanning. */
+	u32 owned_pads[J36_PAD_MAX];
+	unsigned int owned_pad_count;
+
+	u32 raw_min;
+	u32 raw_max;
+	u32 fallback_center;
+	u32 deadzone;
+};
+
+static void __iomem *j36_iomap_phandle(struct device *dev, const char *property)
+{
+	struct device_node *node;
+	struct resource resource;
+	void __iomem *base;
+	int ret;
+
+	node = of_parse_phandle(dev->of_node, property, 0);
+	if (!node)
+		return ERR_PTR(-EINVAL);
+
+	ret = of_address_to_resource(node, 0, &resource);
+	of_node_put(node);
+	if (ret)
+		return ERR_PTR(ret);
+
+	/*
+	 * Do not claim the region: these are shared SoC blocks whose eventual
+	 * native providers may map the same registers. This adapter only reads the
+	 * GPIO/KPD paths and performs the vendor AUXADC conversion sequence.
+	 */
+	base = devm_ioremap(dev, resource.start, resource_size(&resource));
+	if (!base)
+		return ERR_PTR(-ENOMEM);
+	return base;
+}
+
+static int j36_read_map(struct device *dev, const char *property,
+			unsigned int tuple_cells, struct j36_key_map **out,
+			unsigned int *out_count)
+{
+	struct j36_key_map *map;
+	u32 *cells;
+	int count;
+	int ret;
+	unsigned int i;
+
+	count = of_property_count_u32_elems(dev->of_node, property);
+	if (count <= 0 || count % tuple_cells)
+		return count < 0 ? count : -EINVAL;
+
+	cells = devm_kcalloc(dev, count, sizeof(*cells), GFP_KERNEL);
+	if (!cells)
+		return -ENOMEM;
+	ret = of_property_read_u32_array(dev->of_node, property, cells, count);
+	if (ret)
+		return ret;
+
+	map = devm_kcalloc(dev, count / tuple_cells, sizeof(*map), GFP_KERNEL);
+	if (!map)
+		return -ENOMEM;
+
+	for (i = 0; i < count / tuple_cells; ++i) {
+		map[i].source = cells[i * tuple_cells];
+		map[i].code = cells[i * tuple_cells + 1];
+		if (map[i].code > KEY_MAX)
+			return -EINVAL;
+	}
+
+	*out = map;
+	*out_count = count / tuple_cells;
+	return 0;
+}
+
+static int j36_read_axes(struct j36_input *j36)
+{
+	struct device *dev = j36->dev;
+	struct j36_axis_map *axes;
+	u32 *cells;
+	int count;
+	int ret;
+	unsigned int i;
+
+	count = of_property_count_u32_elems(dev->of_node, "j36,axis-map");
+	if (count <= 0 || count % 3)
+		return count < 0 ? count : -EINVAL;
+
+	cells = devm_kcalloc(dev, count, sizeof(*cells), GFP_KERNEL);
+	if (!cells)
+		return -ENOMEM;
+	ret = of_property_read_u32_array(dev->of_node, "j36,axis-map", cells, count);
+	if (ret)
+		return ret;
+
+	axes = devm_kcalloc(dev, count / 3, sizeof(*axes), GFP_KERNEL);
+	if (!axes)
+		return -ENOMEM;
+
+	for (i = 0; i < count / 3; ++i) {
+		axes[i].channel = cells[i * 3];
+		axes[i].code = cells[i * 3 + 1];
+		/* Earlier J36 device trees use the Android right-stick codes. */
+		if (axes[i].code == ABS_Z)
+			axes[i].code = ABS_RX;
+		else if (axes[i].code == ABS_RZ)
+			axes[i].code = ABS_RY;
+		axes[i].invert = !!cells[i * 3 + 2];
+		axes[i].center = j36->fallback_center;
+		if (axes[i].channel >= J36_AUXADC_CHANNELS || axes[i].code > ABS_MAX)
+			return -EINVAL;
+	}
+
+	j36->axes = axes;
+	j36->axis_count = count / 3;
+	return 0;
+}
+
+static u32 j36_gpio_read_bit(struct j36_input *j36, u32 base, u32 gpio)
+{
+	u32 bank = gpio / J36_GPIO_PINS_PER_BANK;
+	u32 value = readl(j36->gpio + base + bank * J36_GPIO_BANK_STRIDE);
+
+	return (value >> (gpio % J36_GPIO_PINS_PER_BANK)) & 1;
+}
+
+static void j36_gpio_write_bit(struct j36_input *j36, u32 base, u32 gpio, bool on)
+{
+	u32 bank = gpio / J36_GPIO_PINS_PER_BANK;
+
+	writel(BIT(gpio % J36_GPIO_PINS_PER_BANK),
+	       j36->gpio + base + bank * J36_GPIO_BANK_STRIDE +
+	       (on ? J36_GPIO_BANK_SET : J36_GPIO_BANK_RST));
+}
+
+static u32 j36_gpio_get_mode(struct j36_input *j36, u32 gpio)
+{
+	u32 reg = J36_GPIO_MODE_BASE +
+		  (gpio / J36_GPIO_MODE_PER_REG) * J36_GPIO_MODE_STRIDE;
+	u32 shift = (gpio % J36_GPIO_MODE_PER_REG) * J36_GPIO_MODE_BITS;
+
+	return (readl(j36->gpio + reg) >> shift) & J36_GPIO_MODE_MASK;
+}
+
+/* Five pads per 16-pin-spaced register and no atomic set/reset pair, so this one
+ * register family has to be read back. */
+static void j36_gpio_set_mode(struct j36_input *j36, u32 gpio, u32 mode)
+{
+	u32 reg = J36_GPIO_MODE_BASE +
+		  (gpio / J36_GPIO_MODE_PER_REG) * J36_GPIO_MODE_STRIDE;
+	u32 shift = (gpio % J36_GPIO_MODE_PER_REG) * J36_GPIO_MODE_BITS;
+	u32 value = readl(j36->gpio + reg);
+
+	value &= ~(J36_GPIO_MODE_MASK << shift);
+	value |= (mode & J36_GPIO_MODE_MASK) << shift;
+	writel(value, j36->gpio + reg);
+}
+
+/*
+ * Input, pull-up, in that order -- PULLSEL before PULLEN so the resistor is never
+ * briefly enabled in the wrong direction.
+ *
+ * A PARKED PULL-DOWN IS OVERRIDDEN, NOT PRESERVED. Every button pad on this
+ * connector idles low on a parked pull-down and only the three keypad sense lines
+ * idle high; a pad that idles low cannot report a closure because it already reads
+ * 0 and has nowhere to move. So the pull-up is not hardening, it is the thing that
+ * makes a press observable. MODE is deliberately not touched here: the four D-pad
+ * pads are mode-0 EINTs already and reprogramming a button pad's mode is what
+ * wedged the earlier bring-up.
+ */
+static void j36_gpio_arm_pullup(struct j36_input *j36, u32 gpio)
+{
+	j36_gpio_write_bit(j36, J36_GPIO_DIR_BASE, gpio, false);
+	j36_gpio_write_bit(j36, J36_GPIO_PULLSEL_BASE, gpio, true);
+	j36_gpio_write_bit(j36, J36_GPIO_PULLEN_BASE, gpio, true);
+}
+
+/*
+ * Supply the high with the output driver, for a microsecond at a time: drive the
+ * pad high, let it settle, sample DIN while it is still driven, put it straight
+ * back to an input. Released, the driver wins and DIN reads 1; held, the closed
+ * switch wins and DIN reads 0 -- which is the point, the driver is deliberately
+ * not strong enough to beat a dead short, so the switch still decides.
+ *
+ * Yes, this shorts the driver to ground while the button is held, and that is the
+ * honest cost. It is bounded: output for one settle plus one read, once per poll.
+ * The alternative was leaving D-pad UP permanently dead.
+ *
+ * PULLEN off first, so the pull-down this pad is parked on is not still fighting
+ * while the driver ramps. DOUT before DIR, always -- setting the direction first
+ * would drive whatever DOUT happened to hold, which on a button pad means a
+ * deliberate short to ground for as long as it takes to notice.
+ */
+static u32 j36_gpio_read_driven(struct j36_input *j36, u32 gpio)
+{
+	u32 value;
+
+	j36_gpio_write_bit(j36, J36_GPIO_PULLEN_BASE, gpio, false);
+	j36_gpio_write_bit(j36, J36_GPIO_DOUT_BASE, gpio, true);
+	j36_gpio_write_bit(j36, J36_GPIO_DIR_BASE, gpio, true);
+	udelay(J36_GPIO_SETTLE_US);
+	value = j36_gpio_read_bit(j36, J36_GPIO_DIN_BASE, gpio);
+	/* Input again before anything else: the pad must stop driving the instant
+	 * the sample is taken. Everything after this is housekeeping. */
+	j36_gpio_write_bit(j36, J36_GPIO_DIR_BASE, gpio, false);
+	j36_gpio_write_bit(j36, J36_GPIO_PULLSEL_BASE, gpio, true);
+	j36_gpio_write_bit(j36, J36_GPIO_PULLEN_BASE, gpio, true);
+	return value;
+}
+
+static bool j36_pad_is_owned(struct j36_input *j36, u32 gpio)
+{
+	unsigned int i;
+
+	for (i = 0; i < j36->owned_pad_count; ++i) {
+		if (j36->owned_pads[i] == gpio)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Apply one pad list from the keypad node. Cells are <pad mux-mode> pairs.
+ *
+ * The rule is narrow on purpose: touch a pad only if its mode is wrong. The five
+ * pads the preloader already muxes work, and a "corrective" pull on a sense line
+ * that reads fine without one would be a change with no evidence behind it. Mode
+ * is written before direction, so a row pad is never a GPIO output for the width
+ * of two stores -- muxed the wrong way round it would drive its whole row low and
+ * every key on it would read pressed for as long as that lasted.
+ *
+ * Strobes get no pull (the block restores them after each pulse); senses get a
+ * pull-up; reserved pads are buttons and want mode 0, an input, pulled up.
+ */
+static int j36_apply_pads(struct j36_input *j36, struct device_node *node,
+			  const char *property, bool output, bool pullup,
+			  bool remember)
+{
+	struct device *dev = j36->dev;
+	int count = of_property_count_u32_elems(node, property);
+	unsigned int pairs;
+	unsigned int i;
+
+	if (count == -EINVAL) {
+		dev_warn(dev, "%s is missing; leaving those pads as the boot chain left them\n",
+			 property);
+		return 0;
+	}
+	if (count < 0)
+		return count;
+	if (count == 0 || count % 2)
+		return -EINVAL;
+	pairs = (unsigned int)count / 2;
+
+	for (i = 0; i < pairs; ++i) {
+		u32 pad, want, mode;
+
+		if (of_property_read_u32_index(node, property, i * 2, &pad) ||
+		    of_property_read_u32_index(node, property, i * 2 + 1, &want))
+			return -EINVAL;
+		if (pad > J36_GPIO_MAX || want > J36_GPIO_MODE_MASK) {
+			dev_err(dev, "%s[%u]: pad %u mode %u is out of range\n",
+				property, i, pad, want);
+			return -EINVAL;
+		}
+		if (remember) {
+			if (j36->owned_pad_count >= J36_PAD_MAX)
+				return -ENOSPC;
+			j36->owned_pads[j36->owned_pad_count++] = pad;
+		}
+
+		mode = j36_gpio_get_mode(j36, pad);
+		if (mode == want) {
+			dev_dbg(dev, "%s pad %u already mode %u\n", property, pad, mode);
+			continue;
+		}
+		j36_gpio_set_mode(j36, pad, want);
+		j36_gpio_write_bit(j36, J36_GPIO_DIR_BASE, pad, output);
+		if (pullup) {
+			j36_gpio_write_bit(j36, J36_GPIO_PULLSEL_BASE, pad, true);
+			j36_gpio_write_bit(j36, J36_GPIO_PULLEN_BASE, pad, true);
+		} else {
+			j36_gpio_write_bit(j36, J36_GPIO_PULLEN_BASE, pad, false);
+		}
+		dev_info(dev, "%s pad %u: mode %u -> %u, now mode %u din %u\n",
+			 property, pad, mode, want,
+			 j36_gpio_get_mode(j36, pad),
+			 j36_gpio_read_bit(j36, J36_GPIO_DIN_BASE, pad));
+	}
+	return 0;
+}
+
+/* Serialize the keypad clock update with the charger and gauge transactions. */
+static void j36_kpd_clock_ungate(struct j36_input *j36)
+{
+	int ret = j36_pmic_pwrap_update(J36_PMIC_KPD_CLK_GATE_REG,
+				       J36_PMIC_KPD_CLK_GATE_BIT, 0);
+
+	if (ret < 0)
+		dev_warn(j36->dev, "KPD clock ungate failed (%d)\n", ret);
+}
+
+static int j36_setup_pads(struct j36_input *j36)
+{
+	struct device_node *node;
+	int ret;
+
+	node = of_parse_phandle(j36->dev->of_node, "j36,keypad-controller", 0);
+	if (!node)
+		return -EINVAL;
+
+	/* Rows first, then columns, then the pad this board took back off the
+	 * block: the vendor order is pads, then clock, then KPD_EN. */
+	ret = j36_apply_pads(j36, node, "j36,kpd-strobe-pads", true, false, true);
+	if (!ret)
+		ret = j36_apply_pads(j36, node, "j36,kpd-sense-pads", false, true, true);
+	if (!ret)
+		ret = j36_apply_pads(j36, node, "j36,kpd-reserved-pads", false, true, false);
+	of_node_put(node);
+	return ret;
+}
+
+/*
+ * Ask each button pad whether its pull-up actually took, because on pad 93 it does
+ * not. The pull needs a moment against the pad's own capacitance before the answer
+ * means anything, so the settle below is generous by orders of magnitude rather
+ * than cut fine. A false positive -- a pad marked because the user was holding
+ * that button at probe -- is harmless: the driven read is correct for a healthy pad
+ * too, it just costs the microsecond.
+ */
+static void j36_probe_idle_pads(struct j36_input *j36)
+{
+	unsigned int i;
+	unsigned int driven = 0;
+
+	for (i = 0; i < j36->direct_count; ++i) {
+		if (j36_pad_is_owned(j36, j36->direct[i].source))
+			continue;
+		j36_gpio_arm_pullup(j36, j36->direct[i].source);
+	}
+	udelay(J36_PULLUP_SETTLE_US);
+	for (i = 0; i < j36->direct_count; ++i) {
+		u32 pad = j36->direct[i].source;
+
+		if (j36_pad_is_owned(j36, pad))
+			continue;
+		if (j36_gpio_read_bit(j36, J36_GPIO_DIN_BASE, pad))
+			continue;
+		j36->direct[i].driven = true;
+		++driven;
+		dev_info(j36->dev,
+			 "pad %u will not idle high on its pull-up; switching it to a driven read\n",
+			 pad);
+	}
+	dev_info(j36->dev, "pads needing a driven read: %u\n", driven);
+}
+
+static bool j36_gpio_pressed(struct j36_input *j36, const struct j36_key_map *key)
+{
+	u32 value = key->driven ? j36_gpio_read_driven(j36, key->source)
+				: j36_gpio_read_bit(j36, J36_GPIO_DIN_BASE, key->source);
+
+	return !value;
+}
+
+static bool j36_matrix_pressed(struct j36_input *j36, u32 matrix_bit)
+{
+	u32 bank = matrix_bit / 16;
+	u32 bit = matrix_bit % 16;
+	u16 value;
+
+	if (bank >= 5)
+		return false;
+	value = readw(j36->keypad + J36_KPD_MEM1 + bank * sizeof(u32));
+	if (bank == 4)
+		value &= 0x00ff;
+	return !(value & BIT(bit));
+}
+
+static int j36_auxadc_read(struct j36_input *j36, u32 channel, u32 *raw)
+{
+	void __iomem *data_reg;
+	u32 data = 0;
+	unsigned int i;
+
+	if (channel >= J36_AUXADC_CHANNELS)
+		return -EINVAL;
+	data_reg = j36->auxadc + J36_AUXADC_DAT0 +
+		   channel * J36_AUXADC_DAT_STRIDE;
+
+	for (i = 0; i < J36_AUXADC_POLL_LIMIT; ++i) {
+		if (!(readl(j36->auxadc + J36_AUXADC_CON2) &
+		      J36_AUXADC_CON2_BUSY))
+			break;
+		cpu_relax();
+	}
+
+	writel(BIT(channel), j36->auxadc + J36_AUXADC_CON1_CLR);
+	for (i = 0; i < J36_AUXADC_POLL_LIMIT; ++i) {
+		if (!(readl(data_reg) & J36_AUXADC_DAT_READY))
+			break;
+		cpu_relax();
+	}
+	udelay(J36_AUXADC_SETTLE_US);
+
+	writel(BIT(channel), j36->auxadc + J36_AUXADC_CON1_SET);
+	udelay(J36_AUXADC_SETTLE_US);
+	for (i = 0; i < J36_AUXADC_POLL_LIMIT; ++i) {
+		data = readl(data_reg);
+		if (data & J36_AUXADC_DAT_READY) {
+			writel(BIT(channel),
+			       j36->auxadc + J36_AUXADC_CON1_CLR);
+			*raw = data & J36_AUXADC_DAT_MASK;
+			return 0;
+		}
+		cpu_relax();
+	}
+
+	writel(BIT(channel), j36->auxadc + J36_AUXADC_CON1_CLR);
+	return -ETIMEDOUT;
+}
+
+static int j36_scale_axis(struct j36_input *j36,
+			   struct j36_axis_map *axis, u32 raw)
+{
+	int delta = (int)raw - (int)axis->center;
+	unsigned int span;
+	unsigned int magnitude;
+	int value;
+
+	if (axis->invert)
+		delta = -delta;
+	magnitude = abs(delta);
+	if (magnitude <= j36->deadzone)
+		return 0;
+
+	span = max(axis->center - j36->raw_min,
+		   j36->raw_max - axis->center);
+	if (span <= j36->deadzone)
+		return 0;
+
+	magnitude = min(magnitude, span);
+	value = (magnitude - j36->deadzone) * J36_AXIS_FULL_SCALE /
+		(span - j36->deadzone);
+	return delta < 0 ? -value : value;
+}
+
+static ssize_t recenter_store(struct device *dev, struct device_attribute *attr,
+                              const char *buf, size_t count)
+{
+    struct j36_input *j36 = dev_get_drvdata(dev);
+    if (!sysfs_streq(buf, "1"))
+        return -EINVAL;
+    atomic_set(&j36->recenter, 1);
+    return count;
+}
+static DEVICE_ATTR_WO(recenter);
+static struct attribute *j36_input_attrs[] = {
+    &dev_attr_recenter.attr,
+    NULL,
+};
+ATTRIBUTE_GROUPS(j36_input);
+
+/* Only a board-confirmed, already configured input pad may be sampled.
+ * Reuse the input adapter's existing GPIO reader and never drive the jack. */
+static bool j36_jack_state(struct j36_input *j36)
+{
+	return !!j36_gpio_read_bit(j36, J36_GPIO_DIN_BASE, j36->jack_pad) ^
+	       j36->jack_active_low;
+}
+
+static int j36_setup_jack(struct j36_input *j36)
+{
+	struct device *dev = j36->dev;
+	struct input_dev *input;
+	unsigned int i;
+	int ret;
+
+	if (!of_find_property(dev->of_node, "j36,headphone-detect-pad", NULL))
+		return 0;
+	ret = of_property_read_u32(dev->of_node, "j36,headphone-detect-pad",
+				   &j36->jack_pad);
+	if (ret)
+		return ret;
+	if (j36->jack_pad > J36_GPIO_MAX || j36_pad_is_owned(j36, j36->jack_pad))
+		return -EINVAL;
+	for (i = 0; i < j36->direct_count; ++i)
+		if (j36->direct[i].source == j36->jack_pad)
+			return -EBUSY;
+	if (j36_gpio_read_bit(j36, J36_GPIO_DIR_BASE, j36->jack_pad))
+		return -EBUSY;
+	j36->jack_active_low = of_property_read_bool(dev->of_node,
+						    "j36,headphone-detect-active-low");
+	input = devm_input_allocate_device(dev);
+	if (!input)
+		return -ENOMEM;
+	input->name = "J36 headphone jack";
+	input->id.bustype = BUS_HOST;
+	input_set_capability(input, EV_SW, SW_HEADPHONE_INSERT);
+	j36->jack_state = j36_jack_state(j36);
+	j36->jack_candidate = j36->jack_state;
+	input_report_switch(input, SW_HEADPHONE_INSERT, j36->jack_state);
+	ret = input_register_device(input);
+	if (ret)
+		return ret;
+	j36->jack_input = input;
+	j36->jack_sample_at = jiffies + msecs_to_jiffies(100);
+	return 0;
+}
+
+static void j36_poll_jack(struct j36_input *j36)
+{
+	bool state;
+
+	if (!j36->jack_input || time_before(jiffies, j36->jack_sample_at))
+		return;
+	j36->jack_sample_at = jiffies + msecs_to_jiffies(100);
+	state = j36_jack_state(j36);
+	if (state == j36->jack_candidate && state != j36->jack_state) {
+		j36->jack_state = state;
+		input_report_switch(j36->jack_input, SW_HEADPHONE_INSERT, state);
+		input_sync(j36->jack_input);
+	}
+	j36->jack_candidate = state;
+}
+
+static void j36_poll(struct work_struct *work)
+{
+	struct j36_input *j36 = container_of(to_delayed_work(work),
+					     struct j36_input, poll_work);
+	unsigned int i;
+	bool changed = false;
+
+	if (atomic_xchg(&j36->recenter, 0))
+		for (i = 0; i < j36->axis_count; ++i)
+			j36->axes[i].recenter_pending = true;
+
+	for (i = 0; i < j36->direct_count; ++i) {
+		bool state = j36_gpio_pressed(j36, &j36->direct[i]);
+
+		if (state != j36->direct[i].state) {
+			j36->direct[i].state = state;
+			input_report_key(j36->direct[i].input, j36->direct[i].code, state);
+			changed = true;
+		}
+	}
+
+	for (i = 0; i < j36->matrix_count; ++i) {
+		bool state = j36_matrix_pressed(j36, j36->matrix[i].source);
+
+		if (state != j36->matrix[i].state) {
+			j36->matrix[i].state = state;
+			input_report_key(j36->matrix[i].input, j36->matrix[i].code, state);
+			changed = true;
+		}
+	}
+
+	/* Publish digital keys before any slow ADC transaction. */
+	if (changed) {
+		input_sync(j36->input);
+		input_sync(j36->system_keys);
+	}
+	j36_poll_jack(j36);
+	changed = false;
+	for (i = 0; i < j36->axis_count; ++i) {
+		struct j36_axis_map *axis = &j36->axes[i];
+		u32 raw;
+		int value;
+
+		if (j36_auxadc_read(j36, axis->channel, &raw))
+			continue;
+		/* A stick held during boot is input. Keep its board center until a
+		 * neutral sample arrives, or the user explicitly requests calibration. */
+		if (axis->recenter_pending || (!axis->center_valid &&
+		    abs((int)raw - (int)j36->fallback_center) <= j36->deadzone)) {
+			axis->center = clamp(raw, j36->raw_min, j36->raw_max);
+			axis->center_valid = true;
+			axis->recenter_pending = false;
+		}
+		value = j36_scale_axis(j36, axis, raw);
+		if (!axis->value_valid || value != axis->last_value) {
+			axis->last_value = value;
+			axis->value_valid = true;
+			input_report_abs(j36->input, axis->code, value);
+			changed = true;
+		}
+	}
+
+	if (changed)
+		input_sync(j36->input);
+	schedule_delayed_work(&j36->poll_work,
+			      msecs_to_jiffies(j36->poll_ms));
+}
+
+static void j36_cancel_poll(void *data)
+{
+	struct j36_input *j36 = data;
+
+	cancel_delayed_work_sync(&j36->poll_work);
+}
+
+static void j36_bind_keys(struct j36_input *j36, struct j36_key_map *keys,
+			  unsigned int count)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		struct j36_key_map *key = &keys[i];
+
+		/* Accept the original J36 DT as well as the native gamepad codes. */
+		switch (key->code) {
+		case KEY_UP:    key->code = BTN_DPAD_UP; break;
+		case KEY_DOWN:  key->code = BTN_DPAD_DOWN; break;
+		case KEY_LEFT:  key->code = BTN_DPAD_LEFT; break;
+		case KEY_RIGHT: key->code = BTN_DPAD_RIGHT; break;
+		case BTN_MODE:  key->code = KEY_MENU; break;
+		}
+		key->input = key->code < BTN_MISC ? j36->system_keys : j36->input;
+		input_set_capability(key->input, EV_KEY, key->code);
+	}
+}
+
+static int j36_register_controls(struct input_dev *input)
+{
+	int ret;
+
+	/* The Dashboard uses key repeat for held navigation and on-screen Shift. */
+	__set_bit(EV_REP, input->evbit);
+	ret = input_register_device(input);
+	if (!ret) {
+		input->rep[REP_DELAY] = 1000;
+		input->rep[REP_PERIOD] = 180;
+	}
+	return ret;
+}
+
+static int j36_input_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct j36_input *j36;
+	struct input_dev *input;
+	unsigned int i;
+	int ret;
+	u32 clock_gate;
+
+	ret = j36_pmic_pwrap_read(J36_PMIC_KPD_CLK_GATE_REG, &clock_gate);
+	if (ret == -ENODEV)
+		return -EPROBE_DEFER;
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "read keypad clock gate\n");
+
+	j36 = devm_kzalloc(dev, sizeof(*j36), GFP_KERNEL);
+	if (!j36)
+		return -ENOMEM;
+	j36->dev = dev;
+	j36->poll_ms = 5;
+	j36->raw_min = 800;
+	j36->raw_max = 3900;
+	j36->fallback_center = 2350;
+	j36->deadzone = 150;
+	of_property_read_u32(dev->of_node, "poll-interval-ms", &j36->poll_ms);
+	of_property_read_u32(dev->of_node, "j36,raw-min", &j36->raw_min);
+	of_property_read_u32(dev->of_node, "j36,raw-max", &j36->raw_max);
+	of_property_read_u32(dev->of_node, "j36,fallback-center",
+			     &j36->fallback_center);
+	of_property_read_u32(dev->of_node, "j36,deadzone", &j36->deadzone);
+	j36->poll_ms = clamp(j36->poll_ms, 1U, 100U);
+
+	j36->gpio = j36_iomap_phandle(dev, "j36,gpio-controller");
+	if (IS_ERR(j36->gpio))
+		return dev_err_probe(dev, PTR_ERR(j36->gpio), "map GPIO\n");
+	j36->keypad = j36_iomap_phandle(dev, "j36,keypad-controller");
+	if (IS_ERR(j36->keypad))
+		return dev_err_probe(dev, PTR_ERR(j36->keypad), "map KPD\n");
+	j36->auxadc = j36_iomap_phandle(dev, "j36,auxadc-controller");
+	if (IS_ERR(j36->auxadc))
+		return dev_err_probe(dev, PTR_ERR(j36->auxadc), "map AUXADC\n");
+	j36->pericfg = j36_iomap_phandle(dev, "j36,pericfg-controller");
+	if (IS_ERR(j36->pericfg))
+		return dev_err_probe(dev, PTR_ERR(j36->pericfg), "map PERICFG\n");
+
+	ret = j36_read_map(dev, "j36,direct-key-map", 2,
+			    &j36->direct, &j36->direct_count);
+	if (ret)
+		return dev_err_probe(dev, ret, "read direct key map\n");
+	ret = j36_read_map(dev, "j36,matrix-key-map", 2,
+			    &j36->matrix, &j36->matrix_count);
+	if (ret)
+		return dev_err_probe(dev, ret, "read matrix key map\n");
+	ret = j36_read_axes(j36);
+	if (ret)
+		return dev_err_probe(dev, ret, "read axis map\n");
+
+	input = devm_input_allocate_device(dev);
+	if (!input)
+		return -ENOMEM;
+	j36->input = input;
+	input->name = "J36 Ultra built-in gamepad";
+	input->phys = "j36/input0";
+	input->id.bustype = BUS_HOST;
+	input->id.vendor = 0x2454;
+	input->id.product = 0x6500;
+	input->id.version = 0x0001;
+	j36->system_keys = devm_input_allocate_device(dev);
+	if (!j36->system_keys)
+		return -ENOMEM;
+	j36->system_keys->name = "J36 Ultra system keys";
+	j36->system_keys->phys = "j36/system-keys";
+	j36->system_keys->id.bustype = BUS_HOST;
+
+	j36_bind_keys(j36, j36->direct, j36->direct_count);
+	j36_bind_keys(j36, j36->matrix, j36->matrix_count);
+	for (i = 0; i < j36->axis_count; ++i)
+		input_set_abs_params(input, j36->axes[i].code,
+				     -J36_AXIS_FULL_SCALE, J36_AXIS_FULL_SCALE,
+				     16, 0);
+
+	ret = j36_register_controls(input);
+	if (ret)
+		return ret;
+	ret = j36_register_controls(j36->system_keys);
+	if (ret)
+		return ret;
+
+	/*
+	 * Match the validated MVII initialization order: pads, then clock, then
+	 * KPD_EN, and ungate the AUXADC peripheral clock without touching DSI. The
+	 * pad pass has to come before the scanner is enabled -- that is the one
+	 * window in which writing a pad the block owns is legitimate.
+	 */
+	ret = j36_setup_pads(j36);
+	if (ret)
+		return dev_err_probe(dev, ret, "apply keypad pads\n");
+	j36_kpd_clock_ungate(j36);
+	writew(J36_KPD_DEBOUNCE_DEFAULT & J36_KPD_DEBOUNCE_MASK,
+	       j36->keypad + J36_KPD_DEBOUNCE);
+	/* Double-key off exactly as the preloader does it: read KP_SEL, clear bit 0,
+	 * write it back. A clear rather than an assignment, because KP_SEL's upper
+	 * bits are column enables on parts that populate them. */
+	writew(readw(j36->keypad + J36_KPD_SEL) & ~J36_KPD_SEL_DOUBLE_KEY,
+	       j36->keypad + J36_KPD_SEL);
+	writew(1, j36->keypad + J36_KPD_EN);
+	writel(J36_PERI_PDN0_AUXADC_BITS,
+	       j36->pericfg + J36_PERI_PDN0_CLR);
+	j36_probe_idle_pads(j36);
+	ret = j36_setup_jack(j36);
+	if (ret)
+		dev_warn(dev, "jack sensor unavailable (%d)\n", ret);
+
+	INIT_DELAYED_WORK(&j36->poll_work, j36_poll);
+	ret = devm_add_action_or_reset(dev, j36_cancel_poll, j36);
+	if (ret)
+		return ret;
+	platform_set_drvdata(pdev, j36);
+	atomic_set(&j36->recenter, 0);
+	schedule_delayed_work(&j36->poll_work, 0);
+
+	dev_info(dev, "polling %u GPIO keys, %u matrix keys and %u axes every %u ms\n",
+		 j36->direct_count, j36->matrix_count, j36->axis_count,
+		 j36->poll_ms);
+	return 0;
+}
+
+static const struct of_device_id j36_input_of_match[] = {
+	{ .compatible = "j36,j36-ultra-input" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, j36_input_of_match);
+
+static struct platform_driver j36_input_driver = {
+	.probe = j36_input_probe,
+	.driver = {
+		.name = "j36-mt6592-input",
+		.of_match_table = j36_input_of_match,
+		.dev_groups = j36_input_groups,
+	},
+};
+module_platform_driver(j36_input_driver);
+
+MODULE_DESCRIPTION("J36 Ultra MT6592 polled gamepad adapter");
+MODULE_AUTHOR("MixOS / PowerEngine integration");
+MODULE_LICENSE("GPL");

@@ -1,0 +1,46 @@
+clocksource: use the J36 free-running GPT for ARM delay calibration
+
+diff --git a/drivers/clocksource/timer-mediatek.c b/drivers/clocksource/timer-mediatek.c
+--- a/drivers/clocksource/timer-mediatek.c
++++ b/drivers/clocksource/timer-mediatek.c
+@@ -15,6 +15,9 @@
+ #include <linux/irqreturn.h>
+ #include <linux/sched_clock.h>
+ #include <linux/slab.h>
++#ifdef CONFIG_ARM
++#include <asm/delay.h>
++#endif
+ #include "timer-of.h"
+ 
+ #define TIMER_CLK_EVT           (1)
+@@ -302,6 +305,17 @@
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_ARM
++static unsigned long mtk_gpt_read_delay(void)
++{
++	return readl_relaxed(gpt_sched_reg);
++}
++
++static struct delay_timer mtk_gpt_delay __ro_after_init = {
++	.read_current_timer = mtk_gpt_read_delay,
++};
++#endif
++
+ static int __init mtk_gpt_init(struct device_node *node)
+ {
+ 	int ret;
+@@ -327,6 +341,12 @@
+ 			      clocksource_mmio_readl_up);
+ 	gpt_sched_reg = timer_of_base(&to) + GPT_CNT_REG(TIMER_CLK_SRC);
+ 	sched_clock_register(mtk_gpt_read_sched_clock, 32, timer_of_rate(&to));
++#ifdef CONFIG_ARM
++	if (of_machine_is_compatible("j36,j36-ultra")) {
++		mtk_gpt_delay.freq = timer_of_rate(&to);
++		register_current_timer_delay(&mtk_gpt_delay);
++	}
++#endif
+ 
+ 	/* Configure clock event */
+ 	mtk_gpt_setup(&to, TIMER_CLK_EVT, GPT_CTRL_OP_REPEAT);

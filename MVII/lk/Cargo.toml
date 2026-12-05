@@ -1,0 +1,25 @@
+[package]
+name = "mixos-lk"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["logo"]
+display-test = ["logo"]
+power-test = []
+logo = ["dep:zune-core", "dep:zune-jpeg"]
+
+[dependencies]
+sha1 = { version = "=0.10.7", default-features = false }
+zune-core = { version = "=0.5.3", default-features = false, optional = true }
+zune-jpeg = { version = "=0.5.15", default-features = false, optional = true }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"

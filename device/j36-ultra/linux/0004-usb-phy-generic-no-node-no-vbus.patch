@@ -1,0 +1,32 @@
+usb: phy: generic: request VBUS only when described by firmware
+
+The J36 board PHY controls the OTG boost. The companion USB2 transceiver
+has no VBUS regulator. An exclusive request for a missing supply can only
+produce a dummy-regulator warning. The same applies to the node-less
+transceiver created by the legacy MediaTek glue.
+
+diff --git a/drivers/usb/phy/phy-generic.c b/drivers/usb/phy/phy-generic.c
+--- a/drivers/usb/phy/phy-generic.c
++++ b/drivers/usb/phy/phy-generic.c
+@@ -256,12 +256,15 @@
+ 		return dev_err_probe(dev, PTR_ERR(nop->vcc),
+ 				     "could not get vcc regulator\n");
+ 
+-	nop->vbus_draw = devm_regulator_get_exclusive(dev, "vbus");
+-	if (PTR_ERR(nop->vbus_draw) == -ENODEV)
+-		nop->vbus_draw = NULL;
+-	if (IS_ERR(nop->vbus_draw))
+-		return dev_err_probe(dev, PTR_ERR(nop->vbus_draw),
+-				     "could not get vbus regulator\n");
++	/* The board PHY can own VBUS independently of the transceiver. */
++	if (of_property_present(dev->of_node, "vbus-supply")) {
++		nop->vbus_draw = devm_regulator_get_exclusive(dev, "vbus");
++		if (PTR_ERR(nop->vbus_draw) == -ENODEV)
++			nop->vbus_draw = NULL;
++		if (IS_ERR(nop->vbus_draw))
++			return dev_err_probe(dev, PTR_ERR(nop->vbus_draw),
++					     "could not get vbus regulator\n");
++	}
+ 
+ 	nop->dev		= dev;
+ 	nop->phy.dev		= nop->dev;

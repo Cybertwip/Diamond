@@ -1,0 +1,738 @@
+usb: musb: keep the fixed J36 peripheral armed across USB hot-plug
+
+Use source-off PHY observations and host RESET to report the OTG link.
+Hold the PHY awake for the first reset and give the host a disconnect
+interval across gadget rebinds. Keep the LUN bound across cable removal.
+Consume pending bulk OUT and limit DMA to aligned high-speed IN.
+
+diff --git a/drivers/usb/musb/musb_core.h b/drivers/usb/musb/musb_core.h
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -288,6 +288,14 @@
+ 	struct delayed_work	deassert_reset_work;
+ 	struct delayed_work	finish_resume_work;
+ 	struct delayed_work	gadget_work;
++	bool			is_j36;
++	bool			j36_source_monitor;
++	bool			j36_source_paused;
++	bool			j36_vbus_seen;
++	u8			j36_vbus_misses;
++	u8			j36_attach_polls;
++	bool			j36_rearming;
++	unsigned long		j36_reconnect_at;
+ 	u16			hwvers;
+ 
+ 	u16			intrrxe;
+@@ -491,6 +499,11 @@
+ extern const char musb_driver_name[];
+ 
+ extern void musb_stop(struct musb *musb);
++static inline bool musb_j36_peripheral(const struct musb *musb)
++{
++	return musb->is_j36 && musb->port_mode == MUSB_PERIPHERAL;
++}
++
+ extern void musb_start(struct musb *musb);
+ 
+ extern void musb_write_fifo(struct musb_hw_ep *ep, u16 len, const u8 *src);
+diff --git a/drivers/usb/musb/musb_core.c b/drivers/usb/musb/musb_core.c
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -704,9 +704,8 @@
+ 			/* disconnect while suspended?  we may
+ 			 * not get a disconnect irq...
+ 			 */
+-			if ((devctl & MUSB_DEVCTL_VBUS)
+-					!= (3 << MUSB_DEVCTL_VBUS_SHIFT)
+-					) {
++			if (!musb_j36_peripheral(musb) &&
++			    (devctl & MUSB_DEVCTL_VBUS) != MUSB_DEVCTL_VBUS) {
+ 				musb->int_usb |= MUSB_INTR_DISCONNECT;
+ 				musb->int_usb &= ~MUSB_INTR_SUSPEND;
+ 				break;
+@@ -940,6 +939,16 @@
+ 
+ static void musb_handle_intr_disconnect(struct musb *musb, u8 devctl)
+ {
++	if (musb_j36_peripheral(musb)) {
++		/* A host reset establishes a new link. A disconnect bit
++		 * left in the same IRQ must not drop the fresh pull-up.
++		 */
++		if (!(musb->int_usb & MUSB_INTR_RESET) &&
++		    musb->g.speed != USB_SPEED_UNKNOWN)
++			musb_g_disconnect(musb);
++		return;
++	}
++
+ 	musb_dbg(musb, "DISCONNECT (%s) as %s, devctl %02x",
+ 			musb_otg_state_string(musb),
+ 			MUSB_MODE(musb), devctl);
+@@ -988,6 +997,19 @@
+  */
+ static void musb_handle_intr_reset(struct musb *musb)
+ {
++	if (musb_j36_peripheral(musb)) {
++		u8 power = musb_readb(musb->mregs, MUSB_POWER);
++
++		if (musb->softconnect && musb->gadget_driver &&
++		    !musb->j36_rearming && (power & MUSB_POWER_SOFTCONN)) {
++			if (IS_REACHABLE(CONFIG_USB_GADGET) && musb->g.speed == USB_SPEED_UNKNOWN)
++				usb_gadget_set_state(&musb->g, USB_STATE_DEFAULT);
++			musb_writeb(musb->mregs, MUSB_POWER, power | MUSB_POWER_ENSUSPEND);
++			musb_g_reset(musb);
++		}
++		return;
++	}
++
+ 	if (is_host_active(musb)) {
+ 		/*
+ 		 * When BABBLE happens what we can depends on which
+@@ -1170,8 +1192,13 @@
+ 
+ 	/*  Set INT enable registers, enable interrupts */
+ 	musb->intrtxe = musb->epmask;
++	musb->intrrxe = musb->epmask & 0xfffe;
++	if (musb_j36_peripheral(musb)) {
++		/* Bulk endpoints are enabled by SET_CONFIGURATION. */
++		musb->intrtxe = BIT(0);
++		musb->intrrxe = 0;
++	}
+ 	musb_writew(regs, MUSB_INTRTXE, musb->intrtxe);
+-	musb->intrrxe = musb->epmask & 0xfffe;
+ 	musb_writew(regs, MUSB_INTRRXE, musb->intrrxe);
+ 	musb_writeb(regs, MUSB_INTRUSBE, 0xf7);
+ 
+@@ -1191,7 +1218,8 @@
+ 	musb_enable_interrupts(musb);
+ 	musb_writeb(regs, MUSB_TESTMODE, 0);
+ 
+-	power = MUSB_POWER_ISOUPDATE;
++	/* Keep the PHY awake until the gadget driver enables its pull-up. */
++	power = musb_j36_peripheral(musb) ? 0 : MUSB_POWER_ISOUPDATE;
+ 	/*
+ 	 * treating UNKNOWN as unspecified maximum speed, in which case
+ 	 * we will default to high-speed.
+@@ -1210,7 +1238,16 @@
+ 	 * (b) vbus present/connect IRQ, peripheral mode;
+ 	 * (c) peripheral initiates, using SRP
+ 	 */
+-	if (musb->port_mode != MUSB_HOST &&
++	if (musb_j36_peripheral(musb)) {
++		/* The fixed B-device PHY is ready before the gadget binds. */
++		musb_ep_select(regs, 0);
++		musb_writeb(regs, MUSB_FADDR, 0);
++		/* BVALID is already asserted by the PHY. SESSION requests SRP
++		 * from a B-device. Let the upstream host initiate this session.
++		 */
++		devctl &= ~MUSB_DEVCTL_HR;
++		musb->is_active = 1;
++	} else if (musb->port_mode != MUSB_HOST &&
+ 	    musb_get_state(musb) != OTG_STATE_A_WAIT_BCON &&
+ 	    (devctl & MUSB_DEVCTL_VBUS) == MUSB_DEVCTL_VBUS) {
+ 		musb->is_active = 1;
+@@ -1604,11 +1641,12 @@
+ 		strcat(aInfo, ", dyn FIFOs");
+ 		musb->dyn_fifo = true;
+ 	}
+-	if (reg & MUSB_CONFIGDATA_MPRXE) {
++	/* Use the negotiated packet size for J36 mass-storage transfers. */
++	if ((reg & MUSB_CONFIGDATA_MPRXE) && !musb_j36_peripheral(musb)) {
+ 		strcat(aInfo, ", bulk combine");
+ 		musb->bulk_combine = true;
+ 	}
+-	if (reg & MUSB_CONFIGDATA_MPTXE) {
++	if ((reg & MUSB_CONFIGDATA_MPTXE) && !musb_j36_peripheral(musb)) {
+ 		strcat(aInfo, ", bulk split");
+ 		musb->bulk_split = true;
+ 	}
+@@ -2563,6 +2601,10 @@
+ 	musb_init_debugfs(musb);
+ 
+ 	musb->is_initialized = 1;
++	/* The board PHY and IRQ handler share the live MAC registers. Avoid
++	 * saving/restoring those registers across an in-flight transfer. */
++	if (musb->is_j36)
++		pm_runtime_forbid(musb->controller);
+ 	pm_runtime_mark_last_busy(musb->controller);
+ 	pm_runtime_put_autosuspend(musb->controller);
+ 
+@@ -2633,6 +2675,10 @@
+ 	 */
+ 	musb_exit_debugfs(musb);
+ 
++	/* Stop the board PHY from changing DEVCTL while the HCD exits. */
++	if (musb->is_j36 && musb->port_mode == MUSB_HOST)
++		phy_set_mode(musb->phy, PHY_MODE_INVALID);
++
+ 	cancel_delayed_work_sync(&musb->irq_work);
+ 	cancel_delayed_work_sync(&musb->finish_resume_work);
+ 	cancel_delayed_work_sync(&musb->deassert_reset_work);
+@@ -2645,11 +2691,36 @@
+ 	musb_disable_interrupts(musb);
+ 	musb_writeb(musb->mregs, MUSB_DEVCTL, 0);
+ 	spin_unlock_irqrestore(&musb->lock, flags);
++
++	if (musb->is_j36) {
++		/* Release the IRQ while the PHY clock is active, then drain
++		 * work queued during host or gadget cleanup. */
++		if (musb->irq_wake)
++			disable_irq_wake(musb->nIrq);
++		free_irq(musb->nIrq, musb);
++		musb->nIrq = -1;
++		timer_shutdown_sync(&musb->otg_timer);
++		cancel_delayed_work_sync(&musb->irq_work);
++		cancel_delayed_work_sync(&musb->finish_resume_work);
++		cancel_delayed_work_sync(&musb->deassert_reset_work);
++
++		/* Runtime suspend saves MAC registers and needs the PHY clock. */
++		pm_runtime_disable(musb->controller);
++		pm_runtime_allow(musb->controller);
++		if (musb->dma_controller) {
++			musb_dma_controller_destroy(musb->dma_controller);
++			musb->dma_controller = NULL;
++		}
++	}
+ 	musb_platform_exit(musb);
+ 
+ 	pm_runtime_dont_use_autosuspend(musb->controller);
+-	pm_runtime_put_sync(musb->controller);
+-	pm_runtime_disable(musb->controller);
++	if (musb->is_j36) {
++		pm_runtime_put_noidle(musb->controller);
++	} else {
++		pm_runtime_put_sync(musb->controller);
++		pm_runtime_disable(musb->controller);
++	}
+ 	musb_phy_callback = NULL;
+ 	if (musb->dma_controller)
+ 		musb_dma_controller_destroy(musb->dma_controller);
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -38,6 +38,14 @@
+ 	request->map_state = UN_MAPPED;
+ 
+ 	if (!is_dma_capable() || !musb_ep->dma)
++		return;
++
++	/* A single high-speed block already fits in the FIFO. Keep SCSI
++	 * status, partition-sector reads and other short requests in PIO.
++	 */
++	if (musb_j36_peripheral(musb) && request->tx &&
++	    (request->request.length <= musb_ep->packet_sz ||
++	     request->request.length % musb_ep->packet_sz))
+ 		return;
+ 
+ 	/* Check if DMA engine can handle this request.
+@@ -83,9 +91,8 @@
+ static inline void unmap_dma_buffer(struct musb_request *request,
+ 				struct musb *musb)
+ {
+-	struct musb_ep *musb_ep = request->ep;
+-
+-	if (!is_buffer_mapped(request) || !musb_ep->dma)
++	/* nuke() may already have released the endpoint's DMA channel. */
++	if (!is_buffer_mapped(request))
+ 		return;
+ 
+ 	if (request->request.dma == DMA_ADDR_INVALID) {
+@@ -268,7 +275,7 @@
+ 			csr);
+ 
+ #ifndef	CONFIG_MUSB_PIO_ONLY
+-	if (is_buffer_mapped(req)) {
++	if (musb_ep->dma && is_buffer_mapped(req)) {
+ 		struct dma_controller	*c = musb->dma_controller;
+ 		size_t request_size;
+ 
+@@ -277,6 +284,9 @@
+ 					musb_ep->dma->max_len);
+ 
+ 		use_dma = (request->dma != DMA_ADDR_INVALID && request_size);
++		if (musb_j36_peripheral(musb))
++			use_dma = use_dma && request_size > musb_ep->packet_sz &&
++				  !(request_size % musb_ep->packet_sz);
+ 
+ 		/* MUSB_TXCSR_P_ISO is still set correctly */
+ 
+@@ -433,7 +443,14 @@
+ 		return;
+ 	}
+ 
+-	if (csr & MUSB_TXCSR_P_UNDERRUN) {
++	/* TXPKTRDY remains set until the host ACKs the queued packet. */
++	if (musb_j36_peripheral(musb) &&
++	    (csr & (MUSB_TXCSR_TXPKTRDY | MUSB_TXCSR_FIFONOTEMPTY)) &&
++	    !(csr & MUSB_TXCSR_DMAENAB))
++		return;
++
++	if ((csr & MUSB_TXCSR_P_UNDERRUN) &&
++	    (!musb_j36_peripheral(musb) || !(csr & MUSB_TXCSR_DMAENAB))) {
+ 		/* We NAKed, no big deal... little reason to care. */
+ 		csr |=	 MUSB_TXCSR_P_WZC_BITS;
+ 		csr &= ~(MUSB_TXCSR_P_UNDERRUN | MUSB_TXCSR_TXPKTRDY);
+@@ -451,18 +468,46 @@
+ 		return;
+ 	}
+ 
++	if (req && musb_j36_peripheral(musb) &&
++	    dma_channel_status(dma) == MUSB_DMA_STATUS_BUS_ABORT) {
++		struct dma_controller *controller = musb->dma_controller;
++
++		controller->channel_abort(dma);
++		controller->channel_release(dma);
++		musb_ep->dma = NULL;
++		musb_writew(epio, MUSB_TXCSR, MUSB_TXCSR_MODE |
++			    MUSB_TXCSR_FLUSHFIFO | MUSB_TXCSR_P_SENDSTALL);
++		musb_g_giveback(musb_ep, request, -EIO);
++		return;
++	}
++
+ 	if (req) {
+ 
+ 		trace_musb_req_tx(req);
+ 
+ 		if (dma && (csr & MUSB_TXCSR_DMAENAB)) {
+-			csr |= MUSB_TXCSR_P_WZC_BITS;
+-			csr &= ~(MUSB_TXCSR_DMAENAB | MUSB_TXCSR_P_UNDERRUN |
+-				 MUSB_TXCSR_TXPKTRDY | MUSB_TXCSR_AUTOSET);
+-			musb_writew(epio, MUSB_TXCSR, csr);
+-			/* Ensure writebuffer is empty. */
++			if (musb_j36_peripheral(musb)) {
++				/* A DMA interrupt means data reached the FIFO. Change
++				 * only the upper CSR byte while the host owns the
++				 * pending packet in the lower byte. Mode 1 must be
++				 * released after DMAENAB for the final TX interrupt.
++				 */
++				csr &= ~(MUSB_TXCSR_DMAENAB | MUSB_TXCSR_AUTOSET);
++				musb_writeb(epio, MUSB_TXCSR + 1, csr >> 8);
++				csr = musb_readw(epio, MUSB_TXCSR);
++				csr &= ~MUSB_TXCSR_DMAMODE;
++				musb_writeb(epio, MUSB_TXCSR + 1, csr >> 8);
++			} else {
++				csr |= MUSB_TXCSR_P_WZC_BITS;
++				csr &= ~(MUSB_TXCSR_DMAENAB | MUSB_TXCSR_P_UNDERRUN |
++					 MUSB_TXCSR_TXPKTRDY | MUSB_TXCSR_AUTOSET);
++				musb_writew(epio, MUSB_TXCSR, csr);
++			}
+ 			csr = musb_readw(epio, MUSB_TXCSR);
+-			request->actual += musb_ep->dma->actual_len;
++			request->actual += dma->actual_len;
++			if (musb_j36_peripheral(musb) &&
++			    (csr & (MUSB_TXCSR_TXPKTRDY | MUSB_TXCSR_FIFONOTEMPTY)))
++				return;
+ 			musb_dbg(musb, "TXCSR%d %04x, DMA off, len %zu, req %p",
+ 				epnum, csr, musb_ep->dma->actual_len, request);
+ 		}
+@@ -485,6 +530,8 @@
+ 			musb_writew(epio, MUSB_TXCSR, MUSB_TXCSR_MODE
+ 					| MUSB_TXCSR_TXPKTRDY);
+ 			request->zero = 0;
++			if (musb_j36_peripheral(musb))
++				return;
+ 		}
+ 
+ 		if (request->actual == request->length) {
+@@ -1051,7 +1098,10 @@
+ 	/* NOTE:  all the I/O code _should_ work fine without DMA, in case
+ 	 * for some reason you run out of channels here.
+ 	 */
+-	if (is_dma_capable() && musb->dma_controller) {
++	if (is_dma_capable() && musb->dma_controller &&
++	    (!musb_j36_peripheral(musb) ||
++	     (usb_endpoint_xfer_bulk(desc) && usb_endpoint_dir_in(desc) &&
++	      musb->g.speed == USB_SPEED_HIGH))) {
+ 		struct dma_controller	*c = musb->dma_controller;
+ 
+ 		musb_ep->dma = c->channel_alloc(c, hw_ep,
+@@ -1168,6 +1218,13 @@
+ 	musb_ep_select(musb->mregs, req->epnum);
+ 	if (req->tx) {
+ 		txstate(musb, req);
++	} else if (musb_j36_peripheral(musb)) {
++		/* The controller can ACK an OUT packet before the gadget
++		 * queues its buffer. Keep that CBW or data packet and consume
++		 * it now, even if the RX interrupt has already been serviced.
++		 */
++		if (musb_readw(epio, MUSB_RXCSR) & MUSB_RXCSR_RXPKTRDY)
++			rxstate(musb, req);
+ 	} else {
+ 		csr = musb_readw(epio, MUSB_RXCSR);
+ 		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;
+@@ -1631,12 +1688,163 @@
+ 	return usb_phy_set_power(musb->xceiv, mA);
+ }
+ 
++/*
++ * MT6592 uses the same D+/D- mux for BC1.2 and USB transfers.
++ * Keep BC1.2 off while a fixed peripheral owns the data lines.
++ */
++extern int j36_pmic_usb_source(int vbus, bool probe, bool data_session);
++extern int j36_usb_phy_vbus_present(struct phy *phy);
++
++static int musb_j36_vbus(struct musb *musb)
++{
++	int (*sample)(struct phy *);
++	int present;
++
++	sample = symbol_get(j36_usb_phy_vbus_present);
++	if (!sample)
++		return -ENODEV;
++	present = sample(musb->phy);
++	symbol_put(j36_usb_phy_vbus_present);
++	return present;
++}
++
++static int musb_j36_source(int vbus, bool probe, bool data_session)
++{
++	int (*classify)(int, bool, bool);
++	int ret;
++
++	/* Use the board's PMIC telemetry when it is present. */
++	classify = symbol_get(j36_pmic_usb_source);
++	if (!classify)
++		return -ENODEV;
++	ret = classify(vbus, probe, data_session);
++	symbol_put(j36_pmic_usb_source);
++	return ret;
++}
++
++static bool musb_j36_data_session(struct musb *musb)
++{
++	/* Link speed is established by a host bus reset. */
++	return musb->g.speed == USB_SPEED_FULL || musb->g.speed == USB_SPEED_HIGH;
++}
++
++static void musb_j36_pullup(struct musb *musb, bool enable)
++{
++	u8 power = musb_readb(musb->mregs, MUSB_POWER);
++	u8 mask = MUSB_POWER_SOFTCONN | MUSB_POWER_ENSUSPEND;
++	u8 next = power & ~mask;
++
++	/* Stock connects after identifying a host. The J36 can arm earlier,
++	 * so keep the PHY awake for the first reset on an idle cable. */
++	if (enable) {
++		next |= MUSB_POWER_SOFTCONN;
++		if (musb_j36_data_session(musb))
++			next |= MUSB_POWER_ENSUSPEND;
++	}
++	if (next != power)
++		musb_writeb(musb->mregs, MUSB_POWER, next);
++}
++
++#define J36_SOURCE_POLL_MS 100
++#define J36_RECONNECT_MS 150
++#define J36_ATTACH_POLLS 50
++#define J36_VBUS_LOSS_POLLS 3
++
++static void musb_j36_rearm(struct musb *musb)
++{
++	musb_j36_pullup(musb, false);
++	musb->j36_attach_polls = 0;
++	musb->j36_rearming = true;
++	musb->j36_reconnect_at = jiffies + msecs_to_jiffies(J36_RECONNECT_MS);
++}
++
++static void musb_j36_gadget_work(struct musb *musb)
++{
++	unsigned long flags;
++	bool requested, connect, data;
++	int vbus, ret;
++
++	ret = pm_runtime_resume_and_get(musb->controller);
++	if (ret < 0)
++		goto requeue;
++
++	/* The PHY only reads the analog monitor here. It never releases the
++	 * live B-session overrides. -ENODATA means GPIO15 is confirmed off. */
++	vbus = musb_j36_vbus(musb);
++	spin_lock_irqsave(&musb->lock, flags);
++	if (musb->j36_source_paused)
++		goto put;
++
++	requested = musb->softconnect && musb->gadget_driver;
++	data = requested && musb_j36_data_session(musb);
++	if (data && musb->j36_vbus_seen && vbus == 0) {
++		if (++musb->j36_vbus_misses >= J36_VBUS_LOSS_POLLS) {
++			musb_g_disconnect(musb);
++			data = false;
++		}
++	} else {
++		musb->j36_vbus_misses = 0;
++	}
++
++	/* Some boards give no usable VBUS indication. A fixed B-device with
++	 * its supply off can still offer its pull-up and wait for host RESET.
++	 * Once the monitor has seen power, follow physical unplug/replug. */
++	connect = requested && (vbus == 1 || vbus == -ENODATA ||
++				(vbus == 0 && (!musb->j36_vbus_seen || data)));
++	if (connect && !data && !musb->j36_rearming) {
++		if (vbus == 1 && !musb->j36_vbus_seen) {
++			musb_j36_rearm(musb);
++		} else if (++musb->j36_attach_polls >= J36_ATTACH_POLLS) {
++			dev_info_once(musb->controller,
++				      "waiting for host RESET: POWER=%02x DEVCTL=%02x external VBUS=%d\n",
++				      musb_readb(musb->mregs, MUSB_POWER),
++				      musb_readb(musb->mregs, MUSB_DEVCTL), vbus);
++			musb_j36_rearm(musb);
++		}
++	}
++	if (vbus == 1)
++		musb->j36_vbus_seen = true;
++	if (!connect && (musb_readb(musb->mregs, MUSB_POWER) & MUSB_POWER_SOFTCONN))
++		musb_j36_rearm(musb);
++	if (musb->j36_rearming) {
++		if (!connect || time_before(jiffies, musb->j36_reconnect_at)) {
++			connect = false;
++		} else {
++			musb->j36_rearming = false;
++			musb_start(musb);
++		}
++	}
++	musb_j36_pullup(musb, connect);
++
++	data = connect && musb_j36_data_session(musb);
++	spin_unlock_irqrestore(&musb->lock, flags);
++
++	musb_j36_source(vbus, false, data);
++	goto autosuspend;
++put:
++	spin_unlock_irqrestore(&musb->lock, flags);
++autosuspend:
++	pm_runtime_mark_last_busy(musb->controller);
++	pm_runtime_put_autosuspend(musb->controller);
++
++requeue:
++	spin_lock_irqsave(&musb->lock, flags);
++	if (musb->j36_source_monitor && !musb->j36_source_paused)
++		queue_delayed_work(system_freezable_wq, &musb->gadget_work,
++				   msecs_to_jiffies(J36_SOURCE_POLL_MS));
++	spin_unlock_irqrestore(&musb->lock, flags);
++}
++
+ static void musb_gadget_work(struct work_struct *work)
+ {
+ 	struct musb *musb;
+ 	unsigned long flags;
+ 
+ 	musb = container_of(work, struct musb, gadget_work.work);
++	if (musb_j36_peripheral(musb)) {
++		musb_j36_gadget_work(musb);
++		return;
++	}
+ 	pm_runtime_get_sync(musb->controller);
+ 	spin_lock_irqsave(&musb->lock, flags);
+ 	musb_pullup(musb, musb->softconnect);
+@@ -1658,7 +1866,19 @@
+ 	spin_lock_irqsave(&musb->lock, flags);
+ 	if (is_on != musb->softconnect) {
+ 		musb->softconnect = is_on;
+-		schedule_delayed_work(&musb->gadget_work, 0);
++		if (musb_j36_peripheral(musb)) {
++			if (!musb->j36_source_paused) {
++				/* Give the host a visible disconnect across gadget
++				 * rebinds, then let the worker make the attach edge. */
++				if (is_on)
++					musb_j36_rearm(musb);
++				else
++					musb_j36_pullup(musb, false);
++				mod_delayed_work(system_freezable_wq, &musb->gadget_work, 0);
++			}
++		} else {
++			schedule_delayed_work(&musb->gadget_work, 0);
++		}
+ 	}
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+@@ -1769,6 +1989,7 @@
+  */
+ int musb_gadget_setup(struct musb *musb)
+ {
++	unsigned long flags;
+ 	int status;
+ 
+ 	/* REVISIT minor race:  if (erroneously) setting up two
+@@ -1777,7 +1998,8 @@
+ 	 */
+ 
+ 	musb->g.ops = &musb_gadget_operations;
+-	musb->g.max_speed = USB_SPEED_HIGH;
++	musb->g.max_speed = musb->config->maximum_speed == USB_SPEED_FULL ?
++			    USB_SPEED_FULL : USB_SPEED_HIGH;
+ 	musb->g.speed = USB_SPEED_UNKNOWN;
+ 
+ 	MUSB_DEV_MODE(musb);
+@@ -1797,6 +2019,13 @@
+ 	if (status)
+ 		goto err;
+ 
++	if (musb_j36_peripheral(musb)) {
++		spin_lock_irqsave(&musb->lock, flags);
++		musb->j36_source_monitor = true;
++		queue_delayed_work(system_freezable_wq, &musb->gadget_work,
++				   msecs_to_jiffies(J36_SOURCE_POLL_MS));
++		spin_unlock_irqrestore(&musb->lock, flags);
++	}
+ 	return 0;
+ err:
+ 	musb->g.dev.parent = NULL;
+@@ -1806,11 +2035,21 @@
+ 
+ void musb_gadget_cleanup(struct musb *musb)
+ {
++	unsigned long flags;
++
+ 	if (musb->port_mode == MUSB_HOST)
+ 		return;
+ 
++	spin_lock_irqsave(&musb->lock, flags);
++	musb->j36_source_monitor = false;
++	musb->j36_source_paused = true;
++	spin_unlock_irqrestore(&musb->lock, flags);
+ 	cancel_delayed_work_sync(&musb->gadget_work);
+ 	usb_del_gadget_udc(&musb->g);
++	if (musb_j36_peripheral(musb)) {
++		cancel_delayed_work_sync(&musb->gadget_work);
++		musb_j36_source(-1, false, false);
++	}
+ }
+ 
+ /*
+@@ -1838,7 +2077,15 @@
+ 
+ 	pm_runtime_get_sync(musb->controller);
+ 
++	if (musb_j36_peripheral(musb)) {
++		spin_lock_irqsave(&musb->lock, flags);
++		musb->j36_source_paused = true;
++		spin_unlock_irqrestore(&musb->lock, flags);
++		cancel_delayed_work_sync(&musb->gadget_work);
++	}
+ 	musb->softconnect = 0;
++	musb->j36_rearming = false;
++	musb->j36_attach_polls = 0;
+ 	musb->gadget_driver = driver;
+ 
+ 	spin_lock_irqsave(&musb->lock, flags);
+@@ -1846,13 +2093,17 @@
+ 
+ 	if (musb->xceiv)
+ 		otg_set_peripheral(musb->xceiv->otg, &musb->g);
+-	else
++	else if (!musb_j36_peripheral(musb))
+ 		phy_set_mode(musb->phy, PHY_MODE_USB_DEVICE);
+ 
++	/* The J36 platform sets the fixed PHY role in sleepable context. */
+ 	musb_set_state(musb, OTG_STATE_B_IDLE);
++	if (musb_j36_peripheral(musb))
++		musb_start(musb);
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+-	musb_start(musb);
++	if (!musb_j36_peripheral(musb))
++		musb_start(musb);
+ 
+ 	/* REVISIT:  funcall to other code, which also
+ 	 * handles power budgeting ... this way also
+@@ -1861,6 +2112,13 @@
+ 	if (musb->xceiv && musb->xceiv->last_event == USB_EVENT_ID)
+ 		musb_platform_set_vbus(musb, 1);
+ 
++	if (musb_j36_peripheral(musb)) {
++		spin_lock_irqsave(&musb->lock, flags);
++		musb->j36_source_paused = false;
++		if (musb->j36_source_monitor)
++			queue_delayed_work(system_freezable_wq, &musb->gadget_work, 0);
++		spin_unlock_irqrestore(&musb->lock, flags);
++	}
+ 	pm_runtime_mark_last_busy(musb->controller);
+ 	pm_runtime_put_autosuspend(musb->controller);
+ 
+@@ -1881,6 +2139,13 @@
+ 	struct musb	*musb = gadget_to_musb(g);
+ 	unsigned long	flags;
+ 
++	if (musb_j36_peripheral(musb)) {
++		spin_lock_irqsave(&musb->lock, flags);
++		musb->softconnect = 0;
++		musb->j36_source_paused = true;
++		spin_unlock_irqrestore(&musb->lock, flags);
++		cancel_delayed_work_sync(&musb->gadget_work);
++	}
+ 	pm_runtime_get_sync(musb->controller);
+ 
+ 	/*
+@@ -1890,6 +2155,8 @@
+ 
+ 	spin_lock_irqsave(&musb->lock, flags);
+ 
++	if (musb_j36_peripheral(musb))
++		musb_j36_pullup(musb, false);
+ 	musb_hnp_stop(musb);
+ 
+ 	(void) musb_gadget_vbus_draw(&musb->g, 0);
+@@ -1899,7 +2166,7 @@
+ 
+ 	if (musb->xceiv)
+ 		otg_set_peripheral(musb->xceiv->otg, NULL);
+-	else
++	else if (!musb_j36_peripheral(musb))
+ 		phy_set_mode(musb->phy, PHY_MODE_INVALID);
+ 
+ 	musb->is_active = 0;
+@@ -1913,6 +2180,15 @@
+ 	 * that currently misbehaves.
+ 	 */
+ 	usb_gadget_set_state(g, USB_STATE_NOTATTACHED);
++	if (musb_j36_peripheral(musb)) {
++		spin_lock_irqsave(&musb->lock, flags);
++		if (musb->j36_source_monitor) {
++			musb->j36_source_paused = false;
++			queue_delayed_work(system_freezable_wq, &musb->gadget_work,
++					   msecs_to_jiffies(J36_SOURCE_POLL_MS));
++		}
++		spin_unlock_irqrestore(&musb->lock, flags);
++	}
+ 
+ 	/* Force check of devctl register for PM runtime */
+ 	pm_runtime_mark_last_busy(musb->controller);
+@@ -1990,8 +2266,19 @@
+ 
+ 	musb_dbg(musb, "musb_g_disconnect: devctl %02x", devctl);
+ 
+-	/* clear HR */
+-	musb_writeb(mregs, MUSB_DEVCTL, devctl & MUSB_DEVCTL_SESSION);
++	if (musb_j36_peripheral(musb)) {
++		/* Retire the old MAC session and present a fresh pull-up to the
++		 * next host. The gadget driver keeps its backing file open.
++		 */
++		musb_j36_rearm(musb);
++		musb_stop(musb);
++		musb->int_tx = musb->int_rx = 0;
++		musb->is_suspended = 0;
++		musb->j36_vbus_misses = 0;
++	} else {
++		/* clear HR */
++		musb_writeb(mregs, MUSB_DEVCTL, devctl & MUSB_DEVCTL_SESSION);
++	}
+ 
+ 	/* don't draw vbus until new b-default session */
+ 	(void) musb_gadget_vbus_draw(&musb->g, 0);
+@@ -2001,6 +2288,17 @@
+ 		spin_unlock(&musb->lock);
+ 		musb->gadget_driver->disconnect(&musb->g);
+ 		spin_lock(&musb->lock);
++	}
++
++	if (musb_j36_peripheral(musb)) {
++		MUSB_DEV_MODE(musb);
++		musb_set_state(musb, OTG_STATE_B_IDLE);
++		usb_gadget_set_state(&musb->g, USB_STATE_NOTATTACHED);
++		musb->is_active = 0;
++		if (musb->j36_source_monitor && !musb->j36_source_paused)
++			mod_delayed_work(system_freezable_wq, &musb->gadget_work,
++					 msecs_to_jiffies(J36_RECONNECT_MS));
++		return;
+ 	}
+ 
+ 	switch (musb_get_state(musb)) {

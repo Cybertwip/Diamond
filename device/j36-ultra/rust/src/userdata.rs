@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+use super::{attach_loop, check_power_transition, ext4_size_at, layout, mount_with_options, umount, MEDIA_MOUNT_FLAGS};
+use std::{fs, io::{self, Read, Write}, os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::Path, sync::{mpsc, Mutex}, thread, time::Duration};
+
+const MOUNT: &str = "/run/mixos-userdata";
+const START: u64 = 0x6a800000 / 512;
+const RESERVED_TAIL: u64 = 0x01500000; // stock BMTPOOL, at the end of eMMC USER
+static MOUNT_LOCK: Mutex<()> = Mutex::new(());
+static DISCOVERY: Mutex<u64> = Mutex::new(0);
+
+fn entry(file: &fs::File, sector: u64, index: usize, kind: u8) -> io::Result<(u64, u64)> {
+    let mut table = [0; 512];
+    file.read_exact_at(&mut table, sector * 512)?;
+    let offset = 446 + 16 * index;
+    if table[510..] != [0x55, 0xaa] || table[offset + 4] != kind {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unrecognized J36 eMMC partition table"));
+    }
+    let word = |at| u64::from(u32::from_le_bytes(table[at..at+4].try_into().unwrap()));
+    Ok((word(offset + 8), word(offset + 12)))
+}
+
+fn check_ext4(disk: &fs::File, offset: u64, limit: u64) -> io::Result<()> {
+    let (blocks, bytes) = ext4_size_at(disk, offset)?;
+    if blocks == 0 || blocks > limit / bytes {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("ext4 has {blocks} blocks of {bytes} bytes in a {limit}-byte extent")));
+    }
+    Ok(())
+}
+
+fn stock_extents(disk: &fs::File, capacity: u64) -> io::Result<[(u64, u64); 2]> {
+    let (first, _) = entry(disk, 0, 0, 5)?;
+    let second = first + entry(disk, first, 3, 5)?.0;
+    let (relative, sectors) = entry(disk, second, 0, 0x83)?;
+    let (cache, cache_blocks) = entry(disk, first, 2, 0x83)?;
+    let cache = first + cache;
+    if first != 0x400 || second != 0x20600 || second + relative != START ||
+        cache * 512 != 0x50000000 || cache + cache_blocks != START {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unrecognized J36 eMMC layout"));
+    }
+    // The scatter gives the size of the factory userdata allocation. Android
+    // can grow ext4 beyond that size. Bound the final EBR extent by the live
+    // disk and its reserved tail, even when EBR2 extends past end-of-disk.
+    let offset = START * 512;
+    let end = capacity.saturating_sub(RESERVED_TAIL);
+    Ok([(offset, (sectors * 512).min(end.saturating_sub(offset))),
+        (cache * 512, (cache_blocks * 512).min(end.saturating_sub(cache * 512)))])
+}
+
+fn sys_sectors(path: &Path) -> io::Result<u64> {
+    fs::read_to_string(path)?.trim().parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid block geometry"))
+}
+
+fn internal_emmc(path: &Path) -> bool {
+    let Some(digits) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix("mmcblk")) else { return false };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) &&
+        fs::read_to_string(path.join("device/type")).is_ok_and(|s| s.trim() == "MMC") &&
+        path.ancestors().any(|p| p.ends_with("11230000.mmc") ||
+            fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11230000")))
+}
+
+fn mount_userdata(block: &Path, dev: &Path, target: &str) -> io::Result<&'static str> {
+    let disk_path = fs::read_dir(block)?.filter_map(Result::ok)
+        .filter_map(|d| d.path().canonicalize().ok()).find(|p| internal_emmc(p))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "internal eMMC has not enumerated"))?;
+    let node = dev.join(disk_path.file_name().unwrap());
+    let disk = fs::File::open(&node)?;
+    let capacity = sys_sectors(&disk_path.join("size"))?.saturating_mul(512);
+    let mount = |device: &str| mount_with_options(device, target, "ext4", MEDIA_MOUNT_FLAGS | 8, Some("errors=remount-ro"));
+    let mut partitions = Vec::new();
+    for child in fs::read_dir(&disk_path)?.filter_map(Result::ok) {
+        let part = child.path();
+        if !part.join("partition").is_file() { continue; }
+        let path = dev.join(child.file_name());
+        let named = fs::read_to_string(part.join("uevent")).is_ok_and(|props| props.lines()
+            .filter_map(|line| line.strip_prefix("PARTNAME="))
+            .any(|v| v.eq_ignore_ascii_case("userdata") || v.eq_ignore_ascii_case("usrdata")));
+        let offset = sys_sectors(&part.join("start"))?.saturating_mul(512);
+        let bytes = sys_sectors(&part.join("size"))?.saturating_mul(512).min(capacity.saturating_sub(offset));
+        if named {
+            check_ext4(&fs::File::open(&path)?, 0, bytes)?;
+            mount(path.to_str().unwrap())?;
+            return Ok("userdata");
+        }
+        partitions.push((offset, bytes, path));
+    }
+    let extents = stock_extents(&disk, capacity)?;
+    let mut failures = Vec::new();
+    for ((offset, mut length), name) in extents.into_iter().zip(["userdata", "cache"]) {
+        for (start, _, _) in &partitions {
+            if *start > offset { length = length.min(*start - offset); }
+        }
+        let result = (|| {
+            if let Some((_, bytes, part)) = partitions.iter().find(|(start, _, p)| *start == offset && p.exists()) {
+                check_ext4(&fs::File::open(part)?, 0, length.min(*bytes))?;
+                return mount(part.to_str().unwrap());
+            }
+            check_ext4(&disk, offset, length)?;
+            let writable = fs::OpenOptions::new().read(true).write(true).open(&node)?;
+            let (path, _loop_fd) = attach_loop(&writable, Some((offset, length)))?;
+            mount(&path)
+        })();
+        match result {
+            Ok(()) => return Ok(name),
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    Err(io::Error::other(failures.join(", ")))
+}
+
+fn mounted() -> bool {
+    fs::metadata(MOUNT).ok().zip(fs::metadata("/run").ok()).is_some_and(|(a,b)| a.dev() != b.dev())
+}
+
+fn mount_preferences(import: bool, generation: u64) -> io::Result<()> {
+    let _guard = MOUNT_LOCK.lock().unwrap();
+    check_power_transition()?;
+    if generation != *DISCOVERY.lock().unwrap() { return Err(io::ErrorKind::Interrupted.into()); }
+    if !mounted() {
+        fs::create_dir_all(MOUNT)?;
+        let volume = mount_userdata(Path::new("/sys/class/block"), Path::new("/dev"), MOUNT)?;
+        let _ = fs::write("/run/mixos-preferences-volume", volume);
+        eprintln!("MixOS: settings mounted on internal {volume}");
+    }
+    let dir = Path::new(layout::PREFS);
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {},
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
+        Err(e) => return Err(e),
+    }
+    let metadata = dir.symlink_metadata()?;
+    if !metadata.is_dir() || metadata.uid() != 0 {
+        unmount();
+        return Err(io::Error::other("invalid preferences directory"));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let files = Path::new(layout::DEVICE_FILES);
+    if fs::DirBuilder::new().mode(0o755).create(files).is_ok() ||
+        fs::symlink_metadata(files).is_ok_and(|m| m.is_dir() && m.uid() == 0) {
+        if let Err(e) = fs::create_dir_all("/storage").and_then(|_| std::os::unix::fs::symlink(files, layout::DEVICE_CARD)) {
+            if e.kind() != io::ErrorKind::AlreadyExists { eprintln!("MixOS: device files: {e}"); }
+        }
+    }
+    if import && Path::new("/usb/mixos.marker").is_file() && !dir.join("migrated").try_exists()? {
+        migrate(dir)?;
+    }
+    let current = DISCOVERY.lock().unwrap();
+    if generation != *current { return Err(io::ErrorKind::Interrupted.into()); }
+    fs::write(layout::PREFS_READY, "1")?;
+    let _ = fs::remove_file(layout::PREFS_ERROR);
+    Ok(())
+}
+
+fn migrate(dir: &Path) -> io::Result<()> {
+    for (name, legacy) in [("settings", "mixos.settings"), ("wifi.conf", "mixos.wifi.conf"), ("usb-debug-enabled", "mixos.usb-debug")] {
+        let target = dir.join(name);
+        if target.try_exists()? { continue; }
+        let source = if Path::new("/usb/system").is_dir() { Path::new("/usb/config").join(name) } else { Path::new("/usb").join(legacy) };
+        let nofollow = if cfg!(target_arch = "arm") { 0x8000 } else { 0x20000 };
+        let file = match fs::OpenOptions::new().read(true).custom_flags(nofollow | 0x800).open(source) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if !file.metadata()?.is_file() { return Err(io::Error::other("invalid saved preferences")); }
+        let mut data = Vec::new();
+        file.take(65537).read_to_end(&mut data)?;
+        if data.len() > 65536 { return Err(io::Error::other("oversized saved preferences")); }
+        let tmp = dir.join(".migration-tmp");
+        if tmp.try_exists()? { fs::remove_file(&tmp)?; }
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        out.write_all(&data)?;
+        out.sync_all()?;
+        fs::rename(tmp, target)?;
+    }
+    fs::File::create(dir.join("migrated"))?.sync_all()?;
+    fs::File::open(dir)?.sync_all()
+}
+
+pub struct Retry { _stop: mpsc::Sender<()> }
+
+// The first eMMC probe can take as long as the controller's I/O timeout.
+// Let the Dashboard render and stage edits while the same worker retries.
+pub fn prepare(import: bool) -> Option<Retry> {
+    if !Path::new(layout::DASHBOARD).is_file() { return None; }
+    // A flash-only probe may still hold the mount while the microSD appears.
+    // Only the current probe may publish readiness after settings migration.
+    let generation = {
+        let mut current = DISCOVERY.lock().unwrap();
+        *current += 1;
+        let _ = fs::remove_file(layout::PREFS_READY);
+        *current
+    };
+    let (stop, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut last = String::new();
+        loop {
+            if rx.try_recv() != Err(mpsc::TryRecvError::Empty) { break; }
+            match mount_preferences(import, generation) {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
+                Err(e) => {
+                    let current = DISCOVERY.lock().unwrap();
+                    if generation != *current { break; }
+                    let message = e.to_string();
+                    if message != last {
+                        eprintln!("MixOS: internal preferences: {message}");
+                        let _ = fs::write(layout::PREFS_ERROR, &message);
+                        last = message;
+                    }
+                }
+            }
+            if rx.recv_timeout(Duration::from_secs(3)) != Err(mpsc::RecvTimeoutError::Timeout) { break; }
+        }
+    });
+    Some(Retry { _stop: stop })
+}
+
+fn unmount() -> bool {
+    let _ = fs::remove_file(layout::PREFS_READY);
+    !mounted() || unsafe { umount(b"/run/mixos-userdata\0".as_ptr().cast()) == 0 }
+}
+
+pub fn close() -> bool {
+    let _guard = MOUNT_LOCK.lock().unwrap();
+    *DISCOVERY.lock().unwrap() += 1;
+    unmount()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{ffi::CString, os::unix::fs::symlink, process::Command};
+
+    // Run under unshare -m as root in the build VM. All writes go to a newly
+    // created sparse regular file; only its bounded, autoclear loop is mounted.
+    #[test]
+    #[ignore = "requires a private Linux mount namespace and loop devices"]
+    fn expanded_userdata_and_cache_survive_remount() {
+        let root = std::env::temp_dir().join(format!("mixos-emmc-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let block = root.join("sys");
+        let dev = root.join("dev");
+        let dest = root.join("mounted");
+        let platform = root.join("platform/controller");
+        let disk = platform.join("mmc/card/block/mmcblk1");
+        for path in [&block, &dev, &dest, &disk.join("device")] { fs::create_dir_all(path).unwrap(); }
+        symlink("/sys/firmware/devicetree/base/mmc@11230000", platform.join("of_node")).unwrap();
+        symlink(&disk, block.join("mmcblk1")).unwrap();
+        fs::write(disk.join("device/type"), "MMC\n").unwrap();
+        let size = 0xe9000000u64;
+        fs::write(disk.join("size"), format!("{}", size/512)).unwrap();
+        let path = dev.join("mmcblk1");
+        let image = fs::File::create_new(&path).unwrap();
+        image.set_len(size).unwrap();
+        for (offset, blocks) in [(START*512, "425984"), (0x50000000, "8192")] {
+            assert!(Command::new("mke2fs").args(["-q","-F","-t","ext4","-b","4096","-E"])
+                .arg(format!("offset={offset},nodiscard")).arg(&path).arg(blocks).status().unwrap().success());
+        }
+        for (sector, entries) in [(0, vec![(0,5,0x400,0xffffffffu32)]),
+            (0x400, vec![(2,0x83,0x27fc00,0xd4000),(3,5,0x20200,0xffffffff)]),
+            (0x20600, vec![(0,0x83,0x333a00,0xffcac3ff)])] {
+            let mut table = [0u8; 512];
+            for (index, kind, start, count) in entries {
+                let at = 446 + index*16;
+                table[at+4] = kind;
+                table[at+8..at+12].copy_from_slice(&(start as u32).to_le_bytes());
+                table[at+12..at+16].copy_from_slice(&count.to_le_bytes());
+            }
+            table[510..].copy_from_slice(&[0x55,0xaa]);
+            image.write_all_at(&table, sector*512).unwrap();
+        }
+        let target = dest.to_str().unwrap();
+        let c_target = CString::new(target).unwrap();
+        for volume in ["expanded-userdata","internal-cache"] {
+            mount_userdata(&block, &dev, target).unwrap();
+            let pref = dest.join("mixos/settings");
+            assert!(!pref.exists(), "expected a different filesystem");
+            fs::create_dir(dest.join("mixos")).unwrap();
+            fs::write(&pref, volume).unwrap();
+            assert_eq!(unsafe { umount(c_target.as_ptr()) }, 0);
+            mount_userdata(&block, &dev, target).unwrap();
+            assert_eq!(fs::read_to_string(&pref).unwrap(), volume);
+            assert_eq!(unsafe { umount(c_target.as_ptr()) }, 0);
+            // An impossible block count must never result in a userdata mount.
+            image.write_all_at(&u32::MAX.to_le_bytes(), START*512 + 1024 + 4).unwrap();
+        }
+        fs::write(disk.join("device/type"), "SD").unwrap();
+        assert!(mount_userdata(&block, &dev, target).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

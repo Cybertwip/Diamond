@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#![deny(warnings)]
+
+pub mod boot_splash;
+pub mod font;
+
+pub mod localization;
+pub mod layout;
+pub mod usb;
+pub mod virtua;
+
+pub const WIFI_REQUEST: &str = "/wifi-request";
+pub const USB_HOST_STATUS: &str = "/usb-host-status";
+pub const USB_PC_STATUS: &str = "/usb-pc-status";

@@ -1,0 +1,75 @@
+# MixOS — J36 Ultra
+
+MixOS is a compact Linux-based gaming operating system for the MediaTek MT6592
+J36 Ultra (ARMv7). Linux supplies the board drivers. A small, static Rust init
+process starts removable storage and launches the Rust 3D dashboard directly
+from a USB pendrive, USB HDD/SSD or microSD card.
+
+## Build
+
+On macOS install Multipass. The builder reuses its default Linux VM; set
+`J36_VM` to select an existing VM by name if needed.
+On Linux, install the kernel build dependencies listed in
+`device/j36-ultra/build-in-vm.sh`. For the complete image, install Rust with
+rustup in the Linux build environment, using the minimal profile.
+
+```sh
+make kernel       # ARMv7 Linux zImage, board DTB and kernel configuration
+make              # kernel + LK + boot image + USB/SD dashboard image
+make mali         # compatibility alias for the same accelerated release
+make tools        # build the five migrated Go host tools
+make firmware     # compile the local MVIIFlash source
+make lk           # compile the Microsoft MVII LK port with Rust and faceted diamond splash
+LK_HEADLESS=1 make lk # optional UART-only diagnostic loader
+```
+
+Release images are published under `build/package/`:
+
+| File | Purpose |
+| --- | --- |
+| `j36-ultra/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
+| `j36-ultra/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
+| `mixos/mixos-usb.img` | ext4 SD image with animated dashboard, audio cues, Wi-Fi and Lima GLES2 |
+
+Kernel components and `SHA256SUMS` remain in `build/stage/j36-ultra/artifacts/`, and optional LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing all three images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
+
+The single release media image contains the minimal ARMhf networking and Lima graphics runtimes, plus original dashboard audio cues. The native ext4 filesystem organizes executables in `system/bin/`, graphics in `system/gpu/`, audio in `system/assets/audio/`, settings in `config/`, the private FAT32 backing image in `storage/`, and games in `games/`. Only the separate FAT32 image is exported over USB. Previously generated diagnostic images are archived under `build/stage/legacy-j36-ultra.*`.
+Raw USB disks expand automatically after the first dashboard frame. On microSD, expansion is deferred until the first PC transfer session that needs a new share, so Standard mode starts without large storage writes. Expansion runs in 256 MiB steps, records progress and resumes from the actual filesystem size after an interruption. Existing completed shares bypass expansion. Failed attempts can be retried explicitly.
+The dashboard opens to Home in both USB modes, with animated focus, page transitions and controller-navigable Games, Media, Browser, Storage and Settings icon menus (Wi-Fi is under Settings), with a perspective-projected game carousel, compact status bar and CPU or Mali GLES2 rendering. On first use (or after losing the clock), date/time setup in UTC is required before entering the menus or launching a game. Text entry for secure Wi-Fi automatically opens a QWERTY keyboard with Shift, numbers, symbols, space and delete. Audio output supports automatic routing when Linux exposes a headphone insertion switch. The J36 input driver accepts an optional `j36,headphone-detect-pad` property on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. It debounces the already configured input without driving it. The actual J36 jack wiring is pending verification; manual speaker/headphone selection remains available. Input is read from nonblocking evdev descriptors; settings, audio, power polling and media discovery run in independent workers. Add
+executable, statically linked ARMv7 Linux games to the public USB share's `games/` directory.
+Select with the D-pad, launch with A or Start, and return to the library when
+the game exits.
+
+## USB connection to macOS or Windows
+
+MixOS keeps its native ext4 filesystem private. Fresh installations boot into Standard mode. Select PC in Settings > Storage Mode to prepare and export the public FAT32 disk image, `storage/share.img`. The Storage card reports CONNECTED when the PC configures the USB gadget. The export stays available across cable reconnections. Standard mounts the public Library locally and detects drives connected through an OTG host adapter. The Library contains `games/`, `media/` and `downloads/`. See the [PC transfer instructions](device/j36-ultra/README.md#pc-transfer-mode).
+
+Tap Power to blank the screen and pause the game. Tap Power again to resume. Hold Power for one second to open the shutdown, reboot and suspend menu. Hardware suspend-to-RAM and PC charging/enumeration require device testing.
+
+If the handheld repeatedly loses power during startup, use a charged fitted battery and disconnect OTG accessories. Essential PMIC initialization begins independently of the first dashboard frame, with a bounded initial telemetry wait. Optional GPU/Wi-Fi probes are deferred if telemetry is unavailable. Automatic PC export waits for the optional hardware stage and retries transient connection failures in the background. For further isolation, the archived `boot-novbus.img` supports microSD boot without sourcing OTG power or starting Wi-Fi or Mali. PMIC initialization precedes optional services. Red indicates charging or an unconfirmed battery state in the Dashboard, and blue requires a confirmed Full status.
+
+A USB wake after shutdown or a crash opens the charging screen in LK. Restart boots directly into MixOS. A power-button start opens MixOS on battery or with DC attached. A short Power press wakes the parked display. To start from the charging screen, release Power and hold it for two seconds. A confirmed charge below 15% keeps the device charging. Charging and boot reason detection require physical validation. See the device README for BOOTIMG recovery.
+
+## Install on the J36 Ultra
+
+1. Run `make` (or its compatibility alias `make mali`) for the accelerated release,
+   then run `make tools` to build the host flasher.
+2. [Copy the dashboard files onto an existing ext4 USB or SD volume](device/j36-ultra/README.md#prepare-the-usb-without-flashing-it).
+   Extract the files from the selected media image and copy them to the root of
+   the volume. No media image flashing is required; existing games can remain.
+   Alternatively, [flash the image to USB or SD](device/j36-ultra/README.md#flash-the-usb-image-with-automatic-expansion)
+   and let MixOS expand it during USB boot or initial SD transfer setup.
+3. [Back up and flash BOOTIMG on the handheld](device/j36-ultra/README.md#flash-the-j36-ultra).
+   Use `mvii-flash` with the bundled MVIIFlash payload and the verified stock
+   BOOTIMG offset. Then [install the Microsoft MVII LK port](device/j36-ultra/README.md#microsoft-mvii-lk-port) in the verified UBOOT slot.
+4. Disconnect the flashing cable, insert the prepared microSD card, and power on the J36 Ultra.
+
+See [host tools](tools/README.md) for the utility source and firmware details.
+The earlier Mali build passed ARM dynamic-loader dependency checks under QEMU and was confirmed on hardware; the revised dashboard, USB recovery and power controls still require physical validation. See the device README for build
+dependencies and GPU bring-up.
+
+## Credits and licensing
+
+See [LICENSES.md](LICENSES.md) and [device/j36-ultra/LICENSE](device/j36-ultra/LICENSE).
+The J36 port uses Linux, Rust, musl and vendored MVII board data, with their
+respective licenses and attribution.
