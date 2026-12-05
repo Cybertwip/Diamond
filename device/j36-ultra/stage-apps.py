@@ -57,7 +57,7 @@ shutil.copytree(board / "browser-profile", browser_root / "mixos-profile")
 chrome = browser_root / "browser"
 keyboard = chrome / "mixos-keyboard"
 keyboard.mkdir()
-for name in ("focus.js","overlay.xul"):
+for name in ("focus.js","youtube.js","overlay.xul"):
     shutil.copy2(board / "browser-keyboard" / name, keyboard / name)
 with (chrome / "chrome.manifest").open("a") as manifest:
     manifest.write("\ncontent mixoskeyboard mixos-keyboard/\n"
