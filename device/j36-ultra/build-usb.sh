@@ -57,19 +57,33 @@ apps="$stage/usb/system/apps"
 game_debs="$WORK/armhf-game-debs"
 game_libs="$stage/game-libs"
 mkdir -p "$game_debs" "$game_libs"
-for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0; do
+for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:libnssckbi.so; do
     package=${dependency%%:*}
     [[ -e "$SYSROOT/usr/lib/arm-linux-gnueabihf/${dependency#*:}" ]] && continue
     version=$(apt-cache -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
         -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" policy "$package:armhf" | awk '/Candidate:/ { print $2 }')
     archive="$game_debs/${package}_${version}_armhf.deb"
     if [[ ! -f "$archive" ]]; then
-        (cd "$game_debs" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
-            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download "$package:armhf=$version")
+        mkdir -p "$stage/debs/$package"
+        (cd "$stage/debs/$package" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download "$package:armhf=$version" &&
+            mv ./*.deb "$archive")
     fi
     dpkg-deb -x "$archive" "$game_libs"
 done
-python3 "$ROOT/stage-apps.py" "$SYSROOT" "$ROOT/../../software/palemoon" "$apps" "$game_libs"
+browser="$SYSROOT/usr/lib/firefox-esr"
+if [[ ! -x "$browser/firefox-esr" ]]; then
+    apt_options=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt"
+        -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
+    version=$(apt-cache "${apt_options[@]}" policy firefox-esr:armhf | awk '/Candidate:/ { print $2 }')
+    cache="$WORK/armhf-browser-debs/$version"
+    mkdir -p "$cache/partial"
+    apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
+        "${apt_options[@]}" -o Dir::Cache::archives="$cache" install "firefox-esr:armhf=$version"
+    for archive in "$cache"/*.deb; do dpkg-deb -x "$archive" "$game_libs"; done
+    browser="$game_libs/usr/lib/firefox-esr"
+fi
+python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
 music_headers="$SYSROOT"
 if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then
     music_headers="$WORK/armhf-music-dev"

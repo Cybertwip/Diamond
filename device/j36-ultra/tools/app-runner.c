@@ -44,6 +44,7 @@ static bool music_controls, media_paused;
 static uint64_t controls_until;
 static bool keyboard_open;
 static Window browser_window, browser_focus;
+static const char *browser_dir;
 static unsigned keyboard_top, browser_width, browser_height;
 
 static bool read_exact_at(int fd, void *data, size_t size, off_t offset)
@@ -189,10 +190,17 @@ static bool open_scanout(struct scanout *out, unsigned width, unsigned height) {
     return valid;
 }
 
-static bool present_frame(int fb, const char *pixels, size_t stride,
+static bool present_frame(int fb, char *mapped, const char *pixels, size_t stride,
                           const struct fb_var_screeninfo *var, const struct fb_fix_screeninfo *fix) {
     size_t row = (size_t)var->xres * 4;
     off_t base = (off_t)var->yoffset*fix->line_length+(off_t)var->xoffset*4;
+    if (mapped) {
+        if (fix->line_length == row && stride == row)
+            memcpy(mapped + base, pixels, row * var->yres);
+        else for (unsigned y=0; y<var->yres; ++y)
+            memcpy(mapped + base + (size_t)y*fix->line_length, pixels + (size_t)y*stride, row);
+        return true;
+    }
     if (fix->line_length == row && stride == row)
         return write_pixels(fb, pixels, row * var->yres, base);
     for (unsigned y=0; y<var->yres; ++y)
@@ -226,13 +234,42 @@ static int copy_file(const char *source, const char *target) {
     errno = error;
     return result;
 }
+// dhcpcd atomically replaces /etc/resolv.conf on each lease. Keep the host
+// directory open in the parent so a browser started before DHCP sees renewals.
+static void refresh_resolver(int directory, const char *target) {
+    if (directory < 0) return;
+    int source = openat(directory,"resolv.conf",O_RDONLY|O_CLOEXEC);
+    if (source < 0) {
+        if (errno == ENOENT) unlink(target);
+        return;
+    }
+    char data[4096], previous[sizeof data];
+    ssize_t size = read(source,data,sizeof data);
+    close(source);
+    if (size <= 0 || size == (ssize_t)sizeof data) return;
+    int old = open(target,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (old >= 0) {
+        ssize_t n = read(old,previous,sizeof previous);
+        close(old);
+        if (n == size && !memcmp(previous,data,(size_t)size)) return;
+    }
+    const char *next = "/tmp/.resolv.conf.new";
+    int fd = open(next,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0644);
+    if (fd < 0) return;
+    bool complete = write(fd,data,(size_t)size) == size;
+    close(fd);
+    if (!complete || rename(next,target) < 0) unlink(next);
+}
 static int enter_runtime(bool browser, bool debug_app, int media_fd, const char *media_path) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
+        browser_dir = access(ROOT "/opt/firefox/firefox-esr",X_OK)==0 ? "/opt/firefox" : "/opt/palemoon";
+        char profile[128];
+        snprintf(profile,sizeof profile,ROOT "%s/mixos-profile",browser_dir);
         if (bind_path("/opt/mixos/volumes", ROOT "/volumes", MS_REC)<0 ||
-            bind_path("/opt/mixos/browser-profile", ROOT "/opt/palemoon/mixos-profile", 0)<0 ||
-            mount(NULL, ROOT "/opt/palemoon/mixos-profile", NULL,
+            bind_path("/opt/mixos/browser-profile", profile, 0)<0 ||
+            mount(NULL, profile, NULL,
                   MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)<0) return -1;
         if (umount2("/share", MNT_DETACH)<0 && errno!=EINVAL && errno!=ENOENT) return -1;
     }
@@ -291,11 +328,9 @@ static int enter_runtime(bool browser, bool debug_app, int media_fd, const char 
             if (mkdir(ROOT "/tmp/media",0755)<0) return -1;
             snprintf(source,sizeof source,"/proc/self/fd/%d",media_fd);
             if (snprintf(target,sizeof target,ROOT "%s",media_path) >= (int)sizeof target) { errno=ENAMETOOLONG; return -1; }
-            int dest = open(target,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0400);
-            if (dest < 0) return -1;
-            close(dest);
-            if (bind_path(source,target,0)<0 || mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
-            close(media_fd);
+            /* An O_TMPFILE inode has no mountable dentry. The player opens
+             * its own read-only descriptor through this extension-bearing name. */
+            if (symlink(source,target)<0) return -1;
         } else {
             if (bind_path("/share",ROOT "/share",0)<0) return -1;
             if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
@@ -306,7 +341,7 @@ static int enter_runtime(bool browser, bool debug_app, int media_fd, const char 
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? "/opt/palemoon" : debug_app ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : debug_app ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -748,7 +783,9 @@ static bool media_window_ready(Display *display, Window root) {
 
 static int prepare_browser(void) {
     const char *home="/tmp/home";
-    setenv("LD_LIBRARY_PATH","/opt/palemoon:/lib/arm-linux-gnueabihf",1);
+    setenv("LD_LIBRARY_PATH",!strcmp(browser_dir,"/opt/firefox") ? "/opt/firefox:/lib/arm-linux-gnueabihf" : "/opt/palemoon:/lib/arm-linux-gnueabihf",1);
+    setenv("GDK_BACKEND","x11",1);
+    setenv("GSETTINGS_BACKEND","memory",1);
     setenv("PATH","/opt/palemoon:/usr/bin:/bin",1);
     setenv("XDG_CONFIG_HOME",home,1);
     setenv("XDG_CACHE_HOME",home,1);
@@ -765,7 +802,8 @@ int main(int argc,char **argv) {
     int media_fd = -1;
     char snapshot[PATH_MAX];
     if (!browser && !debug_app) {
-        if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") || strncmp(argv[2],"/share/media/",13)) return 2;
+        if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
+            (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17))) return 2;
         if (argc == 4) {
             char *end;
             long number = strtol(argv[3],&end,10);
@@ -774,7 +812,11 @@ int main(int argc,char **argv) {
             if (*end || number < 3 || number > INT_MAX || fstat(number,&st) || !S_ISREG(st.st_mode) ||
                 !*name || !strcmp(name,".") || !strcmp(name,"..") ||
                 snprintf(snapshot,sizeof snapshot,"/tmp/media/%s",name) >= (int)sizeof snapshot) return 2;
-            media_fd = (int)number;
+            char source[64];
+            snprintf(source,sizeof source,"/proc/self/fd/%ld",number);
+            media_fd = open(source,O_RDONLY|O_CLOEXEC);
+            close((int)number);
+            if (media_fd < 0) { perror("Open media snapshot"); return 1; }
         }
     }
     /* Prefer retiring this foreground workload under memory pressure. */
@@ -798,6 +840,7 @@ int main(int argc,char **argv) {
     }
     struct InputDevice inputs[32];
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int resolver_directory = browser ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
     if(enter_runtime(browser, debug_app, media_fd, snapshot)<0) { perror("MixOS app environment"); return 1; }
@@ -891,9 +934,15 @@ int main(int argc,char **argv) {
             fexecve(program,argv+2,environ);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
+            if (!strcmp(browser_dir,"/opt/firefox")) {
+                fprintf(stderr,"Launching Firefox ESR as uid %lu\n",(unsigned long)getuid());
+                execl("./firefox-esr","firefox-esr","--no-remote","--profile","/tmp/home/profile","about:blank",(char*)NULL);
+                perror("Firefox launch"); _exit(127);
+            }
             fprintf(stderr,"Launching Pale Moon as uid %lu\n",(unsigned long)getuid());
             execl("/opt/palemoon/palemoon","/opt/palemoon/palemoon","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
         } else {
+            if (media_fd >= 0 && fcntl(media_fd,F_SETFD,0)<0) { perror("Pass media snapshot"); _exit(126); }
             const char *ext=strrchr(argv[2],'.');
             bool image=ext && (!strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".png") || !strcasecmp(ext,".bmp") || !strcasecmp(ext,".webp"));
             if(image) execl("/usr/bin/ffplay","ffplay","-fs","-loglevel","error","-loop","0",argv[2],(char*)NULL);
@@ -907,7 +956,7 @@ int main(int argc,char **argv) {
                 if (music_controls)
                     execl("/tmp/mixos-music","mixos-music",argv[2],width,height,(char*)NULL);
                 execl("/usr/bin/ffplay","ffplay","-noborder","-left","0","-top","0",
-                      "-x",width,"-y",height,"-vf",filter,"-sync","audio","-framedrop","-threads","2","-filter_threads","1",
+                      "-x",width,"-y",height,"-vf",filter,"-sync","video","-noframedrop","-threads","2","-filter_threads","1",
                       "-af","aresample=48000,volume=6dB,alimiter=limit=0.96:level=0",
                       "-loglevel","warning","-autoexit",argv[2],(char*)NULL);
             }
@@ -925,13 +974,27 @@ int main(int argc,char **argv) {
     sigemptyset(&resume_action.sa_mask);
     sigaction(SIGCONT,&resume_action,NULL);
     bool fitted=false;
+    // The J36 simplefb mmap is write-combined scanout memory. Keep a single
+    // mapping for the foreground process and retain pwrite for other layouts.
+    uint64_t visible_end = ((uint64_t)var.yoffset + var.yres - 1) * fix.line_length
+                         + ((uint64_t)var.xoffset + var.xres) * 4;
+    char *mapped = NULL;
+    if (visible_end <= fix.smem_len) {
+        void *memory = mmap(NULL, (size_t)visible_end, PROT_WRITE, MAP_SHARED, fb, 0);
+        if (memory != MAP_FAILED) mapped = memory;
+    }
     uint64_t next_window_check = 0;
+    uint64_t next_resolver_check = 0;
     int result=1,status;
     if(app<0) perror("Application fork");
     struct timespec previous_time;
     clock_gettime(CLOCK_MONOTONIC, &previous_time);
     unsigned input_frames = 0;
     if(app>0) for(;;) {
+        if (resolver_directory >= 0 && monotonic_ms() >= next_resolver_check) {
+            refresh_resolver(resolver_directory,"/tmp/resolv.conf");
+            next_resolver_check = monotonic_ms() + 1000;
+        }
         if (input_frames++ % 15 == 0)
             count = refresh_inputs(input_directory, gamepads, inputs, count);
         struct timespec now;
@@ -999,18 +1062,18 @@ int main(int argc,char **argv) {
                 for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
         } else if (!debug_app) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
-        if (scan.pixels && !browser && !show_buttons && (volume_level<0 || monotonic_ms()>=volume_until)) {
-            if (!present_frame(fb,scan.pixels,scan.stride,&var,&fix)) {
-                perror("Media framebuffer write"); terminate_child(app,SIGTERM); break;
-            }
-            heartbeat(&last_heartbeat);
-            usleep(16000);
-            continue;
-        }
         XImage *image=overlay;
         if (image && image->bits_per_pixel == 32 && image->bytes_per_line >= (int)var.xres*4) {
-            for (unsigned y=0; y<var.yres; ++y)
+            // SDL can update the Xvfb pixmap while it is being copied. Hold
+            // the server only for the RAM copy, then let decoding continue.
+            XGrabServer(display);
+            XSync(display,False);
+            if ((size_t)image->bytes_per_line == scan.stride && scan.stride == (size_t)var.xres*4)
+                memcpy(image->data,scan.pixels,scan.stride*var.yres);
+            else for (unsigned y=0; y<var.yres; ++y)
                 memcpy(image->data+(size_t)y*image->bytes_per_line,scan.pixels+(size_t)y*scan.stride,(size_t)var.xres*4);
+            XUngrabServer(display);
+            XFlush(display);
         } else {
             image=XGetImage(display,root,0,0,var.xres,var.yres,AllPlanes,ZPixmap);
         }
@@ -1026,16 +1089,18 @@ int main(int argc,char **argv) {
                 if (show_buttons) media_buttons(image);
                 draw_keyboard(image);
                 draw_volume(image);
-                if (present_frame(fb, image->data, (size_t)image->bytes_per_line, &var, &fix)) heartbeat(&last_heartbeat);
+                if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) heartbeat(&last_heartbeat);
             }
             if (image != overlay) XDestroyImage(image);
         }
-        usleep(browser ? 40000 : 33000);
+        usleep(browser ? 40000 : debug_app ? 16000 : 25000);
     }
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);
+    if (resolver_directory >= 0) close(resolver_directory);
     if(overlay) XDestroyImage(overlay);
+    if(mapped) munmap(mapped,(size_t)visible_end);
     if(scan.pixels) munmap(scan.mapping,scan.length);
     if(server>0) { XCloseDisplay(display); terminate_child(server,SIGTERM); }
     return result;

@@ -25,7 +25,7 @@ else
     archive="$(mktemp "$work/mixos-source.XXXXXX")"
     trap 'rm -f "$archive"' EXIT
     COPYFILE_DISABLE=1 tar --no-xattrs --no-acls --no-fflags --no-mac-metadata \
-        --exclude=device/j36-ultra/rust/target -czf "$archive" build-j36-ultra-dtb.sh device/j36-ultra software/palemoon
+        --exclude=device/j36-ultra/rust/target -czf "$archive" build-j36-ultra-dtb.sh device/j36-ultra
     multipass transfer "$archive" "$vm:/tmp/mixos-source.tar.gz"
     multipass exec "$vm" -- mkdir -p /home/ubuntu/mixos-j36
     multipass exec "$vm" -- tar -xzf /tmp/mixos-source.tar.gz -C /home/ubuntu/mixos-j36

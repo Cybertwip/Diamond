@@ -11,3 +11,12 @@ user_pref("browser.search.jarURIs", "chrome://mixoskeyboard/content/searchplugin
 user_pref("browser.download.useDownloadDir", true);
 user_pref("browser.download.folderList", 2);
 user_pref("browser.download.dir", "/downloads");
+// Composite on Xvfb's software surface. Limit content processes on the handheld.
+user_pref("gfx.webrender.software", true);
+user_pref("layers.acceleration.force-enabled", false);
+user_pref("dom.ipc.processCount", 1);
+user_pref("dom.ipc.processCount.webIsolated", 1);
+user_pref("browser.startup.page", 0);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.download.dir", "/downloads");

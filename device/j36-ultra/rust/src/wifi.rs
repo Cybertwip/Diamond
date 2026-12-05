@@ -284,7 +284,7 @@ fn prepare_runtime() -> io::Result<()> {
     fs::write("/etc/nsswitch.conf", "hosts: files dns\n")?;
     fs::write("/etc/hosts", "127.0.0.1 localhost\n")?;
     // No distribution configuration or shell is present in the initramfs.
-    fs::write(DHCP_CONFIG, "clientid\nnoipv6\nnoipv4ll\noption domain_name_servers\noption classless_static_routes\nrequire dhcp_server_identifier\n")?;
+    fs::write(DHCP_CONFIG, "clientid\nnoipv6\nnoipv4ll\noption routers\noption domain_name_servers\noption classless_static_routes\nrequire dhcp_server_identifier\n")?;
     clear_lease();
     Ok(())
 }

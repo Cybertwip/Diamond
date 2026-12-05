@@ -60,10 +60,10 @@ def ports():
 
 
 @contextmanager
-def serial_transport(port):
+def serial_transport(port, io_timeout=3):
     if os.name == "nt":
         import serial
-        with serial.Serial(port, 115200, timeout=3, write_timeout=3) as channel:
+        with serial.Serial(port, 115200, timeout=io_timeout, write_timeout=io_timeout) as channel:
             channel.reset_input_buffer()
             yield channel.read, channel.write
         return
@@ -75,11 +75,11 @@ def serial_transport(port):
         saved = termios.tcgetattr(fd)
         tty.setraw(fd)
         def read(count):
-            if not select.select([fd], [], [], 3)[0]:
+            if not select.select([fd], [], [], io_timeout)[0]:
                 raise TimeoutError("Bridge response timed out")
             return os.read(fd, count)
         def write(data):
-            if not select.select([], [fd], [], 3)[1]:
+            if not select.select([], [fd], [], io_timeout)[1]:
                 raise TimeoutError("Bridge write timed out")
             return os.write(fd, data)
         try:
@@ -110,7 +110,7 @@ class PortBusy(OSError):
 
 
 @contextmanager
-def connection(port, timeout=5):
+def connection(port, timeout=5, io_timeout=3):
     # Every process sharing a CDC stream must finish its frame before another
     # can begin authentication or a transfer. Followers release each poll.
     with port_record(port).with_suffix(".lock").open("a+b") as lock:
@@ -135,7 +135,7 @@ def connection(port, timeout=5):
                 if time.monotonic()>=deadline:
                     raise PortBusy("MixOS debug port is busy") from None
                 time.sleep(.05)
-        with serial_transport(port) as channel:
+        with serial_transport(port, io_timeout) as channel:
             yield channel
 
 
@@ -348,7 +348,7 @@ def reply_command(channel, command, limit=8192):
     return exact(channel,count)
 
 
-def upload(channel, command, source, remote):
+def upload(channel, command, source, remote, advance=None):
     with source.open("rb") as file:
         remaining=os.fstat(file.fileno()).st_size
         send_command(channel,f"{command} {remaining} {remote}")
@@ -362,6 +362,8 @@ def upload(channel, command, source, remote):
             write_all(channel,data)
             crc=zlib.crc32(data,crc)
             remaining-=len(data)
+            if advance:
+                advance(len(data))
         write_all(channel,struct.pack("!I",crc))
         if transfer_header(channel,b"OK")!=0:
             raise OSError("Unexpected upload acknowledgement")
@@ -410,15 +412,32 @@ def operation(channel, name, args, capabilities, entry=None):
         tree=directory_tree(source)
         if package and (entry,False) not in tree:
             raise CommandError("--exec must name a regular file relative to the package root")
-        reply_command(channel,("BEGIN " if package else "MKDIR ")+remote)
-        for relative,directory in tree:
-            target=relative if package else remote+"/"+relative
-            if directory:
-                reply_command(channel,("PDIR " if package else "MKDIR ")+target)
-            else:
-                upload(channel,"PPUT" if package else "PUT",source/relative,target)
-        if package:
-            reply_command(channel,"COMMIT "+entry)
+        total=sum((source/path).stat().st_size for path,directory in tree if not directory)
+        transferred=0
+        last_report=time.monotonic()
+        def advance(count):
+            nonlocal transferred,last_report
+            transferred+=count
+            if time.monotonic()-last_report>=4:
+                output(f"Transferred {transferred//1048576} / {total//1048576} MiB\n")
+                last_report=time.monotonic()
+        phase=f"Preparing {remote}"
+        try:
+            output(f"{phase} ({total/1048576:.1f} MiB)\n")
+            reply_command(channel,("BEGIN " if package else "MKDIR ")+remote)
+            for relative,directory in tree:
+                target=relative if package else remote+"/"+relative
+                phase=f"Transferring {relative}"
+                if directory:
+                    reply_command(channel,("PDIR " if package else "MKDIR ")+target)
+                else:
+                    upload(channel,"PPUT" if package else "PUT",source/relative,target,advance)
+            if package:
+                phase=f"Installing {remote}"
+                output(phase+"\n")
+                reply_command(channel,"COMMIT "+entry)
+        except (CommandError,OSError) as error:
+            raise CommandError(f"{phase}: {error}") from error
         return
     if name=="run":
         output(reply_command(channel,"RUN "+args[0]).decode()+"\n")
@@ -547,7 +566,10 @@ def main():
                 raise SystemExit("Several J36 devices are connected. Select one with --port.")
             if not candidates:
                 raise OSError("No MixOS debug interface detected")
-            with connection(candidates[0]) as channel:
+            # Writeback and atomic publication on a large SD card can take
+            # tens of seconds. This limits an individual period of inactivity.
+            transferring = args.command in ("push","pull","deploy") and not deployed
+            with connection(candidates[0], io_timeout=120 if transferring else 3) as channel:
                 caps=greet(channel)
                 authenticate(channel,caps,args.command=="pair",args.name)
                 if args.command=="pair":

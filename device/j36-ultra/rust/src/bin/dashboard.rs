@@ -503,7 +503,7 @@ impl FileBrowser {
         let volumes = !media && directory == self.root;
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            if pc_browsable() && (media || path.starts_with("/storage/Library")) {
+            if image_browsable() && (media || path.starts_with("/storage/Library")) {
                 let root = if media { "/share" } else { "/storage/Library" };
                 let entries = mixos_j36::virtua::list(Path::new(layout::share_image()), &path, Path::new(root));
                 let _ = tx.send(entries.map(|mut entries| {
@@ -638,7 +638,7 @@ impl FileBrowser {
         if self.entries.is_empty() {
             let kind = if self.media { Icon::Media } else { Icon::Storage };
             icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
-            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if self.media && !local_ready && !pc_browsable() { "CHECKING STORAGE" } else if !local_ready && storage_root {
+            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if self.media && !local_ready && !image_browsable() { "CHECKING STORAGE" } else if !local_ready && storage_root {
                 if pc_mode { "SWITCH TO STANDARD MODE" } else { "LOCAL STORAGE UNAVAILABLE" }
             } else { "NO FILES / ADD VIA STORAGE" };
             let caption = localization::translate(message);
@@ -1414,7 +1414,10 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
-fn pc_browsable() -> bool { Path::new("/storage-exported").exists() || Path::new("/storage-ejected").exists() }
+fn image_browsable() -> bool {
+    !Path::new("/storage-cancel").exists() && !Path::new("/storage-local").exists()
+        && (Path::new("/storage-prepared").exists() || Path::new("/storage-exported").exists() || Path::new("/storage-ejected").exists())
+}
 fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
     if identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|p| p==Path::new("debug-app")) {
         identity.1.get(1)?.to_str()
@@ -1803,11 +1806,13 @@ fn play_shared_media(path: &Path) -> io::Result<()> {
     use std::os::fd::BorrowedFd;
     extern "C" { fn fcntl(fd: c_int, command: c_int, ...) -> c_int; }
     let media = Path::new("/share/media");
-    if !path.starts_with(media) || !pc_browsable() { return Err(io::ErrorKind::NotFound.into()); }
+    if !path.starts_with(media) || !image_browsable() { return Err(io::ErrorKind::NotFound.into()); }
     let image = Path::new(layout::share_image());
     // An unlinked ext4 file stays seekable for ffplay and is reclaimed on exit,
     // including cancellation, card removal, and an interrupted launch.
-    let file = OpenOptions::new().read(true).write(true).custom_flags(0o20200000)
+    // Linux O_TMPFILE includes O_DIRECTORY, whose bit differs on ARM.
+    let directory = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) { 0o40000 } else { 0o200000 };
+    let file = OpenOptions::new().read(true).write(true).custom_flags(0o20000000 | directory)
         .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?)?;
     let mut progress = File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
     let mut heartbeat = Instant::now();
@@ -2350,7 +2355,7 @@ fn main() -> io::Result<()> {
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
                 let media = managed && !launches_browser && !launches_debug;
-                if media && ((!local_ready && !pc_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
+                if media && ((!local_ready && !image_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
                     notice = "CHECKING STORAGE".into();
                     continue;
                 }
@@ -2916,7 +2921,7 @@ fn main() -> io::Result<()> {
                         if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
                     }
                     28|0x130|0x13b => {
-                        if !local_ready && !pc_browsable() && (browser.media || browser.directory.starts_with("/storage/Library")
+                        if !local_ready && !image_browsable() && (browser.media || browser.directory.starts_with("/storage/Library")
                             || browser.entries.get(browser.selected).is_some_and(|(p,_)| p == Path::new("/storage/Library"))) {
                             notice = "LOCAL STORAGE UNAVAILABLE".into();
                         } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {

@@ -167,7 +167,9 @@ static int commit_package(struct package_upload *pkg, const char *apps, const ch
     if (!error) {
         int manifest=openat(dir,DEBUG_ENTRY,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0444);
         size_t n=strlen(entry);
-        if (manifest<0 || write(manifest,entry,n)!=(ssize_t)n || fsync(manifest) || fchmod(dir,0755) || fsync(dir))
+        /* All files are private until the generation is published. Flush
+         * their data and directory entries together before the rename. */
+        if (manifest<0 || write(manifest,entry,n)!=(ssize_t)n || fchmod(dir,0755) || syncfs(dir))
             error=errno ? errno : EIO;
         if (manifest>=0) close(manifest);
     }
@@ -183,7 +185,7 @@ static int commit_package(struct package_upload *pkg, const char *apps, const ch
     return error ? -1 : 0;
 }
 
-static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int app)
+static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int app, int staged)
 {
     static unsigned serial;
     char tmp[64], buf[32768];
@@ -212,7 +214,7 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
     if (!disconnected && !error && ntohl(received) != ~crc) error = EBADMSG;
     if (!disconnected && !error && app && arm_application(out)) error = errno;
     if (!disconnected && !error) {
-        if (fchmod(out, app ? 0555 : 0644) || fsync(out)) error = errno;
+        if (fchmod(out, app ? 0555 : 0644) || (!staged && fsync(out))) error = errno;
         else {
             snprintf(tmp, sizeof tmp, ".mixdbg-%ld-%u", (long)getpid(), ++serial);
             char proc_fd[48];
@@ -220,7 +222,7 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
             if (linkat(AT_FDCWD, proc_fd, parent, tmp, AT_SYMLINK_FOLLOW)) error = errno;
             else {
                 if (app ? publish_app(parent,tmp,leaf) : renameat(parent, tmp, parent, leaf)) { error = errno; unlinkat(parent, tmp, 0); }
-                else if (fsync(parent)) error = errno;
+                else if (!staged && fsync(parent)) error = errno;
             }
         }
     }
@@ -324,10 +326,10 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
     int rc;
     if (mkdir_cmd) {
         int dir=directory_at(parent,leaf,1);
-        int error=dir<0 || fchmod(dir,mode) || fsync(parent) ? errno : 0;
+        int error=dir<0 || fchmod(dir,mode) || (!package && fsync(parent)) ? errno : 0;
         if (dir>=0) close(dir);
         rc=v2_reply(fd,error ? "ERR" : "OK",error ? strerror(error) : "");
-    } else rc=get ? send_file(fd,parent,leaf) : receive_file(fd,parent,leaf,size,app);
+    } else rc=get ? send_file(fd,parent,leaf) : receive_file(fd,parent,leaf,size,app,package);
     close(parent);
     return rc;
 }

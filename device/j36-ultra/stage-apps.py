@@ -50,25 +50,29 @@ for name in ("ffplay", "Xvfb", "xkbcomp"):
     queue.append(copy(sysroot / "usr/bin" / name, output / "usr/bin" / name))
 queue.append(copy(sysroot / "usr/bin/dash", output / "bin/sh"))
 
-shutil.copytree(browser, output / "opt/palemoon", dirs_exist_ok=True)
-shutil.copytree(pathlib.Path(__file__).parent / "browser-profile", output / "opt/palemoon/mixos-profile")
-chrome = output / "opt/palemoon/browser"
-resources = chrome / "mixos-keyboard"
-shutil.copytree(pathlib.Path(__file__).parent / "browser-keyboard", resources, dirs_exist_ok=True)
-# Pale Moon's legacy directory reader can fail on the packaged filesystem.
-# Use its indexed chrome loader for the bundled search engines.
-search = resources / "searchplugins"
-(chrome / "searchplugins").rename(search)
-(search / "list.txt").write_text(
-    "".join(f"{engine.stem}\n" for engine in sorted(search.glob("*.xml"))), encoding="utf-8")
-
-# Register the chrome resources and editable-field focus overlay.
-with (chrome / "chrome.manifest").open("a") as manifest:
-    manifest.write("\ncontent mixoskeyboard mixos-keyboard/\n"
-                   "overlay chrome://browser/content/browser.xul chrome://mixoskeyboard/content/overlay.xul\n")
+firefox = output / "opt/firefox"
+# Debian keeps a few browser resources under /usr/share/firefox-esr.
+# Materialize the data in this relocatable application directory.
+shutil.copytree(browser, firefox, symlinks=True)
+for link in sorted(firefox.rglob("*")):
+    if link.is_symlink() and ".." in pathlib.Path(os.readlink(link)).parts:
+        source = (browser / link.relative_to(firefox)).resolve()
+        link.unlink()
+        if source.is_dir():
+            shutil.copytree(source, link)
+        elif source.is_file():
+            shutil.copy2(source, link)
+trust = next((p for root in (extra, sysroot) if root for p in
+             (root / "usr/lib" / arch).rglob("libnssckbi.so") if p.is_file()), None)
+if not trust:
+    raise SystemExit("Missing ARM NSS certificate trust module")
+copy(trust, firefox / "libnssckbi.so")
+board = pathlib.Path(__file__).parent
+shutil.copytree(board / "browser-profile", firefox / "mixos-profile")
+shutil.copytree(board / "browser-keyboard/firefox", firefox, dirs_exist_ok=True)
 
 bundled = set()
-for file in (output / "opt/palemoon").rglob("*"):
+for file in firefox.rglob("*"):
     if file.is_file():
         with file.open("rb") as stream:
             if stream.read(4) == b"\x7fELF":
@@ -79,11 +83,11 @@ for file in (output / "opt/palemoon").rglob("*"):
 names = {"ld-linux-armhf.so.3", "libnss_files.so.2", "libnss_dns.so.2",
          "libmpg123.so.0", "libSDL2-2.0.so.0", "libfreetype.so.6",
          "libX11.so.6", "libXtst.so.6", "libXcursor.so.1", "libasound.so.2",
-         "libgtk-x11-2.0.so.0", "libdbus-glib-1.so.2", "libXt.so.6"}
+         "libgtk-3.so.0", "libdbus-1.so.3", "libXt.so.6", "libplc4.so", "libnspr4.so"}
 # Linux PowerGame uses GLX on Xvfb. Mesa opens the software DRI driver at
 # runtime, so DT_NEEDED alone cannot discover it.
 queue.append(copy(sysroot / "usr/lib" / arch / "dri/swrast_dri.so", lib / "dri/swrast_dri.so"))
-names.update(("libGLU.so.1", "libOpenGL.so.0", "libGLX.so.0", "libGLX_mesa.so.0",
+names.update(("libGLU.so.1", "libOpenGL.so.0", "libGLX.so.0", "libGLX_mesa.so.0", "libEGL.so.1", "libEGL_mesa.so.0",
               "libXinerama.so.1", "libXxf86vm.so.1", "libXss.so.1", "libXrandr.so.2",
               "libXi.so.6", "libatomic.so.1", "libdecor-0.so.0", "libpulse.so.0", "libsamplerate.so.0",
               "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1"))
@@ -96,7 +100,7 @@ while queue or names:
             raise SystemExit(f"Expected ARM ELF: {path}")
         dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
         dependencies = set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic))
-        if (output / "opt/palemoon") in path.parents:
+        if firefox in path.parents:
             dependencies -= bundled
         names.update(dependencies)
     if not names:
@@ -106,7 +110,7 @@ while queue or names:
         continue
     candidates = [sysroot / folder / arch / name for folder in ("usr/lib", "lib")]
     if extra:
-        candidates.append(extra / "usr/lib" / arch / name)
+        candidates.insert(0, extra / "usr/lib" / arch / name)
     source = next((resolved for p in candidates if (resolved := resolve_library(p)) is not None), None)
     if source is None:
         nested = sorted((sysroot / "usr/lib" / arch).rglob(name))
@@ -118,7 +122,8 @@ while queue or names:
 
 (output / "lib/ld-linux-armhf.so.3").symlink_to(arch + "/ld-linux-armhf.so.3")
 (output / "usr/lib").symlink_to("../lib")
-for name in ("usr/share/X11", "usr/share/fonts/truetype/dejavu", "usr/share/fonts/X11", "usr/share/fontconfig",
+(lib / "libGLX_indirect.so.0").symlink_to("libGLX_mesa.so.0")
+for name in ("usr/share/X11", "usr/share/glvnd/egl_vendor.d", "usr/share/fonts/truetype/dejavu", "usr/share/fonts/X11", "usr/share/fontconfig",
              "etc/fonts", "usr/share/alsa", "usr/share/mime", "usr/share/icons/hicolor",
              "usr/share/glib-2.0/schemas", "usr/share/ca-certificates", "etc/ssl/certs",
              "usr/share/X11/locale", "usr/share/themes"):
@@ -126,13 +131,12 @@ for name in ("usr/share/X11", "usr/share/fonts/truetype/dejavu", "usr/share/font
     if source.is_dir():
         # Keep symlinks to distribution paths intact inside the isolated root.
         shutil.copytree(source, output / name, symlinks=True, dirs_exist_ok=True)
-for name in ("etc/ld.so.conf", "etc/nsswitch.conf"):
-    source = sysroot / name
-    if source.exists():
-        shutil.copy2(source, output / name)
+if (sysroot / "etc/ld.so.conf").exists():
+    shutil.copy2(sysroot / "etc/ld.so.conf", output / "etc/ld.so.conf")
 (output / "var/lib").mkdir(parents=True, exist_ok=True)
 (output / "var/lib/xkb").symlink_to("/tmp")
 (output / "etc/resolv.conf").symlink_to("/tmp/resolv.conf")
+(output / "etc/nsswitch.conf").write_text("hosts: files dns\n")
 (output / "etc/passwd").write_text("root:x:0:0:root:/tmp:/bin/false\nmixos:x:65534:65534:MixOS:/tmp:/bin/false\n")
 (output / "etc/group").write_text("root:x:0:\nmixos:x:65534:\n")
 (output / "etc/hosts").write_text("127.0.0.1 localhost\n")
