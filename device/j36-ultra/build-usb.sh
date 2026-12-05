@@ -87,6 +87,7 @@ mkdir -p "$cache/partial"
 apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true "${apt_options[@]}" \
     -o Dir::Cache::archives="$cache" install libgtk-3-0t64:armhf libdbus-glib-1-2:armhf
 for archive in "$cache"/*.deb; do [[ ! -f "$archive" ]] || dpkg-deb -x "$archive" "$game_libs"; done
+bash "$ROOT/build-app-gl.sh" "$WORK" "$SYSROOT" "$game_libs"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
 music_headers="$SYSROOT"
 if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavutil/sha.h" ]]; then
@@ -99,6 +100,9 @@ if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/i
     fi
 fi
 arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
+    -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" -o "$apps/usr/bin/mixos-gl-device"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libavutil.so.59" -o "$apps/usr/bin/mixos-video"

@@ -88,7 +88,7 @@ if icd is None:
     raise SystemExit("Missing lavapipe Vulkan driver manifest")
 copy(icd, output / "usr/share/vulkan/icd.d/lvp_icd.json")
 names.update(("libvulkan.so.1","libvulkan_lvp.so"))
-names.update(("libGLU.so.1", "libOpenGL.so.0", "libGLX.so.0", "libGLX_mesa.so.0", "libEGL.so.1", "libEGL_mesa.so.0",
+names.update(("libvglfaker.so", "libdlfaker.so", "libGL.so.1", "libGLU.so.1", "libOpenGL.so.0", "libGLX.so.0", "libGLX_mesa.so.0", "libEGL.so.1", "libEGL_mesa.so.0",
               "libXinerama.so.1", "libXxf86vm.so.1", "libXss.so.1", "libXrandr.so.2",
               "libXi.so.6", "libatomic.so.1", "libdecor-0.so.0", "libpulse.so.0", "libsamplerate.so.0",
               "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1"))

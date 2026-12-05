@@ -1225,6 +1225,7 @@ struct AppControl {
     keyboard_request: Option<bool>,
     suspended: bool,
     stopped_during_launch: bool,
+    preparing_video: bool,
 }
 impl AppControl {
     fn record_progress(&mut self) {
@@ -1234,6 +1235,7 @@ impl AppControl {
     fn observe(&mut self, response: &[u8]) {
         match response {
             b"L\n" => self.record_progress(),
+            b"M\n" => { self.preparing_video = true; self.record_progress(); }
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
             _ => if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
@@ -1307,7 +1309,7 @@ fn application_control_matches_acknowledgement_sequence() {
         assert_eq!(&command, b"R00000002\n");
         peer.write_all(&command).unwrap();
     });
-    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false };
+    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false, preparing_video:false };
     control.request(true).unwrap();
     control.request(false).unwrap();
     assert!(!control.ready, "a pause ACK is not a rendered frame");
@@ -2391,7 +2393,7 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
-        if child.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
+        if child.is_none() && paused.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
             if let Some((game,args)) = launch_pending.take() {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
@@ -2446,7 +2448,7 @@ fn main() -> io::Result<()> {
                         let (channel, peer) = UnixStream::pair()?;
                         channel.set_write_timeout(Some(Duration::from_millis(150)))?;
                         command.stdin(Stdio::from(OwnedFd::from(peer)));
-                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false })
+                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false, preparing_video:false })
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
@@ -2667,7 +2669,8 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
-            if exit_pending.is_some() || launch_pending.is_some() || app_exiting.is_some() { continue; }
+            if exit_pending.is_some() || app_exiting.is_some() { continue; }
+            if child.is_none() && launch_pending.is_some() && paused.is_none() && !matches!(key,0x13c|88) { continue; }
             if child.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
                 && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
                 let sound = match key {
@@ -2726,7 +2729,7 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
-            if child.is_some() {
+            if child.is_some() || launch_pending.is_some() {
                 if let Some((editor,url)) = &mut browser_keyboard {
                     let (outcome, input) = if matches!(key,0x13c|88) { (keyboard::Outcome::Cancel, None) } else { editor.inline_key(key) };
                     if let Some(control) = &mut app_control {
@@ -2757,7 +2760,11 @@ fn main() -> io::Result<()> {
                                 paused = None;
                                 signal_game(&child,&mut app_control,18);
                             } else {
-                                if menu.selected == 1 {
+                                if child.is_none() {
+                                    launch_pending = None;
+                                    active_identity = None;
+                                    paused = None;
+                                } else if menu.selected == 1 {
                                     if let Some(identity) = active_identity.take() {
                                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
                                         background.push(BackgroundApp { identity, child: child.take(), control: app_control.take() });
@@ -3045,9 +3052,10 @@ fn main() -> io::Result<()> {
             else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
             else { None };
-        if let Some((path,args)) = opening.filter(|_| exit_pending.is_none() && screen.gpu.is_none()) {
+        if let Some((path,args)) = opening.filter(|_| paused.is_none() && exit_pending.is_none() && screen.gpu.is_none()) {
             let label = match args.first().and_then(|s| s.to_str()) {
                 Some("browser") => "BROWSER",
+                Some("media") if app_control.as_ref().is_some_and(|c| c.preparing_video) => "PREPARING VIDEO",
                 Some("media") => "MEDIA",
                 Some("debug-app") => args.get(1).and_then(|id| id.to_str()).unwrap_or("APP"),
                 _ => path.file_stem().and_then(|s| s.to_str()).unwrap_or("GAMES"),
@@ -3057,7 +3065,7 @@ fn main() -> io::Result<()> {
             if loading_label.as_deref() == Some(label) {
                 boot_splash::animate(&mut power_pixels,8,phase);
             } else {
-                boot_splash::render_titled(&mut power_pixels,8,false,"OPENING",label,phase);
+                boot_splash::render_titled(&mut power_pixels,8,false,if label=="PREPARING VIDEO" { "MEDIA" } else { "OPENING" },label,phase);
                 loading_label=Some(label.to_owned());
             }
             screen.present_splash(&power_pixels)?;
@@ -3065,7 +3073,7 @@ fn main() -> io::Result<()> {
             continue;
         }
         loading_label=None;
-        if exit_pending.is_some() || launch_pending.is_some() {
+        if exit_pending.is_some() || (launch_pending.is_some() && paused.is_none()) {
             if let Some(code @ (72 | 73)) = exit_pending {
                 if screen.gpu_released() && gpu_pending.is_none() && child.is_none() {
                     power_pixels.resize(boot_splash::WIDTH * boot_splash::HEIGHT, 0);
@@ -3083,7 +3091,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
         }
-        if child.is_some() {
+        if child.is_some() || (launch_pending.is_some() && paused.is_some()) {
             if power_menu { let _ = power_overlay(&mut screen,power_row,true); }
             else if let Some(menu) = &paused {
                 if let Err(error) = menu.draw(&mut screen, &status) { eprintln!("MixOS: application pause overlay: {error}"); }

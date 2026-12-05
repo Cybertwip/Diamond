@@ -259,6 +259,7 @@ struct j36_afe {
 	unsigned int		frame_bytes;
 
 	unsigned int		hw_off;		/* bytes into the ring */
+	unsigned int		polled_cursor;
 	unsigned long		start_jiffies;
 	bool			running;
 	bool			cursor_live;
@@ -835,7 +836,7 @@ static unsigned int j36_afe_cursor(struct j36_afe *afe)
 	u32 cur = j36_afe_read(afe, J36_AFE_DL1_CUR);
 
 	if (cur < base || cur >= base + afe->dma_bytes)
-		return afe->hw_off;
+		return READ_ONCE(afe->polled_cursor);
 	/* Four-byte granularity, which is one stereo 16-bit frame: a cursor caught
 	 * mid-frame would otherwise report a fractional frame to ALSA. */
 	return (cur - base) & ~3u;
@@ -845,17 +846,18 @@ static void j36_afe_poll(struct work_struct *work)
 {
 	struct j36_afe *afe = container_of(work, struct j36_afe, poll_work.work);
 	struct snd_pcm_substream *substream = afe->substream;
-	unsigned int off;
+	unsigned int off, previous = READ_ONCE(afe->hw_off);
 
-	if (!afe->running || !substream)
+	if (!READ_ONCE(afe->running) || !substream)
 		return;
 
 	off = j36_afe_cursor(afe);
 
-	if (off != afe->hw_off) {
-		afe->hw_off = off;
+	if (off != afe->polled_cursor) {
+		WRITE_ONCE(afe->polled_cursor, off);
 		if (!afe->cursor_live) {
 			afe->cursor_live = true;
+			WRITE_ONCE(afe->soft_paced, false);
 			/* THE line to look for. If it is here, the clock bring-up
 			 * above worked and the DAC is being fed; if it never
 			 * appears, everything below the memif is still dark. */
@@ -868,7 +870,7 @@ static void j36_afe_poll(struct work_struct *work)
 	} else if (!afe->cursor_live && !afe->soft_paced &&
 		   time_after(jiffies, afe->start_jiffies +
 			      msecs_to_jiffies(J36_AFE_CURSOR_GRACE_MS))) {
-		afe->soft_paced = true;
+		WRITE_ONCE(afe->soft_paced, true);
 		if (!afe->cursor_reported) {
 			afe->cursor_reported = true;
 			dev_warn(afe->dev,
@@ -886,11 +888,14 @@ static void j36_afe_poll(struct work_struct *work)
 			    afe->rate * afe->frame_bytes;
 
 		do_div(bytes, 1000);
-		afe->hw_off = do_div(bytes, afe->dma_bytes) & ~3u;
+		off = do_div(bytes, afe->dma_bytes) & ~3u;
 	}
 
-	snd_pcm_period_elapsed(substream);
-	schedule_delayed_work(&afe->poll_work, msecs_to_jiffies(J36_AFE_POLL_MS));
+	WRITE_ONCE(afe->hw_off, off);
+	if (off / afe->period_bytes != previous / afe->period_bytes || off < previous)
+		snd_pcm_period_elapsed(substream);
+	if (READ_ONCE(afe->running))
+		schedule_delayed_work(&afe->poll_work, msecs_to_jiffies(J36_AFE_POLL_MS));
 }
 
 /* ---- PCM ----------------------------------------------------------------- */
@@ -953,11 +958,13 @@ static int j36_afe_pcm_prepare(struct snd_pcm_substream *substream)
 	int ret;
 
 	afe->dma_addr = runtime->dma_addr;
-	afe->dma_bytes = runtime->dma_bytes;
+	cancel_delayed_work_sync(&afe->poll_work);
+	afe->dma_bytes = snd_pcm_lib_buffer_bytes(substream);
 	afe->period_bytes = snd_pcm_lib_period_bytes(substream);
 	afe->rate = runtime->rate;
 	afe->frame_bytes = runtime->channels * 2;
 	afe->hw_off = 0;
+	afe->polled_cursor = 0;
 	afe->cursor_live = false;
 	afe->soft_paced = false;
 
@@ -987,7 +994,7 @@ static int j36_afe_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
 		afe->start_jiffies = jiffies;
-		afe->running = true;
+		WRITE_ONCE(afe->running, true);
 		j36_afe_rmw(afe, J36_AFE_DAC_CON0,
 			    J36_AFE_DAC_CON0_DL1_EN | J36_AFE_DAC_CON0_AFE_ON,
 			    J36_AFE_DAC_CON0_DL1_EN | J36_AFE_DAC_CON0_AFE_ON);
@@ -997,7 +1004,7 @@ static int j36_afe_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
-		afe->running = false;
+		WRITE_ONCE(afe->running, false);
 		j36_afe_rmw(afe, J36_AFE_DAC_CON0, 0, J36_AFE_DAC_CON0_DL1_EN);
 		/* Not the _sync variant: this runs under the stream lock, and the
 		 * work item takes that same lock through snd_pcm_period_elapsed.
@@ -1013,7 +1020,10 @@ static snd_pcm_uframes_t j36_afe_pcm_pointer(struct snd_pcm_substream *substream
 {
 	struct j36_afe *afe = snd_pcm_substream_chip(substream);
 
-	return bytes_to_frames(substream->runtime, afe->hw_off);
+	unsigned int off = READ_ONCE(afe->running) && !READ_ONCE(afe->soft_paced)
+			 ? j36_afe_cursor(afe) : READ_ONCE(afe->hw_off);
+
+	return bytes_to_frames(substream->runtime, off);
 }
 
 static const struct snd_pcm_ops j36_afe_pcm_ops = {

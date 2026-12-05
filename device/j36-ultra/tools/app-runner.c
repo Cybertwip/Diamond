@@ -28,6 +28,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -45,6 +46,7 @@ static uint64_t controls_until;
 static bool keyboard_open;
 static Window browser_window, browser_focus;
 static const char *browser_dir;
+static char render_node[64];
 static unsigned keyboard_top, browser_width, browser_height;
 
 static bool read_exact_at(int fd, void *data, size_t size, off_t offset)
@@ -256,6 +258,26 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
+    if (browser || debug_app) {
+        for (int i=128; i<144; ++i) {
+            char node[64], target[128], driver[128], link[PATH_MAX];
+            snprintf(node,sizeof node,"/dev/dri/renderD%d",i);
+            snprintf(driver,sizeof driver,"/sys/class/drm/renderD%d/device/driver",i);
+            ssize_t n=readlink(driver,link,sizeof link-1);
+            if (n<=0) continue;
+            link[n]=0;
+            const char *leaf=strrchr(link,'/');
+            if (!leaf || strcmp(leaf,"/lima")) continue;
+            struct stat st;
+            if (stat(node,&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=226) continue;
+            snprintf(target,sizeof target,ROOT "%s",node);
+            if (mkdir(ROOT "/dev/dri",0755)==0 && mknod(target,S_IFCHR|0660,st.st_rdev)==0 &&
+                chown(target,0,65534)==0 && chmod(target,0660)==0 &&
+                mount("sysfs",ROOT "/sys","sysfs",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)==0)
+                strcpy(render_node,node);
+            break;
+        }
+    }
     const char *nodes[]={"null","zero","random","urandom"};
     for (unsigned i=0;i<sizeof nodes/sizeof nodes[0];i++) {
         char source[128],target[256];
@@ -777,12 +799,38 @@ static bool media_window_ready(Display *display, Window root) {
     return ready;
 }
 
+static bool configure_app_gl(bool browser) {
+    if ((browser && !*render_node) || access("/usr/bin/mixos-gl-device",X_OK)) return false;
+    if (*render_node) unsetenv("LIBGL_ALWAYS_SOFTWARE");
+    int output[2],status;
+    if (pipe2(output,O_CLOEXEC)<0) return false;
+    pid_t parent=getpid(), child=fork();
+    if (child==0) {
+        stop_with_parent(parent);
+        if (dup2(output[1],STDOUT_FILENO)<0) _exit(1);
+        execl("/usr/bin/mixos-gl-device","mixos-gl-device",render_node,(char*)NULL);
+        _exit(1);
+    }
+    close(output[1]);
+    char which[32]={0};
+    ssize_t n=read(output[0],which,sizeof which-1);
+    close(output[0]);
+    if (child<=0 || waitpid(child,&status,0)!=child || !WIFEXITED(status) || WEXITSTATUS(status) ||
+        n<5 || strncmp(which,"egl",3) || which[n-1]!='\n') {
+        setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
+        return false;
+    }
+    which[n-1]=0;
+    setenv("VGL_DISPLAY",which,1); setenv("VGL_COMPRESS","proxy",1);
+    setenv("LD_PRELOAD","libdlfaker.so:libvglfaker.so",1);
+    return *render_node != 0;
+}
 static int prepare_browser(void) {
     const char *home="/tmp/home";
     setenv("LD_LIBRARY_PATH",!strcmp(browser_dir,"/opt/basilisk") ? "/opt/basilisk:/lib/arm-linux-gnueabihf" : "/opt/palemoon:/lib/arm-linux-gnueabihf",1);
     setenv("GDK_BACKEND","x11",1);
     setenv("GSETTINGS_BACKEND","memory",1);
-    setenv("PATH","/opt/palemoon:/usr/bin:/bin",1);
+    setenv("PATH",!strcmp(browser_dir,"/opt/basilisk") ? "/opt/basilisk:/usr/bin:/bin" : "/opt/palemoon:/usr/bin:/bin",1);
     setenv("XDG_CONFIG_HOME",home,1);
     setenv("XDG_CACHE_HOME",home,1);
     setenv("XDG_DATA_HOME",home,1);
@@ -790,6 +838,14 @@ static int prepare_browser(void) {
     if (mkdir("/tmp/home/profile",0700)<0) return -1;
     if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
         copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0) return -1;
+    if (configure_app_gl(true)) {
+        FILE *prefs=fopen("/tmp/home/profile/user.js","a");
+        if (!prefs) return -1;
+        fputs("user_pref(\"layers.acceleration.disabled\",false);\n"
+              "user_pref(\"layers.acceleration.force-enabled\",true);\n"
+              "user_pref(\"webgl.force-enabled\",true);\n",prefs);
+        if (fclose(prefs)) return -1;
+    }
     return 0;
 }
 int main(int argc,char **argv) {
@@ -884,7 +940,7 @@ int main(int argc,char **argv) {
     if (mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
-        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",debug_app ? "+extension" : "-extension","GLX",(char*)NULL);
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",debug_app || *render_node ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
     if(server<0) { perror("Xvfb fork"); return 1; }
@@ -935,6 +991,7 @@ int main(int argc,char **argv) {
         // Linux clears the parent-death signal when credentials change.
         stop_with_parent(runner);
         if (debug_app) {
+            (void)configure_app_gl(false);
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || (*executable && fchdir(package))) {
                 perror("Debug application environment"); _exit(126);
             }
@@ -956,7 +1013,7 @@ int main(int argc,char **argv) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
             if (!strcmp(browser_dir,"/opt/basilisk")) {
                 fprintf(stderr,"Launching Basilisk as uid %lu\n",(unsigned long)getuid());
-                execl("./basilisk","basilisk","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
+                execl("/opt/basilisk/basilisk","/opt/basilisk/basilisk","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
                 perror("Basilisk launch"); _exit(127);
             }
             fprintf(stderr,"Launching Pale Moon as uid %lu\n",(unsigned long)getuid());
