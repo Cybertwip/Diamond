@@ -440,6 +440,11 @@ mod tests {
         file.write_all_at(b"end", 9 * 512).unwrap();
         file.write_all_at(&8u32.to_le_bytes(), 2 * 512 + 4 * 4).unwrap();
         file.write_all_at(&0x0fff_ffffu32.to_le_bytes(), 2 * 512 + 8 * 4).unwrap();
+        let mut stream = MediaFile::open(&path,&Path::new("/share/media").join(name)).unwrap();
+        let mut across = [0;6];
+        assert_eq!(stream.read_at(&mut across,510).unwrap(),5);
+        assert_eq!(&across[..5],b"\x5a\x5aend");
+        assert_eq!(stream.read_at(&mut across,515).unwrap(),0);
         let mut content = Vec::new();
         copy_file(&path, &media.join(name), base, &mut content, || Ok(())).unwrap();
         assert_eq!(&content[..512], &[0x5a; 512]);

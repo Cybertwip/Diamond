@@ -45,6 +45,34 @@ fn prepared(original:&mut Source, path:&Path, shared:bool)->Option<(std::path::P
     (box_data[32..]==hash.to_le_bytes()).then_some((alternate,source))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn prepared_movie_must_match_the_selected_source() {
+        let dir=std::env::temp_dir().canonicalize().unwrap().join(format!("mixos-preview-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let name=dir.join("movie.mp4");
+        let alternate=dir.join("movie-j36.mp4");
+        std::fs::write(&name,b"abc").unwrap();
+        let mut original=Source::open(&name,false).unwrap();
+        let mut tag=b"\0\0\0\x28freeMixOS preview v1".to_vec();
+        tag.extend_from_slice(&3u64.to_le_bytes());
+        let hash=b"abcabcabc".iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(*b)).wrapping_mul(0x100000001b3));
+        tag.extend_from_slice(&hash.to_le_bytes());
+        assert!(prepared(&mut original,&name,false).is_none());
+        std::fs::write(&alternate,&tag[..39]).unwrap();
+        assert!(prepared(&mut original,&name,false).is_none());
+        std::fs::write(&alternate,&tag).unwrap();
+        assert_eq!(prepared(&mut original,&name,false).unwrap().0,alternate);
+        std::fs::write(&name,b"xyz").unwrap();
+        assert!(prepared(&mut original,&name,false).is_none());
+    }
+}
+
 fn range(value:&str, size:u64)->Option<(u64,u64)> {
     let (start,end)=value.strip_prefix("bytes=")?.split_once('-')?;
     if size==0 { return None; }

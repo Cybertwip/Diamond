@@ -817,7 +817,7 @@ static bool media_window_ready(Display *display, Window root) {
     return ready;
 }
 
-static bool probe_app_gl(const char *node) {
+static bool probe_app_gl(const char *node, bool core33) {
     int output[2], status;
     if (pipe2(output,O_CLOEXEC)<0) return false;
     pid_t parent=getpid(), child=fork();
@@ -840,6 +840,7 @@ static bool probe_app_gl(const char *node) {
     setenv("VGL_DISPLAY",which,1);
     setenv("VGL_COMPRESS","proxy",1);
     setenv("VGL_READBACK","sync",1);
+    setenv("VGL_PROBEGLX","0",1);
     // The exported game or browser can ship other libraries in its own
     // directory. Resolve the real EGL/GL providers inside the system runtime.
     setenv("VGL_EGLLIB","/lib/arm-linux-gnueabihf/libEGL.so.1",1);
@@ -848,7 +849,7 @@ static bool probe_app_gl(const char *node) {
     child=fork();
     if (child==0) {
         stop_with_parent(parent);
-        execl("/usr/bin/mixos-gl-device","mixos-gl-device","--present",(char*)NULL);
+        execl("/usr/bin/mixos-gl-device","mixos-gl-device",core33 ? "--present-core33" : "--present",(char*)NULL);
         _exit(1);
     }
     if (child>0) {
@@ -859,19 +860,19 @@ static bool probe_app_gl(const char *node) {
     unsetenv("LD_PRELOAD");
     return false;
 }
-static bool configure_app_gl(bool browser) {
+static bool configure_app_gl(bool browser, bool core33) {
     if (access("/usr/bin/mixos-gl-device",X_OK)) return false;
     const char *vendor="/usr/share/glvnd/egl_vendor.d/50_mixos.json";
     if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
     if (*render_node) {
         unsetenv("LIBGL_ALWAYS_SOFTWARE");
         setenv("MIXOS_LIMA_GLX","1",1);
-        if (probe_app_gl(render_node)) return true;
+        if (probe_app_gl(render_node,core33)) return true;
         unsetenv("MIXOS_LIMA_GLX");
         fprintf(stderr,"Mali X11 presentation unavailable; selecting software rendering\n");
     }
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
-    if (!browser) (void)probe_app_gl("");
+    if (!browser) (void)probe_app_gl("",core33);
     return false;
 }
 static int prepare_browser(void) {
@@ -887,7 +888,7 @@ static int prepare_browser(void) {
     if (mkdir("/tmp/home/profile",0700)<0) return -1;
     if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
         copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0) return -1;
-    if (configure_app_gl(true)) {
+    if (configure_app_gl(true,false)) {
         FILE *prefs=fopen("/tmp/home/profile/user.js","a");
         if (!prefs) return -1;
         fputs("user_pref(\"layers.acceleration.disabled\",false);\n"
@@ -985,6 +986,8 @@ int main(int argc,char **argv) {
             perror("Open deployed application"); return 1;
         }
     }
+    bool engine_game = package >= 0 && (faccessat(package,"libaxmol.so",R_OK,0)==0 ||
+                                        faccessat(package,"lib/libaxmol.so",R_OK,0)==0);
     char resolution[64], display_name[32];
     snprintf(resolution,sizeof resolution,"%ux%ux24",var.xres,var.yres);
     // The X11 abstract socket namespace is shared across mount namespaces.
@@ -1053,7 +1056,7 @@ int main(int argc,char **argv) {
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
-            (void)configure_app_gl(false);
+            (void)configure_app_gl(false,engine_game);
             if (library_game) {
                 char *leaf=strrchr(executable,'/');
                 if (leaf) {
@@ -1161,7 +1164,7 @@ int main(int argc,char **argv) {
         if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
-        if (browser && monotonic_ms() >= next_window_check) {
+        if ((browser || engine_game) && monotonic_ms() >= next_window_check) {
             fitted = fit_browser_window(display, root);
             next_window_check = monotonic_ms() + (fitted ? 250 : 100);
         }
@@ -1181,7 +1184,7 @@ int main(int argc,char **argv) {
             if(browser) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
-        if (!browser && !fitted) fitted=media_window_ready(display,root);
+        if (!browser && !engine_game && !fitted) fitted=media_window_ready(display,root);
         if (!fitted) { usleep(16000); continue; }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {

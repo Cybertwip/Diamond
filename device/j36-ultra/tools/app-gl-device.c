@@ -10,19 +10,30 @@
 
 /* The EGL probe and X11 presentation exercise different parts of the stack.
  * Test the GLX path with the same credentials and libraries as the app. */
-static int present(void)
+static int present(int core33)
 {
     Display *d = XOpenDisplay(NULL);
     if (!d) return 1;
     int screen = DefaultScreen(d);
-    int attrs[] = {GLX_RGBA, GLX_DOUBLEBUFFER, GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8, None};
-    XVisualInfo *vi = glXChooseVisual(d, screen, attrs);
+    int attrs[] = {GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT, GLX_RENDER_TYPE, GLX_RGBA_BIT, GLX_DOUBLEBUFFER, True,
+                   GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8, None};
+    int count=0;
+    GLXFBConfig *configs=glXChooseFBConfig(d,screen,attrs,&count);
+    if (!configs || !count) return 1;
+    XVisualInfo *vi = glXGetVisualFromFBConfig(d, configs[0]);
     if (!vi) return 1;
     Window root = RootWindow(d, screen);
     XSetWindowAttributes wa = {.colormap=XCreateColormap(d, root, vi->visual, AllocNone), .override_redirect=True};
     Window win = XCreateWindow(d, root, 0, 0, 4, 4, 0, vi->depth, InputOutput, vi->visual,
                                CWColormap | CWOverrideRedirect, &wa);
-    GLXContext ctx = glXCreateContext(d, vi, NULL, True);
+    GLXContext ctx = NULL;
+    if (core33) {
+        PFNGLXCREATECONTEXTATTRIBSARBPROC create=(void *)glXGetProcAddress((const GLubyte*)"glXCreateContextAttribsARB");
+        int attribs[]={GLX_CONTEXT_MAJOR_VERSION_ARB,3,GLX_CONTEXT_MINOR_VERSION_ARB,3,
+                       GLX_CONTEXT_PROFILE_MASK_ARB,GLX_CONTEXT_CORE_PROFILE_BIT_ARB,None};
+        if (create) ctx=create(d,configs[0],NULL,True,attribs);
+    } else ctx=glXCreateContext(d, vi, NULL, True);
+    XFree(configs);
     if (!win || !ctx || !glXMakeCurrent(d, win, ctx)) return 1;
     XMapWindow(d, win);
     XSync(d, False);
@@ -59,7 +70,8 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
     alarm(12);
-    if (!strcmp(argv[1],"--present")) return present();
+    if (!strcmp(argv[1],"--present") || !strcmp(argv[1],"--present-core33"))
+        return present(!strcmp(argv[1],"--present-core33"));
     const char *client = eglQueryString(EGL_NO_DISPLAY,EGL_EXTENSIONS);
     if (!client || !strstr(client,"EGL_EXT_platform_device")) return 1;
     PFNEGLQUERYDEVICESEXTPROC devices = (void *)eglGetProcAddress("eglQueryDevicesEXT");
