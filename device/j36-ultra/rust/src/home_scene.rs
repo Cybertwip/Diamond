@@ -203,3 +203,27 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
         screen.rect(left,top+scale*10,(text_width(label,scale).min(available) as f32*focus) as i32,2,tint);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn each_home_object_has_a_shaded_and_distinct_rotating_silhouette() {
+        use std::{collections::HashSet, fs::File, time::Instant};
+        let mut screen=Screen{file:File::open("/dev/null").unwrap(),width:96,height:96,stride:384,
+            pixels:vec![0;96*384],gpu:None,retiring:None,gpu_failed:false,framebuffer_retry:Instant::now(),
+            dashboard_ready:true,light:false};
+        let mut shapes=HashSet::new();
+        for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings] {
+            let model=Model::new(icon);
+            screen.pixels.fill(0);
+            model.draw(&mut screen,48.,48.,88.,0.);
+            let front=screen.pixels.clone();
+            assert!(front.chunks_exact(4).collect::<HashSet<_>>().len()>90);
+            assert!(shapes.insert(front.chunks_exact(4).map(|p|p!=[0,0,0,0]).collect::<Vec<_>>()));
+            screen.pixels.fill(0);
+            model.draw(&mut screen,48.,48.,88.,0.9);
+            assert_ne!(screen.pixels,front);
+        }
+    }
+}

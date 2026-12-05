@@ -26,7 +26,7 @@
    when the PMIC reports sufficient battery power.
 4. The Rust dashboard presents the game library on the 640×480 LK framebuffer.
    The renderer uses CPU-projected and rasterized 3D geometry with no window
-   server or external libraries. Animated home and settings tiles, page transitions, a rotating game carousel and the status bar occupy the dashboard. Navigation, selection, back and launch sounds are generated and bundled with the image.
+   server or external libraries. Home displays five shaded 3D objects that rotate on selection. Games opens the same directory browser used for Media. Navigation, selection, back and launch sounds are generated and bundled with the image.
    To enable Mali rendering, add `mixos.gpu=on` to the kernel command line.
    In Standard mode, init brings up the MFG domain and Lima after storage is ready. The Rust dashboard submits homogeneous clip-space triangles to a GLES2 worker with a depth buffer.
    GBM/EGL render offscreen and copy the result to the existing LK framebuffer.

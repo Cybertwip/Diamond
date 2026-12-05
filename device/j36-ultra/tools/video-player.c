@@ -18,6 +18,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "video-scale.h"
+
 #define FRAME_CAPACITY 12
 
 struct picture { AVFrame *frame; double pts; };
@@ -51,6 +53,7 @@ static int decode_video(void *opaque) {
     if (av_frame_get_buffer(screen,32)<0) goto done;
     bool drain=false, need_packet=true;
     double last=-10, next_jump=0;
+    int64_t resume_key=AV_NOPTS_VALUE;
     while (!interrupted(v)) {
         int rc=avcodec_receive_frame(v->codec,in);
         if (rc==AVERROR(EAGAIN)) {
@@ -59,8 +62,14 @@ static int decode_video(void *opaque) {
                 do {
                     av_packet_unref(pkt);
                     rc=av_read_frame(v->file,pkt);
-                } while (rc>=0 && pkt->stream_index!=v->track->index && !interrupted(v));
+                } while (rc>=0 && (pkt->stream_index!=v->track->index ||
+                    (resume_key!=AV_NOPTS_VALUE && (!(pkt->flags&AV_PKT_FLAG_KEY) ||
+                     (pkt->dts!=AV_NOPTS_VALUE && pkt->dts<resume_key)))) && !interrupted(v));
                 if (rc<0) { avcodec_send_packet(v->codec,NULL); drain=true; continue; }
+                if (resume_key!=AV_NOPTS_VALUE) {
+                    avcodec_flush_buffers(v->codec);
+                    resume_key=AV_NOPTS_VALUE;
+                }
             }
             rc=avcodec_send_packet(v->codec,pkt);
             need_packet=rc!=AVERROR(EAGAIN);
@@ -76,28 +85,31 @@ static int decode_video(void *opaque) {
             int64_t ts=(int64_t)((v->origin+clock)/av_q2d(v->track->time_base));
             int index=av_index_search_timestamp(v->track,ts,AVSEEK_FLAG_BACKWARD);
             const AVIndexEntry *key=index>=0 ? avformat_index_get_entry(v->track,index) : NULL;
-            if (key && (key->flags & AVINDEX_KEYFRAME) && key->timestamp<=ts &&
+            if (key && pkt->dts!=AV_NOPTS_VALUE && pkt->dts<key->timestamp &&
+                (key->flags & AVINDEX_KEYFRAME) && key->timestamp<=ts &&
                 key->timestamp*av_q2d(v->track->time_base)-v->origin>pts+.15) {
-                int64_t target=key->timestamp;
-                if (av_seek_frame(v->file,v->track->index,target,AVSEEK_FLAG_BACKWARD)>=0) {
-                    avcodec_flush_buffers(v->codec);av_packet_unref(pkt);need_packet=true;
-                    next_jump=clock+.35; continue;
-                }
+                // Keep reading sequentially. Seeking the buffered input here
+                // discards read-ahead and repeatedly traverses the same GOP.
+                resume_key=key->timestamp;
+                next_jump=clock+.35;
             }
             next_jump=clock+.2;
         }
         // Converting pictures between 30 Hz presentation slots consumes time
         // needed for reference-frame decode on a 60 Hz source.
-        if (pts-last<1./30-.002 && pts>=last) continue;
+        if (pts-last<1./30-.002 && pts>=last && pts>=clock-.04) continue;
         SDL_LockMutex(v->lock);
         while (v->count == FRAME_CAPACITY && !interrupted(v))
             SDL_CondWait(v->space,v->lock);
         SDL_UnlockMutex(v->lock);
         if (interrupted(v)) break;
-        v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
-            v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
-        if (!v->scaler || av_frame_make_writable(screen)<0) break;
-        sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
+        if (av_frame_make_writable(screen)<0) break;
+        if (!scale_scanout(in,screen)) {
+            v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
+                v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
+            if (!v->scaler) break;
+            sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
+        }
         AVFrame *next=av_frame_clone(screen);
         if (!next) break;
         SDL_LockMutex(v->lock);
@@ -225,6 +237,7 @@ int main(int argc, char **argv) {
     double audio_start=0;
     if(audio>=0 && v.file->streams[audio]->start_time!=AV_NOPTS_VALUE)
         audio_start=v.file->streams[audio]->start_time*av_q2d(v.file->streams[audio]->time_base)-v.origin;
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION,"0");
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_TIMER)<0) return fallback(argv);
     SDL_Window *win=SDL_CreateWindow("MixOS Video",0,0,w,h,SDL_WINDOW_BORDERLESS);
     SDL_Surface *surface=win ? SDL_GetWindowSurface(win) : NULL;

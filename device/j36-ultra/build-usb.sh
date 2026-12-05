@@ -106,7 +106,7 @@ arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
 arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" "$arm_lib/libX11.so.6" -o "$apps/usr/bin/mixos-gl-device"
-arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
+arm-linux-gnueabihf-gcc -O2 -mfpu=neon -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libavformat.so.61" "$arm_lib/libavcodec.so.61" \
