@@ -71,18 +71,22 @@ for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:lib
     fi
     dpkg-deb -x "$archive" "$game_libs"
 done
-browser="$SYSROOT/usr/lib/firefox-esr"
-if [[ ! -x "$browser/firefox-esr" ]]; then
-    apt_options=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt"
-        -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
-    version=$(apt-cache "${apt_options[@]}" policy firefox-esr:armhf | awk '/Candidate:/ { print $2 }')
-    cache="$WORK/armhf-browser-debs/$version"
-    mkdir -p "$cache/partial"
-    apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
-        "${apt_options[@]}" -o Dir::Cache::archives="$cache" install "firefox-esr:armhf=$version"
-    for archive in "$cache"/*.deb; do dpkg-deb -x "$archive" "$game_libs"; done
-    browser="$game_libs/usr/lib/firefox-esr"
+browser_archive=basilisk-20261031192504.linux-gnueabihf-armv7l-gtk3.tar.xz
+if [[ ! -f "$WORK/$browser_archive" ]]; then
+    curl -fL --retry 2 "https://dl.basilisk-browser.org/$browser_archive" -o "$stage/$browser_archive"
+    echo "fb581eadd77dc7f91905f64f813596290c9dd40dc0d4424057b4a6b994818e31  $stage/$browser_archive" | sha256sum -c -
+    mv "$stage/$browser_archive" "$WORK/$browser_archive"
 fi
+echo "fb581eadd77dc7f91905f64f813596290c9dd40dc0d4424057b4a6b994818e31  $WORK/$browser_archive" | sha256sum -c -
+tar -xf "$WORK/$browser_archive" -C "$stage"
+browser="$stage/basilisk"
+apt_options=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt"
+    -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
+cache="$WORK/armhf-basilisk-gtk"
+mkdir -p "$cache/partial"
+apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true "${apt_options[@]}" \
+    -o Dir::Cache::archives="$cache" install libgtk-3-0t64:armhf libdbus-glib-1-2:armhf
+for archive in "$cache"/*.deb; do [[ ! -f "$archive" ]] || dpkg-deb -x "$archive" "$game_libs"; done
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
 music_headers="$SYSROOT"
 if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then

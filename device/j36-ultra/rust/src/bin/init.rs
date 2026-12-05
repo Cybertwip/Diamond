@@ -2101,27 +2101,25 @@ fn activate_boot_cpus() -> bool {
 
 fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
     let mut gpu_pending = gpu_requested && !Path::new("/sys/module/lima").is_dir();
-    let mut wifi_attempts = if wifi_enabled { 3 } else { 0 };
     let mut wifi_retry = std::time::Instant::now();
-    while !shutting_down() && (gpu_pending || wifi_attempts > 0) {
-        if power_telemetry_ready() {
-            if gpu_pending && Path::new("/storage-done").exists() && check_storage_transition().is_ok() && fs::read_to_string("/storage-mode").is_ok_and(|mode| mode.trim() == "standard") {
-                gpu_pending = false;
-                if Command::new(layout::path("/usb/system/gpu/mfgpower", "/usb/gpu/mfgpower")).status().is_ok_and(|s| s.success()) {
-                    if let Err(error) = load_modules(layout::path("/usb/system/gpu/modules", "/usb/gpu/modules"), false) {
-                        eprintln!("MixOS: GPU modules: {error}");
-                    }
+    let app_gpu_allowed = !boot_option("mixos.gpu=off") && Path::new("/usb/system/gpu/mfgpower").is_file();
+    while !shutting_down() && (gpu_pending || wifi_enabled || app_gpu_allowed) {
+        let app_gpu = app_gpu_allowed && Path::new("/app-gpu-request").exists();
+        if (gpu_pending || app_gpu) && power_telemetry_ready() && check_storage_transition().is_ok() {
+            let loaded=Path::new("/sys/module/lima").is_dir();
+            if !loaded && Command::new(layout::path("/usb/system/gpu/mfgpower", "/usb/gpu/mfgpower")).status().is_ok_and(|s| s.success()) {
+                if let Err(error) = load_modules(layout::path("/usb/system/gpu/modules","/usb/gpu/modules"),false) {
+                    eprintln!("MixOS: GPU modules: {error}");
                 }
             }
-            if wifi_attempts > 0 && wifi_retry <= std::time::Instant::now() && Path::new(mixos_j36::WIFI_REQUEST).exists() {
-                match load_modules("/usb/system/wifi-modules", false) {
-                    Ok(()) => wifi_attempts = 0,
-                    Err(error) => {
-                        wifi_attempts -= 1;
-                        wifi_retry = std::time::Instant::now() + Duration::from_secs(5);
-                        eprintln!("MixOS: Wi-Fi modules: {error}");
-                    }
-                }
+            gpu_pending=false;
+            if app_gpu { let _=fs::remove_file("/app-gpu-request"); }
+        }
+        if wifi_enabled && std::time::Instant::now()>=wifi_retry &&
+            Path::new(mixos_j36::WIFI_REQUEST).exists() && !Path::new("/sys/class/net/wlan0").exists() {
+            wifi_retry=std::time::Instant::now()+Duration::from_secs(5);
+            if let Err(error)=load_modules("/usb/system/wifi-modules",false) {
+                eprintln!("MixOS: Wi-Fi modules: {error}");
             }
         }
         thread::sleep(Duration::from_millis(250));

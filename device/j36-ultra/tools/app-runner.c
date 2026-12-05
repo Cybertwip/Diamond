@@ -245,7 +245,7 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
-        browser_dir = access(ROOT "/opt/firefox/firefox-esr",X_OK)==0 ? "/opt/firefox" : "/opt/palemoon";
+        browser_dir = access(ROOT "/opt/basilisk/basilisk",X_OK)==0 ? "/opt/basilisk" : "/opt/palemoon";
         char profile[128];
         snprintf(profile,sizeof profile,ROOT "%s/mixos-profile",browser_dir);
         if (bind_path("/opt/mixos/volumes", ROOT "/volumes", MS_REC)<0 ||
@@ -771,7 +771,7 @@ static bool media_window_ready(Display *display, Window root) {
 
 static int prepare_browser(void) {
     const char *home="/tmp/home";
-    setenv("LD_LIBRARY_PATH",!strcmp(browser_dir,"/opt/firefox") ? "/opt/firefox:/lib/arm-linux-gnueabihf" : "/opt/palemoon:/lib/arm-linux-gnueabihf",1);
+    setenv("LD_LIBRARY_PATH",!strcmp(browser_dir,"/opt/basilisk") ? "/opt/basilisk:/lib/arm-linux-gnueabihf" : "/opt/palemoon:/lib/arm-linux-gnueabihf",1);
     setenv("GDK_BACKEND","x11",1);
     setenv("GSETTINGS_BACKEND","memory",1);
     setenv("PATH","/opt/palemoon:/usr/bin:/bin",1);
@@ -946,10 +946,10 @@ int main(int argc,char **argv) {
             fexecve(program,argv+2,environ);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
-            if (!strcmp(browser_dir,"/opt/firefox")) {
-                fprintf(stderr,"Launching Firefox ESR as uid %lu\n",(unsigned long)getuid());
-                execl("./firefox-esr","firefox-esr","--no-remote","--profile","/tmp/home/profile","about:blank",(char*)NULL);
-                perror("Firefox launch"); _exit(127);
+            if (!strcmp(browser_dir,"/opt/basilisk")) {
+                fprintf(stderr,"Launching Basilisk as uid %lu\n",(unsigned long)getuid());
+                execl("./basilisk","basilisk","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);
+                perror("Basilisk launch"); _exit(127);
             }
             fprintf(stderr,"Launching Pale Moon as uid %lu\n",(unsigned long)getuid());
             execl("/opt/palemoon/palemoon","/opt/palemoon/palemoon","-no-remote","-profile","/tmp/home/profile","about:blank",(char*)NULL);

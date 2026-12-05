@@ -43,7 +43,7 @@ static int snapshot(const char *command, int app_storage)
 {
     if (!strcmp(command, "hello")) return snprintf(reply, sizeof reply, "MixOS J36 debug 1\n");
     if (!strcmp(command, "capabilities"))
-        return snprintf(reply, sizeof reply, "%s\n", app_storage ? "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 logs-v3 control-v1 argv-v1 identity-v1" : "pair-v1 identity-v1 flash-diagnostics");
+        return snprintf(reply, sizeof reply, "%s\n", app_storage ? "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 logs-v3 control-v1 argv-v1 identity-v1" : "pair-v1 identity-v1 flash-diagnostics");
     if (!strcmp(command,"identity")) {
         FILE *out=fmemopen(reply,sizeof reply,"w");
         if (!out) return -1;

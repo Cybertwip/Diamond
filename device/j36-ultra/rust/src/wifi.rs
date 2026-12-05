@@ -295,7 +295,6 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
     let mut socket = None::<(UnixDatagram, Scanner)>;
     let mut pending = None::<(String, Instant)>;
     let mut next_status = Instant::now();
-    let mut ready_since = None::<Instant>;
     let mut next_start = Instant::now();
     let mut next_dhcp = Instant::now();
     let mut associated_network = None::<String>;
@@ -319,11 +318,9 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let ready = ["/storage-done", "/sys/class/net/wlan0"]
-            .iter().all(|path| Path::new(path).exists()) && !Path::new("/power-transition").exists();
-        if ready { ready_since.get_or_insert_with(Instant::now); } else { ready_since = None; }
-        let settled = ready_since.is_some_and(|since| since.elapsed() >= Duration::from_secs(5));
-        if socket.is_none() && settled && Instant::now() >= next_start {
+        let ready = Path::new("/sys/class/net/wlan0").exists()
+            && Path::new(ROOT).is_dir() && !Path::new("/power-transition").exists();
+        if socket.is_none() && ready && Instant::now() >= next_start {
             next_start = Instant::now() + Duration::from_secs(5);
             let result = (|| -> io::Result<()> {
                 prepare_runtime()?;
@@ -337,7 +334,11 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                 let sock = UnixDatagram::bind(CLIENT)?;
                 sock.set_read_timeout(Some(Duration::from_millis(600)))?;
                 sock.set_write_timeout(Some(Duration::from_millis(600)))?;
-                for _ in 0..15 {
+                let deadline = Instant::now()+Duration::from_secs(20);
+                while Instant::now()<deadline {
+                    if let Some(status) = supplicant.as_mut().unwrap().try_wait()? {
+                        return Err(io::Error::other(format!("wpa_supplicant exited {status}")));
+                    }
                     if stopping.load(Ordering::Acquire) { return Err(io::Error::other("Wi-Fi stopping")); }
                     if sock.connect(SERVER).is_ok() && matches!(control(&sock, "PING").as_deref(), Ok("PONG")) {
                         socket = Some((sock, Scanner::attach()?));
@@ -347,7 +348,11 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                 }
                 Err(io::Error::other("Supplicant not ready"))
             })();
-            if result.is_err() { stop_child(&mut supplicant); state.message = "WI-FI UNAVAILABLE".into(); }
+            if let Err(error)=result {
+                eprintln!("MixOS: starting Wi-Fi: {error}");
+                stop_child(&mut supplicant);
+                state.message = "WI-FI RECONNECTING".into();
+            }
             else { state.message = "DISCONNECTED".into(); }
             let _ = tx.try_send(state.clone());
         }

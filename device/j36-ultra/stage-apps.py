@@ -50,32 +50,21 @@ for name in ("ffplay", "Xvfb", "xkbcomp"):
     queue.append(copy(sysroot / "usr/bin" / name, output / "usr/bin" / name))
 queue.append(copy(sysroot / "usr/bin/dash", output / "bin/sh"))
 
-firefox = output / "opt/firefox"
-# Debian keeps a few browser resources under /usr/share/firefox-esr.
-# Materialize the data in this relocatable application directory.
-shutil.copytree(browser, firefox, symlinks=True)
-for link in sorted(firefox.rglob("*")):
-    if link.is_symlink() and ".." in pathlib.Path(os.readlink(link)).parts:
-        source = (browser / link.relative_to(firefox)).resolve()
-        link.unlink()
-        if source.is_dir():
-            shutil.copytree(source, link, symlinks=True)
-        elif source.is_file():
-            shutil.copy2(source, link)
-prefs = browser.parents[2] / "etc/firefox-esr"
-if prefs.is_dir():
-    shutil.copytree(prefs, output / "etc/firefox-esr")
-trust = next((p for root in (extra, sysroot) if root for p in
-             (root / "usr/lib" / arch).rglob("libnssckbi.so") if p.is_file()), None)
-if not trust:
-    raise SystemExit("Missing ARM NSS certificate trust module")
-copy(trust, firefox / "libnssckbi.so")
+browser_root = output / "opt/basilisk"
+shutil.copytree(browser,browser_root,symlinks=True)
 board = pathlib.Path(__file__).parent
-shutil.copytree(board / "browser-profile", firefox / "mixos-profile")
-shutil.copytree(board / "browser-keyboard/firefox", firefox, dirs_exist_ok=True)
+shutil.copytree(board / "browser-profile", browser_root / "mixos-profile")
+chrome = browser_root / "browser"
+keyboard = chrome / "mixos-keyboard"
+keyboard.mkdir()
+for name in ("focus.js","overlay.xul"):
+    shutil.copy2(board / "browser-keyboard" / name, keyboard / name)
+with (chrome / "chrome.manifest").open("a") as manifest:
+    manifest.write("\ncontent mixoskeyboard mixos-keyboard/\n"
+                   "overlay chrome://browser/content/browser.xul chrome://mixoskeyboard/content/overlay.xul\n")
 
 bundled = set()
-for file in firefox.rglob("*"):
+for file in browser_root.rglob("*"):
     if file.is_file():
         with file.open("rb") as stream:
             if stream.read(4) == b"\x7fELF":
@@ -87,10 +76,11 @@ names = {"ld-linux-armhf.so.3", "libnss_files.so.2", "libnss_dns.so.2",
          "libpthread.so.0", "librt.so.1", "libdl.so.2",
          "libmpg123.so.0", "libSDL2-2.0.so.0", "libfreetype.so.6",
          "libX11.so.6", "libXtst.so.6", "libXcursor.so.1", "libasound.so.2",
-         "libgtk-3.so.0", "libdbus-1.so.3", "libXt.so.6", "libplc4.so", "libnspr4.so"}
+         "libgtk-3.so.0", "libdbus-glib-1.so.2", "libdbus-1.so.3", "libXt.so.6"}
 # Linux PowerGame uses GLX on Xvfb. Mesa opens the software DRI driver at
 # runtime, so DT_NEEDED alone cannot discover it.
 queue.append(copy(sysroot / "usr/lib" / arch / "dri/swrast_dri.so", lib / "dri/swrast_dri.so"))
+(lib / "dri/lima_dri.so").symlink_to("swrast_dri.so")
 queue.append(copy(sysroot / "usr/lib" / arch / "gbm/dri_gbm.so", lib / "gbm/dri_gbm.so"))
 icd = next((root / "usr/share/vulkan/icd.d/lvp_icd.json" for root in (extra,sysroot)
             if root and (root / "usr/share/vulkan/icd.d/lvp_icd.json").is_file()), None)
@@ -111,7 +101,7 @@ while queue or names:
             raise SystemExit(f"Expected ARM ELF: {path}")
         dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
         dependencies = set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic))
-        if firefox in path.parents:
+        if browser_root in path.parents:
             dependencies -= bundled
         names.update(dependencies)
     if not names:

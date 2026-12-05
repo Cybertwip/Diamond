@@ -389,6 +389,20 @@ def directory_tree(source):
     return tree
 
 
+def package_manifest(source, tree, entry):
+    hashes = {}
+    for path, directory in tree:
+        if not directory:
+            digest = hashlib.sha256()
+            with (source/path).open("rb") as stream:
+                for block in iter(lambda: stream.read(1024*1024), b""):
+                    digest.update(block)
+            hashes[path] = digest.hexdigest()
+    manifest = json.dumps([1,entry,[(path,hashes.get(path)) for path,_ in tree]],
+                          ensure_ascii=True,separators=(",",":")).encode("ascii")
+    return hashes,manifest
+
+
 def operation(channel, name, args, capabilities, entry=None):
     required = "apps-v2" if name in ("deploy","run") else "files-v2"
     if "flash-diagnostics" in capabilities:
@@ -421,6 +435,14 @@ def operation(channel, name, args, capabilities, entry=None):
             if time.monotonic()-last_report>=4:
                 output(f"Transferred {transferred//1048576} / {total//1048576} MiB\n")
                 last_report=time.monotonic()
+        incremental = package and "manifest-v1" in capabilities
+        if incremental:
+            hashes,manifest = package_manifest(source,tree,entry)
+            signature = hashlib.sha256(manifest).hexdigest()
+            if reply_command(channel,f"CURRENT {signature} {remote}")==b"yes":
+                output(f"{remote} is up to date (0 bytes transferred)\n")
+                return
+        reused = 0
         phase=f"Preparing {remote}"
         try:
             output(f"{phase} ({total/1048576:.1f} MiB)\n")
@@ -430,8 +452,16 @@ def operation(channel, name, args, capabilities, entry=None):
                 phase=f"Transferring {relative}"
                 if directory:
                     reply_command(channel,("PDIR " if package else "MKDIR ")+target)
+                elif incremental and reply_command(channel,f"REUSE {hashes[relative]} {target}")==b"yes":
+                    reused += 1
                 else:
                     upload(channel,"PPUT" if package else "PUT",source/relative,target,advance)
+            if incremental:
+                with tempfile.TemporaryDirectory() as temp:
+                    path=Path(temp)/"manifest"
+                    path.write_bytes(manifest)
+                    upload(channel,"MANIFEST",path,remote)
+                output(f"Reused {reused} files, transferred {transferred} file bytes\n")
             if package:
                 phase=f"Installing {remote}"
                 output(phase+"\n")

@@ -6,6 +6,7 @@
 #include <sys/un.h>
 #include <arpa/inet.h>
 #include <elf.h>
+#include <sys/xattr.h>
 #include <limits.h>
 
 #include "debug-app.h"
@@ -268,11 +269,85 @@ static int dashboard_query(int fd, const char *path, const char *message, int le
     return v2_reply(fd,"ERR",answer);
 }
 
+extern size_t crypto_hash_sha256_statebytes(void);
+extern int crypto_hash_sha256_init(void *);
+extern int crypto_hash_sha256_update(void *,const unsigned char *,unsigned long long);
+extern int crypto_hash_sha256_final(void *,unsigned char *);
+
+static int matches_digest(int fd,const char *hex)
+{
+    static const char attr[]="user.mixos.sha256";
+    static const char alphabet[]="0123456789abcdef";
+    unsigned char digest[32],block[32768];
+    char text[64];
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode)) return 0;
+    if (fgetxattr(fd,attr,text,sizeof text)!=sizeof text) {
+        void *state=malloc(crypto_hash_sha256_statebytes());
+        if (!state) return 0;
+        crypto_hash_sha256_init(state);
+        ssize_t n;
+        while ((n=read(fd,block,sizeof block))!=0) {
+            if (n<0 && errno==EINTR) continue;
+            if (n<0) { free(state); return 0; }
+            crypto_hash_sha256_update(state,block,(size_t)n);
+        }
+        crypto_hash_sha256_final(state,digest);
+        free(state);
+        for (size_t i=0;i<sizeof digest;i++) {
+            text[2*i]=alphabet[digest[i]>>4]; text[2*i+1]=alphabet[digest[i]&15];
+        }
+        (void)fsetxattr(fd,attr,text,sizeof text,0);
+    }
+    return !memcmp(text,hex,sizeof text);
+}
+
+static int reuse_entry(int fd,const struct debug_paths *paths,struct package_upload *pkg,char *args,int current)
+{
+    char *path=strchr(args,' ');
+    if (!path || path-args!=64 || strspn(args,"0123456789abcdef")!=64)
+        return v2_reply(fd,"ERR","Invalid file digest");
+    *path++=0;
+    const char *id=current ? path : pkg->id;
+    if (!app_name(id)) return v2_reply(fd,"ERR","Invalid application ID");
+    int apps=directory_at(AT_FDCWD,paths->apps,0);
+    int previous=apps<0 ? -1 : directory_at(apps,id,0);
+    if (apps>=0) close(apps);
+    int old=previous<0 ? -1 : current ?
+        openat(previous,".mixdbg-manifest",O_RDONLY|O_CLOEXEC|O_NOFOLLOW) : package_file(previous,path);
+    if (previous>=0) close(previous);
+    int match=old>=0 && matches_digest(old,args);
+    if (match && !current) {
+        char *leaf=NULL;
+        int parent=file_parent(pkg->path,path,&leaf,0755);
+        char source[48];
+        snprintf(source,sizeof source,"/proc/self/fd/%d",old);
+        match=parent>=0 && !linkat(AT_FDCWD,source,parent,leaf,AT_SYMLINK_FOLLOW);
+        if (parent>=0) close(parent);
+    }
+    if (old>=0) close(old);
+    return v2_reply(fd,"OK",match ? "yes" : "no");
+}
+
 static int transfer(int fd, char *command, const struct debug_paths *paths, struct package_upload *pkg)
 {
     char *args = strchr(command,' ');
     if (!args) return v2_reply(fd,"ERR","Missing argument");
     *args++=0;
+    if (!strcmp(command,"CURRENT") || !strcmp(command,"REUSE"))
+        return reuse_entry(fd,paths,pkg,args,!strcmp(command,"CURRENT"));
+    if (!strcmp(command,"MANIFEST")) {
+        char *end;
+        errno=0;
+        unsigned long long size=strtoull(args,&end,10);
+        if (*args<'0' || *args>'9' || errno || *end!=' ' || !*pkg->id || strcmp(end+1,pkg->id))
+            return v2_reply(fd,"ERR","Invalid package manifest");
+        int parent=directory_at(AT_FDCWD,pkg->path,0);
+        if (parent<0) return v2_reply(fd,"ERR",strerror(errno));
+        int rc=receive_file(fd,parent,".mixdbg-manifest",size,0,1);
+        close(parent);
+        return rc;
+    }
     if (!strcmp(command,"BEGIN") || !strcmp(command,"COMMIT")) {
         int rc=!strcmp(command,"BEGIN") ? begin_package(pkg,paths->apps,args) :
             commit_package(pkg,paths->apps,args);

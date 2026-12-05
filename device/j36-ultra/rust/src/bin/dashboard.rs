@@ -1224,6 +1224,7 @@ struct AppControl {
     app_pid: Option<u32>,
     keyboard_request: Option<bool>,
     suspended: bool,
+    stopped_during_launch: bool,
 }
 impl AppControl {
     fn record_progress(&mut self) {
@@ -1306,7 +1307,7 @@ fn application_control_matches_acknowledgement_sequence() {
         assert_eq!(&command, b"R00000002\n");
         peer.write_all(&command).unwrap();
     });
-    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false };
+    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false };
     control.request(true).unwrap();
     control.request(false).unwrap();
     assert!(!control.ready, "a pause ACK is not a rendered frame");
@@ -1360,6 +1361,21 @@ fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c
         if signal == 19 {
             if let Some(control) = control.as_mut() {
                 if control.suspended { return Ok(()); }
+                control.poll()?;
+                if !control.ready {
+                    // Snapshot and codec preparation can precede the runner's
+                    // control loop. Stop the whole foreground group at this point.
+                    if unsafe { kill(group,19) }!=0 { return Err(io::Error::last_os_error()); }
+                    let until=Instant::now()+Duration::from_millis(350);
+                    while !group_stopped(game.id()) && Instant::now()<until { thread::sleep(Duration::from_millis(3)); }
+                    let idle=OpenOptions::new().read(true).open("/dev/fb0").is_ok_and(|f| unsafe { flock(f.as_raw_fd(),2|4)==0 });
+                    if idle && group_stopped(game.id()) {
+                        control.stopped_during_launch=true;
+                        control.suspended=true;
+                        return Ok(());
+                    }
+                    unsafe { kill(group,18); }
+                }
                 control.request(true)?;
                 control.suspended = true;
                 return Ok(());
@@ -1373,7 +1389,10 @@ fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c
             if let Some(control) = control.as_mut() { control.suspended = true; }
         } else if signal == 18 {
             if let Some(control) = control.as_mut() {
-                if control.suspended { control.request(false)?; }
+                if control.stopped_during_launch {
+                    if unsafe { kill(group,18) }!=0 { return Err(io::Error::last_os_error()); }
+                    control.stopped_during_launch=false;
+                } else if control.suspended { control.request(false)?; }
                 control.suspended = false;
                 control.last_progress = Instant::now();
             } else if unsafe { kill(group, 18) } != 0 { return Err(io::Error::last_os_error()); }
@@ -1384,9 +1403,17 @@ fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c
     })();
     if let Err(error) = result {
         eprintln!("MixOS: application lifecycle: {error}");
-        // Ownership is uncertain after a failed handshake. Reap the group
-        // before allowing the dashboard to paint again.
-        unsafe { kill(group, 9); }
+        if signal==19 {
+            // A delayed pause ACK can arrive after the menu key. Restore the
+            // foreground owner and leave the app available on the next press.
+            if let Some(control)=control.as_mut() {
+                if !control.stopped_during_launch {
+                    control.sequence=control.sequence.wrapping_add(1);
+                    let _=writeln!(control.channel,"R{:08x}",control.sequence);
+                }
+            }
+            unsafe { kill(group,18); }
+        }
         return false;
     }
     true
@@ -2419,7 +2446,7 @@ fn main() -> io::Result<()> {
                         let (channel, peer) = UnixStream::pair()?;
                         channel.set_write_timeout(Some(Duration::from_millis(150)))?;
                         command.stdin(Stdio::from(OwnedFd::from(peer)));
-                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false })
+                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false })
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
@@ -2968,6 +2995,7 @@ fn main() -> io::Result<()> {
                                 notice = "INSERT MIXOS SD OR USB MEDIA".into();
                             } else {
                                 wifi.request();
+                                let _=fs::write("/app-gpu-request","1");
                                 screen.retire_gpu();
                                 browser_start_retried = false;
                                 browser_retry_at = Instant::now();

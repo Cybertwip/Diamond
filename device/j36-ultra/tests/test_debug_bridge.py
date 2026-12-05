@@ -241,6 +241,25 @@ int main(int argc, char **argv) {
         self.assertFalse((self.base / "outside").exists())
         self.assertIn(b"VIRTUA", self.cli("status").stdout)
 
+    def test_manifest_deploy_reuses_and_removes(self):
+        project=self.base/"project"
+        project.mkdir()
+        (project/"entry").write_bytes(self.elf())
+        (project/"old").write_bytes(b"retired")
+        (project/"asset").write_bytes(b"first")
+        def deploy():
+            return self.cli("deploy",project,"demo","--exec","entry").stdout
+        deploy()
+        installed=self.apps/"demo"
+        inode=(installed/"entry").stat().st_ino
+        self.assertIn(b"0 bytes transferred",deploy())
+        (project/"old").unlink()
+        (project/"asset").write_bytes(b"updated")
+        self.assertIn(b"transferred 7 file bytes",deploy())
+        self.assertEqual((installed/"entry").stat().st_ino,inode)
+        self.assertFalse((installed/"old").exists())
+        self.assertEqual((installed/"asset").read_bytes(),b"updated")
+
     def test_upload_integrity(self):
         current = self.files / "kept"
         current.write_bytes(b"old")
