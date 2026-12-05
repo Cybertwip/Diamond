@@ -139,7 +139,8 @@ if (sysroot / "etc/ld.so.conf").exists():
 (output / "etc/resolv.conf").symlink_to("/tmp/resolv.conf")
 (output / "etc/nsswitch.conf").write_text("hosts: files dns\n")
 (output / "etc/asound.conf").write_text(
-    'pcm.!default { type plug slave { pcm { type hw card 0 device 0 } rate 48000 channels 2 format S16_LE } }\n')
+    'pcm.!default { type plug slave { pcm { type hw card 0 device 0 } rate 48000 channels 2 format S16_LE } }\n'
+    'ctl.!default { type hw card 0 }\n')
 (output / "etc/passwd").write_text("root:x:0:0:root:/tmp:/bin/false\nmixos:x:65534:65534:MixOS:/tmp:/bin/false\n")
 (output / "etc/group").write_text("root:x:0:\nmixos:x:65534:\n")
 (output / "etc/hosts").write_text("127.0.0.1 localhost\n")

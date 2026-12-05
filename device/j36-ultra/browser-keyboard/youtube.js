@@ -56,7 +56,8 @@
 
     function nativeContent(doc) {
         // A skeleton thumbnail or an empty custom element can occupy the screen.
-        const video = doc.querySelector("video");
+        const current = shown.get(doc);
+        const video = Array.from(doc.querySelectorAll("video")).find(v => !current || !current.panel.contains(v));
         if (video && video.readyState >= 2 && video.videoWidth > 0) return true;
         const node = doc.querySelector("ytd-video-renderer a#video-title, ytd-rich-grid-media a#video-title-link, " +
             "yt-lockup-view-model h3 a, ytm-video-with-context-renderer h3 a, " +
@@ -65,7 +66,7 @@
     }
 
     function render(doc) {
-        if (!doc || !doc.body || doc.readyState === "loading" ||
+        if (!doc || !doc.body ||
             doc !== gBrowser.selectedBrowser.contentDocument) return;
         const uri = new URL(doc.documentURI);
         if (uri.protocol !== "https:" || !["youtube.com","www.youtube.com","m.youtube.com"].includes(uri.host) ||
@@ -80,7 +81,9 @@
         // Leave consent, sign-in and other meaningful text on the native page.
         if ((doc.body.innerText || "").trim().length > 80) return;
         const data = pageData(doc, "ytInitialData");
-        if (!data) return;
+        const player = uri.pathname === "/watch" && pageData(doc, "ytInitialPlayerResponse");
+        if (!data && !player) return;
+        if (uri.pathname === "/watch" && (doc.readyState === "loading" || doc.querySelector("video[src]"))) return;
         const panel = doc.createElement("main");
         panel.id = "mixos-youtube";
         panel.style.cssText = "position:fixed;inset:0;top:0;left:0;width:100%;height:100%;box-sizing:border-box;" +
@@ -102,19 +105,36 @@
 
         const id = uri.searchParams.get("v");
         if (uri.pathname === "/watch" && id && videoId.test(id)) {
-            const player = pageData(doc, "ytInitialPlayerResponse");
             const status = player && player.playabilityStatus;
             const title = player && player.videoDetails && player.videoDetails.title;
             if (title) add(panel, "h2", title);
             if (status && status.status !== "OK" && status.reason) {
                 add(panel, "p", status.reason);
             } else {
+                const video = doc.createElement("video");
+                const formats = status && status.status === "OK" && player.streamingData && player.streamingData.formats;
+                const playable = Array.isArray(formats) && formats.filter(f => {
+                    if (typeof f.url !== "string" || !f.audioQuality || !f.height || f.height>480 ||
+                        !video.canPlayType(f.mimeType || "")) return false;
+                    try {
+                        const u = new URL(f.url);
+                        return u.protocol === "https:" && !u.username && !u.password && !u.port &&
+                               u.hostname.endsWith(".googlevideo.com");
+                    } catch (_) { return false; }
+                }).sort((a,b) => b.height-a.height)[0];
+                if (playable) {
+                    video.controls = true;
+                    video.src = playable.url;
+                    video.style.cssText = "width:100%;max-height:280px";
+                    panel.appendChild(video);
+                } else {
                 // The embed is on YouTube and applies its own playback policies.
                 const frame = add(panel, "iframe");
                 frame.src = site + "/embed/" + id + "?playsinline=1";
                 frame.title = title || "YouTube player";
                 frame.setAttribute("allowfullscreen", "");
                 frame.style.cssText = "display:block;width:100%;max-width:640px;height:280px;border:0";
+                }
             }
         }
         const items = results(data);
@@ -131,6 +151,7 @@
     }
 
     function schedule() {
+        if (typeof gBrowser === "undefined" || !gBrowser.selectedBrowser) return;
         const doc = gBrowser.selectedBrowser.contentDocument;
         if (!doc || !/^https:\/\/(?:www\.|m\.)?youtube\.com\//.test(doc.documentURI)) return;
         window.setTimeout(() => render(doc), 1500);
@@ -138,4 +159,9 @@
     window.addEventListener("DOMContentLoaded", schedule, true);
     window.addEventListener("pageshow", schedule, true);
     window.addEventListener("yt-navigate-finish", schedule, true);
+    window.addEventListener("DOMWindowCreated", function (event) {
+        const doc = event.originalTarget;
+        if (!doc || !/^https:\/\/(?:www\.|m\.)?youtube\.com\/(?:$|results\?)/.test(doc.documentURI)) return;
+        for (const ms of [1500,4000,8000,16000]) window.setTimeout(() => render(doc), ms);
+    }, true);
 }());

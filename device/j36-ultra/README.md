@@ -366,21 +366,18 @@ The PMIC attempts a synchronous BC1.2 classification of an already attached char
 
 ### Settings and clock
 
-The Home screen has five icon menus: Games, Media, Browser, Storage and Settings. Wi-Fi starts when you open Browser or the Wi-Fi panel in Settings and reconnects to saved networks. Navigate
-with the D-pad, A to open, and B to return. The game library retains the 3D
-carousel. Media browses the public `media/` folder in Standard and PC modes. During PC sharing it reads the selected file into a private temporary file before playback. MP3 uses the music player. Other audio and video use FFplay with the audio clock. Use the D-pad to focus playback controls, A to activate the selected control and B to close.
+Home shows five extruded objects. Use the D-pad or a USB mouse to focus an object and make it rotate. Open Games or Media to browse folders in the same list layout as Storage. Games opens Linux ARM executables in the selected folder. Both explorers offer Downloads and mounted removable drives.
+
+Media streams from the public FAT volume in PC mode and opens local files in Standard mode. Audio plays at 48 kHz stereo. Video presentation follows the audio clock. Use the D-pad to focus playback controls, A to activate a control and B to close the player.
+
+For a high-resolution MP4, `build/package/tools/mixos-media movie.mp4 --directory /Volumes/VIRTUA/media` creates a 640×480-bounded companion beside the original, preserving its aspect ratio and limiting video to 30 fps. The tool uses FFmpeg and FFprobe on the computer. Opening the original uses its companion when the stored source length and sampled contents match. A missing or stale companion plays the original.
+
 Inside a Storage volume, highlight a file or folder and press Y to open Copy,
 Cut, Paste and Delete. Navigate to the destination folder before choosing
 Paste. Pendrives appear automatically. Press A on the Storage Mode card in
 Settings to change modes.
 
-Browser opens Pale Moon in either USB mode. When the Library is mounted
-locally, downloads go to its `downloads/` folder. It starts with an empty bookmark list and default-browser
-checks disabled. The left stick moves the pointer. A clicks and B right-clicks.
-Y opens the web address keyboard, X opens text entry and Start confirms a field.
-The browser build dates from 2016 and modern website and TLS compatibility are
-unverified. MENU during fullscreen execution pauses the application and opens
-Resume and Dashboard controls.
+Browser runs Basilisk from the private application volume in PC and Standard modes. It fills the display, resizes above the on-screen keyboard and returns to full height on dismissal. The left stick moves the pointer, A clicks and B right-clicks. Y opens the address keyboard, X opens text entry and Start confirms a field. MENU opens the application controls. Downloads go to the public downloads folder when the Library is mounted locally.
 
 Press A, B, X or Y to change the boot diamond's color while the kernel loads.
 The panel frame interrupt drives the early LK animation. The ARM decompressor advances the diamond as it consumes gzip input. The Linux splash

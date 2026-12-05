@@ -2407,7 +2407,8 @@ fn main() -> io::Result<()> {
                     cmd.arg("--run-library-game");
                     if !managed { cmd.arg("native").arg(&game); }
                     cmd
-                } else if media && (!local_ready || !on_share) {
+                } else if media && (!local_ready || !on_share || args.get(1).and_then(|p| p.extension())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))) {
                     let mut command = Command::new(layout::dashboard());
                     command.arg("--play-shared-media");
                     command

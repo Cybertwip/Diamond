@@ -147,12 +147,12 @@ if [[ -n ${3:-} ]]; then
     ninja -C "$vendor_build" -j "${J36_MESA_JOBS:-8}"
     DESTDIR="$vendor_prefix" meson install -C "$vendor_build" --no-rebuild
     vendor_lib="$vendor_prefix/usr/$LIBDIR"
-    for lib in libEGL_mixos.so.0 libgallium-$VERSION.so; do
+    for lib in libEGL_mixos.so.0 libgallium-$VERSION.so libglapi.so.0; do
         install -m 755 "$(readlink -f "$vendor_lib/$lib")" "$3/lib/arm-linux-gnueabihf/$lib"
     done
     install -m 644 "$vendor_prefix/usr/share/glvnd/egl_vendor.d/50_mixos.json" "$3/usr/share/glvnd/egl_vendor.d/"
     install -m 644 "$SOURCE/mesa-$VERSION/docs/license.rst" "$3/licenses/Mesa-mixos.rst"
-    for lib in libEGL_mixos.so.0 libgallium-$VERSION.so; do
+    for lib in libEGL_mixos.so.0 libgallium-$VERSION.so libglapi.so.0; do
         if readelf -d "$3/lib/arm-linux-gnueabihf/$lib" | grep -q 'Shared library: \[libLLVM'; then
             echo "Unexpected LLVM dependency in the app EGL vendor" >&2; exit 1
         fi

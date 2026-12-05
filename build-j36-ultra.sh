@@ -58,6 +58,7 @@ mkdir -p "$package/examples/usb-debug"
 install -m 755 "$artifacts/debug-hello" "$package/examples/usb-debug/hello"
 cp device/j36-ultra/examples/usb-debug/{message.txt,expected-result.txt} "$package/examples/usb-debug/"
 install -m 755 tools/mixos-debug.py "$package"/tools/mixos-debug
+install -m 755 tools/mixos-media.py "$package"/tools/mixos-media
 cp "$work/release-lk/mixos-lk.img" "$package"/j36-ultra/mixos-lk.img.new
 cp "$artifacts/boot.img" "$package"/j36-ultra/boot.img.new
 cp "$artifacts/mixos-usb.img" "$package"/mixos/mixos-usb.img.new

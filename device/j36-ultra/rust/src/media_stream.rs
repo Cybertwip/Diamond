@@ -8,10 +8,41 @@ use std::{
 
 enum Source { Shared(virtua::MediaFile), Local(File,u64) }
 impl Source {
+    fn open(path: &Path, shared: bool) -> io::Result<Self> {
+        if shared { return virtua::MediaFile::open(Path::new(layout::share_image()),path).map(Self::Shared); }
+        library::checked_local(path)?;
+        let file=File::open(path)?;
+        let size=file.metadata()?.len();
+        Ok(Self::Local(file,size))
+    }
     fn size(&self)->u64 { match self { Self::Shared(f)=>f.size(), Self::Local(_,size)=>*size } }
     fn read_at(&mut self, data:&mut [u8], pos:u64)->io::Result<usize> {
         match self { Self::Shared(f)=>f.read_at(data,pos), Self::Local(f,_)=>f.read_at(data,pos) }
     }
+}
+
+// A prepared MP4 ends in a standard free box. Compare its source length and
+// three small samples before using it. A stale or incomplete copy falls back
+// to the original without reading the whole movie on app startup.
+fn prepared(original:&mut Source, path:&Path, shared:bool)->Option<(std::path::PathBuf,Source)> {
+    if !path.extension()?.eq_ignore_ascii_case("mp4") {return None;}
+    let mut name=path.file_stem()?.to_owned();
+    name.push("-j36.mp4");
+    let alternate=path.with_file_name(name);
+    let mut source=Source::open(&alternate,shared).ok()?;
+    let mut box_data=[0;40];
+    if source.read_at(&mut box_data,source.size().checked_sub(40)?).ok()?!=40 ||
+        box_data[..24]!=*b"\0\0\0\x28freeMixOS preview v1" ||
+        box_data[24..32]!=original.size().to_le_bytes() { return None; }
+    let mut bytes=[0;4096];
+    let n=original.size().min(bytes.len() as u64) as usize;
+    let last=original.size()-n as u64;
+    let mut hash=0xcbf29ce484222325u64;
+    for offset in [0,last/2,last] {
+        if original.read_at(&mut bytes[..n],offset).ok()? != n {return None;}
+        for b in &bytes[..n] {hash=(hash^u64::from(*b)).wrapping_mul(0x100000001b3);}
+    }
+    (box_data[32..]==hash.to_le_bytes()).then_some((alternate,source))
 }
 
 fn range(value:&str, size:u64)->Option<(u64,u64)> {
@@ -80,15 +111,16 @@ fn loopback()->io::Result<()> {
 }
 pub fn play(path:&Path)->io::Result<()> {
     if !library::accepts(path,Path::new(library::MEDIA)) {return Err(io::ErrorKind::PermissionDenied.into());}
-    let input=if path.starts_with("/share") {
-        if !super::image_browsable() {return Err(io::ErrorKind::NotFound.into());}
-        Source::Shared(virtua::MediaFile::open(Path::new(layout::share_image()),path)?)
-    } else {
-        library::checked_local(path)?;
-        let file=File::open(path)?;
-        let size=file.metadata()?.len();
-        Source::Local(file,size)
-    };
+    let on_share=path.starts_with("/share");
+    let shared=on_share && super::image_browsable();
+    let mut input=Source::open(path,shared)?;
+    let selected=if let Some((alternate,source))=prepared(&mut input,path,shared) {
+        eprintln!("Media: using display-resolution copy {}",alternate.display());
+        input=source;alternate
+    } else {path.to_owned()};
+    if on_share && !shared {
+        return Err(Command::new(layout::app_runner()).arg("media").arg(selected).exec());
+    }
     loopback()?;
     let listen=TcpListener::bind(("127.0.0.1",0))?;
     let mut secret=[0;16]; File::open("/dev/urandom")?.read_exact(&mut secret)?;

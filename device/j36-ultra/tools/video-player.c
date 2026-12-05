@@ -67,11 +67,11 @@ static int decode_video(void *opaque) {
         // Never hold up audio behind a full video packet queue. When decode
         // falls behind, resume at a nearby independently decodable picture.
         if (clock-pts>.28 && clock>=next_jump) {
-            int64_t ts=(int64_t)((v->origin+clock+.05)/av_q2d(v->track->time_base));
-            int index=av_index_search_timestamp(v->track,ts,0);
+            int64_t ts=(int64_t)((v->origin+clock)/av_q2d(v->track->time_base));
+            int index=av_index_search_timestamp(v->track,ts,AVSEEK_FLAG_BACKWARD);
             const AVIndexEntry *key=index>=0 ? avformat_index_get_entry(v->track,index) : NULL;
-            if (key && (key->flags & AVINDEX_KEYFRAME) && key->timestamp>=ts &&
-                key->timestamp*av_q2d(v->track->time_base)-v->origin-clock<1.2) {
+            if (key && (key->flags & AVINDEX_KEYFRAME) && key->timestamp<=ts &&
+                key->timestamp*av_q2d(v->track->time_base)-v->origin>pts+.15) {
                 int64_t target=key->timestamp;
                 if (av_seek_frame(v->file,v->track->index,target,AVSEEK_FLAG_BACKWARD)>=0) {
                     avcodec_flush_buffers(v->codec);av_packet_unref(pkt);need_packet=true;
@@ -92,6 +92,11 @@ static int decode_video(void *opaque) {
         AVFrame *next=av_frame_clone(screen);
         if (!next) break;
         SDL_LockMutex(v->lock);
+        while (v->pending && v->pending_pts >= v->clock-.035 && !interrupted(v)) {
+            SDL_UnlockMutex(v->lock);
+            SDL_Delay(2);
+            SDL_LockMutex(v->lock);
+        }
         av_frame_free(&v->pending);v->pending=next;v->pending_pts=pts;
         SDL_UnlockMutex(v->lock);
         last=pts;
@@ -107,7 +112,7 @@ struct audio {
     pid_t child;
     int fd;
     bool eof,started;
-    uint64_t frames;
+    uint64_t bytes;
 };
 
 static void stop_audio(struct audio *a) {
@@ -119,23 +124,24 @@ static void stop_audio(struct audio *a) {
     }
     if (a->device) { SDL_PauseAudioDevice(a->device,1); SDL_ClearQueuedAudio(a->device); }
 }
-static bool start_audio(struct audio *a, const char *input, double seek) {
-    int fd[2];char offset[48];
+static bool start_audio(struct audio *a, const char *input, double seek, int stream) {
+    int fd[2];char offset[48], map[32];
     snprintf(offset,sizeof offset,"%.6f",seek);
+    snprintf(map,sizeof map,"0:%d",stream);
     if (pipe2(fd,O_CLOEXEC)<0) return false;
     pid_t parent=getpid();
     a->child=fork();
     if (a->child==0) {
         if (prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || getppid()!=parent || dup2(fd[1],1)<0) _exit(126);
         execl("/usr/bin/ffmpeg","ffmpeg","-nostdin","-v","error","-ss",offset,"-threads","1",
-              "-i",input,"-map","0:a:0","-vn","-sn","-dn","-filter_threads","1",
+              "-i",input,"-map",map,"-vn","-sn","-dn","-filter_threads","1",
               "-af","aresample=48000,volume=6dB,alimiter=limit=0.96:level=0",
               "-ac","2","-ar","48000","-f","s16le","pipe:1",(char*)NULL);
         _exit(127);
     }
     close(fd[1]);a->fd=fd[0];
     if (a->child<0 || fcntl(a->fd,F_SETFL,O_NONBLOCK)<0) {stop_audio(a);return false;}
-    a->frames=0;a->eof=false;a->started=false;
+    a->bytes=0;a->eof=false;a->started=false;
     return true;
 }
 static bool pump_audio(struct audio *a, uint64_t *silence) {
@@ -160,9 +166,9 @@ static bool pump_audio(struct audio *a, uint64_t *silence) {
             }
         }
         if (SDL_QueueAudio(a->device,buf,(Uint32)n)<0) return false;
-        a->frames+=(uint64_t)n/frame_bytes;
+        a->bytes+=(uint64_t)n;
     }
-    if (!a->started && (a->eof || a->frames>=MIXOS_OUTPUT_RATE/5)) {
+    if (!a->started && (a->eof || a->bytes>=MIXOS_OUTPUT_RATE*frame_bytes/5)) {
         SDL_PauseAudioDevice(a->device,0);a->started=true;
     }
     return true;
@@ -191,6 +197,9 @@ int main(int argc, char **argv) {
     v.codec=avcodec_alloc_context3(decoder);
     if(!v.codec || avcodec_parameters_to_context(v.codec,v.track->codecpar)<0) return fallback(argv);
     v.codec->thread_count=3;v.codec->flags2|=AV_CODEC_FLAG2_FAST;
+    AVRational rate=av_guess_frame_rate(v.file,v.track,NULL);
+    if (v.codec->width>=1280 && rate.num>0 && av_q2d(rate)>35)
+        v.codec->skip_frame=AVDISCARD_NONREF;
     v.codec->skip_loop_filter=AVDISCARD_ALL;
     if(avcodec_open2(v.codec,decoder,NULL)<0 || v.codec->width<1 || v.codec->height<1) return fallback(argv);
     v.origin=v.file->start_time!=AV_NOPTS_VALUE ? v.file->start_time/(double)AV_TIME_BASE : 0;
@@ -225,7 +234,7 @@ int main(int argc, char **argv) {
             avcodec_flush_buffers(v.codec);
         }
         uint64_t silence=audio_start>target ? (uint64_t)((audio_start-target)*MIXOS_OUTPUT_RATE) : 0;
-        if(a.device && !start_audio(&a,argv[1],target)) {rc=1;break;}
+        if(a.device && !start_audio(&a,argv[1],target,audio)) {rc=1;break;}
         SDL_Thread *worker=SDL_CreateThread(decode_video,"video-decode",&v);
         if(!worker){rc=1;break;}
         uint64_t prev=SDL_GetPerformanceCounter();
@@ -252,8 +261,9 @@ int main(int argc, char **argv) {
             if(paused || !running || rerun){SDL_Delay(8);continue;}
             if(a.device && !audio_tail) {
                 if(!pump_audio(&a,&silence)){rc=1;running=false;break;}
-                uint64_t queued=SDL_GetQueuedAudioSize(a.device)/4;
-                clock=target+(a.frames>=queued ? a.frames-queued : 0)/(double)MIXOS_OUTPUT_RATE;
+                uint64_t queued=SDL_GetQueuedAudioSize(a.device);
+                clock=target+(a.bytes>=queued ? a.bytes-queued : 0)/
+                    (double)(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS*MIXOS_OUTPUT_RATE);
                 if(a.eof && !queued) {audio_tail=true;elapsed=clock-target;}
             } else clock=target+elapsed;
             SDL_LockMutex(v.lock);v.clock=clock;
