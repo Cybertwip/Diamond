@@ -92,6 +92,12 @@ names = {"ld-linux-armhf.so.3", "libnss_files.so.2", "libnss_dns.so.2",
 # runtime, so DT_NEEDED alone cannot discover it.
 queue.append(copy(sysroot / "usr/lib" / arch / "dri/swrast_dri.so", lib / "dri/swrast_dri.so"))
 queue.append(copy(sysroot / "usr/lib" / arch / "gbm/dri_gbm.so", lib / "gbm/dri_gbm.so"))
+icd = next((root / "usr/share/vulkan/icd.d/lvp_icd.json" for root in (extra,sysroot)
+            if root and (root / "usr/share/vulkan/icd.d/lvp_icd.json").is_file()), None)
+if icd is None:
+    raise SystemExit("Missing lavapipe Vulkan driver manifest")
+copy(icd, output / "usr/share/vulkan/icd.d/lvp_icd.json")
+names.update(("libvulkan.so.1","libvulkan_lvp.so"))
 names.update(("libGLU.so.1", "libOpenGL.so.0", "libGLX.so.0", "libGLX_mesa.so.0", "libEGL.so.1", "libEGL_mesa.so.0",
               "libXinerama.so.1", "libXxf86vm.so.1", "libXss.so.1", "libXrandr.so.2",
               "libXi.so.6", "libatomic.so.1", "libdecor-0.so.0", "libpulse.so.0", "libsamplerate.so.0",

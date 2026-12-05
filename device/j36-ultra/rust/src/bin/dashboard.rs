@@ -325,18 +325,21 @@ impl Screen {
                 let sx = index % columns * (sw + 2) + 1;
                 let sy = [0, 80, 288][atlas_scale - 1] + index / columns * (sh + 2) + 1;
                 if sx + sw > ATLAS_SIDE || sy + sh > ATLAS_SIDE { left += w; continue; }
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.glyph(left, y, w, h, sx, sy, sw, sh, color, self.width, self.height);
-                } else {
-                    for dy in 0..h {
-                        for dx in 0..w {
-                            let alpha = FONT_ATLAS[(sy + dy as usize * sh / h as usize) * ATLAS_SIDE + sx + dx as usize * sw / w as usize];
-                            if alpha != 0 { self.blend_pixel(left+dx,y+dy,color,alpha as f32/255.); }
-                        }
-                    }
-                }
+                self.atlas_glyph(left,y,w,h,sx,sy,sw,sh,color);
             }
             left += w;
+        }
+    }
+    fn atlas_glyph(&mut self,x:i32,y:i32,w:i32,h:i32,sx:usize,sy:usize,sw:usize,sh:usize,color:u32) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.glyph(x, y, w, h, sx, sy, sw, sh, color, self.width, self.height);
+        } else {
+            for dy in 0..h {
+                for dx in 0..w {
+                    let alpha = FONT_ATLAS[(sy + dy as usize * sh / h as usize) * ATLAS_SIDE + sx + dx as usize * sw / w as usize];
+                    if alpha != 0 { self.blend_pixel(x+dx,y+dy,color,alpha as f32/255.); }
+                }
+            }
         }
     }
     fn cube(&mut self, cx: f32, cy: f32, size: f32, angle: f32, palette: [u32;6]) {

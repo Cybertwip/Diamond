@@ -44,4 +44,10 @@ with (assets / 'localized-glyphs.bin').open('wb') as output:
                 glyph = bitmap.convert('L').resize((sw, sh), Image.Resampling.BOX if scale < 3 else Image.Resampling.BILINEAR)
             atlas.paste(glyph, (x, y))
 runpy.run_path(str(root / 'generate-dashboard-icons.py'))['update_atlas'](atlas)
+# Key caps have room for a full 8x16 glyph, including the descender and
+# punctuation below the baseline. Keep a one-pixel texture gutter.
+for code in range(32,127):
+    key = Image.new('L',(8,16))
+    ImageDraw.Draw(key).text((0,0),chr(code),font=font,fill=255)
+    atlas.paste(key,((code-32)*10+1,904))
 (assets / 'font.a8').write_bytes(atlas.tobytes())

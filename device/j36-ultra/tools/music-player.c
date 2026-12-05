@@ -5,6 +5,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <math.h>
+#include "media-controls.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +27,7 @@ struct view {
     SDL_Renderer *r;
     FT_Library ft;
     FT_Face face;
-    struct label title, artist, buttons[4], time, mode;
+    struct label title, artist, time, mode;
     int second, paused, focus;
 };
 
@@ -150,6 +151,12 @@ static void spectrum(struct player *p) {
         p->trail[p->row][i]=fmaxf(level,p->trail[prev][i]*.82f);
     }
 }
+static void sdl_button_span(void *surface,int x,int y,int width,unsigned rgb)
+{
+    SDL_Renderer *r=surface;
+    color(r,rgb>>16,(rgb>>8)&255,rgb&255);
+    SDL_RenderDrawLine(r,x,y,x+width-1,y);
+}
 static void dot(SDL_Renderer *r,int x,int y,int radius) {
     for (int j=-radius;j<=radius;j++) {
         int w=(int)sqrtf((float)(radius*radius-j*j)); SDL_RenderDrawLine(r,x-w,y+j,x+w,y+j);
@@ -195,28 +202,7 @@ static void render(struct view *v,struct player *p) {
     int x=32+(p->duration>0?(int)(576*fmin(1.,(double)position(p)/p->duration)):0);
     SDL_Rect rail={32,382,576,4},fill={32,382,x-32,4};
     color(r,53,54,82); SDL_RenderFillRect(r,&rail); color(r,100,246,210); SDL_RenderFillRect(r,&fill); dot(r,x,384,6);
-    int bx[]={31,185,337,503};
-    const int tint[][3]={{108,227,193},{150,176,255},{150,176,255},{255,161,174}};
-    for (int i=0;i<4;i++) {
-        if (i==v->focus) {
-            SDL_Rect focus={bx[i]-8,411,i==3?124:148,50};
-            color(r,46,71,98); SDL_RenderFillRect(r,&focus);
-            color(r,133,255,232); SDL_RenderDrawRect(r,&focus);
-        }
-        color(r,tint[i][0],tint[i][1],tint[i][2]); dot(r,bx[i]+10,437,10);
-        color(r,18,21,38);
-        int cx=bx[i]+10;
-        if (i==0) {
-            if (p->paused) { for(int j=-4;j<=4;j++) SDL_RenderDrawLine(r,cx-2,437+j,cx+3-abs(j),437+j); }
-            else { SDL_Rect a={cx-4,433,2,8},b={cx+2,433,2,8}; SDL_RenderFillRect(r,&a); SDL_RenderFillRect(r,&b); }
-        } else if (i==3) {
-            SDL_RenderDrawLine(r,cx-3,434,cx+3,440); SDL_RenderDrawLine(r,cx+3,434,cx-3,440);
-        } else {
-            int sign=i==1?-1:1;
-            SDL_RenderDrawLine(r,cx+3*sign,437,cx-2*sign,433); SDL_RenderDrawLine(r,cx+3*sign,437,cx-2*sign,441);
-        }
-        label(v,v->buttons[i],bx[i]+27,421,223,226,243);
-    }
+    draw_media_controls(r,sdl_button_span,W,H,v->focus,p->paused);
     SDL_RenderPresent(r);
 }
 int main(int argc,char **argv) {
@@ -244,8 +230,6 @@ int main(int argc,char **argv) {
     v.title=text(&v,id && id->title && id->title->fill>1?id->title->p:filename,32,579);
     v.artist=text(&v,id && id->artist && id->artist->fill>1?id->artist->p:"",16,565);
     free(filename);
-    const char *hints[]={"Play/Pause","-10 sec","+10 sec","Close"};
-    for (int i=0;i<4;i++) v.buttons[i]=text(&v,hints[i],15,128);
     rc=0;
     int running=1;
     while (running) {

@@ -151,4 +151,22 @@ assert u.reg_read(UC_ARM_REG_CPSR) & 0x80
 assert all(get(k) == v for k,v in saved.items())
 assert all(get(dist+0x100+i*4) == v for i,v in enumerate(enabled))
 assert all(a != b for a,b in zip(conversion, conversion[1:]))
+# Exercise the fixed zImage callback ABI while the simulated inflater never
+# polls for a frame. The registers interrupted by vblank must survive intact.
+abi=0x81e00800
+assert get(abi)==0x4a365301 and get(abi+4)==symbols["vectors"]
+u.reg_write(UC_ARM_REG_LR,parked_pc)
+u.emu_start(abi+8,parked_pc)
+put(0x10011004,0xffff ^ (1<<11))
+analog[14]=800
+start_zoom=get(firmware("SPLASH_ZOOM"))
+angles=[vblank() and get(firmware("SPLASH_PHASE")) for _ in range(20)]
+assert len(set(angles))==20 and get(firmware("SPLASH_FACE"))==2
+assert get(firmware("SPLASH_ZOOM"))!=start_zoom
+out=parked_pc+64
+u.reg_write(UC_ARM_REG_R0,out)
+u.reg_write(UC_ARM_REG_LR,parked_pc)
+u.emu_start(abi+16,parked_pc)
+assert get(out)==angles[-1] and get(out+4)==(get(firmware("SPLASH_ZOOM"))+50)//100 and get(out+8)==2
+assert u.reg_read(UC_ARM_REG_CPSR)&0x80 and all(get(k)==v for k,v in saved.items())
 print(f"ARM LK: both sticks, held at entry, ADC failure, tint, IRQ state, PIO deferral, missing vblank and handoff passed. Diamond {small}..{large} pixels high.")

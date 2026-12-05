@@ -38,7 +38,7 @@ static volatile sig_atomic_t resumed;
 static int volume_level = -1;
 static uint64_t volume_until;
 static int keyboard_fd = -1;
-enum { PLAY_PAUSE, BACKWARD, FORWARD, CLOSE, MEDIA_ACTIONS };
+#include "media-controls.h"
 static int media_focus;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
@@ -112,29 +112,10 @@ static void draw_volume(XImage *image)
     }
 }
 
-static void media_buttons(XImage *image)
+static void x11_button_span(void *surface,int x,int y,int width,unsigned color)
 {
-    const int cell = 52, h = 32;
-    int left = (image->width - MEDIA_ACTIONS * cell) / 2;
-    int top = image->height - h - 8;
-    if (left < 0 || top < 0) return;
-    for (int i = 0; i < MEDIA_ACTIONS; i++) {
-        for (int y = 0; y < h; y++) for (int x = 0; x < cell - 3; x++) {
-            int dx = x - 24, dy = y - h / 2;
-            bool glyph = false;
-            if (i == PLAY_PAUSE)
-                glyph = media_paused ? dx >= -4 && dx <= 7 && abs(dy) <= (7-dx)/2 :
-                    abs(dy) <= 6 && (abs(dx-3) <= 1 || abs(dx+3) <= 1);
-            else if (i == CLOSE) glyph = abs(dx) <= 6 && abs(abs(dx)-abs(dy)) <= 1;
-            else {
-                if (i == BACKWARD) dx = -dx;
-                if (dx > 0) dx -= 7;
-                glyph = dx >= -6 && dx <= 0 && abs(dy) <= -dx;
-            }
-            XPutPixel(image,left+i*cell+x,top+y,glyph ? 0xffffff :
-                      i == media_focus ? 0x2679b8 : 0x263041);
-        }
-    }
+    XImage *image=surface;
+    for (int i=0;i<width;++i) XPutPixel(image,x+i,y,color);
 }
 
 static bool write_pixels(int fb, const char *data, size_t size, off_t offset)
@@ -1117,7 +1098,7 @@ int main(int argc,char **argv) {
                             XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==14?0x182335:0xffffff);
                     }
                 }
-                if (show_buttons) media_buttons(image);
+                if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused);
                 draw_keyboard(image);
                 draw_volume(image);
                 if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) heartbeat(&last_heartbeat);
