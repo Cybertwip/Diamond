@@ -2,6 +2,9 @@
 #![deny(warnings)]
 #[path = "../wifi.rs"]
 mod wifi;
+#[cfg(target_os="linux")]
+#[path = "../library_launch.rs"]
+mod library_launch;
 #[path = "../clock.rs"]
 mod clock;
 #[path = "../preferences.rs"]
@@ -10,7 +13,7 @@ mod preferences;
 mod keyboard;
 #[path = "../debug_bridge.rs"]
 mod debug_bridge;
-use mixos_j36::layout;
+use mixos_j36::{layout, library};
 #[path = "../power.rs"]
 mod power;
 #[path = "../storage.rs"]
@@ -23,7 +26,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::Shutdown,
-    os::{fd::{AsRawFd, OwnedFd}, raw::{c_int, c_ulong}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}, net::UnixStream, process::CommandExt}},
+    os::{fd::{AsRawFd, OwnedFd}, raw::{c_int, c_ulong}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt}, net::UnixStream, process::CommandExt}},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Arc, Mutex, Condvar},
@@ -479,6 +482,7 @@ struct FileBrowser {
     media: bool,
     root: PathBuf,
     directory: PathBuf,
+    parents: Vec<PathBuf>,
     entries: BrowserEntries,
     selected: usize,
     preferred: Option<PathBuf>,
@@ -489,8 +493,12 @@ struct FileBrowser {
 }
 impl FileBrowser {
     fn new(media: bool) -> Self {
-        let root = PathBuf::from(if media { "/share/media" } else { "/storage" });
-        let mut result = Self { media, directory: root.clone(), root, entries: Vec::new(), selected: 0,
+        Self::at(if media { library::MEDIA } else { "/storage" })
+    }
+    fn at(root: &str) -> Self {
+        let media = root == library::MEDIA;
+        let root = PathBuf::from(root);
+        let mut result = Self { media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
             preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None };
         result.refresh();
         result
@@ -500,10 +508,15 @@ impl FileBrowser {
         let directory = self.directory.clone();
         let path = directory.clone();
         let media = self.media;
+        let root = self.root.clone();
         let volumes = !media && directory == self.root;
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            if image_browsable() && (media || path.starts_with("/storage/Library")) {
+            if media || root == Path::new(library::GAMES) {
+                let _ = tx.send(library::entries(&path,&root));
+                return;
+            }
+            if image_browsable() && path.starts_with("/storage/Library") {
                 let root = if media { "/share" } else { "/storage/Library" };
                 let entries = mixos_j36::virtua::list(Path::new(layout::share_image()), &path, Path::new(root));
                 let _ = tx.send(entries.map(|mut entries| {
@@ -550,10 +563,17 @@ impl FileBrowser {
         self.entries = entries.unwrap_or_default();
         self.selected = previous.and_then(|p| self.entries.iter().position(|entry| entry.0 == p)).unwrap_or(0);
     }
+    fn enter(&mut self, directory: PathBuf) {
+        self.parents.push(std::mem::replace(&mut self.directory,directory));
+        self.selected=0;
+        self.preferred=None;
+        self.entries.clear();
+        self.refresh();
+    }
     fn back(&mut self) -> bool {
-        if self.directory == self.root { return false; }
+        let Some(parent) = self.parents.pop() else { return false; };
         self.preferred = Some(self.directory.clone());
-        self.directory.pop();
+        self.directory = parent;
         self.entries.clear();
         self.selected = 0;
         self.refresh();
@@ -653,7 +673,7 @@ impl FileBrowser {
                 let y = 106+(i-start) as i32*row;
                 let active = i == self.selected;
                 let library = path == Path::new("/storage/Library");
-                let name = if library { std::borrow::Cow::Borrowed("VIRTUA") } else { path.file_name().unwrap_or_default().to_string_lossy() };
+                let name = if library { std::borrow::Cow::Borrowed("VIRTUA") } else if path == Path::new(library::DOWNLOADS) { std::borrow::Cow::Borrowed("Downloads") } else { path.file_name().unwrap_or_default().to_string_lossy() };
                 let accent = if storage_root {0x6fd6bd} else if *is_dir {0xffce7d} else {0x9ec9ff};
                 let accent = if screen.light { blend(accent,0x153959,0.55) } else { accent };
                 screen.rounded(24,y,w-48,row-5,10,if active {0x8397ad} else {0x263846});
@@ -755,18 +775,6 @@ impl PauseMenu {
         }
         screen.present()
     }
-}
-fn games() -> Vec<PathBuf> {
-    if !Path::new("/storage-done").exists() || !Path::new("/storage-local").exists() { return Vec::new(); }
-    let mut games: Vec<_> = fs::read_dir("/share/games").into_iter().flatten().flatten()
-        .map(|entry|entry.path())
-        .filter(|path| {
-            if !path.is_file() || !path.metadata().is_ok_and(|m|m.permissions().mode()&0o111!=0) { return false; }
-            let mut header = [0u8;20];
-            File::open(path).and_then(|mut file|file.read_exact(&mut header)).is_ok()
-                && &header[..6] == b"\x7fELF\x01\x01" && u16::from_le_bytes([header[18],header[19]]) == 40
-        }).collect();
-    games.sort(); games
 }
 fn refresh_inputs(devices: &mut Vec<(PathBuf, File)>) {
     devices.retain(|(path, _)| path.exists());
@@ -1414,10 +1422,7 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
-fn image_browsable() -> bool {
-    !Path::new("/storage-cancel").exists() && !Path::new("/storage-local").exists()
-        && (Path::new("/storage-prepared").exists() || Path::new("/storage-exported").exists() || Path::new("/storage-ejected").exists())
-}
+fn image_browsable() -> bool { library::image_available() }
 fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
     if identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|p| p==Path::new("debug-app")) {
         identity.1.get(1)?.to_str()
@@ -1805,24 +1810,29 @@ impl PairPrompt {
 fn play_shared_media(path: &Path) -> io::Result<()> {
     use std::os::fd::BorrowedFd;
     extern "C" { fn fcntl(fd: c_int, command: c_int, ...) -> c_int; }
-    let media = Path::new("/share/media");
-    if !path.starts_with(media) || !image_browsable() { return Err(io::ErrorKind::NotFound.into()); }
+    if !library::accepts(path,Path::new(library::MEDIA)) || (path.starts_with("/share") && !image_browsable()) { return Err(io::ErrorKind::NotFound.into()); }
     let image = Path::new(layout::share_image());
     // An unlinked ext4 file stays seekable for ffplay and is reclaimed on exit,
     // including cancellation, card removal, and an interrupted launch.
     // Linux O_TMPFILE includes O_DIRECTORY, whose bit differs on ARM.
     let directory = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) { 0o40000 } else { 0o200000 };
-    let file = OpenOptions::new().read(true).write(true).custom_flags(0o20000000 | directory)
-        .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?)?;
-    let mut progress = File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
-    let mut heartbeat = Instant::now();
-    mixos_j36::virtua::copy_file(image, path, Path::new("/share"), &file, || {
-        if heartbeat.elapsed() >= Duration::from_secs(1) {
-            progress.write_all(b"L\n")?;
-            heartbeat = Instant::now();
-        }
-        Ok(())
-    })?;
+    let file = if path.starts_with("/share") {
+        let file = OpenOptions::new().read(true).write(true).custom_flags(0o20000000 | directory)
+            .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?)?;
+        let mut progress = File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
+        let mut heartbeat = Instant::now();
+        mixos_j36::virtua::copy_file(image, path, Path::new("/share"), &file, || {
+            if heartbeat.elapsed() >= Duration::from_secs(1) {
+                progress.write_all(b"L\n")?;
+                heartbeat = Instant::now();
+            }
+            Ok(())
+        })?;
+        file
+    } else {
+        library::checked_local(path)?;
+        File::open(path)?
+    };
     let fd = file.as_raw_fd();
     let mut command = Command::new(layout::app_runner());
     command.arg("media").arg(path).arg(fd.to_string());
@@ -1833,6 +1843,13 @@ fn play_shared_media(path: &Path) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--run-library-game")) {
+        use std::os::unix::process::ExitStatusExt;
+        let path=std::env::args_os().nth(3).ok_or(io::ErrorKind::InvalidInput)?;
+        let status=library_launch::run(Path::new(&path),std::env::args_os().nth(2).as_deref()==Some(std::ffi::OsStr::new("library-game")))?;
+        std::process::exit(status.code().unwrap_or(128+status.signal().unwrap_or(1)));
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--play-shared-media")) {
         let path = std::env::args_os().nth(3).ok_or(io::ErrorKind::InvalidInput)?;
@@ -1863,12 +1880,7 @@ fn main() -> io::Result<()> {
     let mut power_policy = power::Policy::new();
     let mut devices = Vec::new();
     refresh_inputs(&mut devices);
-    let mut library = Vec::new();
-    let (library_tx, library_rx) = mpsc::sync_channel(1);
-    thread::spawn(move || loop {
-        if let Err(mpsc::TrySendError::Disconnected(_)) = library_tx.try_send(games()) { break; }
-        thread::sleep(Duration::from_secs(2));
-    });
+    let mut games = FileBrowser::at(library::GAMES);
     let (power_tx, power_rx) = mpsc::channel();
     thread::spawn(move || loop {
         let pressed = power_pressed();
@@ -1956,7 +1968,6 @@ fn main() -> io::Result<()> {
     let mut native_display = None;
     let mut browser_keyboard: Option<(keyboard::Keyboard, bool)> = None;
     let mut carousel = 0.0f32;
-    let mut selected = 0usize;
     let mut last_scan = Instant::now();
     let mut notice = std::env::var("MIXOS_NOTICE").unwrap_or_default();
     let mut notifications = Notifications { previous_storage: fs::read_to_string("/storage-notice-seen").unwrap_or_default(), ..Notifications::default() };
@@ -2109,6 +2120,7 @@ fn main() -> io::Result<()> {
             browser.poll();
         }
         if last_storage_refresh.elapsed() >= Duration::from_secs(1) {
+            games.refresh();
             if let Some(browser) = &mut browsing { browser.refresh(); }
             last_storage_refresh = frame;
         }
@@ -2354,8 +2366,9 @@ fn main() -> io::Result<()> {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
-                let media = managed && !launches_browser && !launches_debug;
-                if media && ((!local_ready && !image_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
+                let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
+                let on_share = args.get(1).is_some_and(|p| p.starts_with("/share"));
+                if media && on_share && ((!local_ready && !image_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
                     notice = "CHECKING STORAGE".into();
                     continue;
                 }
@@ -2387,7 +2400,13 @@ fn main() -> io::Result<()> {
                     background.remove(0);
                 }
                 let debug_output = if launches_debug { args.get(1).and_then(|id| id.to_str()).and_then(|id| debug_logs.latest(id)) } else { None };
-                let mut command = if media && !local_ready {
+                let mut command = if (managed && args.first().is_some_and(|a| a==Path::new("library-game"))) ||
+                    (!managed && library::accepts(&game,Path::new(library::GAMES))) {
+                    let mut cmd=Command::new(layout::dashboard());
+                    cmd.arg("--run-library-game");
+                    if !managed { cmd.arg("native").arg(&game); }
+                    cmd
+                } else if media && (!local_ready || !on_share) {
                     let mut command = Command::new(layout::dashboard());
                     command.arg("--play-shared-media");
                     command
@@ -2413,7 +2432,8 @@ fn main() -> io::Result<()> {
                         command.stderr(Stdio::from(file));
                     }
                 }
-                command.args(args).current_dir(game.parent().unwrap_or(Path::new("/share"))).process_group(0);
+                command.args(args).process_group(0);
+                if game.exists() { command.current_dir(game.parent().unwrap_or(Path::new("/"))); }
                 #[cfg(target_os = "linux")]
                 {
                     let parent = std::process::id() as c_int;
@@ -2547,12 +2567,7 @@ fn main() -> io::Result<()> {
             refresh_inputs(&mut devices);
             last_scan = Instant::now();
         }
-        if let Ok(updated) = library_rx.try_recv() {
-            let previous = library.get(selected).cloned();
-            library = updated;
-            selected = previous.and_then(|path| library.iter().position(|item| *item == path))
-                .unwrap_or_else(|| selected.min(library.len().saturating_sub(1)));
-        }
+        games.poll();
         if let Some(game) = &mut child {
             if let Some(deadline) = app_exiting {
                 if Instant::now() >= deadline {
@@ -2627,7 +2642,7 @@ fn main() -> io::Result<()> {
                 && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
                 let sound = match key {
                     103|108|105|106 => Some("move"),
-                    28|0x130|0x13b if !home && !settings_open && !setup_required && !library.is_empty() => Some("launch"),
+                    28|0x130|0x13b if !home && !settings_open && !setup_required && !games.entries.is_empty() => Some("launch"),
                     28|0x130|0x13b => Some("select"),
                     1|0x131 => Some("back"),
                     _ => None,
@@ -2921,11 +2936,11 @@ fn main() -> io::Result<()> {
                         if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
                     }
                     28|0x130|0x13b => {
-                        if !local_ready && !image_browsable() && (browser.media || browser.directory.starts_with("/storage/Library")
+                        if !local_ready && !image_browsable() && (browser.entries.get(browser.selected).is_some_and(|(p,_)| p.starts_with("/share")) || browser.directory.starts_with("/storage/Library")
                             || browser.entries.get(browser.selected).is_some_and(|(p,_)| p == Path::new("/storage/Library"))) {
                             notice = "LOCAL STORAGE UNAVAILABLE".into();
                         } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {
-                            if is_dir { browser.directory = path; browser.entries.clear(); browser.selected = 0; browser.refresh(); }
+                            if is_dir { browser.enter(path); }
                             else if browser.media {
                                 screen.retire_gpu();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("media"),path]));
@@ -2967,13 +2982,23 @@ fn main() -> io::Result<()> {
             }
             match key {
                 0x13c|88|0x134 => { settings_open = true; notice.clear(); },
-                103|105 => selected=selected.saturating_sub(1),
-                106|108 => selected=(selected+1).min(library.len().saturating_sub(1)),
-                28|0x130|0x13b if local_ready => if let Some(game)=library.get(selected) {
-                    screen.retire_gpu();
-                    launch_pending = Some((game.clone(), Vec::new()));
+                103|105 => games.selected=games.selected.saturating_sub(1),
+                106|108 => games.selected=(games.selected+1).min(games.entries.len().saturating_sub(1)),
+                28|0x130|0x13b => if let Some((path,dir))=games.entries.get(games.selected).cloned() {
+                    if dir { games.enter(path); carousel=0.; }
+                    else if library::accepts(&path,Path::new(library::GAMES)) {
+                        match library::dynamic_game(&path) {
+                            Ok(dynamic) => {
+                                screen.retire_gpu();
+                                launch_pending = Some(if dynamic {
+                                    (PathBuf::from(layout::app_runner()),vec![PathBuf::from("library-game"),path])
+                                } else { (path,Vec::new()) });
+                            }
+                            Err(_) => notice = "APPLICATION UNAVAILABLE".into(),
+                        }
+                    }
                 },
-                1|0x131 => { home=true; notice.clear(); },
+                1|0x131 => { if !games.back() { home=true; } carousel=0.; notice.clear(); },
                 _=>{},
             }
         }
@@ -3196,7 +3221,7 @@ fn main() -> io::Result<()> {
                 format!("{} / {}", localization::translate(mode), localization::translate(link))
             };
             let cards = [
-                (Icon::Games,"GAMES",format!("{} {}",library.len(),localization::translate("TITLES"))),
+                (Icon::Games,"GAMES",String::new()),
                 (Icon::Media,"MEDIA",String::new()),
                 (Icon::Browser,"BROWSER",String::new()),
                 (Icon::Storage,"STORAGE",storage_status),
@@ -3215,6 +3240,12 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
             continue;
         }
+        let library = &games.entries;
+        let selected = games.selected;
+        let location = if games.directory == games.root { "Games".into() } else {
+            games.directory.file_name().unwrap_or_default().to_string_lossy()
+        };
+        screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb);
         let center_y = h/2;
         let angle = 0.65 + phase*0.45;
         carousel += (selected as f32 - carousel) * (1. - (-frame.elapsed().as_secs_f32().max(0.04)*10.).exp());
@@ -3243,12 +3274,14 @@ fn main() -> io::Result<()> {
             screen.rounded_gradient(left+2,top+2,card_width-4,height-4,18,face,0x152238);
             screen.cube(x as f32,(center_y-12) as f32,if active {height as f32*1.05} else {height as f32*0.90},
                 angle+offset,[0x6479d4,0x273b72,0xc0d9ff,0x182945,0x5479ad,0x77dfd6]);
-            let label = index.and_then(|i|library[i].file_stem()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"GAME LIBRARY".into());
+            let label = index.and_then(|i|library[i].0.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"GAME LIBRARY".into());
             let limit = (width/12).max(1) as usize;
             let label: String = label.chars().take(limit).collect();
             screen.text(x-(label.chars().count() as i32*12)/2,center_y+height/2-26,&label,2,0xf0efff);
         }
-        let footer = if library.is_empty() {"ADD GAMES /GAMES   B HOME"} else {"D-PAD SELECT   A PLAY   B HOME"};
+        let footer = if library.is_empty() { "NO GAMES HERE   B BACK" }
+            else if library.get(selected).is_some_and(|(_,dir)| *dir) { "D-PAD SELECT   A OPEN   B BACK" }
+            else { "D-PAD SELECT   A PLAY   B BACK" };
         screen.text(24,h-52,footer,2,0xa3a4c8);
         if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }

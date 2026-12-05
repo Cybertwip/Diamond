@@ -59,9 +59,12 @@ for link in sorted(firefox.rglob("*")):
         source = (browser / link.relative_to(firefox)).resolve()
         link.unlink()
         if source.is_dir():
-            shutil.copytree(source, link)
+            shutil.copytree(source, link, symlinks=True)
         elif source.is_file():
             shutil.copy2(source, link)
+prefs = browser.parents[2] / "etc/firefox-esr"
+if prefs.is_dir():
+    shutil.copytree(prefs, output / "etc/firefox-esr")
 trust = next((p for root in (extra, sysroot) if root for p in
              (root / "usr/lib" / arch).rglob("libnssckbi.so") if p.is_file()), None)
 if not trust:

@@ -221,11 +221,37 @@ impl Fat {
 }
 
 pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
+    library_entries(image, directory, root, None)
+}
+
+impl Fat {
+    fn prefix(&self, entry: &Entry, bytes: &mut [u8]) -> io::Result<usize> {
+        if entry.directory || !(2..self.clusters+2).contains(&entry.cluster) { return Err(invalid()); }
+        let count = bytes.len().min(entry.size as usize).min(self.cluster_bytes as usize);
+        self.image.read_exact_at(&mut bytes[..count], self.data + u64::from(entry.cluster-2)*self.cluster_bytes)?;
+        Ok(count)
+    }
+}
+
+pub fn prefix(image: &Path, path: &Path, root: &Path, bytes: &mut [u8]) -> io::Result<usize> {
+    let fat = Fat::open(File::open(image)?)?;
+    fat.prefix(&fat.lookup(path,root)?, bytes)
+}
+pub fn library_entries(image: &Path, directory: &Path, root: &Path, filter: Option<fn(&[u8])->bool>) -> io::Result<Vec<(PathBuf, bool)>> {
     let fat = Fat::open(File::open(image)?)?;
     let entry = fat.lookup(directory, root)?;
     if !entry.directory { return Err(invalid()); }
-    Ok(fat.entries(entry.cluster)?.into_iter()
-        .map(|e| (directory.join(e.name), e.directory)).collect())
+    let mut entries = Vec::new();
+    for item in fat.entries(entry.cluster)? {
+        if let Some(accept) = filter {
+            if !item.directory {
+                let mut header = [0;52];
+                if item.size < 52 || fat.prefix(&item,&mut header)? != 52 || !accept(&header) { continue; }
+            }
+        }
+        entries.push((directory.join(item.name),item.directory));
+    }
+    Ok(entries)
 }
 
 // Read through the image without creating a second filesystem mount. Keep

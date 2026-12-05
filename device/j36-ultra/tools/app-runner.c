@@ -260,7 +260,7 @@ static void refresh_resolver(int directory, const char *target) {
     close(fd);
     if (!complete || rename(next,target) < 0) unlink(next);
 }
-static int enter_runtime(bool browser, bool debug_app, int media_fd, const char *media_path) {
+static int enter_runtime(bool browser, bool debug_app, int library_fd, int media_fd, const char *media_path) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -307,6 +307,13 @@ static int enter_runtime(bool browser, bool debug_app, int media_fd, const char 
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
     if (mkdir(ROOT "/tmp/runtime",0700)<0 || chown(ROOT "/tmp/runtime",65534,65534)<0) return -1;
     if (debug_app) {
+        if (library_fd >= 0) {
+            char source[64];
+            snprintf(source,sizeof source,"/proc/self/fd/%d",library_fd);
+            if (mkdir(ROOT "/tmp/game",0755)<0 || bind_path(source,ROOT "/tmp/game",0)<0 ||
+                mount(NULL,ROOT "/tmp/game",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
+            close(library_fd);
+        }
         if (mkdir(ROOT "/dev/input", 0755) < 0) return -1;
         /* The chroot has evdev nodes and inotify, without the host udev database. */
         if (setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 1) < 0) return -1;
@@ -799,11 +806,22 @@ static int prepare_browser(void) {
 int main(int argc,char **argv) {
     bool browser=argc==2 && !strcmp(argv[1],"browser");
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
+    bool library_game = argc==4 && !strcmp(argv[1],"library-game");
+    int library_fd = -1;
+    if (library_game) {
+        char *end;
+        long n=strtol(argv[3],&end,10);
+        struct stat st;
+        if (*end || n<3 || n>INT_MAX || fstat(n,&st)<0 || !S_ISDIR(st.st_mode)) return 2;
+        library_fd=(int)n;
+        debug_app=true;
+    }
     int media_fd = -1;
     char snapshot[PATH_MAX];
     if (!browser && !debug_app) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
-            (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17))) return 2;
+            (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
+             (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
         if (argc == 4) {
             char *end;
             long number = strtol(argv[3],&end,10);
@@ -843,7 +861,7 @@ int main(int argc,char **argv) {
     int resolver_directory = browser ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, debug_app, media_fd, snapshot)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, debug_app, library_fd, media_fd, snapshot)<0) { perror("MixOS app environment"); return 1; }
     if (media_fd >= 0) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app) {
@@ -853,7 +871,12 @@ int main(int argc,char **argv) {
     unsigned count = refresh_inputs(input_directory, gamepads, inputs, 0);
     char executable[1024] = {0};
     int package = -1, program = -1;
-    if (debug_app) {
+    if (library_game) {
+        package=open("/tmp/game",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        program=package_file(package,argv[2]);
+        if (program<0 || strlen(argv[2])>=sizeof executable) { perror("Open library game"); return 1; }
+        strcpy(executable,argv[2]);
+    } else if (debug_app) {
         char path[96];
         snprintf(path,sizeof path,"/opt/mixos-debug/%s",argv[2]);
         package=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
@@ -930,7 +953,15 @@ int main(int argc,char **argv) {
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
-            if (*executable) argv[2]=executable;
+            if (library_game) {
+                char *leaf=strrchr(executable,'/');
+                if (leaf) {
+                    *leaf=0;
+                    if (chdir(executable)<0) { perror("Game directory"); _exit(126); }
+                    argv[2]=leaf+1;
+                } else argv[2]=executable;
+                argv[3]=NULL;
+            } else if (*executable) argv[2]=executable;
             fexecve(program,argv+2,environ);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
