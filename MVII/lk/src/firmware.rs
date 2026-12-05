@@ -599,8 +599,6 @@ fn boot() -> Result<(), Error> {
     }
     update_boot_led();
     phase(6, b"MixOS LK: verified boot image; entering Linux\r\n\0");
-    #[cfg(feature = "logo")]
-    unsafe { lk_splash_clock_stop() };
     let tags = unsafe { slice::from_raw_parts_mut(TAGS_ADDR as *mut u32, 176) };
     let mut command = [0u8; 640];
     let language = DEVICE_LANGUAGE.load(core::sync::atomic::Ordering::Relaxed);
@@ -650,6 +648,8 @@ fn boot() -> Result<(), Error> {
         append_time(&mut command,end,b" mixos.lk_verify_ms=",timing.verify)?
     };
     atags(tags, image.ramdisk_size - SECTOR, &command[..length])?;
+    #[cfg(feature = "logo")]
+    unsafe { lk_splash_clock_stop() };
     unsafe { linux_enter(KERNEL_ADDR as u32, TAGS_ADDR as u32) }
 }
 #[cfg(feature = "logo")]

@@ -17,7 +17,7 @@ struct diamond_edge { int first, end, x, step; };
 struct diamond_facet { struct diamond_edge edge[3]; int light, opacity; };
 struct diamond_cut { int x; unsigned int toggle; };
 
-static int diamond_zoom(int zoom, int axis, unsigned int elapsed_us, int *fraction)
+static inline int diamond_zoom(int zoom, int axis, unsigned int elapsed_us, int *fraction)
 {
 	int amount = __builtin_abs(axis) - 500;
 	if (amount <= 0) { *fraction = 0; return zoom; }

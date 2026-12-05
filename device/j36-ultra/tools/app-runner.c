@@ -37,6 +37,10 @@ static volatile sig_atomic_t resumed;
 static int volume_level = -1;
 static uint64_t volume_until;
 static int keyboard_fd = -1;
+enum { PLAY_PAUSE, BACKWARD, FORWARD, CLOSE, MEDIA_ACTIONS };
+static int media_focus;
+static bool music_controls, media_paused;
+static uint64_t controls_until;
 static bool keyboard_open;
 static Window browser_window, browser_focus;
 static unsigned keyboard_top, browser_width, browser_height;
@@ -60,7 +64,9 @@ static void draw_keyboard(XImage *image)
     if (!keyboard_open || keyboard_fd < 0 || keyboard_top >= (unsigned)image->height) return;
     if (flock(keyboard_fd, LOCK_SH | LOCK_NB) < 0) return;
     size_t row = (size_t)image->width * 4;
-    for (unsigned y = keyboard_top; y < (unsigned)image->height; ++y) {
+    if (row == (size_t)image->bytes_per_line) {
+        (void)read_exact_at(keyboard_fd, image->data + keyboard_top * row, (image->height - keyboard_top) * row, 4);
+    } else for (unsigned y = keyboard_top; y < (unsigned)image->height; ++y) {
         if (!read_exact_at(keyboard_fd, image->data + (size_t)y * image->bytes_per_line,
                            row, 4 + (off_t)(y - keyboard_top) * row)) break;
     }
@@ -100,6 +106,31 @@ static void draw_volume(XImage *image)
                      abs(y - 30) <= x - 29)
                 color = 0xf6f5ff;
             XPutPixel(image, left + x, y, color);
+        }
+    }
+}
+
+static void media_buttons(XImage *image)
+{
+    const int cell = 52, h = 32;
+    int left = (image->width - MEDIA_ACTIONS * cell) / 2;
+    int top = image->height - h - 8;
+    if (left < 0 || top < 0) return;
+    for (int i = 0; i < MEDIA_ACTIONS; i++) {
+        for (int y = 0; y < h; y++) for (int x = 0; x < cell - 3; x++) {
+            int dx = x - 24, dy = y - h / 2;
+            bool glyph = false;
+            if (i == PLAY_PAUSE)
+                glyph = media_paused ? dx >= -4 && dx <= 7 && abs(dy) <= (7-dx)/2 :
+                    abs(dy) <= 6 && (abs(dx-3) <= 1 || abs(dx+3) <= 1);
+            else if (i == CLOSE) glyph = abs(dx) <= 6 && abs(abs(dx)-abs(dy)) <= 1;
+            else {
+                if (i == BACKWARD) dx = -dx;
+                if (dx > 0) dx -= 7;
+                glyph = dx >= -6 && dx <= 0 && abs(dy) <= -dx;
+            }
+            XPutPixel(image,left+i*cell+x,top+y,glyph ? 0xffffff :
+                      i == media_focus ? 0x2679b8 : 0x263041);
         }
     }
 }
@@ -194,7 +225,7 @@ static int copy_file(const char *source, const char *target) {
     errno = error;
     return result;
 }
-static int enter_runtime(bool browser, bool debug_app) {
+static int enter_runtime(bool browser, bool debug_app, int media_fd, const char *media_path) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -254,8 +285,19 @@ static int enter_runtime(bool browser, bool debug_app) {
             if (bind_path(player,target,0) < 0 ||
                 mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL) < 0) return -1;
         }
-        if (bind_path("/share",ROOT "/share",0)<0) return -1;
-        if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
+        if (media_fd >= 0) {
+            char source[64], target[PATH_MAX];
+            snprintf(source,sizeof source,"/proc/self/fd/%d",media_fd);
+            if (snprintf(target,sizeof target,ROOT "%s",media_path) >= (int)sizeof target) { errno=ENAMETOOLONG; return -1; }
+            int dest = open(target,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0400);
+            if (dest < 0) return -1;
+            close(dest);
+            if (bind_path(source,target,0)<0 || mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
+            close(media_fd);
+        } else {
+            if (bind_path("/share",ROOT "/share",0)<0) return -1;
+            if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
+        }
     }
     if (mount("proc",ROOT "/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,"hidepid=2")<0) return -1;
     // The distribution's resolver points to volatile network configuration.
@@ -430,12 +472,19 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                 else if(event.code==KEY_LEFTSHIFT || event.code==KEY_RIGHTSHIFT) key(display,XK_Shift_L,event.value!=0);
             }
         } else if(event.value==1) {
-            if(event.code==BTN_SOUTH || event.code==KEY_ENTER) tap(display,XK_space);
-            else if(event.code==BTN_EAST || event.code==KEY_ESC) tap(display,XK_q);
-            else if(event.code==KEY_LEFT) tap(display,XK_Left);
-            else if(event.code==KEY_RIGHT) tap(display,XK_Right);
-            else if(event.code==KEY_UP) tap(display,XK_Up);
-            else if(event.code==KEY_DOWN) tap(display,XK_Down);
+            int direction = event.code==KEY_LEFT || event.code==KEY_UP ? -1 :
+                            event.code==KEY_RIGHT || event.code==KEY_DOWN ? 1 : 0;
+            if (event.code==BTN_EAST || event.code==KEY_ESC) tap(display,XK_q);
+            else if (direction && music_controls) tap(display,direction<0 ? XK_Left : XK_Right);
+            else if (direction) {
+                media_focus = (media_focus + direction + MEDIA_ACTIONS) % MEDIA_ACTIONS;
+                controls_until = monotonic_ms() + 4000;
+            } else if (event.code==BTN_SOUTH || event.code==BTN_START || event.code==KEY_ENTER || event.code==KEY_SPACE) {
+                static const KeySym actions[] = {XK_space,XK_Left,XK_Right,XK_q};
+                tap(display,music_controls ? XK_space : actions[media_focus]);
+                if (!music_controls && media_focus==PLAY_PAUSE) media_paused = !media_paused;
+                controls_until = monotonic_ms() + 4000;
+            }
         }
     }
     if (browser) {
@@ -703,12 +752,29 @@ static int prepare_browser(void) {
 int main(int argc,char **argv) {
     bool browser=argc==2 && !strcmp(argv[1],"browser");
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
-    if (!browser && !debug_app && (argc!=3 || strcmp(argv[1],"media") || strncmp(argv[2],"/share/media/",13))) return 2;
+    int media_fd = -1;
+    char snapshot[PATH_MAX];
+    if (!browser && !debug_app) {
+        if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") || strncmp(argv[2],"/share/media/",13)) return 2;
+        if (argc == 4) {
+            char *end;
+            long number = strtol(argv[3],&end,10);
+            struct stat st;
+            const char *name = strrchr(argv[2],'/') + 1;
+            if (*end || number < 3 || number > INT_MAX || fstat(number,&st) || !S_ISREG(st.st_mode) ||
+                !*name || !strcmp(name,".") || !strcmp(name,"..") ||
+                snprintf(snapshot,sizeof snapshot,"/tmp/%s",name) >= (int)sizeof snapshot) return 2;
+            media_fd = (int)number;
+        }
+    }
+    /* Prefer retiring this foreground workload under memory pressure. */
+    int adj = open("/proc/self/oom_score_adj", O_WRONLY|O_CLOEXEC);
+    if (adj >= 0) { if (write(adj,"400",3) < 0) perror("oom_score_adj"); close(adj); }
     int fb=open("/dev/fb0",O_RDWR|O_CLOEXEC);
     struct fb_var_screeninfo var;
     struct fb_fix_screeninfo fix;
     if(fb<0 || ioctl(fb,FBIOGET_VSCREENINFO,&var)<0 || ioctl(fb,FBIOGET_FSCREENINFO,&fix)<0) { perror("Application framebuffer"); return 1; }
-    if(var.bits_per_pixel!=32) { fprintf(stderr,"Unsupported framebuffer depth: %u\n",var.bits_per_pixel); return 1; }
+    if(!var.xres || !var.yres || var.xres>4096 || var.yres>4096 || fix.line_length/4<var.xres || var.bits_per_pixel!=32) { fprintf(stderr,"Unsupported framebuffer depth: %u\n",var.bits_per_pixel); return 1; }
     browser_width = var.xres;
     browser_height = var.yres;
     if (browser) {
@@ -724,7 +790,8 @@ int main(int argc,char **argv) {
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, debug_app)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, debug_app, media_fd, snapshot)<0) { perror("MixOS app environment"); return 1; }
+    if (media_fd >= 0) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -749,14 +816,12 @@ int main(int argc,char **argv) {
     pid_t runner=getpid();
     snprintf(display_name,sizeof display_name,":%ld",1000L+(long)runner%50000L);
     if(setenv("DISPLAY",display_name,1)<0) return 1;
-    if (!browser && mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
+    if (mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
-        if(!browser) {
-            execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset","-extension","GLX",(char*)NULL);
-            perror("Media Xvfb launch"); _exit(127);
-        }
-        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-nolisten","tcp","-ac","-noreset","-extension","GLX",(char*)NULL); perror("Xvfb launch"); _exit(127); }
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset","-extension","GLX",(char*)NULL);
+        perror("Xvfb launch"); _exit(127);
+    }
     if(server<0) { perror("Xvfb fork"); return 1; }
     Display *display=NULL;
     bool paused=false, has_frame=false;
@@ -777,7 +842,20 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct scanout scan = {0};
-    if (!browser && open_scanout(&scan,var.xres,var.yres)) fprintf(stderr,"Media framebuffer mapped\n");
+    XImage *overlay = NULL;
+    if (open_scanout(&scan,var.xres,var.yres)) {
+        overlay = XCreateImage(display,DefaultVisual(display,DefaultScreen(display)),24,ZPixmap,0,NULL,
+                               var.xres,var.yres,32,0);
+        if (overlay && !(overlay->data=malloc((size_t)overlay->bytes_per_line * var.yres))) {
+            XDestroyImage(overlay);
+            overlay=NULL;
+        }
+    }
+    if (!browser && !debug_app) {
+        const char *extension = strrchr(argv[2],'.');
+        music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/mixos-music",X_OK);
+        controls_until = monotonic_ms() + 4000;
+    }
     fprintf(stderr,"X11 display ready (%ux%u)\n",var.xres,var.yres);
     pid_t app=fork();
     if(app==0) {
@@ -816,11 +894,11 @@ int main(int argc,char **argv) {
                 snprintf(filter,sizeof filter,
                          "scale=w='min(iw,%u)':h='min(ih,%u)':force_original_aspect_ratio=decrease:flags=fast_bilinear,format=bgra",
                          var.xres,var.yres);
-                if (ext && !strcasecmp(ext,".mp3") && !access("/tmp/mixos-music",X_OK))
+                if (music_controls)
                     execl("/tmp/mixos-music","mixos-music",argv[2],width,height,(char*)NULL);
                 execl("/usr/bin/ffplay","ffplay","-noborder","-left","0","-top","0",
-                      "-x",width,"-y",height,"-vf",filter,"-sync","video","-noframedrop",
-                      "-af","volume=6dB,alimiter=limit=0.96:level=0",
+                      "-x",width,"-y",height,"-vf",filter,"-sync","audio","-framedrop","-threads","2","-filter_threads","1",
+                      "-af","aresample=48000,volume=6dB,alimiter=limit=0.96:level=0",
                       "-loglevel","warning","-autoexit",argv[2],(char*)NULL);
             }
         }
@@ -844,7 +922,7 @@ int main(int argc,char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &previous_time);
     unsigned input_frames = 0;
     if(app>0) for(;;) {
-        if ((browser || debug_app) && input_frames++ % 15 == 0)
+        if (input_frames++ % 15 == 0)
             count = refresh_inputs(input_directory, gamepads, inputs, count);
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -910,7 +988,8 @@ int main(int argc,char **argv) {
             for (unsigned i=0; i<count; ++i)
                 for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
         } else if (!debug_app) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
-        if (scan.pixels && (volume_level<0 || monotonic_ms()>=volume_until)) {
+        bool show_buttons = !debug_app && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        if (scan.pixels && !browser && !show_buttons && (volume_level<0 || monotonic_ms()>=volume_until)) {
             if (!present_frame(fb,scan.pixels,scan.stride,&var,&fix)) {
                 perror("Media framebuffer write"); terminate_child(app,SIGTERM); break;
             }
@@ -918,7 +997,13 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
-        XImage *image=XGetImage(display,root,0,0,var.xres,var.yres,AllPlanes,ZPixmap);
+        XImage *image=overlay;
+        if (image && image->bits_per_pixel == 32 && image->bytes_per_line >= (int)var.xres*4) {
+            for (unsigned y=0; y<var.yres; ++y)
+                memcpy(image->data+(size_t)y*image->bytes_per_line,scan.pixels+(size_t)y*scan.stride,(size_t)var.xres*4);
+        } else {
+            image=XGetImage(display,root,0,0,var.xres,var.yres,AllPlanes,ZPixmap);
+        }
         if(image) {
             if(image->bits_per_pixel==32 && image->red_mask==0xff0000 && image->green_mask==0xff00 && image->blue_mask==0xff) {
                 if(browser) {
@@ -928,17 +1013,19 @@ int main(int argc,char **argv) {
                             XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==14?0x182335:0xffffff);
                     }
                 }
+                if (show_buttons) media_buttons(image);
                 draw_keyboard(image);
                 draw_volume(image);
                 if (present_frame(fb, image->data, (size_t)image->bytes_per_line, &var, &fix)) heartbeat(&last_heartbeat);
             }
-            XDestroyImage(image);
+            if (image != overlay) XDestroyImage(image);
         }
         usleep(browser ? 40000 : 33000);
     }
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);
+    if(overlay) XDestroyImage(overlay);
     if(scan.pixels) munmap(scan.mapping,scan.length);
     if(server>0) { XCloseDisplay(display); terminate_child(server,SIGTERM); }
     return result;

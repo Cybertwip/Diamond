@@ -27,7 +27,7 @@ struct view {
     FT_Library ft;
     FT_Face face;
     struct label title, artist, buttons[4], time, mode;
-    int second, paused;
+    int second, paused, focus;
 };
 
 static void color(SDL_Renderer *r,int red,int green,int blue) {
@@ -198,6 +198,11 @@ static void render(struct view *v,struct player *p) {
     int bx[]={31,185,337,503};
     const int tint[][3]={{108,227,193},{150,176,255},{150,176,255},{255,161,174}};
     for (int i=0;i<4;i++) {
+        if (i==v->focus) {
+            SDL_Rect focus={bx[i]-8,411,i==3?124:148,50};
+            color(r,46,71,98); SDL_RenderFillRect(r,&focus);
+            color(r,133,255,232); SDL_RenderDrawRect(r,&focus);
+        }
         color(r,tint[i][0],tint[i][1],tint[i][2]); dot(r,bx[i]+10,437,10);
         color(r,18,21,38);
         int cx=bx[i]+10;
@@ -239,7 +244,7 @@ int main(int argc,char **argv) {
     v.title=text(&v,id && id->title && id->title->fill>1?id->title->p:filename,32,579);
     v.artist=text(&v,id && id->artist && id->artist->fill>1?id->artist->p:"",16,565);
     free(filename);
-    const char *hints[]={"A  Play/Pause","-10 sec","+10 sec","B  Close"};
+    const char *hints[]={"Play/Pause","-10 sec","+10 sec","Close"};
     for (int i=0;i<4;i++) v.buttons[i]=text(&v,hints[i],15,128);
     rc=0;
     int running=1;
@@ -253,11 +258,17 @@ int main(int argc,char **argv) {
             if (e.type!=SDL_KEYDOWN) continue;
             switch (e.key.keysym.sym) {
             case SDLK_ESCAPE: case SDLK_q: running=0; break;
-            case SDLK_SPACE: if (!e.key.repeat) { p.paused=!p.paused; SDL_PauseAudioDevice(p.audio,p.paused); } break;
-            case SDLK_LEFT: seek_to(&p,position(&p)-10*p.rate); break;
-            case SDLK_RIGHT: seek_to(&p,position(&p)+10*p.rate); break;
-            case SDLK_DOWN: seek_to(&p,position(&p)-60*p.rate); break;
-            case SDLK_UP: seek_to(&p,position(&p)+60*p.rate); break;
+            case SDLK_LEFT: case SDLK_UP: v.focus=(v.focus+3)%4; break;
+            case SDLK_RIGHT: case SDLK_DOWN: v.focus=(v.focus+1)%4; break;
+            case SDLK_RETURN: case SDLK_SPACE:
+                if (e.key.repeat) break;
+                switch (v.focus) {
+                case 0: p.paused=!p.paused; SDL_PauseAudioDevice(p.audio,p.paused); break;
+                case 1: seek_to(&p,position(&p)-10*p.rate); break;
+                case 2: seek_to(&p,position(&p)+10*p.rate); break;
+                case 3: running=0; break;
+                }
+                break;
             }
         }
         if (!running) break;

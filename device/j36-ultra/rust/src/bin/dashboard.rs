@@ -1321,9 +1321,13 @@ fn publish_keyboard(screen: &mut Screen, editor: &keyboard::Keyboard, control: &
     let result: io::Result<()> = (|| {
         file.write_all_at(&(top as u32).to_le_bytes(), 0)?;
         let row = screen.width * 4;
-        for y in top..screen.height {
-            let offset = y * screen.stride;
-            file.write_all_at(&screen.pixels[offset..offset+row], (4+(y-top)*row) as u64)?;
+        if screen.stride == row {
+            file.write_all_at(&screen.pixels[top*row..], 4)?;
+        } else {
+            for y in top..screen.height {
+                let offset = y * screen.stride;
+                file.write_all_at(&screen.pixels[offset..offset+row], (4+(y-top)*row) as u64)?;
+            }
         }
         Ok(())
     })();
@@ -3049,7 +3053,7 @@ fn main() -> io::Result<()> {
         }
         status.draw(&mut screen);
         screen.rect(24,35,w-48,1,0x383838);
-        screen.text(24,49,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" },2,0xb7c4d9);
+        if !wifi.active() { screen.text(24,49,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" },2,0xb7c4d9); }
         if language_picker {
             draw_language_picker(&mut screen,language_selected);
             notifications.draw(&mut screen, true);

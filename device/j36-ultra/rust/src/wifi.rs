@@ -494,13 +494,13 @@ impl Wifi {
     }
     pub fn draw(&self, s: &mut super::Screen) {
         let w = s.width as i32; let h = s.height as i32;
-        s.rounded(12,86,w-24,h-100,16,0x101e34);
-        s.text(24,98,"WI-FI",3,0xf0efff);
-        s.text(24,128,&self.state.message,1,0x71e6ba);
         if let Some((net, keyboard)) = &self.keyboard {
             keyboard.draw(s, &net.ssid, 8);
             if self.state.message == "WI-FI BUSY / RETRY" { s.text(24,170,&self.state.message,1,0xffad99); }
         } else {
+            s.rounded(12,86,w-24,h-100,16,0x101e34);
+            s.text(24,98,"WI-FI",3,0xf0efff);
+            s.text_case(24,128,super::fit_text(super::localization::translate(&self.state.message),1,w-48),1,0x71e6ba);
             let row = 42;
             let visible = ((h-196)/row).max(1) as usize;
             let start = self.selection.saturating_sub(visible.saturating_sub(1));
