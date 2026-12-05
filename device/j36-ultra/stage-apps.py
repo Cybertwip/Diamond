@@ -84,12 +84,14 @@ for file in firefox.rglob("*"):
 
 # Runtime-discovered libraries are not all listed in DT_NEEDED.
 names = {"ld-linux-armhf.so.3", "libnss_files.so.2", "libnss_dns.so.2",
+         "libpthread.so.0", "librt.so.1", "libdl.so.2",
          "libmpg123.so.0", "libSDL2-2.0.so.0", "libfreetype.so.6",
          "libX11.so.6", "libXtst.so.6", "libXcursor.so.1", "libasound.so.2",
          "libgtk-3.so.0", "libdbus-1.so.3", "libXt.so.6", "libplc4.so", "libnspr4.so"}
 # Linux PowerGame uses GLX on Xvfb. Mesa opens the software DRI driver at
 # runtime, so DT_NEEDED alone cannot discover it.
 queue.append(copy(sysroot / "usr/lib" / arch / "dri/swrast_dri.so", lib / "dri/swrast_dri.so"))
+queue.append(copy(sysroot / "usr/lib" / arch / "gbm/dri_gbm.so", lib / "gbm/dri_gbm.so"))
 names.update(("libGLU.so.1", "libOpenGL.so.0", "libGLX.so.0", "libGLX_mesa.so.0", "libEGL.so.1", "libEGL_mesa.so.0",
               "libXinerama.so.1", "libXxf86vm.so.1", "libXss.so.1", "libXrandr.so.2",
               "libXi.so.6", "libatomic.so.1", "libdecor-0.so.0", "libpulse.so.0", "libsamplerate.so.0",

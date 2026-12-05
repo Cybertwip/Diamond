@@ -189,6 +189,15 @@ pub extern "C" fn lk_splash_frame(now: u32, elapsed_ticks: u32) {
 }
 
 #[cfg(feature = "logo")]
+#[no_mangle]
+pub unsafe extern "C" fn lk_splash_style(style: *mut u32) {
+    use core::sync::atomic::Ordering::Relaxed;
+    style.write(SPLASH_PHASE.load(Relaxed));
+    style.add(1).write((SPLASH_ZOOM.load(Relaxed) as u32 + 50) / 100);
+    style.add(2).write(SPLASH_FACE.load(Relaxed));
+}
+
+#[cfg(feature = "logo")]
 fn paint_status(stage: usize, failed: bool) {
     use core::sync::atomic::Ordering::Relaxed;
     let style = boot_splash::Style { zoom: ((SPLASH_ZOOM.load(Relaxed) + 50) / 100) as u32, tint: splash_tint() };
@@ -612,7 +621,7 @@ fn boot() -> Result<(), Error> {
         2 => b" mixos.splash=2",
         3 => b" mixos.splash=3",
         4 => b" mixos.splash=4",
-        _ => b"",
+        _ => b" mixos.splash=0",
     };
     #[cfg(not(feature = "logo"))]
     let splash_option: &[u8] = b"";
@@ -626,6 +635,11 @@ fn boot() -> Result<(), Error> {
     command[locale_end..length].copy_from_slice(splash_option);
     #[cfg(feature = "logo")]
     let length = {
+        let length = if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {
+            let token=b" mixos.frameirq=1";
+            command.get_mut(length..length+token.len()).ok_or(Error::Tags)?.copy_from_slice(token);
+            length+token.len()
+        } else { length };
         let zoom = (SPLASH_ZOOM.load(core::sync::atomic::Ordering::Relaxed) as usize + 50) / 100;
         let mut option = *b" mixos.zoom=000";
         let n = option.len();

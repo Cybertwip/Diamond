@@ -9,6 +9,7 @@ static inline void splash_fill(unsigned int *dst, unsigned int color, int words)
 #include "../../device/j36-ultra/linux/j36_splash_diamond.h"
 
 static struct diamond_history previous;
+static volatile int kernel_scanout;
 int lk_splash_zoom(int zoom, int axis, unsigned elapsed_ticks)
 {
     static int fraction;
@@ -17,7 +18,16 @@ int lk_splash_zoom(int zoom, int axis, unsigned elapsed_ticks)
 void lk_splash_diamond(uint32_t fb, unsigned phase, int zoom, unsigned tint, int stage)
 {
     diamond_draw(&previous, (unsigned int *)fb, phase, zoom, tint, stage);
-    __asm__ volatile("dsb st" ::: "memory");
+    /* zImage enables the data cache over DRAM, including the live scanout. */
+    if (kernel_scanout) {
+        for (int y=SPLASH_TOP; y<SPLASH_BOTTOM; ++y) {
+            uintptr_t start=(fb+4*(y*SPLASH_WIDTH+SPLASH_LEFT)) & ~(uintptr_t)63;
+            uintptr_t end=fb+4*(y*SPLASH_WIDTH+SPLASH_RIGHT);
+            for (uintptr_t p=start;p<end;p+=64)
+                __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(p) : "memory");
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 extern void lk_splash_frame(uint32_t now, uint32_t elapsed);
@@ -176,4 +186,18 @@ void lk_splash_clock_poll(void)
     uint32_t now = TICKS;
     if (fallback_due(now)) present(now);
     if (!(flags & 0x80)) __asm__ volatile("cpsie i" ::: "memory");
+}
+
+void lk_kernel_splash_start(void)
+{
+    kernel_scanout=1;
+    lk_splash_clock_start();
+}
+
+extern void lk_splash_style(uint32_t *style);
+void lk_kernel_splash_stop(uint32_t *style)
+{
+    lk_splash_clock_stop();
+    kernel_scanout=0;
+    lk_splash_style(style);
 }

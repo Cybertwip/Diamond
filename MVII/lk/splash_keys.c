@@ -68,50 +68,18 @@ int lk_park_key_down(void)
  * The other channel stays stopped for a whole frame, well past the board's
  * 25 us mux settling time. No ADC transaction waits inside the display IRQ. */
 static volatile uint32_t *const adc = (volatile uint32_t *)0x11001000u;
-static const unsigned channels[] = {14, 13}; /* ABS_Y inverted, ABS_RZ normal */
-static int centers[2], axes[2], pending = -1;
-static unsigned next_axis;
-static uint32_t stopped_at[2];
+static unsigned splash_adc_read(unsigned reg) { return adc[reg]; }
+static void splash_adc_write(unsigned reg, unsigned value) { adc[reg]=value; }
+#include "../../device/j36-ultra/linux/j36_splash_axes.h"
 
 void lk_splash_axis_init(void)
 {
     *(volatile uint32_t *)0x10003010u = 0x0ff00000u;
-    adc[3] = (1u << channels[0]) | (1u << channels[1]);
-    stopped_at[0] = stopped_at[1] = *(volatile uint32_t *)0x10008048u;
+    splash_axes_start(*(volatile uint32_t *)0x10008048u);
 }
-
 int lk_splash_axis(void)
 {
-    uint32_t now = *(volatile uint32_t *)0x10008048u;
-    if (pending >= 0) {
-        unsigned ch = channels[pending], sample = adc[5 + ch];
-        adc[3] = 1u << ch;
-        stopped_at[pending] = now;
-        axes[pending] = 0;
-        if (sample & 4096) {
-            int raw = sample & 4095;
-            if (!centers[pending] && __builtin_abs(raw - 2350) <= 150)
-                centers[pending] = raw;
-            int center = centers[pending] ? centers[pending] : 2350;
-            int delta = pending ? raw - center : center - raw;
-            int span = center - 800 > 3900 - center ? center - 800 : 3900 - center;
-            int mag = __builtin_abs(delta);
-            if (mag > span) mag = span;
-            if (mag > 150) axes[pending] = (delta < 0 ? -4096 : 4096) * (mag - 150) / (span - 150);
-        }
-    }
-    unsigned i = next_axis, ch = channels[i];
-    pending = -1;
-    next_axis ^= 1;
-    if (!(adc[4] & 1) && !(adc[5 + ch] & 4096) && now - stopped_at[i] >= 325) {
-        adc[2] = 1u << ch;
-        pending = (int)i;
-    } else {
-        adc[3] = 1u << ch;
-        stopped_at[i] = now;
-        axes[i] = 0;
-    }
-    return __builtin_abs(axes[0]) >= __builtin_abs(axes[1]) ? axes[0] : axes[1];
+    return splash_axis_sample(*(volatile uint32_t *)0x10008048u,325);
 }
 
 unsigned lk_splash_face_button(void)

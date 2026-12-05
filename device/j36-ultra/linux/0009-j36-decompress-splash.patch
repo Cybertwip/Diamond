@@ -1,11 +1,12 @@
 diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
 --- a/arch/arm/boot/compressed/head.S
 +++ b/arch/arm/boot/compressed/head.S
-@@ -627,6 +627,8 @@
+@@ -627,6 +627,9 @@
   *   r7  = architecture ID
   *   r8  = atags pointer
   */
 +		mov	r0, r8
++		add	r1, sp, #MALLOC_SIZE
 +		bl	j36_decompress_splash_setup
  		mov	r0, r4
  		mov	r1, sp			@ malloc space above stack
@@ -21,6 +22,14 @@ diff --git a/arch/arm/boot/compressed/decompress.c b/arch/arm/boot/compressed/de
  #include "../../../../lib/decompress_inflate.c"
  #endif
  
+@@ -80,4 +81,6 @@
+ int do_decompress(u8 *input, int len, u8 *output, void (*error)(char *x))
+ {
+-	return __decompress(input, len, NULL, NULL, output, 0, NULL, error);
++	int result = __decompress(input, len, NULL, NULL, output, 0, NULL, error);
++	j36_decompress_splash_finish();
++	return result;
+ }
 diff --git a/lib/zlib_inflate/inflate.c b/lib/zlib_inflate/inflate.c
 --- a/lib/zlib_inflate/inflate.c
 +++ b/lib/zlib_inflate/inflate.c
@@ -37,11 +46,12 @@ diff --git a/lib/zlib_inflate/inflate.c b/lib/zlib_inflate/inflate.c
 diff --git a/arch/arm/boot/compressed/misc.h b/arch/arm/boot/compressed/misc.h
 --- a/arch/arm/boot/compressed/misc.h
 +++ b/arch/arm/boot/compressed/misc.h
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,9 @@
  uint32_t fdt_check_mem_start(uint32_t mem_start, const void *fdt);
  int do_decompress(u8 *input, int len, u8 *output, void (*error)(char *x));
  
-+void j36_decompress_splash_setup(void *fdt);
++void j36_decompress_splash_setup(void *fdt, unsigned long heap_end);
++void j36_decompress_splash_finish(void);
 +void j36_decompress_splash_poll(void);
  extern char input_data[];
  extern char input_data_end[];

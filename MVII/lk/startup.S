@@ -140,6 +140,15 @@ vectors:
 #endif
     b unexpected_exception
 #if defined(MVII_J36_LK_JD9365) && !MVII_LK_DISPLAY_TEST
+    /* Fixed physical entry points used only while zImage is identity-mapped.
+     * Branches keep this ABI independent of the loader's internal link layout. */
+    .pushsection .text.kernel_splash,"ax",%progbits
+    .word 0x4a365301
+    .word vectors
+    b lk_kernel_splash_start
+    b lk_splash_clock_poll
+    b lk_kernel_splash_stop
+    .popsection
 splash_irq_entry:
     push {r0-r3, r12, lr}
     bl lk_splash_irq

@@ -53,6 +53,32 @@ static const u32 face_tints[] = { 0xf8ffff, 0x5fff91, 0xff5a69, 0x55a0ff, 0xffe1
 static bool handler_registered;
 static bool handoff_registered;
 
+/* The loader leaves the built-in keypad and both stick channels clocked.
+ * Transfer ownership before the input driver's first register write. */
+static bool inherited_input, input_claimed;
+static void __iomem *early_adc, *early_keys;
+static unsigned splash_adc_read(unsigned reg) { return readl(early_adc+4*reg); }
+static void splash_adc_write(unsigned reg, unsigned v) { writel(v,early_adc+4*reg); }
+#include "j36_splash_axes.h"
+
+static int __init splash_controls_present(char *s)
+{
+    inherited_input = !strcmp(s,"1");
+    return 1;
+}
+__setup("mixos.frameirq=",splash_controls_present);
+
+void mixos_splash_release_controls(void);
+void mixos_splash_release_controls(void)
+{
+    unsigned long flags;
+    spin_lock_irqsave(&controls_lock,flags);
+    if (early_adc && !input_claimed)
+        splash_adc_write(3,(1u<<13)|(1u<<14));
+    input_claimed=true;
+    spin_unlock_irqrestore(&controls_lock,flags);
+}
+
 static int __init splash_initial_tint(char *value)
 {
 	unsigned int face;
@@ -71,8 +97,7 @@ static int __init splash_initial_zoom(char *value)
     return 1;
 }
 __setup("mixos.zoom=", splash_initial_zoom);
-/* Observe the same input device as evdev. Never grab it or touch the ADC
- * directly: the board input driver owns the hardware throughout boot. */
+/* Follow evdev once the board input driver takes over the keypad and ADC. */
 static void splash_input_event(struct input_handle *handle, unsigned int type,
                                unsigned int code, int value)
 {
@@ -191,6 +216,9 @@ static void stop_splash(void)
 	}
 	if (splash_task) {
 		kthread_stop(splash_task);
+		mixos_splash_release_controls();
+		if (early_adc) iounmap(early_adc);
+		if (early_keys) iounmap(early_keys);
 		iounmap(scanout);
 		splash_task = NULL;
 	}
@@ -250,7 +278,7 @@ static int __init mixos_splash_input_start(void)
 		pr_warn("MixOS: splash handoff registration failed: %d\n", ret);
 	return 0;
 }
-device_initcall(mixos_splash_input_start);
+subsys_initcall_sync(mixos_splash_input_start);
 
 static int splash_loop(void *unused)
 {
@@ -273,6 +301,13 @@ static int splash_loop(void *unused)
 		previous = before;
 		spin_lock_irqsave(&controls_lock, flags);
 		axis = abs(stick[0]) >= abs(stick[1]) ? stick[0] : stick[1];
+        if (!input_claimed && early_keys && early_adc) {
+            unsigned pressed = ~readw(early_keys+4);
+            unsigned face = pressed & BIT(12) ? 1 : pressed & BIT(11) ? 2 :
+                            pressed & BIT(9) ? 3 : pressed & BIT(10) ? 4 : 0;
+            if (face) tint=face_tints[face];
+            axis=splash_axis_sample((u32)div_u64(before,1000),25);
+        }
 		frame_tint = tint;
 		spin_unlock_irqrestore(&controls_lock, flags);
 		WRITE_ONCE(zoom, diamond_zoom(zoom, axis, dt, &fraction));
@@ -319,6 +354,11 @@ static int __init mixos_splash_start(void)
 	scanout = ioremap_wc(res.start, WIDTH * HEIGHT * 4);
 	if (!scanout)
 		return 0;
+    if (inherited_input) {
+        early_adc=ioremap(0x11001000,128);
+        early_keys=ioremap(0x10011000,64);
+        if (early_adc && !input_claimed) splash_axes_start((u32)div_u64(ktime_get_ns(),1000));
+    }
 	splash_task = kthread_run(splash_loop, NULL, "mixos-splash");
 	if (!IS_ERR(splash_task)) {
 		WRITE_ONCE(poll_power, true);

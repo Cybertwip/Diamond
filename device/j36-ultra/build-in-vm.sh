@@ -208,7 +208,7 @@ install -m 644 "$ROOT/device/j36-ultra/linux/"{j36_decompress_splash.c,j36_splas
 # The built-in splash passes scanout ownership to /init over sysfs.
 # Keep the source in the board tree and update the persistent kernel checkout.
 cp "$ROOT/device/j36-ultra/linux/mixos_boot_splash.c" "$KERNEL_SRC/init/mixos_boot_splash.c"
-cp "$ROOT/device/j36-ultra/linux/j36_splash_diamond.h" "$KERNEL_SRC/init/j36_splash_diamond.h"
+cp "$ROOT/device/j36-ultra/linux/"{j36_splash_diamond.h,j36_splash_axes.h} "$KERNEL_SRC/init/"
 if ! grep -qxF 'obj-y += mixos_boot_splash.o' "$KERNEL_SRC/init/Makefile"; then
     printf '\nobj-y += mixos_boot_splash.o\n' >> "$KERNEL_SRC/init/Makefile"
 fi
@@ -503,7 +503,7 @@ config_m NTFS3_FS
 # which is unconditional.  The btrfs and ext4 entries stay for the cards written
 # by earlier builds.
 for symbol in \
-    NET UNIX INET NAMESPACES SYSVIPC IPC_NS EXT2_FS_XATTR EXT2_FS_POSIX_ACL \
+    NET UNIX INET NAMESPACES USER_NS SYSVIPC IPC_NS EXT2_FS_XATTR EXT2_FS_POSIX_ACL \
     BTRFS_FS_POSIX_ACL EXT4_FS_POSIX_ACL; do
     config_y "$symbol"
 done

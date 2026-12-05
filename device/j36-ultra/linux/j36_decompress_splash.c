@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* The ARM decompressor runs with interrupts masked and no scheduler. Advance
- * LK's diamond at DEFLATE block boundaries. Keep the entire gzip input and
- * output history available to the boot inflater in a single call. */
+/* Keep the loader's panel IRQ and controls active while gzip owns the CPU.
+ * The direct-output inflater retains its full DEFLATE history. */
 #include <linux/libfdt_env.h>
 #include <libfdt.h>
 #include "misc.h"
@@ -10,7 +9,8 @@ struct {
 	unsigned int *pixels;
 	unsigned int start_tick, last_tick, phase, tint;
 	int zoom;
-	char *phase_arg;
+	char *phase_arg, *zoom_arg, *face_arg;
+	int irq_active;
 } j36_boot_frame;
 
 static void splash_fill(unsigned int *dst, unsigned int color, int words)
@@ -49,7 +49,12 @@ static unsigned int number(const char *p)
 	return value;
 }
 
-void j36_decompress_splash_setup(void *fdt)
+#define LK_SPLASH 0x81e00800UL
+#define LK_START ((void (*)(void))(LK_SPLASH+8))
+#define LK_POLL  ((void (*)(void))(LK_SPLASH+12))
+#define LK_STOP  ((void (*)(unsigned int *))(LK_SPLASH+16))
+
+void j36_decompress_splash_setup(void *fdt, unsigned long heap_end)
 {
 	static const unsigned int colors[] = { 0xf8ffff, 0x5fff91, 0xff5a69, 0x55a0ff, 0xffe150 };
 	int chosen, fb, len;
@@ -77,6 +82,20 @@ void j36_decompress_splash_setup(void *fdt)
 	j36_boot_frame.tint = colors[face < 5 ? face : 0];
 	j36_boot_frame.start_tick = j36_boot_frame.last_tick = ticks();
 	j36_boot_frame.pixels = (unsigned int *)0x82700000;
+    j36_boot_frame.zoom_arg = argument(args,"mixos.zoom=");
+    j36_boot_frame.face_arg = argument(args,"mixos.splash=");
+    /* The relocated zImage, its output, stack and heap must all fit below LK.
+     * The loader's IRQ stack and vectors survive the ARM boot ABI handoff. */
+    unsigned long vbar, control;
+    asm volatile("mrc p15,0,%0,c12,c0,0" : "=r"(vbar));
+    asm volatile("mrc p15,0,%0,c1,c0,0" : "=r"(control));
+    if (number(argument(args,"mixos.frameirq="))==1 && !(control & (1<<13)) &&
+        vbar>=0x81e00000 && vbar<LK_SPLASH && heap_end>0x80008000 && heap_end<=0x81e00000 &&
+        *(volatile unsigned int *)LK_SPLASH==0x4a365301 &&
+        *(volatile unsigned int *)(LK_SPLASH+4)==vbar) {
+        j36_boot_frame.irq_active=1;
+        LK_START();
+    }
 }
 
 void j36_decompress_splash_poll(void)
@@ -85,6 +104,7 @@ void j36_decompress_splash_poll(void)
 	int row, i;
 
 	if (!j36_boot_frame.pixels) return;
+    if (j36_boot_frame.irq_active) { LK_POLL(); return; }
 	now = ticks();
 	if (now - j36_boot_frame.last_tick < 26000000 / 60) return;
 	elapsed = now - j36_boot_frame.start_tick;
@@ -104,4 +124,24 @@ void j36_decompress_splash_poll(void)
 		j36_boot_frame.phase_arg[i] = '0' + phase % 10;
 		phase /= 10;
 	}
+}
+
+static void set_digits(char *field, int width, unsigned int value)
+{
+    int i;
+    if (!field) return;
+    for (i=0;i<width;i++) if (field[i]<'0' || field[i]>'9') return;
+    if (field[width] && field[width]!=' ') return;
+    while (width) { field[--width]='0'+value%10; value/=10; }
+}
+
+void j36_decompress_splash_finish(void)
+{
+    unsigned int style[3];
+    if (!j36_boot_frame.irq_active) return;
+    LK_STOP(style);
+    j36_boot_frame.irq_active=0;
+    set_digits(j36_boot_frame.phase_arg,4,style[0]);
+    set_digits(j36_boot_frame.zoom_arg,3,style[1]);
+    set_digits(j36_boot_frame.face_arg,1,style[2]);
 }

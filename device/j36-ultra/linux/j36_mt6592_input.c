@@ -791,6 +791,9 @@ static int j36_register_controls(struct input_dev *input)
 	return ret;
 }
 
+#ifndef MODULE
+extern void mixos_splash_release_controls(void);
+#endif
 static int j36_input_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -885,6 +888,9 @@ static int j36_input_probe(struct platform_device *pdev)
 	 * pad pass has to come before the scanner is enabled -- that is the one
 	 * window in which writing a pad the block owns is legitimate.
 	 */
+#ifndef MODULE
+	mixos_splash_release_controls();
+#endif
 	ret = j36_setup_pads(j36);
 	if (ret)
 		return dev_err_probe(dev, ret, "apply keypad pads\n");

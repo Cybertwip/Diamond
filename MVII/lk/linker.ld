@@ -2,7 +2,12 @@ OUTPUT_ARCH(arm)
 ENTRY(_start)
 MEMORY { ram (rwx) : ORIGIN = 0x81e00000, LENGTH = 512K }
 SECTIONS {
-    .text : ALIGN(16) { KEEP(*(.text.start)) *(.text .text.*) *(.rodata .rodata.*) } > ram
+    .text : ALIGN(16) {
+        KEEP(*(.text.start))
+        . = ORIGIN(ram) + 0x800;
+        KEEP(*(.text.kernel_splash))
+        *(.text .text.*) *(.rodata .rodata.*)
+    } > ram
     .data : ALIGN(16) { *(.data .data.*) } > ram
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
