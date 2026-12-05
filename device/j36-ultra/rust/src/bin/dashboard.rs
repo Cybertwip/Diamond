@@ -352,28 +352,6 @@ impl Screen {
             }
         }
     }
-    fn cube(&mut self, cx: f32, cy: f32, size: f32, angle: f32, palette: [u32;6]) {
-        let (s,c) = angle.sin_cos();
-        let (sx,cx2) = (0.40f32.sin(),0.40f32.cos());
-        let vertices = [(-1.,-1.,-1.),(1.,-1.,-1.),(1.,1.,-1.),(-1.,1.,-1.),
-                        (-1.,-1.,1.),(1.,-1.,1.),(1.,1.,1.),(-1.,1.,1.)];
-        let points = vertices.map(|(x,y,z)| {
-            let (x,z) = (x*c+z*s,-x*s+z*c);
-            let (y,z) = (y*cx2-z*sx,y*sx+z*cx2);
-            let perspective = size/(4.5+z);
-            (cx+x*perspective,cy+y*perspective,z)
-        });
-        let faces = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5]];
-        let mut order = [0,1,2,3,4,5];
-        let depth = |i:usize| faces[i].iter().map(|&v|points[v].2).sum::<f32>();
-        order.sort_by(|&a,&b|depth(b).total_cmp(&depth(a)));
-        for i in order {
-            let [a,b,c,d] = faces[i].map(|v|points[v]);
-            let xy = |p: (f32,f32,f32)| (p.0,p.1);
-            self.triangle(xy(a),xy(b),xy(c),palette[i]);
-            self.triangle(xy(a),xy(c),xy(d),palette[i]);
-        }
-    }
     fn present_splash(&mut self, pixels: &[u32]) -> io::Result<()> {
         for (y,row) in self.pixels.chunks_exact_mut(self.stride).take(self.height).enumerate() {
             let index = y * boot_splash::HEIGHT / self.height * boot_splash::WIDTH;
@@ -657,7 +635,8 @@ impl FileBrowser {
     }
     fn draw(&self, screen: &mut Screen, pc_mode: bool, local_ready: bool, usb_status: &str, operation_busy: bool) {
         let (w,h) = (screen.width as i32,screen.height as i32);
-        let storage_root = !self.media && self.directory == self.root;
+        let games = self.root == Path::new(library::GAMES);
+        let storage_root = !self.media && !games && self.directory == self.root;
         let show_usb_status = storage_root && !usb_status.is_empty();
         let location = if self.directory == self.root {
             String::new()
@@ -669,9 +648,9 @@ impl FileBrowser {
         if !location.is_empty() { screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb); }
         if storage_root { screen.text(26,80,if pc_mode { "PC MODE" } else { "STANDARD MODE" },2,0xb8d5eb); }
         if self.entries.is_empty() {
-            let kind = if self.media { Icon::Media } else { Icon::Storage };
+            let kind = if games { Icon::Games } else if self.media { Icon::Media } else { Icon::Storage };
             icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
-            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if self.media && !local_ready && !image_browsable() { "CHECKING STORAGE" } else if !local_ready && storage_root {
+            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if (self.media || games) && !local_ready && !image_browsable() { "CHECKING STORAGE" } else if !local_ready && storage_root {
                 if pc_mode { "SWITCH TO STANDARD MODE" } else { "LOCAL STORAGE UNAVAILABLE" }
             } else { "NO FILES / ADD VIA STORAGE" };
             let caption = localization::translate(message);
@@ -701,8 +680,8 @@ impl FileBrowser {
                 } else if *is_dir {
                     screen.rounded_colors(39,y+8,13,8,3,accent,accent);
                     screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
-                } else if self.media {
-                    icon(screen,39,y+5,27,Icon::Media,accent);
+                } else if self.media || games {
+                    icon(screen,39,y+5,27,if games {Icon::Games} else {Icon::Media},accent);
                 } else {
                     screen.rounded_colors(42,y+6,19,26,3,accent,blend(accent,0x546e93,0.2));
                     screen.rect(46,y+14,11,2,0x385578);
@@ -721,8 +700,8 @@ impl FileBrowser {
         let hints: &[(&str,&str)] = match &self.menu {
             Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
             Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
-            None if self.media && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
-            None if self.media => &[("B","BACK")],
+            None if (self.media || games) && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
+            None if self.media || games => &[("B","BACK")],
             None if pc_mode && !local_ready && self.directory.starts_with("/storage/Library") => &[("A","OPEN"),("B","BACK")],
             None if !operation_busy && !self.commands().is_empty() => &[("A","OPEN"),("Y","COMMANDS"),("B","BACK")],
             None => &[("A","OPEN"),("B","BACK")],
@@ -801,7 +780,7 @@ fn refresh_inputs(devices: &mut Vec<(PathBuf, File)>) {
     }
 }
 
-fn keys(devices: &mut Vec<(PathBuf, File)>) -> Vec<u16> {
+fn keys(devices: &mut Vec<(PathBuf, File)>, mut pointer: Option<&mut home_scene::Pointer>) -> Vec<u16> {
     let mut keys = Vec::new();
     let mut bytes = [0u8;16*32];
     devices.retain_mut(|(_, file)| {
@@ -812,7 +791,11 @@ fn keys(devices: &mut Vec<(PathBuf, File)>) -> Vec<u16> {
                 Ok(0) => return false,
                 Ok(n) => {
                     for e in bytes[..n].chunks_exact(16) {
-                        if u16::from_ne_bytes([e[8],e[9]]) == 1 &&
+                        let kind = u16::from_ne_bytes([e[8],e[9]]);
+                        if let Some(p) = pointer.as_deref_mut() {
+                            p.event(kind,u16::from_ne_bytes([e[10],e[11]]),i32::from_ne_bytes(e[12..16].try_into().unwrap()),&mut keys);
+                        }
+                        if kind == 1 &&
                             matches!(i32::from_ne_bytes(e[12..16].try_into().unwrap()), 1 | 2) {
                             let key = u16::from_ne_bytes([e[10],e[11]]);
                             let key = match key { 0x220 => 103, 0x221 => 108, 0x222 => 105, 0x223 => 106, 139 | 172 => 0x13c, _ => key };
@@ -987,6 +970,8 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
     };
     channel(16) | channel(8) | channel(0)
 }
+#[path = "../home_scene.rs"]
+mod home_scene;
 fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: Icon, label: &str, value: &str) {
     let accent = match kind {
         Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Browser => 0x078fe5, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
@@ -1978,7 +1963,6 @@ fn main() -> io::Result<()> {
     let mut browser_retry_at = Instant::now();
     let mut native_display = None;
     let mut browser_keyboard: Option<(keyboard::Keyboard, bool)> = None;
-    let mut carousel = 0.0f32;
     let mut last_scan = Instant::now();
     let mut notice = std::env::var("MIXOS_NOTICE").unwrap_or_default();
     let mut notifications = Notifications { previous_storage: fs::read_to_string("/storage-notice-seen").unwrap_or_default(), ..Notifications::default() };
@@ -2003,6 +1987,9 @@ fn main() -> io::Result<()> {
     let mut home = true;
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;5];
+    let mut home_angles = [0.0f32;5];
+    let home_meshes = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings].map(home_scene::Model::new);
+    let mut home_pointer = home_scene::Pointer::new(screen.width,screen.height);
     let mut settings_focus = [0.0f32;14];
     let animation_start = Instant::now();
     let mut page_started = Instant::now();
@@ -2332,7 +2319,7 @@ fn main() -> io::Result<()> {
                     else if let Some(request)=message.strip_prefix("PAIR ") {
                         if busy || pairing.is_some() { Some(b"Return to the idle Dashboard to pair".to_vec()) }
                         else if let Some(prompt)=PairPrompt::new(client,request) {
-                            let _=keys(&mut devices);
+                            let _=keys(&mut devices,None);
                             pairing=Some(prompt);
                             None
                         } else { Some(b"Invalid pairing request".to_vec()) }
@@ -2397,7 +2384,7 @@ fn main() -> io::Result<()> {
                     let mut app = background.remove(index);
                     child = app.child.take();
                     app_control = app.control.take();
-                    let _ = keys(&mut devices);
+                    let _ = keys(&mut devices,None);
                     if !signal_game(&child, &mut app_control, 18) {
                         app_exiting = Some(Instant::now());
                         if browser_running {
@@ -2500,7 +2487,7 @@ fn main() -> io::Result<()> {
                     device_info_open = false;
                     recent_selection = None;
                     home = true;
-                    let _ = keys(&mut devices);
+                    let _ = keys(&mut devices,None);
                     display.submit(Some(settings.clone()));
                 }
                 Some(PowerAction::Menu) => {
@@ -2531,7 +2518,7 @@ fn main() -> io::Result<()> {
             if let Some(snapshot) = native_volume_snapshot.take() {
                 screen.pixels.copy_from_slice(&snapshot);
                 let _ = screen.present();
-                let _ = keys(&mut devices);
+                let _ = keys(&mut devices,None);
                 signal_game(&child,&mut app_control,18);
             }
         }
@@ -2542,7 +2529,7 @@ fn main() -> io::Result<()> {
                 refresh_inputs(&mut devices);
                 last_scan = frame;
             }
-            let show = keys(&mut devices).into_iter().any(|key| key != 116);
+            let show = keys(&mut devices,None).into_iter().any(|key| key != 116);
             if show { preview_until = Some(frame + Duration::from_secs(15)); }
             if let Some(until) = preview_until {
                 if frame >= until {
@@ -2621,13 +2608,13 @@ fn main() -> io::Result<()> {
                     native_volume_snapshot = None;
                     app_control = None;
                     app_exiting = None;
-                    let _ = keys(&mut devices);
+                    let _ = keys(&mut devices,None);
                     paused = None;
                     browser_keyboard = None;
                     browser_running = false;
                 }
                 Ok(None) => {},
-                Err(error) => { eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices); }
+                Err(error) => { eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices,None); }
             }
         }
         if browser_running && app_exiting.is_none() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() {
@@ -2637,12 +2624,14 @@ fn main() -> io::Result<()> {
                     let editor = keyboard::Keyboard::new(256, secret);
                     if publish_keyboard(&mut screen, &editor, control).is_ok() {
                         browser_keyboard = Some((editor, false));
-                        let _ = keys(&mut devices);
+                        let _ = keys(&mut devices,None);
                     }
                 }
             }
         }
-        for key in keys(&mut devices) {
+        let point_home = home && browsing.is_none() && child.is_none() && !settings_open && !setup_required
+            && !wifi.active() && !power_menu && recent_selection.is_none() && pairing.is_none();
+        for key in keys(&mut devices,point_home.then_some(&mut home_pointer)) {
             if pairing.is_some() && !standby && !power_menu && exit_pending.is_none() {
                 let answer=match key { 0x134|21 => Some("allow"), 1|0x131 => Some("deny"), _=>None };
                 if let (Some(answer),Some(socket))=(answer,&debug_launcher) {
@@ -2752,7 +2741,7 @@ fn main() -> io::Result<()> {
                                         paused = None;
                                         browser_running = false;
                                         browser_keyboard = None;
-                                        let _ = keys(&mut devices);
+                                        let _ = keys(&mut devices,None);
                                     } else {
                                         app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
                                     }
@@ -2971,12 +2960,13 @@ fn main() -> io::Result<()> {
             }
             if home {
                 match key {
+                    home_scene::FIRST_TILE..=home_scene::LAST_TILE => home_selected = (key-home_scene::FIRST_TILE) as usize,
                     103 => home_selected = home_selected.saturating_sub(2),
                     108 => home_selected = (home_selected+2).min(4),
                     105 if home_selected % 2 == 1 => home_selected -= 1,
                     106 if home_selected < 4 && home_selected % 2 == 0 => home_selected += 1,
                     28|0x130|0x13b => match home_selected {
-                        0 => home = false,
+                        0 => { home = false; games.refresh(); },
                         1 => browsing = Some(FileBrowser::new(true)),
                         2 => {
                             if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
@@ -3004,7 +2994,7 @@ fn main() -> io::Result<()> {
                 103|105 => games.selected=games.selected.saturating_sub(1),
                 106|108 => games.selected=(games.selected+1).min(games.entries.len().saturating_sub(1)),
                 28|0x130|0x13b => if let Some((path,dir))=games.entries.get(games.selected).cloned() {
-                    if dir { games.enter(path); carousel=0.; }
+                    if dir { games.enter(path); }
                     else if library::accepts(&path,Path::new(library::GAMES)) {
                         match library::dynamic_game(&path) {
                             Ok(dynamic) => {
@@ -3017,7 +3007,7 @@ fn main() -> io::Result<()> {
                         }
                     }
                 },
-                1|0x131 => { if !games.back() { home=true; } carousel=0.; notice.clear(); },
+                1|0x131 => { if !games.back() { home=true; } notice.clear(); },
                 _=>{},
             }
         }
@@ -3101,6 +3091,12 @@ fn main() -> io::Result<()> {
         let drift = (phase*0.5).sin()*20.;
         screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
         for (i, focus) in home_focus.iter_mut().enumerate() {
+            if home && i == home_selected {
+                home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
+            } else {
+                let rest = (home_angles[i]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
+                home_angles[i] = rest*(1.-easing);
+            }
             *focus += ((i == home_selected) as u8 as f32 - *focus)*easing;
         }
         for (i, focus) in settings_focus.iter_mut().enumerate() {
@@ -3246,10 +3242,10 @@ fn main() -> io::Result<()> {
                 (Icon::Storage,"STORAGE",storage_status),
                 (Icon::Settings,"SETTINGS",String::new()),
             ];
-            let width = (w-60)/2;
-            let height = (h-170)/3;
             for (i,(kind,label,value)) in cards.iter().enumerate() {
-                menu_card(&mut screen,24+(i%2) as i32*(width+12),84+slide+(i/2) as i32*(height+8),if i == 4 {w-48} else {width},height,home_focus[i],*kind,label,value);
+                let (x,y,width,height) = home_scene::bounds(w,h,i);
+                home_scene::tile(&mut screen, &home_meshes[i], (x,y+slide,width,height),
+                    home_angles[i], home_focus[i], *kind, label, value);
             }
             button_hints(&mut screen,24,h-45,w-48,if background.is_empty() { &[("PAD","SELECT"),("A","OPEN")] } else { &[("A","OPEN"),("MENU","RECENT APPS")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
@@ -3259,49 +3255,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
             continue;
         }
-        let library = &games.entries;
-        let selected = games.selected;
-        let location = if games.directory == games.root { "Games".into() } else {
-            games.directory.file_name().unwrap_or_default().to_string_lossy()
-        };
-        screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb);
-        let center_y = h/2;
-        let angle = 0.65 + phase*0.45;
-        carousel += (selected as f32 - carousel) * (1. - (-frame.elapsed().as_secs_f32().max(0.04)*10.).exp());
-        if (selected as f32 - carousel).abs() < 0.005 { carousel = selected as f32; }
-        let mut indices: Vec<Option<usize>> = if library.is_empty() { vec![None] } else {
-            let first = (carousel.floor() as usize).saturating_sub(2);
-            (first..(first+6).min(library.len())).map(Some).collect()
-        };
-        indices.sort_by(|a,b| {
-            let distance = |i: &Option<usize>| i.map(|i| (i as f32-carousel).abs()).unwrap_or(0.);
-            distance(b).total_cmp(&distance(a))
-        });
-        for index in &indices {
-            let offset = index.map(|i| i as f32-carousel).unwrap_or(0.);
-            if offset.abs() > 1.8 { continue; }
-            let active = library.is_empty() || *index==Some(selected);
-            let x = (w as f32/2. + offset*w as f32*0.26) as i32;
-            let scale = 1. / (1. + offset.abs()*0.47);
-            let width = (w as f32*0.33*scale) as i32;
-            let height = (h as f32*0.50*scale) as i32;
-            let card_width=(width as f32*(1.-offset.abs().min(1.)*0.16)) as i32;
-            let (left,top)=(x-card_width/2,center_y-height/2);
-            let face=if active {0x354a73} else {0x1b2944};
-            screen.rounded(left+5,top+7,card_width,height,22,0x080d18);
-            screen.rounded(left,top,card_width,height,20,if active {0x9fafff} else {0x405375});
-            screen.rounded_gradient(left+2,top+2,card_width-4,height-4,18,face,0x152238);
-            screen.cube(x as f32,(center_y-12) as f32,if active {height as f32*1.05} else {height as f32*0.90},
-                angle+offset,[0x6479d4,0x273b72,0xc0d9ff,0x182945,0x5479ad,0x77dfd6]);
-            let label = index.and_then(|i|library[i].0.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"GAME LIBRARY".into());
-            let limit = (width/12).max(1) as usize;
-            let label: String = label.chars().take(limit).collect();
-            screen.text(x-(label.chars().count() as i32*12)/2,center_y+height/2-26,&label,2,0xf0efff);
-        }
-        let footer = if library.is_empty() { "NO GAMES HERE   B BACK" }
-            else if library.get(selected).is_some_and(|(_,dir)| *dir) { "D-PAD SELECT   A OPEN   B BACK" }
-            else { "D-PAD SELECT   A PLAY   B BACK" };
-        screen.text(24,h-52,footer,2,0xa3a4c8);
+        games.draw(&mut screen,pc_mode,local_ready,usb_status,false);
         if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }

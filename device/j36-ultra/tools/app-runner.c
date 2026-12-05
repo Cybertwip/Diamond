@@ -810,32 +810,62 @@ static bool media_window_ready(Display *display, Window root) {
     return ready;
 }
 
-static bool configure_app_gl(bool browser) {
-    if ((browser && !*render_node) || access("/usr/bin/mixos-gl-device",X_OK)) return false;
-    if (*render_node) unsetenv("LIBGL_ALWAYS_SOFTWARE");
-    int output[2],status;
+static bool probe_app_gl(const char *node) {
+    int output[2], status;
     if (pipe2(output,O_CLOEXEC)<0) return false;
     pid_t parent=getpid(), child=fork();
     if (child==0) {
         stop_with_parent(parent);
         if (dup2(output[1],STDOUT_FILENO)<0) _exit(1);
-        execl("/usr/bin/mixos-gl-device","mixos-gl-device",render_node,(char*)NULL);
+        execl("/usr/bin/mixos-gl-device","mixos-gl-device",node,(char*)NULL);
         _exit(1);
     }
     close(output[1]);
     char which[32]={0};
-    ssize_t n=read(output[0],which,sizeof which-1);
+    ssize_t n;
+    do { n=read(output[0],which,sizeof which-1); } while (n<0 && errno==EINTR);
     close(output[0]);
-    if (child<=0 || waitpid(child,&status,0)!=child || !WIFEXITED(status) || WEXITSTATUS(status) ||
-        n<5 || strncmp(which,"egl",3) || which[n-1]!='\n') {
-        setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
-        return false;
-    }
+    if (child<=0) return false;
+    while (waitpid(child,&status,0)<0) if (errno!=EINTR) return false;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) || n<5 || strncmp(which,"egl",3) ||
+        which[n-1]!='\n' || strspn(which+3,"0123456789")!=(size_t)n-4) return false;
     which[n-1]=0;
-    setenv("VGL_DISPLAY",which,1); setenv("VGL_COMPRESS","proxy",1);
+    setenv("VGL_DISPLAY",which,1);
+    setenv("VGL_COMPRESS","proxy",1);
     setenv("VGL_READBACK","sync",1);
-    setenv("LD_PRELOAD","libdlfaker.so:libvglfaker.so",1);
-    return *render_node != 0;
+    // The exported game or browser can ship other libraries in its own
+    // directory. Resolve the real EGL/GL providers inside the system runtime.
+    setenv("VGL_EGLLIB","/lib/arm-linux-gnueabihf/libEGL.so.1",1);
+    setenv("VGL_GLLIB","/lib/arm-linux-gnueabihf/libGL.so.1",1);
+    setenv("LD_PRELOAD","/lib/arm-linux-gnueabihf/libdlfaker.so:/lib/arm-linux-gnueabihf/libvglfaker.so",1);
+    child=fork();
+    if (child==0) {
+        stop_with_parent(parent);
+        execl("/usr/bin/mixos-gl-device","mixos-gl-device","--present",(char*)NULL);
+        _exit(1);
+    }
+    if (child>0) {
+        pid_t waited;
+        do { waited=waitpid(child,&status,0); } while (waited<0 && errno==EINTR);
+        if (waited==child && WIFEXITED(status) && !WEXITSTATUS(status)) return true;
+    }
+    unsetenv("LD_PRELOAD");
+    return false;
+}
+static bool configure_app_gl(bool browser) {
+    if (access("/usr/bin/mixos-gl-device",X_OK)) return false;
+    const char *vendor="/usr/share/glvnd/egl_vendor.d/50_mixos.json";
+    if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
+    if (*render_node) {
+        unsetenv("LIBGL_ALWAYS_SOFTWARE");
+        setenv("MIXOS_LIMA_GLX","1",1);
+        if (probe_app_gl(render_node)) return true;
+        unsetenv("MIXOS_LIMA_GLX");
+        fprintf(stderr,"Mali X11 presentation unavailable; selecting software rendering\n");
+    }
+    setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
+    if (!browser) (void)probe_app_gl("");
+    return false;
 }
 static int prepare_browser(void) {
     const char *home="/tmp/home";
@@ -1009,7 +1039,6 @@ int main(int argc,char **argv) {
         // Linux clears the parent-death signal when credentials change.
         stop_with_parent(runner);
         if (debug_app) {
-            (void)configure_app_gl(false);
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || (*executable && fchdir(package))) {
                 perror("Debug application environment"); _exit(126);
             }
@@ -1017,6 +1046,7 @@ int main(int argc,char **argv) {
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
+            (void)configure_app_gl(false);
             if (library_game) {
                 char *leaf=strrchr(executable,'/');
                 if (leaf) {

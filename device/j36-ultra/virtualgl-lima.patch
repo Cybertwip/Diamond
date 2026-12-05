@@ -1,0 +1,85 @@
+--- a/server/FakePbuffer.cpp
++++ b/server/FakePbuffer.cpp
+@@ -105,7 +105,7 @@
+ 		_glGenFramebuffers(1, &fbo);
+ 		_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+ 		// 0 = front left, 1 = back left, 2 = front right, 3 = back right
+-		for(int i = 0; i < 2 * (!!config->attr.stereo + 1);
++		for(int i = 0; i < (getenv("MIXOS_LIMA_GLX") ? 1 : 2 * (!!config->attr.stereo + 1));
+ 			i += (1 - !!config->attr.doubleBuffer + 1))
+ 		{
+ 			if(!rboc[i])
+@@ -113,6 +113,7 @@
+ 				GLenum internalFormat = GL_SRGB8;
+ 				if(config->attr.redSize > 8) internalFormat = GL_RGB10_A2;
+ 				else if(config->attr.alphaSize) internalFormat = GL_SRGB8_ALPHA8;
++				if(getenv("MIXOS_LIMA_GLX")) internalFormat = GL_RGBA8;
+ 
+ 				_glGenRenderbuffers(1, &rboc[i]);
+ 				_glBindRenderbuffer(GL_RENDERBUFFER, rboc[i]);
+@@ -284,7 +285,10 @@
+ 	if(drawBuf == GL_BACK_LEFT || drawBuf == GL_BACK
+ 		|| (drawBuf == GL_LEFT && config->attr.doubleBuffer)
+ 		|| (drawBuf == GL_FRONT_AND_BACK && config->attr.doubleBuffer))
+-		actualBufs[nActualBufs++] = GL_COLOR_ATTACHMENT1;
++		{
++			if(!getenv("MIXOS_LIMA_GLX")) actualBufs[nActualBufs++] = GL_COLOR_ATTACHMENT1;
++			else if(!nActualBufs) actualBufs[nActualBufs++] = GL_COLOR_ATTACHMENT0;
++		}
+ 	if(drawBuf == GL_BACK_RIGHT
+ 		|| (drawBuf == GL_BACK && config->attr.stereo && config->attr.doubleBuffer)
+ 		|| (drawBuf == GL_RIGHT && config->attr.stereo
+@@ -382,7 +386,10 @@
+ 		if(bufs[i] == GL_BACK_LEFT || bufs[i] == GL_BACK
+ 			|| (bufs[i] == GL_LEFT && config->attr.doubleBuffer)
+ 			|| (bufs[i] == GL_FRONT_AND_BACK && config->attr.doubleBuffer))
+-			actualBufs[nActualBufs++] = GL_COLOR_ATTACHMENT1;
++			{
++			if(!getenv("MIXOS_LIMA_GLX")) actualBufs[nActualBufs++] = GL_COLOR_ATTACHMENT1;
++			else if(!nActualBufs) actualBufs[nActualBufs++] = GL_COLOR_ATTACHMENT0;
++		}
+ 		if(bufs[i] == GL_BACK_RIGHT
+ 			|| (bufs[i] == GL_BACK && config->attr.stereo
+ 				&& config->attr.doubleBuffer)
+@@ -429,7 +436,7 @@
+ 	else if(readBuf == GL_FRONT_RIGHT || readBuf == GL_RIGHT)
+ 		actualReadBuf = GL_COLOR_ATTACHMENT2;
+ 	else if(readBuf == GL_BACK_LEFT || readBuf == GL_BACK)
+-		actualReadBuf = GL_COLOR_ATTACHMENT1;
++		actualReadBuf = getenv("MIXOS_LIMA_GLX") ? GL_COLOR_ATTACHMENT0 : GL_COLOR_ATTACHMENT1;
+ 	else if(readBuf == GL_BACK_RIGHT)
+ 		actualReadBuf = GL_COLOR_ATTACHMENT3;
+ 	if(deferred)
+--- a/server/backend.cpp
++++ b/server/backend.cpp
+@@ -83,7 +83,7 @@
+ 		case GL_FRONT_RIGHT:
+ 			return GL_COLOR_ATTACHMENT2;
+ 		case GL_BACK_LEFT:
+-			return GL_COLOR_ATTACHMENT1;
++			return getenv("MIXOS_LIMA_GLX") ? GL_COLOR_ATTACHMENT0 : GL_COLOR_ATTACHMENT1;
+ 		case GL_BACK_RIGHT:
+ 			return GL_COLOR_ATTACHMENT3;
+ 		case GL_DEPTH:
+@@ -625,7 +625,7 @@
+ 				*value = config->attr.samples;
+ 				return Success;
+ 			case GLX_FRAMEBUFFER_SRGB_CAPABLE_EXT:
+-				*value = !!(config->attr.redSize + config->attr.greenSize +
++				*value = !getenv("MIXOS_LIMA_GLX") && (config->attr.redSize + config->attr.greenSize +
+ 					config->attr.blueSize == 24);
+ 				return Success;
+ 			default:
+--- a/server/glxvisual.cpp
++++ b/server/glxvisual.cpp
+@@ -968,8 +968,8 @@
+ 					|| (visualType == GLX_DIRECT_COLOR && ca[i].c_class != DirectColor)))
+ 				continue;
+ 			if(sRGB != (int)GLX_DONT_CARE
+-				&& sRGB != !!(ca[i].attr.redSize + ca[i].attr.greenSize +
+-					ca[i].attr.blueSize == 24))
++				&& sRGB != (!getenv("MIXOS_LIMA_GLX") && ca[i].attr.redSize +
++					ca[i].attr.greenSize + ca[i].attr.blueSize == 24))
+ 				continue;
+ 
+ 			configs[nElements] = &ca[i];

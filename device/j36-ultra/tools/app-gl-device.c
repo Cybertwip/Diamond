@@ -2,16 +2,66 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/gl.h>
+#include <GL/glx.h>
+#include <X11/Xutil.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+/* The EGL probe and X11 presentation exercise different parts of the stack.
+ * Test the GLX path with the same credentials and libraries as the app. */
+static int present(void)
+{
+    Display *d = XOpenDisplay(NULL);
+    if (!d) return 1;
+    int screen = DefaultScreen(d);
+    int attrs[] = {GLX_RGBA, GLX_DOUBLEBUFFER, GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8, None};
+    XVisualInfo *vi = glXChooseVisual(d, screen, attrs);
+    if (!vi) return 1;
+    Window root = RootWindow(d, screen);
+    XSetWindowAttributes wa = {.colormap=XCreateColormap(d, root, vi->visual, AllocNone), .override_redirect=True};
+    Window win = XCreateWindow(d, root, 0, 0, 4, 4, 0, vi->depth, InputOutput, vi->visual,
+                               CWColormap | CWOverrideRedirect, &wa);
+    GLXContext ctx = glXCreateContext(d, vi, NULL, True);
+    if (!win || !ctx || !glXMakeCurrent(d, win, ctx)) return 1;
+    XMapWindow(d, win);
+    XSync(d, False);
+    glDrawBuffer(GL_BACK);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    unsigned char rgb[4] = {0};
+    glReadBuffer(GL_BACK);
+    glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgb);
+    if (glGetError() || rgb[1] < 240 || rgb[0] > 15 || rgb[2] > 15) return 1;
+    glXSwapBuffers(d, win);
+    int ok = 0;
+    for (int i=0; i<15 && !ok; i++) {
+        XImage *pixels = XGetImage(d, win, 1, 1, 1, 1, AllPlanes, ZPixmap);
+        if (pixels) {
+            ok = XGetPixel(pixels,0,0) == vi->green_mask;
+            XDestroyImage(pixels);
+        }
+        if (!ok) usleep(10000);
+    }
+    if (ok) fprintf(stderr, "X11 GL presentation passed on %s\n", glGetString(GL_RENDERER));
+    glXMakeCurrent(d, None, NULL);
+    glXDestroyContext(d, ctx);
+    XDestroyWindow(d, win);
+    XFreeColormap(d, wa.colormap);
+    XFree(vi);
+    XCloseDisplay(d);
+    return ok ? 0 : 1;
+}
 
 // The X server owns the framebuffer. Probe a separate EGL device for rendering,
 // using the same successful-initialization order as VirtualGL's EGL backend.
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
-    alarm(6);
+    alarm(12);
+    if (!strcmp(argv[1],"--present")) return present();
+    const char *client = eglQueryString(EGL_NO_DISPLAY,EGL_EXTENSIONS);
+    if (!client || !strstr(client,"EGL_EXT_platform_device")) return 1;
     PFNEGLQUERYDEVICESEXTPROC devices = (void *)eglGetProcAddress("eglQueryDevicesEXT");
     PFNEGLQUERYDEVICESTRINGEXTPROC device_string = (void *)eglGetProcAddress("eglQueryDeviceStringEXT");
     PFNEGLGETPLATFORMDISPLAYEXTPROC platform = (void *)eglGetProcAddress("eglGetPlatformDisplayEXT");

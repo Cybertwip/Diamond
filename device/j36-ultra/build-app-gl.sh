@@ -11,6 +11,11 @@ fi
 echo "e7fb0f4266219d614de89530c7eea686dd9362897000ed0e541891ea817f2072  $archive" | sha256sum -c -
 src="$work/virtualgl-$version"
 [[ -d "$src" ]] || tar -xf "$archive" -C "$work"
+# Always patch a pristine copy of the affected sources, including in an
+# incremental build after the board patch has changed.
+tar -xf "$archive" -C "$work" "virtualgl-$version/server/FakePbuffer.cpp" \
+    "virtualgl-$version/server/backend.cpp" "virtualgl-$version/server/glxvisual.cpp"
+patch -s -d "$src" -p1 < "$(dirname "$0")/virtualgl-lima.patch"
 build="$work/virtualgl-armhf-$version"
 dev="$build/dev"
 cache="$build/debs"

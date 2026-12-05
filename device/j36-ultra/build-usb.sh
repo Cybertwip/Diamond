@@ -105,7 +105,7 @@ fi
 arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
 arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
-    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" -o "$apps/usr/bin/mixos-gl-device"
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" "$arm_lib/libX11.so.6" -o "$apps/usr/bin/mixos-gl-device"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
@@ -187,7 +187,7 @@ for path in sorted(Path(sys.argv[1]).rglob("*.ko")):
         seen[key] = path
 MODULE_LINKS
 # Always package the working Lima GPU runtime before fingerprinting the release.
-bash "$ROOT/build-mali.sh" "$WORK" "$stage/usb/system/gpu"
+bash "$ROOT/build-mali.sh" "$WORK" "$stage/usb/system/gpu" "$apps"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gpu/modules" lima
 # Keep the hardware in passive peripheral mode until userspace selects its role.
 cp "$ARTIFACTS/mt6592-j36-ultra.dtb" "$stage/release.dtb"
