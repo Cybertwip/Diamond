@@ -321,7 +321,7 @@ pub fn library_entries(image: &Path, directory: &Path, root: &Path, show_hidden:
     if !entry.directory { return Err(invalid()); }
     let mut entries = Vec::new();
     for item in fat.entries(entry.cluster)? {
-        if show_hidden.is_some_and(|show| item.name.starts_with('.') || (item.hidden && !show)) { continue; }
+        if show_hidden.is_some_and(|show| !crate::library::explorer_name(item.name.as_bytes()) || (item.hidden && !show)) { continue; }
         if let Some(accept) = filter {
             if !item.directory {
                 let mut header = [0;52];

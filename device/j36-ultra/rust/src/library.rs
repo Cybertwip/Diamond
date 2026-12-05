@@ -55,8 +55,12 @@ pub fn checked_local(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn explorer_name(name: &[u8]) -> bool {
+    !name.starts_with(b".") && name != b"__MACOSX" && name != b"Icon\r"
+}
+
 pub fn visible(entry: &fs::DirEntry, show_hidden: bool) -> bool {
-    if entry.file_name().as_encoded_bytes().starts_with(b".") { return false; }
+    if !explorer_name(entry.file_name().as_encoded_bytes()) { return false; }
     if show_hidden { return true; }
     #[cfg(target_os = "linux")]
     {
@@ -109,7 +113,6 @@ pub fn entries(path: &Path, root: &Path, show_hidden: bool) -> io::Result<Entrie
         entries = Ok(list);
     }
     entries.map(|mut list| {
-        list.retain(|(p,_)| p.file_name().is_some_and(|n| !n.as_encoded_bytes().starts_with(b".")));
         list.sort_by(|a,b| (!a.1,a.0.file_name(),&a.0).cmp(&(!b.1,b.0.file_name(),&b.0)));
         list
     })
