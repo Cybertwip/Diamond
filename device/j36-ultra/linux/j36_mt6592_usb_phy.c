@@ -962,7 +962,7 @@ static bool j36_otg_host_cable(struct j36_usb_phy *p)
 	unsigned int pin = p->id_pin;
 	u32 bank;
 
-	if (p->id_pin < 0)
+	if (p->id_pin < 0 || !p->gpio)
 		return false;
 	bank = (pin / J36_GPIO_PINS_PER_BANK) * J36_GPIO_BANK_STRIDE;
 	return !(readl(p->gpio + J36_GPIO_DIN + bank) & BIT(pin % J36_GPIO_PINS_PER_BANK));
@@ -1033,7 +1033,8 @@ int j36_usb_phy_vbus_present(struct phy *phy)
 	int present;
 
 	mutex_lock(&p->lock);
-	present = j36_peripheral_vbus(p);
+	/* A host adapter on our end must never advertise a B-device. */
+	present = j36_otg_host_cable(p) ? -EBUSY : j36_peripheral_vbus(p);
 	mutex_unlock(&p->lock);
 	return present;
 }
@@ -1046,10 +1047,13 @@ static ssize_t external_vbus_show(struct device *dev, struct device_attribute *a
 	int powered = -1;
 
 	if (mutex_trylock(&p->lock)) {
-		if (p->role_host == 1 && vbus > 0)
+		if (!peripheral && vbus > 0)
 			powered = p->external_vbus;
-		else if (p->role_host == 0)
+		else if (p->role_host == 0) {
 			powered = j36_peripheral_vbus(p);
+			if (powered < 0 && j36_otg_host_cable(p))
+				powered = p->external_vbus;
+		}
 		mutex_unlock(&p->lock);
 	}
 
@@ -1098,8 +1102,8 @@ static void j36_usb_phy_vbus(struct j36_usb_phy *p, bool on)
 	 * driven now, not assumed, which is right either way: a pad this driver
 	 * has been told not to raise should not be found high.
 	 */
-	if (on && (vbus == 0 || peripheral || (vbus > 0 && p->external_vbus != 0)))
-		return;
+	if (on && (vbus == 0 || peripheral || !j36_otg_host_cable(p) || p->external_vbus != 0))
+		on = false;
 	if (p->vbus_on == (int)on)
 		return;
 
@@ -1745,7 +1749,7 @@ static int j36_host_external_vbus(struct j36_usb_phy *p)
 	usleep_range(J36_PHY_SETTLE_US, J36_PHY_SETTLE_US * 2);
 	level = j36_port_vbus_level(p);
 	j36_phy_wr(p, J36_PHY_R6D, forces);
-	return level < 0 ? level : level >= J36_MUSB_VBUS_AVALID;
+	return level <= 0 ? level : level >= J36_MUSB_VBUS_AVALID ? 1 : -ENODATA;
 }
 
 /*
@@ -1885,8 +1889,15 @@ static u8 j36_musb_settle(struct j36_usb_phy *p)
  *
  * Call with p->lock held.
  */
+static bool j36_host_blocked(struct j36_usb_phy *p)
+{
+	return !j36_otg_host_cable(p) || (vbus != 0 && p->external_vbus != 0);
+}
+
 static u8 j36_musb_host_arm(struct j36_usb_phy *p, bool sensed)
 {
+	if (j36_host_blocked(p))
+		return 0;
 	j36_phy_clock_on(p);
 
 	/*
@@ -2182,6 +2193,12 @@ static void j36_usb_phy_decide_role(struct j36_usb_phy *p)
 	}
 
 	if (!j36_role_is_auto(p)) {
+		if (j36_host_blocked(p)) {
+			j36_usb_phy_vbus(p, false);
+			j36_musb_stand_down(p);
+			p->role_host = -1;
+			return;
+		}
 		host = true;
 		why = p->external_vbus > 0 ? "external supply" : "fixed host mode";
 		goto apply;
@@ -2316,10 +2333,11 @@ static void j36_usb_phy_decide_role(struct j36_usb_phy *p)
 	released = true;
 	fed = j36_port_vbus_level(p);
 	if (fed < 0) {
-		host = true;
+		host = false;
 		why = "the port cannot be read";
 	} else {
-		host = fed < J36_MUSB_VBUS_AVALID;
+		p->external_vbus = fed == 0 ? 0 : fed >= J36_MUSB_VBUS_AVALID ? 1 : -1;
+		host = !j36_host_blocked(p);
 		why = host ? "nothing is feeding the port"
 			   : "something outside is driving the bus";
 	}
@@ -2413,7 +2431,7 @@ static void j36_usb_phy_sample_external_vbus(struct j36_usb_phy *p)
 	j36_phy_sense_vbus(p);
 	level = j36_port_vbus_level(p);
 	if (level >= 0) {
-		p->external_vbus = level >= J36_MUSB_VBUS_AVALID;
+		p->external_vbus = level == 0 ? 0 : level >= J36_MUSB_VBUS_AVALID ? 1 : -1;
 		p->vbus_monitor_valid = forced_valid == p->external_vbus &&
 					forced_idle == forced_valid &&
 					j36_monitor_vbus(p) == forced_valid;
@@ -2427,6 +2445,16 @@ static void j36_usb_phy_check_external_vbus(struct j36_usb_phy *p)
 	bool line_active;
 	int present;
 
+	/* Open ID is an upstream or empty port. With the switch off, sample
+	 * every poll so a newly fitted adapter cannot inherit a stale low. */
+	if (vbus > 0 && (!j36_otg_host_cable(p) || !p->vbus_on)) {
+		if (p->vbus_on) {
+			j36_usb_phy_vbus(p, false);
+			msleep(J36_VBUS_FALL_MS);
+		}
+		p->external_vbus = j36_host_external_vbus(p);
+		return;
+	}
 	if (vbus <= 0 || j36_usb_devices()) {
 		p->polls_since_probe = 0;
 		p->attach_polls = 0;
@@ -2472,10 +2500,6 @@ static void j36_usb_phy_check_external_vbus(struct j36_usb_phy *p)
 	 */
 	j36_usb_phy_vbus(p, false);
 	msleep(J36_VBUS_FALL_MS);
-	if ((!line_active && j36_port_attached(p)) || j36_usb_devices()) {
-		j36_usb_phy_vbus(p, true);
-		return;
-	}
 	present = j36_host_external_vbus(p);
 	p->external_vbus = present < 0 ? -1 : present;
 	if (present == 0)

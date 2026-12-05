@@ -148,7 +148,7 @@ python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage
 cp "$ARTIFACTS/mt6592-j36-ultra.dtb" "$stage/release.dtb"
 fdtput -t s "$stage/release.dtb" /usb@11200000 dr_mode peripheral
 cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
-cmdline="mixos.usb=standard maxcpus=1 mixos.smp=staged"
+cmdline="mixos.usb=standard maxcpus=1 mixos.smp=mp0"
 # Use a sortable, numeric UTC build version for support and retain the content
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
 version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')

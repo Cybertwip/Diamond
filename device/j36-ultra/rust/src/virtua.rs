@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeSet,
     fs::File,
-    io,
+    io::{self, Write},
     os::unix::fs::FileExt,
     path::{Component, Path, PathBuf},
 };
@@ -34,6 +34,7 @@ struct Entry {
     name: String,
     directory: bool,
     cluster: u32,
+    size: u32,
 }
 impl Fat {
     fn open(image: File) -> io::Result<Self> {
@@ -189,6 +190,7 @@ impl Fat {
                 entries.push(Entry {
                     name,
                     directory: b[11] & 16 != 0,
+                    size: dword(b, 28),
                     cluster: ((u32::from(word(b, 20)) << 16) | u32::from(word(b, 26)))
                         & 0x0fff_ffff,
                 });
@@ -204,29 +206,61 @@ impl Fat {
     }
 }
 
+impl Fat {
+    fn lookup(&self, path: &Path, root: &Path) -> io::Result<Entry> {
+        let mut entry = Entry { name: String::new(), directory: true, cluster: self.root, size: 0 };
+        for part in path.strip_prefix(root).map_err(|_| invalid())?.components() {
+            let Component::Normal(name) = part else { return Err(invalid()); };
+            if !entry.directory { return Err(invalid()); }
+            entry = self.entries(entry.cluster)?.into_iter()
+                .find(|child| name.as_encoded_bytes().eq_ignore_ascii_case(child.name.as_bytes()))
+                .ok_or(io::ErrorKind::NotFound)?;
+        }
+        Ok(entry)
+    }
+}
+
 pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
     let fat = Fat::open(File::open(image)?)?;
-    let mut cluster = fat.root;
-    for part in directory
-        .strip_prefix(root)
-        .map_err(|_| invalid())?
-        .components()
-    {
-        let Component::Normal(name) = part else {
-            return Err(invalid());
-        };
-        cluster = fat
-            .entries(cluster)?
-            .into_iter()
-            .find(|e| e.directory && name == e.name.as_str())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
-            .cluster;
+    let entry = fat.lookup(directory, root)?;
+    if !entry.directory { return Err(invalid()); }
+    Ok(fat.entries(entry.cluster)?.into_iter()
+        .map(|e| (directory.join(e.name), e.directory)).collect())
+}
+
+// Read through the image without creating a second filesystem mount. Keep
+// only a sector of FAT links and one data cluster in memory. The exact file
+// length bounds the walk, including a corrupt or changing chain.
+pub fn copy_file(image: &Path, path: &Path, root: &Path, mut output: impl Write,
+                 mut progress: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let fat = Fat::open(File::open(image)?)?;
+    let modified = fat.image.metadata()?.modified()?;
+    let entry = fat.lookup(path, root)?;
+    if entry.directory { return Err(invalid()); }
+    let mut remaining = u64::from(entry.size);
+    let mut cluster = entry.cluster;
+    let mut data = vec![0; fat.cluster_bytes as usize];
+    let mut links = [0; 512];
+    let mut sector = u32::MAX;
+    while remaining > 0 {
+        if !(2..fat.clusters + 2).contains(&cluster) { return Err(invalid()); }
+        let count = remaining.min(fat.cluster_bytes) as usize;
+        let offset = fat.data + u64::from(cluster - 2) * fat.cluster_bytes;
+        fat.image.read_exact_at(&mut data[..count], offset)?;
+        output.write_all(&data[..count])?;
+        progress()?;
+        if sector != cluster / 128 {
+            sector = cluster / 128;
+            fat.image.read_exact_at(&mut links, fat.fat + u64::from(sector) * 512)?;
+        }
+        cluster = dword(&links, (cluster % 128) as usize * 4) & 0x0fff_ffff;
+        remaining -= count as u64;
     }
-    Ok(fat
-        .entries(cluster)?
-        .into_iter()
-        .map(|e| (directory.join(e.name), e.directory))
-        .collect())
+    if entry.size != 0 && cluster < 0x0fff_fff8 { return Err(invalid()); }
+    if fat.image.metadata()?.modified()? != modified {
+        return Err(io::Error::other("VIRTUA changed during read; retry playback"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -293,11 +327,23 @@ mod tests {
         }
         b[32..43].copy_from_slice(short);
         b[43] = 32;
+        b[58] = 4;
+        b[60..64].copy_from_slice(&515u32.to_le_bytes());
         file.write_all_at(&b, 4 * 512).unwrap();
         assert_eq!(
             list(&path, &media, base).unwrap(),
             [(media.join(name), false)]
         );
+        file.write_all_at(&[0x5a; 512], 5 * 512).unwrap();
+        file.write_all_at(b"end", 9 * 512).unwrap();
+        file.write_all_at(&8u32.to_le_bytes(), 2 * 512 + 4 * 4).unwrap();
+        file.write_all_at(&0x0fff_ffffu32.to_le_bytes(), 2 * 512 + 8 * 4).unwrap();
+        let mut content = Vec::new();
+        copy_file(&path, &media.join(name), base, &mut content, || Ok(())).unwrap();
+        assert_eq!(&content[..512], &[0x5a; 512]);
+        assert_eq!(&content[512..], b"end");
+        file.write_all_at(&4u32.to_le_bytes(), 2 * 512 + 4 * 4).unwrap();
+        assert!(copy_file(&path, &media.join(name), base, io::sink(), || Ok(())).is_err());
         b[0] = 0xe5;
         b[32] = 0xe5;
         file.write_all_at(&b, 4 * 512).unwrap();

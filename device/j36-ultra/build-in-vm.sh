@@ -201,6 +201,10 @@ apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchd
 install -m 644 "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
 apply_kernel_patch 0008-mt6592-gpt-delay.patch "MT6592 boot delay timer"
 
+apply_kernel_patch 0009-j36-decompress-splash.patch "J36 zImage splash"
+install -m 644 "$ROOT/device/j36-ultra/linux/"{j36_decompress_splash.c,j36_splash_diamond.h} \
+    "$KERNEL_SRC/arch/arm/boot/compressed/"
+
 # The built-in splash passes scanout ownership to /init over sysfs.
 # Keep the source in the board tree and update the persistent kernel checkout.
 cp "$ROOT/device/j36-ultra/linux/mixos_boot_splash.c" "$KERNEL_SRC/init/mixos_boot_splash.c"
@@ -274,7 +278,7 @@ config_y CRC32
 #
 # generate_dts.py now emits an arm,armv7-timer node -- Cortex-A7 has the Generic
 # Timer, the vendor kernel simply never used it -- and that comment carries the
-# PPI numbers, the 13 MHz rate and the reason for the
+# PPI numbers, the 26 MHz rate and the reason for the
 # arm,cpu-registers-not-fw-configured property. These are the config symbols the
 # node needs; ARM_ARCH_TIMER is what builds the driver, and the two timer options
 # are asked for by name rather than assumed from multi_v7_defconfig because they

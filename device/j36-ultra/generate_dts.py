@@ -496,11 +496,9 @@ def generate(sources: dict[str, str]) -> str:
 \t * physical minus an offset nobody set. Without it the driver would prefer the
 \t * virtual timer on ARM and read a counter with garbage in the top of it.
 \t *
-\t * 13 MHz is the architected timer input on this family -- the 26 MHz crystal
-\t * halved -- and it is the one number here that is worth checking on the board
-\t * rather than trusting: `dmesg | grep arch_timer' prints the rate it settled on,
-\t * and a rate that is wrong by a ratio shows up as a clock that runs fast or slow
-\t * by exactly that ratio, which `date' after a minute of uptime will show.
+\t * The physical system counter advances at 26 MHz on J36. With 13 MHz
+\t * in this node, /proc/uptime advances two seconds per host second.
+\t * The APXGPT used by LK is a separate 13 MHz counter.
 \t *
 \t * THIS NODE IS ADDITIVE AND FALLS BACK. The GPT node stays exactly as it was, so
 \t * if the architected timer does not probe -- no PPIs delivered, rate refused --
@@ -516,7 +514,7 @@ def generate(sources: dict[str, str]) -> str:
 \t\t\t     <1 14 0xff08>, /* non-secure phys  PPI 14 */
 \t\t\t     <1 11 0xff08>, /* virtual          PPI 11 */
 \t\t\t     <1 10 0xff08>; /* hypervisor       PPI 10 */
-\t\tclock-frequency = <13000000>;
+\t\tclock-frequency = <26000000>;
 \t\tarm,cpu-registers-not-fw-configured;
 \t}};
 

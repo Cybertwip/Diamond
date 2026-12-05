@@ -330,7 +330,7 @@ static int __init mixos_splash_start(void)
 	scanout = NULL;
 	return 0;
 }
-core_initcall(mixos_splash_start);
+early_initcall(mixos_splash_start);
 
 static int __init mixos_splash_stop(void)
 {

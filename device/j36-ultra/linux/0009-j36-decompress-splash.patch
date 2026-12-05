@@ -1,0 +1,56 @@
+diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -630,3 +630,5 @@
++		mov	r0, r8
++		bl	j36_decompress_splash_setup
+ 		mov	r0, r4
+ 		mov	r1, sp			@ malloc space above stack
+ 		add	r2, sp, #MALLOC_SIZE	@ 64k max
+diff --git a/arch/arm/boot/compressed/decompress.c b/arch/arm/boot/compressed/decompress.c
+--- a/arch/arm/boot/compressed/decompress.c
++++ b/arch/arm/boot/compressed/decompress.c
+@@ -46,5 +46,26 @@
++
++#ifdef CONFIG_KERNEL_GZIP
++const u8 *j36_gzip_next;
++unsigned long j36_gzip_left;
++
++static long j36_gzip_fill(void *buffer, unsigned long length)
++{
++	if (length > j36_gzip_left) length = j36_gzip_left;
++	j36_decompress_splash_poll();
++	memcpy(buffer, j36_gzip_next, length);
++	j36_gzip_next += length;
++	j36_gzip_left -= length;
++	return length;
++}
++#endif
+ 
+ int do_decompress(u8 *input, int len, u8 *output, void (*error)(char *x))
+ {
++#ifdef CONFIG_KERNEL_GZIP
++	j36_gzip_next = input;
++	j36_gzip_left = len;
++	return __decompress(NULL, 0, j36_gzip_fill, NULL, output, 0, NULL, error);
++#else
+ 	return __decompress(input, len, NULL, NULL, output, 0, NULL, error);
++#endif
+ }
+diff --git a/arch/arm/boot/compressed/misc.h b/arch/arm/boot/compressed/misc.h
+--- a/arch/arm/boot/compressed/misc.h
++++ b/arch/arm/boot/compressed/misc.h
+@@ -19,3 +19,5 @@
++void j36_decompress_splash_setup(void *fdt);
++void j36_decompress_splash_poll(void);
+ extern char input_data[];
+ extern char input_data_end[];
+ 
+diff --git a/arch/arm/boot/compressed/Makefile b/arch/arm/boot/compressed/Makefile
+--- a/arch/arm/boot/compressed/Makefile
++++ b/arch/arm/boot/compressed/Makefile
+@@ -8,3 +8,3 @@
+ HEAD	= head.o
+-OBJS	+= misc.o decompress.o
++OBJS	+= misc.o decompress.o j36_decompress_splash.o
+ CFLAGS_decompress.o += $(DISABLE_STACKLEAK_PLUGIN)

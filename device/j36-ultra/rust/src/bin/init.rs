@@ -113,6 +113,7 @@ fn removable_storage(
     let mut missing = BTreeSet::new();
     let mut rejected = BTreeMap::<String, (std::path::PathBuf, Option<std::time::Instant>)>::new();
     let mut enter_pc = false;
+    let mut cable_conflict = false;
     let mut upstream_since = None;
     loop {
         let stopping = enter_pc || stop.load(Ordering::Acquire) || shutting_down();
@@ -125,16 +126,20 @@ fn removable_storage(
             let usb_mounted = mounted.values().any(|path| is_otg_controller_path(path));
             let host_ready = usb_host_ready();
             if !boot_from_otg && !attached && !usb_mounted && host_ready {
-                match fs::read_to_string(USB_EXTERNAL_VBUS).as_deref().map(str::trim) {
-                    Ok("0") => { pc_probe_used = false; upstream_since = None; }
+                let external = fs::read_to_string(USB_EXTERNAL_VBUS).unwrap_or_default();
+                let id = fs::read_to_string(USB_HOST_ID).unwrap_or_default();
+                match (external.trim(), id.trim()) {
+                    ("1", "1") => { cable_conflict = true; upstream_since = None; }
+                    ("0", _) => { cable_conflict = false; pc_probe_used = false; upstream_since = None; }
                     // This is OTG VBUS measured with our boost off. The real
                     // gadget will distinguish a computer from a charging cable.
-                    Ok("1") if !pc_probe_used => {
+                    ("1", "0") if !pc_probe_used => {
+                        cable_conflict = false;
                         // Give a self-powered hub time to enumerate downstream.
                         enter_pc = upstream_since.get_or_insert_with(std::time::Instant::now)
                             .elapsed() >= Duration::from_secs(1);
                     }
-                    _ => {},
+                    _ => { upstream_since = None; }
                 }
             } else {
                 upstream_since = None;
@@ -272,7 +277,7 @@ fn removable_storage(
         let storage_attached = mounted.values().any(|path| is_otg_controller_path(path));
         let connected = attached || storage_attached;
         saw_attachment |= connected;
-        let status = if storage_attached { "USB STORAGE READY" }
+        let status = if cable_conflict && !connected { "CHECK USB ADAPTER" } else if storage_attached { "USB STORAGE READY" }
             else if attached && rejected.values().any(|(path, _)| is_otg_controller_path(path)) { "USB STORAGE UNAVAILABLE" }
             else if connected { "USB CONNECTED" }
             else if saw_attachment { "USB DISCONNECTED" }
@@ -1171,7 +1176,10 @@ fn monitor_gadget_connection() {
                 // The UDC clears speed when the old data link is retired.
                 let has_link = exported && matches!(speed.trim(), "full-speed" | "high-speed");
                 link_seen |= has_link;
-                if exported && state.trim() == "configured" {
+                if fs::read_to_string(USB_HOST_ID).is_ok_and(|v| v.trim() == "1")
+                    && fs::read_to_string(USB_EXTERNAL_VBUS).is_ok_and(|v| v.trim() == "1") {
+                    status = "CHECK USB ADAPTER";
+                } else if exported && state.trim() == "configured" {
                     status = "USB CONNECTED";
                 } else if !exported && !error.trim().is_empty() {
                     status = "VIRTUA EXPORT FAILED";
@@ -1580,34 +1588,10 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
         let mut local = initial_local;
         let peripheral = session != StorageSession::Standard;
         let mut bridge = None;
-        if peripheral {
-            // Both PC profiles need the controller independently of FAT preparation.
-            // The debug profile can also enumerate its serial port with an empty LUN.
-            while check_storage_transition().is_ok() {
-                let result = if session == StorageSession::Debug {
-                    arm_debug_gadget().and_then(|_| DebugBridge::maintain(&mut bridge, false))
-                } else {
-                    arm_pc_reader()
-                };
-                match result {
-                    Ok(()) => {
-                        let _ = fs::remove_file(layout::DEBUG_RECONNECT);
-                        let _ = fs::remove_file("/storage-error");
-                        break;
-                    }
-                    Err(error) => { let _ = fs::write("/storage-error",format!("PC mode: {error}")); }
-                }
-                thread::sleep(Duration::from_millis(500));
-            }
-        }
         if wait_for_stage("/dashboard-ready").is_err() { return local; }
         let mut prepared = false;
         while !prepared && check_storage_transition().is_ok() {
             let result = (|| {
-                if session == StorageSession::Debug {
-                    arm_debug_gadget()?;
-                    DebugBridge::maintain(&mut bridge, false)?;
-                }
                 // A cancelled transition may have left the correct LUN bound.
                 // Never open or modify the backing file while a gadget owns it.
                 if warm_recovery {
@@ -1615,7 +1599,6 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
                     return Err(io::Error::other("Could not invalidate warm boot snapshot"));
                 }
                 if peripheral && active_gadget().is_some() {
-                    if gadget_lun().is_err() { reprobe_otg_gadget()?; }
                     if gadget_lun().and_then(fs::read_to_string).is_ok_and(|s| s.trim() == share_path()) {
                         return Ok(());
                     }
@@ -2049,7 +2032,8 @@ fn compute_power_ready() -> bool {
 fn activate_boot_cpus() -> bool {
     let command = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let options: Vec<_> = command.split_whitespace().collect();
-    if !options.contains(&"mixos.smp=staged")
+    let mp0_only = options.contains(&"mixos.smp=mp0");
+    if (!mp0_only && !options.contains(&"mixos.smp=staged"))
         || options.iter().filter(|arg| arg.starts_with("maxcpus=")).copied().collect::<Vec<_>>() != ["maxcpus=1"]
         || options.iter().any(|arg| *arg == "nosmp" || arg.starts_with("nr_cpus=")) {
         return false;
@@ -2069,7 +2053,9 @@ fn activate_boot_cpus() -> bool {
     for range in present.trim().split(',') {
         let (first, last) = range.split_once('-').unwrap_or((range, range));
         let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else { continue; };
-        for cpu in first..=last {
+        // The observed init faults followed MP1 activation. Keep the second
+        // cluster available for explicit staged-SMP validation builds.
+        for cpu in first..=if mp0_only { last.min(3) } else { last } {
             if cpu == 0 || fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/online")).is_ok_and(|value| value.trim() == "1") { continue; }
             if shutting_down() || !compute_power_ready() { return true; }
             eprintln!("MixOS: activating CPU {cpu}; battery {:?}% ({:?} uV)", battery_capacity(), battery_voltage());
@@ -2334,7 +2320,9 @@ fn main() {
     loop {
         let mut animation = Some(splash.take().unwrap_or_else(Splash::start));
         let mut flash_dashboard: Option<std::process::Child> = None;
-        let mut next_flash_attempt = std::time::Instant::now();
+        // Give the SD controller a chance to publish partitions before presenting
+        // first-time setup on the embedded dashboard.
+        let mut next_flash_attempt = std::time::Instant::now() + Duration::from_secs(5);
         let mut flash_started = false;
         let mut flash_preferences = None;
         let flash_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2557,7 +2545,7 @@ fn main() {
         loop {
             let _ = fs::remove_file("/dashboard-ready");
             let launched = std::time::Instant::now();
-            let notice = if recovery || dashboard_retries > 0 { "BOOT RECOVERY" } else { "" };
+            let notice = if recovery { "BOOT RECOVERY" } else if dashboard_retries > 0 { "DASHBOARD RESTARTED" } else { "" };
             let launched_dashboard = Command::new(layout::dashboard()).current_dir("/usb")
                 .env("MIXOS_MEDIA", media)
                 .env("MIXOS_PC_MODE", if peripheral { "1" } else { "0" })
@@ -2608,10 +2596,8 @@ fn main() {
                     }
                     if let Some(probe) = auto_pc.as_mut().filter(|_| peripheral && requested_mode.is_none()) {
                         let exported = Path::new("/storage-exported").exists();
-                        let presented = exported || gadget_lun().is_ok();
-                        let can_bind = !Path::new("/storage-local").exists() && Path::new("/storage-prepared").exists()
-                            || Path::new("/storage-error").exists();
-                        if let Some(connected) = probe.result(std::time::Instant::now(), can_bind, presented, presented && pc_has_data_link()) {
+                        let can_bind = !Path::new("/storage-local").exists() && Path::new("/storage-prepared").exists();
+                        if let Some(connected) = probe.result(std::time::Instant::now(), can_bind, exported, exported && pc_has_data_link()) {
                             auto_pc = None;
                             if connected {
                                 let _ = session.publish();
@@ -2652,7 +2638,7 @@ fn main() {
                         }
                     }
                     if !shutting_down() && !peripheral && requested_mode.is_none() && removable_worker.is_none()
-                        && Path::new("/dashboard-ready").exists() {
+                        && Path::new("/storage-done").exists() && Path::new("/dashboard-ready").exists() {
                         removable_stop.store(false, std::sync::atomic::Ordering::Release);
                         let stop = removable_stop.clone();
                         let boot = device_name.clone();

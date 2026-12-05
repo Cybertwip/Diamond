@@ -497,9 +497,11 @@ impl FileBrowser {
         let volumes = !media && directory == self.root;
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            if !media && path.starts_with("/storage/Library") && pc_browsable() {
-                let entries = mixos_j36::virtua::list(Path::new(layout::share_image()), &path, Path::new("/storage/Library"));
+            if pc_browsable() && (media || path.starts_with("/storage/Library")) {
+                let root = if media { "/share" } else { "/storage/Library" };
+                let entries = mixos_j36::virtua::list(Path::new(layout::share_image()), &path, Path::new(root));
                 let _ = tx.send(entries.map(|mut entries| {
+                    if media { entries.retain(|(p,_)| !p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))); }
                     entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
                     entries
                 }));
@@ -508,7 +510,7 @@ impl FileBrowser {
             let parent_device = volumes.then(|| fs::metadata(&path).ok()).flatten().map(|metadata| metadata.dev());
             let mut entries: BrowserEntries = fs::read_dir(path).into_iter().flatten().flatten()
                 .filter_map(|entry| {
-                    if entry.file_name().as_encoded_bytes().starts_with(b".mixos-copy-") { return None; }
+                    if (media && entry.file_name().as_encoded_bytes().starts_with(b".")) || entry.file_name().as_encoded_bytes().starts_with(b".mixos-copy-") { return None; }
                     let kind = entry.file_type().ok()?;
                     let path = entry.path();
                     let library = !media && path == Path::new("/storage/Library");
@@ -627,10 +629,10 @@ impl FileBrowser {
         };
         if !location.is_empty() { screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb); }
         if storage_root { screen.text(26,80,if pc_mode { "PC MODE" } else { "STANDARD MODE" },2,0xb8d5eb); }
-        if (!local_ready && self.media) || self.entries.is_empty() {
+        if self.entries.is_empty() {
             let kind = if self.media { Icon::Media } else { Icon::Storage };
             icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
-            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if !local_ready && (self.media || storage_root) {
+            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if self.media && !local_ready && !pc_browsable() { "CHECKING STORAGE" } else if !local_ready && storage_root {
                 if pc_mode { "SWITCH TO STANDARD MODE" } else { "LOCAL STORAGE UNAVAILABLE" }
             } else { "NO FILES / ADD VIA STORAGE" };
             let caption = localization::translate(message);
@@ -680,7 +682,7 @@ impl FileBrowser {
         let hints: &[(&str,&str)] = match &self.menu {
             Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
             Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
-            None if self.media && local_ready => &[("A","OPEN/PLAY"),("B","BACK")],
+            None if self.media && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
             None if self.media => &[("B","BACK")],
             None if pc_mode && !local_ready && self.directory.starts_with("/storage/Library") => &[("A","OPEN"),("B","BACK")],
             None if !operation_busy && !self.commands().is_empty() => &[("A","OPEN"),("Y","COMMANDS"),("B","BACK")],
@@ -1213,6 +1215,7 @@ impl AppControl {
 
     fn observe(&mut self, response: &[u8]) {
         match response {
+            b"L\n" => self.record_progress(),
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
             _ => if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
@@ -1785,7 +1788,41 @@ impl PairPrompt {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn play_shared_media(path: &Path) -> io::Result<()> {
+    use std::os::fd::BorrowedFd;
+    extern "C" { fn fcntl(fd: c_int, command: c_int, ...) -> c_int; }
+    let media = Path::new("/share/media");
+    if !path.starts_with(media) || !pc_browsable() { return Err(io::ErrorKind::NotFound.into()); }
+    let image = Path::new(layout::share_image());
+    // An unlinked ext4 file stays seekable for ffplay and is reclaimed on exit,
+    // including cancellation, card removal, and an interrupted launch.
+    let file = OpenOptions::new().read(true).write(true).custom_flags(0o20200000)
+        .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?)?;
+    let mut progress = File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
+    let mut heartbeat = Instant::now();
+    mixos_j36::virtua::copy_file(image, path, Path::new("/share"), &file, || {
+        if heartbeat.elapsed() >= Duration::from_secs(1) {
+            progress.write_all(b"L\n")?;
+            heartbeat = Instant::now();
+        }
+        Ok(())
+    })?;
+    let fd = file.as_raw_fd();
+    let mut command = Command::new(layout::app_runner());
+    command.arg("media").arg(path).arg(fd.to_string());
+    unsafe { command.pre_exec(move || {
+        if fcntl(fd, 2, 0) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }); }
+    Err(command.exec())
+}
+
 fn main() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--play-shared-media")) {
+        let path = std::env::args_os().nth(3).ok_or(io::ErrorKind::InvalidInput)?;
+        return play_shared_media(Path::new(&path));
+    }
     std::panic::set_hook(Box::new(|info| {
         eprintln!("MixOS dashboard panic: {info}");
         let _ = fs::write(layout::path("/usb/config/dashboard-panic.log", "/usb/dashboard-panic.log"), info.to_string());
@@ -1973,7 +2010,7 @@ fn main() -> io::Result<()> {
     let mut preview_capacity = None;
     let mut loading_label = None;
     let mut boot_pending = std::env::var("MIXOS_BOOT_PENDING").ok().filter(|p| !p.is_empty());
-    let mut stable_since = None;
+    let mut clear_retry = Instant::now();
     let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
     let mut boot_clear_in_flight = false;
     let mut boot_complete = false;
@@ -2009,16 +2046,16 @@ fn main() -> io::Result<()> {
         } else {
             storage_idle_since = None;
         }
-        // First-flash resize and share creation are part of the boot transaction.
+        // A presented dashboard frame completes boot, including the setup screen.
         if let Ok(result) = boot_clear_rx.try_recv() {
             boot_clear_in_flight = false;
             match result {
                 Ok(()) => boot_pending = None,
-                Err(error) => { eprintln!("MixOS: boot marker: {error}"); stable_since = None; }
+                Err(error) => { eprintln!("MixOS: boot marker: {error}"); clear_retry = frame + Duration::from_secs(2); }
             }
         }
         if !boot_clear_in_flight && boot_pending.is_some() && screen.dashboard_ready && Path::new("/dashboard-ready").exists() {
-            if stable_since.get_or_insert(frame).elapsed() >= Duration::from_secs(5) {
+            if frame >= clear_retry {
                 if let Some(path) = boot_pending.clone() {
                     boot_clear_in_flight = true;
                     let tx = boot_clear_tx.clone();
@@ -2199,6 +2236,7 @@ fn main() -> io::Result<()> {
         let usb_event = match usb_status {
             "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
             "USB DISCONNECTED" => "USB DISCONNECTED",
+            "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
             "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",
             _ => "",
         };
@@ -2301,8 +2339,9 @@ fn main() -> io::Result<()> {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
-                if managed && !launches_browser && !launches_debug && (pc_mode || !local_ready || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
-                    notice = if pc_mode { "SWITCH TO STANDARD MODE" } else { "CHECKING STORAGE" }.into();
+                let media = managed && !launches_browser && !launches_debug;
+                if media && ((!local_ready && !pc_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
+                    notice = "CHECKING STORAGE".into();
                     continue;
                 }
                 let identity = (game.clone(), args.clone());
@@ -2333,7 +2372,11 @@ fn main() -> io::Result<()> {
                     background.remove(0);
                 }
                 let debug_output = if launches_debug { args.get(1).and_then(|id| id.to_str()).and_then(|id| debug_logs.latest(id)) } else { None };
-                let mut command = Command::new(&game);
+                let mut command = if media && !local_ready {
+                    let mut command = Command::new(layout::dashboard());
+                    command.arg("--play-shared-media");
+                    command
+                } else { Command::new(&game) };
                 if managed {
                     let channel = (|| -> io::Result<_> {
                         let (channel, peer) = UnixStream::pair()?;
@@ -2434,7 +2477,7 @@ fn main() -> io::Result<()> {
             }
         }
         // A runtime role change keeps the running Dashboard's CPU policy.
-        boot_complete |= (storage_ready || storage_failed) && Path::new("/dashboard-ready").exists();
+        boot_complete |= screen.dashboard_ready;
         if native_volume_snapshot.is_some() && frame >= overlay_until && !standby && !power_menu && paused.is_none() {
             if let Some(snapshot) = native_volume_snapshot.take() {
                 screen.pixels.copy_from_slice(&snapshot);
@@ -2863,7 +2906,7 @@ fn main() -> io::Result<()> {
                         if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
                     }
                     28|0x130|0x13b => {
-                        if !local_ready && (browser.media || (!pc_browsable() &&
+                        if !local_ready && ((!pc_browsable() && browser.media) || (!pc_browsable() &&
                             (browser.directory.starts_with("/storage/Library") || browser.entries.get(browser.selected).is_some_and(|(p,_)| p == Path::new("/storage/Library"))))) {
                             notice = "LOCAL STORAGE UNAVAILABLE".into();
                         } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {
@@ -3050,6 +3093,14 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
             continue;
         }
+        if settings_open && wifi.active() {
+            wifi.draw(&mut screen);
+            if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            continue;
+        }
         if settings_open {
             let route = if settings.auto_audio { match jack { Some(true) => "AUTO / HEADPHONES", Some(false) => "AUTO / SPEAKER", None => "AUTO / NO JACK SENSOR" } } else if settings.speaker { "SPEAKER" } else { "HEADPHONES" };
             let rows = [
@@ -3082,7 +3133,6 @@ fn main() -> io::Result<()> {
             }
             if let Some((value, field)) = &clock_editor { draw_clock_editor(&mut screen,value,*field,false,clock_busy); }
             button_hints(&mut screen,24,h-45,w-48,if setting_row == 5 && pc_mode { &[("A","STANDARD MODE"),("B","BACK")] } else if setting_row == 5 { &[("A","PC MODE"),("B","BACK")] } else if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
-            if wifi.active() { wifi.draw(&mut screen); }
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
@@ -3121,6 +3171,7 @@ fn main() -> io::Result<()> {
         if home {
             let mode = if pc_mode { "PC MODE" } else { "STANDARD MODE" };
             let link = match usb_event {
+                "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
                 "USB CONNECTED" => "CONNECTED",
                 "USB DISCONNECTED" => "DISCONNECTED",
                 "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",
