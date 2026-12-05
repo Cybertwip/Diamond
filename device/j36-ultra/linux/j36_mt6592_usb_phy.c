@@ -2512,7 +2512,11 @@ static void j36_usb_phy_role_work(struct work_struct *work)
 					     struct j36_usb_phy, role_work);
 
 	mutex_lock(&p->lock);
-	if (p->musb && (readb(p->musb + J36_MUSB_INTRUSBE) & J36_MUSB_INTR_CONNECT)) {
+	/* The glue holds its clocks until the child exits. Role work is
+	 * cancelled before hub teardown. A parked port can mask CONNECT while
+	 * we still need to detect a new source or the conflicting cable's removal. */
+	if (p->musb && (vbus > 0 ||
+	    (readb(p->musb + J36_MUSB_INTRUSBE) & J36_MUSB_INTR_CONNECT))) {
 		j36_usb_phy_check_external_vbus(p);
 		j36_usb_phy_decide_role(p);
 	}

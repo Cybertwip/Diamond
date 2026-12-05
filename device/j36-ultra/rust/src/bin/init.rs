@@ -30,6 +30,7 @@ extern "C" {
     fn umount2(target: *const c_char, flags: c_int) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
+    fn flock(fd: c_int, operation: c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn statvfs(path: *const c_char, buf: *mut c_void) -> c_int;
     fn sync();
@@ -433,7 +434,7 @@ fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
     // Resume from the on-disk size after an interrupted boot.
     let step = (256 * 1024 * 1024 / block_size).max(1);
     while current < capacity {
-        check_power_transition()?;
+        check_storage_transition()?;
         let next = current.saturating_add(step).min(capacity);
         let message = format!("EXPANDING STORAGE {} / {} MiB",
             next * block_size / 1048576, capacity * block_size / 1048576);
@@ -537,7 +538,7 @@ fn expand_dashboard(name: &str, retry: bool) -> io::Result<()> {
     write_expansion_marker("expanding-v1\n")?;
     let result = expand_media(&format!("/dev/{name}"), "/usb", sectors);
     write_expansion_marker(if result.is_ok() { "expanded-v1\n" }
-        else if shutting_down() { "expanding-v1\n" } else { "resize-failed-v1\n" })?;
+        else if check_storage_transition().is_err() { "expanding-v1\n" } else { "resize-failed-v1\n" })?;
     result
 }
 
@@ -1655,6 +1656,8 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
                 if session == StorageSession::Debug {
                     arm_debug_gadget()?;
                     DebugBridge::maintain(&mut bridge, false)?;
+                } else if active_gadget() == Some("g_acm_ms") && !pc_has_data_link() {
+                    stop_gadget()?;
                 }
                 start_share()
             })();
@@ -1919,7 +1922,7 @@ impl SplashControls {
 }
 
 // PID 1 continues to show progress while a storage operation waits on hardware.
-// Stop and join before handing the framebuffer to the dashboard.
+// The first completed dashboard frame claims the scanout under the same lock.
 struct Splash {
     state: std::sync::Arc<std::sync::Mutex<(usize, String)>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1969,7 +1972,14 @@ impl Splash {
                 previous_tick = now;
                 let result = (|| -> io::Result<()> {
                     if framebuffer.is_none() { framebuffer = Some(SplashFramebuffer::open()?); }
-                    framebuffer.as_mut().unwrap().draw_title(stage, title, &caption, phase, style)
+                    let fb = framebuffer.as_mut().unwrap();
+                    let fd = fb.fb.as_raw_fd();
+                    if unsafe { flock(fd, 2 | 4) } != 0 { return Ok(()); }
+                    let result = if title.is_empty() && Path::new("/dashboard-ready").exists() {
+                        Ok(())
+                    } else { fb.draw_title(stage, title, &caption, phase, style) };
+                    unsafe { flock(fd, 8); }
+                    result
                 })();
                 if let Err(error) = result {
                     framebuffer = None;
@@ -2332,6 +2342,7 @@ fn main() {
         let scan_started = std::time::Instant::now();
         let (media, device_name) = loop {
             if let Some(child) = flash_dashboard.as_mut() {
+                if animation.is_some() && Path::new("/dashboard-ready").exists() { drop(animation.take()); }
                 if let Ok(Some(status)) = child.try_wait() {
                     if matches!(status.code(), Some(72 | 73)) {
                         let _ = fs::write("/power-transition", "1");
@@ -2357,7 +2368,6 @@ fn main() {
             }
             if flash_dashboard.is_none() && Path::new(layout::DASHBOARD).is_file() &&
                 std::time::Instant::now() >= next_flash_attempt {
-                drop(animation.take());
                 if !flash_started && flash_preferences.is_none() { flash_preferences = userdata::prepare(false); }
                 match Command::new(layout::DASHBOARD).current_dir("/")
                     .env("MIXOS_MEDIA", "FLASH").env("MIXOS_WIFI_ENABLED", "0").spawn() {
@@ -2406,6 +2416,8 @@ fn main() {
             }
             let _ = child.kill();
             let _ = child.wait();
+            let _ = fs::remove_file("/dashboard-ready");
+            if animation.is_none() { animation = Some(Splash::start()); }
         }
         let flash_selection = flash_usb.and_then(|worker| {
             let _ = fs::write("/storage-cancel", "1");
@@ -2456,14 +2468,16 @@ fn main() {
         if local_share.is_some() { let _ = fs::write("/storage-local", "1"); }
         let boot_pending = layout::path("/usb/config/boot-pending", "/usb/mixos.boot-pending");
         let recovered_panic = std::mem::take(&mut kernel_crash.fatal);
-        let recovery = recovering_runtime || warm_recovery || ((recovered_panic || Path::new(boot_pending).exists()) && !boot_option("mixos.recovery=retry"));
-        if recovery {
-            let reason = if recovering_runtime { "System service restarted" } else if recovered_panic { "Previous kernel panic" } else if warm_recovery { "Warm boot invalidation failed" } else { "Previous Dashboard startup interrupted" };
-            if recovering_runtime {
-                if let Ok(fault) = fs::read(init_supervisor::FAULT) {
-                    let _ = persist_log(layout::path("/usb/config/init-crash.log", "/usb/init-crash.log"), &fault);
-                }
+        let interrupted_startup = (recovering_runtime || Path::new(boot_pending).exists())
+            && !Path::new("/first-media-dashboard-frame").exists();
+        let recovery = warm_recovery || ((recovered_panic || interrupted_startup) && !boot_option("mixos.recovery=retry"));
+        if recovering_runtime {
+            if let Ok(fault) = fs::read(init_supervisor::FAULT) {
+                let _ = persist_log(layout::path("/usb/config/init-crash.log", "/usb/init-crash.log"), &fault);
             }
+        }
+        if recovery {
+            let reason = if recovered_panic { "Previous kernel panic" } else if warm_recovery { "Warm boot invalidation failed" } else { "Previous Dashboard startup interrupted" };
             let _ = fs::write("/run/mixos-recovery-reason", reason);
         } else {
             let _ = fs::remove_file("/run/mixos-recovery-reason");
@@ -2535,7 +2549,6 @@ fn main() {
         let _ = std::os::unix::fs::symlink("/share", "/storage/Library");
         let mut removable_worker = None;
         eprintln!("MixOS: dashboard launch after {:?}", started.elapsed());
-        drop(animation);
         let mut dashboard_retries = 0u8;
         let _ = session.publish();
         let mut requested_mode = None;
@@ -2556,6 +2569,7 @@ fn main() {
             let spawn_failed = launched_dashboard.is_err();
             let result = match launched_dashboard {
                 Ok(mut dashboard) => loop {
+                    if animation.is_some() && Path::new("/dashboard-ready").exists() { drop(animation.take()); }
                     // Mode requests are serviced while the dashboard keeps rendering.
                     let mut mode_request = None;
                     if !shutting_down() && media == "SD" {
@@ -2680,7 +2694,7 @@ fn main() {
                 if let Err(error) = persist_log(layout::path("/usb/config/dashboard-crash.log", "/usb/dashboard-crash.log"), crash.as_bytes()) {
                     eprintln!("MixOS: archive Dashboard crash: {error}");
                 }
-                if launched.elapsed() >= Duration::from_secs(60) { dashboard_retries = 0; }
+                if Path::new("/dashboard-ready").exists() || launched.elapsed() >= Duration::from_secs(60) { dashboard_retries = 0; }
                 if !shutting_down() && (result.is_ok() || spawn_failed) && dashboard_retries < 2 {
                     dashboard_retries += 1;
                     let _ = fs::remove_file("/app-cpu-request");

@@ -7,7 +7,7 @@
 
 struct {
 	unsigned int *pixels;
-	unsigned int tick, phase, tint;
+	unsigned int start_tick, last_tick, phase, tint;
 	int zoom;
 	char *phase_arg;
 } j36_boot_frame;
@@ -71,7 +71,7 @@ void j36_decompress_splash_setup(void *fdt)
 	j36_boot_frame.zoom = (zoom >= 45 && zoom <= 100 ? zoom : 85) * 100;
 	face = number(argument(args, "mixos.splash="));
 	j36_boot_frame.tint = colors[face < 5 ? face : 0];
-	j36_boot_frame.tick = ticks();
+	j36_boot_frame.start_tick = j36_boot_frame.last_tick = ticks();
 	j36_boot_frame.pixels = (unsigned int *)0x82700000;
 }
 
@@ -82,11 +82,10 @@ void j36_decompress_splash_poll(void)
 
 	if (!j36_boot_frame.pixels) return;
 	now = ticks();
-	elapsed = now - j36_boot_frame.tick;
-	if (elapsed < 13000000 / 60) return;
+	if (now - j36_boot_frame.last_tick < 13000000 / 60) return;
+	elapsed = now - j36_boot_frame.start_tick;
 	phase = (j36_boot_frame.phase + ((elapsed / 13) % 3141593) * 1024U / 3141593) & 1023;
-	j36_boot_frame.phase = phase;
-	j36_boot_frame.tick = now;
+	j36_boot_frame.last_tick = now;
 	diamond_draw(&j36_boot_history, j36_boot_frame.pixels, phase, j36_boot_frame.zoom, j36_boot_frame.tint, 6);
 	/* The zImage identity map may cache this DRAM. Clean the dirty scanout
 	 * range to the point of coherency for RDMA; the Cortex-A7 line is 64 B. */

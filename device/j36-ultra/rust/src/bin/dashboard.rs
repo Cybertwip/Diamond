@@ -393,14 +393,20 @@ impl Screen {
             return Ok(());
         }
         let result = self.file.write_all_at(&self.pixels,0);
+        let first_frame = result.is_ok() && !self.dashboard_ready;
+        if first_frame {
+            self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
+            if std::env::var("MIXOS_MEDIA").is_ok_and(|medium| medium == "SD" || medium == "USB") {
+                let _ = fs::write("/first-media-dashboard-frame", "1");
+            }
+        }
         unsafe { flock(fd, 8); }
         match result {
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) || error.raw_os_error() == Some(16) => Ok(()),
             Err(error) => { self.recover_framebuffer(error); Ok(()) },
             Ok(()) => {
                 // Storage and hardware workers depend on an actual scanout write.
-                if !self.dashboard_ready {
-                    self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
+                if first_frame {
                     if let Ok(uptime) = fs::read_to_string("/proc/uptime") {
                         if let Some(seconds) = uptime.split_whitespace().next() {
                             if let Ok(mut file) = File::create_new("/first-dashboard-frame") {
@@ -2910,8 +2916,8 @@ fn main() -> io::Result<()> {
                         if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
                     }
                     28|0x130|0x13b => {
-                        if !local_ready && ((!pc_browsable() && browser.media) || (!pc_browsable() &&
-                            (browser.directory.starts_with("/storage/Library") || browser.entries.get(browser.selected).is_some_and(|(p,_)| p == Path::new("/storage/Library"))))) {
+                        if !local_ready && !pc_browsable() && (browser.media || browser.directory.starts_with("/storage/Library")
+                            || browser.entries.get(browser.selected).is_some_and(|(p,_)| p == Path::new("/storage/Library"))) {
                             notice = "LOCAL STORAGE UNAVAILABLE".into();
                         } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {
                             if is_dir { browser.directory = path; browser.entries.clear(); browser.selected = 0; browser.refresh(); }

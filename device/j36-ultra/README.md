@@ -21,9 +21,9 @@
    userdata grown beyond the factory image. On the stock layout it can also use
    the existing internal cache filesystem if userdata cannot be mounted. It
    imports existing MixOS settings once.
-   Standard mode discovers external drives independently of VIRTUA preparation.
-   After the first Dashboard frame, PID 1 brings the remaining Cortex-A7 cores
-   online in stages when the PMIC reports sufficient battery power.
+   Standard mode begins USB discovery once VIRTUA preparation finishes.
+   After the first Dashboard frame, PID 1 gradually brings CPUs 1–3 online
+   when the PMIC reports sufficient battery power.
 4. The Rust dashboard presents the game library on the 640×480 LK framebuffer.
    The renderer uses CPU-projected and rasterized 3D geometry with no window
    server or external libraries. Animated home and settings tiles, page transitions, a rotating game carousel and the status bar occupy the dashboard. Navigation, selection, back and launch sounds are generated and bundled with the image.
@@ -230,7 +230,7 @@ build dependencies and the small runtime ELF closure. Its root filesystem is
 never copied to the media image. Kernel-only builds do not require
 these Mesa dependencies.
 
-The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes only the LK and boot image in `build/package/j36-ultra/` and the media image in `build/package/mixos/`. SMP enables all detected cores; the J36 device tree declares eight CPUs. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
+The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes only the LK and boot image in `build/package/j36-ultra/` and the media image in `build/package/mixos/`. The J36 has two four-core clusters. Release firmware uses the first cluster. Diagnostic builds with `mixos.smp=staged` can also bring up the second cluster. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
 
 ## Deployment
 
@@ -332,7 +332,7 @@ log reports elapsed time at base-module readiness and dashboard launch.
 Boot the updated `boot.img` with an ext4 microSD dashboard. Standard mode is active by default on fresh installations, with Home available during preparation. Select PC mode in Settings to export the public volume. MixOS
 automatically expands the SD if needed, reserves half of the available ext4
 bytes (rounded down to a sector) for `storage/share.img`, and initializes the
-public directories. The PC reader enumerates as soon as the peripheral controller is ready. MixOS inserts VIRTUA once it has exclusive access to the public disk. The controller restarts USB enumeration after cable removal while the
+public directories. The SD-backed PC reader starts enumeration after expansion and FAT initialization finish and MixOS has exclusive access to VIRTUA. The controller restarts USB enumeration after cable removal while the
 backing LUN stays open. MixOS uses the persistent MBR signature for the USB
 serial and adds a signature to older images that lack one. The OTG boost stays
 off in PC mode. Existing
@@ -343,7 +343,7 @@ later boots. A legacy 64 MiB unpartitioned share is preserved as
 `storage/share.legacy.img` when a new share is created. Copy any needed files from
 that backup separately in Linux.
 
-Connect the PC to an idle OTG port to switch automatically. MixOS checks for external OTG VBUS between idle scans and confirms a computer when the USB host resets the armed gadget. Selecting Standard with a computer still connected postpones the next
+Connect the PC to an idle OTG port to switch automatically. If an adapter signals host mode while the computer supplies VBUS, the handheld keeps its 5 V output off and displays **Check USB adapter**. MixOS checks for external OTG VBUS between idle scans and confirms a computer when the USB host resets the armed gadget. Selecting Standard with a computer still connected postpones the next
 automatic switch until the cable is unplugged. The Storage card displays
 `PC MODE / CONNECTED` after USB configuration. Copy games to
 `VIRTUA/games`. The gadget reconnects automatically and transient binding
@@ -368,7 +368,7 @@ The PMIC attempts a synchronous BC1.2 classification of an already attached char
 
 The Home screen has five icon menus: Games, Media, Browser, Storage and Settings. Wi-Fi starts when you open Browser or the Wi-Fi panel in Settings and reconnects to saved networks. Navigate
 with the D-pad, A to open, and B to return. The game library retains the 3D
-carousel. Media browses the public `media/` folder and plays files fullscreen with FFplay.
+carousel. Media browses the public `media/` folder in Standard and PC modes. During PC sharing it reads the selected file into a private temporary file before playback. MP3 uses the music player. Other audio and video use FFplay with the audio clock. Use the D-pad to focus playback controls, A to activate the selected control and B to close.
 Inside a Storage volume, highlight a file or folder and press Y to open Copy,
 Cut, Paste and Delete. Navigate to the destination folder before choosing
 Paste. Pendrives appear automatically. Press A on the Storage Mode card in
@@ -383,8 +383,8 @@ unverified. MENU during fullscreen execution pauses the application and opens
 Resume and Dashboard controls.
 
 Press A, B, X or Y to change the boot diamond's color while the kernel loads.
-The panel frame interrupt drives the early LK animation. The Linux splash
-worker targets 60 Hz during kernel initialization. Move either stick up to
+The panel frame interrupt drives the early LK animation. The ARM decompressor advances the diamond as it consumes gzip input. The Linux splash
+worker then targets 60 Hz during kernel initialization. Move either stick up to
 enlarge the diamond or down to shrink it. LK, Linux and PID 1 pass on the last
 rotation angle, zoom and tint at each display handoff.
 
@@ -432,11 +432,9 @@ A short Power press in the Dashboard blanks the display and pauses the foregroun
 
 An interrupted startup marker enables CPU recovery for one boot and is consumed
 immediately. Storage initialization remains active during recovery. A normal
-startup clears its marker after the dashboard and hardware stages stabilize;
-manual shutdown and reboot clear it as part of the power transition.
-LK reports fatal errors over UART. Init logs a Dashboard crash and allows two
-relaunches on the framebuffer. If both fail, init closes storage and powers
-down. Linux saves panic records in ramoops. The next Linux boot archives the
+startup clears its marker after the first dashboard frame, including the setup screen.
+Manual shutdown and reboot also clear it.
+LK reports fatal errors over UART. Init logs a Dashboard crash and relaunches it on the framebuffer. Two consecutive unsuccessful relaunches during startup trigger a controlled shutdown. Linux saves panic records in ramoops. The next Linux boot archives the
 records on microSD and opens the Dashboard in recovery mode.
 
 The J36 preloader checks the live power key at cold startup. On a battery
@@ -466,7 +464,9 @@ The commands `power`, `usb`, `pc-log`, `media`, `dashboard-crash`, and `last-ker
 
 BOOTIMG includes the USB bridge service. An existing writable MixOS microSD with the private X11 app runtime can be used for transfers and app deployment. Use `push LOCAL REMOTE` for a file or a directory tree, including empty directories. The contents of a local directory go directly inside REMOTE. Use `pull REMOTE LOCAL` to retrieve an exchange file. Remote paths are relative to the private exchange on the MixOS system volume. Apps see it at `/tmp/bridge-files`.
 
-Deploy a single ARMv7 ELF with `deploy EXECUTABLE APP_ID` or a directory with `deploy DIRECTORY APP_ID --exec relative/path/to/program`. The bridge validates the executable before publishing the package. The Dashboard starts it in the package directory under the unprivileged X11 runtime. Absolute paths, traversal and symbolic links are rejected during package transfer. A running package retains its files until it closes.
+In Power Engine, select the paired Virtua device and press **Play**. The editor builds the current project, selects its Linux export template using the device architecture, installs the app and follows its output. Interactive debugging uses the same deployment path. The J36 Ultra reports ARMv7 hard-float.
+
+From the command line, deploy a single ARMv7 ELF with `deploy EXECUTABLE APP_ID` or a directory with `deploy DIRECTORY APP_ID --exec relative/path/to/program`. The bridge validates the executable before publishing the package. The Dashboard starts it in the package directory under the unprivileged X11 runtime. Absolute paths, traversal and symbolic links are rejected during package transfer. A running package retains its files until it closes.
 
 The release includes an X11 demo and sample data in `examples/usb-debug`. These commands transfer the directory, install its executable, launch it, and follow both output streams. The demo displays both sticks and live button states through SDL GameController, and prints button presses to the paired terminal. Use the system Menu to leave the demo or Escape on a keyboard.
 

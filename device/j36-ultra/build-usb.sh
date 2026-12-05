@@ -54,7 +54,22 @@ python3 "$ROOT/stage-network.py" "$SYSROOT" "$network"
 # Fullscreen applications run in an isolated ARM runtime, with only the public
 # FAT share bound into their filesystem.
 apps="$stage/usb/system/apps"
-python3 "$ROOT/stage-apps.py" "$SYSROOT" "$ROOT/../../software/palemoon" "$apps"
+game_debs="$WORK/armhf-game-debs"
+game_libs="$stage/game-libs"
+mkdir -p "$game_debs" "$game_libs"
+for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0; do
+    package=${dependency%%:*}
+    [[ -e "$SYSROOT/usr/lib/arm-linux-gnueabihf/${dependency#*:}" ]] && continue
+    version=$(apt-cache -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+        -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" policy "$package:armhf" | awk '/Candidate:/ { print $2 }')
+    archive="$game_debs/${package}_${version}_armhf.deb"
+    if [[ ! -f "$archive" ]]; then
+        (cd "$game_debs" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download "$package:armhf=$version")
+    fi
+    dpkg-deb -x "$archive" "$game_libs"
+done
+python3 "$ROOT/stage-apps.py" "$SYSROOT" "$ROOT/../../software/palemoon" "$apps" "$game_libs"
 music_headers="$SYSROOT"
 if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then
     music_headers="$WORK/armhf-music-dev"

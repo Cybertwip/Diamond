@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/XWDFile.h>
@@ -287,6 +288,7 @@ static int enter_runtime(bool browser, bool debug_app, int media_fd, const char 
         }
         if (media_fd >= 0) {
             char source[64], target[PATH_MAX];
+            if (mkdir(ROOT "/tmp/media",0755)<0) return -1;
             snprintf(source,sizeof source,"/proc/self/fd/%d",media_fd);
             if (snprintf(target,sizeof target,ROOT "%s",media_path) >= (int)sizeof target) { errno=ENAMETOOLONG; return -1; }
             int dest = open(target,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0400);
@@ -313,6 +315,7 @@ static int enter_runtime(bool browser, bool debug_app, int media_fd, const char 
     setenv("SDL_AUDIODRIVER","alsa",1); setenv("SDL_VIDEODRIVER","x11",1);
     setenv("SDL_RENDER_DRIVER","software",1);
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
+    if (debug_app) setenv("LP_NUM_THREADS","2",1);
     setenv("LD_LIBRARY_PATH","/lib/arm-linux-gnueabihf",1);
     return 0;
 }
@@ -420,6 +423,13 @@ static void move_pointer(Display *display, int *mx, int *my, int width, int heig
 static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool browser, int *mx, int *my, int width, int height, float dt) {
     struct input_event event;
     for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
+        if (!browser && event.type == EV_ABS && (event.code == ABS_HAT0X || event.code == ABS_HAT0Y)) {
+            if (!event.value) continue;
+            event.code = event.code == ABS_HAT0X ? (event.value < 0 ? KEY_LEFT : KEY_RIGHT)
+                                                 : (event.value < 0 ? KEY_UP : KEY_DOWN);
+            event.type = EV_KEY;
+            event.value = 1;
+        }
         if (browser && event.type == EV_ABS && inputs[i].pad) {
             if (event.code == ABS_X) inputs[i].x = stick_value(&inputs[i].axes[0], event.value);
             if (event.code == ABS_Y) inputs[i].y = stick_value(&inputs[i].axes[1], event.value);
@@ -763,7 +773,7 @@ int main(int argc,char **argv) {
             const char *name = strrchr(argv[2],'/') + 1;
             if (*end || number < 3 || number > INT_MAX || fstat(number,&st) || !S_ISREG(st.st_mode) ||
                 !*name || !strcmp(name,".") || !strcmp(name,"..") ||
-                snprintf(snapshot,sizeof snapshot,"/tmp/%s",name) >= (int)sizeof snapshot) return 2;
+                snprintf(snapshot,sizeof snapshot,"/tmp/media/%s",name) >= (int)sizeof snapshot) return 2;
             media_fd = (int)number;
         }
     }
@@ -819,7 +829,7 @@ int main(int argc,char **argv) {
     if (mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
-        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset","-extension","GLX",(char*)NULL);
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",debug_app ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
     if(server<0) { perror("Xvfb fork"); return 1; }
