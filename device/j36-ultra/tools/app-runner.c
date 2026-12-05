@@ -329,6 +329,22 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     if (mkdir(ROOT "/dev/shm",01777)<0 ||
         mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
+    if (browser) {
+        const char *cache="/usb/storage/browser-cache";
+        int dir=-1;
+        if (mkdir(cache,0700)==0 || errno==EEXIST)
+            dir=open(cache,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if (mkdir(ROOT "/tmp/home/cache",0700)<0 || chown(ROOT "/tmp/home/cache",65534,65534)<0) return -1;
+        if (dir>=0) {
+            char source[48];
+            snprintf(source,sizeof source,"/proc/self/fd/%d",dir);
+            if (!fchown(dir,65534,65534) && !fchmod(dir,0700) && !bind_path(source,ROOT "/tmp/home/cache",0) &&
+                mount(NULL,ROOT "/tmp/home/cache",NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) {
+                close(dir);return -1;
+            }
+            close(dir);
+        }
+    }
     if (mkdir(ROOT "/tmp/runtime",0700)<0 || chown(ROOT "/tmp/runtime",65534,65534)<0) return -1;
     if (debug_app) {
         if (library_fd >= 0) {
@@ -817,7 +833,7 @@ static bool media_window_ready(Display *display, Window root) {
     return ready;
 }
 
-static bool probe_app_gl(const char *node, bool core33) {
+static bool probe_app_gl(const char *node) {
     int output[2], status;
     if (pipe2(output,O_CLOEXEC)<0) return false;
     pid_t parent=getpid(), child=fork();
@@ -849,7 +865,7 @@ static bool probe_app_gl(const char *node, bool core33) {
     child=fork();
     if (child==0) {
         stop_with_parent(parent);
-        execl("/usr/bin/mixos-gl-device","mixos-gl-device",core33 ? "--present-core33" : "--present",(char*)NULL);
+        execl("/usr/bin/mixos-gl-device","mixos-gl-device","--present",(char*)NULL);
         _exit(1);
     }
     if (child>0) {
@@ -860,19 +876,19 @@ static bool probe_app_gl(const char *node, bool core33) {
     unsetenv("LD_PRELOAD");
     return false;
 }
-static bool configure_app_gl(bool browser, bool core33) {
+static bool configure_app_gl(bool browser) {
     if (access("/usr/bin/mixos-gl-device",X_OK)) return false;
     const char *vendor="/usr/share/glvnd/egl_vendor.d/50_mixos.json";
     if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
     if (*render_node) {
         unsetenv("LIBGL_ALWAYS_SOFTWARE");
         setenv("MIXOS_LIMA_GLX","1",1);
-        if (probe_app_gl(render_node,core33)) return true;
+        if (probe_app_gl(render_node)) return true;
         unsetenv("MIXOS_LIMA_GLX");
         fprintf(stderr,"Mali X11 presentation unavailable; selecting software rendering\n");
     }
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
-    if (!browser) (void)probe_app_gl("",core33);
+    if (!browser) (void)probe_app_gl("");
     return false;
 }
 static int prepare_browser(void) {
@@ -882,13 +898,13 @@ static int prepare_browser(void) {
     setenv("GSETTINGS_BACKEND","memory",1);
     setenv("PATH",!strcmp(browser_dir,"/opt/basilisk") ? "/opt/basilisk:/usr/bin:/bin" : "/opt/palemoon:/usr/bin:/bin",1);
     setenv("XDG_CONFIG_HOME",home,1);
-    setenv("XDG_CACHE_HOME",home,1);
+    setenv("XDG_CACHE_HOME","/tmp/home/cache",1);
     setenv("XDG_DATA_HOME",home,1);
     setenv("USER","mixos",1); setenv("LOGNAME","mixos",1);
     if (mkdir("/tmp/home/profile",0700)<0) return -1;
     if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
         copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0) return -1;
-    if (configure_app_gl(true,false)) {
+    if (configure_app_gl(true)) {
         FILE *prefs=fopen("/tmp/home/profile/user.js","a");
         if (!prefs) return -1;
         fputs("user_pref(\"layers.acceleration.disabled\",false);\n"
@@ -986,8 +1002,6 @@ int main(int argc,char **argv) {
             perror("Open deployed application"); return 1;
         }
     }
-    bool engine_game = package >= 0 && (faccessat(package,"libaxmol.so",R_OK,0)==0 ||
-                                        faccessat(package,"lib/libaxmol.so",R_OK,0)==0);
     char resolution[64], display_name[32];
     snprintf(resolution,sizeof resolution,"%ux%ux24",var.xres,var.yres);
     // The X11 abstract socket namespace is shared across mount namespaces.
@@ -1056,7 +1070,7 @@ int main(int argc,char **argv) {
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
-            (void)configure_app_gl(false,engine_game);
+            (void)configure_app_gl(false);
             if (library_game) {
                 char *leaf=strrchr(executable,'/');
                 if (leaf) {
@@ -1164,7 +1178,7 @@ int main(int argc,char **argv) {
         if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
-        if ((browser || engine_game) && monotonic_ms() >= next_window_check) {
+        if (browser && monotonic_ms() >= next_window_check) {
             fitted = fit_browser_window(display, root);
             next_window_check = monotonic_ms() + (fitted ? 250 : 100);
         }
@@ -1184,7 +1198,7 @@ int main(int argc,char **argv) {
             if(browser) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
-        if (!browser && !engine_game && !fitted) fitted=media_window_ready(display,root);
+        if (!browser && !fitted) fitted=media_window_ready(display,root);
         if (!fitted) { usleep(16000); continue; }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {

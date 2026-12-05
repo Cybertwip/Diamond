@@ -110,7 +110,7 @@ class PortBusy(OSError):
 
 
 @contextmanager
-def connection(port, timeout=5, io_timeout=3):
+def connection(port, timeout=5, io_timeout=3, transferring=False):
     # Every process sharing a CDC stream must finish its frame before another
     # can begin authentication or a transfer. Followers release each poll.
     with port_record(port).with_suffix(".lock").open("a+b") as lock:
@@ -135,8 +135,19 @@ def connection(port, timeout=5, io_timeout=3):
                 if time.monotonic()>=deadline:
                     raise PortBusy("MixOS debug port is busy") from None
                 time.sleep(.05)
+        # An editor Stop or lost client can leave the gadget reading binary
+        # payload. Retain this marker across process death. Even a greeting
+        # counts as payload until the gadget's ten-second receive timeout.
+        interrupted = port_record(port).with_suffix(".transfer")
+        if interrupted.exists():
+            time.sleep(11)
+            interrupted.unlink(missing_ok=True)
         with serial_transport(port, io_timeout) as channel:
+            if transferring:
+                interrupted.touch()
             yield channel
+            if transferring:
+                interrupted.unlink(missing_ok=True)
 
 
 class CommandError(Exception):
@@ -599,7 +610,7 @@ def main():
             # Writeback and atomic publication on a large SD card can take
             # tens of seconds. This limits an individual period of inactivity.
             transferring = args.command in ("push","pull","deploy") and not deployed
-            with connection(candidates[0], io_timeout=120 if transferring else 3) as channel:
+            with connection(candidates[0], io_timeout=120 if transferring else 3, transferring=transferring) as channel:
                 caps=greet(channel)
                 authenticate(channel,caps,args.command=="pair",args.name)
                 if args.command=="pair":

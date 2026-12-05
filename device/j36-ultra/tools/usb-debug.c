@@ -149,7 +149,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     struct package_upload package = {0};
     for (;;) {
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
-        int ready = poll(&pfd, 1, -1);
+        int ready = poll(&pfd, 1, used ? 3000 : *package.path ? 120000 : -1);
         if (ready < 0 && errno == EINTR) continue;
         if (ready <= 0 || !(pfd.revents & POLLIN)) break;
         char ch;

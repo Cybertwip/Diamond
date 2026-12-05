@@ -6,6 +6,8 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
+#include <libavutil/cpu.h>
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -16,15 +18,22 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define FRAME_CAPACITY 12
+
+struct picture { AVFrame *frame; double pts; };
+
 struct video {
     AVFormatContext *file;
     AVCodecContext *codec;
     AVStream *track;
     struct SwsContext *scaler;
-    double origin, duration, clock, pending_pts;
+    double origin, duration, clock;
     SDL_mutex *lock;
     SDL_atomic_t stop, eof;
-    AVFrame *pending;
+    struct picture queue[FRAME_CAPACITY];
+    unsigned head, count;
+    SDL_cond *space;
+    enum AVPixelFormat format;
     int width,height;
 };
 
@@ -35,13 +44,10 @@ static double reference(struct video *v) {
 
 static int decode_video(void *opaque) {
     struct video *v=opaque;
-    // Leave the audio decoder and device callbacks runnable under heavy H.264 load.
-    errno=0;
-    if (nice(3)==-1 && errno) perror("Video decoder priority");
     AVPacket *pkt=av_packet_alloc();
     AVFrame *in=av_frame_alloc(),*screen=av_frame_alloc();
     if (!pkt || !in || !screen) goto done;
-    screen->format=AV_PIX_FMT_YUV420P;screen->width=v->width;screen->height=v->height;
+    screen->format=v->format;screen->width=v->width;screen->height=v->height;
     if (av_frame_get_buffer(screen,32)<0) goto done;
     bool drain=false, need_packet=true;
     double last=-10, next_jump=0;
@@ -83,21 +89,20 @@ static int decode_video(void *opaque) {
         // Converting pictures between 30 Hz presentation slots consumes time
         // needed for reference-frame decode on a 60 Hz source.
         if (pts-last<1./30-.002 && pts>=last) continue;
-        while (!interrupted(v) && pts>reference(v)+.04) SDL_Delay(5);
+        SDL_LockMutex(v->lock);
+        while (v->count == FRAME_CAPACITY && !interrupted(v))
+            SDL_CondWait(v->space,v->lock);
+        SDL_UnlockMutex(v->lock);
         if (interrupted(v)) break;
         v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
-            v->width,v->height,AV_PIX_FMT_YUV420P,SWS_FAST_BILINEAR,NULL,NULL,NULL);
+            v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
         if (!v->scaler || av_frame_make_writable(screen)<0) break;
         sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
         AVFrame *next=av_frame_clone(screen);
         if (!next) break;
         SDL_LockMutex(v->lock);
-        while (v->pending && v->pending_pts >= v->clock-.035 && !interrupted(v)) {
-            SDL_UnlockMutex(v->lock);
-            SDL_Delay(2);
-            SDL_LockMutex(v->lock);
-        }
-        av_frame_free(&v->pending);v->pending=next;v->pending_pts=pts;
+        v->queue[(v->head+v->count)%FRAME_CAPACITY]=(struct picture){next,pts};
+        v->count++;
         SDL_UnlockMutex(v->lock);
         last=pts;
     }
@@ -144,7 +149,7 @@ static bool start_audio(struct audio *a, const char *input, double seek, int str
     a->bytes=0;a->eof=false;a->started=false;
     return true;
 }
-static bool pump_audio(struct audio *a, uint64_t *silence) {
+static bool pump_audio(struct audio *a, uint64_t *silence, bool buffered) {
     unsigned char buf[16384];
     const unsigned frame_bytes=sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS;
     while (!a->eof && SDL_GetQueuedAudioSize(a->device)<MIXOS_OUTPUT_RATE*frame_bytes/2) {
@@ -168,7 +173,7 @@ static bool pump_audio(struct audio *a, uint64_t *silence) {
         if (SDL_QueueAudio(a->device,buf,(Uint32)n)<0) return false;
         a->bytes+=(uint64_t)n;
     }
-    if (!a->started && (a->eof || a->bytes>=MIXOS_OUTPUT_RATE*frame_bytes/5)) {
+    if (!a->started && buffered && (a->eof || a->bytes>=MIXOS_OUTPUT_RATE*frame_bytes/5)) {
         SDL_PauseAudioDevice(a->device,0);a->started=true;
     }
     return true;
@@ -189,14 +194,21 @@ int main(int argc, char **argv) {
     v.file=avformat_alloc_context();
     if (!v.file) return 1;
     v.file->interrupt_callback=(AVIOInterruptCB){interrupted,&v};
-    if (avformat_open_input(&v.file,argv[1],NULL,NULL)<0 || avformat_find_stream_info(v.file,NULL)<0) return fallback(argv);
+    // FFmpeg's async protocol reads ahead on a bounded transport thread and
+    // forwards seeks to the underlying file or HTTP range source.
+    char buffered_input[PATH_MAX+32];
+    const bool network=!strncmp(argv[1],"http://",7);
+    const int length=snprintf(buffered_input,sizeof buffered_input,"async:%s%s",network?"":"file:",argv[1]);
+    const char *input=length>=0 && (size_t)length<sizeof buffered_input && avio_find_protocol_name("async:") ?
+        buffered_input : argv[1];
+    if (avformat_open_input(&v.file,input,NULL,NULL)<0 || avformat_find_stream_info(v.file,NULL)<0) return fallback(argv);
     const AVCodec *decoder=NULL;
     int stream=av_find_best_stream(v.file,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
     if (stream<0 || v.file->streams[stream]->disposition&AV_DISPOSITION_ATTACHED_PIC) return fallback(argv);
     v.track=v.file->streams[stream];
     v.codec=avcodec_alloc_context3(decoder);
     if(!v.codec || avcodec_parameters_to_context(v.codec,v.track->codecpar)<0) return fallback(argv);
-    v.codec->thread_count=3;v.codec->flags2|=AV_CODEC_FLAG2_FAST;
+    v.codec->thread_count=FFMIN(8,FFMAX(1,av_cpu_count()-1));v.codec->flags2|=AV_CODEC_FLAG2_FAST;
     AVRational rate=av_guess_frame_rate(v.file,v.track,NULL);
     if (v.codec->width>=1280 && rate.num>0 && av_q2d(rate)>35)
         v.codec->skip_frame=AVDISCARD_NONREF;
@@ -215,9 +227,15 @@ int main(int argc, char **argv) {
         audio_start=v.file->streams[audio]->start_time*av_q2d(v.file->streams[audio]->time_base)-v.origin;
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_TIMER)<0) return fallback(argv);
     SDL_Window *win=SDL_CreateWindow("MixOS Video",0,0,w,h,SDL_WINDOW_BORDERLESS);
-    SDL_Renderer *r=win?SDL_CreateRenderer(win,-1,SDL_RENDERER_SOFTWARE):NULL;
-    SDL_Texture *tex=r?SDL_CreateTexture(r,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.width,v.height):NULL;
-    if(!tex || !(v.lock=SDL_CreateMutex())) return fallback(argv);
+    SDL_Surface *surface=win ? SDL_GetWindowSurface(win) : NULL;
+    if(!surface || surface->format->BytesPerPixel!=4 || !(v.lock=SDL_CreateMutex()) ||
+       !(v.space=SDL_CreateCond())) return fallback(argv);
+    if (surface->format->Rmask==0xff0000 && surface->format->Bmask==0xff) v.format=AV_PIX_FMT_BGRA;
+    else if (surface->format->Rmask==0xff && surface->format->Bmask==0xff0000) v.format=AV_PIX_FMT_RGBA;
+    else return fallback(argv);
+    SDL_FillRect(surface,NULL,0);
+    SDL_UpdateWindowSurface(win);
+    SDL_Rect dest={(w-v.width)/2,(h-v.height)/2,v.width,v.height};
     if(audio>=0) {
         SDL_AudioSpec want={.freq=MIXOS_OUTPUT_RATE,.format=AUDIO_S16SYS,.channels=MIXOS_OUTPUT_CHANNELS,.samples=2048};
         a.device=SDL_OpenAudioDevice(NULL,0,&want,NULL,0);
@@ -237,9 +255,9 @@ int main(int argc, char **argv) {
         if(a.device && !start_audio(&a,argv[1],target,audio)) {rc=1;break;}
         SDL_Thread *worker=SDL_CreateThread(decode_video,"video-decode",&v);
         if(!worker){rc=1;break;}
-        uint64_t prev=SDL_GetPerformanceCounter();
+        uint64_t prev=SDL_GetPerformanceCounter(), buffer_start=SDL_GetTicks64();
         double elapsed=0,clock=target;
-        bool audio_tail=false;
+        bool audio_tail=false, buffered=false;
         unsigned presented=0;
         while(running && !rerun) {
             SDL_Event e;
@@ -256,11 +274,16 @@ int main(int argc, char **argv) {
                 }
             }
             uint64_t now=SDL_GetPerformanceCounter();
-            if(!paused)elapsed+=(now-prev)/(double)SDL_GetPerformanceFrequency();
+            if(!paused && buffered)elapsed+=(now-prev)/(double)SDL_GetPerformanceFrequency();
             prev=now;
             if(paused || !running || rerun){SDL_Delay(8);continue;}
+            if (!buffered) {
+                SDL_LockMutex(v.lock);
+                buffered=v.count>=4 || SDL_AtomicGet(&v.eof) || SDL_GetTicks64()-buffer_start>=600;
+                SDL_UnlockMutex(v.lock);
+            }
             if(a.device && !audio_tail) {
-                if(!pump_audio(&a,&silence)){rc=1;running=false;break;}
+                if(!pump_audio(&a,&silence,buffered)){rc=1;running=false;break;}
                 uint64_t queued=SDL_GetQueuedAudioSize(a.device);
                 clock=target+(a.bytes>=queued ? a.bytes-queued : 0)/
                     (double)(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS*MIXOS_OUTPUT_RATE);
@@ -268,24 +291,37 @@ int main(int argc, char **argv) {
             } else clock=target+elapsed;
             SDL_LockMutex(v.lock);v.clock=clock;
             AVFrame *frame=NULL;
-            if(v.pending && (presented==0 || v.pending_pts<=clock+.018)) {frame=v.pending;v.pending=NULL;}
-            bool empty=!v.pending;
+            while (v.count && (v.queue[v.head].pts<=clock+.012 || (!presented && !frame))) {
+                av_frame_free(&frame);
+                frame=v.queue[v.head].frame;
+                v.queue[v.head].frame=NULL;
+                v.head=(v.head+1)%FRAME_CAPACITY;
+                v.count--;
+            }
+            bool empty=v.count==0;
+            if(frame) SDL_CondSignal(v.space);
             SDL_UnlockMutex(v.lock);
             if(frame) {
-                SDL_UpdateYUVTexture(tex,NULL,frame->data[0],frame->linesize[0],frame->data[1],frame->linesize[1],frame->data[2],frame->linesize[2]);
-                SDL_Rect dest={(w-v.width)/2,(h-v.height)/2,v.width,v.height};
-                SDL_RenderClear(r);SDL_RenderCopy(r,tex,NULL,&dest);SDL_RenderPresent(r);
+                if (SDL_LockSurface(surface)<0) { av_frame_free(&frame);rc=1;running=false;break; }
+                Uint8 *row=(Uint8*)surface->pixels+dest.y*surface->pitch+dest.x*4;
+                for(int y=0;y<dest.h;y++,row+=surface->pitch)
+                    memcpy(row,frame->data[0]+y*frame->linesize[0],dest.w*4);
+                SDL_UnlockSurface(surface);
+                if (SDL_UpdateWindowSurfaceRects(win,&dest,1)<0) {rc=1;running=false;}
                 av_frame_free(&frame);presented++;
             }
             if((!a.device||audio_tail) && ((SDL_AtomicGet(&v.eof)&&empty) ||
                 (v.duration>0 && clock>=v.duration+.1)))running=false;
             SDL_Delay(4);
         }
-        SDL_AtomicSet(&v.stop,1);stop_audio(&a);SDL_WaitThread(worker,NULL);av_frame_free(&v.pending);
+        SDL_LockMutex(v.lock);SDL_AtomicSet(&v.stop,1);SDL_CondBroadcast(v.space);SDL_UnlockMutex(v.lock);
+        stop_audio(&a);SDL_WaitThread(worker,NULL);
+        for(unsigned i=0;i<FRAME_CAPACITY;i++) av_frame_free(&v.queue[i].frame);
+        v.head=v.count=0;
         fprintf(stderr,"Media: displayed %u frames, playback clock %.3f s\n",presented,clock);
     }while(running && rerun);
     stop_audio(&a);if(a.device)SDL_CloseAudioDevice(a.device);
     sws_freeContext(v.scaler);avcodec_free_context(&v.codec);avformat_close_input(&v.file);
-    SDL_DestroyMutex(v.lock);SDL_DestroyTexture(tex);SDL_DestroyRenderer(r);SDL_DestroyWindow(win);SDL_Quit();
+    SDL_DestroyCond(v.space);SDL_DestroyMutex(v.lock);SDL_DestroyWindow(win);SDL_Quit();
     return rc;
 }
