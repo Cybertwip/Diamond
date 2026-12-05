@@ -184,7 +184,7 @@ int main(int argc, char **argv)
     snprintf(filter,sizeof filter,"scale=w='min(iw,%u)':h='min(ih,%u)':force_original_aspect_ratio=decrease:flags=fast_bilinear,format=bgra",w,h);
     execl("/usr/bin/ffplay","ffplay","-noborder","-left","0","-top","0","-x",width,"-y",height,
           "-vf",filter,"-sync","audio","-framedrop","-threads","3","-filter_threads","1",
-          "-af","aresample=48000,volume=6dB,alimiter=limit=0.96:level=0","-loglevel","warning",
+          "-af","aresample=48000,aformat=channel_layouts=stereo,volume=6dB,alimiter=limit=0.96:level=0","-loglevel","warning",
           "-autoexit",input,(char *)NULL);
     perror("Media player"); return 127;
 }

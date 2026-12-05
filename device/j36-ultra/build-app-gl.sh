@@ -23,8 +23,8 @@ for deb in "$cache"/*.deb; do [[ ! -f "$deb" ]] || dpkg-deb -x "$deb" "$dev"; do
 arch=arm-linux-gnueabihf
 lib="$sysroot/usr/lib/$arch"
 extra="$dev/usr/lib/$arch"
-cmake -S "$src" -B "$build" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7l -DCMAKE_SYSROOT="$sysroot" \
-    -DCMAKE_C_COMPILER=$arch-gcc -DCMAKE_CXX_COMPILER=$arch-g++ \
+cmake -S "$src" -B "$build/target" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7l -DCMAKE_SYSROOT="$sysroot" \
+    -DCMAKE_C_COMPILER="/usr/bin/$arch-gcc" -DCMAKE_CXX_COMPILER="/usr/bin/$arch-g++" \
     -DCMAKE_FIND_ROOT_PATH="$dev;$sysroot" -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
     -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
     -DCMAKE_C_FLAGS="-I$dev/usr/include -I$sysroot/usr/include -I$sysroot/usr/include/$arch" \
@@ -33,10 +33,10 @@ cmake -S "$src" -B "$build" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=a
     -DCMAKE_SHARED_LINKER_FLAGS="-L$extra -L$lib -Wl,-rpath-link,$extra -Wl,-rpath-link,$lib" \
     -DTJPEG_LIBRARY="$extra/libturbojpeg.so" -DTJPEG_INCLUDE_DIR="$dev/usr/include" \
     -DVGL_FAKEXCB=OFF -DVGL_FAKEOPENCL=OFF -DVGL_USEXV=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build "$build" --target vglfaker dlfaker --parallel "${J36_JOBS:-4}"
+cmake --build "$build/target" --target vglfaker dlfaker --parallel "${J36_JOBS:-4}"
 mkdir -p "$output/usr/lib/$arch" "$output/usr/share/doc/virtualgl"
 for so in libvglfaker.so libdlfaker.so; do
-    file=$(find "$build" -name "$so" -print -quit)
+    file=$(find "$build/target" -name "$so" -print -quit)
     "$arch-strip" --strip-unneeded -o "$output/usr/lib/$arch/$so" "$file"
 done
 cp -L "$extra/libturbojpeg.so.0" "$output/usr/lib/$arch/"

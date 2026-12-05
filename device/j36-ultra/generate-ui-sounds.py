@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Generate original, quiet dashboard cues, stereo 16 kHz S16_LE PCM."""
+"""Generate original, quiet dashboard cues, stereo 48 kHz S16_LE PCM."""
 import math
 import pathlib
 import struct
@@ -8,7 +8,7 @@ import sys
 
 output = pathlib.Path(sys.argv[1])
 output.mkdir(parents=True, exist_ok=True)
-rate = 16000
+rate = 48000
 for name, tones in {
     "move": [(0.035, 0.065, 620, 760, 0.10)],
     "select": [(0.035, 0.075, 520, 660, 0.13), (0.09, 0.10, 780, 880, 0.11)],
@@ -17,7 +17,7 @@ for name, tones in {
     "launch": [(0.035, 0.10, 440, 660, 0.12), (0.11, 0.12, 880, 1040, 0.10)],
 }.items():
     data = bytearray()
-    for frame in range(4096):
+    for frame in range(rate * 256 // 1000):
         t = frame / rate
         sample = 0.0
         for start, duration, low, high, amplitude in tones:

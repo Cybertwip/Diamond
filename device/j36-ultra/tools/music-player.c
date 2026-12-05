@@ -6,6 +6,7 @@
 #include FT_FREETYPE_H
 #include <math.h>
 #include "media-controls.h"
+#include "audio-output.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@ enum { W=640, H=480, FFT=1024, BANDS=56, DEPTH=24, RING=32768 };
 struct player {
     mpg123_handle *decoder;
     SDL_AudioDeviceID audio;
+    SDL_AudioStream *converter;
     long rate;
     int channels;
     int64_t duration, cursor;
@@ -72,28 +74,40 @@ static void stamp(char *buf,size_t cap,int64_t seconds) {
     snprintf(buf,cap,"%lld:%02lld",(long long)(seconds/60),(long long)(seconds%60));
 }
 static int64_t position(struct player *p) {
-    int64_t queued=SDL_GetQueuedAudioSize(p->audio)/(sizeof(int16_t)*p->channels);
+    int64_t frames=SDL_GetQueuedAudioSize(p->audio)/(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS);
+    int64_t queued=frames*p->rate/MIXOS_OUTPUT_RATE;
     return p->cursor>queued ? p->cursor-queued : 0;
 }
 static int open_audio(struct player *p) {
     int encoding;
     if (mpg123_getformat(p->decoder,&p->rate,&p->channels,&encoding)!=MPG123_OK ||
         encoding!=MPG123_ENC_SIGNED_16 || p->rate<=0 || p->channels<1 || p->channels>2) return -1;
-    SDL_AudioSpec want={0};
-    want.freq=(int)p->rate; want.channels=(Uint8)p->channels; want.format=AUDIO_S16SYS; want.samples=1024;
-    p->audio=SDL_OpenAudioDevice(NULL,0,&want,NULL,0);
+    SDL_AudioSpec want={.freq=MIXOS_OUTPUT_RATE,.channels=MIXOS_OUTPUT_CHANNELS,.format=AUDIO_S16SYS,.samples=1024};
+    if (!p->audio) p->audio=SDL_OpenAudioDevice(NULL,0,&want,NULL,0);
     if (!p->audio) return -1;
-    SDL_PauseAudioDevice(p->audio,p->paused);
+    p->converter=SDL_NewAudioStream(AUDIO_S16SYS,p->channels,p->rate,want.format,want.channels,want.freq);
+    return p->converter ? 0 : -1;
+}
+static int queue_converted(struct player *p) {
+    int16_t pcm[4096];
+    int bytes;
+    while ((bytes=SDL_AudioStreamGet(p->converter,pcm,sizeof pcm))>0)
+        if (SDL_QueueAudio(p->audio,pcm,(Uint32)bytes)) return -1;
+    return bytes;
+}
+static int finish_format(struct player *p) {
+    if (SDL_AudioStreamFlush(p->converter) || queue_converted(p)) return -1;
+    SDL_FreeAudioStream(p->converter);
+    p->converter=NULL;
     return 0;
 }
 static int fill_audio(struct player *p) {
     int16_t pcm[4096];
-    while (!p->ended && SDL_GetQueuedAudioSize(p->audio)<(unsigned)p->rate*p->channels*sizeof(int16_t)/8) {
+    while (!p->ended && SDL_GetQueuedAudioSize(p->audio)<MIXOS_OUTPUT_RATE*MIXOS_OUTPUT_CHANNELS*sizeof(int16_t)/4) {
         size_t bytes=0;
         int rc=mpg123_read(p->decoder,(unsigned char *)pcm,sizeof pcm,&bytes);
         if (rc==MPG123_NEW_FORMAT) {
-            SDL_CloseAudioDevice(p->audio); p->audio=0;
-            if (open_audio(p)) return -1;
+            if (finish_format(p) || open_audio(p)) return -1;
         } else if (rc==MPG123_DONE) { p->ended=1; }
         else if (rc!=MPG123_OK) return -1;
         size_t count=bytes/sizeof(int16_t);
@@ -108,9 +122,12 @@ static int fill_audio(struct player *p) {
                 for (int c=0;c<p->channels;c++) sum+=pcm[i+c];
                 p->samples[(p->cursor++)&(RING-1)]=sum/(32768.f*p->channels);
             }
-            if (SDL_QueueAudio(p->audio,pcm,(Uint32)bytes)) return -1;
+            if (SDL_AudioStreamPut(p->converter,pcm,(int)bytes)) return -1;
         }
+        if (p->ended && SDL_AudioStreamFlush(p->converter)) return -1;
+        if (queue_converted(p)) return -1;
     }
+    if (!p->paused && SDL_GetAudioDeviceStatus(p->audio)==SDL_AUDIO_PAUSED) SDL_PauseAudioDevice(p->audio,0);
     return 0;
 }
 static void seek_to(struct player *p,int64_t frame) {
@@ -118,7 +135,9 @@ static void seek_to(struct player *p,int64_t frame) {
     if (p->duration>0 && frame>=p->duration) frame=p->duration-1;
     int64_t actual=mpg123_seek(p->decoder,frame,SEEK_SET);
     if (actual<0) return;
+    SDL_PauseAudioDevice(p->audio,1);
     SDL_ClearQueuedAudio(p->audio);
+    SDL_AudioStreamClear(p->converter);
     memset(p->samples,0,sizeof p->samples); memset(p->trail,0,sizeof p->trail);
     p->cursor=actual; p->ended=0;
 }
@@ -247,7 +266,7 @@ int main(int argc,char **argv) {
             case SDLK_RETURN: case SDLK_SPACE:
                 if (e.key.repeat) break;
                 switch (v.focus) {
-                case 0: p.paused=!p.paused; SDL_PauseAudioDevice(p.audio,p.paused); break;
+                case 0: p.paused=!p.paused; if (p.paused) SDL_PauseAudioDevice(p.audio,1); break;
                 case 1: seek_to(&p,position(&p)-10*p.rate); break;
                 case 2: seek_to(&p,position(&p)+10*p.rate); break;
                 case 3: running=0; break;
@@ -268,6 +287,7 @@ int main(int argc,char **argv) {
 done:
     if (rc) fprintf(stderr,"MixOS Music: %s / %s\n",SDL_GetError(),p.decoder?mpg123_strerror(p.decoder):"decoder unavailable");
     if (p.audio) SDL_CloseAudioDevice(p.audio);
+    if (p.converter) SDL_FreeAudioStream(p.converter);
     if (p.decoder) mpg123_delete(p.decoder);
     mpg123_exit();
     if (v.face) FT_Done_Face(v.face);

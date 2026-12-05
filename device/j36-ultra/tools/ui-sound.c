@@ -9,8 +9,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include "audio-output.h"
 
-enum { PERIOD = 1024, FRAMES = 4096, RATE = 16000 };
+enum { PERIOD = 1024, FRAMES = 12288 };
 
 static void mask(struct snd_pcm_hw_params *p, unsigned id, unsigned value)
 {
@@ -35,8 +36,8 @@ static int configure(int fd)
     mask(&p, SNDRV_PCM_HW_PARAM_ACCESS, SNDRV_PCM_ACCESS_RW_INTERLEAVED);
     mask(&p, SNDRV_PCM_HW_PARAM_FORMAT, SNDRV_PCM_FORMAT_S16_LE);
     mask(&p, SNDRV_PCM_HW_PARAM_SUBFORMAT, SNDRV_PCM_SUBFORMAT_STD);
-    interval(&p, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
-    interval(&p, SNDRV_PCM_HW_PARAM_RATE, RATE);
+    interval(&p, SNDRV_PCM_HW_PARAM_CHANNELS, MIXOS_OUTPUT_CHANNELS);
+    interval(&p, SNDRV_PCM_HW_PARAM_RATE, MIXOS_OUTPUT_RATE);
     interval(&p, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, PERIOD);
     interval(&p, SNDRV_PCM_HW_PARAM_BUFFER_SIZE, FRAMES);
     if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &p) < 0) return -1;
