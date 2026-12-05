@@ -13,7 +13,7 @@ extra = pathlib.Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
 arch = "arm-linux-gnueabihf"
 lib = output / "lib" / arch
 packages = set()
-for name in ("lib", "usr/bin", "bin", "opt", "share", "volumes", "tmp", "dev", "proc", "etc", "licenses"):
+for name in ("lib", "usr/bin", "bin", "opt", "share", "volumes", "tmp", "dev", "proc", "sys", "etc", "licenses"):
     (output / name).mkdir(parents=True, exist_ok=True)
 lib.mkdir(exist_ok=True)
 (output / "downloads").symlink_to("volumes/downloads")
@@ -46,7 +46,7 @@ def copy(source, destination):
     return destination
 
 queue = []
-for name in ("ffplay", "Xvfb", "xkbcomp"):
+for name in ("ffplay", "ffmpeg", "ffprobe", "Xvfb", "xkbcomp"):
     queue.append(copy(sysroot / "usr/bin" / name, output / "usr/bin" / name))
 queue.append(copy(sysroot / "usr/bin/dash", output / "bin/sh"))
 

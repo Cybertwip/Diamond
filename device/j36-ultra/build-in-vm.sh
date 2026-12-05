@@ -55,12 +55,12 @@ JOBS="${J36_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 mkdir -p "$WORK" "$ARTIFACTS"
 
-if [[ ! -f "$WORK/.deps-installed" ]] || ! command -v modinfo >/dev/null || ! command -v mke2fs >/dev/null || ! command -v mkfs.fat >/dev/null || ! command -v zstd >/dev/null; then
+if [[ ! -f "$WORK/.deps-installed" ]] || ! command -v modinfo >/dev/null || ! command -v mke2fs >/dev/null || ! command -v mkfs.fat >/dev/null || ! command -v zstd >/dev/null || ! command -v cmake >/dev/null || ! command -v arm-linux-gnueabihf-g++ >/dev/null; then
     log "Installing the one-time ARMv7 kernel build dependencies"
     sudo apt-get update
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
         bc bison build-essential ccache cpio device-tree-compiler \
-        flex gcc-arm-linux-gnueabihf git gzip libelf-dev libssl-dev \
+        flex cmake gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf git gzip libelf-dev libssl-dev \
         python3 rsync xz-utils zstd lz4 kmod e2fsprogs dosfstools
     touch "$WORK/.deps-installed"
 fi

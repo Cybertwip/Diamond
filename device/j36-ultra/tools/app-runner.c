@@ -302,6 +302,13 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
         if (mkdir(exchange, 0755) || bind_path(DEBUG_FILES, exchange, 0) ||
             mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
     } else if (!browser) {
+        const char *cache = "/usb/config/media-cache";
+        if ((mkdir(cache,0700)==0 || errno==EEXIST) &&
+            chown(cache,65534,65534)==0 && mkdir(ROOT "/tmp/media-cache",0700)==0) {
+            if (bind_path(cache,ROOT "/tmp/media-cache",0)<0 ||
+                mount(NULL,ROOT "/tmp/media-cache",NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)
+                perror("Media cache mount");
+        }
         const char *player = "/opt/mixos/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/mixos-music";
@@ -335,7 +342,8 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     setenv("PATH","/usr/bin:/bin",1);
     setenv("XDG_RUNTIME_DIR","/tmp/runtime",1); setenv("XDG_CACHE_HOME","/tmp",1);
     setenv("FONTCONFIG_PATH","/etc/fonts",1);
-    setenv("SDL_AUDIODRIVER","alsa",1); setenv("SDL_VIDEODRIVER","x11",1);
+    setenv("SDL_AUDIODRIVER",access("/dev/snd/pcmC0D0p",F_OK)==0 ? "alsa" : "dummy",1);
+    setenv("SDL_VIDEODRIVER","x11",1);
     setenv("SDL_RENDER_DRIVER","software",1);
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
     if (debug_app) setenv("LP_NUM_THREADS","2",1);
@@ -959,18 +967,15 @@ int main(int argc,char **argv) {
             bool image=ext && (!strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".png") || !strcasecmp(ext,".bmp") || !strcasecmp(ext,".webp"));
             if(image) execl("/usr/bin/ffplay","ffplay","-fs","-loglevel","error","-loop","0",argv[2],(char*)NULL);
             else {
-                char width[16], height[16], filter[160];
+                char width[16], height[16];
                 snprintf(width,sizeof width,"%u",var.xres);
                 snprintf(height,sizeof height,"%u",var.yres);
-                snprintf(filter,sizeof filter,
-                         "scale=w='min(iw,%u)':h='min(ih,%u)':force_original_aspect_ratio=decrease:flags=fast_bilinear,format=bgra",
-                         var.xres,var.yres);
                 if (music_controls)
                     execl("/tmp/mixos-music","mixos-music",argv[2],width,height,(char*)NULL);
-                execl("/usr/bin/ffplay","ffplay","-noborder","-left","0","-top","0",
-                      "-x",width,"-y",height,"-vf",filter,"-sync","video","-noframedrop","-threads","2","-filter_threads","1",
-                      "-af","aresample=48000,volume=6dB,alimiter=limit=0.96:level=0",
-                      "-loglevel","warning","-autoexit",argv[2],(char*)NULL);
+                execl("/usr/bin/mixos-video","mixos-video",argv[2],width,height,(char*)NULL);
+                // Earlier cards have ffplay but no preparation helper.
+                if (errno==ENOENT) execl("/usr/bin/ffplay","ffplay","-noborder","-x",width,"-y",height,
+                    "-sync","audio","-framedrop","-af","aresample=48000","-autoexit",argv[2],(char*)NULL);
             }
         }
         perror("MixOS launch"); _exit(127);
@@ -997,6 +1002,7 @@ int main(int argc,char **argv) {
     }
     uint64_t next_window_check = 0;
     uint64_t next_resolver_check = 0;
+    struct timespec last_preparation = {0};
     int result=1,status;
     if(app<0) perror("Application fork");
     struct timespec previous_time;
@@ -1059,7 +1065,17 @@ int main(int argc,char **argv) {
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
         if (!browser && !fitted) fitted=media_window_ready(display,root);
-        if (!fitted) { usleep(16000); continue; }
+        if (!fitted) {
+            if (!browser && !debug_app && monotonic_ms()>=next_window_check) {
+                struct stat progress;
+                if (!stat("/tmp/runtime/video-progress",&progress) &&
+                    (progress.st_mtim.tv_sec!=last_preparation.tv_sec || progress.st_mtim.tv_nsec!=last_preparation.tv_nsec)) {
+                    if (send(STDIN_FILENO,"M\n",2,MSG_NOSIGNAL|MSG_DONTWAIT)==2) last_preparation=progress.st_mtim;
+                }
+                next_window_check=monotonic_ms()+500;
+            }
+            usleep(16000); continue;
+        }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
                 if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }

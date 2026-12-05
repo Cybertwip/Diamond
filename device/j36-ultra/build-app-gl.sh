@@ -23,7 +23,7 @@ for deb in "$cache"/*.deb; do [[ ! -f "$deb" ]] || dpkg-deb -x "$deb" "$dev"; do
 arch=arm-linux-gnueabihf
 lib="$sysroot/usr/lib/$arch"
 extra="$dev/usr/lib/$arch"
-cmake -S "$src" -B "$build" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7l \
+cmake -S "$src" -B "$build" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7l -DCMAKE_SYSROOT="$sysroot" \
     -DCMAKE_C_COMPILER=$arch-gcc -DCMAKE_CXX_COMPILER=$arch-g++ \
     -DCMAKE_FIND_ROOT_PATH="$dev;$sysroot" -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
     -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \

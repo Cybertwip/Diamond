@@ -57,7 +57,7 @@ apps="$stage/usb/system/apps"
 game_debs="$WORK/armhf-game-debs"
 game_libs="$stage/game-libs"
 mkdir -p "$game_debs" "$game_libs"
-for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:libnssckbi.so mesa-vulkan-drivers:libvulkan_lvp.so; do
+for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 mesa-vulkan-drivers:libvulkan_lvp.so; do
     package=${dependency%%:*}
     [[ -e "$SYSROOT/usr/lib/arm-linux-gnueabihf/${dependency#*:}" ]] && continue
     version=$(apt-cache -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
@@ -89,16 +89,19 @@ apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true "
 for archive in "$cache"/*.deb; do [[ ! -f "$archive" ]] || dpkg-deb -x "$archive" "$game_libs"; done
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
 music_headers="$SYSROOT"
-if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then
+if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavutil/sha.h" ]]; then
     music_headers="$WORK/armhf-music-dev"
-    if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" ]]; then
+    if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavutil/sha.h" ]]; then
         mkdir -p "$stage/music-dev" "$music_headers"
         (cd "$stage/music-dev" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
-            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libsdl2-dev:armhf libmpg123-dev:armhf)
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libsdl2-dev:armhf libmpg123-dev:armhf libavutil-dev:armhf)
         for deb in "$stage"/music-dev/*.deb; do dpkg-deb -x "$deb" "$music_headers"; done
     fi
 fi
 arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
+arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
+    -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libavutil.so.59" -o "$apps/usr/bin/mixos-video"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" \
     -I"$SYSROOT/usr/include/freetype2" "$ROOT/tools/music-player.c" \
