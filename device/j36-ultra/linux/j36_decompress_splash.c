@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* The ARM decompressor runs with interrupts masked and no scheduler. Advance
- * LK's diamond as gzip consumes input; Linux takes over with a kthread. */
+ * LK's diamond at DEFLATE block boundaries. Keep the entire gzip input and
+ * output history available to the boot inflater in a single call. */
 #include <linux/libfdt_env.h>
 #include <libfdt.h>
 #include "misc.h"
@@ -22,8 +23,11 @@ struct diamond_history j36_boot_history;
 
 static unsigned int ticks(void)
 {
-	/* APXGPT4 is already running throughout the LK to Linux handoff. */
-	return *(volatile unsigned int *)0x10008048;
+	/* CNT(P)CT is accessible with or without the zImage identity map. */
+	unsigned int low, high;
+
+	asm volatile("mrrc p15, 0, %0, %1, c14" : "=r"(low), "=r"(high));
+	return low;
 }
 
 static char *argument(char *args, const char *name)
@@ -82,9 +86,9 @@ void j36_decompress_splash_poll(void)
 
 	if (!j36_boot_frame.pixels) return;
 	now = ticks();
-	if (now - j36_boot_frame.last_tick < 13000000 / 60) return;
+	if (now - j36_boot_frame.last_tick < 26000000 / 60) return;
 	elapsed = now - j36_boot_frame.start_tick;
-	phase = (j36_boot_frame.phase + ((elapsed / 13) % 3141593) * 1024U / 3141593) & 1023;
+	phase = (j36_boot_frame.phase + ((elapsed / 26) % 3141593) * 1024U / 3141593) & 1023;
 	j36_boot_frame.last_tick = now;
 	diamond_draw(&j36_boot_history, j36_boot_frame.pixels, phase, j36_boot_frame.zoom, j36_boot_frame.tint, 6);
 	/* The zImage identity map may cache this DRAM. Clean the dirty scanout

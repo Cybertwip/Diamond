@@ -10,33 +10,20 @@ diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
 diff --git a/arch/arm/boot/compressed/decompress.c b/arch/arm/boot/compressed/decompress.c
 --- a/arch/arm/boot/compressed/decompress.c
 +++ b/arch/arm/boot/compressed/decompress.c
-@@ -46,5 +46,26 @@
-+
-+#ifdef CONFIG_KERNEL_GZIP
-+const u8 *j36_gzip_next;
-+unsigned long j36_gzip_left;
-+
-+static long j36_gzip_fill(void *buffer, unsigned long length)
-+{
-+	if (length > j36_gzip_left) length = j36_gzip_left;
-+	j36_decompress_splash_poll();
-+	memcpy(buffer, j36_gzip_next, length);
-+	j36_gzip_next += length;
-+	j36_gzip_left -= length;
-+	return length;
-+}
+@@ -32,3 +32,4 @@
+ #ifdef CONFIG_KERNEL_GZIP
++#define INFLATE_BLOCK_HOOK() j36_decompress_splash_poll()
+ #include "../../../../lib/decompress_inflate.c"
+ #endif
+diff --git a/lib/zlib_inflate/inflate.c b/lib/zlib_inflate/inflate.c
+--- a/lib/zlib_inflate/inflate.c
++++ b/lib/zlib_inflate/inflate.c
+@@ -411,2 +411,5 @@
+         case TYPEDO:
++#ifdef INFLATE_BLOCK_HOOK
++            INFLATE_BLOCK_HOOK();
 +#endif
- 
- int do_decompress(u8 *input, int len, u8 *output, void (*error)(char *x))
- {
-+#ifdef CONFIG_KERNEL_GZIP
-+	j36_gzip_next = input;
-+	j36_gzip_left = len;
-+	return __decompress(NULL, 0, j36_gzip_fill, NULL, output, 0, NULL, error);
-+#else
- 	return __decompress(input, len, NULL, NULL, output, 0, NULL, error);
-+#endif
- }
+             if (state->last) {
 diff --git a/arch/arm/boot/compressed/misc.h b/arch/arm/boot/compressed/misc.h
 --- a/arch/arm/boot/compressed/misc.h
 +++ b/arch/arm/boot/compressed/misc.h
