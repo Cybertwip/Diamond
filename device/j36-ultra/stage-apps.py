@@ -46,7 +46,7 @@ def copy(source, destination):
     return destination
 
 queue = []
-for name in ("ffplay", "ffmpeg", "ffprobe", "Xvfb", "xkbcomp"):
+for name in ("ffplay", "ffmpeg", "Xvfb", "xkbcomp"):
     queue.append(copy(sysroot / "usr/bin" / name, output / "usr/bin" / name))
 queue.append(copy(sysroot / "usr/bin/dash", output / "bin/sh"))
 

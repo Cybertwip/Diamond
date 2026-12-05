@@ -2,6 +2,8 @@
 #define _FILE_OFFSET_BITS 64
 #include <SDL.h>
 #include <mpg123.h>
+#include <libavformat/avio.h>
+#include <libavutil/error.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <math.h>
@@ -224,8 +226,17 @@ static void render(struct view *v,struct player *p) {
     draw_media_controls(r,sdl_button_span,W,H,v->focus,p->paused);
     SDL_RenderPresent(r);
 }
+static ssize_t stream_read(void *data, void *out, size_t count) {
+    int n=avio_read(data,out,count>INT_MAX ? INT_MAX : (int)count);
+    return n==AVERROR_EOF ? 0 : n<0 ? -1 : n;
+}
+static off_t stream_seek(void *data, off_t offset,int whence) {
+    int64_t pos=avio_seek(data,offset,whence);
+    return pos<0 ? -1 : (off_t)pos;
+}
 int main(int argc,char **argv) {
-    if (argc!=4) return 2;
+    if (argc!=4 && argc!=5) return 2;
+    AVIOContext *stream=NULL;
     static struct player p;
     struct view v={.second=-1,.paused=-1};
     int rc=1;
@@ -239,10 +250,16 @@ int main(int argc,char **argv) {
     mpg123_format_none(p.decoder);
     const long *rates; size_t count; mpg123_rates(&rates,&count);
     for (size_t i=0;i<count;i++) mpg123_format(p.decoder,rates[i],MPG123_MONO|MPG123_STEREO,MPG123_ENC_SIGNED_16);
-    if (mpg123_open(p.decoder,argv[1])!=MPG123_OK || open_audio(&p)) goto done;
+    if (!strncmp(argv[1],"http://127.0.0.1:",17)) {
+        if (avio_open(&stream,argv[1],AVIO_FLAG_READ)<0 ||
+            mpg123_replace_reader_handle(p.decoder,stream_read,stream_seek,NULL)!=MPG123_OK ||
+            mpg123_open_handle(p.decoder,stream)!=MPG123_OK) goto done;
+    } else if (mpg123_open(p.decoder,argv[1])!=MPG123_OK) goto done;
+    if (open_audio(&p)) goto done;
     p.duration=mpg123_length(p.decoder); p.gain=2;
     for(int i=0;i<FFT;i++) p.window[i]=.5f-.5f*cosf(6.28318531f*i/(FFT-1));
-    const char *base=strrchr(argv[1],'/'); char *filename=strdup(base?base+1:argv[1]);
+    const char *name=argc==5?argv[4]:argv[1];
+    const char *base=strrchr(name,'/'); char *filename=strdup(base?base+1:name);
     if (!filename) goto done;
     char *ext=strrchr(filename,'.'); if (ext) *ext=0;
     mpg123_id3v1 *v1=NULL; mpg123_id3v2 *id=NULL; mpg123_id3(p.decoder,&v1,&id);
@@ -289,6 +306,7 @@ done:
     if (p.audio) SDL_CloseAudioDevice(p.audio);
     if (p.converter) SDL_FreeAudioStream(p.converter);
     if (p.decoder) mpg123_delete(p.decoder);
+    if (stream) avio_closep(&stream);
     mpg123_exit();
     if (v.face) FT_Done_Face(v.face);
     if (v.ft) FT_Done_FreeType(v.ft);

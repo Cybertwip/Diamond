@@ -90,12 +90,12 @@ for archive in "$cache"/*.deb; do [[ ! -f "$archive" ]] || dpkg-deb -x "$archive
 bash "$ROOT/build-app-gl.sh" "$WORK" "$SYSROOT" "$game_libs"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
 music_headers="$SYSROOT"
-if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavutil/sha.h" ]]; then
+if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libswscale/swscale.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavformat/avio.h" ]]; then
     music_headers="$WORK/armhf-music-dev"
-    if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavutil/sha.h" ]]; then
+    if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libswscale/swscale.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavformat/avio.h" ]]; then
         mkdir -p "$stage/music-dev" "$music_headers"
         (cd "$stage/music-dev" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
-            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libsdl2-dev:armhf libmpg123-dev:armhf libavutil-dev:armhf)
+            -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libsdl2-dev:armhf libmpg123-dev:armhf libavformat-dev:armhf libavutil-dev:armhf libavcodec-dev:armhf libswresample-dev:armhf libswscale-dev:armhf)
         for deb in "$stage"/music-dev/*.deb; do dpkg-deb -x "$deb" "$music_headers"; done
     fi
 fi
@@ -104,14 +104,16 @@ arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" -o "$apps/usr/bin/mixos-gl-device"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
-    -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
-    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libavutil.so.59" -o "$apps/usr/bin/mixos-video"
+    -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
+    "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libavformat.so.61" "$arm_lib/libavcodec.so.61" \
+    "$arm_lib/libavutil.so.59" "$arm_lib/libswscale.so.8" -o "$apps/usr/bin/mixos-video"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" \
     -I"$SYSROOT/usr/include/freetype2" "$ROOT/tools/music-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libmpg123.so.0" \
-    "$arm_lib/libfreetype.so.6" -lm -o "$stage/init/opt/mixos/bin/music-player"
+    "$arm_lib/libfreetype.so.6" "$arm_lib/libavformat.so.61" -lm -o "$stage/init/opt/mixos/bin/music-player"
 mkdir -p "$stage/usb/system/bin"
 arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
     -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 use super::Screen;
-use std::cell::Cell;
-thread_local! { static SHIFT_LOCK: Cell<bool> = const { Cell::new(false) }; }
 use mixos_j36::localization::translate;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,8 +16,7 @@ pub enum Outcome { Editing, Cancel, Done }
 pub struct Keyboard { page: Page, shifted: bool, caps_lock: bool, row: usize, column: usize, pub text: String, limit: usize, secret: bool, reveal: bool }
 impl Keyboard {
     pub fn new(limit: usize, secret: bool) -> Self {
-        let locked=SHIFT_LOCK.get();
-        Self { page: Page::Letters, shifted: locked, caps_lock: locked, row: 0, column: 0, text: String::new(), limit, secret, reveal: false }
+        Self { page: Page::Letters, shifted: false, caps_lock: false, row: 0, column: 0, text: String::new(), limit, secret, reveal: false }
     }
     fn rows(&self) -> Vec<Vec<Key>> {
         let letters = match self.page {
@@ -52,11 +49,11 @@ impl Keyboard {
             1|0x131 => return Outcome::Cancel,
             14|0x133 => { self.text.pop(); },
             0x134 if self.secret => self.reveal = !self.reveal,
-            HELD_SELECT if self.page == Page::Letters && matches!(rows[self.row][self.column].action,Action::Shift) => { self.shifted = true; self.caps_lock = true; SHIFT_LOCK.set(true); },
+            HELD_SELECT if self.page == Page::Letters && matches!(rows[self.row][self.column].action,Action::Shift) => { self.shifted = true; self.caps_lock = true; },
             28|0x130 => match rows[self.row][self.column].action {
                 Action::Character(c) => { if self.text.len() < self.limit { self.text.push(c); self.shifted = self.caps_lock; } },
                 Action::Space => { if self.text.len() < self.limit { self.text.push(' '); } },
-                Action::Shift => match self.page { Page::Letters => { self.shifted = !self.shifted; self.caps_lock = false; SHIFT_LOCK.set(false); }, Page::Numbers => self.page = Page::Symbols, Page::Symbols => self.page = Page::Numbers },
+                Action::Shift => match self.page { Page::Letters => { self.shifted = !self.shifted; self.caps_lock = false; }, Page::Numbers => self.page = Page::Symbols, Page::Symbols => self.page = Page::Numbers },
                 Action::Delete => { self.text.pop(); },
                 Action::Page => { self.page = if self.page == Page::Letters { Page::Numbers } else { Page::Letters }; self.shifted = self.caps_lock; },
                 Action::Done => return Outcome::Done,
@@ -140,22 +137,24 @@ impl Keyboard {
 mod tests {
     use super::*;
     #[test]
-    fn shift_lock_survives_pages_and_new_fields() {
-        SHIFT_LOCK.set(false);
-        let mut first=Keyboard::new(32,false);
-        first.row=2;
-        first.key(HELD_SELECT);
-        first.row=3;
-        first.key(28);
-        first.key(28);
-        assert!(first.shifted && first.caps_lock);
-        let mut next=Keyboard::new(32,true);
-        assert!(next.shifted);
-        next.row=2;
-        next.key(28);
-        next.key(28);
-        assert!(next.shifted && !next.caps_lock);
-        assert!(!Keyboard::new(32,false).shifted);
+    fn shift_lock_lasts_until_the_keyboard_closes() {
+        let mut keyboard=Keyboard::new(32,false);
+        keyboard.row=2;
+        keyboard.key(HELD_SELECT);
+        keyboard.row=3;
+        keyboard.key(28);
+        keyboard.key(28);
+        assert!(keyboard.shifted && keyboard.caps_lock);
+        keyboard.row=0;
+        assert_eq!(keyboard.inline_key(28).1.as_deref(),Some("TQ\n"));
+        assert!(matches!(keyboard.key(1),Outcome::Cancel));
+        let mut reopened=Keyboard::new(32,true);
+        assert_eq!(reopened.inline_key(28).1.as_deref(),Some("Tq\n"));
+        reopened.row=2;
+        reopened.key(28);
+        reopened.row=0;
+        assert_eq!(reopened.inline_key(28).1.as_deref(),Some("TQ\n"));
+        assert_eq!(reopened.inline_key(28).1.as_deref(),Some("Tq\n"));
     }
     #[test]
     fn inline_keyboard_emits_edits_without_accumulating_text() {

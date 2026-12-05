@@ -318,6 +318,16 @@ impl Screen {
             if left >= self.width as i32 { break; }
             if c != ' ' {
                 let atlas_scale = draw_scale.clamp(1, 3) as usize;
+                if c.is_ascii_graphic() {
+                    let (sw,sh)=(6*atlas_scale,9*atlas_scale);
+                    let columns=ATLAS_SIDE/(sw+2);
+                    let index=c as usize-32;
+                    let sx=index%columns*(sw+2)+1;
+                    let sy=[884,922,963][atlas_scale-1]+index/columns*(sh+2)+1;
+                    self.atlas_glyph(left,y-draw_scale,w,9*draw_scale,sx,sy,sw,sh,color);
+                    left+=w;
+                    continue;
+                }
                 let (sw, sh) = (6 * atlas_scale, 7 * atlas_scale);
                 let columns = ATLAS_SIDE / (sw + 2);
                 let index = mixos_j36::font::glyph_index(c)
@@ -1225,7 +1235,6 @@ struct AppControl {
     keyboard_request: Option<bool>,
     suspended: bool,
     stopped_during_launch: bool,
-    preparing_video: bool,
 }
 impl AppControl {
     fn record_progress(&mut self) {
@@ -1235,7 +1244,6 @@ impl AppControl {
     fn observe(&mut self, response: &[u8]) {
         match response {
             b"L\n" => self.record_progress(),
-            b"M\n" => { self.preparing_video = true; self.record_progress(); }
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
             _ => if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
@@ -1309,7 +1317,7 @@ fn application_control_matches_acknowledgement_sequence() {
         assert_eq!(&command, b"R00000002\n");
         peer.write_all(&command).unwrap();
     });
-    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false, preparing_video:false };
+    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false };
     control.request(true).unwrap();
     control.request(false).unwrap();
     assert!(!control.ready, "a pause ACK is not a rendered frame");
@@ -1337,7 +1345,10 @@ fn group_stopped(pid: u32) -> bool {
 fn publish_keyboard(screen: &mut Screen, editor: &keyboard::Keyboard, control: &mut AppControl) -> io::Result<()> {
     let top = editor.draw_panel(screen, 0) as usize;
     let file = OpenOptions::new().write(true).open("/run/j36/browser-keyboard")?;
-    if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 { return Err(io::Error::last_os_error()); }
+    while unsafe { flock(file.as_raw_fd(), 2) } != 0 {
+        let error=io::Error::last_os_error();
+        if error.kind()!=io::ErrorKind::Interrupted { return Err(error); }
+    }
     let result: io::Result<()> = (|| {
         file.write_all_at(&(top as u32).to_le_bytes(), 0)?;
         let row = screen.width * 4;
@@ -1839,57 +1850,8 @@ impl PairPrompt {
 }
 
 #[cfg(target_os = "linux")]
-fn play_shared_media(path: &Path) -> io::Result<()> {
-    use std::os::fd::BorrowedFd;
-    extern "C" { fn fcntl(fd: c_int, command: c_int, ...) -> c_int; }
-    if !library::accepts(path,Path::new(library::MEDIA)) || (path.starts_with("/share") && !image_browsable()) { return Err(io::ErrorKind::NotFound.into()); }
-    let image = Path::new(layout::share_image());
-    // An unlinked ext4 file stays seekable for ffplay and is reclaimed on exit,
-    // including cancellation, card removal, and an interrupted launch.
-    // Linux O_TMPFILE includes O_DIRECTORY, whose bit differs on ARM.
-    let directory = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) { 0o40000 } else { 0o200000 };
-    let snapshot = || OpenOptions::new().read(true).write(true).custom_flags(0o20000000 | directory)
-        .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?);
-    let file = if path.starts_with("/share") {
-        let file = snapshot()?;
-        let mut progress = File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
-        let mut heartbeat = Instant::now();
-        mixos_j36::virtua::copy_file(image, path, Path::new("/share"), &file, || {
-            if heartbeat.elapsed() >= Duration::from_secs(1) {
-                progress.write_all(b"L\n")?;
-                heartbeat = Instant::now();
-            }
-            Ok(())
-        })?;
-        file
-    } else {
-        library::checked_local(path)?;
-        let mut source=File::open(path)?;
-        if source.metadata()?.mode() & 0o004 != 0 { source }
-        else {
-            // The unprivileged player reopens the descriptor after entering its
-            // namespace. Keep owner-only files on removable volumes playable.
-            let mut file=snapshot()?;
-            let mut control=File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
-            let mut last=Instant::now();
-            let mut chunk=vec![0u8;128*1024];
-            loop {
-                let n=source.read(&mut chunk)?;
-                if n==0 { break; }
-                file.write_all(&chunk[..n])?;
-                if last.elapsed()>=Duration::from_secs(1) { control.write_all(b"L\n")?; last=Instant::now(); }
-            }
-            file
-        }
-    };
-    let fd = file.as_raw_fd();
-    let mut command = Command::new(layout::app_runner());
-    command.arg("media").arg(path).arg(fd.to_string());
-    unsafe { command.pre_exec(move || {
-        if fcntl(fd, 2, 0) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-    }); }
-    Err(command.exec())
-}
+#[path = "../media_stream.rs"]
+mod media_stream;
 
 fn main() -> io::Result<()> {
     #[cfg(target_os = "linux")]
@@ -1902,7 +1864,7 @@ fn main() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--play-shared-media")) {
         let path = std::env::args_os().nth(3).ok_or(io::ErrorKind::InvalidInput)?;
-        return play_shared_media(Path::new(&path));
+        return media_stream::play(Path::new(&path));
     }
     std::panic::set_hook(Box::new(|info| {
         eprintln!("MixOS dashboard panic: {info}");
@@ -2415,6 +2377,9 @@ fn main() -> io::Result<()> {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
+                if launches_browser || launches_debug || args.first().is_some_and(|a| a==Path::new("library-game")) {
+                    let _=fs::write("/app-gpu-request","1");
+                }
                 let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
                 let on_share = args.get(1).is_some_and(|p| p.starts_with("/share"));
                 if media && on_share && ((!local_ready && !image_browsable()) || storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
@@ -2465,7 +2430,7 @@ fn main() -> io::Result<()> {
                         let (channel, peer) = UnixStream::pair()?;
                         channel.set_write_timeout(Some(Duration::from_millis(150)))?;
                         command.stdin(Stdio::from(OwnedFd::from(peer)));
-                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false, preparing_video:false })
+                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false })
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
@@ -2570,9 +2535,8 @@ fn main() -> io::Result<()> {
                 signal_game(&child,&mut app_control,18);
             }
         }
-        let app_active = child.is_some() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() && native_volume_snapshot.is_none();
-        let native_game = app_active && app_control.is_none();
-        power_policy.update(native_game, standby, !boot_complete, child.as_ref().map(|app| app.id()));
+        let foreground = child.is_some() && !standby && !power_menu && paused.is_none();
+        power_policy.update(foreground, standby, !boot_complete, child.as_ref().map(|app| app.id()));
         if standby {
             if last_scan.elapsed() >= Duration::from_secs(3) {
                 refresh_inputs(&mut devices);
@@ -3072,7 +3036,6 @@ fn main() -> io::Result<()> {
         if let Some((path,args)) = opening.filter(|_| paused.is_none() && exit_pending.is_none() && screen.gpu.is_none()) {
             let label = match args.first().and_then(|s| s.to_str()) {
                 Some("browser") => "BROWSER",
-                Some("media") if app_control.as_ref().is_some_and(|c| c.preparing_video) => "PREPARING VIDEO",
                 Some("media") => "MEDIA",
                 Some("debug-app") => args.get(1).and_then(|id| id.to_str()).unwrap_or("APP"),
                 _ => path.file_stem().and_then(|s| s.to_str()).unwrap_or("GAMES"),
@@ -3082,7 +3045,7 @@ fn main() -> io::Result<()> {
             if loading_label.as_deref() == Some(label) {
                 boot_splash::animate(&mut power_pixels,8,phase);
             } else {
-                boot_splash::render_titled(&mut power_pixels,8,false,if label=="PREPARING VIDEO" { "MEDIA" } else { "OPENING" },label,phase);
+                boot_splash::render_titled(&mut power_pixels,8,false,"OPENING",label,phase);
                 loading_label=Some(label.to_owned());
             }
             screen.present_splash(&power_pixels)?;

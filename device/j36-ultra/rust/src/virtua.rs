@@ -35,6 +35,7 @@ struct Entry {
     directory: bool,
     cluster: u32,
     size: u32,
+    modified: u32,
 }
 impl Fat {
     fn open(image: File) -> io::Result<Self> {
@@ -191,6 +192,7 @@ impl Fat {
                     name,
                     directory: b[11] & 16 != 0,
                     size: dword(b, 28),
+                    modified: dword(b,22),
                     cluster: ((u32::from(word(b, 20)) << 16) | u32::from(word(b, 26)))
                         & 0x0fff_ffff,
                 });
@@ -208,7 +210,7 @@ impl Fat {
 
 impl Fat {
     fn lookup(&self, path: &Path, root: &Path) -> io::Result<Entry> {
-        let mut entry = Entry { name: String::new(), directory: true, cluster: self.root, size: 0 };
+        let mut entry = Entry { name: String::new(), directory: true, cluster: self.root, size: 0, modified:0 };
         for part in path.strip_prefix(root).map_err(|_| invalid())?.components() {
             let Component::Normal(name) = part else { return Err(invalid()); };
             if !entry.directory { return Err(invalid()); }
@@ -222,6 +224,68 @@ impl Fat {
 
 pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
     library_entries(image, directory, root, None)
+}
+
+// Cache FAT links, never the media payload. A seek into an MP4 index at EOF
+// walks only FAT metadata. Consecutive physical clusters share a single pread.
+pub struct MediaFile {
+    fat: Fat,
+    entry: Entry,
+    path: PathBuf,
+    image_time: std::time::SystemTime,
+    clusters: Vec<u32>,
+    sector: u32,
+    links: [u8;4096],
+}
+impl MediaFile {
+    pub fn open(image: &Path, path: &Path) -> io::Result<Self> {
+        let fat=Fat::open(File::open(image)?)?;
+        let image_time=fat.image.metadata()?.modified()?;
+        let entry=fat.lookup(path,Path::new("/share"))?;
+        if entry.directory || entry.size==0 || !(2..fat.clusters+2).contains(&entry.cluster) { return Err(invalid()); }
+        Ok(Self { clusters:vec![entry.cluster], fat, entry, path:path.to_owned(), image_time, sector:u32::MAX, links:[0;4096] })
+    }
+    pub fn size(&self) -> u64 { u64::from(self.entry.size) }
+    pub fn read_at(&mut self, output: &mut [u8], mut pos:u64) -> io::Result<usize> {
+        let count=self.size().saturating_sub(pos).min(output.len() as u64) as usize;
+        if count==0 { return Ok(0); }
+        let modified=self.fat.image.metadata()?.modified()?;
+        if modified!=self.image_time {
+            let entry=self.fat.lookup(&self.path,Path::new("/share"))?;
+            if entry.directory || (entry.cluster,entry.size,entry.modified)!=(self.entry.cluster,self.entry.size,self.entry.modified) {
+                return Err(io::Error::other("Media changed during playback"));
+            }
+            self.image_time=modified;
+            self.clusters.truncate(1);
+            self.sector=u32::MAX;
+        }
+        let span=self.fat.cluster_bytes;
+        let last=((pos+count as u64-1)/span) as usize;
+        if last>=self.fat.clusters as usize { return Err(invalid()); }
+        while self.clusters.len()<=last {
+            let prev=*self.clusters.last().unwrap();
+            let sector=prev/1024;
+            if self.sector!=sector {
+                self.fat.image.read_exact_at(&mut self.links,self.fat.fat+u64::from(sector)*4096)?;
+                self.sector=sector;
+            }
+            let next=dword(&self.links,(prev%1024) as usize*4)&0x0fff_ffff;
+            if !(2..self.fat.clusters+2).contains(&next) || next==prev { return Err(invalid()); }
+            self.clusters.push(next);
+        }
+        let mut written=0;
+        while written<count {
+            let index=(pos/span) as usize;
+            let mut end=index;
+            while end<last && self.clusters[end+1]==self.clusters[end]+1 {end+=1;}
+            let len=((end-index+1) as u64*span-pos%span).min((count-written) as u64) as usize;
+            let offset=self.fat.data+u64::from(self.clusters[index]-2)*span+pos%span;
+            self.fat.image.read_exact_at(&mut output[written..written+len],offset)?;
+            pos+=len as u64;
+            written+=len;
+        }
+        Ok(count)
+    }
 }
 
 impl Fat {

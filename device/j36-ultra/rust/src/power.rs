@@ -152,7 +152,7 @@ impl Policy {
         self.available = CpuMask::from_sysfs("online").ok().or(previous_mask);
         let Some(mask) = self.available else { return; };
         let cores_changed = previous_mask != self.available;
-        if cores_changed {
+        if cores_changed || (game && changed) {
             self.previous = None;
             governor(game);
             if let Some(group) = app_group { mask.apply_group(group); }

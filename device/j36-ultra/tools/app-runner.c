@@ -44,6 +44,8 @@ static int media_focus;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
 static bool keyboard_open;
+static bool keyboard_pending;
+static char *keyboard_pixels;
 static Window browser_window, browser_focus;
 static const char *browser_dir;
 static char render_node[64];
@@ -63,18 +65,35 @@ static bool read_exact_at(int fd, void *data, size_t size, off_t offset)
     return true;
 }
 
+static void update_keyboard(Display *display)
+{
+    if (!keyboard_pending || keyboard_fd < 0) return;
+    if (flock(keyboard_fd, LOCK_SH | LOCK_NB) < 0) return;
+    unsigned top;
+    char *next=NULL;
+    if (read_exact_at(keyboard_fd,&top,sizeof top,0) && top>=64 && top<browser_height) {
+        size_t size=(size_t)(browser_height-top)*browser_width*4;
+        next=malloc(size);
+        if (next && !read_exact_at(keyboard_fd,next,size,4)) { free(next); next=NULL; }
+    }
+    flock(keyboard_fd,LOCK_UN);
+    if (!next) return;
+    if ((!keyboard_open || top!=keyboard_top) && browser_window)
+        XMoveResizeWindow(display,browser_window,0,0,browser_width,top);
+    free(keyboard_pixels);
+    keyboard_pixels=next;
+    keyboard_top=top;
+    keyboard_open=true;
+    keyboard_pending=false;
+}
 static void draw_keyboard(XImage *image)
 {
-    if (!keyboard_open || keyboard_fd < 0 || keyboard_top >= (unsigned)image->height) return;
-    if (flock(keyboard_fd, LOCK_SH | LOCK_NB) < 0) return;
-    size_t row = (size_t)image->width * 4;
-    if (row == (size_t)image->bytes_per_line) {
-        (void)read_exact_at(keyboard_fd, image->data + keyboard_top * row, (image->height - keyboard_top) * row, 4);
-    } else for (unsigned y = keyboard_top; y < (unsigned)image->height; ++y) {
-        if (!read_exact_at(keyboard_fd, image->data + (size_t)y * image->bytes_per_line,
-                           row, 4 + (off_t)(y - keyboard_top) * row)) break;
-    }
-    (void)flock(keyboard_fd, LOCK_UN);
+    if (!keyboard_open || (unsigned)image->width!=browser_width || (unsigned)image->height!=browser_height) return;
+    size_t row=(size_t)browser_width*4;
+    if ((size_t)image->bytes_per_line==row) {
+        memcpy(image->data+keyboard_top*row,keyboard_pixels,(browser_height-keyboard_top)*row);
+    } else for (unsigned y=keyboard_top;y<browser_height;++y)
+        memcpy(image->data+(size_t)y*image->bytes_per_line,keyboard_pixels+(y-keyboard_top)*row,row);
 }
 
 static uint64_t monotonic_ms(void)
@@ -243,7 +262,7 @@ static void refresh_resolver(int directory, const char *target) {
     close(fd);
     if (!complete || rename(next,target) < 0) unlink(next);
 }
-static int enter_runtime(bool browser, bool debug_app, int library_fd, int media_fd, const char *media_path) {
+static int enter_runtime(bool browser, bool debug_app, int library_fd, int media_fd, const char *media_path, bool stream) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -259,6 +278,8 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
     if (browser || debug_app) {
+        for (int retry=0;retry<20 && access("/app-gpu-request",F_OK)==0 &&
+             access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
         for (int i=128; i<144; ++i) {
             char node[64], target[128], driver[128], link[PATH_MAX];
             snprintf(node,sizeof node,"/dev/dri/renderD%d",i);
@@ -324,13 +345,6 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
         if (mkdir(exchange, 0755) || bind_path(DEBUG_FILES, exchange, 0) ||
             mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
     } else if (!browser) {
-        const char *cache = "/usb/config/media-cache";
-        if ((mkdir(cache,0700)==0 || errno==EEXIST) &&
-            chown(cache,65534,65534)==0 && mkdir(ROOT "/tmp/media-cache",0700)==0) {
-            if (bind_path(cache,ROOT "/tmp/media-cache",0)<0 ||
-                mount(NULL,ROOT "/tmp/media-cache",NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)
-                perror("Media cache mount");
-        }
         const char *player = "/opt/mixos/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/mixos-music";
@@ -348,7 +362,7 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
             /* An O_TMPFILE inode has no mountable dentry. The player opens
              * its own read-only descriptor through this extension-bearing name. */
             if (symlink(source,target)<0) return -1;
-        } else {
+        } else if (!stream) {
             if (bind_path("/share",ROOT "/share",0)<0) return -1;
             if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
         }
@@ -662,18 +676,15 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
                 volume_until = monotonic_ms() + 2000;
             } else if (length && !*paused && display && app > 0) {
                 if (length == 1 && line[0] == 'K' && keyboard_fd >= 0) {
-                    unsigned top;
-                    if (read_exact_at(keyboard_fd, &top, sizeof top, 0) && top < browser_height && top >= 64) {
-                        if (!keyboard_open) discard_input(display,inputs,count);
-                        if ((!keyboard_open || top != keyboard_top) && browser_window)
-                            XMoveResizeWindow(display,browser_window,0,0,browser_width,top);
-                        keyboard_top = top;
-                        keyboard_open = true;
-                    }
+                    if (!keyboard_open) discard_input(display,inputs,count);
+                    keyboard_pending=true;
                 } else if (length == 1 && line[0] == 'O') {
                     if (keyboard_open && browser_window)
                         XMoveResizeWindow(display,browser_window,0,0,browser_width,browser_height);
                     keyboard_open = false;
+                    keyboard_pending=false;
+                    free(keyboard_pixels);
+                    keyboard_pixels=NULL;
                     discard_input(display,inputs,count);
                     unlink("/tmp/home/keyboard-request");
                 } else if (length == 1 && line[0] == 'D') tap(display,XK_BackSpace);
@@ -822,6 +833,7 @@ static bool configure_app_gl(bool browser) {
     }
     which[n-1]=0;
     setenv("VGL_DISPLAY",which,1); setenv("VGL_COMPRESS","proxy",1);
+    setenv("VGL_READBACK","sync",1);
     setenv("LD_PRELOAD","libdlfaker.so:libvglfaker.so",1);
     return *render_node != 0;
 }
@@ -862,12 +874,18 @@ int main(int argc,char **argv) {
         debug_app=true;
     }
     int media_fd = -1;
+    const char *stream=NULL;
     char snapshot[PATH_MAX];
     if (!browser && !debug_app) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
              (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
         if (argc == 4) {
+            unsigned port; int at=0;
+            if (sscanf(argv[3],"http://127.0.0.1:%u/%n",&port,&at)==1 && port && port<=65535 && at &&
+                strlen(argv[3]+at)==32 && strspn(argv[3]+at,"0123456789abcdef")==32) stream=argv[3];
+        }
+        if (argc == 4 && !stream) {
             char *end;
             long number = strtol(argv[3],&end,10);
             struct stat st;
@@ -906,7 +924,7 @@ int main(int argc,char **argv) {
     int resolver_directory = browser ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, debug_app, library_fd, media_fd, snapshot)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, debug_app, library_fd, media_fd, snapshot,stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
     if (media_fd >= 0) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app) {
@@ -1021,18 +1039,19 @@ int main(int argc,char **argv) {
         } else {
             if (media_fd >= 0 && fcntl(media_fd,F_SETFD,0)<0) { perror("Pass media snapshot"); _exit(126); }
             const char *ext=strrchr(argv[2],'.');
+            const char *source=stream ? stream : argv[2];
             bool image=ext && (!strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".png") || !strcasecmp(ext,".bmp") || !strcasecmp(ext,".webp"));
-            if(image) execl("/usr/bin/ffplay","ffplay","-fs","-loglevel","error","-loop","0",argv[2],(char*)NULL);
+            if(image) execl("/usr/bin/ffplay","ffplay","-fs","-loglevel","error","-loop","0",source,(char*)NULL);
             else {
                 char width[16], height[16];
                 snprintf(width,sizeof width,"%u",var.xres);
                 snprintf(height,sizeof height,"%u",var.yres);
                 if (music_controls)
-                    execl("/tmp/mixos-music","mixos-music",argv[2],width,height,(char*)NULL);
-                execl("/usr/bin/mixos-video","mixos-video",argv[2],width,height,(char*)NULL);
+                    execl("/tmp/mixos-music","mixos-music",source,width,height,argv[2],(char*)NULL);
+                execl("/usr/bin/mixos-video","mixos-video",source,width,height,(char*)NULL);
                 // Earlier cards have ffplay but no preparation helper.
                 if (errno==ENOENT) execl("/usr/bin/ffplay","ffplay","-noborder","-x",width,"-y",height,
-                    "-sync","audio","-framedrop","-af","aresample=48000","-autoexit",argv[2],(char*)NULL);
+                    "-sync","audio","-framedrop","-af","aresample=48000","-autoexit",source,(char*)NULL);
             }
         }
         perror("MixOS launch"); _exit(127);
@@ -1059,7 +1078,6 @@ int main(int argc,char **argv) {
     }
     uint64_t next_window_check = 0;
     uint64_t next_resolver_check = 0;
-    struct timespec last_preparation = {0};
     int result=1,status;
     if(app<0) perror("Application fork");
     struct timespec previous_time;
@@ -1099,6 +1117,7 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
+        if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
         if (browser && monotonic_ms() >= next_window_check) {
@@ -1122,17 +1141,7 @@ int main(int argc,char **argv) {
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
         if (!browser && !fitted) fitted=media_window_ready(display,root);
-        if (!fitted) {
-            if (!browser && !debug_app && monotonic_ms()>=next_window_check) {
-                struct stat progress;
-                if (!stat("/tmp/runtime/video-progress",&progress) &&
-                    (progress.st_mtim.tv_sec!=last_preparation.tv_sec || progress.st_mtim.tv_nsec!=last_preparation.tv_nsec)) {
-                    if (send(STDIN_FILENO,"M\n",2,MSG_NOSIGNAL|MSG_DONTWAIT)==2) last_preparation=progress.st_mtim;
-                }
-                next_window_check=monotonic_ms()+500;
-            }
-            usleep(16000); continue;
-        }
+        if (!fitted) { usleep(16000); continue; }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
                 if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }
@@ -1185,6 +1194,7 @@ int main(int argc,char **argv) {
     if (input_directory >= 0) close(input_directory);
     if (resolver_directory >= 0) close(resolver_directory);
     if(overlay) XDestroyImage(overlay);
+    free(keyboard_pixels);
     if(mapped) munmap(mapped,(size_t)visible_end);
     if(scan.pixels) munmap(scan.mapping,scan.length);
     if(server>0) { XCloseDisplay(display); terminate_child(server,SIGTERM); }

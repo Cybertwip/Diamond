@@ -50,4 +50,12 @@ for code in range(32,127):
     key = Image.new('L',(8,16))
     ImageDraw.Draw(key).text((0,0),chr(code),font=font,fill=255)
     atlas.paste(key,((code-32)*10+1,904))
+    # Each UI size has a shared baseline and enough space for the full
+    # descender. The earlier 6x7 source had already cut these strokes off.
+    for scale,origin in enumerate((884,922,963),1):
+        size=(6*scale,9*scale)
+        stride=size[0]+2
+        col,row=(code-32)%(atlas.width//stride),(code-32)//(atlas.width//stride)
+        glyph=key.resize(size,Image.Resampling.LANCZOS)
+        atlas.paste(glyph,(col*stride+1,origin+row*(size[1]+2)+1))
 (assets / 'font.a8').write_bytes(atlas.tobytes())
