@@ -227,8 +227,20 @@ pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(Path
 impl Fat {
     fn prefix(&self, entry: &Entry, bytes: &mut [u8]) -> io::Result<usize> {
         if entry.directory || !(2..self.clusters+2).contains(&entry.cluster) { return Err(invalid()); }
-        let count = bytes.len().min(entry.size as usize).min(self.cluster_bytes as usize);
-        self.image.read_exact_at(&mut bytes[..count], self.data + u64::from(entry.cluster-2)*self.cluster_bytes)?;
+        let count = bytes.len().min(entry.size as usize);
+        let mut cluster = entry.cluster;
+        let mut offset = 0;
+        while offset < count {
+            if !(2..self.clusters+2).contains(&cluster) { return Err(invalid()); }
+            let end = (offset + self.cluster_bytes as usize).min(count);
+            self.image.read_exact_at(&mut bytes[offset..end], self.data + u64::from(cluster-2)*self.cluster_bytes)?;
+            if end < count {
+                let mut link = [0;4];
+                self.image.read_exact_at(&mut link, self.fat + 4*u64::from(cluster))?;
+                cluster = dword(&link,0) & 0x0fff_ffff;
+            }
+            offset=end;
+        }
         Ok(count)
     }
 }

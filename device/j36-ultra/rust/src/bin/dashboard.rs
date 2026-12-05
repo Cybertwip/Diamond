@@ -1848,9 +1848,10 @@ fn play_shared_media(path: &Path) -> io::Result<()> {
     // including cancellation, card removal, and an interrupted launch.
     // Linux O_TMPFILE includes O_DIRECTORY, whose bit differs on ARM.
     let directory = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) { 0o40000 } else { 0o200000 };
+    let snapshot = || OpenOptions::new().read(true).write(true).custom_flags(0o20000000 | directory)
+        .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?);
     let file = if path.starts_with("/share") {
-        let file = OpenOptions::new().read(true).write(true).custom_flags(0o20000000 | directory)
-            .mode(0o444).open(image.parent().ok_or(io::ErrorKind::NotFound)?)?;
+        let file = snapshot()?;
         let mut progress = File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
         let mut heartbeat = Instant::now();
         mixos_j36::virtua::copy_file(image, path, Path::new("/share"), &file, || {
@@ -1863,7 +1864,23 @@ fn play_shared_media(path: &Path) -> io::Result<()> {
         file
     } else {
         library::checked_local(path)?;
-        File::open(path)?
+        let mut source=File::open(path)?;
+        if source.metadata()?.mode() & 0o004 != 0 { source }
+        else {
+            // The unprivileged player reopens the descriptor after entering its
+            // namespace. Keep owner-only files on removable volumes playable.
+            let mut file=snapshot()?;
+            let mut control=File::from(unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?);
+            let mut last=Instant::now();
+            let mut chunk=vec![0u8;128*1024];
+            loop {
+                let n=source.read(&mut chunk)?;
+                if n==0 { break; }
+                file.write_all(&chunk[..n])?;
+                if last.elapsed()>=Duration::from_secs(1) { control.write_all(b"L\n")?; last=Instant::now(); }
+            }
+            file
+        }
     };
     let fd = file.as_raw_fd();
     let mut command = Command::new(layout::app_runner());
