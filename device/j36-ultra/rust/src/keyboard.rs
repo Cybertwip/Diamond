@@ -160,6 +160,18 @@ mod tests {
         assert_eq!(reopened.inline_key(28).1.as_deref(),Some("Tq\n"));
     }
     #[test]
+    fn select_shifts_and_holds_from_any_key_and_start_only_finishes() {
+        let mut k=Keyboard::new(20,false);
+        k.key(0x13a);
+        assert_eq!(k.inline_key(28).1.as_deref(),Some("TQ\n"));
+        assert_eq!(k.inline_key(28).1.as_deref(),Some("Tq\n"));
+        k.key(0x13a);
+        k.key(HELD_SHIFT);
+        k.key(HELD_SHIFT);
+        assert!(k.caps_lock);
+        assert!(matches!(k.inline_key(0x13b),(Outcome::Done,None)));
+    }
+    #[test]
     fn inline_keyboard_emits_edits_without_accumulating_text() {
         let mut keyboard = Keyboard::new(256, false);
         assert_eq!(keyboard.inline_key(28).1.as_deref(), Some("Tq\n"));

@@ -66,7 +66,8 @@ pub fn visible(entry: &fs::DirEntry, show_hidden: bool) -> bool {
             fn fgetxattr(fd: c_int, name: *const std::ffi::c_char, value: *mut u8, size: usize) -> isize;
         }
         if entry.file_type().is_ok_and(|t| t.is_dir() || t.is_file()) {
-            if let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(0x800 | 0x20000).open(entry.path()) {
+            let nofollow = if cfg!(any(target_arch="arm",target_arch="aarch64")) { 0x8000 } else { 0x20000 };
+            if let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(0x800 | nofollow).open(entry.path()) {
                 let mut attr = 0u32;
                 let fd = file.as_raw_fd();
                 if unsafe { ioctl(fd, 0x80047210, &mut attr) } == 0 { return attr & 2 == 0; }

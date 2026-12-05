@@ -39,8 +39,8 @@ def artwork(index):
         rounded((8,17,88,79),13)
         rounded((15,24,81,72),8,0)
         polygon([(37,33),(37,63),(63,48)])
-    elif index == 2:  # Basilisk's packaged application mark
-        return Image.open(Path(__file__).parent / "assets/ui/basilisk-mark.png").convert("L").resize((80,80))
+    elif index == 2:  # Firefox ESR's packaged application mark
+        return Image.open(Path(__file__).parent / "assets/ui/firefox-esr-mark.png").convert("L").resize((80,80))
     elif index == 3:  # settings gear
         for n in range(8):
             angle = n*math.pi/4

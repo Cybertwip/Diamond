@@ -439,6 +439,16 @@ mod tests {
             list(&path, &media, base).unwrap(),
             [(media.join(name), false)]
         );
+        b[43] |= 2;
+        file.write_all_at(&b, 4 * 512).unwrap();
+        assert!(library_entries(&path,&media,base,Some(false),None).unwrap().is_empty());
+        assert_eq!(library_entries(&path,&media,base,Some(true),None).unwrap(),[(media.join(name),false)]);
+        b[1..3].copy_from_slice(&u16::from(b'.').to_le_bytes());
+        file.write_all_at(&b, 4 * 512).unwrap();
+        assert!(library_entries(&path,&media,base,Some(true),None).unwrap().is_empty());
+        assert_eq!(list(&path,&media,base).unwrap().len(),1);
+        b[1..3].copy_from_slice(&u16::from(b'N').to_le_bytes());
+        file.write_all_at(&b, 4 * 512).unwrap();
         file.write_all_at(&[0x5a; 512], 5 * 512).unwrap();
         file.write_all_at(b"end", 9 * 512).unwrap();
         file.write_all_at(&8u32.to_le_bytes(), 2 * 512 + 4 * 4).unwrap();

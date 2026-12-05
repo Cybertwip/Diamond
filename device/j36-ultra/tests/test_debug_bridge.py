@@ -1,4 +1,5 @@
 """Exercise the production host/handheld protocol over a Linux pseudo-terminal."""
+import contextlib
 import importlib.util
 import json
 import fcntl
@@ -195,7 +196,26 @@ int main(int argc, char **argv) {
         self.assertNotEqual(self.cli("deploy",src,"app","--exec","bin/player",check=False).returncode,0)
         self.assertEqual((installed/"data/a b").read_bytes(),b"package asset")
         elf.write_bytes(self.elf())
-        self.cli("deploy",src,"app","--exec","bin/player")
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as dashboard, contextlib.ExitStack() as cleanup:
+            lock=os.open(installed,os.O_DIRECTORY)
+            cleanup.callback(os.close,lock)
+            fcntl.flock(lock,fcntl.LOCK_SH)
+            dashboard.bind(str(self.launch))
+            dashboard.settimeout(5)
+            messages=[]
+            def release():
+                data,peer=dashboard.recvfrom(128)
+                messages.append(data)
+                fcntl.flock(lock,fcntl.LOCK_UN)
+                dashboard.sendto(b"OK ",peer)
+            worker=threading.Thread(target=release)
+            worker.start()
+            try:
+                self.cli("deploy",src,"app","--exec","bin/player")
+            finally:
+                worker.join(6)
+                self.launch.unlink()
+            self.assertEqual(messages,[b"STOP app"])
         self.assertEqual((installed/"data/a b").read_bytes(),b"generation two")
         (src/"unsafe").symlink_to(self.base)
         self.assertNotEqual(self.cli("push",src,"copy",check=False).returncode,0)
