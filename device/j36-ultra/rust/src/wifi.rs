@@ -357,7 +357,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
             let _ = tx.try_send(state.clone());
         }
         if let Some((sock, scanner)) = &mut socket {
-            if scanner.poll(sock, &mut state, settled && pending.is_none(), panel_open.load(Ordering::Acquire)) {
+            if scanner.poll(sock, &mut state, ready && pending.is_none(), panel_open.load(Ordering::Acquire)) {
                 let _ = tx.try_send(state.clone());
             }
             if Instant::now() >= next_status {
