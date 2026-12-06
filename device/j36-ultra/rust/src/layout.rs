@@ -12,6 +12,7 @@ pub const PREFS_ERROR: &str = "/run/mixos-preferences-error";
 pub const SETTINGS_PENDING: &str = "/run/mixos-settings.pending";
 pub const DEVICE_FILES: &str = "/run/mixos-userdata/Files";
 pub const DEVICE_CARD: &str = "/storage/Device";
+pub const VOLUME_LABELS: &str = "/run/mixos-volume-labels";
 pub const SD_OFFER: &str = "/run/mixos-sd-offer";
 pub const SD_INITIALIZE: &str = "/run/mixos-sd-initialize";
 pub const PUBLIC_SD: &str = "/run/mixos-public-sd";

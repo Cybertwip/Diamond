@@ -118,6 +118,13 @@ if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/i
     fi
 fi
 arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/volume-label.c" \
+    -Wl,--dynamic-linker=/usb/system/apps/lib/ld-linux-armhf.so.3 \
+    -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
+    "$apps/lib/arm-linux-gnueabihf/libblkid.so.1" -o "$stage/init/opt/mixos/bin/volume-label"
+# Module CRCs and the apps layout determine compatibility for boot-only updates.
+sha256sum "$WORK/kernel-build/Module.symvers" | cut -d' ' -f1 > "$stage/init/apps-module-abi"
+cp "$stage/init/apps-module-abi" "$stage/usb/system/apps-module-abi"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" "$arm_lib/libX11.so.6" -o "$apps/usr/bin/mixos-gl-device"

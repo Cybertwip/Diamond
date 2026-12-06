@@ -43,7 +43,7 @@ the game exits.
 
 ## Internal apps installation
 
-Flash the matching `update/boot.img` and `update/mixos-apps.img` from one build. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run the following from the repository root after `make tools`.
+For a first installation, flash both `update/boot.img` and `update/mixos-apps.img`. The dashboard is embedded in the boot ramdisk. For dashboard-only changes, flash just `boot.img`. The installed apps must support the same runtime layout and kernel modules. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run the following from the repository root after `make tools`.
 
 ```sh
 build/package/tools/mvii-flash -backend mtk-serial -device auto \
@@ -55,6 +55,20 @@ build/package/tools/mvii-flash -backend mtk-serial -device auto \
 The flasher verifies the live MBR and Android slot in EBR1 before writing. For an interrupted apps write, add `-mtk-feed-resume` to compare ranges and verify repaired ranges. The complete apps filesystem occupies the 1,200 MiB slot at `0x05000000`. The matching boot firmware loads apps from eMMC even with the card removed. An ext4 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
 
 Linux uses compressed RAM first, then a private swapfile on the verified userdata filesystem. It leaves 256 MiB free at allocation and caps disk swap at 3 GiB. The physical stock layout generally permits substantially less. The normal release brings both CPU clusters online after power telemetry is ready. `mixos-debug status` reports the kernel’s present and online CPU lists.
+
+### Flash a dashboard update
+
+With the v1 apps runtime installed and the handheld in download mode, use the BOOTIMG slot for dashboard changes.
+
+```sh
+build/package/tools/mvii-flash -backend mtk-serial -device auto \
+  -image build/package/update/boot.img \
+  -mtk-feed-payload build/package/update/MVIIFlash.bin -mtk-feed-part user \
+  -mtk-feed-reuse=false -raw-offset 0x1f40000 -raw-length minimal \
+  -mtk-feed-reboot=true -yes
+```
+
+If the flash payload is already running from the preceding flash step, use `-mtk-feed-reuse`.
 
 ## USB connection to macOS or Windows
 

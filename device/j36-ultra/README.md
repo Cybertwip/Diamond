@@ -12,7 +12,7 @@
    drivers in dependency order. The kernel has built-in MMC/SD support; USB
    initialization errors do not prevent SD dashboard discovery.
 3. PID 1 starts the Dashboard from `/opt/mixos/bin/dashboard` in BOOTIMG. It
-   checks the stock internal ANDROID slot for the matching signed-release runtime.
+   checks the stock internal ANDROID slot for a compatible apps runtime.
    The embedded Dashboard can open while the card is absent. The Browser
    launcher and factory profile are in BOOTIMG. Its engine and libraries are
    on the private app volume, which stays accessible in both USB modes.
@@ -234,8 +234,7 @@ The release always includes the Lima runtime, with framebuffer fallback during G
 
 ## Deployment
 
-Run the following from the repository root. Use `make` or its compatibility alias `make mali` for the accelerated release. Use artifacts from the same build
-for the boot image and apps runtime, especially when using Mali kernel modules.
+Run the following from the repository root. Use `make` or its compatibility alias `make mali` for the accelerated release. Use the boot and apps images from the same build for initial installation. For a dashboard-only change, flash `boot.img` over the existing compatible apps runtime.
 
 ```sh
 make             # or: make mali
@@ -245,7 +244,7 @@ make tools
 
 ### SD library and PC transfer mode
 
-The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for Games, Media and Downloads. The Dashboard offers to initialize an unsupported volume. A selects initialization and Y confirms the erase. B keeps existing files. On a partitioned card the prompt names the volume and capacity.
+The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for Games, Media and Downloads. The Dashboard offers to initialize an unsupported volume. A selects initialization and Y confirms the erase. B keeps existing files. On partitioned cards the prompt prefers the largest data volume when initialization is needed. It shows the filesystem label, selected volume size and whole card capacity. Only the selected volume is formatted.
 
 Choose PC Mode in the USB attachment dialog to give the computer exclusive access to VIRTUA. The SD is ext4. The PC-readable FAT32 volume lives in `storage/share.img` inside it. Standard mode mounts that volume at `/share`. OTG disks are discovered independently.
 

@@ -87,6 +87,26 @@ pub fn update_slots() -> io::Result<[(String, fs::File); 2]> {
         attach_loop(&disk, Some((0x01f40000, 0x900000)))?])
 }
 
+fn compatible_apps() -> bool {
+    if fs::read_to_string("/usb/mixos-apps.marker").as_deref().ok() != Some("MixOS eMMC apps v1\n") {
+        return false;
+    }
+    // Existing v1 images predate the module ABI record. Check their actual
+    // module version against the equivalent module in the boot ramdisk.
+    let vermagic = |path: &str| -> Option<Vec<u8>> {
+        let module = fs::read(path).ok()?;
+        module.split(|b| *b == 0).find_map(|s| s.strip_prefix(b"vermagic=")).map(<[u8]>::to_vec)
+    };
+    let Some(expected) = vermagic("/power-modules/j36_mt6592_backlight.ko") else { return false };
+    if vermagic("/usb/system/modules/j36_mt6592_backlight.ko").as_ref() != Some(&expected) { return false; }
+    match fs::read("/usb/system/apps-module-abi") {
+        Ok(actual) => fs::read("/apps-module-abi").is_ok_and(|expected| actual == expected),
+        Err(e) => e.kind() == io::ErrorKind::NotFound &&
+            fs::read_to_string("/usb/system/firmware-id").is_ok_and(|id|
+                id.trim().len() == 64 && id.trim().bytes().all(|b| b.is_ascii_hexdigit())),
+    }
+}
+
 pub fn mount_apps() -> io::Result<String> {
     const OFFSET: u64 = 0x05000000;
     const BYTES: u64 = 0x4b000000;
@@ -97,8 +117,7 @@ pub fn mount_apps() -> io::Result<String> {
     check_ext4(&disk, OFFSET, BYTES)?;
     let (source, _handle) = attach_loop(&disk, Some((OFFSET, BYTES)))?;
     mount_with_options(&source, "/usb", "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, None)?;
-    if fs::read_to_string("/usb/mixos-apps.marker").as_deref().ok() == Some("MixOS eMMC apps v1\n") &&
-       fs::read_to_string("/firmware-id").is_ok_and(|id| !id.trim().is_empty() && fs::read_to_string("/usb/system/firmware-id").is_ok_and(|apps| apps == id)) {
+    if compatible_apps() {
         return Ok(source.trim_start_matches("/dev/").to_owned());
     }
     unsafe { umount(c"/usb".as_ptr()); }

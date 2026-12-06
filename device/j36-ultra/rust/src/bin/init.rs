@@ -232,6 +232,7 @@ fn removable_storage(
                 if !matches!(error.raw_os_error(), Some(2 | 22)) { return true; }
             }
             let _ = fs::remove_dir(path);
+            let _ = fs::remove_file(Path::new(layout::VOLUME_LABELS).join(name));
             missing.remove(name);
             false
         });
@@ -280,6 +281,9 @@ fn removable_storage(
                 if let Err(error) = mount_fs(&source, &target.to_string_lossy(), kind, MEDIA_MOUNT_FLAGS | MS_REMOUNT | 8) {
                     eprintln!("MixOS: {name} remains read-only: {error}");
                 }
+                let label = volume_label(&source).unwrap_or_else(|| if is_otg_controller_path(&identity) { "USB drive" } else { "SD card" }.into());
+                let labels = Path::new(layout::VOLUME_LABELS);
+                let _ = fs::create_dir_all(labels).and_then(|_| fs::write(labels.join(&name), label));
                 eprintln!("MixOS: mounted removable storage {name}");
                 mounted.insert(name, identity);
             } else {
@@ -404,6 +408,15 @@ fn load_modules_with_gadget(directory: &str, best_effort: bool, peripheral: bool
 
 // Classify the whole disk behind a device or partition. MMC card type is
 // authoritative independently of the slot card-detect mechanism.
+fn volume_label(source: &str) -> Option<String> {
+    let out = Command::new("/opt/mixos/bin/volume-label").arg(source).output().ok()?;
+    if !out.status.success() { return None; }
+    let label: String = String::from_utf8_lossy(&out.stdout).chars()
+        .filter(|c| !c.is_control()).take(64).collect();
+    let label = label.trim();
+    (!label.is_empty()).then(|| label.to_owned())
+}
+
 fn media_kind(disk: &Path) -> Option<&'static str> {
     let physical = disk.canonicalize().ok()?;
     let whole = if disk.join("partition").exists() { physical.parent()? } else { &physical };

@@ -505,6 +505,7 @@ struct FileBrowser {
     directory: PathBuf,
     parents: Vec<PathBuf>,
     entries: BrowserEntries,
+    volume_labels: std::collections::HashMap<PathBuf,String>,
     selected: usize,
     preferred: Option<PathBuf>,
     scan: Option<(PathBuf, mpsc::Receiver<io::Result<BrowserEntries>>)>,
@@ -520,7 +521,7 @@ impl FileBrowser {
         let media = root == library::MEDIA;
         let root = PathBuf::from(root);
         let mut result = Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
-            preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None };
+            volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None };
         result.refresh();
         result
     }
@@ -590,6 +591,8 @@ impl FileBrowser {
         let previous = self.preferred.take().or_else(|| self.entries.get(self.selected).map(|entry| entry.0.clone()));
         self.scan_failed = entries.is_err();
         self.entries = entries.unwrap_or_default();
+        self.volume_labels = fs::read_dir(layout::VOLUME_LABELS).into_iter().flatten().flatten()
+            .filter_map(|e| Some((Path::new("/storage").join(e.file_name()), fs::read_to_string(e.path()).ok()?))).collect();
         self.selected = previous.and_then(|p| self.entries.iter().position(|entry| entry.0 == p)).unwrap_or(0);
     }
     fn enter(&mut self, directory: PathBuf) {
@@ -681,7 +684,7 @@ impl FileBrowser {
         } else if self.directory == Path::new("/storage/Library") {
             "VIRTUA".to_owned()
         } else {
-            self.directory.file_name().unwrap_or_default().to_string_lossy().into_owned()
+            self.volume_labels.get(&self.directory).cloned().unwrap_or_else(|| self.directory.file_name().unwrap_or_default().to_string_lossy().into_owned())
         };
         if !location.is_empty() { screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb); }
         if storage_root { screen.text(26,80,if pc_mode { "PC MODE" } else { "STANDARD MODE" },2,0xb8d5eb); }
@@ -703,7 +706,7 @@ impl FileBrowser {
                 let y = 106+(i-start) as i32*row;
                 let active = i == self.selected;
                 let library = path == Path::new("/storage/Library");
-                let name = if library { std::borrow::Cow::Borrowed("VIRTUA") } else if path == Path::new(library::DOWNLOADS) { std::borrow::Cow::Borrowed("Downloads") } else { path.file_name().unwrap_or_default().to_string_lossy() };
+                let name = if library { std::borrow::Cow::Borrowed("VIRTUA") } else if path == Path::new(library::DOWNLOADS) { std::borrow::Cow::Borrowed("Downloads") } else if let Some(label) = self.volume_labels.get(path) { std::borrow::Cow::Borrowed(label.as_str()) } else { path.file_name().unwrap_or_default().to_string_lossy() };
                 let accent = if storage_root {0x6fd6bd} else if *is_dir {0xffce7d} else {0x9ec9ff};
                 let accent = if screen.light { blend(accent,0x153959,0.55) } else { accent };
                 screen.rounded(24,y,w-48,row-5,10,if active {0x8397ad} else {0x263846});
@@ -713,7 +716,7 @@ impl FileBrowser {
                     icon(screen,38,y+10,35,Icon::Storage,accent);
                     let origin = if library { if local_ready { "LOCAL STORAGE" } else if pc_mode { "SHARED WITH COMPUTER / READ ONLY" } else { "LOCAL STORAGE UNAVAILABLE" } }
                         else if path == Path::new(layout::DEVICE_CARD) { "INTERNAL STORAGE" }
-                        else if name.starts_with("mmcblk") { "SD" } else { "USB" };
+                        else if path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"mmcblk")) { "SD" } else { "USB" };
                     screen.text(86,y+33,origin,1,0xb4c6d3);
                 } else if *is_dir {
                     screen.rounded_colors(39,y+8,13,8,3,accent,accent);
@@ -1606,6 +1609,37 @@ impl RestoreMenu {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AttachmentDialog { Usb, Update, Sd }
+
+#[derive(Default)]
+struct AttachmentQueue(std::collections::VecDeque<(AttachmentDialog,String)>);
+
+impl AttachmentQueue {
+    fn observe(&mut self, kind: AttachmentDialog, value: &str, seen: &str) {
+        self.0.retain(|(k, old)| *k != kind || (!value.is_empty() && value != seen && old == value));
+        if !value.is_empty() && value != seen && !self.0.iter().any(|(k,_)| *k == kind) {
+            self.0.push_back((kind, value.to_owned()));
+        }
+    }
+}
+
+#[test]
+fn attachment_dialogs_wait_for_dismissal_and_discard_removed_media() {
+    use AttachmentDialog::*;
+    let mut q = AttachmentQueue::default();
+    q.observe(Sd,"card","");
+    q.observe(Usb,"cable","");
+    q.observe(Update,"bundle","");
+    q.observe(Usb,"cable","");
+    assert_eq!(q.0.front().unwrap().0,Sd);
+    q.observe(Sd,"card","card");
+    assert_eq!(q.0.front().unwrap().0,Usb);
+    q.observe(Update,"","");
+    q.observe(Usb,"","");
+    assert!(q.0.is_empty());
+}
+
 struct UsbPrompt {
     token:String, selected:usize, protocol:&'static str, snapshot:Vec<u8>, suspended:Option<u32>,
 }
@@ -2140,6 +2174,8 @@ fn main() -> io::Result<()> {
         Ok(s)
     })().inspect_err(|e| eprintln!("MixOS: debug app launcher: {e}")).ok();
     let mut pairing: Option<PairPrompt> = None;
+    let mut waiting_pair: Option<PairPrompt> = None;
+    let mut waiting_power_menu = false;
     let mut debug_logs = debug_bridge::Launches::default();
     let mut launch_pending: Option<(PathBuf, Vec<PathBuf>)> = None;
     let mut browsing: Option<FileBrowser> = None;
@@ -2165,11 +2201,13 @@ fn main() -> io::Result<()> {
     let mut usb_prompt: Option<UsbPrompt> = None;
     let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();
     let mut update_seen = String::new();
-    let mut update_offer = String::new();
+    let mut dialogs = AttachmentQueue::default();
+    let mut dialog_backdrop: Option<Vec<u8>> = None;
+    let mut modal_was_open = false;
     let mut sd_seen = String::new();
     let mut sd_prompt: Option<(String, bool)> = None;
     let mut next_sd_scan = Instant::now();
-    let mut next_usb_prompt=Instant::now();
+
     let mut mode_pending: Option<&str> = None;
     screen.light = settings.light;
     // A retained RTC locale preselects the flag on fresh media, but only a
@@ -2494,9 +2532,20 @@ fn main() -> io::Result<()> {
                 if pad_mode==Some("gip") {gip_view=gamepad_view::View::default();}
             }
         }
+        let settings_modal = restore_menu.is_some() || setup_required || language_picker || clock_editor.is_some()
+            || calibration || wifi.active() || recent_selection.is_some()
+            || browsing.as_ref().is_some_and(|browser| browser.menu.is_some()) || games.menu.is_some();
+        let attachment_open = usb_prompt.is_some() || dialog_backdrop.is_some();
         if let Some(socket) = &debug_launcher {
             let enabled=Path::new(layout::DEBUG_SELECTED).exists();
-            let busy=usb_prompt.is_some() || child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby || power_menu;
+            let busy=child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby;
+            if waiting_pair.as_ref().is_some_and(|p| !enabled || busy || frame >= p.expires || !p.peer.exists()) {
+                if let Some(p) = waiting_pair.take() { let _ = socket.send_to(b"deny",p.peer); }
+            }
+            if waiting_pair.is_some() && !attachment_open && !settings_modal && !power_menu {
+                pairing = waiting_pair.take();
+                let _ = keys(&mut devices);
+            }
             if pairing.as_ref().is_some_and(|p| !enabled || busy || frame>=p.expires || !p.peer.exists()) {
                 if let Some(p)=pairing.take() { let _=socket.send_to(b"deny",p.peer); }
             }
@@ -2530,10 +2579,14 @@ fn main() -> io::Result<()> {
                         }
                     }
                     else if let Some(request)=message.strip_prefix("PAIR ") {
-                        if busy || pairing.is_some() { Some(b"Return to the idle Dashboard to pair".to_vec()) }
+                        if busy || pairing.is_some() || waiting_pair.is_some() { Some(b"Return to the idle Dashboard to pair".to_vec()) }
                         else if let Some(prompt)=PairPrompt::new(client,request) {
-                            let _=keys(&mut devices);
-                            pairing=Some(prompt);
+                            if attachment_open || settings_modal || power_menu {
+                                waiting_pair=Some(prompt);
+                            } else {
+                                let _=keys(&mut devices);
+                                pairing=Some(prompt);
+                            }
                             None
                         } else { Some(b"Invalid pairing request".to_vec()) }
                     } else {
@@ -2600,7 +2653,7 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
-        if usb_prompt.is_none() && child.is_none() && paused.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
+        if !attachment_open && pairing.is_none() && child.is_none() && paused.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
             if let Some((game,args)) = launch_pending.take() {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
@@ -2736,15 +2789,7 @@ fn main() -> io::Result<()> {
                     let _ = keys(&mut devices);
                     display.submit(Some(settings.clone()));
                 }
-                Some(PowerAction::Menu) => {
-                    if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
-                    if signal_game(&child,&mut app_control,19) {
-                        native_volume_snapshot = None;
-                        power_menu = true;
-                        mode_pending = None;
-                        power_row = 0;
-                    }
-                }
+                Some(PowerAction::Menu) => waiting_power_menu = true,
                 Some(PowerAction::Sleep) => {
                     if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
                     if signal_game(&child,&mut app_control,19) {
@@ -2756,6 +2801,16 @@ fn main() -> io::Result<()> {
                     }
                 }
                 None => {}
+            }
+        }
+        if waiting_power_menu && !attachment_open && !settings_modal && pairing.is_none() && !standby && exit_pending.is_none() {
+            waiting_power_menu = false;
+            if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
+            if signal_game(&child,&mut app_control,19) {
+                native_volume_snapshot = None;
+                power_menu = true;
+                mode_pending = None;
+                power_row = 0;
             }
         }
         // A runtime role change keeps the running Dashboard's CPU policy.
@@ -2876,24 +2931,43 @@ fn main() -> io::Result<()> {
                 }
             }
         }
-        if can_switch_usb && !power_menu && exit_pending.is_none() && frame>=next_usb_prompt {
-            next_usb_prompt=frame+Duration::from_millis(200);
-            let token=fs::read_to_string(layout::USB_ATTACHMENT).unwrap_or_default();
-            if usb_prompt.as_ref().is_some_and(|p|p.token!=token) {
-                if let Some(p)=usb_prompt.take() {p.restore(&mut screen,&child,&mut app_control,paused.is_none());}
+        use AttachmentDialog::{Usb, Update, Sd};
+        let other_modal = settings_modal || power_menu || standby || pairing.is_some() || paused.is_some() || browser_keyboard.is_some();
+        let allow_dialog = !other_modal && !modal_was_open && exit_pending.is_none();
+        modal_was_open = other_modal;
+        if frame >= next_sd_scan {
+            next_sd_scan = frame + Duration::from_millis(200);
+            for (kind, path, seen) in [(Usb,layout::USB_ATTACHMENT,&mut usb_ack),
+                (Update,layout::UPDATE_OFFER,&mut update_seen), (Sd,layout::SD_OFFER,&mut sd_seen)] {
+                let token = fs::read_to_string(path).unwrap_or_default();
+                if token.is_empty() { seen.clear(); }
+                dialogs.observe(kind, &token, seen);
             }
-            if !token.is_empty() && token!=usb_ack && usb_prompt.is_none() && native_volume_snapshot.is_none() {
+        }
+        let media_allowed = child.is_none() && (launch_pending.is_none() || dialog_backdrop.is_some()) && !storage_switching && !pad_controls;
+        let next = dialogs.0.iter().find(|(kind,_)| match kind { Usb => can_switch_usb, _ => media_allowed });
+        let usb_token = next.filter(|(kind,_)| *kind == Usb).map(|(_,token)| token);
+        if usb_prompt.as_ref().is_some_and(|p| Some(&p.token) != usb_token) {
+            if let Some(p)=usb_prompt.take() { p.restore(&mut screen,&child,&mut app_control,paused.is_none()); }
+        }
+        if next.is_none_or(|(kind,_)| *kind != Sd) { sd_prompt = None; }
+        if usb_token.is_some() || next.is_none() || other_modal {
+            if let Some(saved) = dialog_backdrop.take() { screen.pixels = saved; screen.present()?; }
+        }
+        if allow_dialog && usb_prompt.is_none() && native_volume_snapshot.is_none() {
+            if let Some(token) = usb_token.filter(|t| t.as_str() != usb_ack).cloned() {
                 let suspend=child.is_some() && paused.is_none();
                 if !suspend || signal_game(&child,&mut app_control,19) {
                     screen.retire_gpu();
                     let mut snapshot=screen.pixels.clone();
                     let _=screen.file.read_exact_at(&mut snapshot,0);
+                    let _ = keys(&mut devices);
                     usb_prompt=Some(UsbPrompt {token,selected:1,protocol:"gip",snapshot,
                         suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
                 }
             }
         }
-        if let Some(prompt)=usb_prompt.as_mut().filter(|_|!power_menu && exit_pending.is_none()) {
+        if let Some(prompt)=usb_prompt.as_mut().filter(|_|!other_modal && exit_pending.is_none()) {
             let mut dismiss=false;
             for key in keys(&mut devices) {
                 match key {
@@ -2912,6 +2986,7 @@ fn main() -> io::Result<()> {
             }
             if dismiss {
                 let prompt=usb_prompt.take().unwrap();
+                dialogs.0.retain(|(kind,_)| *kind != Usb);
                 usb_ack=prompt.token.clone();
                 let _=fs::write("/run/mixos-otg-seen",&usb_ack);
                 prompt.restore(&mut screen,&child,&mut app_control,paused.is_none());
@@ -2922,22 +2997,18 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
             continue;
         }
-        if !standby && !power_menu && child.is_none() && launch_pending.is_none() && exit_pending.is_none()
-            && pairing.is_none() && !setup_required && !storage_switching && !pad_controls {
-            if frame >= next_sd_scan {
-                next_sd_scan = frame + Duration::from_millis(250);
-                let candidate = fs::read_to_string(layout::UPDATE_OFFER).unwrap_or_default();
-                if candidate.is_empty() { update_seen.clear(); }
-                if candidate != update_offer && !candidate.is_empty() { let _=keys(&mut devices); }
-                update_offer=candidate;
-                let offer = fs::read_to_string(layout::SD_OFFER).unwrap_or_default();
-                if sd_prompt.as_ref().is_some_and(|(id, _)| *id != offer) { sd_prompt = None; }
-                if !offer.is_empty() && offer != sd_seen && sd_prompt.is_none() {
-                    sd_prompt = Some((offer, false));
+        if allow_dialog && media_allowed {
+            if let Some((kind,offer)) = next.filter(|(k,_)| *k != Usb) {
+                if dialog_backdrop.is_none() {
+                    dialog_backdrop = Some(screen.pixels.clone());
                     let _ = keys(&mut devices);
                 }
+                screen.pixels.copy_from_slice(dialog_backdrop.as_ref().unwrap());
+                if *kind == Sd && sd_prompt.as_ref().is_none_or(|(id,_)| id != offer) {
+                    sd_prompt = Some((offer.clone(),false));
+                }
             }
-            if !update_offer.is_empty() && update_offer!=update_seen {
+            if let Some((_,update_offer)) = next.filter(|(kind,_)| *kind == Update) {
                 let signed=update_offer.split_once(' ').filter(|(id,_)| id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit()));
                 for key in keys(&mut devices) {
                     match key {
@@ -2954,6 +3025,12 @@ fn main() -> io::Result<()> {
                         }
                         _=>{}
                     }
+                }
+                if &update_seen == update_offer {
+                    dialogs.0.retain(|(kind,_)| *kind != Update);
+                    screen.pixels = dialog_backdrop.take().unwrap();
+                    screen.present()?;
+                    continue;
                 }
                 let x=(screen.width as i32-420)/2;
                 let y=(screen.height as i32-126)/2;
@@ -2986,13 +3063,26 @@ fn main() -> io::Result<()> {
                 let y = (screen.height as i32 - 152) / 2;
                 screen.rounded_gradient(x,y,w,152,16,0x33383c,0x171a1c);
                 screen.text(x+16,y+14,if *confirm { "ERASE SD VOLUME?" } else { "INITIALIZE SD VOLUME?" },2,0xffffff);
-                let mut fields = id.split_whitespace();
-                let volume = fields.next().unwrap_or("");
-                let size = fields.nth(1).unwrap_or("");
-                screen.text(x+16,y+52,&format!("{volume}   {size} MiB"),2,0xffffff);
-                screen.text(x+16,y+86,if *confirm { "ALL FILES ON THIS VOLUME WILL BE ERASED." } else { "THIS SD VOLUME NEEDS EXT4 TO USE VIRTUA." },1,0xf2f5f3);
+                let (identity, label) = id.split_once('\n').unwrap_or(("", "SD volume"));
+                let mut sizes = identity.split_whitespace().skip(2).filter_map(|s| s.parse::<u64>().ok());
+                let volume = sizes.next().unwrap_or(0);
+                let card = sizes.next().unwrap_or(0);
+                screen.text_case(x+16,y+44,fit_text(label,2,w-32),2,0xffffff);
+                let capacity = |sectors:u64| {
+                    let bytes = sectors.saturating_mul(512);
+                    if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) }
+                    else { format!("{} MB", bytes / 1_000_000) }
+                };
+                let detail = format!("SD card: {}   Selected volume: {}", capacity(card), capacity(volume));
+                screen.text_case(x+16,y+70,&detail,1,0xffffff);
+                screen.text(x+16,y+92,if *confirm { "ALL FILES ON THIS VOLUME WILL BE ERASED." } else { "THIS SD VOLUME NEEDS EXT4 TO USE VIRTUA." },1,0xf2f5f3);
                 screen.text(x+16,y+119,if *confirm { "Y ERASE AND FORMAT   B CANCEL" } else { "A INITIALIZE   B KEEP FILES" },1,0xffffff);
-                if dismissed { sd_seen = id.clone(); sd_prompt = None; }
+                if dismissed {
+                    sd_seen = id.clone();
+                    sd_prompt = None;
+                    dialogs.0.retain(|(kind,_)| *kind != Sd);
+                    screen.pixels = dialog_backdrop.take().unwrap();
+                }
                 screen.present()?;
                 thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
                 continue;

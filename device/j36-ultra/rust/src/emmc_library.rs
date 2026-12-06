@@ -23,7 +23,13 @@ fn sd_volumes() -> io::Result<Vec<String>> {
             volumes.push(format!("/dev/{name}"));
         }
     }
-    volumes.sort();
+    // Prefer the data partition over the small EFI partition on GPT cards.
+    volumes.sort_by_cached_key(|source| {
+        let node = Path::new(source).file_name().unwrap();
+        let sectors = fs::read_to_string(Path::new("/sys/class/block").join(node).join("size"))
+            .ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        (std::cmp::Reverse(sectors), source.clone())
+    });
     Ok(volumes)
 }
 
@@ -141,16 +147,19 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
         .trim()
         .parse()
         .map_err(|_| io::Error::other("Invalid SD size"))?;
-    let token = format!(
-        "{} {} {}",
-        name.to_string_lossy(),
-        sequence.trim(),
-        sectors / 2048
-    );
-    if fs::read_to_string(layout::SD_OFFER).as_deref().ok() != Some(&token) {
-        fs::write("/run/mixos-sd-offer.tmp", &token)?;
-        fs::rename("/run/mixos-sd-offer.tmp", layout::SD_OFFER)?;
-    }
+    let card_sectors = fs::read_to_string(disk.join("size"))?.trim().parse::<u64>()
+        .map_err(|_| io::Error::other("Invalid card size"))?;
+    let identity = format!("{} {} {sectors} {card_sectors}", name.to_string_lossy(), sequence.trim());
+    let token = match fs::read_to_string(layout::SD_OFFER) {
+        Ok(saved) if saved.lines().next() == Some(&identity) => saved,
+        _ => {
+            let label = volume_label(source).unwrap_or_else(|| "Unnamed SD volume".into());
+            let token = format!("{identity}\n{label}");
+            fs::write("/run/mixos-sd-offer.tmp", &token)?;
+            fs::rename("/run/mixos-sd-offer.tmp", layout::SD_OFFER)?;
+            token
+        }
+    };
     let Ok(request) = fs::read_to_string(layout::SD_INITIALIZE) else {
         return Ok(());
     };
