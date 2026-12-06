@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pierrec/lz4/v4"
 )
 
 const (
@@ -38,6 +40,8 @@ const (
 	mtkFeedFrameReboot       = 0x0006
 	mtkFeedFrameRunStage1    = 0x0007
 	mtkFeedFrameCommand      = 0x0008
+	mtkFeedFrameDataLZ4      = 0x0009
+	mtkFeedCapLZ4            = 1 << 16
 	mtkFeedFrameAck          = 0x8001
 	mtkFeedFrameDone         = 0x8002
 	mtkFeedFrameLog          = 0x8003
@@ -545,6 +549,10 @@ func startMTKFeedPayloadSession(cfg config, payload mtkFeedPayloadImage) (*mtkSe
 		if err != nil {
 			return nil, mtkFeedHello{}, func() {}, err
 		}
+	}
+	client.feedPayloadHello = hello
+	if hello.Flags&mtkFeedCapLZ4 != 0 {
+		fmt.Println("Negotiated LZ4 block compression for raw image writes.")
 	}
 	if hello.Name != "" {
 		fmt.Printf("Feed payload ready: %s\n", hello.Name)
@@ -3902,6 +3910,11 @@ func (c *mtkSerialClient) streamMTKFeedImageRange(image string, imageSize, targe
 	}
 
 	buf := make([]byte, chunkSize)
+	var packed []byte
+	var encoder lz4.Compressor
+	if c.feedPayloadHello.Flags&mtkFeedCapLZ4 != 0 {
+		packed = make([]byte, lz4.CompressBlockBound(chunkSize))
+	}
 	sent := uint64(0)
 	lastProgress := time.Time{}
 	for sent < transferLength {
@@ -3921,8 +3934,22 @@ func (c *mtkSerialClient) streamMTKFeedImageRange(image string, imageSize, targe
 				return seq, fmt.Errorf("read image chunk at 0x%x: %w", absolute, err)
 			}
 		}
-		payload := buildMTKFeedDataPayload(targetOffset+sent, sent, chunk)
-		if err := c.writeMTKFeedFrame(mtkFeedFrameData, seq, payload); err != nil {
+		kind := uint16(mtkFeedFrameData)
+		body := chunk
+		if packed != nil {
+			n, err := encoder.CompressBlock(chunk, packed)
+			if err != nil {
+				return seq, err
+			}
+			if n > 0 && n+8 < len(chunk) {
+				kind = mtkFeedFrameDataLZ4
+				body = binary.LittleEndian.AppendUint32(nil, uint32(len(chunk)))
+				body = binary.LittleEndian.AppendUint32(body, crc32.ChecksumIEEE(chunk))
+				body = append(body, packed[:n]...)
+			}
+		}
+		payload := buildMTKFeedDataPayload(targetOffset+sent, sent, body)
+		if err := c.writeMTKFeedFrame(kind, seq, payload); err != nil {
 			return seq, fmt.Errorf("send feed DATA seq %d at 0x%x: %w", seq, sent, err)
 		}
 		if err := c.waitMTKFeedAck(seq, fmt.Sprintf("DATA seq %d at 0x%x", seq, sent), false); err != nil {
@@ -3932,7 +3959,6 @@ func (c *mtkSerialClient) streamMTKFeedImageRange(image string, imageSize, targe
 		printMTKFeedProgress(sent, transferLength, &lastProgress)
 		seq++
 	}
-	printMTKFeedProgress(transferLength, transferLength, &lastProgress)
 	return seq, nil
 }
 

@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "feed_lz4.h"
 #include "mt6592_bootstatus.h"
 #include "mt6592_msdc.h"
 #include "mt6592_uart.h"
@@ -15,6 +16,8 @@ enum {
     FRAME_READ = 0x0005u,
     FRAME_REBOOT = 0x0006u,
     FRAME_RUN_STAGE1 = 0x0007u,
+    FRAME_DATA_LZ4 = 0x0009u,
+    FEED_CAP_LZ4 = 1u << 16,
     FRAME_ACK = 0x8001u,
     FRAME_DONE = 0x8002u,
     FRAME_LOG = 0x8003u,
@@ -55,7 +58,7 @@ extern uint8_t __bss_start;
 extern uint8_t __bss_end;
 
 
-static uint8_t g_frame_payload[MAX_FRAME_PAYLOAD];
+static uint8_t g_frame_payload[MAX_FRAME_PAYLOAD + (MAX_FEED_CHUNK >> 8) + 32u];
 static usb_data_fn g_usb_get;
 static usb_data_fn g_usb_put;
 static usb_flush_fn g_usb_flush;
@@ -245,16 +248,9 @@ static void send_hello(uint32_t seq) {
     const char name[] = "MVIIFlash MT6592 USER PIO";
     put_le32(payload, MAX_FEED_CHUNK);
     put_le32(payload + 4, EMMC_BLOCK_SIZE);
-    put_le32(payload + 8, 0);
+    put_le32(payload + 8, FEED_CAP_LZ4);
     copy_bytes(payload + 12, (const uint8_t*)name, sizeof(name));
     send_frame(FRAME_HELLO, seq, payload, 12u + (uint32_t)sizeof(name));
-}
-
-static void send_progress(uint64_t done, uint64_t total) {
-    uint8_t payload[16];
-    put_le64(payload, done);
-    put_le64(payload + 8, total);
-    send_frame(FRAME_PROGRESS, 0, payload, sizeof(payload));
 }
 
 static char* append_text(char* out, char* end, const char* text) {
@@ -409,7 +405,6 @@ static void handle_start(const struct frame* f) {
     }
 
     mt6592_watchdog_disable();
-    send_log("initializing MT6592 MSDC0/eMMC");
     err = mt6592_emmc_user_init();
     if (err != MT6592_MSDC_OK) {
         report_msdc_error(f->seq, err, "MSDC/eMMC init failed");
@@ -468,8 +463,26 @@ static void handle_data(const struct frame* f) {
     } else {
         g_next_stream_offset += data_len;
     }
-    send_progress(g_next_stream_offset, g_transfer_len);
-    send_status(FRAME_ACK, f->seq, FLASH_OK, data_len == 0u ? "skipped" : "written");
+    send_status(FRAME_ACK, f->seq, FLASH_OK, "");
+}
+
+static void handle_compressed_data(struct frame* f) {
+    if (!g_started || f->len <= 24u) goto invalid;
+    uint32_t size = get_le32(g_frame_payload + 16);
+    uint32_t crc = get_le32(g_frame_payload + 20);
+    uint32_t packed = f->len - 24u;
+    if (!size || size > MAX_FEED_CHUNK || size % EMMC_BLOCK_SIZE || packed >= size)
+        goto invalid;
+    uint8_t *end = g_frame_payload + sizeof(g_frame_payload);
+    uint8_t *src = end - packed;
+    for (uint32_t i = packed; i != 0; --i) src[i-1] = g_frame_payload[24u+i-1];
+    if (!feed_lz4_decode(g_frame_payload + 16, size, src, end) ||
+        crc32_ieee(g_frame_payload + 16, size) != crc) goto invalid;
+    f->len = 16u + size;
+    handle_data(f);
+    return;
+invalid:
+    send_status(FRAME_ERROR, f->seq, FLASH_ERR_FRAME, "invalid compressed DATA");
 }
 
 static int should_write_boot_status_for_reboot(void) {
@@ -545,7 +558,6 @@ static void handle_read(const struct frame* f) {
     }
 
     mt6592_watchdog_disable();
-    send_log("initializing MT6592 MSDC0/eMMC for read");
     err = mt6592_emmc_user_init();
     if (err != MT6592_MSDC_OK) {
         report_msdc_error(f->seq, err, "MSDC/eMMC init failed");
@@ -625,6 +637,9 @@ void mvii_arm_flash_stage_main(void) {
                 break;
             case FRAME_START:
                 handle_start(&f);
+                break;
+            case FRAME_DATA_LZ4:
+                handle_compressed_data(&f);
                 break;
             case FRAME_DATA:
                 handle_data(&f);
