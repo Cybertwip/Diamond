@@ -7,7 +7,9 @@ sysroot=$2
 musl=$3
 dest="$work/bridge-crypto"
 version=$(dpkg-query --admindir="$sysroot/var/lib/dpkg" -W -f='${source:Version}' libsodium23:armhf)
-if [[ -s "$dest/libsodium.a" && -f "$dest/version" && $(cat "$dest/version") == "$version" ]]; then exit 0; fi
+cflags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -ffunction-sections -fdata-sections"
+cache_key="$version $cflags"
+if [[ -s "$dest/libsodium.a" && -f "$dest/version" && $(cat "$dest/version") == "$cache_key" ]]; then exit 0; fi
 mkdir -p "$dest/sources/lists/partial"
 cd "$dest/sources"
 sed 's/^deb /deb-src /' "$sysroot/etc/apt/sources.list" > sources.list
@@ -25,9 +27,10 @@ if [[ ! -x ./configure ]]; then
     fi
     autoreconf -fi
 fi
-CC="arm-linux-gnueabihf-gcc -specs=$dest/musl.specs" CFLAGS="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -ffunction-sections -fdata-sections" LDFLAGS="-static" \
+CC="arm-linux-gnueabihf-gcc -specs=$dest/musl.specs" CFLAGS="$cflags" LDFLAGS="-static" \
     ./configure --host=arm-linux-gnueabihf --disable-shared --enable-static --enable-minimal --disable-asm
+make -C src/libsodium clean
 make -j"${J36_JOBS:-$(nproc)}" -C src/libsodium
 cp src/libsodium/.libs/libsodium.a "$dest/libsodium.a"
 cp LICENSE "$dest/LICENSE"
-printf '%s\n' "$version" > "$dest/version"
+printf '%s\n' "$cache_key" > "$dest/version"
