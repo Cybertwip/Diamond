@@ -206,10 +206,27 @@ static int fallback(char **argv) {
           "-loglevel","warning","-autoexit",argv[1],(char *)NULL);
     perror("Media player"); return 127;
 }
+static struct video_scanout *open_scanout(int width, int height) {
+    const char *value=getenv("MIXOS_VIDEO_SCANOUT_FD");
+    if (!value) return MAP_FAILED;
+    char *end;
+    long fd=strtol(value,&end,10);
+    bool valid=*value && !*end && fd>=3 && fd<=INT_MAX;
+    unsetenv("MIXOS_VIDEO_SCANOUT_FD");
+    if (!valid) return MAP_FAILED;
+    size_t bytes=video_mapping_size(width,height);
+    struct video_scanout *scan=MAP_FAILED;
+    struct stat st;
+    if (!fstat((int)fd,&st) && st.st_size==(off_t)bytes)
+        scan=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,(int)fd,0);
+    close((int)fd);
+    return scan;
+}
 int main(int argc, char **argv) {
     if (argc!=4) return 2;
     int w=atoi(argv[2]),h=atoi(argv[3]);
     if(w<2||h<2||w>4096||h>4096)return 2;
+    struct video_scanout *direct=open_scanout(w,h);
     struct video v={0};
     struct audio a={.fd=-1};
     v.file=avformat_alloc_context();
@@ -248,25 +265,16 @@ int main(int argc, char **argv) {
         audio_start=v.file->streams[audio]->start_time*av_q2d(v.file->streams[audio]->time_base)-v.origin;
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION,"0");
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_TIMER)<0) return fallback(argv);
-    SDL_Window *win=SDL_CreateWindow("MixOS Video",0,0,w,h,SDL_WINDOW_BORDERLESS);
+    // Keep the launch animation visible until a complete frame is published.
+    bool waiting_for_scanout=direct!=MAP_FAILED;
+    SDL_Window *win=SDL_CreateWindow("MixOS Video",0,0,w,h,
+                                    SDL_WINDOW_BORDERLESS | (waiting_for_scanout ? SDL_WINDOW_HIDDEN : 0));
     if(!win || !(v.lock=SDL_CreateMutex()) || !(v.space=SDL_CreateCond())) return fallback(argv);
     SDL_Renderer *renderer=NULL;
     SDL_Texture *yuv=NULL,*rgb=NULL;
     SDL_Surface *surface=NULL;
     struct SwsContext *recovery_scaler=NULL;
     unsigned back=2;
-    struct video_scanout *direct=MAP_FAILED;
-    const char *fd_text=getenv("MIXOS_VIDEO_SCANOUT_FD");
-    if (fd_text) {
-        char *end; long fd=strtol(fd_text,&end,10);
-        struct stat st;
-        size_t bytes=video_mapping_size(w,h);
-        if (*fd_text && !*end && fd>=3 && fd<=INT_MAX && !fstat((int)fd,&st) && st.st_size==(off_t)bytes) {
-            direct=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,(int)fd,0);
-            close((int)fd);
-        }
-        unsetenv("MIXOS_VIDEO_SCANOUT_FD");
-    }
     v.capacity=FRAME_CAPACITY;
     if (direct==MAP_FAILED && getenv("MIXOS_MEDIA_GL")) {
         renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
@@ -368,6 +376,10 @@ int main(int argc, char **argv) {
                 uint8_t *out=video_slot(direct,back,(size_t)w*h*4)+((size_t)dest.y*w+dest.x)*4;
                 for(int y=0;y<dest.h;y++) memcpy(out+(size_t)y*w*4,frame->data[0]+y*frame->linesize[0],dest.w*4);
                 back=video_publish(direct,back);
+                if (waiting_for_scanout) {
+                    SDL_ShowWindow(win);
+                    waiting_for_scanout=false;
+                }
                 av_frame_free(&frame);presented++;
             }
             if(frame) {

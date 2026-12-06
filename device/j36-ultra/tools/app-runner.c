@@ -1296,8 +1296,12 @@ int main(int argc,char **argv) {
             if(browser) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
+        if (video!=MAP_FAILED && video_acquire(video,&video_front)) {
+            video_active=true;
+            redraw=true;
+        }
         if (!browser && !xbox && !fitted) fitted=media_window_ready(display,root);
-        if (!fitted) { usleep(16000); continue; }
+        if (!fitted && !video_active) { usleep(16000); continue; }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
                 if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }
@@ -1312,10 +1316,6 @@ int main(int argc,char **argv) {
                 for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
         } else if (!debug_app && !xbox) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
-        if (video!=MAP_FAILED && video_acquire(video,&video_front)) {
-            video_active=true;
-            redraw=true;
-        }
         bool active_overlay=show_buttons || keyboard_open || monotonic_ms()<volume_until;
         bool cursor_moved=browser && (mx!=last_x || my!=last_y);
         if ((damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
