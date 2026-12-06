@@ -2074,6 +2074,7 @@ fn main() -> io::Result<()> {
     let mut pad_mode = None;
     let mut pad_controls = false;
     let mut gip_view = gamepad_view::View::default();
+    let mut charge_only = false;
     let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
     let mut usb_prompt: Option<UsbPrompt> = None;
@@ -2365,11 +2366,16 @@ fn main() -> io::Result<()> {
         }
         if let Ok(mode) = fs::read_to_string("/storage-mode") {
             pc_mode = mode.trim() == "pc";
+            charge_only = mode.trim() == "charge";
             let previous = pad_mode;
             pad_mode = match mode.trim() { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
             if pad_mode != previous { pad_controls = pad_mode.is_some(); gip_view=gamepad_view::View::default(); }
         }
         let pad_protocol=if settings.default_usb=="hid" {"hid"} else {"gip"};
+        let debug_selected=settings_open && match fs::read_to_string("/run/mixos-debug.pending") {
+            Ok(value)=>value.trim()!="off",
+            Err(_)=>Path::new(layout::debug_marker()).exists() || Path::new(layout::DEBUG_SELECTED).exists(),
+        };
         let modes=["charge","pc",pad_protocol];
         let mode_index=modes.iter().position(|m|*m==settings.default_usb).unwrap_or(1);
         let mode_label=usb_label;
@@ -2390,7 +2396,7 @@ fn main() -> io::Result<()> {
         if exit_pending.is_some() { background.clear(); recent_selection = None; }
         else if mode_pending.is_some() {
             background.retain(|app| app.identity.0 == Path::new(layout::app_runner()) &&
-                app.identity.1.first().is_some_and(|arg| arg == Path::new("browser")));
+                app.identity.1.first().and_then(|arg|arg.to_str()).is_some_and(|arg| matches!(arg,"browser"|"xbox")));
             recent_selection = None;
         }
         if background.is_empty() { recent_selection = None; }
@@ -2702,7 +2708,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(40));
             continue;
         }
-        if gpu_requested && !pc_mode && !screen.gpu_failed && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
+        if usb_prompt.is_none() && gpu_requested && !pc_mode && !screen.gpu_failed && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
             gpu_retry = frame + Duration::from_secs(10);
             let (tx,rx) = mpsc::channel();
             let (w,h) = (screen.width,screen.height);
@@ -3130,7 +3136,7 @@ fn main() -> io::Result<()> {
                             12 => { power_menu = true; power_row = 0; },
                             13 => {
                                 if can_switch_usb {
-                                    mode_pending = Some(if Path::new(layout::DEBUG_SELECTED).exists() { "debug-off" } else { "debug-on" });
+                                    mode_pending = Some(if debug_selected { "debug-off" } else { "debug-on" });
                                 } else {
                                     notice = "BOOT FROM SD TO USE PC MODE".into();
                                 }
@@ -3246,6 +3252,7 @@ fn main() -> io::Result<()> {
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
             else { None };
         if let Some(identity) = opening.filter(|_| !power_menu && paused.is_none() && exit_pending.is_none()) {
+            screen.retire_gpu();
             if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
                 let label = app_label(identity);
                 let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
@@ -3309,9 +3316,7 @@ fn main() -> io::Result<()> {
         screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
         home_pointer.position = (home_pointer.position + home_scene::offset(home_selected,home_pointer.position)*easing).rem_euclid(home_scene::COUNT as f32);
         for (i, focus) in home_focus.iter_mut().enumerate() {
-            if i == 5 {
-                home_angles[i] = phase;
-            } else if home && i == home_selected {
+            if home && i == home_selected {
                 home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
             } else {
                 let rest = (home_angles[i]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
@@ -3407,7 +3412,7 @@ fn main() -> io::Result<()> {
                 (Icon::Clock,"WARM BOOT",if settings.warm_boot {"ON"} else {"OFF"}.into()),
                 (Icon::Theme,"THEME",if settings.light {"LIGHT"} else {"DARK"}.into()),
                 (Icon::Settings,"POWER",String::new()),
-                (Icon::Storage,"USB DEBUG",if !Path::new(layout::DEBUG_SELECTED).exists() {"OFF"} else if Path::new(layout::DEBUG_RECONNECT).exists() {"EJECT AND RECONNECT"} else {"ON"}.into()),
+                (Icon::Storage,"USB DEBUG",if !debug_selected {"OFF"} else if Path::new(layout::DEBUG_RECONNECT).exists() {"EJECT AND RECONNECT"} else {"ON"}.into()),
             ];
             let width=(w-56)/2;
             let row_height=((h-154)/7).max(28);
@@ -3459,7 +3464,7 @@ fn main() -> io::Result<()> {
             continue;
         }
         if home {
-            let mode = if pc_mode { "PC MODE" } else { "STANDARD MODE" };
+            let mode = usb_label(pad_mode.unwrap_or(if pc_mode {"pc"} else if charge_only {"charge"} else {"standard"}));
             let link = match usb_event {
                 "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
                 "USB CONNECTED" => "CONNECTED",
@@ -3481,7 +3486,7 @@ fn main() -> io::Result<()> {
             for (i,(kind,label,value)) in cards.iter().enumerate() {
                 let (x,y,width,height) = home_scene::bounds(w,h,i,home_pointer.position);
                 home_scene::tile(&mut screen, &home_meshes[i], (x,y+slide,width,height),
-                    home_angles[i], home_focus[i], *kind, label, value);
+                    if matches!(kind,Icon::Xbox) {phase} else {home_angles[i]}, home_focus[i], *kind, label, value);
             }
             button_hints(&mut screen,24,h-45,w-48,if background.is_empty() { &[("PAD","SELECT"),("A","OPEN")] } else { &[("A","OPEN"),("MENU","RECENT APPS")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }

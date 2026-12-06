@@ -1393,6 +1393,7 @@ impl StorageSession {
         let mode=[layout::SETTINGS_PENDING,layout::settings()].into_iter().find_map(|path|
             mixos_j36::preferences::read(Path::new(path)).ok()?.remove("default_usb_mode"));
         match mode.as_deref() {
+            None if !layout::preferences_ready() => Self::Charge,
             Some("charge") => Self::Charge,
             Some("gip"|"hid") if !Path::new("/usb/system/bin/gamepad-usb").exists() => Self::Charge,
             Some("gip") => Self::Gip, Some("hid") => Self::Hid,

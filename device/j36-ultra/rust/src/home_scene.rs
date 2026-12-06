@@ -269,6 +269,16 @@ mod tests {
             pixels:vec![0;96*384],gpu:None,retiring:None,gpu_failed:false,framebuffer_retry:Instant::now(),
             dashboard_ready:true,light:false};
         let mut shapes=HashSet::new();
+        let xbox=Model::new(Icon::Xbox);
+        xbox.draw(&mut screen,48.,48.,88.,0.);
+        let lit=screen.pixels.clone();
+        screen.pixels.fill(0);
+        xbox.draw(&mut screen,48.,48.,88.,2.2);
+        let mask=|pixels:&[u8]|pixels.chunks_exact(4).map(|p|p!=[0,0,0,0]).collect::<Vec<_>>();
+        assert_eq!(mask(&lit),mask(&screen.pixels));
+        assert_ne!(lit,screen.pixels);
+        assert_eq!(offset(COUNT-1,0.),-1.);
+        assert_eq!(offset(0,(COUNT-1) as f32),1.);
         for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings] {
             let model=Model::new(icon);
             screen.pixels.fill(0);

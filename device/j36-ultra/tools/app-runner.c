@@ -1154,7 +1154,9 @@ int main(int argc,char **argv) {
             fexecve(program,argv+2,environ);
         } else if (xbox) {
             setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
-            setenv("WINIT_UNIX_BACKEND","x11",1);
+            /* The client lays out its desktop UI at a minimum of 900x560. */
+            setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
+            setenv("WGPU_BACKEND","vulkan",1);
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
