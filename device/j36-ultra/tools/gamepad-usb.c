@@ -239,11 +239,11 @@ int main(int argc,char **argv) {
         if(directory("/run/j36")||directory(FFS)||mount("gip",FFS,"functionfs",MS_NOSUID|MS_NODEV,NULL)||
            (control=open(FFS "/ep0",O_RDWR|O_NONBLOCK|O_CLOEXEC))<0||functionfs(control)||
            attr("os_desc/use","1")||attr("os_desc/b_vendor_code","0x21")||attr("os_desc/qw_sign","MSFT100")||
-           symlink("../configs/c.1","os_desc/c.1"))goto done;
+           symlink(ROOT "/configs/c.1","os_desc/c.1"))goto done;
     } else if(attr("functions/hid.pad/protocol","0")||attr("functions/hid.pad/subclass","0")||
               attr("functions/hid.pad/report_length","15")||
               put("functions/hid.pad/report_desc",hid_descriptor,sizeof hid_descriptor))goto done;
-    if(symlink(gip?"../../functions/ffs.gip":"../../functions/hid.pad","configs/c.1/pad")||
+    if(symlink(gip?ROOT "/functions/ffs.gip":ROOT "/functions/hid.pad","configs/c.1/pad")||
        (pad=builtin())<0||attr("UDC",argv[2]))goto done;
     if(gip){
         in=open(FFS "/ep1",O_WRONLY|O_NONBLOCK|O_CLOEXEC);

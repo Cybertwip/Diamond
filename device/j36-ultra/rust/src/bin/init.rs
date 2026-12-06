@@ -42,6 +42,8 @@ extern "C" {
     fn setpriority(which: c_int, who: c_int, prio: c_int) -> c_int;
     #[cfg(target_os = "linux")]
     fn swapon(path: *const c_char, flags: c_int) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn swapoff(path: *const c_char) -> c_int;
 }
 
 const MEDIA_MOUNT_FLAGS: c_ulong = 2 | 4; // MS_NOSUID | MS_NODEV
@@ -120,7 +122,7 @@ fn removable_storage(
         let stopping = enter_pc || stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
         // Keep scanning removable SD storage if the local Library mount fails.
-        let attached = !stopping && usb_device_attached();
+        let (attached, hub_attached) = if stopping { (false,false) } else { usb_attachments() };
         if !stopping && Path::new("/usb-hardware-ready").exists()
             && !Path::new("/storage-cancel").exists() && active_gadget().is_none() {
 
@@ -287,6 +289,7 @@ fn removable_storage(
         saw_attachment |= connected;
         let status = if cable_conflict && !connected { "CHECK USB ADAPTER" } else if storage_attached { "USB STORAGE READY" }
             else if attached && rejected.values().any(|(path, _)| is_otg_controller_path(path)) { "USB STORAGE UNAVAILABLE" }
+            else if hub_attached { "USB HUB CONNECTED" }
             else if connected { "USB CONNECTED" }
             else if saw_attachment { "USB DISCONNECTED" }
             else if host_error.is_some() { "USB HOST UNAVAILABLE" }
@@ -1067,12 +1070,21 @@ fn usb_host_ready() -> bool {
         }))
 }
 
-fn usb_device_attached() -> bool {
-    fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten().any(|entry| {
-        !entry.file_name().to_string_lossy().starts_with("usb") && entry.path().join("idVendor").is_file() &&
-            entry.path().canonicalize().is_ok_and(|path| is_otg_controller_path(&path))
-    })
+fn usb_attachments() -> (bool, bool) {
+    let mut attached = false;
+    for entry in fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with("usb") || !path.join("idVendor").exists()
+            || !path.canonicalize().is_ok_and(|p| is_otg_controller_path(&p)) { continue; }
+        attached = true;
+        if fs::read_to_string(path.join("bDeviceClass")).is_ok_and(|v| v.trim()=="09") {
+            return (true, true);
+        }
+    }
+    (attached, false)
 }
+
+fn usb_device_attached() -> bool { usb_attachments().0 }
 
 // Start USB graphics only for an attached DisplayLink device. A root hub
 // alone is not a display and must not start another framebuffer owner.
@@ -1606,12 +1618,60 @@ fn start_share() -> io::Result<()> {
     fs::write("/storage-exported", "1")
 }
 
+const GAMEPAD_STATUS: &str = "/run/j36/gamepad-status";
+
+fn maintain_gamepad(session: StorageSession) {
+    let transport = if session == StorageSession::Gip { "gip" } else { "hid" };
+    let _ = fs::create_dir_all("/run/j36");
+    while check_storage_transition().is_ok() {
+        let result = (|| -> io::Result<()> {
+            // The storage worker owns the old mass-storage gadget until the LUN is released.
+            if active_gadget().is_some() { return Ok(()); }
+            if validate_peripheral().is_err() { switch_usb(UsbRole::Peripheral)?; }
+            load_modules("/usb/system/gamepad-modules", false)?;
+            let udc = otg_udc()?;
+            let name = udc.file_name().ok_or(io::ErrorKind::NotFound)?;
+            let serial = board_usb_serial().unwrap_or_else(|| "VirtuaJ36".into());
+            let mut child = Command::new("/usb/system/bin/gamepad-usb")
+                .arg(transport).arg(name).arg(serial).spawn()?;
+            let mut last = String::new();
+            while check_storage_transition().is_ok() {
+                if let Some(status) = child.try_wait()? {
+                    return Err(io::Error::other(format!("USB gamepad exited {status}")));
+                }
+                let link = fs::read_to_string(udc.join("state")).unwrap_or_default();
+                let status = if link.trim()=="configured" { "CONNECTED" } else { "WAITING FOR COMPUTER" };
+                if status != last {
+                    fs::write(GAMEPAD_STATUS,status).ok();
+                    last = status.to_owned();
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("MixOS: gamepad: {error}");
+            let _ = fs::write(GAMEPAD_STATUS,"CONTROLLER UNAVAILABLE");
+        }
+        for _ in 0..5 {
+            if check_storage_transition().is_err() { break; }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = Command::new("/usb/system/bin/gamepad-usb").arg("--clean").status();
+    let _ = fs::remove_file(GAMEPAD_STATUS);
+}
+
 fn storage_worker(device_name: String, session: StorageSession, initial_local: Option<fs::File>, warm_recovery: bool) -> thread::JoinHandle<Option<fs::File>> {
-    thread::spawn(move || {
+    thread::spawn(move || thread::scope(|scope| {
+        if matches!(session, StorageSession::Hid | StorageSession::Gip) {
+            scope.spawn(move || maintain_gamepad(session));
+        }
         let _ = fs::remove_file("/storage-done");
 
         let mut local = initial_local;
-        let gamepad = matches!(session, StorageSession::Hid | StorageSession::Gip);
         let peripheral = matches!(session, StorageSession::Pc | StorageSession::Debug);
         let mut bridge = None;
         if wait_for_stage("/dashboard-ready").is_err() { return local; }
@@ -1674,38 +1734,6 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
             let _ = fs::remove_file("/storage-error");
             let _ = fs::write("/storage-done", "1");
             let _ = fs::write("/storage-notice", "STORAGE READY");
-            if gamepad {
-                while check_storage_transition().is_ok() {
-                    let result = (|| -> io::Result<()> {
-                        if validate_peripheral().is_err() { switch_usb(UsbRole::Peripheral)?; }
-                        load_modules("/usb/system/gamepad-modules", false)?;
-                        let udc = otg_udc()?;
-                        let name = udc.file_name().ok_or(io::ErrorKind::NotFound)?;
-                        let mode = if session == StorageSession::Gip { "gip" } else { "hid" };
-                        let mut child = Command::new("/usb/system/bin/gamepad-usb").arg(mode).arg(name)
-                            .arg(board_usb_serial().unwrap_or_else(|| "VirtuaJ36".into())).spawn()?;
-                        while check_storage_transition().is_ok() {
-                            if let Some(status) = child.try_wait()? {
-                                return Err(io::Error::other(format!("USB controller exited {status}")));
-                            }
-                            let _ = fs::remove_file("/storage-error");
-                            thread::sleep(Duration::from_millis(200));
-                        }
-                        // A FunctionFS interrupt transfer can sleep waiting for a host read.
-                        let _ = child.kill(); let _ = child.wait();
-                        let status = Command::new("/usb/system/bin/gamepad-usb").arg("--clean").status()?;
-                        if !status.success() { return Err(io::Error::other("USB controller teardown failed")); }
-                        Ok(())
-                    })();
-                    if let Err(error) = result {
-                        let _ = fs::write("/storage-error",format!("USB gamepad: {error}"));
-                        for _ in 0..10 {
-                            if check_storage_transition().is_err() { break; }
-                            thread::sleep(Duration::from_millis(100));
-                        }
-                    }
-                }
-            }
             return local;
         }
 
@@ -1786,7 +1814,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
         }
         drop(bridge);
         local
-    })
+    }))
 }
 
 struct SplashFramebuffer {
@@ -2293,6 +2321,72 @@ fn request_power_transition(restart: bool, clean: bool, splash: Option<&Splash>)
 }
 
 #[cfg(target_os = "linux")]
+const RUNTIME_SWAP: &str = "/usb/storage/runtime.swap";
+
+#[cfg(target_os = "linux")]
+fn swap_header(size: u64) -> [u8; 4096] {
+    let mut header = [0; 4096];
+    header[1024..1028].copy_from_slice(&1u32.to_le_bytes());
+    header[1028..1032].copy_from_slice(&((size / 4096 - 1) as u32).to_le_bytes());
+    header[4086..].copy_from_slice(b"SWAPSPACE2");
+    header
+}
+
+#[cfg(target_os = "linux")]
+fn runtime_swap_active() -> io::Result<bool> {
+    Ok(fs::read_to_string("/proc/swaps")?.lines().any(|l| l.split_whitespace().next() == Some(RUNTIME_SWAP)))
+}
+
+#[cfg(target_os = "linux")]
+fn start_runtime_swap(reserve: u64) -> io::Result<()> {
+    const MIB: u64 = 1024 * 1024;
+    if runtime_swap_active()? { return Ok(()); }
+    let path = Path::new(RUNTIME_SWAP);
+    let dir = path.parent().unwrap();
+    if !dir.is_dir() || mounted_source("/usb").is_none() { return Ok(()); }
+    if !path.try_exists()? {
+        let free = share_capacity()?.saturating_mul(2);
+        let mib = (free.saturating_sub(reserve + 256 * MIB) / MIB).min(512);
+        if mib < 64 { return Ok(()); }
+        let size = mib * MIB;
+        let tmp = dir.join(".runtime.swap.tmp");
+        // The private build file can be left over after a power cut.
+        if let Err(e) = fs::remove_file(&tmp) {
+            if e.kind() != io::ErrorKind::NotFound { return Err(e); }
+        }
+        let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let build = (|| {
+            let mut offset = 0;
+            while offset < size {
+                check_power_transition()?;
+                let len = (size - offset).min(16 * MIB);
+                let err = unsafe { posix_fallocate(f.as_raw_fd(), offset as i64, len as i64) };
+                if err != 0 { return Err(io::Error::from_raw_os_error(err)); }
+                offset += len;
+            }
+            f.write_all_at(&swap_header(size), 0)?;
+            f.sync_all()?;
+            // Publish only a complete file. Never replace an existing allocation.
+            fs::hard_link(&tmp, path)
+        })();
+        fs::remove_file(tmp)?;
+        build?;
+        fs::File::open(dir)?.sync_all()?;
+    }
+    let meta = fs::symlink_metadata(path)?;
+    use std::os::unix::fs::MetadataExt;
+    if !meta.is_file() || meta.uid()!=0 || meta.mode() & 0o077 != 0 || meta.len() < 64*MIB || meta.len() > 512*MIB {
+        return Err(io::Error::other("Invalid private runtime swap file"));
+    }
+    check_power_transition()?;
+    if unsafe { swapon(c"/usb/storage/runtime.swap".as_ptr(), 0x8000 | 10) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    eprintln!("MixOS: private SD swap online ({} MiB)", meta.len()/MIB);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn setup_zram() -> io::Result<()> {
     let sys = Path::new("/sys/block/zram0");
     if !sys.exists() { return Ok(()); }
@@ -2311,12 +2405,8 @@ fn setup_zram() -> io::Result<()> {
     fs::write(sys.join("disksize"), size.to_string())?;
     let result = (|| -> io::Result<()> {
         fs::write(sys.join("mem_limit"), (total / 4).to_string())?;
-        let mut header = [0u8; PAGE];
-        header[1024..1028].copy_from_slice(&1u32.to_le_bytes());
-        header[1028..1032].copy_from_slice(&((size / PAGE as u64 - 1) as u32).to_le_bytes());
-        header[PAGE-10..].copy_from_slice(b"SWAPSPACE2");
         let file = fs::OpenOptions::new().write(true).open("/dev/zram0")?;
-        file.write_all_at(&header, 0)?;
+        file.write_all_at(&swap_header(size), 0)?;
         let device = CString::new("/dev/zram0").unwrap();
         if unsafe { swapon(device.as_ptr(), 0x8000 | 100) } != 0 { return Err(io::Error::last_os_error()); }
         eprintln!("MixOS: compressed RAM swap online ({} MiB)", size / 1024 / 1024);
@@ -2587,6 +2677,10 @@ fn main() {
             && upstream_power_at_boot();
         peripheral |= cold_probe;
         let mut session = StorageSession::select(peripheral, debug_enabled);
+        #[cfg(target_os = "linux")]
+        let disk_swap = media == "SD" && !warm_recovery;
+        #[cfg(target_os = "linux")]
+        let swap_reserve = warm_boot::space_to_reserve(&device_name);
         let mut peripherals = Some(thread::spawn(move || {
             let _ = fs::write("/usb-hardware-ready", "1");
             #[cfg(target_os = "linux")]
@@ -2604,7 +2698,23 @@ fn main() {
                 let _ = fs::write("/audio-ready", "1");
             }
             eprintln!("MixOS: dashboard audio and backlight stage after {:?}", started.elapsed());
-            optional_hardware(gpu_requested, wifi_enabled);
+            thread::scope(|scope| {
+                #[cfg(target_os = "linux")]
+                if disk_swap {
+                    scope.spawn(move || {
+                        while !Path::new("/storage-prepared").exists() {
+                            if shutting_down() { return; }
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        if let Err(error) = start_runtime_swap(swap_reserve) {
+                            eprintln!("MixOS: private SD swap unavailable: {error}");
+                        }
+                    });
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = scope;
+                optional_hardware(gpu_requested, wifi_enabled);
+            });
         }));
         thread::spawn(|| {
             while !shutting_down() {
@@ -2720,7 +2830,7 @@ fn main() {
                         }
                     }
                     if !shutting_down() && !peripheral && requested_mode.is_none() && removable_worker.is_none()
-                        && Path::new("/storage-prepared").exists() && Path::new("/dashboard-ready").exists() {
+                        && active_gadget().is_none() && !Path::new(gadget_marker()).exists() && Path::new("/dashboard-ready").exists() {
                         removable_stop.store(false, std::sync::atomic::Ordering::Release);
                         let stop = removable_stop.clone();
                         let boot = device_name.clone();
@@ -2834,6 +2944,12 @@ fn main() {
                         if let Err(error) = persist_reboot_request() { eprintln!("MixOS: restart marker: {error}"); }
                     }
                     *progress.lock().unwrap() = (7, "SAVING STORAGE".into());
+                    #[cfg(target_os = "linux")]
+                    if runtime_swap_active().unwrap_or(false) && unsafe { swapoff(c"/usb/storage/runtime.swap".as_ptr()) } != 0 {
+                        eprintln!("MixOS: private SD swap shutdown: {}", io::Error::last_os_error());
+                        let _ = tx.send(false);
+                        return;
+                    }
                     if !userdata::close() { let _ = tx.send(false); return; }
                     if warm { unsafe { sync(); } }
                     else { clean = close_system_storage(); }

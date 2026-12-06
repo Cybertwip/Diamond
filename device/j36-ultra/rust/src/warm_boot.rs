@@ -88,6 +88,11 @@ fn enabled() -> bool {
         && !super::boot_option("noresume")
 }
 
+#[cfg(target_os = "linux")]
+pub fn space_to_reserve(name: &str) -> u64 {
+    if requested(name) && !Path::new(SWAP).is_file() { SIZE } else { 0 }
+}
+
 pub fn requested(name: &str) -> bool { enabled() && identity(name).is_ok() }
 
 // Called only while the system volume is mounted read-only with noload.

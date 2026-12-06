@@ -1615,6 +1615,8 @@ fn device_info() -> Vec<(String, String)> {
         ("CPU cores".into(),cores),
         ("System memory".into(),memory("MemTotal")),
         ("Available memory".into(),memory("MemAvailable")),
+        ("Swap capacity".into(),memory("SwapTotal")),
+        ("Free swap".into(),memory("SwapFree")),
     ];
     let version = |path| fs::read_to_string(path).ok().map(|v| v.trim().to_owned());
     let boot = version("/firmware-version");
@@ -1632,7 +1634,7 @@ fn device_info() -> Vec<(String, String)> {
         rows.push(("Settings storage".into(), error.trim().to_owned()));
     }
     if let Ok(mode) = fs::read_to_string("/storage-mode") {
-        rows.push(("USB mode".into(), if mode.trim()=="pc" { "PC / OTG device" } else { "Standard / OTG host" }.into()));
+        rows.push(("USB mode".into(), match mode.trim() { "pc" => "PC / OTG device", "hid" => "Gamepad / HID", "gip" => "Gamepad / GIP", _ => "Standard / OTG host" }.into()));
         if let Ok(source) = fs::read_to_string("/sys/class/power_supply/usb/source_kind") {
             rows.push(("Power source".into(),source.trim().to_owned()));
         }
@@ -2329,6 +2331,7 @@ fn main() -> io::Result<()> {
         };
         let usb_status = usb_status.trim();
         let usb_event = match usb_status {
+            "USB HUB CONNECTED" => "USB HUB CONNECTED",
             "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
             "USB DISCONNECTED" => "USB DISCONNECTED",
             "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
@@ -3208,6 +3211,9 @@ fn main() -> io::Result<()> {
         screen.rect(24,35,w-48,1,0x383838);
         if pad_controls {
             screen.text(24,49,mode_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
+            if let Ok(state) = fs::read_to_string("/run/j36/gamepad-status") {
+                screen.text(24,96,state.trim(),2,0xffffff);
+            }
             button_hints(&mut screen,24,h-45,w-48,&[("MENU","SETTINGS")]);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             screen.present()?;
