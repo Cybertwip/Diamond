@@ -515,15 +515,15 @@ struct FileBrowser {
 }
 impl FileBrowser {
     fn new(media: bool) -> Self {
-        Self::at(if media { library::MEDIA } else { "/storage" })
+        let mut browser = Self::at(if media { library::MEDIA } else { "/storage" });
+        browser.refresh();
+        browser
     }
     fn at(root: &str) -> Self {
         let media = root == library::MEDIA;
         let root = PathBuf::from(root);
-        let mut result = Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
-            volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None };
-        result.refresh();
-        result
+        Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
+            volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None }
     }
     fn set_visibility(&mut self, show_hidden: bool) {
         if self.show_hidden != show_hidden {
@@ -2344,7 +2344,8 @@ fn main() -> io::Result<()> {
             }
         }
         let files_finished = notifications.poll_file_operation();
-        games.set_visibility(settings.show_hidden);
+        let games_visible = !home && !settings_open && browsing.is_none() && child.is_none() && !storage_switching;
+        if games_visible { games.set_visibility(settings.show_hidden); }
         if let Some(browser) = &mut browsing { browser.set_visibility(settings.show_hidden); }
         if let Some(browser) = &mut browsing {
             if storage_switching || exit_pending.is_some() ||
@@ -2365,7 +2366,7 @@ fn main() -> io::Result<()> {
             browser.poll();
         }
         if last_storage_refresh.elapsed() >= Duration::from_secs(1) {
-            games.refresh();
+            if games_visible { games.refresh(); }
             if let Some(browser) = &mut browsing { browser.refresh(); }
             last_storage_refresh = frame;
         }
@@ -2539,7 +2540,7 @@ fn main() -> io::Result<()> {
             }
         }
         let settings_modal = restore_menu.is_some() || setup_required || language_picker || clock_editor.is_some()
-            || calibration || wifi.active() || recent_selection.is_some()
+            || calibration || wifi.editing_password() || recent_selection.is_some()
             || browsing.as_ref().is_some_and(|browser| browser.menu.is_some()) || games.menu.is_some();
         let attachment_open = usb_prompt.is_some() || dialog_backdrop.is_some();
         if let Some(socket) = &debug_launcher {
@@ -2865,7 +2866,7 @@ fn main() -> io::Result<()> {
         }
         if let Some(rx) = &gpu_pending {
             match rx.try_recv() {
-                Ok(Ok(gpu)) => { if child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode { screen.gpu = Some(gpu); } else { screen.retiring = gpu.retire(); } gpu_pending = None; }
+                Ok(Ok(gpu)) => { if usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode { screen.gpu = Some(gpu); } else { screen.retiring = gpu.retire(); } gpu_pending = None; }
                 Ok(Err(error)) => { eprintln!("MixOS: Mali startup: {error}"); notice = "GRAPHICS FALLBACK ACTIVE".into(); gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Disconnected) => { gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -2875,7 +2876,7 @@ fn main() -> io::Result<()> {
             refresh_inputs(&mut devices);
             last_scan = Instant::now();
         }
-        games.poll();
+        if games_visible { games.poll(); }
         if let Some(game) = &mut child {
             if let Some(deadline) = app_exiting {
                 if Instant::now() >= deadline {

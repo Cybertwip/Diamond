@@ -127,8 +127,10 @@ fn removable_storage(
         // Gadget teardown must finish before the host worker can change the PHY.
         // Keep scanning removable SD storage if the local Library mount fails.
         let (attached, hub_attached) = if stopping { (false,false) } else { usb_attachments() };
+        let gadget = active_gadget();
+        let unbound_reader = gadget == Some("g_mass_storage") && unbound_otg_gadget().is_some();
         if !stopping && Path::new("/usb-hardware-ready").exists()
-            && !Path::new("/storage-cancel").exists() && (active_gadget().is_none() || probing_upstream) {
+            && !Path::new("/storage-cancel").exists() && (gadget.is_none() || probing_upstream || unbound_reader) {
 
             let usb_mounted = mounted.values().any(|path| is_otg_controller_path(path));
             let host_ready = usb_host_ready();
@@ -147,7 +149,7 @@ fn removable_storage(
             // evidence. Never attach the public image during discovery.
             let host_id = usb_host_requested().ok();
             if !boot_from_otg && !attached && !usb_mounted && host_id == Some(false) {
-                if (!probing_upstream || active_gadget().is_none() || unbound_otg_gadget().is_some()) && std::time::Instant::now() >= retry_at {
+                if (!probing_upstream || gadget.is_none() || unbound_reader) && std::time::Instant::now() >= retry_at {
                     retry_at = std::time::Instant::now() + Duration::from_secs(1);
                     probing_upstream = true;
                     if let Err(error) = arm_discovery_reader() {
@@ -1110,6 +1112,7 @@ struct PoweredCable {
     attached: bool,
     candidate: Option<(bool,std::time::Instant)>,
     next: std::time::Instant,
+    rebind_until: Option<std::time::Instant>,
 }
 impl PoweredCable {
     // Replacing the empty reader with a composite serial/disk gadget briefly
@@ -1118,11 +1121,11 @@ impl PoweredCable {
         if self.attached {
             self.candidate = None;
             self.disconnects = None;
-            self.next = std::time::Instant::now() + Duration::from_secs(3);
+            self.rebind_until = Some(std::time::Instant::now() + Duration::from_secs(3));
         }
     }
     fn new() -> Self {
-        Self { disconnects:None, charge_fallback:false, attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now() }
+        Self { disconnects:None, charge_fallback:false, attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now(), rebind_until:None }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
         let Some(sample)=sample else { self.candidate=None; return None; };
@@ -1143,9 +1146,16 @@ impl PoweredCable {
         self.next=now+Duration::from_millis(100);
         let count = fs::read_to_string("/sys/module/musb_hdrc/parameters/j36_disconnects")
             .ok().and_then(|v| v.trim().parse().ok());
-        let detached = self.attached && self.disconnects.zip(count).is_some_and(|(a,b)| a != b);
-        self.disconnects = count;
         let link = pc_has_data_link();
+        // Ignore the disconnect caused by our own descriptor swap. As soon as
+        // the new host link enumerates, track cable edges again immediately.
+        if let Some(deadline) = self.rebind_until {
+            if now < deadline && !link { return None; }
+            self.rebind_until = None;
+            self.disconnects = count;
+        }
+        let detached = self.attached && self.disconnects.zip(count).is_some_and(|(a,b)| a != b);
+        if count.is_some() { self.disconnects = count; }
         let port = otg_voltage();
         if link {
             self.charge_fallback = port != Some(true) && charger_input() == Some(true);
@@ -1158,7 +1168,10 @@ impl PoweredCable {
             self.observe(now,otg_input_power(self.attached, self.charge_fallback, link, port))?
         };
         if edge {
-            let token=fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_else(|_|fs::read_to_string("/proc/uptime").unwrap_or_default().split_whitespace().next().unwrap_or("attached").to_owned());
+            // This is an attachment ID in tmpfs. Reading random/uuid here can
+            // block the runtime supervisor until the boot RNG is initialized.
+            let Ok(uptime) = fs::read_to_string("/proc/uptime") else { self.attached=false; return None; };
+            let token=format!("otg-{}-{}", std::process::id(), uptime.split_whitespace().next()?);
             let tmp="/run/mixos-otg-attachment.new";
             if fs::write(tmp,token).and_then(|_|fs::rename(tmp,layout::USB_ATTACHMENT)).is_err() {
                 self.attached=false;
@@ -1182,7 +1195,7 @@ fn usb_attachment_needs_stable_known_samples_on_both_edges() {
     assert!(usb_data_link("high-speed", "configured"));
     assert!(usb_data_link("unknown", "suspended"));
     let t=std::time::Instant::now();
-    let mut cable=PoweredCable {disconnects:None,charge_fallback:false,attached:false,candidate:None,next:t};
+    let mut cable=PoweredCable {disconnects:None,charge_fallback:false,attached:false,candidate:None,next:t,rebind_until:None};
     for (ms,sample,event) in [(0,Some(true),None),(400,None,None),(800,Some(true),None),
         (1400,Some(true),Some(true)),(2600,Some(true),None),(2800,Some(false),None),
         (3000,Some(true),None),(3300,Some(false),None),(3900,Some(false),Some(false)),
@@ -1326,12 +1339,12 @@ fn validate_peripheral() -> io::Result<()> {
 fn unbound_otg_gadget() -> Option<std::path::PathBuf> {
     let udc = otg_udc().ok()?;
     if !fs::read_to_string(udc.join("function")).ok()?.trim().is_empty() { return None; }
-    let gadget = udc.join("gadget").canonicalize().ok()?;
-    if !is_otg_controller_path(&gadget) { return None; }
-    match fs::symlink_metadata(gadget.join("driver")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(gadget),
-        _ => None,
-    }
+    // The gadget.N device is on the gadget bus. The UDC class device need
+    // not have a "gadget" child or symlink once a function driver is unbound.
+    fs::read_dir("/sys/bus/gadget/devices").ok()?.flatten()
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .find(|path| is_otg_controller_path(path)
+            && fs::symlink_metadata(path.join("driver")).is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
 }
 
 fn usb_data_link(speed: &str, state: &str) -> bool {
@@ -1367,18 +1380,16 @@ fn monitor_gadget_connection() {
                 let error = fs::read_to_string("/storage-error").unwrap_or_default();
                 // A bus reset can temporarily remove the USB configuration.
                 // The UDC clears speed when the old data link is retired.
-                let has_link = exported && usb_data_link(&speed, &state);
+                let has_link = usb_data_link(&speed, &state);
                 link_seen |= has_link;
                 if fs::read_to_string(USB_HOST_ID).is_ok_and(|v| v.trim() == "1")
                     && fs::read_to_string(USB_EXTERNAL_VBUS).is_ok_and(|v| v.trim() == "1") {
                     status = "CHECK USB ADAPTER";
-                } else if exported && state.trim() == "configured" {
-                    status = "USB CONNECTED";
                 } else if !exported && !error.trim().is_empty() {
                     status = "VIRTUA EXPORT FAILED";
-                } else if has_link && reported == "USB CONNECTED" {
-                    status = reported;
-                } else if link_seen && (!exported || udc.is_none() || state.trim() == "not attached") {
+                } else if state.trim() == "configured" || (has_link && reported == "USB CONNECTED") {
+                    status = "USB CONNECTED";
+                } else if link_seen && (udc.is_none() || state.trim() == "not attached") {
                     status = "USB DISCONNECTED";
                 }
                 let log_status = format!("VIRTUA exported: {exported}\nOTG VBUS: {}\nUSB state: {}\nUSB speed: {}\n{}\n", vbus.trim(), state.trim(), speed.trim(), error.trim());
@@ -2457,7 +2468,9 @@ impl KernelCrashLog {
         let path = layout::path("/usb/config/last-kernel.log", "/usb/mixos.last-kernel.log");
         // Preserve the last failure across ordinary console-only reboots.
         let crash = self.records.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("dmesg-ramoops")));
-        if crash || !Path::new(path).exists() {
+        let runtime_fault = String::from_utf8_lossy(&self.log).lines()
+            .any(|line| line.contains("MixOS runtime ") && line.contains("exited with signal"));
+        if crash || runtime_fault || !Path::new(path).exists() {
             if let Err(error) = persist_log(path, &self.log) {
                 eprintln!("MixOS: archive kernel log: {error}");
                 return;
@@ -2604,6 +2617,19 @@ fn setup_zram() -> io::Result<()> {
 
 fn main() {
     if std::process::id() == 1 { init_supervisor::supervise(); }
+    let task = std::env::args_os().nth(1);
+    let media_result = match task.as_ref().and_then(|arg| arg.to_str()) {
+        Some("--format-sd") => Some(emmc_library::format_from_args()),
+        Some("--prepare-sd-library") => Some(emmc_library::public_image().map(|_| ())),
+        _ => None,
+    };
+    if let Some(result) = media_result {
+        if let Err(error) = result {
+            eprintln!("MixOS SD: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let recovering_runtime = std::env::args_os().nth(1).is_some_and(|arg| arg == "--recover-runtime");
     let started = std::time::Instant::now();
     for (source, target, kind) in [("devtmpfs", "/dev", "devtmpfs"), ("proc", "/proc", "proc"), ("sysfs", "/sys", "sysfs")] {
@@ -2635,6 +2661,9 @@ fn main() {
     }
     }
     if mounted_source("/sys/fs/pstore").is_none() { let _ = mount_fs("pstore", "/sys/fs/pstore", "pstore", 0); }
+    // The supervisor only receives the terminating signal. Have the kernel
+    // also log ARM PC/LR and registers while the faulting task still exists.
+    let _ = fs::write("/proc/sys/kernel/print-fatal-signals", "1");
     if mounted_source("/sys/kernel/debug").is_none() { let _ = mount_fs("debugfs", "/sys/kernel/debug", "debugfs", MEDIA_MOUNT_FLAGS | 8); }
     let mut kernel_crash = KernelCrashLog::read();
     if let Some(language) = mixos_j36::localization::boot_language() {
@@ -2996,7 +3025,8 @@ fn main() {
                         }
                     }
                     if !shutting_down() && !peripheral && requested_mode.is_none() && removable_worker.is_none()
-                        && !Path::new(gadget_marker()).exists() && Path::new("/storage-prepared").exists() && Path::new("/dashboard-ready").exists() {
+                        && (media == "eMMC" || !Path::new(gadget_marker()).exists())
+                        && Path::new("/storage-prepared").exists() && Path::new("/dashboard-ready").exists() {
                         removable_stop.store(false, std::sync::atomic::Ordering::Release);
                         let stop = removable_stop.clone();
                         let boot = device_name.clone();

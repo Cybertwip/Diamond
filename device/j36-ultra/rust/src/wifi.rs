@@ -136,10 +136,13 @@ impl Scanner {
             self.last_scan.is_some_and(|last| now.duration_since(last) < interval) {
             return refresh;
         }
-        // Scan-only requests leave association decisions to the supplicant.
-        // Flush old kernel BSS observations from this sweep, so the supplicant
-        // can expire networks missed by successive scans.
-        let reply = control(socket, "SCAN TYPE=ONLY passive=1 only_new=1");
+        // An unassociated MT6592 needs the wildcard probe sweep to discover
+        // nearby APs promptly. Keep established connections on passive sweeps.
+        let reply = control(socket, if state.connected {
+            "SCAN TYPE=ONLY passive=1"
+        } else {
+            "SCAN TYPE=ONLY"
+        });
         match reply.as_deref() {
             Ok("OK") => {
                 self.last_scan = Some(now);
@@ -165,12 +168,12 @@ fn scan_results_refresh_in_place_and_continue_in_background() {
     events.set_nonblocking(true).unwrap();
     let worker = thread::spawn(move || {
         let mut command = [0u8; 64];
-        for result in [
-            "bssid / frequency / signal level / flags / ssid\n00:11:22:33:44:55\t2412\t-33\t[ESS]\tNearby\n",
-            "bssid / frequency / signal level / flags / ssid\n",
+        for (expected, result) in [
+            ("SCAN TYPE=ONLY", "bssid / frequency / signal level / flags / ssid\n00:11:22:33:44:55\t2412\t-33\t[ESS]\tNearby\n"),
+            ("SCAN TYPE=ONLY passive=1", "bssid / frequency / signal level / flags / ssid\n"),
         ] {
             let len = supplicant.recv(&mut command).unwrap();
-            assert_eq!(&command[..len], b"SCAN TYPE=ONLY passive=1 only_new=1");
+            assert_eq!(&command[..len], expected.as_bytes());
             supplicant.send(b"OK\n").unwrap();
             monitor.send(b"<3>CTRL-EVENT-SCAN-RESULTS ").unwrap();
             let len = supplicant.recv(&mut command).unwrap();
@@ -181,6 +184,7 @@ fn scan_results_refresh_in_place_and_continue_in_background() {
     let mut scanner = Scanner { events, last_scan: None, deadline: None, retry_at: Instant::now() };
     let mut state = Snapshot::default();
     for panel_open in [true, false] {
+        state.connected = !panel_open;
         // Advance the completed scan past its refresh interval without waiting.
         scanner.last_scan = Some(Instant::now() - Duration::from_secs(25));
         scanner.poll(&commands, &mut state, true, panel_open);
@@ -298,11 +302,27 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
     let mut next_start = Instant::now();
     let mut next_dhcp = Instant::now();
     let mut associated_network = None::<String>;
+    let mut awaiting_preferences = false;
+    let mut requested_network = None;
     while !stopping.load(Ordering::Acquire) {
         match rx.recv_timeout(Duration::from_millis(150)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Ok(Request::Connect(net, pass)) => {
-                if let Some((sock, scanner)) = &mut socket {
+            Ok(Request::Connect(net, pass)) => requested_network = Some((net, pass)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let preferences_ready = super::layout::preferences_ready();
+        if awaiting_preferences && preferences_ready {
+            awaiting_preferences = false;
+            if Path::new(conf_path()).is_file() {
+                // Reload the saved networks before processing a new selection.
+                socket = None;
+                stop_child(&mut supplicant);
+                next_start = Instant::now();
+            }
+        }
+        if preferences_ready || Path::new(super::layout::PREFS_ERROR).exists() {
+            if let Some((sock, scanner)) = &mut socket {
+                if let Some((net, pass)) = requested_network.take() {
                     stop_dhcp(&mut dhcp);
                     associated_network = None;
                     scanner.deadline = None;
@@ -313,13 +333,12 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                         Ok(id) => { pending = Some((id, Instant::now())); state.message = "CONNECTING".into(); }
                         Err(_) => state.message = "CONNECTION FAILED".into(),
                     }
+                    let _ = tx.try_send(state.clone());
                 }
-                let _ = tx.try_send(state.clone());
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let ready = Path::new("/sys/class/net/wlan0").exists()
-            && (super::layout::preferences_ready() || Path::new(super::layout::PREFS_ERROR).exists()) && Path::new(ROOT).is_dir() && !Path::new("/power-transition").exists();
+            && Path::new(ROOT).is_dir() && !Path::new("/power-transition").exists();
         if socket.is_none() && ready && Instant::now() >= next_start {
             next_start = Instant::now() + Duration::from_secs(5);
             let result = (|| -> io::Result<()> {
@@ -327,12 +346,15 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                 let _ = fs::remove_file(CLIENT);
                 let _ = fs::remove_file(EVENTS);
                 let _ = fs::remove_file(SERVER);
-                let cfg = fs::read(conf_path()).or_else(|_| fs::read("/opt/mixos/etc/wifi.conf")).unwrap_or_else(|_| b"ctrl_interface=/run/mixos-wifi\nupdate_config=1\n".to_vec());
+                awaiting_preferences = !preferences_ready;
+                let cfg = preferences_ready.then(|| fs::read(conf_path()).ok()).flatten()
+                    .or_else(|| fs::read("/opt/mixos/etc/wifi.conf").ok())
+                    .unwrap_or_else(|| b"ctrl_interface=/run/mixos-wifi\nupdate_config=1\n".to_vec());
                 let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(format!("{RUN}/wpa.conf"))?;
                 f.write_all(&cfg)?;
                 supplicant = Some(command("wpa_supplicant").args(["-i", "wlan0", "-D", "nl80211", "-c", &format!("{RUN}/wpa.conf")]).stderr(Stdio::inherit()).spawn()?);
                 let sock = UnixDatagram::bind(CLIENT)?;
-                sock.set_read_timeout(Some(Duration::from_millis(600)))?;
+                sock.set_read_timeout(Some(Duration::from_secs(2)))?;
                 sock.set_write_timeout(Some(Duration::from_millis(600)))?;
                 let deadline = Instant::now()+Duration::from_secs(20);
                 while Instant::now()<deadline {
@@ -450,6 +472,7 @@ impl Wifi {
         Self { active: false, selection: 0, keyboard: None, tx, rx, state, worker, stopping, panel_open }
     }
     pub fn active(&self) -> bool { self.active }
+    pub fn editing_password(&self) -> bool { self.keyboard.is_some() }
     pub fn poll(&mut self) {
         let selected = self.state.networks.get(self.selection).map(|net| net.bssid.clone());
         while let Ok(state) = self.rx.try_recv() { self.state = state; }

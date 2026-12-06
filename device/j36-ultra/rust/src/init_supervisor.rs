@@ -13,6 +13,25 @@ extern "C" {
 
 pub const FAULT: &str = "/run/mixos-runtime-fault";
 
+fn runtime_fault(pid: i32, status: ExitStatus, uptime: &str) -> String {
+    let message = format!("MixOS runtime {pid} exited with {status} at uptime {}\n", uptime.trim());
+    #[cfg(target_os = "linux")]
+    let mut message = message;
+    #[cfg(target_os = "linux")]
+    if status.signal().is_some() {
+        extern "C" { fn klogctl(action: i32, buf: *mut u8, len: i32) -> i32; }
+        let mut tail = vec![0u8; 32768];
+        let n = unsafe { klogctl(3, tail.as_mut_ptr(), tail.len() as i32) }; // Read without clearing.
+        if n > 0 {
+            let log = String::from_utf8_lossy(&tail[..n as usize]);
+            if let Some(at) = log.rfind("potentially unexpected fatal signal") {
+                for line in log[at..].lines().take(16) { message.push_str(line); message.push('\n'); }
+            }
+        }
+    }
+    message
+}
+
 fn adopted_children() -> Vec<i32> {
     fs::read_dir("/proc")
         .into_iter()
@@ -73,11 +92,11 @@ pub fn supervise() -> ! {
                 }
             }
             let uptime = fs::read_to_string("/proc/uptime").unwrap_or_default();
-            let message = format!(
-                "MixOS runtime {pid} exited with {} at uptime {}\n",
-                ExitStatus::from_raw(status),
-                uptime.trim()
-            );
+            let mut message = runtime_fault(pid, ExitStatus::from_raw(status), &uptime);
+            if recovery {
+                if let Ok(first) = fs::read_to_string(FAULT) { message.push_str(&first); }
+                message.truncate(message.floor_char_boundary(8192));
+            }
             let _ = fs::write(FAULT, &message);
             let _ = fs::write("/dev/kmsg", format!("<2>{message}"));
             retire_runtime(pid);

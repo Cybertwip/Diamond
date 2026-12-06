@@ -6,6 +6,9 @@ use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
 mod sd_erase;
 
 const CARD: &str = "/run/mixos-library-card";
+// A confirmed whole-card erase belongs to the insertion, not to the USB
+// session. Its child survives a Standard/PC/Charge handoff.
+static FORMAT: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
 fn sd_volumes() -> io::Result<Vec<String>> {
     let mut volumes = Vec::new();
@@ -56,7 +59,7 @@ fn diskseq(source: &str) -> io::Result<String> {
 // Keep the Mac/Windows mass-storage volume separate from the SD filesystem.
 // Publish a fully allocated image atomically. An interrupted allocation leaves
 // no directory entry, and cannot replace an existing library.
-fn public_image() -> io::Result<String> {
+pub(super) fn public_image() -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let dir = Path::new(CARD).join("storage");
     fs::create_dir_all(&dir)?;
@@ -129,6 +132,21 @@ fn clear_offer() {
     let _ = fs::remove_file(layout::SD_OFFER);
 }
 
+fn prepare_public_image() -> io::Result<String> {
+    // Preallocation and FAT construction can span gigabytes. Keep failures
+    // in this operation outside the process supervising the dashboard.
+    let status = Command::new("/proc/self/exe").arg("--prepare-sd-library").status()?;
+    if !status.success() { return Err(io::Error::other(format!("VIRTUA preparation exited with {status}"))); }
+    Ok(format!("{CARD}/storage/share.img"))
+}
+
+fn removable_slot(disk: &Path) -> bool {
+    !disk.join("partition").exists() && disk.ancestors().any(|p| {
+        p.ends_with("11240000.mmc")
+            || fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11240000"))
+    }) && fs::read_to_string(disk.join("device/type")).is_ok_and(|s| s.trim() == "SD")
+}
+
 fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
     let name = Path::new(source).file_name().unwrap();
     let sys = Path::new("/sys/class/block").join(name).canonicalize()?;
@@ -137,11 +155,7 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
     } else {
         &sys
     };
-    if !disk.ancestors().any(|p| {
-        p.ends_with("11240000.mmc")
-            || fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11240000"))
-    }) || fs::read_to_string(disk.join("device/type"))?.trim() != "SD"
-    {
+    if !removable_slot(disk) {
         clear_offer();
         return Ok(());
     }
@@ -170,13 +184,35 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
         return Ok(());
     }
     check_storage_transition()?;
-    let result = initialize_card(disk, sequence, card_sectors);
-    let _ = fs::remove_file(layout::SD_ERASE_PERCENT);
-    let notice = if result.is_ok() { "SD CARD FORMATTED" } else { "SD INITIALIZATION FAILED / REINSERT CARD TO RETRY" };
-    let _ = fs::write("/storage-notice", notice);
-    result?;
-    clear_offer();
+    let mut slot = FORMAT.lock().unwrap();
+    if slot.is_none() {
+        *slot = Some(Command::new("/proc/self/exe").arg("--format-sd").arg(disk_name)
+            .arg(sequence.trim()).arg(card_sectors.to_string()).spawn()?);
+    }
     Ok(())
+}
+
+fn formatting() -> io::Result<bool> {
+    let mut slot = FORMAT.lock().unwrap();
+    let Some(child) = slot.as_mut() else { return Ok(false) };
+    let Some(status) = child.try_wait()? else { return Ok(true) };
+    *slot = None;
+    let _ = fs::remove_file(layout::SD_ERASE_PERCENT);
+    let notice = if status.success() { "SD CARD FORMATTED" } else { "SD INITIALIZATION FAILED / REINSERT CARD TO RETRY" };
+    let _ = fs::write("/storage-notice", notice);
+    if !status.success() { return Err(io::Error::other(format!("SD formatter exited with {status}"))); }
+    Ok(false)
+}
+
+pub(super) fn format_from_args() -> io::Result<()> {
+    let mut args = std::env::args().skip(2);
+    let name = args.next().filter(|s| Path::new(s).file_name().is_some_and(|n| n == s.as_str()))
+        .ok_or_else(|| io::Error::other("Missing SD name"))?;
+    let sequence = args.next().ok_or_else(|| io::Error::other("Missing SD sequence"))?;
+    let sectors = args.next().and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other("Missing SD size"))?;
+    let disk = Path::new("/sys/class/block").join(name).canonicalize()?;
+    if !removable_slot(&disk) { return Err(io::Error::other("Card is outside the removable SD slot")); }
+    initialize_card(&disk, &sequence, sectors)
 }
 
 fn initialize_card(disk: &Path, sequence: &str, sectors: u64) -> io::Result<()> {
@@ -227,7 +263,7 @@ fn initialize_card(disk: &Path, sequence: &str, sectors: u64) -> io::Result<()> 
     if !formatter().arg("-V").output()?.status.success() {
         return Err(io::Error::other("SD formatter unavailable"));
     }
-    check_storage_transition()?;
+    check_power_transition()?;
     sd_erase::erase(&file, disk, bytes)?;
     if has_partitions && unsafe { ioctl(file.as_raw_fd(), 0x125f as c_ulong, 0) } != 0 { // BLKRRPART
         return Err(io::Error::last_os_error());
@@ -268,6 +304,7 @@ fn require_unformatted(file: &fs::File) -> io::Result<()> {
 
 impl Library {
     fn discover() -> io::Result<Option<Self>> {
+        if formatting()? { return Ok(None); }
         fs::create_dir_all(CARD)?;
         let mut unsupported = None;
         for source in sd_volumes()? {
@@ -282,7 +319,7 @@ impl Library {
             }
             clear_offer();
             mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 8 | 256)?; // NOEXEC | NOSYMFOLLOW
-            let backing = match public_image() {
+            let backing = match prepare_public_image() {
                 Ok(path) => path,
                 Err(error) => {
                     release_mount(c"/run/mixos-library-card", false)?;
@@ -445,6 +482,9 @@ pub fn serve(session: StorageSession) {
     }
     clear_offer();
     drop(bridge);
+    if shutting_down() {
+        while formatting().unwrap_or(false) { thread::sleep(Duration::from_millis(100)); }
+    }
     // The next session must acquire an unmounted card. If busy, it retries.
     if let Err(error) = release(library.is_some_and(|l| {
         diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq) || !Path::new(&l.source).exists()
