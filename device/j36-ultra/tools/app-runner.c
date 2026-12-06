@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/XWDFile.h>
 #include <arpa/inet.h>
@@ -752,6 +753,54 @@ static int report_x_io_error(Display *display) {
     _exit(125);
 }
 
+// GTK waits for the window manager to acknowledge its EWMH fullscreen request.
+struct browser_wm { Atom state, fullscreen; };
+static struct browser_wm start_browser_wm(Display *d, Window root) {
+    Atom check=XInternAtom(d,"_NET_SUPPORTING_WM_CHECK",False);
+    Window owner=XCreateSimpleWindow(d,root,0,0,1,1,0,0,0);
+    XChangeProperty(d,root,check,XA_WINDOW,32,PropModeReplace,(unsigned char*)&owner,1);
+    XChangeProperty(d,owner,check,XA_WINDOW,32,PropModeReplace,(unsigned char*)&owner,1);
+    XChangeProperty(d,owner,XInternAtom(d,"_NET_WM_NAME",False),XInternAtom(d,"UTF8_STRING",False),
+                    8,PropModeReplace,(const unsigned char*)"MixOS",5);
+    struct browser_wm wm={XInternAtom(d,"_NET_WM_STATE",False),XInternAtom(d,"_NET_WM_STATE_FULLSCREEN",False)};
+    Atom supported[]={check,wm.state,wm.fullscreen};
+    XChangeProperty(d,root,XInternAtom(d,"_NET_SUPPORTED",False),XA_ATOM,32,PropModeReplace,
+                    (unsigned char*)supported,3);
+    XSelectInput(d,root,SubstructureNotifyMask);
+    XSync(d,False);
+    return wm;
+}
+static void browser_wm_events(Display *d, const struct browser_wm *wm) {
+    while (XPending(d)) {
+        XEvent e;
+        XNextEvent(d,&e);
+        if (e.type!=ClientMessage || e.xclient.message_type!=wm->state || e.xclient.format!=32)
+            continue;
+        long *arg=e.xclient.data.l;
+        if ((Atom)arg[1]!=wm->fullscreen && (Atom)arg[2]!=wm->fullscreen) continue;
+        if (arg[0]<0 || arg[0]>2) continue;
+        Window window=e.xclient.window;
+        Atom type;
+        int format;
+        unsigned long n,left;
+        unsigned char *bytes=NULL;
+        if (XGetWindowProperty(d,window,wm->state,0,1024,False,XA_ATOM,&type,&format,&n,&left,&bytes)!=Success)
+            continue;
+        if (!left && (type==None || (type==XA_ATOM && format==32))) {
+            Atom *states=(Atom*)bytes;
+            unsigned long count=0;
+            for (unsigned long i=0;i<n;++i) if(states[i]!=wm->fullscreen) states[count++]=states[i];
+            bool active=count<n, want=arg[0]==1 || (arg[0]==2 && !active);
+            if (want!=active) {
+                if (want) XChangeProperty(d,window,wm->state,XA_ATOM,32,PropModeAppend,(const unsigned char*)&wm->fullscreen,1);
+                else XChangeProperty(d,window,wm->state,XA_ATOM,32,PropModeReplace,bytes,(int)count);
+                XMoveResizeWindow(d,window,0,0,browser_width,keyboard_open?keyboard_top:browser_height);
+            }
+        }
+        if (bytes) XFree(bytes);
+    }
+}
+
 static bool fit_browser_window(Display *display, Window root) {
     Window parent, root_return, *children = NULL, candidate = None;
     unsigned count = 0;
@@ -879,7 +928,7 @@ static bool probe_app_gl(const char *node) {
     unsetenv("LD_PRELOAD");
     return false;
 }
-static bool configure_app_gl(bool browser) {
+static bool configure_app_gl(void) {
     if (access("/usr/bin/mixos-gl-device",X_OK)) return false;
     const char *vendor="/usr/share/glvnd/egl_vendor.d/50_mixos.json";
     if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
@@ -891,7 +940,7 @@ static bool configure_app_gl(bool browser) {
         fprintf(stderr,"Mali X11 presentation unavailable; selecting software rendering\n");
     }
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
-    if (!browser) (void)probe_app_gl("");
+    (void)probe_app_gl("");
     return false;
 }
 static int prepare_browser(void) {
@@ -906,7 +955,9 @@ static int prepare_browser(void) {
     setenv("USER","mixos",1); setenv("LOGNAME","mixos",1);
     if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
         (access("/tmp/home/profile/bookmarks.html",F_OK)<0 && copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0)) return -1;
-    (void)configure_app_gl(true);
+    // Firefox selects its compositor in its GPU process. VirtualGL interposition
+    // also wraps its content, decoder and sandbox helper processes.
+    setenv("NO_AT_BRIDGE","1",1);
     return 0;
 }
 int main(int argc,char **argv) {
@@ -1029,6 +1080,8 @@ int main(int argc,char **argv) {
     XSetErrorHandler(report_x_error);
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
+    struct browser_wm wm={0};
+    if (browser) wm=start_browser_wm(display,root);
     struct scanout scan = {0};
     XImage *overlay = NULL;
     if (open_scanout(&scan,var.xres,var.yres)) {
@@ -1065,7 +1118,7 @@ int main(int argc,char **argv) {
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
-            (void)configure_app_gl(false);
+            (void)configure_app_gl();
             if (library_game) {
                 char *leaf=strrchr(executable,'/');
                 if (leaf) {
@@ -1164,7 +1217,7 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
-        if (browser) update_keyboard(display);
+        if (browser) { browser_wm_events(display,&wm); update_keyboard(display); }
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
         if (browser && monotonic_ms() >= next_window_check) {
@@ -1223,7 +1276,7 @@ int main(int argc,char **argv) {
                 if(browser) {
                     // XGetImage excludes the hardware cursor.
                     for(int y=0;y<15;y++) for(int x=0;x<=y/2;x++) {
-                        if(mx+x<(int)var.xres && my+y<(int)var.yres)
+                        if ((unsigned)(mx+x)<(unsigned)image->width && (unsigned)(my+y)<(unsigned)image->height)
                             XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==14?0x182335:0xffffff);
                     }
                 }

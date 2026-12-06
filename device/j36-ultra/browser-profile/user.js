@@ -20,3 +20,6 @@ user_pref("dom.ipc.processPrelaunch.enabled", false);
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.newtabpage.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("gfx.webrender.software", true);
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("datareporting.policy.firstRunURL", "");
