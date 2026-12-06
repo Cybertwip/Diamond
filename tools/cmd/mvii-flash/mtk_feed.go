@@ -2471,6 +2471,13 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 	extraFlags uint32, sessionLimit uint64,
 	connect func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error)) error {
 
+	// A concurrent build may atomically publish a new image at the same path.
+	// Every transaction and retry in this flash must use the original inode.
+	source, err := os.Open(image)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
 	sessions := planFeedSessions(transferLength, sessionLimit)
 	fmt.Printf("Large image: streaming 0x%x bytes as %d MVIIFlash transactions of up to 0x%x; USB stays connected between transactions.\n",
 		transferLength, len(sessions), sessionLimit)
@@ -2530,15 +2537,15 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			if sessErr == nil {
 				matched := false
 				if cfg.mtkFeedResume {
-					matched, sessErr = client.matchMTKFeedRange(&seq, image, readSize, targetOffset, session, emmcPart, chunkSize)
+					matched, sessErr = client.matchMTKFeedRange(&seq, source, readSize, targetOffset, session, emmcPart, chunkSize)
 				}
 				if sessErr == nil && matched {
 					fmt.Printf("Session %d/%d: existing eMMC range verified, skipping write.\n", i+1, len(sessions))
 				} else if sessErr == nil {
-					sessErr = feedPayloadMTKSerialSession(client, &seq, cfg, image, readSize, targetOffset,
+					sessErr = feedPayloadMTKSerialSession(client, &seq, cfg, source, readSize, targetOffset,
 						session, emmcPart, chunkSize, extraFlags, i+1, len(sessions), final)
 					if sessErr == nil && cfg.mtkFeedResume {
-						matched, sessErr = client.matchMTKFeedRange(&seq, image, readSize, targetOffset, session, emmcPart, chunkSize)
+						matched, sessErr = client.matchMTKFeedRange(&seq, source, readSize, targetOffset, session, emmcPart, chunkSize)
 						if sessErr == nil && !matched {
 							sessErr = fmt.Errorf("session %d readback differs from image", i+1)
 						}
@@ -2590,13 +2597,8 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 // matchMTKFeedRange compares the actual eMMC contents against the same padded
 // file bytes used by the writer. A successful match is safe across process
 // restarts and does not depend on a previous run's progress log.
-func (c *mtkSerialClient) matchMTKFeedRange(seq *uint32, image string, readSize, targetOffset uint64,
+func (c *mtkSerialClient) matchMTKFeedRange(seq *uint32, src io.ReaderAt, readSize, targetOffset uint64,
 	session feedSession, part byte, chunkSize int) (bool, error) {
-	src, err := os.Open(image)
-	if err != nil {
-		return false, err
-	}
-	defer src.Close()
 	// The native payload supports READ responses of at most 64 KiB.
 	chunkSize = min(chunkSize, mtkFeedDefaultChunkSize)
 	buf := make([]byte, chunkSize)
@@ -2626,7 +2628,7 @@ func (c *mtkSerialClient) matchMTKFeedRange(seq *uint32, image string, readSize,
 
 // feedPayloadMTKSerialSession writes one bounded range on an existing payload.
 // The next transaction uses the same connection and sequence counter.
-func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg config, image string,
+func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg config, source *os.File,
 	readSize, targetOffset uint64, session feedSession, emmcPart byte, chunkSize int,
 	extraFlags uint32, index, count int, final bool) error {
 
@@ -2642,7 +2644,7 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 		flags |= extraFlags & mtkFeedFlagEnableBoot1
 		if cfg.mtkFeedReboot {
 			flags |= mtkFeedFlagRebootAfterFlash
-			if isLegacyJ36LKSlotImagePath(cfg, image) {
+			if isLegacyJ36LKSlotImagePath(cfg, source.Name()) {
 				flags |= mtkFeedFlagBootStatus
 			}
 		}
@@ -2663,7 +2665,7 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 	}
 	seq++
 
-	seq, err := client.streamMTKFeedImageRange(image, readSize, segTarget, session.Start, segLen, chunkSize, seq)
+	seq, err := client.streamMTKFeedFileRange(source, readSize, segTarget, session.Start, segLen, chunkSize, seq)
 	if err != nil {
 		return err
 	}
@@ -2679,7 +2681,7 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 
 	if final && cfg.mtkFeedReboot {
 		fmt.Println("Watchdog reset armed; the board reboots into the flashed image now.")
-		if isLegacyJ36LKSlotImagePath(cfg, image) {
+		if isLegacyJ36LKSlotImagePath(cfg, source.Name()) {
 			fmt.Println("Watch the panel: the MVII LK drives the display, then hands back to BROM on its own.")
 			fmt.Println("Next: run  ./flash -device " + cfg.device + " -mtk-read-boot-status  to read this run's fresh MVII telemetry.")
 		}
@@ -3903,12 +3905,11 @@ func (c *mtkSerialClient) streamMTKFeedImageRange(image string, imageSize, targe
 		return seq, err
 	}
 	defer src.Close()
-	if fileOffset < imageSize {
-		if _, err := src.Seek(int64(fileOffset), io.SeekStart); err != nil {
-			return seq, fmt.Errorf("seek image chunk at 0x%x: %w", fileOffset, err)
-		}
-	}
+	return c.streamMTKFeedFileRange(src, imageSize, targetOffset, fileOffset, transferLength, chunkSize, seq)
+}
 
+func (c *mtkSerialClient) streamMTKFeedFileRange(file io.ReaderAt, imageSize, targetOffset, fileOffset, transferLength uint64, chunkSize int, seq uint32) (uint32, error) {
+	src := io.NewSectionReader(file, int64(fileOffset), int64(transferLength))
 	buf := make([]byte, chunkSize)
 	var packed []byte
 	var encoder lz4.Compressor

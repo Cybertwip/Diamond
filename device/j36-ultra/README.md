@@ -12,7 +12,7 @@
    drivers in dependency order. The kernel has built-in MMC/SD support; USB
    initialization errors do not prevent SD dashboard discovery.
 3. PID 1 starts the Dashboard from `/opt/mixos/bin/dashboard` in BOOTIMG. It
-   discovers the private app volume by its MixOS marker, preferring microSD.
+   checks the stock internal ANDROID slot for the matching signed-release runtime.
    The embedded Dashboard can open while the card is absent. The Browser
    launcher and factory profile are in BOOTIMG. Its engine and libraries are
    on the private app volume, which stays accessible in both USB modes.
@@ -220,7 +220,7 @@ require validation.
 
 ## Mali-450 build
 
-`make` and `make mali` build the same `mixos-usb.img` using Mesa 24.3.4
+`make` and `make mali` build the same `mixos-apps.img` using Mesa 24.3.4
 with only the Lima driver, EGL, GBM and GLES2. The build uses the existing
 ARMhf sysroot at `$J36_WORK_DIR/armhf-chroot` (or `J36_ARM_SYSROOT` in the
 Linux build environment). It requires ARMhf libdrm, expat, zlib and libc
@@ -235,7 +235,7 @@ The release always includes the Lima runtime, with framebuffer fallback during G
 ## Deployment
 
 Run the following from the repository root. Use `make` or its compatibility alias `make mali` for the accelerated release. Use artifacts from the same build
-for the boot image and removable media, especially when using Mali kernel modules.
+for the boot image and apps runtime, especially when using Mali kernel modules.
 
 ```sh
 make             # or: make mali
@@ -243,123 +243,15 @@ make tools
 (cd build/stage/j36-ultra/artifacts && shasum -a 256 -c SHA256SUMS)
 ```
 
-### Prepare the USB without flashing it
+### SD library and PC transfer mode
 
-The same procedure works for a microSD card, including its existing ext4
-partition. Use the card reader device shown by `lsblk` (for example
-`/dev/mmcblk0p1` or `/dev/sdb1`).
+The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for Games, Media and Downloads. The Dashboard offers to initialize an unsupported volume. A selects initialization and Y confirms the erase. B keeps existing files. On a partitioned card the prompt names the volume and capacity.
 
-Use an existing writable ext4 partition on a USB pendrive or SD card with sufficient free
-space. The current Rust loader supports ext4; FAT32 and exFAT are not supported.
-If the medium has no ext4 filesystem, use another ext4 volume or back up its
-contents before preparing one separately. No partitioning or formatting is
-needed for an existing ext4 volume.
+Choose PC Mode in the USB attachment dialog to give the computer exclusive access to VIRTUA. The SD is ext4. The PC-readable FAT32 volume lives in `storage/share.img` inside it. Standard mode mounts that volume at `/share`. OTG disks are discovered independently.
 
-On Linux, identify the removable-media partition (for example `/dev/sdb1`) using:
+### Signed release updates
 
-```sh
-lsblk -o NAME,SIZE,FSTYPE,LABEL,MODEL,TRAN,MOUNTPOINTS
-```
-
-Replace `/dev/sdX1` below with the actual USB or SD partition. If it is already
-mounted, use its existing mount point instead of mounting it again. Mount the
-source image read-only and copy its files to the media filesystem:
-
-```sh
-IMAGE=build/package/mixos/mixos-usb.img
-USB=/dev/sdX1
-SRC=/mnt/mixos-source
-DST=/mnt/mixos-usb
-
-sudo mkdir -p "$SRC" "$DST"
-sudo mount -o loop,ro "$IMAGE" "$SRC"
-sudo mount -t ext4 "$USB" "$DST"
-sudo mkdir -p "$DST/games" "$DST/system" "$DST/config" "$DST/storage"
-# Migrate legacy state before activating the new layout; retain any existing destination.
-for pair in 'mixos.settings:config/settings' 'mixos.wifi.conf:config/wifi.conf' 'mixos-share.img:storage/share.img' 'mixos-share.legacy.img:storage/share.legacy.img' 'mixos.expand:storage/expand'; do
-    old=${pair%%:*}
-    new=${pair#*:}
-    if [ -e "$DST/$old" ] && [ ! -e "$DST/$new" ]; then
-        sudo mv "$DST/$old" "$DST/$new"
-    fi
-done
-sudo install -m 644 "$SRC/mixos.marker" "$DST/mixos.marker"
-sudo cp -a "$SRC/system/." "$DST/system/"
-sync
-sudo umount "$DST"
-sudo umount "$SRC"
-```
-
-The root contains `mixos.marker` (with the original version marker), `system/`, `config/`, `storage/` and `games/`. The runtime includes `system/bin/dashboard`, the mixer and audio player, `system/gpu/`, `system/assets/audio/`, drivers and networking. The copy procedure preserves existing games and user state. Add executable statically linked ARMv7 Linux games to the exported FAT share’s `games/` directory.
-
-On macOS, use a Linux machine or Linux VM with access to the physical USB
-drive or SD card, or a compatible writable ext4 driver. macOS does not natively mount
-ext4 read-write. The image contents can also be extracted without mounting
-using `debugfs` from e2fsprogs (`mkdir -p /tmp/mixos-files` followed by
-`debugfs -R 'rdump / /tmp/mixos-files' "$IMAGE"`). Copy the extracted files to
-the ext4 volume, preserving executable permissions and the GPU directory as
-above. No raw image writer is necessary.
-
-### Flash the USB image with automatic expansion
-
-Use a raw image writer to write `mixos-usb.img` to the entire microSD card. This replaces its
-existing contents, so back up any files first. Select the removable disk itself,
-not a partition or the handheld's eMMC.
-
-With the matching `boot.img` installed on the handheld, insert the SD card and power on. The Rust bootstrap detects the image's
-`storage/expand` marker and expands the journaled ext4 filesystem in 256 MiB
-steps to the full capacity of the removable disk. Expansion and public-library
-creation run in a storage worker after the dashboard starts. On microSD, the
-gadget is bound only after the backing volume is complete and synchronized.
-Optional GPU and Wi-Fi probes wait for the storage worker to finish. The SD slot uses polling and a conservative
-25 MHz bus clock during storage recovery.
-The image uses ext4 directly on the disk without a partition table, so no
-partition-table changes or external resizing utility are needed.
-Keep the medium connected and the handheld powered during expansion. After
-completion, the dashboard uses the writable volume for its settings and updates
-the Storage browser automatically. Copy games into the public FAT32 `games/`
-directory using PC transfer mode.
-
-On later boots, the `expanded-v1` marker skips expansion. An `expanding-v1`
-marker resumes from the actual filesystem size. A failed attempt is recorded
-as `resize-failed-v1` and retried automatically. For a USB boot disk, mount the raw ext4 disk in Linux and write `whole-disk-v1`
-followed by a newline to its `storage/expand` file. Existing partitioned media
-and file-copy installations are excluded from automatic expansion. The UART
-log reports elapsed time at base-module readiness and dashboard launch.
-
-### PC transfer mode
-
-Boot the updated `boot.img` with an ext4 microSD dashboard. Standard mode is active by default on fresh installations, with Home available during preparation. Select PC mode in Settings to export the public volume. MixOS
-automatically expands the SD if needed, reserves half of the available ext4
-bytes (rounded down to a sector) for `storage/share.img`, and initializes the
-public directories. The SD-backed PC reader starts enumeration after expansion and FAT initialization finish and MixOS has exclusive access to VIRTUA. The controller restarts USB enumeration after cable removal while the
-backing LUN stays open. MixOS uses the persistent MBR signature for the USB
-serial and adds a signature to older images that lack one. The OTG boost stays
-off in PC mode. Existing
-FAT32 volumes are relabeled VIRTUA in place. No reboot is required after expansion. It uses a 1 MiB-aligned MBR FAT32 partition
-with two FATs, backup boot sector and FSInfo. The backing disk must be at least
-36 MiB and fits within the MBR limit of 2 TiB. The share keeps its capacity on
-later boots. A legacy 64 MiB unpartitioned share is preserved as
-`storage/share.legacy.img` when a new share is created. Copy any needed files from
-that backup separately in Linux.
-
-Connect the PC to an idle OTG port to switch automatically. If an adapter signals host mode while the computer supplies VBUS, the handheld keeps its 5 V output off and displays **Check USB adapter**. MixOS checks for external OTG VBUS between idle scans and confirms a computer when the USB host resets the armed gadget. Selecting Standard with a computer still connected postpones the next
-automatic switch until the cable is unplugged. The Storage card displays
-`PC MODE / CONNECTED` after USB configuration. Copy games to
-`VIRTUA/games`. The gadget reconnects automatically and transient binding
-errors are retried in the background. `config/pc-mode.log` records the latest
-export status and USB link state. Each powered OTG attachment offers **Charge Only**, **PC Mode**, and **Gamepad**. Select PC Mode to export VIRTUA. Eject the volume before unplugging while the host has outstanding writes. Disconnecting returns the handheld to Standard mode. In Standard mode, MixOS mounts the public FAT partition locally
-at `/share`. It contains `games/`, `media/` and `downloads/`. The native ext4
-and internal eMMC stay private.
-
-PC mode requires the dashboard to reside on microSD. It can negotiate high-speed
-USB and uses DMA for full bulk data packets sent to the computer. Standard mode
-starts the OTG host while VIRTUA is being prepared. On a grounded OTG adapter it enables the local 5 V supply after verifying the upstream rail is clear. An externally supplied rail keeps the local boost off. Press Y at the volume list to retry an idle
-port. Storage shows USB detection status and lists the
-public Library and removable FAT, exFAT, NTFS3 and ext4 volumes. Volumes that
-cannot be mounted writable remain available for reading. The boot disk and
-internal eMMC are excluded. USB-only boot is attempted if SD discovery fails.
-The PMIC attempts a synchronous BC1.2 classification of an already attached charger before MUSB loads, with valid input voltage and VBUS sourcing off. Failed comparator reads are treated as unknown and retried within the early probe window, with the charging watchdog serviced between attempts. The data pins are released before the USB controller initializes. Subsequent plug events retain the conservative 450 mA default until safe runtime classification is supported. The stock-derived board policy permits 1500 mA for classified dedicated and charging downstream ports, with voltage-sag feedback and gradual current increases. A 500 mA USB data port retains the 450 mA hardware step. The PMIC charge-current table ends at 1600 mA, independently of the 5000 mA signed-current telemetry range. Unclassified inputs retain the conservative setpoint and report the source rating as unavailable. A charger rated for 1–3 A does not establish the safe charging current of the board. Physical enumeration, source classification and charging still need hardware verification. The public FAT backing file is passed to the mass-storage module before UDC binding, and controller runtime power management is held active during enumeration.
+Follow the [pendrive update and recovery instructions](../../README.md#pendrive-updates-and-recovery) to install from USB or enter the recovery menu with both volume buttons.
 
 ### Wired gamepad and hubs
 
