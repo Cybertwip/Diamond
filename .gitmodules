@@ -1,0 +1,3 @@
+[submodule "apps/openxcloud"]
+	path = apps/openxcloud
+	url = git@github.com:shyim/openxcloud.git

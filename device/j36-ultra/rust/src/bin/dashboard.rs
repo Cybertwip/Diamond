@@ -819,10 +819,14 @@ fn refresh_inputs(devices: &mut Vec<(PathBuf, File)>) {
     }
 }
 
-fn keys(devices: &mut Vec<(PathBuf, File)>, mut pointer: Option<&mut home_scene::Pointer>) -> Vec<u16> {
+fn keys(devices: &mut Vec<(PathBuf, File)>, pointer: Option<&mut home_scene::Pointer>) -> Vec<u16> {
+    read_keys(devices,pointer,None)
+}
+
+fn read_keys(devices:&mut Vec<(PathBuf,File)>, mut pointer:Option<&mut home_scene::Pointer>, mut view:Option<&mut gamepad_view::View>) -> Vec<u16> {
     let mut keys = Vec::new();
     let mut bytes = [0u8;16*32];
-    devices.retain_mut(|(_, file)| {
+    devices.retain_mut(|(path, file)| {
         // ARM32 kernel evdev ABI: 8-byte timeval, type/code, signed value.
         // Bound each descriptor's work even while analog axes are noisy.
         for _ in 0..8 {
@@ -831,6 +835,9 @@ fn keys(devices: &mut Vec<(PathBuf, File)>, mut pointer: Option<&mut home_scene:
                 Ok(n) => {
                     for e in bytes[..n].chunks_exact(16) {
                         let kind = u16::from_ne_bytes([e[8],e[9]]);
+                        if let Some(v)=view.as_deref_mut() {
+                            v.event(path,kind,u16::from_ne_bytes([e[10],e[11]]),i32::from_ne_bytes(e[12..16].try_into().unwrap()),Instant::now());
+                        }
                         if let Some(p) = pointer.as_deref_mut() {
                             p.event(kind,u16::from_ne_bytes([e[10],e[11]]),i32::from_ne_bytes(e[12..16].try_into().unwrap()),&mut keys);
                         }
@@ -1015,6 +1022,8 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
 }
 #[path = "../home_scene.rs"]
 mod home_scene;
+#[path = "../gamepad_view.rs"]
+mod gamepad_view;
 fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: Icon, label: &str, value: &str) {
     let accent = match kind {
         Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Browser => 0x078fe5, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
@@ -2029,6 +2038,7 @@ fn main() -> io::Result<()> {
 
     let mut pad_mode = None;
     let mut pad_controls = false;
+    let mut gip_view = gamepad_view::View::default();
     let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
     let mut mode_pending: Option<&str> = None;
@@ -2319,7 +2329,7 @@ fn main() -> io::Result<()> {
             pc_mode = mode.trim() == "pc";
             let previous = pad_mode;
             pad_mode = match mode.trim() { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
-            if pad_mode != previous { pad_controls = pad_mode.is_some(); }
+            if pad_mode != previous { pad_controls = pad_mode.is_some(); gip_view=gamepad_view::View::default(); }
         }
         let modes = if Path::new("/usb/system/bin/gamepad-usb").is_file() {
             &["standard", "pc", "hid", "gip"][..]
@@ -2352,6 +2362,7 @@ fn main() -> io::Result<()> {
             let pending = "/storage-mode-request.tmp";
             if fs::write(pending, request).and_then(|_| fs::rename(pending, layout::MODE_REQUEST)).is_err() {
                 notice = "STORAGE UNAVAILABLE".into();
+                if pad_mode==Some("gip") {gip_view=gamepad_view::View::default();}
             }
         }
         if let Some(socket) = &debug_launcher {
@@ -2629,6 +2640,7 @@ fn main() -> io::Result<()> {
         }
         let foreground = child.is_some() && !standby && !power_menu && paused.is_none();
         power_policy.update(foreground, standby, !boot_complete, child.as_ref().map(|app| app.id()));
+        if standby || power_menu { gip_view.cancel_hold(); }
         if standby {
             if last_scan.elapsed() >= Duration::from_secs(3) {
                 refresh_inputs(&mut devices);
@@ -2736,9 +2748,15 @@ fn main() -> io::Result<()> {
         }
         let point_home = home && browsing.is_none() && child.is_none() && !settings_open && !setup_required
             && !wifi.active() && !power_menu && recent_selection.is_none() && pairing.is_none();
-        for key in keys(&mut devices,point_home.then_some(&mut home_pointer)) {
+        let gip = pad_controls && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
+        if gip { gip_view.discover(frame,&devices); }
+        let pressed=read_keys(&mut devices,point_home.then_some(&mut home_pointer),gip.then_some(&mut gip_view));
+        if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
+            mode_pending=Some("pc");
+        }
+        for key in pressed {
             if pad_controls && !standby && !power_menu && exit_pending.is_none() {
-                if matches!(key,0x13c|88) {
+                if !gip && matches!(key,0x13c|88) {
                     pad_controls = false;
                     settings_open = true;
                     setting_row = 5;
@@ -3002,7 +3020,7 @@ fn main() -> io::Result<()> {
                     },
                     28|0x130|0x133 => {
                         let up = key != 0x133;
-                        if !up && !matches!(setting_row, 0|3) { continue; }
+                        if !up && !matches!(setting_row, 0|3|5) { continue; }
                         match setting_row {
                             1 => { settings.show_hidden = !settings.show_hidden; changed = true; }
                             0 => { settings.volume = if up {(settings.volume+1).min(6)} else {settings.volume.saturating_sub(1)}; settings.muted = settings.volume == 0; changed = true; }
@@ -3211,10 +3229,14 @@ fn main() -> io::Result<()> {
         screen.rect(24,35,w-48,1,0x383838);
         if pad_controls {
             screen.text(24,49,mode_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
-            if let Ok(state) = fs::read_to_string("/run/j36/gamepad-status") {
-                screen.text(24,96,state.trim(),2,0xffffff);
+            if pad_mode==Some("gip") {
+                gip_view.draw(&mut screen,&home_meshes[0],Instant::now());
+            } else {
+                if let Ok(state) = fs::read_to_string("/run/j36/gamepad-status") {
+                    screen.text(24,96,state.trim(),2,0xffffff);
+                }
+                button_hints(&mut screen,24,h-45,w-48,&[("MENU","SETTINGS")]);
             }
-            button_hints(&mut screen,24,h-45,w-48,&[("MENU","SETTINGS")]);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             screen.present()?;
             thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));

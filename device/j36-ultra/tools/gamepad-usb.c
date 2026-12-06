@@ -175,8 +175,11 @@ static int serve(bool gip,int control,int in,int out,int pad) {
     bool dropped=false;
     if(sample(pad,&state,ranges))return -1;
     while(!stopping){
-        struct pollfd fds[]={{pad,POLLIN,0},{control,POLLIN,0},{enabled?out:-1,POLLIN,0}};
-        int rc=poll(fds,3,16);
+        // Finish publishing a complete input frame before consuming another.
+        // hidg can return EAGAIN until the previous interrupt IN completes.
+        bool pending=dirty && enabled && (!gip || powered);
+        struct pollfd fds[]={{pending?-1:pad,POLLIN,0},{control,POLLIN,0},{enabled?out:-1,POLLIN,0}};
+        int rc=poll(fds,3,pending?1:16);
         if(rc<0){if(errno==EINTR)continue;return -1;}
         if(fds[0].revents&(POLLHUP|POLLERR))return -1;
         if(fds[0].revents&POLLIN){
@@ -215,7 +218,8 @@ static int serve(bool gip,int control,int in,int out,int pad) {
         else {hid_report(&state,report);n=15;}
         ssize_t sent=write(in,report,n);
         if(sent==(ssize_t)n){seq++;dirty=false;last=now;}
-        else if(sent<0 && errno!=EAGAIN && errno!=EINTR && errno!=ESHUTDOWN && errno!=ENODEV)return -1;
+        else if(sent<0 && (errno==ESHUTDOWN || errno==ENODEV)) {dirty=false;last=now;}
+        else if(sent<0 && errno!=EAGAIN && errno!=EINTR)return -1;
     }
     return 0;
 }

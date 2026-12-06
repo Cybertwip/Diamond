@@ -364,7 +364,7 @@ The PMIC attempts a synchronous BC1.2 classification of an already attached char
 
 ### Wired gamepad and hubs
 
-In **Settings → USB Mode**, select **Gamepad (HID)** for a standard USB controller or **Gamepad (GIP)** for Power Engine’s wired Xbox protocol backend. Connect the handheld’s OTG port to the computer with a USB data cable. The handheld displays the connection state and sends its buttons, D-pad, triggers and both sticks. Press **MENU** to return to USB settings.
+In **Settings → USB Mode**, select **Gamepad (HID)** for a standard USB controller or **Gamepad (GIP)** for Power Engine’s wired Xbox protocol backend. Connect the handheld’s OTG port to the computer with a USB data cable. The handheld displays the connection state and sends its buttons, D-pad, triggers and both sticks. In GIP mode, tap **MENU** to switch between the front view and the live input test. Hold **MENU** continuously for five seconds to return to PC mode. In HID mode, press **MENU** to open USB settings.
 
 Use **Standard mode** when the handheld is hosting a hub. Storage reports the hub as soon as it enumerates and lists mounted downstream drives. Linux handles compatible controllers on the downstream ports. HDMI mirroring through a USB graphics adapter requires a chipset supported by the bundled Linux `udl` driver. USB-C hubs that route DisplayPort Alt Mode require a DisplayPort source in the handheld hardware.
 

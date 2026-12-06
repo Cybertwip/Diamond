@@ -188,7 +188,7 @@ impl Model {
         m
     }
 
-    fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
+    pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
         let (s,c)=(angle-0.28).sin_cos();
         let rotate=|[x,y,z]:Point| {
             let (x,z)=(c*x+s*z,c*z-s*x);

@@ -36,6 +36,18 @@ def transfer(fd, endpoint, data):
     return usbio(fd, 0xc0005502 | ctypes.sizeof(request) << 16, request)
 
 
+def control_in(fd, kind, request, value, index):
+    class Setup(ctypes.Structure):
+        _fields_ = [("kind", ctypes.c_uint8), ("request", ctypes.c_uint8),
+                    ("value", ctypes.c_uint16), ("index", ctypes.c_uint16),
+                    ("length", ctypes.c_uint16), ("timeout", ctypes.c_uint),
+                    ("data", ctypes.c_void_p)]
+    buf = ctypes.create_string_buffer(64)
+    setup = Setup(kind, request, value, index, len(buf), 2000, ctypes.addressof(buf))
+    length = usbio(fd, 0xc0005500 | ctypes.sizeof(setup) << 16, setup)
+    return buf.raw[:length]
+
+
 def usbio(fd, request, arg):
     libc = ctypes.CDLL(None, use_errno=True)
     rc = libc.ioctl(fd.fileno(), ctypes.c_ulong(request), ctypes.byref(arg))
@@ -77,6 +89,10 @@ class Controller(unittest.TestCase):
                 iface, = device.glob("*:*")
                 self.assertEqual((iface / "bInterfaceSubClass").read_text().strip(),"47")
                 usbio(fd, 0x8004550f, ctypes.c_uint(0))  # USBDEVFS_CLAIMINTERFACE
+                ms = control_in(fd, 0x80, 6, 0x03ee, 0)
+                self.assertEqual(ms[2:16], "MSFT100".encode("utf-16-le"))
+                compat = control_in(fd, 0xc0, ms[16], 0, 4)
+                self.assertEqual(compat[18:26], b"WINUSB\0\0")
                 msg = ctypes.create_string_buffer(64)
                 self.assertEqual(transfer(fd, 0x81, msg), 18)
                 self.assertEqual(msg.raw[0], 2)
