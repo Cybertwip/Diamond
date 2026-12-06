@@ -301,7 +301,9 @@ fn removable_storage(
         thread::sleep(Duration::from_millis(500));
     }
     let _ = fs::remove_file("/usb-host-error");
-    if probing_upstream {
+    // PC mode can insert the prepared disk into this same empty reader.
+    // Keeping the UDC up also preserves physical attachment during slow SD I/O.
+    if probing_upstream && !fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="pc") {
         if let Err(error) = stop_gadget() { eprintln!("MixOS: release discovery reader: {error}"); }
     }
     let _ = fs::remove_file(mixos_j36::USB_HOST_STATUS);
@@ -1552,7 +1554,7 @@ fn arm_discovery_reader() -> io::Result<()> {
     if usb_host_requested()? { return Err(io::Error::other("OTG role changed during discovery")); }
     if active_gadget().is_none() {
         load_modules_with_gadget("/gadget-modules", false, true,
-            Some("removable=1 ro=1 luns=1 stall=0 iProduct=Virtua"))?;
+            Some("removable=1 ro=0 luns=1 stall=0 iProduct=VIRTUA"))?;
     }
     reprobe_otg_gadget()
 }
