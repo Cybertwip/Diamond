@@ -56,6 +56,7 @@ static int snapshot(const char *command, int app_storage)
     }
     if (!strcmp(command, "kernel")) return klogctl(3, reply, LIMIT); // read without clearing
     if (!strcmp(command, "browser")) return log_tail("/usb/config/browser.log");
+    if (!strcmp(command, "xbox")) return log_tail("/usb/config/xbox.log");
     if (!strcmp(command, "media")) return log_tail("/usb/config/media.log");
     if (!strcmp(command, "dashboard-crash")) return log_tail("/usb/config/dashboard-crash.log");
     if (!strcmp(command, "init-crash")) {

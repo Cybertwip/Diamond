@@ -2753,7 +2753,11 @@ fn main() -> io::Result<()> {
                         Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; continue; }
                     }
                     command.env("LD_LIBRARY_PATH", "/usb/system/apps/lib/arm-linux-gnueabihf");
-                    let log = if browser_running { "/usb/config/browser.log" } else { "/usb/config/media.log" };
+                    let log = match args.first().and_then(|arg| arg.to_str()) {
+                        Some("browser") => "/usb/config/browser.log",
+                        Some("xbox") => "/usb/config/xbox.log",
+                        _ => "/usb/config/media.log",
+                    };
                     if debug_output.is_some() {
                         command.stdout(Stdio::piped()).stderr(Stdio::piped());
                     } else if let Ok(file) = OpenOptions::new().create(true).append(true).open(log) {
@@ -2928,7 +2932,8 @@ fn main() -> io::Result<()> {
                     notice = if status.success() || app_exiting.is_some() { String::new() }
                     else if browser_running { eprintln!("MixOS: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
                     else { eprintln!("MixOS: application exited: {status}"); "APPLICATION EXITED".into() };
-                    let retry = browser_running && app_exiting.is_none() && !status.success() && !browser_start_retried
+                    let retry = browser_running && app_control.as_ref().is_some_and(|c| c.ready)
+                        && app_exiting.is_none() && !status.success() && !browser_start_retried
                         && !standby && !power_menu && paused.is_none() && exit_pending.is_none();
                     if retry {
                         browser_start_retried = true;

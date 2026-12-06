@@ -21,7 +21,7 @@ import zlib
 
 PRODUCT = "MixOS-Debug"
 PRODUCT_NAMES = (PRODUCT, "MixOS_Debug")
-COMMANDS = ("devices", "status", "usb", "power", "kernel", "last-kernel", "dashboard-crash", "init-crash", "pc-log", "browser", "media")
+COMMANDS = ("devices", "status", "usb", "power", "kernel", "last-kernel", "dashboard-crash", "init-crash", "pc-log", "browser", "xbox", "media")
 
 
 def ports():
