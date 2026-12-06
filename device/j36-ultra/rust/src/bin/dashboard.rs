@@ -504,7 +504,7 @@ struct FileBrowser {
     root: PathBuf,
     directory: PathBuf,
     parents: Vec<PathBuf>,
-    volume_mount: Option<(PathBuf, u64)>,
+    volume_mount: Option<(PathBuf, u64, Option<u64>)>,
     entries: BrowserEntries,
     volume_labels: std::collections::HashMap<PathBuf,String>,
     selected: usize,
@@ -534,16 +534,19 @@ impl FileBrowser {
         }
     }
     fn refresh(&mut self) {
-        // The kernel mount ID changes even when a replacement stick gets the same sdX name.
-        // Reading mountinfo also works while outstanding file I/O is unwinding on unplug.
+        // Linux can reuse both a mount ID and an sdX name. The disk sequence identifies
+        // this insertion. Both observations work while file I/O is unwinding on unplug.
         if let Some(volume) = library::removable_root(&self.directory) {
             if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
-                let id = mounts.lines().find_map(|line| {
+                let mounted = mounts.lines().find_map(|line| {
                     let mut fields = line.split_whitespace();
                     let id = fields.next()?.parse::<u64>().ok()?;
-                    (Path::new(fields.nth(3)?) == volume).then_some(id)
+                    let device = fields.nth(1)?;
+                    if Path::new(fields.nth(1)?) != volume { return None; }
+                    let sequence = library::disk_sequence(&Path::new("/sys/dev/block").join(device));
+                    Some((volume.clone(), id, sequence))
                 });
-                if id.is_none() || self.volume_mount.as_ref().is_some_and(|(old, n)| old == &volume && Some(*n) != id) {
+                if mounted.is_none() || self.volume_mount.as_ref().is_some_and(|old| old.0 == volume && Some(old) != mounted.as_ref()) {
                     self.directory = self.root.clone();
                     self.parents.clear();
                     self.entries.clear();
@@ -553,7 +556,7 @@ impl FileBrowser {
                     self.menu = None;
                     self.scan = None;
                     self.volume_mount = None;
-                } else { self.volume_mount = id.map(|id| (volume, id)); }
+                } else { self.volume_mount = mounted; }
             }
         } else { self.volume_mount = None; }
         if self.scan.is_some() || self.menu.is_some() { return; }

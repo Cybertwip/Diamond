@@ -99,7 +99,7 @@ impl RemovableDisk {
             .is_ok_and(|s| matches!(s.trim(), "offline" | "transport-offline" | "cancel" | "deleted")) {
             return None;
         }
-        let sequence = fs::read_to_string(whole.join("diskseq")).ok()?.trim().parse().ok()?;
+        let sequence = mixos_j36::library::disk_sequence(&path)?;
         Some(Self { path, sequence })
     }
 

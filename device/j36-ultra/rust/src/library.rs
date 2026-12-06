@@ -7,6 +7,11 @@ pub const MEDIA: &str = "/share/media";
 pub const DOWNLOADS: &str = "/share/downloads";
 pub type Entries = Vec<(PathBuf, bool)>;
 
+pub fn disk_sequence(sysfs_node: &Path) -> Option<u64> {
+    let sequence = if sysfs_node.join("partition").exists() { "../diskseq" } else { "diskseq" };
+    fs::read_to_string(sysfs_node.join(sequence)).ok()?.trim().parse().ok()
+}
+
 pub fn image_available() -> bool {
     !Path::new("/storage-cancel").exists() && !Path::new("/storage-local").exists()
         && Path::new(layout::share_image()).is_file()
