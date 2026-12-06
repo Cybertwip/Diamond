@@ -41,8 +41,12 @@ ln -sfn "$dev/usr/lib/$arch" "$FFMPEG_DIR/lib"
 export CARGO_TARGET_DIR="$cache/target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$arch-gcc"
 export CC_armv7_unknown_linux_gnueabihf="$arch-gcc" CXX_armv7_unknown_linux_gnueabihf="$arch-g++" AR_armv7_unknown_linux_gnueabihf="$arch-ar"
+export CFLAGS_armv7_unknown_linux_gnueabihf="-mcpu=cortex-a7 -mfpu=neon-vfpv4"
+export CXXFLAGS_armv7_unknown_linux_gnueabihf="$CFLAGS_armv7_unknown_linux_gnueabihf"
 export PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf="$dev"
 export PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf="$dev/usr/lib/$arch/pkgconfig:$dev/usr/share/pkgconfig"
-export BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf="--target=$arch --sysroot=$dev -I$dev/usr/include/$arch"
+# The crate's private Vulkan shim assumes 64-bit pointers. Include the
+# target SDK's vulkan.h first so its include guard covers the shim as well.
+export BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf="--target=$arch --sysroot=$dev -I$dev/usr/include/$arch -include $dev/usr/include/vulkan/vulkan.h"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C link-arg=--sysroot=$dev -L native=$dev/usr/lib/$arch -C link-arg=-Wl,-rpath-link,$dev/usr/lib/$arch"
 cargo +"$toolchain" build --locked --release --target "$target" -p xcloud-app --bin openxcloud --no-default-features --features ffmpeg -j "${J36_JOBS:-4}"
