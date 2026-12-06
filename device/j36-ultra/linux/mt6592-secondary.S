@@ -10,11 +10,9 @@ ENTRY(mt6592_secondary_startup)
 	 * maintenance before Linux uses page tables or per-CPU stacks. */
 	mrc	p15, 0, r0, c1, c0, 1
 	bic	r0, r0, #(1 << 15)	@ ACTLR.DDVM
+	dsb	sy
 	mcr	p15, 0, r0, c1, c0, 1
 	isb
-	mrc	p15, 0, r0, c1, c0, 1
-	tst	r0, #(1 << 15)
-	bne	3f
 	mrc	p15, 0, r0, c0, c0, 5	@ MPIDR.Aff1
 	tst	r0, #0xff00
 	beq	2f
@@ -38,14 +36,10 @@ ENTRY(mt6592_secondary_startup)
 	mov	r3, #0x100000
 1:	ldr	r0, [r2]
 	tst	r0, #1
-	beq	4f
+	beq	2f
 	subs	r3, r3, #1
 	bne	1b
 	b	3f
-4:	ldr	r0, [r1]
-	and	r0, r0, #3
-	cmp	r0, #3
-	bne	3f
 2:	dsb	sy
 	isb
 	b	secondary_startup_arm

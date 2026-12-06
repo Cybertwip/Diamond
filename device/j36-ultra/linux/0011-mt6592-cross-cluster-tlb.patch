@@ -1,0 +1,112 @@
+Subject: [PATCH] ARM: use synchronous TLB shootdowns on MT6592
+
+An mmap replacement on CPU0 left CPU4 reading the retired page on the J36.
+The same test within MP0 and within MP1 passed. Select the existing ARM
+IPI implementation before secondary CPUs can run userspace.
+
+---
+diff --git a/arch/arm/kernel/smp_tlb.c b/arch/arm/kernel/smp_tlb.c
+--- a/arch/arm/kernel/smp_tlb.c
++++ b/arch/arm/kernel/smp_tlb.c
+@@ -4,6 +4,8 @@
+  *
+  *  Copyright (C) 2002 ARM Limited, All Rights Reserved.
+  */
++#include <linux/init.h>
++#include <linux/of.h>
+ #include <linux/preempt.h>
+ #include <linux/smp.h>
+ #include <linux/uaccess.h>
+@@ -17,6 +19,29 @@
+ /*
+  * TLB operations
+  */
++/*
++ * On the MT6592 each Cortex-A7 cluster reports inner-shareable TLB broadcast,
++ * but another cluster can retain a mapping after the issuing CPU returns.
++ * Use the ARM synchronous IPI path for all translation changes, including
++ * kernel mappings. User updates already use the address space's CPU mask.
++ */
++static bool mt6592_tlb_ipi __ro_after_init;
++
++static int __init mt6592_init_tlb_broadcast(void)
++{
++	if (of_machine_is_compatible("mediatek,mt6592")) {
++		mt6592_tlb_ipi = true;
++		pr_info("mt6592-smp: synchronous cross-CPU TLB invalidation enabled\n");
++	}
++	return 0;
++}
++early_initcall(mt6592_init_tlb_broadcast);
++
++static inline bool needs_tlb_ipi(void)
++{
++	return mt6592_tlb_ipi || tlb_ops_need_broadcast();
++}
++
+ struct tlb_args {
+ 	struct vm_area_struct *ta_vma;
+ 	unsigned long ta_start;
+@@ -177,7 +202,7 @@
+ 
+ void flush_tlb_all(void)
+ {
+-	if (tlb_ops_need_broadcast())
++	if (needs_tlb_ipi())
+ 		on_each_cpu(ipi_flush_tlb_all, NULL, 1);
+ 	else
+ 		__flush_tlb_all();
+@@ -186,7 +211,7 @@
+ 
+ void flush_tlb_mm(struct mm_struct *mm)
+ {
+-	if (tlb_ops_need_broadcast())
++	if (needs_tlb_ipi())
+ 		on_each_cpu_mask(mm_cpumask(mm), ipi_flush_tlb_mm, mm, 1);
+ 	else
+ 		__flush_tlb_mm(mm);
+@@ -195,7 +220,7 @@
+ 
+ void flush_tlb_page(struct vm_area_struct *vma, unsigned long uaddr)
+ {
+-	if (tlb_ops_need_broadcast()) {
++	if (needs_tlb_ipi()) {
+ 		struct tlb_args ta;
+ 		ta.ta_vma = vma;
+ 		ta.ta_start = uaddr;
+@@ -208,7 +233,7 @@
+ 
+ void flush_tlb_kernel_page(unsigned long kaddr)
+ {
+-	if (tlb_ops_need_broadcast()) {
++	if (needs_tlb_ipi()) {
+ 		struct tlb_args ta;
+ 		ta.ta_start = kaddr;
+ 		on_each_cpu(ipi_flush_tlb_kernel_page, &ta, 1);
+@@ -220,7 +245,7 @@
+ void flush_tlb_range(struct vm_area_struct *vma,
+                      unsigned long start, unsigned long end)
+ {
+-	if (tlb_ops_need_broadcast()) {
++	if (needs_tlb_ipi()) {
+ 		struct tlb_args ta;
+ 		ta.ta_vma = vma;
+ 		ta.ta_start = start;
+@@ -234,7 +259,7 @@
+ 
+ void flush_tlb_kernel_range(unsigned long start, unsigned long end)
+ {
+-	if (tlb_ops_need_broadcast()) {
++	if (needs_tlb_ipi()) {
+ 		struct tlb_args ta;
+ 		ta.ta_start = start;
+ 		ta.ta_end = end;
+@@ -246,7 +271,7 @@
+ 
+ void flush_bp_all(void)
+ {
+-	if (tlb_ops_need_broadcast())
++	if (needs_tlb_ipi())
+ 		on_each_cpu(ipi_flush_bp_all, NULL, 1);
+ 	else
+ 		__flush_bp_all();

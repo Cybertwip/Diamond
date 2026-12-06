@@ -111,7 +111,7 @@ diff --git a/arch/arm/mach-mediatek/platsmp.c b/arch/arm/mach-mediatek/platsmp.c
  }
  
  static void __init mtk_tz_smp_prepare_cpus(unsigned int max_cpus)
-@@ -141,3 +177,307 @@
+@@ -141,3 +177,302 @@
  	.smp_boot_secondary = mtk_boot_secondary,
  };
  CPU_METHOD_OF_DECLARE(mt6589_smp, "mediatek,mt6589-smp", &mt6589_smp_ops);
@@ -306,17 +306,14 @@ diff --git a/arch/arm/mach-mediatek/platsmp.c b/arch/arm/mach-mediatek/platsmp.c
 +				  void __iomem *cci, u32 snoop_ctrl)
 +{
 +	const u32 enable = MT6592_CCI400_SNOOP_REQ | MT6592_CCI400_DVM_MSG_REQ;
-+	int ret;
 +
 +	mt6592_rmw(mcucfg, axi_config, 0, MT6592_ACINACTM);
 +	if (readl(mcucfg + axi_config) & MT6592_ACINACTM)
 +		return -EIO;
 +	writel(readl(cci + snoop_ctrl) | enable, cci + snoop_ctrl);
-+	ret = mt6592_poll(cci, MT6592_CCI400_STATUS,
-+			  MT6592_CCI400_CHANGE_PENDING, 0, "the CCI-400");
-+	if (ret)
-+		return ret;
-+	return (readl(cci + snoop_ctrl) & enable) == enable ? 0 : -EIO;
++	dsb(sy);
++	return mt6592_poll(cci, MT6592_CCI400_STATUS,
++			   MT6592_CCI400_CHANGE_PENDING, 0, "the CCI-400");
 +}
 +
 +static bool mt6592_mp0_ready;
@@ -335,10 +332,8 @@ diff --git a/arch/arm/mach-mediatek/platsmp.c b/arch/arm/mach-mediatek/platsmp.c
 +	asm volatile("mcr p15, 0, %0, c1, c0, 1" :: "r" (actlr) : "memory");
 +	isb();
 +	asm volatile("mrc p15, 0, %0, c1, c0, 1" : "=r" (actlr));
-+	if ((actlr & (BIT(15) | BIT(6))) != BIT(6)) {
-+		pr_err("mt6592-smp: boot CPU cannot participate in DVM (ACTLR=%#x)\n", actlr);
-+		return;
-+	}
++	if (actlr & BIT(15))
++		pr_info("mt6592-smp: boot CPU retains DDVM, using TLB IPIs\n");
 +
 +	__mtk_smp_prepare_cpus(max_cpus, 0);
 +	if (!mtk_smp_base)
