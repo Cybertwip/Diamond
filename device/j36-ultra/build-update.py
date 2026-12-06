@@ -23,14 +23,17 @@ def inode(next_node, kind, child, size, name):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("package", type=Path)
+    p.add_argument("destination", type=Path)
+    p.add_argument("artifacts", type=Path)
+    p.add_argument("loader", type=Path)
+    p.add_argument("payload", type=Path)
     args = p.parse_args()
-    root = args.package
-    images = [root / "mixos/mixos-apps.img", root / "j36-ultra/boot.img"]
+    root = args.artifacts
+    images = [root / "mixos-apps.img", root / "boot.img"]
     apps, boot = (f.stat().st_size for f in images)
     if apps != 1200 << 20 or not 0 < boot <= 9 << 20 or boot % 512:
         raise ValueError("Invalid J36 image geometry")
-    version = (root / "j36-ultra/firmware-version.txt").read_text().split()[-1].encode()
+    version = (root / "firmware-version.txt").read_text().split()[-1].encode()
     if len(version) != 17:
         raise ValueError("Invalid firmware version")
     openssl = os.environ.get("OPENSSL") or next((x for x in
@@ -40,8 +43,8 @@ def main():
     public = subprocess.check_output([openssl, "pkey", "-in", key, "-pubout"])
     if public.strip() != (BOARD / "resources/update-public.pem").read_bytes().strip():
         raise ValueError("Signing key does not match the verifier in BOOTIMG")
-    dest = root / "update"
-    dest.mkdir(exist_ok=True)
+    dest = args.destination
+    dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         tmp = Path(tmp)
         rom = tmp / "update.ctw"
@@ -77,10 +80,16 @@ def main():
             out.write(sig)
             out.flush()
             os.fsync(out.fileno())
-        for image in images:
-            os.link(image, tmp / image.name)
-            os.replace(tmp / image.name, dest / image.name)
-        os.replace(rom, dest / rom.name)
+        outputs = [*images, args.loader, args.payload, root / "firmware-version.txt"]
+        for source in outputs:
+            shutil.copy2(source, tmp / source.name)
+        names = [source.name for source in outputs] + ["update.ctw"]
+        with (tmp / "SHA256SUMS").open("w") as checks:
+            for name in names:
+                with (tmp / name).open("rb") as f:
+                    checks.write(f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {name}\n")
+        for name in names + ["SHA256SUMS"]:
+            os.replace(tmp / name, dest / name)
     print("Signed USB update:", dest / "update.ctw")
 
 

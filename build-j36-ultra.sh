@@ -57,34 +57,12 @@ else
 fi
 
 package="${J36_PACKAGE_DIR:-build/package}"
-mkdir -p "$package"/j36-ultra "$package"/mixos "$package"/tools
+mkdir -p "$package"/tools
 mkdir -p "$package/examples/usb-debug"
 install -m 755 "$artifacts/debug-hello" "$package/examples/usb-debug/hello"
 cp device/j36-ultra/examples/usb-debug/{message.txt,expected-result.txt} "$package/examples/usb-debug/"
 install -m 755 tools/mixos-debug.py "$package"/tools/mixos-debug
 install -m 755 tools/mixos-media.py "$package"/tools/mixos-media
-cp "$work/release-lk/mixos-lk.img" "$package"/j36-ultra/mixos-lk.img.new
-cp "$artifacts/boot.img" "$package"/j36-ultra/boot.img.new
-cp "$artifacts/mixos-apps.img" "$package"/mixos/mixos-apps.img.new
-install -m 644 "$artifacts/firmware-version.txt" "$package/j36-ultra/firmware-version.txt.new"
-mv "$package"/j36-ultra/mixos-lk.img.new "$package"/j36-ultra/mixos-lk.img
-mv "$package"/j36-ultra/boot.img.new "$package"/j36-ultra/boot.img
-mv "$package"/mixos/mixos-apps.img.new "$package"/mixos/mixos-apps.img
-mv "$package/j36-ultra/firmware-version.txt.new" "$package/j36-ultra/firmware-version.txt"
-
-# Retire the former SD runtime from incremental builds after publication succeeds.
-for obsolete in "$package/mixos/mixos-usb.img" "$artifacts/mixos-usb.img"; do
-    if [[ -f "$obsolete" ]]; then
-        archive_dir=$(mktemp -d "$work/previous-sd-image.XXXXXX")
-        mv "$obsolete" "$archive_dir/"
-    fi
-done
-
-# Preserve old builds and recovery images outside the release tree.
-if [[ -d build/j36-ultra && "$artifacts" != "$PWD/build/j36-ultra/artifacts" ]]; then
-    legacy="$(mktemp -d build/stage/legacy-j36-ultra.XXXXXX)"
-    mv build/j36-ultra "$legacy/"
-fi
+python3 device/j36-ultra/build-update.py "$package/update" "$artifacts" \
+    "$work/release-lk/mixos-lk.img" tools/boot/MVIIFlash.bin
 cat "$artifacts/firmware-version.txt"
-printf 'Release: %s\n' "$package"/j36-ultra/mixos-lk.img "$package"/j36-ultra/boot.img "$package"/mixos/mixos-apps.img
-python3 device/j36-ultra/build-update.py "$package"

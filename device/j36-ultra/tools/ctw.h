@@ -44,7 +44,7 @@ static int authenticate(struct update *u) {
     u->bytes = ctw_u32(head+8);
     if (u->bytes < APPS_BYTES || u->bytes > APPS_BYTES + BOOT_LIMIT + 1024 ||
         st.st_size < u->bytes + MANIFEST_BASE + 64 ||
-        st.st_size > u->bytes + sizeof u->manifest + 64) return -1;
+        st.st_size > (off_t)(u->bytes + sizeof u->manifest + 64)) return -1;
     u->manifest_size = st.st_size - u->bytes - 64;
     unsigned char *m = u->manifest;
     if (exact_io(u->fd,m,u->manifest_size,u->bytes,0) ||

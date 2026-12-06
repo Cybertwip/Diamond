@@ -41,8 +41,9 @@ int main(int argc, char **argv) {
     return 0;
 }
 ''')
+        subprocess.run([sys.executable, BOARD / "update-key-header.py", src.with_name("update-key.h")], check=True)
         cls.gadget = src.with_name("gadget")
-        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-I", str(BOARD / "tools"),
+        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-I", cls.build.name, "-I", str(BOARD / "tools"),
                         str(src), "-l:libsodium.so.23", "-o", str(cls.gadget)], check=True)
 
     @classmethod

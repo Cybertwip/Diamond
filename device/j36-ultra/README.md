@@ -72,7 +72,7 @@ LK_DISPLAY_TEST=1 make lk
 LK_PANEL=nv3051f make lk
 ```
 
-The release loader is `build/package/j36-ultra/mixos-lk.img`. Optional diagnostic loaders, including `mixos-lk-headless.img`, are in `build/stage/j36-ultra/diagnostics/`. The display-only test produces
+The release loader is `build/package/update/mixos-lk.img`. Optional diagnostic loaders, including `mixos-lk-headless.img`, are in `build/stage/j36-ultra/diagnostics/`. The display-only test produces
 `mixos-lk-display-test.img`; the legacy alternate produces
 `mixos-lk-nv3051f.img` and `mixos-lk-nv3051f-display-test.img`.
 The power test produces `mixos-lk-power-test.img`. It stays in LK with the
@@ -158,12 +158,12 @@ stages the loader and checks every byte of the written image:
 ```sh
 UBOOT_OFFSET=0x1d40000 # Set only after confirming the live UBOOT address.
 UBOOT_SIZE=0x200000  # Set to the verified live partition size.
-IMAGE=build/package/j36-ultra/mixos-lk.img
+IMAGE=build/package/update/mixos-lk.img
 build/package/tools/mvii-flash read -root tools -device auto \
     -address "$UBOOT_OFFSET" -length "$UBOOT_SIZE" -output original-uboot.img
 # Verify the backup and BOOTIMG before continuing. Reconnect in download mode.
 build/package/tools/mvii-flash -backend mtk-serial -device auto \
-    -image "$IMAGE" -mtk-feed-payload tools/boot/MVIIFlash.bin \
+    -image "$IMAGE" -mtk-feed-payload build/package/update/MVIIFlash.bin \
     -mtk-feed-part user -mtk-feed-reuse -raw-offset "$UBOOT_OFFSET" \
     -raw-length minimal -mtk-feed-reboot=false
 build/package/tools/mvii-flash read -root tools -device auto -reuse \
@@ -196,7 +196,7 @@ build/package/tools/mvii-flash read -root tools -device auto \
 # Following an interrupted read with a partial file:
 build/package/tools/mvii-flash read -root tools -device auto \
     -address 0x1f40000 -length 0x7fc800 -output boot-readback.img -resume
-cmp boot-readback.img build/package/j36-ultra/boot.img
+cmp boot-readback.img build/package/update/boot.img
 ```
 
 The resume operation checks samples from both ends of the saved prefix. It
@@ -230,7 +230,7 @@ build dependencies and the small runtime ELF closure. Its root filesystem is
 never copied to the media image. Kernel-only builds do not require
 these Mesa dependencies.
 
-The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes only the LK and boot image in `build/package/j36-ultra/` and the media image in `build/package/mixos/`. The J36 has two four-core clusters. Release firmware starts both clusters in sequence once PMIC telemetry permits. `J36_APP_SMP=mp0` selects a four-core diagnostic build. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
+The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes the LK, boot and apps images, flasher payload and signed update in `build/package/update/`. The J36 has two four-core clusters. Release firmware starts both clusters in sequence once PMIC telemetry permits. `J36_APP_SMP=mp0` selects a four-core diagnostic build. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
 
 ## Deployment
 
@@ -406,7 +406,7 @@ port described above. Flash
 `boot.img`, which includes Linux, the board DTB and the Rust bootstrap, to
 **BOOTIMG only** on the internal eMMC. Its stock USER offset is `0x1f40000`
 and capacity is `0x900000` (9 MiB). The standalone `zImage` is not an LK boot
-image. Keep the bundled `tools/boot/MVIIFlash.bin` for flashing and recovery.
+image. Keep the bundled `build/package/update/MVIIFlash.bin` for flashing and recovery.
 
 1. Charge the handheld, power it off, remove the dashboard media and
    connect it to the host with a data-capable USB cable in MTK BROM/preloader
@@ -455,8 +455,8 @@ image. Keep the bundled `tools/boot/MVIIFlash.bin` for flashing and recovery.
 
    ```sh
    build/package/tools/mvii-flash -backend mtk-serial -device "$PORT" \
-       -image build/package/j36-ultra/boot.img \
-       -mtk-feed-payload tools/boot/MVIIFlash.bin \
+       -image build/package/update/boot.img \
+       -mtk-feed-payload build/package/update/MVIIFlash.bin \
        -mtk-feed-part user -mtk-feed-reuse \
        -raw-offset 0x1f40000 -raw-length minimal \
        -mtk-feed-reboot=false
@@ -507,7 +507,7 @@ image. Keep the bundled `tools/boot/MVIIFlash.bin` for flashing and recovery.
    ```sh
    DA=/path/to/MTK_AllInOne_DA_mt6590.bin
    build/package/tools/mvii-flash -backend mtk-serial -device auto \
-       -image build/package/j36-ultra/boot.img \
+       -image build/package/update/boot.img \
        -da-loader "$DA" \
        -raw-offset 0x1f40000 -raw-length minimal
    ```
@@ -523,7 +523,7 @@ image. Keep the bundled `tools/boot/MVIIFlash.bin` for flashing and recovery.
 4. Read back and compare the flashed image before booting:
 
    ```sh
-   IMAGE=build/package/j36-ultra/boot.img
+   IMAGE=build/package/update/boot.img
    LENGTH=$(wc -c < "$IMAGE" | tr -d '[:space:]')
    build/package/tools/mvii-flash read -root tools -device "$PORT" -reuse \
        -address 0x1f40000 -length "$LENGTH" -output j36-bootimg-readback.bin

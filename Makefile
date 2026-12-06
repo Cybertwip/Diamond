@@ -17,6 +17,9 @@ firmware-check:
 
 firmware:
 	bash MVII/flash/build.sh
+	mkdir -p build/package/update
+	install -m 755 build/stage/mvii-flash/MVIIFlash.bin build/package/update/MVIIFlash.bin.new
+	mv build/package/update/MVIIFlash.bin.new build/package/update/MVIIFlash.bin
 
 .PHONY: lk
 lk:

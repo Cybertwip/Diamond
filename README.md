@@ -26,9 +26,10 @@ Release images are published under `build/package/`:
 
 | File | Purpose |
 | --- | --- |
-| `j36-ultra/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
-| `j36-ultra/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
-| `mixos/mixos-apps.img` | Internal apps runtime for the stock 1,200 MiB ANDROID partition |
+| `update/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
+| `update/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
+| `update/mixos-apps.img` | Internal apps runtime for the stock 1,200 MiB ANDROID partition |
+| `update/MVIIFlash.bin` | SRAM payload used by the serial flasher |
 | `update/update.ctw` | Signed J36 pendrive update containing the boot and apps images |
 
 Kernel components and `SHA256SUMS` remain in `build/stage/j36-ultra/artifacts/`, and optional LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing the images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
@@ -42,12 +43,12 @@ the game exits.
 
 ## Internal apps installation
 
-Flash the matching `j36-ultra/boot.img` and `mixos/mixos-apps.img` from one build. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run the following from the repository root after `make tools`.
+Flash the matching `update/boot.img` and `update/mixos-apps.img` from one build. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run the following from the repository root after `make tools`.
 
 ```sh
 build/package/tools/mvii-flash -backend mtk-serial -device auto \
-  -image build/package/mixos/mixos-apps.img \
-  -mtk-feed-payload tools/boot/MVIIFlash.bin -mtk-feed-part user \
+  -image build/package/update/mixos-apps.img \
+  -mtk-feed-payload build/package/update/MVIIFlash.bin -mtk-feed-part user \
   -mtk-feed-reuse=false -raw-length minimal -mtk-feed-reboot=false
 ```
 
@@ -57,7 +58,7 @@ Linux uses compressed RAM first, then a private swapfile on the verified userdat
 
 ## USB connection to macOS or Windows
 
-MixOS keeps its native ext4 filesystem private. Fresh installations boot into Standard mode. Select PC Mode in the powered USB attachment dialog to export the public library. The Storage card reports CONNECTED when the PC configures the USB gadget. Unplugging returns the device to Standard mode. Reconnecting opens a new selection dialog. Standard mounts the public Library locally and detects drives connected through an OTG host adapter. The Library contains `games/`, `media/` and `downloads/`. See the [PC transfer instructions](device/j36-ultra/README.md#pc-transfer-mode).
+MixOS keeps its native ext4 filesystem private. Fresh installations boot into Standard mode. Select PC Mode in the powered USB attachment dialog to export the public library. The Storage card reports CONNECTED when the PC configures the USB gadget. Unplugging returns the device to Standard mode. Reconnecting opens a new selection dialog. Standard mounts the public Library locally and detects drives connected through an OTG host adapter. The Library contains `games/`, `media/` and `downloads/`. See the [PC transfer instructions](device/j36-ultra/README.md#sd-library-and-pc-transfer-mode).
 
 Tap Power to blank the screen and pause the game. Tap Power again to resume. Hold Power for one second to open the shutdown, reboot and suspend menu. Hardware suspend-to-RAM and PC charging/enumeration require device testing.
 

@@ -178,15 +178,7 @@ if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
         dpkg-deb -x "$stage"/musl/musl-dev_*_armhf.deb "$musl_root"
     fi
 fi
-openssl pkey -pubin -in "$ROOT/resources/update-public.pem" -outform DER -out "$stage/update-key.der"
-python3 - "$stage/update-key.der" "$stage/update-key.h" <<'KEY_HEADER'
-import sys
-from pathlib import Path
-key = Path(sys.argv[1]).read_bytes()
-if key[:-32] != bytes.fromhex("302a300506032b6570032100"):
-    raise SystemExit("Expected Ed25519 release public key")
-Path(sys.argv[2]).write_text("static const unsigned char release_key[32]={" + ",".join(map(str,key[-32:])) + "};")
-KEY_HEADER
+python3 "$ROOT/update-key-header.py" "$stage/update-key.h"
 musl_lib="$musl_root/usr/lib/arm-linux-musleabihf"
 bash "$ROOT/build-debug-crypto.sh" "$WORK" "$SYSROOT" "$musl_root"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \

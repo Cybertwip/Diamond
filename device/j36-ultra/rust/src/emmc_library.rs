@@ -68,11 +68,13 @@ fn public_image() -> io::Result<String> {
             if bytes < 36 << 20 {
                 return Err(io::Error::other("Insufficient SD space for VIRTUA"));
             }
+            // Linux includes the architecture-specific O_DIRECTORY bit in O_TMPFILE.
+            let directory_flag = if cfg!(target_arch = "arm") { 0o40000 } else { 0o200000 };
             let file = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .mode(0o600)
-                .custom_flags(0o20200000)
+                .custom_flags(0o20000000 | directory_flag)
                 .open(&dir)?; // Linux O_TMPFILE
             let mut offset = 0;
             while offset < bytes {

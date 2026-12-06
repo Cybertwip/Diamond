@@ -250,7 +250,7 @@ mod tests {
     }
     #[test]
     fn generated_boot_image() {
-        let image = std::fs::read("../../build/package/j36-ultra/boot.img").unwrap();
+        let image = std::fs::read("../../build/package/update/boot.img").unwrap();
         let boot = Boot::parse(&image[..PAGE]).unwrap();
         let mut hash = Sha1::new();
         for (offset, size, name) in [
