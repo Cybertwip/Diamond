@@ -271,7 +271,7 @@ static void refresh_resolver(int directory, const char *target) {
     close(fd);
     if (!complete || rename(next,target) < 0) unlink(next);
 }
-static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int *media_fd, const char *media_path, bool stream) {
+static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -389,21 +389,33 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
         if (*media_fd >= 0) {
             char source[64], target[PATH_MAX];
             if (mkdir(ROOT "/tmp/media",0755)<0) return -1;
-            snprintf(source,sizeof source,"/proc/self/fd/%d",*media_fd);
             if (snprintf(target,sizeof target,ROOT "%s",media_path) >= (int)sizeof target) { errno=ENAMETOOLONG; return -1; }
             struct stat st;
             if (fstat(*media_fd,&st)<0) return -1;
             if (st.st_nlink) {
-                /* Pin the selected inode. Every decoder and its audio subprocess can reopen
-                 * this name for independent reads even if they close inherited descriptors. */
+                /* The inherited descriptor pins a mount in the dashboard's namespace.
+                 * Bind its counterpart in our cloned namespace. Keep the original open
+                 * until both inode identities match, including across drive replacement. */
+                int local = open(selected_path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+                if (local<0) { perror("Open selected media in player namespace"); return -1; }
+                struct stat current;
+                if (fstat(local,&current)<0) return -1;
+                if (st.st_dev != current.st_dev || st.st_ino != current.st_ino) { errno=ESTALE; return -1; }
+                snprintf(source,sizeof source,"/proc/self/fd/%d",local);
                 int placeholder = open(target,O_CREAT|O_EXCL|O_RDONLY|O_CLOEXEC,0444);
                 if (placeholder<0) return -1;
                 close(placeholder);
                 if (bind_path(source,target,0)<0 ||
-                    mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
+                    mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) {
+                    perror("Bind selected media read-only"); return -1;
+                }
+                close(local);
                 close(*media_fd);
                 *media_fd = -1;
-            } else if (symlink(source,target)<0) return -1; /* Legacy unnamed snapshot. */
+            } else {
+                snprintf(source,sizeof source,"/proc/self/fd/%d",*media_fd);
+                if (symlink(source,target)<0) return -1;
+            }
         } else if (!stream) {
             if (bind_path("/share",ROOT "/share",0)<0) return -1;
             if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
@@ -1033,6 +1045,28 @@ static int prepare_browser(void) {
     setenv("NO_AT_BRIDGE","1",1);
     return 0;
 }
+
+/* Let the kernel bring startup pages in sequentially while Xvfb starts.
+ * Each hint is bounded. The mapped application and the loader share these pages. */
+static void prefetch_startup(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        (void)posix_fadvise(fd, 0, 8 * 1024 * 1024, POSIX_FADV_WILLNEED);
+        close(fd);
+    }
+}
+
+static unsigned long startup_resident_pages(pid_t app) {
+    char path[48];
+    unsigned long pages = 0;
+    snprintf(path, sizeof path, "/proc/%ld/statm", (long)app);
+    FILE *statm = fopen(path, "r");
+    if (statm) {
+        if (fscanf(statm, "%*s %lu", &pages) != 1) pages = 0;
+        fclose(statm);
+    }
+    return pages;
+}
 int main(int argc,char **argv) {
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
     bool browser=argc==2 && !strcmp(argv[1],"browser");
@@ -1098,7 +1132,11 @@ int main(int argc,char **argv) {
     int resolver_directory = (browser || xbox) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, xbox, debug_app, library_fd, &media_fd, snapshot,stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, xbox, debug_app, library_fd, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
+    if (browser || xbox) {
+        prefetch_startup(browser ? "/opt/firefox/libxul.so" : "/usr/bin/openxcloud");
+        if (browser) prefetch_startup("/opt/firefox/omni.ja");
+    }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app || xbox) {
@@ -1288,6 +1326,9 @@ int main(int argc,char **argv) {
         if (memory != MAP_FAILED) mapped = memory;
     }
     uint64_t next_window_check = 0;
+    uint64_t next_startup_sample = 0;
+    unsigned startup_samples = 0;
+    unsigned long resident_high_water = 0;
     uint64_t next_resolver_check = 0;
     int result=1,status;
     if(app<0) perror("Application fork");
@@ -1361,7 +1402,23 @@ int main(int argc,char **argv) {
             redraw=true;
         }
         if (!browser && !xbox && !fitted) fitted=media_window_ready(display,root);
-        if (!fitted && !video_active) { usleep(16000); continue; }
+        if (!fitted && !video_active) {
+            if (!has_frame && (browser || xbox) && monotonic_ms() >= next_startup_sample) {
+                next_startup_sample = monotonic_ms() + 1000;
+                unsigned long pages = startup_resident_pages(app);
+                if (pages > resident_high_water) {
+                    resident_high_water = pages;
+                    (void)send(STDIN_FILENO,"L\n",2,MSG_NOSIGNAL|MSG_DONTWAIT);
+                }
+                if (++startup_samples >= 150) {
+                    fprintf(stderr,"%s startup timed out before a window appeared\n",browser ? "Firefox" : "Xbox");
+                    terminate_child(app,SIGTERM);
+                    break;
+                }
+            }
+            usleep(16000);
+            continue;
+        }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
                 if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }

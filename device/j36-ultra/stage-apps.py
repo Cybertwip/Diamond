@@ -186,3 +186,18 @@ font_target = output / "usr/share/fonts/opentype/unifont"
 font_target.mkdir(parents=True, exist_ok=True)
 shutil.copy2(font_root / "unifont.otf", font_target / "unifont.otf")
 shutil.copy2(font_root / "LICENSE_UNIFONT", output / "licenses/UNIFONT")
+
+# mke2fs stores directory times to whole seconds. Fontconfig validates those
+# times and uses different cache layouts on the 32-bit target and build host.
+fonts = output / "usr/share/fonts"
+for directory in [fonts, *(p for p in fonts.rglob("*") if p.is_dir() and not p.is_symlink())]:
+    os.utime(directory, (946684800, 946684800))
+cache = output / "var/cache/fontconfig"
+cache.mkdir(parents=True, exist_ok=True)
+target_lib = sysroot / "usr/lib" / arch
+fc_cache = [str(target_lib / "ld-linux-armhf.so.3"), "--library-path", str(target_lib),
+            str(sysroot / "usr/bin/fc-cache"), "--sysroot", str(output), "--system-only"]
+emulator = shutil.which("qemu-arm-static") or shutil.which("qemu-arm")
+subprocess.run(([emulator] if emulator else []) + fc_cache, check=True)
+if not any(cache.glob("*.cache-*")):
+    raise SystemExit("ARM fontconfig produced no system font cache")
