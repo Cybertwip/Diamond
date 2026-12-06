@@ -13,7 +13,7 @@ mod preferences;
 mod keyboard;
 #[path = "../debug_bridge.rs"]
 mod debug_bridge;
-use mixos_j36::{layout, library};
+use mixos_j36::{game_install, layout, library};
 #[path = "../power.rs"]
 mod power;
 #[path = "../storage.rs"]
@@ -2048,6 +2048,7 @@ fn main() -> io::Result<()> {
     let home_meshes = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings].map(home_scene::Model::new);
     let mut home_pointer = home_scene::Pointer::new(screen.width,screen.height);
     let mut settings_focus = [0.0f32;14];
+    game_install::start();
     let animation_start = Instant::now();
     let mut page_started = Instant::now();
     let mut last_page = 255u8;
@@ -3085,6 +3086,10 @@ fn main() -> io::Result<()> {
                 106|108 => games.selected=(games.selected+1).min(games.entries.len().saturating_sub(1)),
                 28|0x130|0x13b => if let Some((path,dir))=games.entries.get(games.selected).cloned() {
                     if dir { games.enter(path); }
+                    else if let Some(id) = game_install::app_id(&path) {
+                        screen.retire_gpu();
+                        launch_pending=Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("debug-app"),PathBuf::from(id)]));
+                    }
                     else if library::accepts(&path,Path::new(library::GAMES)) {
                         match library::dynamic_game(&path) {
                             Ok(dynamic) => {

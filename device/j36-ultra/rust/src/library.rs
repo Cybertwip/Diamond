@@ -105,6 +105,7 @@ pub fn entries(path: &Path, root: &Path, show_hidden: bool) -> io::Result<Entrie
     };
     if path == root {
         let mut list = entries.unwrap_or_default();
+        if games { crate::game_install::append_pending(&mut list); }
         list.push((PathBuf::from(DOWNLOADS), true));
         for e in fs::read_dir("/storage").into_iter().flatten().flatten() {
             if !visible(&e, show_hidden) { continue; }

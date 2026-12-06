@@ -7,6 +7,7 @@ pub mod font;
 pub mod localization;
 pub mod layout;
 pub mod library;
+pub mod game_install;
 pub mod usb;
 pub mod virtua;
 
