@@ -29,6 +29,9 @@ if [[ ! -f "$dev/.ready" || ! -f "$dev/usr/include/vulkan/vulkan.h" ]]; then
     for archive in "$cache"/debs/*.deb; do dpkg-deb -x "$archive" "$dev"; done
     touch "$dev/.ready"
 fi
+# The ARM libc linker script names its interpreter at the ABI path /lib.
+# Restore that distribution link on both existing and fresh sysroots.
+ln -sfn "$arch/ld-linux-armhf.so.3" "$dev/lib/ld-linux-armhf.so.3"
 # ffmpeg-sys executes its C version probe on the build host. Expose only
 # FFmpeg's headers there so stdio.h and glibc use the host ABI. Bindgen
 # and the final link still use the target sysroot.
