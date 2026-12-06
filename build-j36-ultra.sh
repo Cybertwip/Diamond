@@ -87,3 +87,4 @@ if [[ -d build/j36-ultra && "$artifacts" != "$PWD/build/j36-ultra/artifacts" ]];
 fi
 cat "$artifacts/firmware-version.txt"
 printf 'Release: %s\n' "$package"/j36-ultra/mixos-lk.img "$package"/j36-ultra/boot.img "$package"/mixos/mixos-apps.img
+python3 device/j36-ultra/build-update.py "$package"

@@ -191,8 +191,11 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     pairing_reset(&pair);
 }
 
+#include "ctw.h"
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strncmp(argv[1],"--ctw-",6)) return update_command(argc,argv);
     const struct debug_paths paths = { DEBUG_FILES, DEBUG_APPS, DEBUG_LAUNCH };
     const struct trust_paths trust = { "/run/mixos-userdata/mixos/paired-hosts", "/run/j36/paired-hosts",
         "/run/mixos-preferences-ready", DEBUG_LAUNCH };

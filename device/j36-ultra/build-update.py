@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Build a mountable Linux ROMFS followed by an authenticated J36 update manifest."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+CHUNK = 1 << 20
+BOARD = Path(__file__).resolve().parent
+KEY = Path.home() / "Library/Application Support/PowerEngine/Licensing/keys/diamond-j36-update.pem"
+
+
+def inode(next_node, kind, child, size, name):
+    data = bytearray(struct.pack(">4I", next_node | kind, child, size, 0) + name.ljust(16, b"\0"))
+    struct.pack_into(">I", data, 12, -sum(struct.unpack(">8I", data)) & 0xffffffff)
+    return data
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("package", type=Path)
+    args = p.parse_args()
+    root = args.package
+    images = [root / "mixos/mixos-apps.img", root / "j36-ultra/boot.img"]
+    apps, boot = (f.stat().st_size for f in images)
+    if apps != 1200 << 20 or not 0 < boot <= 9 << 20 or boot % 512:
+        raise ValueError("Invalid J36 image geometry")
+    version = (root / "j36-ultra/firmware-version.txt").read_text().split()[-1].encode()
+    if len(version) != 17:
+        raise ValueError("Invalid firmware version")
+    openssl = os.environ.get("OPENSSL") or next((x for x in
+        ["/usr/local/opt/openssl@3/bin/openssl", "/opt/homebrew/opt/openssl@3/bin/openssl"]
+        if Path(x).is_file()), "openssl")
+    key = os.getenv("J36_UPDATE_KEY", KEY)
+    public = subprocess.check_output([openssl, "pkey", "-in", key, "-pubout"])
+    if public.strip() != (BOARD / "resources/update-public.pem").read_bytes().strip():
+        raise ValueError("Signing key does not match the verifier in BOOTIMG")
+    dest = root / "update"
+    dest.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        tmp = Path(tmp)
+        rom = tmp / "update.ctw"
+        size = (128 + apps + boot + 1023) & ~1023
+        header = bytearray(b"-rom1fs-" + struct.pack(">II", size, 0) + b"MIXOS_J36".ljust(16,b"\0"))
+        header += inode(0, 1, 64, 0, b".")
+        header += inode(96 + apps, 2, 0, apps, b"mixos-apps.img")
+        with images[0].open("rb") as f:
+            prefix = header + f.read(512 - len(header))
+        struct.pack_into(">I", header, 12, -sum(struct.unpack(">128I", prefix)) & 0xffffffff)
+        hashes = bytearray()
+        digest = hashlib.sha256()
+        with rom.open("wb") as out:
+            def write(data):
+                out.write(data)
+                digest.update(data)
+            write(header)
+            for i, image in enumerate(images):
+                if i:
+                    write(inode(0, 2, 0, boot, b"boot.img"))
+                with image.open("rb") as f:
+                    while block := f.read(CHUNK):
+                        hashes.extend(hashlib.sha256(block).digest())
+                        write(block)
+            write(bytes(size - out.tell()))
+            manifest = b"J36CTW01" + struct.pack(">III", size, apps, boot) + version + digest.digest() + hashes
+            path = tmp / "manifest"
+            path.write_bytes(manifest)
+            sig = subprocess.check_output([openssl, "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", path])
+            if len(sig) != 64:
+                raise ValueError("Expected Ed25519 signature")
+            out.write(manifest)
+            out.write(sig)
+            out.flush()
+            os.fsync(out.fileno())
+        for image in images:
+            os.link(image, tmp / image.name)
+            os.replace(tmp / image.name, dest / image.name)
+        os.replace(rom, dest / rom.name)
+    print("Signed USB update:", dest / "update.ctw")
+
+
+if __name__ == "__main__":
+    main()

@@ -340,7 +340,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     if (browser) {
         const char *const private_dirs[][2] = {
             {"/usb/storage/browser-cache", ROOT "/tmp/home/cache"},
-            {"/usb/storage/firefox-profile", ROOT "/tmp/home/profile"},
+            {access("/usb/mixos-apps.marker", F_OK)==0 ? "/run/mixos-userdata/mixos/firefox-profile" : "/usb/storage/firefox-profile", ROOT "/tmp/home/profile"},
         };
         for (unsigned i=0; i<2; ++i) {
             const char *backing=private_dirs[i][0], *target=private_dirs[i][1];

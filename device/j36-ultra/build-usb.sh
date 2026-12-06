@@ -178,11 +178,20 @@ if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
         dpkg-deb -x "$stage"/musl/musl-dev_*_armhf.deb "$musl_root"
     fi
 fi
+openssl pkey -pubin -in "$ROOT/resources/update-public.pem" -outform DER -out "$stage/update-key.der"
+python3 - "$stage/update-key.der" "$stage/update-key.h" <<'KEY_HEADER'
+import sys
+from pathlib import Path
+key = Path(sys.argv[1]).read_bytes()
+if key[:-32] != bytes.fromhex("302a300506032b6570032100"):
+    raise SystemExit("Expected Ed25519 release public key")
+Path(sys.argv[2]).write_text("static const unsigned char release_key[32]={" + ",".join(map(str,key[-32:])) + "};")
+KEY_HEADER
 musl_lib="$musl_root/usr/lib/arm-linux-musleabihf"
 bash "$ROOT/build-debug-crypto.sh" "$WORK" "$SYSROOT" "$musl_root"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" -nostdlib \
-    "$musl_lib/crt1.o" "$musl_lib/crti.o" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
+    "$musl_lib/crt1.o" "$musl_lib/crti.o" -I"$stage" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
     -Wl,--start-group "$WORK/bridge-crypto/libsodium.a" "$musl_lib/libc.a" -lgcc -Wl,--end-group "$musl_lib/crtn.o" \
     -o "$stage/init/opt/mixos/bin/usb-debug"
 install -m 755 "$stage/init/opt/mixos/bin/usb-debug" "$stage/usb/system/bin/usb-debug"

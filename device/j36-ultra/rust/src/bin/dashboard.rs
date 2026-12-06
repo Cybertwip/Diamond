@@ -1642,7 +1642,7 @@ fn app_label((path,args): &AppIdentity) -> String {
             Some("xbox") => "Xbox".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
-            Some("browser") => localization::translate("BROWSER").to_owned(),
+            Some("browser") => "Firefox".to_owned(),
             Some("media") => args.get(1).and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("MEDIA").to_owned()),
             _ => path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("GAMES").to_owned()),
         }
@@ -2163,6 +2163,8 @@ fn main() -> io::Result<()> {
     let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
     let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();
+    let mut update_seen = String::new();
+    let mut update_offer = String::new();
     let mut sd_seen = String::new();
     let mut sd_prompt: Option<(String, bool)> = None;
     let mut next_sd_scan = Instant::now();
@@ -2923,12 +2925,44 @@ fn main() -> io::Result<()> {
             && pairing.is_none() && !setup_required && !storage_switching && !pad_controls {
             if frame >= next_sd_scan {
                 next_sd_scan = frame + Duration::from_millis(250);
+                let candidate = fs::read_to_string(layout::UPDATE_OFFER).unwrap_or_default();
+                if candidate.is_empty() { update_seen.clear(); }
+                if candidate != update_offer && !candidate.is_empty() { let _=keys(&mut devices); }
+                update_offer=candidate;
                 let offer = fs::read_to_string(layout::SD_OFFER).unwrap_or_default();
                 if sd_prompt.as_ref().is_some_and(|(id, _)| *id != offer) { sd_prompt = None; }
                 if !offer.is_empty() && offer != sd_seen && sd_prompt.is_none() {
                     sd_prompt = Some((offer, false));
                     let _ = keys(&mut devices);
                 }
+            }
+            if !update_offer.is_empty() && update_offer!=update_seen {
+                let signed=update_offer.split_once(' ').filter(|(id,_)| id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit()));
+                for key in keys(&mut devices) {
+                    match key {
+                        1|0x131=>update_seen=update_offer.clone(),
+                        28|0x130 if signed.is_some() && Path::new(layout::PREFS_READY).is_file()=>{
+                            let path=Path::new(layout::PREFS).join(layout::UPDATE_PENDING);
+                            let temp=path.with_extension("tmp");
+                            if fs::write(&temp,signed.unwrap().0)
+                                .and_then(|_|std::fs::File::open(&temp)?.sync_all())
+                                .and_then(|_|fs::rename(temp,path))
+                                .and_then(|_|std::fs::File::open(layout::PREFS)?.sync_all()).is_ok() {
+                                power_requested=Some(73);
+                            } else { notice="UPDATE REQUEST FAILED".into();update_seen=update_offer.clone(); }
+                        }
+                        _=>{}
+                    }
+                }
+                let x=(screen.width as i32-420)/2;
+                let y=(screen.height as i32-126)/2;
+                screen.rounded_gradient(x,y,420,126,14,0x33383c,0x171a1c);
+                screen.text(x+16,y+15,"PENDRIVE UPDATE",2,0xffffff);
+                screen.text(x+16,y+55,signed.map_or("INVALID UPDATE SIGNATURE",|(_,v)|v),2,0xffffff);
+                screen.text(x+16,y+95,if signed.is_none() {"B DISMISS"} else {"A RESTART AND INSTALL   B CANCEL"},1,0xffffff);
+                screen.present()?;
+                thread::sleep(Duration::from_millis(32));
+                continue;
             }
             if let Some((id, confirm)) = &mut sd_prompt {
                 let mut dismissed = false;
@@ -3651,7 +3685,7 @@ fn main() -> io::Result<()> {
             let cards = [
                 (Icon::Games,"GAMES",String::new()),
                 (Icon::Media,"MEDIA",String::new()),
-                (Icon::Browser,"BROWSER",String::new()),
+                (Icon::Browser,"Firefox",String::new()),
                 (Icon::Storage,"STORAGE",storage_status),
                 (Icon::Settings,"SETTINGS",String::new()),
                 (Icon::Xbox,"Xbox",String::new()),

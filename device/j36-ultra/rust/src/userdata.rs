@@ -59,7 +59,7 @@ fn internal_emmc(path: &Path) -> bool {
 }
 
 // Mount only the verified stock ANDROID extent containing our ext4 label.
-pub fn mount_apps() -> io::Result<String> {
+fn apps_disk() -> io::Result<fs::File> {
     const OFFSET: u64 = 0x05000000;
     const BYTES: u64 = 0x4b000000;
     let sys = fs::read_dir("/sys/class/block")?.filter_map(Result::ok)
@@ -73,11 +73,28 @@ pub fn mount_apps() -> io::Result<String> {
     let slot = (0..4).filter_map(|i| entry(&disk, first, i, 0x83).ok())
         .any(|(start, len)| (first + start) * 512 == OFFSET && len * 512 == BYTES);
     if !slot { return Err(io::Error::other("Missing stock ANDROID extent")); }
+    fs::OpenOptions::new().read(true).write(true).open(node)
+}
+
+// Open bounded loop devices only after checking the J36's internal controller
+// and stock USER partition map. Recovery runs before the apps mount exists.
+pub fn update_slots() -> io::Result<[(String, fs::File); 2]> {
+    if super::mounted_source("/usb").is_some() {
+        return Err(io::Error::other("System image in use"));
+    }
+    let disk = apps_disk()?;
+    Ok([attach_loop(&disk, Some((0x05000000, 0x4b000000)))?,
+        attach_loop(&disk, Some((0x01f40000, 0x900000)))?])
+}
+
+pub fn mount_apps() -> io::Result<String> {
+    const OFFSET: u64 = 0x05000000;
+    const BYTES: u64 = 0x4b000000;
+    let disk = apps_disk()?;
     let mut label = [0; 16];
     disk.read_exact_at(&mut label, OFFSET + 1024 + 120)?;
     if &label != b"MIXOS_APPS\0\0\0\0\0\0" { return Err(io::ErrorKind::NotFound.into()); }
     check_ext4(&disk, OFFSET, BYTES)?;
-    let disk = fs::OpenOptions::new().read(true).write(true).open(node)?;
     let (source, _handle) = attach_loop(&disk, Some((OFFSET, BYTES)))?;
     mount_with_options(&source, "/usb", "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, None)?;
     if fs::read_to_string("/usb/mixos-apps.marker").as_deref().ok() == Some("MixOS eMMC apps v1\n") &&
@@ -160,6 +177,7 @@ fn apply_factory_reset(dir:&Path, files:&Path, card:Option<&Path>, boot:&str,
         if request.get("requested_in").is_none_or(|id| id.is_empty() || id==boot) {return Ok(());}
         for name in ["settings","wifi.conf","usb-debug-enabled","paired-hosts"] {remove_reset_entry(&dir.join(name))?;}
         remove_reset_entry(files)?;
+        remove_reset_entry(&dir.join("firefox-profile"))?;
         fs::File::open(files.parent().unwrap())?.sync_all()?;
         reset_locale()?;
         // Prevent legacy SD preferences from being imported again.

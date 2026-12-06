@@ -45,3 +45,6 @@ pub const USB_ATTACHMENT: &str = "/run/mixos-otg-attachment";
 pub const MODE_REQUEST: &str = "/storage-mode-request";
 
 pub const RESET_REQUEST: &str = "factory-reset";
+
+pub const UPDATE_OFFER: &str = "/run/mixos-update-offer";
+pub const UPDATE_PENDING: &str = "pending-usb-update";

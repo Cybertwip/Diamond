@@ -11,6 +11,8 @@ mod warm_boot;
 mod userdata;
 #[path = "../emmc_library.rs"]
 mod emmc_library;
+#[path = "../update.rs"]
+mod update;
 #[path = "../init_supervisor.rs"]
 mod init_supervisor;
 use std::{
@@ -113,6 +115,7 @@ fn removable_storage(
     let mut saw_attachment = false;
     let mut mirror = None::<std::process::Child>;
     let mut mirror_retry_at = retry_at;
+    let mut announced_update = None;
     let mut mounted = BTreeMap::<String, std::path::PathBuf>::new();
     let mut missing = BTreeSet::new();
     let mut rejected = BTreeMap::<String, (std::path::PathBuf, Option<std::time::Instant>)>::new();
@@ -289,6 +292,26 @@ fn removable_storage(
                 rejected.insert(name, (identity, retry));
             }
         }
+        if !recovery && !stopping {
+            let bundle = mounted.iter().filter(|(_, disk)| is_otg_controller_path(disk))
+                .map(|(name,_)| root.join(name).join("update.ctw"))
+                .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
+            let identity = bundle.as_ref().and_then(|p| {
+                use std::os::unix::fs::MetadataExt;
+                let m = p.symlink_metadata().ok()?;
+                Some((p.clone(),m.dev(),m.ino(),m.len(),m.mtime(),m.mtime_nsec()))
+            });
+            if identity != announced_update {
+                announced_update = identity;
+                let _ = fs::remove_file(layout::UPDATE_OFFER);
+                if let Some(file) = bundle {
+                    let offer = update::identify(&file).unwrap_or_else(|_| "INVALID".into());
+                    if offer.split_once(' ').is_some_and(|(_,v)| fs::read_to_string("/firmware-version").is_ok_and(|cur|cur.trim()==v)) { continue; }
+                    let _ = fs::write("/run/mixos-update.tmp", offer)
+                        .and_then(|_| fs::rename("/run/mixos-update.tmp",layout::UPDATE_OFFER));
+                }
+            }
+        }
         let storage_attached = mounted.values().any(|path| is_otg_controller_path(path));
         let connected = attached || storage_attached;
         saw_attachment |= connected;
@@ -304,6 +327,7 @@ fn removable_storage(
         }
         thread::sleep(Duration::from_millis(500));
     }
+    let _ = fs::remove_file(layout::UPDATE_OFFER);
     let _ = fs::remove_file("/usb-host-error");
     // PC mode can insert the prepared disk into this same empty reader.
     // Keeping the UDC up also preserves physical attachment during slow SD I/O.
@@ -479,7 +503,7 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
         if source.starts_with("/dev/loop") && Path::new("/usb/mixos-apps.marker").is_file() {
             return Ok(("eMMC", source[5..].to_owned()));
         }
-        if let Some(name) = source.strip_prefix("/dev/") {
+        if let Some(name) = source.strip_prefix("/dev/").filter(|_| boot_option("mixos.legacy_media=on")) {
             if fs::read_to_string("/usb/mixos.marker").is_ok_and(|s| s.trim() == "MixOS J36 Ultra v1") {
                 if let Some(kind) = media_kind(&Path::new("/sys/class/block").join(name)) {
                     return Ok((kind, name.to_owned()));
@@ -487,6 +511,9 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
             }
         }
     }
+    // Retail boots trust only the internal runtime. Removable media may
+    // supply signed updates, never executable fallback system files.
+    if !boot_option("mixos.legacy_media=on") { return Err("INTERNAL APPS OFFLINE".into()); }
     let mut devices: Vec<_> = match fs::read_dir("/sys/class/block") {
         Ok(entries) => entries.flatten().filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -2622,6 +2649,9 @@ fn main() {
     for field in ["possible", "present", "online"] {
         let path = format!("/sys/devices/system/cpu/{field}");
         eprintln!("MixOS: CPUs {field}: {}", fs::read_to_string(path).unwrap_or_else(|_| "unknown".into()).trim());
+    }
+    if !recovering_runtime {
+        update::boot(&mut splash);
     }
     monitor_gadget_connection();
     if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }

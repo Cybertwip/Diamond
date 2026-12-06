@@ -19,7 +19,7 @@ pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
 struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
-pub struct Model { xbox: bool, vertices: Vec<Vertex>, faces: Vec<Face> }
+pub struct Model { firefox: bool, xbox: bool, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -83,7 +83,7 @@ impl Model {
 
     pub fn new(icon: Icon) -> Self {
         use std::f32::consts::{PI,TAU};
-        let mut m=Self{xbox:matches!(icon,Icon::Xbox),vertices:Vec::new(),faces:Vec::new()};
+        let mut m=Self{firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),vertices:Vec::new(),faces:Vec::new()};
         match icon {
             Icon::Games => {
                 m.shell([0.,-1.,0.],[14.,7.2,4.5],0x259c91,0.78);
@@ -164,17 +164,39 @@ impl Model {
                 }
             }
             Icon::Browser => {
-                m.shell([0.,0.,0.],[10.6,10.6,10.6],0x337bad,1.);
-                let coil=|t:f32| {
-                    let (s,c)=(TAU*(t*1.35+0.11)).sin_cos();
-                    let y=9.-17.*t;
-                    let radius=(130.-y*y).sqrt();
-                    [radius*c,y,radius*s]
-                };
-                m.tube(52,0x32b095,1.65,coil);
-                let end=coil(1.);
-                m.shell(end,[3.8,2.4,2.6],0x68c99d,0.83);
-                m.shell([end[0]+1.,end[1]-0.7,end[2]+2.2],[0.7,0.7,0.55],0xf5d982,1.);
+                // Sample the supplied fox silhouette over a convex globe. The warm
+                // fur sits above the blue glass, with a bevel at exposed edges.
+                let pixels=include_bytes!("../../assets/ui/firefox-relief.rgba");
+                let sample=|x:usize,y:usize| &pixels[(y*64+x)*4..][..4];
+                for y in 0..64 {
+                    for x in 0..64 {
+                        let rgba=sample(x,y);
+                        if rgba[3]<128 {continue}
+                        let material=u32::from_be_bytes([0,rgba[0],rgba[1],rgba[2]]);
+                        let warm=rgba[0] as f32/(rgba[0] as f32+rgba[2] as f32+1.);
+                        let first=m.vertices.len();
+                        for (dx,dy) in [(0,0),(1,0),(1,1),(0,1)] {
+                            let px=(x+dx) as f32/32.-1.;
+                            let py=(y+dy) as f32/32.-1.;
+                            let z=(1.-px*px-py*py).max(0.02).sqrt();
+                            m.vertices.push(Vertex {position:[13.*px,13.*py,6.*z+warm*1.3],
+                                normal:unit([px*0.45,py*0.45,z]),color:material});
+                        }
+                        m.faces.push(Face {indices:[first,first+1,first+2,first+3],material});
+                        for (a,b,nx,ny) in [(0,1,0,-1),(1,2,1,0),(2,3,0,1),(3,0,-1,0)] {
+                            let (xx,yy)=(x as i32+nx,y as i32+ny);
+                            if (0..64).contains(&xx) && (0..64).contains(&yy) && sample(xx as usize,yy as usize)[3]>=128 {continue}
+                            let side=m.vertices.len();
+                            for i in [a,b] {
+                                let mut v=m.vertices[first+i];
+                                v.position[2]=-1.5;
+                                v.normal=unit([nx as f32,ny as f32,0.08]);
+                                m.vertices.push(v);
+                            }
+                            m.faces.push(Face{indices:[first+a,first+b,side+1,side],material});
+                        }
+                    }
+                }
             }
             Icon::Storage => {
                 // One continuous profile, from the metal connector to the rounded end cap.
@@ -231,7 +253,7 @@ impl Model {
     }
 
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
-        let (s,c)=if self.xbox {(0.,1.)} else {(angle-0.28).sin_cos()};
+        let (s,c)=if self.xbox {(0.,1.)} else if self.firefox {(0.16*angle.sin()).sin_cos()} else {(angle-0.28).sin_cos()};
         let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
         let rotate=|[x,y,z]:Point| {
             if self.xbox { return [x,y,z]; }
