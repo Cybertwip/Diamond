@@ -35,6 +35,16 @@ pub fn merge(path: &Path, defaults: &Fields, pending: &Fields) -> io::Result<Fie
     Ok(fields)
 }
 
+pub fn request_factory_reset() -> io::Result<()> {
+    use crate::layout;
+    if !Path::new(layout::PREFS_READY).is_file() {
+        return Err(io::Error::other("Internal settings storage is offline"));
+    }
+    let boot=fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    write(&Path::new(layout::PREFS).join(layout::RESET_REQUEST),
+          &Fields::from([("requested_in".to_owned(), boot.trim().to_owned())]))
+}
+
 // Only user edits travel from this boot's RAM to eMMC. A late mount can bring
 // back an existing settings file with different values for every other key.
 pub struct Changes {

@@ -1040,6 +1040,8 @@ int j36_usb_phy_vbus_present(struct phy *phy)
 }
 EXPORT_SYMBOL_GPL(j36_usb_phy_vbus_present);
 
+static int j36_host_external_vbus(struct j36_usb_phy *p);
+
 static ssize_t external_vbus_show(struct device *dev, struct device_attribute *attr,
 				  char *buf)
 {
@@ -1051,8 +1053,9 @@ static ssize_t external_vbus_show(struct device *dev, struct device_attribute *a
 			powered = p->external_vbus;
 		else if (p->role_host == 0) {
 			powered = j36_peripheral_vbus(p);
-			if (powered < 0 && j36_otg_host_cable(p))
-				powered = p->external_vbus;
+			if (powered < 0 && p->musb && j36_vbus_source_off(p) &&
+			    !(readb(p->musb + J36_MUSB_POWER) & J36_MUSB_POWER_SOFTCONN))
+				powered = j36_host_external_vbus(p);
 		}
 		mutex_unlock(&p->lock);
 	}

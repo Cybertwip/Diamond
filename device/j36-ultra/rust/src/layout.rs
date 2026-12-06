@@ -40,3 +40,5 @@ pub const DEBUG_RUNNING: &str = "/run/mixos-debug-running";
 pub const DEBUG_RECONNECT: &str = "/usb-debug-reconnect";
 pub const USB_ATTACHMENT: &str = "/run/mixos-otg-attachment";
 pub const MODE_REQUEST: &str = "/storage-mode-request";
+
+pub const RESET_REQUEST: &str = "factory-reset";

@@ -24,7 +24,6 @@ use preferences::Fields;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::Shutdown,
     os::{fd::{AsRawFd, OwnedFd}, raw::{c_int, c_ulong}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt}, net::UnixStream, process::CommandExt}},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -806,48 +805,111 @@ impl PauseMenu {
         screen.present()
     }
 }
-fn refresh_inputs(devices: &mut Vec<(PathBuf, File)>) {
-    devices.retain(|(path, _)| path.exists());
-    for entry in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !entry.file_name().to_string_lossy().starts_with("event") ||
-            devices.iter().any(|(existing, _)| *existing == path) { continue; }
-        if let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
-            devices.push((path, file));
+struct InputDevice {
+    path: PathBuf,
+    file: File,
+    usb: bool,
+    meta: u8,
+}
+
+#[test]
+fn usb_keyboard_uses_dashboard_bindings_only_while_dashboard_owns_input() {
+    let mut dev=InputDevice { path: "/dev/null".into(), file: File::open("/dev/null").unwrap(), usb: true, meta: 0 };
+    for (raw, mapped) in [(1,0x131),(15,15),(28,0x130),(96,0x130)] {
+        assert_eq!(dev.key(raw,1,false),Some(mapped));
+        assert_eq!(dev.key(raw,1,true),None);
+    }
+    for raw in [1,15,28,50,88,96,139,172] { assert_eq!(dev.key(raw,1,true),None); }
+    for meta in [125,126] {
+        assert_eq!(dev.key(meta,1,true),None);
+        assert_eq!(dev.key(50,1,true),Some(KEY_MANAGE_APP));
+        assert_eq!(dev.key(50,2,true),None);
+        assert_eq!(dev.key(meta,0,true),None);
+        assert_eq!(dev.key(50,1,true),None);
+    }
+    assert_eq!(dev.key(0x110,1,false),None);
+    dev.usb=false;
+    assert_eq!(dev.key(139,1,true),Some(0x13c));
+}
+
+const KEY_MANAGE_APP: u16 = 0xfff0;
+
+impl InputDevice {
+    fn sync_meta(&mut self) {
+        let mut held = [0u8; 96];
+        self.meta = 0;
+        if self.usb && unsafe { ioctl(self.file.as_raw_fd(), 0x8060_4518, held.as_mut_ptr()) } >= 0 {
+            for (bit, code) in [125usize, 126].into_iter().enumerate() {
+                self.meta |= ((held[code / 8] >> (code % 8)) & 1) << bit;
+            }
+        }
+    }
+
+    fn key(&mut self, code: u16, value: i32, app_owns_keyboard: bool) -> Option<u16> {
+        if self.usb && matches!(code, 125 | 126) {
+            let bit = 1 << (code - 125);
+            if value == 0 { self.meta &= !bit; } else { self.meta |= bit; }
+        }
+        if self.usb && app_owns_keyboard && code < 256 {
+            return (code == 50 && self.meta != 0 && value == 1).then_some(KEY_MANAGE_APP);
+        }
+        let key = match code {
+            0x110..=0x117 => return None,
+            1 => 0x131, 28 | 96 => 0x130,
+            0x220 => 103, 0x221 => 108, 0x222 => 105, 0x223 => 106,
+            139 | 172 => 0x13c, _ => code,
+        };
+        match value {
+            1 => Some(key),
+            2 if matches!(key,103|108|105|106|114|115) => Some(key),
+            2 if key == 0x130 => Some(keyboard::HELD_SELECT),
+            2 if key == 0x13a => Some(keyboard::HELD_SHIFT),
+            _ => None,
         }
     }
 }
 
-fn keys(devices: &mut Vec<(PathBuf, File)>, pointer: Option<&mut home_scene::Pointer>) -> Vec<u16> {
-    read_keys(devices,pointer,None)
+fn refresh_inputs(devices: &mut Vec<InputDevice>) {
+    devices.retain(|device| device.path.exists());
+    for entry in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !entry.file_name().to_string_lossy().starts_with("event") ||
+            devices.iter().any(|device| device.path == path) { continue; }
+        if let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
+            let mut id = [0u16; 4];
+            let usb = unsafe { ioctl(file.as_raw_fd(), 0x8008_4502, id.as_mut_ptr()) } >= 0 && id[0] == 3;
+            let mut device = InputDevice { path, file, usb, meta: 0 };
+            device.sync_meta();
+            devices.push(device);
+        }
+    }
 }
 
-fn read_keys(devices:&mut Vec<(PathBuf,File)>, mut pointer:Option<&mut home_scene::Pointer>, mut view:Option<&mut gamepad_view::View>) -> Vec<u16> {
+fn keys(devices: &mut Vec<InputDevice>) -> Vec<u16> {
+    read_keys(devices,None,false)
+}
+
+fn read_keys(devices:&mut Vec<InputDevice>, mut view:Option<&mut gamepad_view::View>, app_owns_keyboard:bool) -> Vec<u16> {
     let mut keys = Vec::new();
     let mut bytes = [0u8;16*32];
-    devices.retain_mut(|(path, file)| {
+    devices.retain_mut(|device| {
         // ARM32 kernel evdev ABI: 8-byte timeval, type/code, signed value.
         // Bound each descriptor's work even while analog axes are noisy.
         for _ in 0..8 {
-            match file.read(&mut bytes) {
+            match device.file.read(&mut bytes) {
                 Ok(0) => return false,
                 Ok(n) => {
                     for e in bytes[..n].chunks_exact(16) {
                         let kind = u16::from_ne_bytes([e[8],e[9]]);
+                        let code = u16::from_ne_bytes([e[10],e[11]]);
+                        let value = i32::from_ne_bytes(e[12..16].try_into().unwrap());
                         if let Some(v)=view.as_deref_mut() {
-                            v.event(path,kind,u16::from_ne_bytes([e[10],e[11]]),i32::from_ne_bytes(e[12..16].try_into().unwrap()),Instant::now());
+                            v.event(&device.path,kind,code,value,Instant::now());
                         }
-                        if let Some(p) = pointer.as_deref_mut() {
-                            p.event(kind,u16::from_ne_bytes([e[10],e[11]]),i32::from_ne_bytes(e[12..16].try_into().unwrap()),&mut keys);
-                        }
-                        if kind == 1 &&
-                            matches!(i32::from_ne_bytes(e[12..16].try_into().unwrap()), 1 | 2) {
-                            let key = u16::from_ne_bytes([e[10],e[11]]);
-                            let key = match key { 0x220 => 103, 0x221 => 108, 0x222 => 105, 0x223 => 106, 139 | 172 => 0x13c, _ => key };
-                            let value = i32::from_ne_bytes(e[12..16].try_into().unwrap());
-                            if value == 1 || matches!(key,103|108|105|106|114|115) { keys.push(key); }
-                            else if matches!(key,28|0x130) { keys.push(keyboard::HELD_SELECT); }
-                            else if key == 0x13a { keys.push(keyboard::HELD_SHIFT); }
+                        if kind == 1 {
+                            if let Some(key) = device.key(code, value, app_owns_keyboard) { keys.push(key); }
+                        } else if kind == 0 && code == 3 {
+                            device.sync_meta();
                         }
                     }
                 }
@@ -899,7 +961,6 @@ struct Settings {
     brightness: u8,
     speaker: bool,
     auto_audio: bool,
-    default_usb: &'static str,
     show_hidden: bool,
     clock_configured: bool,
     warm_boot: bool,
@@ -907,7 +968,7 @@ struct Settings {
 }
 impl Settings {
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, default_usb: "pc", show_hidden: false, clock_configured: false, warm_boot: false, language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -915,7 +976,6 @@ impl Settings {
                 "theme" => settings.light = value == "light",
                 "brightness" => settings.brightness = value.parse::<u8>().unwrap_or(DEFAULT_BRIGHTNESS).clamp(5,100),
                 "speaker" => settings.speaker = value == "1",
-                "default_usb_mode" => settings.default_usb=match value.as_str() { "charge"=>"charge","gip"=>"gip","hid"=>"hid",_=>"pc" },
                 "show_hidden" => settings.show_hidden = value == "1",
                 "auto_audio" => settings.auto_audio = value == "1",
                 "clock_configured" => settings.clock_configured = value == "1",
@@ -933,7 +993,6 @@ impl Settings {
             ("volume", self.volume.to_string()), ("muted", (self.muted as u8).to_string()),
             ("theme", if self.light { "light" } else { "dark" }.into()),
             ("brightness", self.brightness.to_string()), ("speaker", (self.speaker as u8).to_string()),
-            ("default_usb_mode",self.default_usb.into()),
             ("show_hidden", (self.show_hidden as u8).to_string()),
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
@@ -1471,13 +1530,9 @@ fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c
     true
 }
 
-fn request_app_exit(child: &Child, control: Option<&AppControl>) -> Instant {
-    // The managed runner owns both the X server and the application's mounts.
-    // Closing its input lets it reap the children before releasing scanout.
-    if !control.is_some_and(|control| control.channel.shutdown(Shutdown::Write).is_ok()) {
-        unsafe { kill(-(child.id() as c_int), 9); }
-    }
-    Instant::now() + Duration::from_secs(3)
+fn request_app_exit(child: &Child) -> Instant {
+    unsafe { kill(-(child.id() as c_int), 9); }
+    Instant::now()
 }
 
 // Native games own their display directly. Stop drawing the loading screen as
@@ -1514,6 +1569,42 @@ const BACKGROUND_LIMIT: usize = 3;
 fn usb_label(mode:&str)->&'static str {
     match mode {"charge"=>"CHARGE ONLY","pc"=>"PC MODE","gip"=>"GAMEPAD (GIP)","hid"=>"GAMEPAD (HID)",_=>"STANDARD MODE"}
 }
+#[derive(Clone, Copy, PartialEq)]
+enum ResetScope { Settings, Device }
+
+struct RestoreMenu {
+    scope: ResetScope,
+    step: u8,
+    confirm: bool,
+}
+impl RestoreMenu {
+    fn new() -> Self { Self { scope: ResetScope::Settings, step: 0, confirm: false } }
+    fn draw(&self, screen: &mut Screen) {
+        let w=(screen.width as i32-24).min(560);
+        let x=(screen.width as i32-w)/2;
+        let y=(screen.height as i32-202)/2;
+        screen.rounded_gradient(x,y,w,202,16,0x33383c,0x171a1c);
+        let device=self.scope==ResetScope::Device;
+        let title=match self.step { 0=>"RESTORE", 1=>"CONFIRM RESTORE", _=>"FINAL CONFIRMATION" };
+        screen.text(x+20,y+16,title,2,0xffffff);
+        let lines=if device {
+            ["Erase settings, pairings, Wi-Fi, profiles", "and internal Files. VIRTUA games and media stay."]
+        } else { ["Reset dashboard preferences to defaults.", "Keep networks, pairings, profiles and files."] };
+        for (i,line) in lines.iter().enumerate() { screen.text_case(x+20,y+55+20*i as i32,line,1,0xe4e8e6); }
+        let choices=if self.step==0 { ["SETTINGS","DEVICE"] }
+            else if self.step==1 { ["CANCEL","CONTINUE"] }
+            else { ["CANCEL",if device {"RESET AND RESTART"} else {"RESET SETTINGS"}] };
+        for (i,label) in choices.iter().enumerate() {
+            let left=x+16+(w-32)/2*i as i32;
+            if i==usize::from(if self.step==0 {device} else {self.confirm}) {
+                screen.rounded(left,y+112,(w-40)/2,44,8,0x465750);
+            }
+            screen.text(left+12,y+126,label,2,0xffffff);
+        }
+        screen.text(x+20,y+172,"A SELECT   B BACK",1,0xe4e8e6);
+    }
+}
+
 struct UsbPrompt {
     token:String, selected:usize, protocol:&'static str, snapshot:Vec<u8>, suspended:Option<u32>,
 }
@@ -1571,17 +1662,9 @@ impl Drop for BackgroundApp {
                 if let Some(out) = &self.output { out.exited(exit_code(status)); }
                 return;
             }
-            let deadline = request_app_exit(&child, self.control.as_ref());
+            request_app_exit(&child);
             let output = self.output.take();
             thread::spawn(move || {
-                while Instant::now() < deadline {
-                    if let Ok(Some(status)) = child.try_wait() {
-                        if let Some(out) = output { out.exited(exit_code(status)); }
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                unsafe { kill(-(child.id() as c_int), 9); }
                 if let (Ok(status), Some(out)) = (child.wait(), output) { out.exited(exit_code(status)); }
             });
         }
@@ -2077,6 +2160,7 @@ fn main() -> io::Result<()> {
     let mut charge_only = false;
     let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
+    let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
     let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();
     let mut next_usb_prompt=Instant::now();
@@ -2099,7 +2183,7 @@ fn main() -> io::Result<()> {
     let mut home_focus = [0.0f32;home_scene::COUNT];
     let mut home_angles = [0.0f32;home_scene::COUNT];
     let home_meshes = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox].map(home_scene::Model::new);
-    let mut home_pointer = home_scene::Pointer::new(screen.width,screen.height);
+    let mut carousel_position = 0.0;
     let mut settings_focus = [0.0f32;14];
     game_install::start();
     let animation_start = Instant::now();
@@ -2160,7 +2244,7 @@ fn main() -> io::Result<()> {
                     save.submit(generation, &settings);
                 }
                 if standby { display.submit(Some(settings.clone())); }
-                app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
+                app_exiting = child.as_ref().map(|child| request_app_exit(child));
                 wifi.stop();
                 screen.retire_gpu();
                 power_exit_started = Some(frame);
@@ -2371,14 +2455,10 @@ fn main() -> io::Result<()> {
             pad_mode = match mode.trim() { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
             if pad_mode != previous { pad_controls = pad_mode.is_some(); gip_view=gamepad_view::View::default(); }
         }
-        let pad_protocol=if settings.default_usb=="hid" {"hid"} else {"gip"};
         let debug_selected=settings_open && match fs::read_to_string("/run/mixos-debug.pending") {
             Ok(value)=>value.trim()!="off",
             Err(_)=>Path::new(layout::debug_marker()).exists() || Path::new(layout::DEBUG_SELECTED).exists(),
         };
-        let modes=["charge","pc",pad_protocol];
-        let mode_index=modes.iter().position(|m|*m==settings.default_usb).unwrap_or(1);
-        let mode_label=usb_label;
         let usb_status = if storage_switching { String::new() } else {
             fs::read_to_string(if pc_mode { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS }).unwrap_or_default()
         };
@@ -2427,7 +2507,7 @@ fn main() -> io::Result<()> {
                         let parked=background.iter().position(|app| debug_app_id(&app.identity)==Some(id));
                         if action=="STOP" {
                             if active && app_exiting.is_none() {
-                                app_exiting=child.as_ref().map(|c| request_app_exit(c,app_control.as_ref()));
+                                app_exiting=child.as_ref().map(|c| request_app_exit(c));
                             } else if let Some(pos)=parked { background.remove(pos); }
                             else if pending {
                                 launch_pending=None;
@@ -2446,7 +2526,7 @@ fn main() -> io::Result<()> {
                     else if let Some(request)=message.strip_prefix("PAIR ") {
                         if busy || pairing.is_some() { Some(b"Return to the idle Dashboard to pair".to_vec()) }
                         else if let Some(prompt)=PairPrompt::new(client,request) {
-                            let _=keys(&mut devices,None);
+                            let _=keys(&mut devices);
                             pairing=Some(prompt);
                             None
                         } else { Some(b"Invalid pairing request".to_vec()) }
@@ -2482,7 +2562,7 @@ fn main() -> io::Result<()> {
                                 Ok(token) => {
                                     if let Some(log) = previous_log { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch superseded")); }
                                     if restarting && app_exiting.is_none() {
-                                        app_exiting = child.as_ref().map(|c| request_app_exit(c, app_control.as_ref()));
+                                        app_exiting = child.as_ref().map(|c| request_app_exit(c));
                                     }
                                     background.retain(|app| debug_app_id(&app.identity) != Some(id));
                                     paused = None;
@@ -2541,7 +2621,7 @@ fn main() -> io::Result<()> {
                     active_output = app.output.take();
                     child = app.child.take();
                     app_control = app.control.take();
-                    let _ = keys(&mut devices,None);
+                    let _ = keys(&mut devices);
                     if !signal_game(&child, &mut app_control, 18) {
                         app_exiting = Some(Instant::now());
                         if browser_running {
@@ -2647,7 +2727,7 @@ fn main() -> io::Result<()> {
                     device_info_open = false;
                     recent_selection = None;
                     home = true;
-                    let _ = keys(&mut devices,None);
+                    let _ = keys(&mut devices);
                     display.submit(Some(settings.clone()));
                 }
                 Some(PowerAction::Menu) => {
@@ -2678,7 +2758,7 @@ fn main() -> io::Result<()> {
             if let Some(snapshot) = native_volume_snapshot.take() {
                 screen.pixels.copy_from_slice(&snapshot);
                 let _ = screen.present();
-                let _ = keys(&mut devices,None);
+                let _ = keys(&mut devices);
                 signal_game(&child,&mut app_control,18);
             }
         }
@@ -2690,7 +2770,7 @@ fn main() -> io::Result<()> {
                 refresh_inputs(&mut devices);
                 last_scan = frame;
             }
-            let show = keys(&mut devices,None).into_iter().any(|key| key != 116);
+            let show = keys(&mut devices).into_iter().any(|key| key != 116);
             if show { preview_until = Some(frame + Duration::from_secs(15)); }
             if let Some(until) = preview_until {
                 if frame >= until {
@@ -2769,13 +2849,13 @@ fn main() -> io::Result<()> {
                     native_volume_snapshot = None;
                     app_control = None;
                     app_exiting = None;
-                    let _ = keys(&mut devices,None);
+                    let _ = keys(&mut devices);
                     paused = None;
                     browser_keyboard = None;
                     browser_running = false;
                 }
                 Ok(None) => {},
-                Err(error) => { eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices,None); }
+                Err(error) => { eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices); }
             }
         }
         if browser_running && app_exiting.is_none() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() {
@@ -2785,7 +2865,7 @@ fn main() -> io::Result<()> {
                     let editor = keyboard::Keyboard::new(256, secret);
                     if publish_keyboard(&mut screen, &editor, control).is_ok() {
                         browser_keyboard = Some((editor, false));
-                        let _ = keys(&mut devices,None);
+                        let _ = keys(&mut devices);
                     }
                 }
             }
@@ -2802,14 +2882,14 @@ fn main() -> io::Result<()> {
                     screen.retire_gpu();
                     let mut snapshot=screen.pixels.clone();
                     let _=screen.file.read_exact_at(&mut snapshot,0);
-                    usb_prompt=Some(UsbPrompt {token,selected:mode_index,protocol:pad_protocol,snapshot,
+                    usb_prompt=Some(UsbPrompt {token,selected:1,protocol:"gip",snapshot,
                         suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
                 }
             }
         }
         if let Some(prompt)=usb_prompt.as_mut().filter(|_|!power_menu && exit_pending.is_none()) {
             let mut dismiss=false;
-            for key in keys(&mut devices,None) {
+            for key in keys(&mut devices) {
                 match key {
                     103|105=>prompt.selected=(prompt.selected+2)%3,
                     106|108=>prompt.selected=(prompt.selected+1)%3,
@@ -2837,15 +2917,22 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
             continue;
         }
-        let point_home = home && browsing.is_none() && child.is_none() && !settings_open && !setup_required
-            && !wifi.active() && !power_menu && recent_selection.is_none() && pairing.is_none();
         let gip = pad_controls && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
         if gip { gip_view.discover(frame,&devices); }
-        let pressed=read_keys(&mut devices,point_home.then_some(&mut home_pointer),gip.then_some(&mut gip_view));
+        let app_owns_keyboard = (child.is_some() || launch_pending.is_some()) && paused.is_none()
+            && !power_menu && pairing.is_none() && !standby;
+        let pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard);
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
         for key in pressed {
+            if key == KEY_MANAGE_APP && browser_keyboard.take().is_some() {
+                if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); }
+            }
+            let key = if key == KEY_MANAGE_APP { 0x13c } else if key == 15 {
+                if child.is_some() || launch_pending.is_some() || recent_selection.is_some() ||
+                    (home && !settings_open && browsing.is_none() && !background.is_empty()) { 0x13c } else { 0x134 }
+            } else { key };
             if pad_controls && !standby && !power_menu && exit_pending.is_none() {
                 if !gip && matches!(key,0x13c|88) {
                     pad_controls = false;
@@ -2963,12 +3050,12 @@ fn main() -> io::Result<()> {
                                         paused = None;
                                         browser_running = false;
                                         browser_keyboard = None;
-                                        let _ = keys(&mut devices,None);
+                                        let _ = keys(&mut devices);
                                     } else {
-                                        app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
+                                        app_exiting = child.as_ref().map(|child| request_app_exit(child));
                                     }
                                 } else {
-                                    app_exiting = child.as_ref().map(|child| request_app_exit(child, app_control.as_ref()));
+                                    app_exiting = child.as_ref().map(|child| request_app_exit(child));
                                 }
                                 home = true;
                                 browsing = None;
@@ -3095,6 +3182,45 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
+            if let Some(menu)=restore_menu.as_mut() {
+                match key {
+                    103|105|106|108 => if menu.step==0 {
+                        menu.scope=if menu.scope==ResetScope::Device {ResetScope::Settings} else {ResetScope::Device};
+                    } else { menu.confirm=!menu.confirm; },
+                    1|0x131|0x13c => { restore_menu=None; }
+                    28|0x130 => {
+                        if menu.step>0 && !menu.confirm { restore_menu=None; }
+                        else if menu.step<2 { menu.step+=1; menu.confirm=false; }
+                        else {
+                            let device=menu.scope==ResetScope::Device;
+                            restore_menu=None;
+                            if device {
+                                match preferences::request_factory_reset() {
+                                    Ok(()) => { power_requested=Some(73); break; },
+                                    Err(err) => { eprintln!("MixOS: factory reset: {err}"); notice="DEVICE RESET UNAVAILABLE".into(); }
+                                }
+                            } else {
+                                let clock_configured=settings.clock_configured;
+                                settings=Settings::from_fields(&Fields::new());
+                                settings.clock_configured=clock_configured;
+                                settings.language=Some(0);
+                                language_selected=0;
+                                localization::set(0);
+                                splash_locale.submit(0);
+                                screen.light=settings.light;
+                                audio.submit((settings.clone(),jack));
+                                display.submit(Some(settings.clone()));
+                                generation+=1;
+                                save.changes.pending.extend(settings.fields());
+                                save.submit(generation,&settings);
+                                settings_completion=Some(generation);
+                            }
+                        }
+                    },
+                    _=>{},
+                }
+                continue;
+            }
             if settings_open {
                 let mut changed = false;
                 match key {
@@ -3111,7 +3237,7 @@ fn main() -> io::Result<()> {
                     },
                     28|0x130|0x133 => {
                         let up = key != 0x133;
-                        if !up && !matches!(setting_row, 0|3|5) { continue; }
+                        if !up && !matches!(setting_row, 0|3) { continue; }
                         match setting_row {
                             1 => { settings.show_hidden = !settings.show_hidden; changed = true; }
                             0 => { settings.volume = if up {(settings.volume+1).min(6)} else {settings.volume.saturating_sub(1)}; settings.muted = settings.volume == 0; changed = true; }
@@ -3124,24 +3250,20 @@ fn main() -> io::Result<()> {
                             }
                             3 => { settings.brightness = if up {(settings.brightness+5).min(100)} else {settings.brightness.saturating_sub(5).max(5)}; changed = true; }
                             4 => calibration = true,
-                            5 => if can_switch_usb {
-                                let step = if up { 1 } else { modes.len()-1 };
-                                settings.default_usb=modes[(mode_index+step)%modes.len()];
-                                changed=true;
-                            } else { notice = "BOOT FROM SD TO USE PC MODE".into(); },
-                            6 => if matches!(key,28|0x130) { wifi.open(); },
-                            7 => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
-                            8 => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
-                            9 => { language_picker = true; language_selected = settings.language.unwrap_or(0); },
-                            10 => { settings.warm_boot = !settings.warm_boot; changed = true; },
-                            12 => { power_menu = true; power_row = 0; },
-                            13 => {
+                            5 => {
                                 if can_switch_usb {
                                     mode_pending = Some(if debug_selected { "debug-off" } else { "debug-on" });
                                 } else {
                                     notice = "BOOT FROM SD TO USE PC MODE".into();
                                 }
                             }
+                            6 => if matches!(key,28|0x130) { wifi.open(); },
+                            7 => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
+                            8 => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
+                            9 => { language_picker = true; language_selected = settings.language.unwrap_or(0); },
+                            10 => { settings.warm_boot = !settings.warm_boot; changed = true; },
+                            12 => { power_menu = true; power_row = 0; },
+                            13 => restore_menu = Some(RestoreMenu::new()),
                             _ => {}
                         }
                     }
@@ -3187,7 +3309,6 @@ fn main() -> io::Result<()> {
             }
             if home {
                 match key {
-                    home_scene::FIRST_TILE..=home_scene::LAST_TILE => home_selected = (key-home_scene::FIRST_TILE) as usize,
                     105|103 => home_selected = (home_selected+home_scene::COUNT-1)%home_scene::COUNT,
                     106|108 => home_selected = (home_selected+1)%home_scene::COUNT,
                     28|0x130|0x13b => match home_selected {
@@ -3257,7 +3378,7 @@ fn main() -> io::Result<()> {
             if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
                 let label = app_label(identity);
                 let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
-                boot_splash::render_titled(&mut pixels, 6, false, "OPENING", &label, 0);
+                boot_splash::render_frame(&mut pixels, 6, false, &label, 0);
                 launch_splash = Some((identity.clone(), frame, pixels));
             }
             if let Some((_, start, pixels)) = &mut launch_splash {
@@ -3315,7 +3436,7 @@ fn main() -> io::Result<()> {
         screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
         let drift = (phase*0.5).sin()*20.;
         screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
-        home_pointer.position = (home_pointer.position + home_scene::offset(home_selected,home_pointer.position)*easing).rem_euclid(home_scene::COUNT as f32);
+        carousel_position = (carousel_position + home_scene::offset(home_selected,carousel_position)*easing).rem_euclid(home_scene::COUNT as f32);
         for (i, focus) in home_focus.iter_mut().enumerate() {
             if home && i == home_selected {
                 home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
@@ -3331,7 +3452,7 @@ fn main() -> io::Result<()> {
         status.draw(&mut screen);
         screen.rect(24,35,w-48,1,0x383838);
         if pad_controls {
-            screen.text(24,49,mode_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
+            screen.text(24,49,usb_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
             if pad_mode==Some("gip") {
                 gip_view.draw(&mut screen,&home_meshes[0],Instant::now());
             } else {
@@ -3405,7 +3526,7 @@ fn main() -> io::Result<()> {
                 (Icon::Headphones,"AUDIO OUTPUT",route.into()),
                 (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
                 (Icon::Joystick,"JOYSTICK","RECENTER".into()),
-                (Icon::Storage,"DEFAULT USB MODE",mode_label(modes[mode_index]).into()),
+                (Icon::Storage,"USB DEBUG",if !debug_selected {"OFF"} else if Path::new(layout::DEBUG_RECONNECT).exists() {"EJECT AND RECONNECT"} else {"ON"}.into()),
                 (Icon::Wifi,"WI-FI",wifi.label()),
                 (Icon::Clock,"DATE / TIME","SET UTC".into()),
                 (Icon::Settings,"DEVICE INFO","SYSTEM / THERMALS".into()),
@@ -3413,7 +3534,7 @@ fn main() -> io::Result<()> {
                 (Icon::Clock,"WARM BOOT",if settings.warm_boot {"ON"} else {"OFF"}.into()),
                 (Icon::Theme,"THEME",if settings.light {"LIGHT"} else {"DARK"}.into()),
                 (Icon::Settings,"POWER",String::new()),
-                (Icon::Storage,"USB DEBUG",if !debug_selected {"OFF"} else if Path::new(layout::DEBUG_RECONNECT).exists() {"EJECT AND RECONNECT"} else {"ON"}.into()),
+                (Icon::Settings,"RESTORE",String::new()),
             ];
             let width=(w-56)/2;
             let row_height=((h-154)/7).max(28);
@@ -3421,14 +3542,19 @@ fn main() -> io::Result<()> {
                 let card_width = width;
                 menu_card(&mut screen,24+(i%2) as i32*(width+8),82+slide+(i/2) as i32*row_height,card_width,row_height-8,settings_focus[i],*kind,label,value);
             }
+            if let Some(menu)=&restore_menu {
+                menu.draw(&mut screen);
+                screen.present()?;
+                thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+                continue;
+            }
             if calibration {
                 screen.rounded(24,h/2-32,w-48,76,16,0x2469ac);
                 screen.text(36,h/2-20,"RELEASE BOTH STICKS",2,0xf0efff);
                 screen.text(36,h/2+6,"A RECENTER   B CANCEL",2,0xf0efff);
             }
             if let Some((value, field)) = &clock_editor { draw_clock_editor(&mut screen,value,*field,false,clock_busy); }
-            let usb_hints = [("A",mode_label(modes[(mode_index+1)%modes.len()])),("B","BACK")];
-            button_hints(&mut screen,24,h-45,w-48,if setting_row == 5 { &usb_hints } else if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
+            button_hints(&mut screen,24,h-45,w-48,if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
@@ -3485,7 +3611,7 @@ fn main() -> io::Result<()> {
                 (Icon::Xbox,"Xbox",String::new()),
             ];
             for (i,(kind,label,value)) in cards.iter().enumerate() {
-                let (x,y,width,height) = home_scene::bounds(w,h,i,home_pointer.position);
+                let (x,y,width,height) = home_scene::bounds(w,h,i,carousel_position);
                 home_scene::tile(&mut screen, &home_meshes[i], (x,y+slide,width,height),
                     if matches!(kind,Icon::Xbox) {phase} else {home_angles[i]}, home_focus[i], *kind, label, value);
             }

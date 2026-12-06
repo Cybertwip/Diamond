@@ -989,13 +989,24 @@ fn usb_host_requested() -> io::Result<bool> {
 // external_vbus is sampled with the local boost off by the PHY. A grounded
 // host ID belongs to a downstream accessory, even if its hub supplies power.
 fn otg_input_power() -> Option<bool> {
-    let external = fs::read_to_string(USB_EXTERNAL_VBUS).ok()?;
     let host = fs::read_to_string(USB_HOST_ID).ok()?;
-    match (external.trim(),host.trim()) {
-        ("0",_) | (_, "1") => Some(false),
-        ("1","0") => Some(true),
-        _ => None,
+    match host.trim() {
+        "1" => return Some(false),
+        "0" => {},
+        _ => return None,
     }
+    // A configured upstream host is positive evidence even on boards whose
+    // peripheral comparator occasionally reads low. A suspended host is still attached.
+    if pc_has_data_link() { return Some(true); }
+    let mut sample = None;
+    for path in [USB_EXTERNAL_VBUS, "/sys/class/power_supply/usb/otg_vbus_present"] {
+        match fs::read_to_string(path).ok().as_deref().map(str::trim) {
+            Some("1") => return Some(true),
+            Some("0") => sample = Some(false),
+            _ => {},
+        }
+    }
+    sample
 }
 
 struct PoweredCable {
@@ -1011,7 +1022,7 @@ impl PoweredCable {
         let Some(sample)=sample else { self.candidate=None; return None; };
         if sample==self.attached { self.candidate=None; return None; }
         if let Some((previous,since))=self.candidate {
-            if previous==sample && now.duration_since(since)>=Duration::from_millis(600) {
+            if previous==sample && now.duration_since(since)>=Duration::from_millis(250) {
                 self.attached=sample;
                 self.candidate=None;
                 return Some(sample);
@@ -1020,15 +1031,18 @@ impl PoweredCable {
         self.candidate.get_or_insert((sample,now));
         None
     }
-    fn poll(&mut self, debug:bool) -> Option<StorageSession> {
+    fn poll(&mut self) -> Option<StorageSession> {
         let now=std::time::Instant::now();
         if now<self.next {return None;}
-        self.next=now+Duration::from_millis(200);
+        self.next=now+Duration::from_millis(100);
         if self.observe(now,otg_input_power())? {
-            let token=fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_else(|_|format!("{now:?}"));
+            let token=fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_else(|_|fs::read_to_string("/proc/uptime").unwrap_or_default().split_whitespace().next().unwrap_or("attached").to_owned());
             let tmp="/run/mixos-otg-attachment.new";
-            let _=fs::write(tmp,token).and_then(|_|fs::rename(tmp,layout::USB_ATTACHMENT));
-            Some(StorageSession::default_powered(debug))
+            if fs::write(tmp,token).and_then(|_|fs::rename(tmp,layout::USB_ATTACHMENT)).is_err() {
+                self.attached=false;
+                return None;
+            }
+            Some(StorageSession::Charge)
         } else {
             let _=fs::remove_file(layout::USB_ATTACHMENT);
             Some(StorageSession::Standard)
@@ -1039,11 +1053,15 @@ impl PoweredCable {
 #[cfg(test)]
 #[test]
 fn usb_attachment_needs_stable_known_samples_on_both_edges() {
+    assert!(!usb_data_link("high-speed", "not attached"));
+    assert!(usb_data_link("high-speed", "configured"));
+    assert!(usb_data_link("unknown", "suspended"));
     let t=std::time::Instant::now();
     let mut cable=PoweredCable {attached:false,candidate:None,next:t};
     for (ms,sample,event) in [(0,Some(true),None),(400,None,None),(800,Some(true),None),
         (1400,Some(true),Some(true)),(2600,Some(true),None),(2800,Some(false),None),
-        (3000,Some(true),None),(3300,Some(false),None),(3900,Some(false),Some(false))] {
+        (3000,Some(true),None),(3300,Some(false),None),(3900,Some(false),Some(false)),
+        (4100,Some(true),None),(4400,Some(true),Some(true))] {
         assert_eq!(cable.observe(t+Duration::from_millis(ms),sample),event);
     }
 }
@@ -1192,8 +1210,11 @@ fn unbound_otg_gadget() -> Option<std::path::PathBuf> {
 }
 
 fn usb_data_link(speed: &str, state: &str) -> bool {
-    matches!(speed.trim(), "full-speed" | "high-speed")
-        || matches!(state.trim(), "configured" | "suspended")
+    match state.trim() {
+        "not attached" => false,
+        "configured" | "suspended" => true,
+        _ => matches!(speed.trim(), "full-speed" | "high-speed"),
+    }
 }
 
 fn pc_has_data_link() -> bool {
@@ -1389,17 +1410,6 @@ impl StorageSession {
         if !pc { Self::Standard } else if debug { Self::Debug } else { Self::Pc }
     }
 
-    fn default_powered(debug: bool) -> Self {
-        let mode=[layout::SETTINGS_PENDING,layout::settings()].into_iter().find_map(|path|
-            mixos_j36::preferences::read(Path::new(path)).ok()?.remove("default_usb_mode"));
-        match mode.as_deref() {
-            None if !layout::preferences_ready() => Self::Charge,
-            Some("charge") => Self::Charge,
-            Some("gip"|"hid") if !Path::new("/usb/system/bin/gamepad-usb").exists() => Self::Charge,
-            Some("gip") => Self::Gip, Some("hid") => Self::Hid,
-            _ => Self::select(true,debug),
-        }
-    }
     fn publish(self) -> io::Result<()> {
         if self == Self::Debug {
             fs::write(layout::DEBUG_SELECTED, "1")?;
@@ -1423,7 +1433,7 @@ impl StorageSession {
         } else { value.trim() };
         let target=match command {
             "debug-on" | "debug-off" => {
-                *debug=value.trim()=="debug-on";
+                *debug=command=="debug-on";
                 let _=fs::write(DEBUG_PREFERENCE_PENDING, if *debug {"pc"} else {"off"});
                 if !powered { Self::Standard }
                 else if matches!(self,Self::Pc|Self::Debug) { Self::select(true,*debug) }
@@ -1534,7 +1544,7 @@ fn arm_debug_gadget() -> io::Result<()> {
 fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Option<(StorageSession, bool)> {
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     let mut cable=PoweredCable::new();
-    let mut selected = if cable.attached {StorageSession::default_powered(false)} else {StorageSession::Standard};
+    let mut selected = if cable.attached {StorageSession::Charge} else {StorageSession::Standard};
     let mut debug = false;
     let mut chosen = false;
     let mut restore = true;
@@ -1544,16 +1554,17 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Opt
     let _ = fs::write("/usb-hardware-ready", "1");
     let _ = selected.publish();
     while !stop.load(Ordering::Acquire) && !shutting_down() {
-        if let Some(target) = cable.poll(debug) { selected=target; chosen=false; let _=selected.publish(); }
+        if let Some(target) = cable.poll() { selected=target; chosen=false; let _=selected.publish(); }
         if let Some(target) = selected.request(&mut debug) {
             selected = target;
             chosen = true;
-            restore = false;
-        } else if restore && layout::preferences_ready() {
+        }
+        if Path::new(DEBUG_PREFERENCE_PENDING).exists() { restore = false; }
+        if restore && layout::preferences_ready() {
             restore = false;
             debug=Path::new(layout::debug_marker()).exists();
-            if cable.attached {
-                selected=StorageSession::default_powered(debug);
+            if matches!(selected, StorageSession::Pc | StorageSession::Debug) {
+                selected = StorageSession::select(true, debug);
                 let _ = selected.publish();
             }
         }
@@ -2604,7 +2615,6 @@ fn main() {
             selected
         });
         drop(flash_preferences);
-        let mut preferences_retry = userdata::prepare(true);
         if mixos_j36::localization::device_language().ok().flatten().is_none()
             && mixos_j36::localization::boot_language().is_none() {
         if let Ok(settings) = fs::read_to_string(layout::settings()) {
@@ -2635,6 +2645,7 @@ fn main() {
             kernel_crash.archive();
             let _ = fs::remove_file(reboot_marker());
         }
+        let mut preferences_retry = userdata::prepare(true);
         let _ = fs::write("/sys/module/firmware_class/parameters/path", "/usb/system/firmware");
         let mut local_share = if recovering_runtime {
             mounted_source("/share").filter(|p| p.starts_with("/dev/loop"))
@@ -2684,10 +2695,10 @@ fn main() {
         }
         let mut cable=PoweredCable::new();
         let flash_selection=flash_selection.filter(|_| media=="SD" && cable.attached);
-        let mut restore_debug=media=="SD" && flash_selection.is_none() && !layout::preferences_ready();
+        let mut restore_debug=media=="SD";
         let mut debug_enabled=flash_selection.map_or_else(||Path::new(layout::debug_marker()).exists() || live_debug,|(_,d)|d);
         let mut session=if media=="SD" && cable.attached {
-            flash_selection.map_or_else(||StorageSession::default_powered(debug_enabled),|(s,_)|s)
+            flash_selection.map_or_else(||StorageSession::Charge,|(s,_)|s)
         } else if live_export { StorageSession::select(true,debug_enabled) } else { StorageSession::Standard };
         peripheral=session!=StorageSession::Standard;
         #[cfg(target_os = "linux")]
@@ -2762,13 +2773,16 @@ fn main() {
                     if animation.is_some() && Path::new("/dashboard-ready").exists() { drop(animation.take()); }
                     // Mode requests are serviced while the dashboard keeps rendering.
                     let mut mode_request = None;
+                    let mut retry_export = false;
                     if !shutting_down() && media == "SD" {
-                        mode_request=cable.poll(debug_enabled);
+                        mode_request=cable.poll();
                         let selected = requested_mode.map_or(session, |(target, _)| target);
                         if let Some(target) = selected.request(&mut debug_enabled) {
-                            restore_debug = false;
+                            retry_export = matches!(target, StorageSession::Pc | StorageSession::Debug)
+                                && requested_mode.is_none() && !Path::new("/storage-exported").exists();
                             mode_request = Some(target);
                         }
+                        if Path::new(DEBUG_PREFERENCE_PENDING).exists() { restore_debug = false; }
                         if Path::new(DEBUG_PREFERENCE_PENDING).exists() && std::time::Instant::now() >= next_debug_save {
                             next_debug_save = std::time::Instant::now() + Duration::from_secs(1);
                             if let Err(error) = save_debug_preference() {
@@ -2779,7 +2793,10 @@ fn main() {
                     if restore_debug && Path::new(layout::PREFS_READY).is_file() && !shutting_down() {
                         restore_debug = false;
                         debug_enabled=Path::new(layout::debug_marker()).exists();
-                        if cable.attached {mode_request=Some(StorageSession::default_powered(debug_enabled));}
+                        let selected = mode_request.or(requested_mode.map(|(target,_)| target)).unwrap_or(session);
+                        if matches!(selected, StorageSession::Pc | StorageSession::Debug) {
+                            mode_request = Some(StorageSession::select(true, debug_enabled));
+                        }
                     }
                     if storage.as_ref().is_some_and(|worker| worker.is_finished()) {
                         local_share = storage.take().unwrap().join().ok().flatten();
@@ -2789,7 +2806,7 @@ fn main() {
                     }
                     if let Some(target) = mode_request.filter(|_| !shutting_down()) {
                         let selected = requested_mode.map_or(session, |(target, _)| target);
-                        if target != selected {
+                        if target != selected || retry_export {
                             let _ = fs::write("/storage-cancel", "1");
                             removable_stop.store(true, std::sync::atomic::Ordering::Release);
                             let _ = target.publish();
@@ -2900,7 +2917,7 @@ fn main() {
                 }
                 let (tx, rx) = std::sync::mpsc::channel();
                 let mut share = local_share.take();
-                let warm = !crashing && media == "SD" && !recovery && warm_boot::requested(&device_name);
+                let warm = !Path::new(layout::PREFS).join(layout::RESET_REQUEST).exists() && !crashing && media == "SD" && !recovery && warm_boot::requested(&device_name);
                 let boot_from_usb = media == "USB";
                 let progress = power_splash.state.clone();
                 let shutdown_worker = thread::spawn(move || {

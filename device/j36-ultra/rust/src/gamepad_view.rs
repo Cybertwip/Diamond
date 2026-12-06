@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-use super::{button_hints, home_scene::Model, ioctl, text_width, Screen};
-use std::{fs::{self,File}, os::fd::AsRawFd, path::{Path,PathBuf}, time::{Duration,Instant}};
+use super::{button_hints, home_scene::Model, ioctl, text_width, InputDevice, Screen};
+use std::{fs, os::fd::AsRawFd, path::{Path,PathBuf}, time::{Duration,Instant}};
 
 const EXIT_HOLD: Duration = Duration::from_secs(5);
 const MENU: u16 = 139;
@@ -25,12 +25,13 @@ pub struct View {
 }
 
 impl View {
-    pub fn discover(&mut self, now:Instant, devices:&[(PathBuf,File)]) {
+    pub fn discover(&mut self, now:Instant, devices:&[InputDevice]) {
         if self.scanned.is_some_and(|scan| now.duration_since(scan)<Duration::from_secs(1)) { return; }
         self.scanned=Some(now);
         let previous=self.menu.take();
         self.pad=None;
-        for (path,_) in devices {
+        for device in devices {
+            let path=&device.path;
             if let Some(event)=path.file_name() {
                 let name=Path::new("/sys/class/input").join(event).join("device/name");
                 match fs::read_to_string(name).as_deref().map(str::trim) {
@@ -63,11 +64,11 @@ impl View {
 
     pub fn cancel_hold(&mut self) {self.pressed=None;}
 
-    pub fn update(&mut self, now:Instant, devices:&[(PathBuf,File)]) -> bool {
+    pub fn update(&mut self, now:Instant, devices:&[InputDevice]) -> bool {
         if let Some(start)=self.pressed {
             let mut keys=[0u8;96];
-            let held=self.menu.as_ref().and_then(|m| devices.iter().find(|(p,_)| p==m))
-                .is_some_and(|(_,f)| unsafe {ioctl(f.as_raw_fd(),0x8060_4518,keys.as_mut_ptr())} >= 0
+            let held=self.menu.as_ref().and_then(|m| devices.iter().find(|d| &d.path==m))
+                .is_some_and(|d| unsafe {ioctl(d.file.as_raw_fd(),0x8060_4518,keys.as_mut_ptr())} >= 0
                                       && keys[usize::from(MENU)/8] & (1<<(MENU%8))!=0);
             if !held { self.cancel_hold(); }
             else if now.duration_since(start)>=EXIT_HOLD { self.exit=true; }
@@ -75,7 +76,8 @@ impl View {
         if self.testing {
             self.buttons.fill(false);
             self.axes.fill(0.);
-            if let Some((_,f))=devices.iter().find(|(p,_)| self.pad.as_ref()==Some(p)) {
+            if let Some(d)=devices.iter().find(|d| self.pad.as_ref()==Some(&d.path)) {
+                let f=&d.file;
                 let mut keys=[0u8;96];
                 if unsafe {ioctl(f.as_raw_fd(),0x8060_4518,keys.as_mut_ptr())}>=0 {
                     for (slot,(code,_)) in self.buttons.iter_mut().zip(BUTTONS) {

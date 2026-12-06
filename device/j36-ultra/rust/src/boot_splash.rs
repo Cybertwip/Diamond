@@ -221,12 +221,13 @@ pub fn render_titled(pixels: &mut [u32], stage: usize, failed: bool, title: &str
     render_styled(pixels, stage, failed, title, caption, phase, Style::DEFAULT);
 }
 
-pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, title: &str, caption: &str, phase: usize, style: Style) {
+pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &str, caption: &str, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
     for (y, row) in pixels[..WIDTH * HEIGHT].chunks_exact_mut(WIDTH).enumerate() {
         row.fill(background(y));
     }
-    draw_foreground(pixels, stage, failed, title, caption, phase, style);
+    diamond(pixels, stage, phase, style);
+    centered_text(pixels, caption, 365, 2, if failed { 0xffef9191 } else { 0xfff1f2f4 });
     if !failed { draw_progress(pixels, stage); }
 }
 
@@ -260,13 +261,6 @@ pub fn animate_styled(pixels: &mut [u32], stage: usize, phase: usize, style: Sty
         pixels[y * WIDTH + ANIMATION_LEFT..y * WIDTH + ANIMATION_RIGHT].fill(background(y));
     }
     diamond(pixels, stage, phase, style);
-}
-
-fn draw_foreground(pixels: &mut [u32], stage: usize, failed: bool, title: &str, caption: &str, phase: usize, style: Style) {
-    diamond(pixels, stage, phase, style);
-    centered_text(pixels, if failed { "SYSTEM STARTUP FAILED" } else { title }, 65, 2,
-        if failed { 0xffef9191 } else { 0xffa5aab4 });
-    centered_text(pixels, caption, 365, 2, 0xfff1f2f4);
 }
 
 #[cfg(test)]

@@ -111,6 +111,49 @@ fn mounted() -> bool {
     fs::metadata(MOUNT).ok().zip(fs::metadata("/run").ok()).is_some_and(|(a,b)| a.dev() != b.dev())
 }
 
+fn remove_reset_entry(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind()==io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+// Keep the reset request until the internal phase has reached disk. The card
+// has a separate completion record so it can be inserted on a later boot.
+fn apply_factory_reset(dir:&Path, files:&Path, card:Option<&Path>, boot:&str,
+                       reset_locale: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let marker=dir.join(layout::RESET_REQUEST);
+    let profiles=dir.join("reset-card-profiles");
+    if marker.try_exists()? {
+        let request=mixos_j36::preferences::read(&marker)?;
+        if request.get("requested_in").is_none_or(|id| id.is_empty() || id==boot) {return Ok(());}
+        for name in ["settings","wifi.conf","usb-debug-enabled","paired-hosts"] {remove_reset_entry(&dir.join(name))?;}
+        remove_reset_entry(files)?;
+        fs::File::open(files.parent().unwrap())?.sync_all()?;
+        reset_locale()?;
+        // Prevent legacy SD preferences from being imported again.
+        for marker in [dir.join("migrated"), profiles.clone()] {fs::File::create(marker)?.sync_all()?;}
+        fs::File::open(dir)?.sync_all()?;
+        fs::remove_file(marker)?;
+        fs::File::open(dir)?.sync_all()?;
+    }
+    if let Some(card)=card.filter(|_|profiles.is_file()) {
+        match card.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {
+                for name in ["firefox-profile","browser-cache"] {remove_reset_entry(&card.join(name))?;}
+                fs::File::open(card)?.sync_all()?;
+            }
+            Ok(_) => return Err(io::Error::other("Invalid profile directory")),
+            Err(error) if error.kind()==io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::remove_file(profiles)?;
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 fn mount_preferences(import: bool, generation: u64) -> io::Result<()> {
     let _guard = MOUNT_LOCK.lock().unwrap();
     check_power_transition()?;
@@ -134,6 +177,15 @@ fn mount_preferences(import: bool, generation: u64) -> io::Result<()> {
     }
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     let files = Path::new(layout::DEVICE_FILES);
+    if dir.join(layout::RESET_REQUEST).try_exists()? || dir.join("reset-card-profiles").try_exists()? {
+        let boot=fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        let card=(import && Path::new("/usb/mixos.marker").is_file()).then_some(Path::new("/usb/storage"));
+        apply_factory_reset(dir, files, card, boot.trim(), || {
+            mixos_j36::localization::save_device_language(0)?;
+            mixos_j36::localization::set(0);
+            Ok(())
+        })?;
+    }
     if fs::DirBuilder::new().mode(0o755).create(files).is_ok() ||
         fs::symlink_metadata(files).is_ok_and(|m| m.is_dir() && m.uid() == 0) {
         if let Err(e) = fs::create_dir_all("/storage").and_then(|_| std::os::unix::fs::symlink(files, layout::DEVICE_CARD)) {
@@ -224,6 +276,45 @@ pub fn close() -> bool {
     let _guard = MOUNT_LOCK.lock().unwrap();
     *DISCOVERY.lock().unwrap() += 1;
     unmount()
+}
+
+#[cfg(test)]
+#[test]
+fn factory_reset_defers_until_reboot_and_preserves_the_public_library() {
+    let base = std::env::temp_dir().join(format!("mixos-reset-{}", std::process::id()));
+    fs::create_dir(&base).unwrap();
+    let settings = base.join("mixos");
+    let files = base.join("Files");
+    let private = base.join("storage");
+    let public = base.join("VIRTUA");
+    for d in [&settings,&files,&private,&public] { fs::create_dir(d).unwrap(); }
+    for name in ["settings","wifi.conf","usb-debug-enabled","paired-hosts"] {
+        fs::write(settings.join(name), "old").unwrap();
+    }
+    for name in ["games","media"] { fs::write(public.join(name), "keep").unwrap(); }
+    fs::write(files.join("private"), "old").unwrap();
+    std::os::unix::fs::symlink(&public, files.join("library")).unwrap();
+    fs::create_dir(private.join("firefox-profile")).unwrap();
+    std::os::unix::fs::symlink(&public, private.join("browser-cache")).unwrap();
+    fs::write(private.join("share.img"), "public disk").unwrap();
+    fs::write(settings.join(layout::RESET_REQUEST), "requested_in=first\n").unwrap();
+    apply_factory_reset(&settings, &files, Some(&private), "first", || panic!()).unwrap();
+    assert!(files.join("private").exists());
+    apply_factory_reset(&settings, &files, None, "second", || Ok(())).unwrap();
+    assert!(!files.exists());
+    for name in ["settings","wifi.conf","usb-debug-enabled","paired-hosts",layout::RESET_REQUEST] {
+        assert!(!settings.join(name).exists());
+    }
+    assert!(settings.join("migrated").exists());
+    assert!(settings.join("reset-card-profiles").exists());
+    assert!(private.join("firefox-profile").exists());
+    apply_factory_reset(&settings, &files, Some(&private), "second", || panic!()).unwrap();
+    assert!(!settings.join("reset-card-profiles").exists());
+    assert!(!private.join("firefox-profile").exists());
+    assert!(!private.join("browser-cache").exists());
+    for name in ["games","media"] { assert_eq!(fs::read(public.join(name)).unwrap(), b"keep"); }
+    assert_eq!(fs::read(private.join("share.img")).unwrap(), b"public disk");
+    fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(all(test, target_os = "linux"))]

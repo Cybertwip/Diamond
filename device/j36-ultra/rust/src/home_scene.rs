@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 use super::{blend, fit_text, localization, text_width, Icon, Screen};
 
-pub const FIRST_TILE: u16 = 0xf000;
 pub const COUNT: usize = 6;
-pub const LAST_TILE: u16 = FIRST_TILE + COUNT as u16 - 1;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {
@@ -17,35 +15,11 @@ pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
     (center - pitch/2, 82, pitch, h-150)
 }
 
-pub struct Pointer { width: i32, height: i32, x: i32, y: i32, moved: bool, pub position: f32 }
-impl Pointer {
-    pub fn new(width: usize, height: usize) -> Self {
-        Self {width:width as i32,height:height as i32,x:width as i32/2,y:height as i32/2,moved:false,position:0.}
-    }
-    pub fn event(&mut self, kind: u16, code: u16, value: i32, keys: &mut Vec<u16>) {
-        match (kind,code) {
-            (2,0) => { self.x=self.x.saturating_add(value).clamp(0,self.width-1); self.moved=true; }
-            (2,1) => { self.y=self.y.saturating_add(value).clamp(0,self.height-1); self.moved=true; }
-            (0,0) if self.moved => self.moved=false,
-            (1,0x110) if value==1 => {},
-            _ => return,
-        }
-        if kind==2 { return; }
-        for i in 0..COUNT {
-            let (x,y,w,h)=bounds(self.width,self.height,i,self.position);
-            if (x..x+w).contains(&self.x) && (y..y+h).contains(&self.y) {
-                keys.push(FIRST_TILE+i as u16);
-                if kind==1 { keys.push(28); }
-                break;
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Vertex { position: Point, normal: Point, color: u32 }
 
-pub struct Model { xbox: bool, vertices: Vec<Vertex>, faces: Vec<[usize;4]> }
+struct Face { indices: [usize;4], material: u32 }
+pub struct Model { xbox: bool, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -60,11 +34,18 @@ impl Model {
         for j in 0..=bands {
             for i in 0..sectors {
                 self.vertices.push(sample(i as f32/sectors as f32,j as f32/bands as f32));
-                if j<bands {
-                    let a=first+j*sectors+i;
-                    let b=first+j*sectors+(i+1)%sectors;
-                    self.faces.push([a,b,b+sectors,a+sectors]);
+            }
+        }
+        for j in 0..bands {
+            for i in 0..sectors {
+                let a=first+j*sectors+i;
+                let b=first+j*sectors+(i+1)%sectors;
+                let indices=[a,b,b+sectors,a+sectors];
+                let mut material=self.vertices[a].color;
+                if indices.iter().any(|&k| self.vertices[k].color!=material) {
+                    material=sample((i as f32+0.5)/sectors as f32,(j as f32+0.5)/bands as f32).color;
                 }
+                self.faces.push(Face { indices, material });
             }
         }
     }
@@ -116,16 +97,56 @@ impl Model {
                 }
             }
             Icon::Xbox => {
-                m.surface(64,36,|u,v| {
-                    let (s,c)=(TAU*u).sin_cos();
-                    let (y,r)=(PI*(v-0.5)).sin_cos();
-                    let n=[r*c,y,r*s];
-                    let center=(y+0.17).abs()*(0.72-0.20*y);
-                    let width=0.16-0.085*y;
-                    let edge=((width-(n[0].abs()-center).abs())*16.).clamp(0.,1.);
-                    let channel=if n[2]>0. {edge} else {0.};
-                    Vertex { position:n.map(|p|p*(13.-0.30*channel)), normal:n,
-                        color:blend(0x202327,0x65d923,channel) }
+                // Align the mesh edges with the four cuts. Each cross-section
+                // has a luminous floor, a recessed wall, a lip and a black shell.
+                let sections=20;
+                let rings=40;
+                let sample=|u:f32,v:f32| {
+                    let polar=v*PI;
+                    let (r,z)=polar.sin_cos();
+                    let sector=(u*4.).floor() as i32;
+                    let t=(u*4.).fract();
+                    // The arms sweep apart near the rim, with wider upper shoulders.
+                    let arm=|i:i32| {
+                        let a=(i as f32+0.5)*PI*0.5;
+                        a + (2.*a).sin()*(0.12-0.30*r)
+                    };
+                    let width=|i:i32| {
+                        let upper=arm(i).sin()<0.;
+                        ((if upper {0.19} else {0.12})/r.max(0.32))
+                            .min(0.52)*(0.62+0.38*z.max(0.))
+                    };
+                    let a=arm(sector);
+                    let b=arm(sector+1);
+                    let wa=width(sector);
+                    let wb=width(sector+1);
+                    let anchors=[(0.,a,1.),(0.1,a+wa*0.70,1.),(0.15,a+wa*0.87,0.50),
+                        (0.20,a+wa,0.),(0.8,b-wb,0.),(0.85,b-wb*0.87,0.50),
+                        (0.9,b-wb*0.70,1.),(1.,b,1.)];
+                    let i=anchors.windows(2).position(|p| t<=p[1].0).unwrap_or(6);
+                    let (left,alpha,depth)=anchors[i];
+                    let (right,beta,next)=anchors[i+1];
+                    let f=(t-left)/(right-left);
+                    let (sy,cx)=(alpha+(beta-alpha)*f).sin_cos();
+                    let join=(1.-r/0.16).clamp(0.,1.);
+                    let cut=((depth+(next-depth)*f)*(1.-join)+join)*((z+0.25)/0.4).clamp(0.,1.);
+                    let radius=13.-1.65*cut;
+                    ([radius*r*cx,radius*r*sy,radius*z],cut)
+                };
+                m.surface(4*sections,rings,|u,v| {
+                    let (position,cut)=sample(u,v);
+                    let e=0.0002;
+                    let (a,_)=sample((u+e).rem_euclid(1.),v);
+                    let (b,_)=sample((u-e).rem_euclid(1.),v);
+                    let (c,_)=sample(u,(v+e).min(1.));
+                    let (d,_)=sample(u,(v-e).max(0.));
+                    let du:Point=std::array::from_fn(|i|a[i]-b[i]);
+                    let dv:Point=std::array::from_fn(|i|c[i]-d[i]);
+                    let normal=if v<e || v>1.-e {unit(position)} else {
+                        unit([dv[1]*du[2]-dv[2]*du[1],dv[2]*du[0]-dv[0]*du[2],dv[0]*du[1]-dv[1]*du[0]])
+                    };
+                    let color=if cut>0.93 {0x66dd21} else if cut>0.12 {0x254811} else {0x202326};
+                    Vertex {position,normal,color}
                 });
             }
             Icon::Media => {
@@ -210,22 +231,29 @@ impl Model {
             let (x,z)=(c*x+s*z,c*z-s*x);
             [x,0.975*y+0.222*z,0.975*z-0.222*y]
         };
+        let shade=|material:u32,diffuse:f32,highlight:f32| {
+            let rgb=blend(blend(0x111b2a,material,0.43+0.57*diffuse),0xfff7e8,0.64*highlight);
+            if self.xbox && (material>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb }
+        };
         let points:Vec<_>=self.vertices.iter().map(|vertex| {
             let [x,y,z]=rotate(vertex.position);
             let n=rotate(vertex.normal);
             let diffuse=(-0.42*n[0]-0.48*n[1]+0.76*n[2]).max(0.);
             let highlight=(-0.23*n[0]-0.28*n[1]+0.932*n[2]).clamp(0.,1.).powi(18);
-            let rgb=blend(blend(0x111b2a,vertex.color,0.43+0.57*diffuse),0xfff7e8,0.64*highlight);
-            let rgb=if self.xbox && (vertex.color>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb };
             let projection=size/(32.-z*0.15);
-            ((cx+x*projection,cy+y*projection),z,n[2],rgb)
+            ((cx+x*projection,cy+y*projection),z,n[2],shade(vertex.color,diffuse,highlight),diffuse,highlight)
         }).collect();
-        let mut visible:Vec<_>=self.faces.iter().filter(|face|face.iter().any(|&i|points[i].2>0.))
-            .map(|face|(face.iter().map(|&i|points[i].1).sum::<f32>(),face)).collect();
+        let mut visible:Vec<_>=self.faces.iter().filter(|face|face.indices.iter().any(|&i|points[i].2>0.))
+            .map(|face|(face.indices.iter().map(|&i|points[i].1).sum::<f32>(),face)).collect();
         visible.sort_unstable_by(|a,b|a.0.total_cmp(&b.0));
-        for (_, &[a,b,c,d]) in visible {
-            for tri in [[a,b,c],[c,d,a]] {
-                screen.shaded_triangle(tri.map(|i|points[i].0),tri.map(|i|points[i].3));
+        for (_, face) in visible {
+            let xy=face.indices.map(|i|points[i].0);
+            let lighting=face.indices.map(|i| {
+                if self.vertices[i].color==face.material { points[i].3 }
+                else { shade(face.material,points[i].4,points[i].5) }
+            });
+            for tri in [[0,1,2],[2,3,0]] {
+                screen.shaded_triangle(tri.map(|k|xy[k]),tri.map(|k|lighting[k]));
             }
         }
     }

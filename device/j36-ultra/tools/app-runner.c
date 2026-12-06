@@ -218,23 +218,6 @@ static void draw_cursor(XImage *image, int mx, int my) {
         for (int x=0; x<=y/2 && mx+x<image->width; ++x)
             XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==CURSOR_HEIGHT-1 ? 0x182335 : 0xffffff);
 }
-static bool present_cursor_area(int fb, char *mapped, XImage *image, const struct scanout *scan,
-                                const struct fb_var_screeninfo *var, const struct fb_fix_screeninfo *fix,
-                                int x, int y, bool visible) {
-    struct fb_var_screeninfo area=*var;
-    area.xres=var->xres-(unsigned)x;
-    area.yres=var->yres-(unsigned)y;
-    if (area.xres>CURSOR_WIDTH) area.xres=CURSOR_WIDTH;
-    if (area.yres>CURSOR_HEIGHT) area.yres=CURSOR_HEIGHT;
-    area.xoffset+=(unsigned)x;
-    area.yoffset+=(unsigned)y;
-    char *pixels=image->data+(size_t)y*image->bytes_per_line+x*4;
-    for (unsigned row=0; row<area.yres; ++row)
-        memcpy(pixels+(size_t)row*image->bytes_per_line,
-               scan->pixels+((size_t)y+row)*scan->stride+x*4,area.xres*4);
-    if (visible) draw_cursor(image,x,y);
-    return present_frame(fb,mapped,pixels,(size_t)image->bytes_per_line,&area,fix);
-}
 static void on_resume(int signal_number) {
     (void)signal_number;
     resumed=1;
@@ -447,7 +430,8 @@ struct InputDevice {
     char name[64];
     ino_t host_inode;
     dev_t host_rdev;
-    bool pad;
+    bool pad, published, keyboard, management_key;
+    unsigned meta;
     float x, y;
     struct input_absinfo axes[2];
 };
@@ -465,11 +449,18 @@ static float stick_value(const struct input_absinfo *axis, int value) {
 }
 
 static void close_input(struct InputDevice *input, int gamepads) {
-    if (gamepads >= 0) {
+    if (input->published) {
         fchmod(input->fd, 0400);
         unlinkat(gamepads, input->name, 0);
     }
     close(input->fd);
+}
+
+static void sync_keyboard(struct InputDevice *input) {
+    unsigned long keys[INPUT_WORDS(KEY_CNT)] = {0};
+    ioctl(input->fd,EVIOCGKEY(sizeof keys),keys);
+    input->meta = (unsigned)input_bit(keys,KEY_LEFTMETA) | ((unsigned)input_bit(keys,KEY_RIGHTMETA)<<1);
+    input->management_key = input->meta && input_bit(keys,KEY_M);
 }
 
 /* Only the supervisor retains the host directory across chroot. Games open
@@ -500,16 +491,29 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
         int fd = openat(directory, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) continue;
         struct stat host;
-        if (fstat(fd, &host) < 0 || (gamepads >= 0 && (!S_ISCHR(host.st_mode) || !app_gamepad(fd)))) {
+        if (fstat(fd, &host) < 0 || !S_ISCHR(host.st_mode)) {
             close(fd);
             continue;
         }
         struct InputDevice device = { .fd = fd, .host_inode = host.st_ino, .host_rdev = host.st_rdev };
+        struct input_id id;
+        unsigned long keys[INPUT_WORDS(KEY_CNT)] = {0};
+        device.keyboard = ioctl(fd,EVIOCGID,&id) == 0 && id.bustype == BUS_USB &&
+            ioctl(fd,EVIOCGBIT(EV_KEY,sizeof keys),keys) >= 0 &&
+            (input_bit(keys,KEY_A) || input_bit(keys,KEY_ENTER) || input_bit(keys,KEY_KPENTER) ||
+             input_bit(keys,KEY_TAB) || input_bit(keys,KEY_ESC) || input_bit(keys,KEY_M));
         strcpy(device.name, name);
+        if (device.keyboard) {
+            sync_keyboard(&device);
+            inputs[count++] = device;
+            continue;
+        }
         if (gamepads >= 0) {
+            if (!app_gamepad(fd)) { close(fd); continue; }
             device.fd = publish_gamepad(gamepads, name, host.st_rdev);
             close(fd);
             if (device.fd < 0) { perror("Publish game controller"); continue; }
+            device.published=true;
             /* gilrs opens evdev O_RDWR for force feedback. Only the built-in
              * cloud client gets this permission in its private /dev. */
             if (xbox && fchmod(device.fd,0660)<0) { close_input(&device,gamepads); continue; }
@@ -539,9 +543,31 @@ static void move_pointer(Display *display, int *mx, int *my, int width, int heig
     XTestFakeMotionEvent(display, 0, *mx, *my, CurrentTime);
 }
 
-static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool browser, int *mx, int *my, int width, int height, float dt) {
+static void forward_key(Display *display, struct InputDevice *input, struct input_event event) {
+    if (event.code == KEY_LEFTMETA || event.code == KEY_RIGHTMETA) {
+        unsigned bit = event.code == KEY_LEFTMETA ? 1 : 2;
+        if (event.value) input->meta |= bit; else input->meta &= ~bit;
+    }
+    if (event.code == KEY_M) {
+        if (event.value == 1) input->management_key = input->meta != 0;
+        if (input->management_key) {
+            if (!event.value) input->management_key=false;
+            return;
+        }
+    }
+    // Xvfb uses evdev keycodes plus the X11 minimum keycode offset.
+    if (event.code && event.code <= 247)
+        XTestFakeKeyEvent(display,event.code+8,event.value!=0,CurrentTime);
+}
+
+static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool browser, bool keyboards_only, int *mx, int *my, int width, int height, float dt) {
     struct input_event event;
     for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
+        if (inputs[i].keyboard) {
+            if (event.type==EV_KEY && event.code<BTN_MISC) { forward_key(display,&inputs[i],event); continue; }
+            if (event.type==EV_SYN && event.code==SYN_DROPPED) sync_keyboard(&inputs[i]);
+        }
+        if (keyboards_only) continue;
         if (!browser && event.type == EV_ABS && (event.code == ABS_HAT0X || event.code == ABS_HAT0Y)) {
             if (!event.value) continue;
             event.code = event.code == ABS_HAT0X ? (event.value < 0 ? KEY_LEFT : KEY_RIGHT)
@@ -616,7 +642,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
             }
         }
     }
-    if (browser) {
+    if (browser && !keyboards_only) {
         for (unsigned i = 0; i < count; i++) if (inputs[i].pad) {
             *mx += (int)(inputs[i].x * dt * 260.f);
             *my += (int)(inputs[i].y * dt * 260.f);
@@ -649,6 +675,7 @@ static void discard_input(Display *display, struct InputDevice *inputs, unsigned
     struct input_event event;
     for (unsigned i=0; i<count; i++) {
         for (unsigned n=0; n<512 && read(inputs[i].fd,&event,sizeof event)==sizeof event; n++) {}
+        if (inputs[i].keyboard) sync_keyboard(&inputs[i]);
         if (inputs[i].pad) {
             for (unsigned axis=0; axis<2; axis++) {
                 if (ioctl(inputs[i].fd,EVIOCGABS(axis==0 ? ABS_X : ABS_Y),&inputs[i].axes[axis])>=0) {
@@ -1193,7 +1220,7 @@ int main(int argc,char **argv) {
             setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
             /* The client lays out its desktop UI at a minimum of 900x560. */
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
-            setenv("WGPU_BACKEND","vulkan",1);
+            setenv("WGPU_BACKEND","gl",1);
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
@@ -1332,23 +1359,10 @@ int main(int argc,char **argv) {
             }
             has_frame=true;
         }
-        if (keyboard_open) {
-            // The dashboard receives the same evdev events and owns keyboard navigation.
-            struct input_event ignored;
-            for (unsigned i=0; i<count; ++i)
-                for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
-        } else if (!debug_app && !xbox) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
+        send_input(display,inputs,count,browser,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || monotonic_ms()<volume_until;
         bool cursor_moved=browser && (mx!=last_x || my!=last_y);
-        if (damage && cursor_moved && !redraw && !active_overlay && !last_overlay && overlay && last_x>=0) {
-            if (present_cursor_area(fb,mapped,overlay,&scan,&var,&fix,last_x,last_y,false) &&
-                present_cursor_area(fb,mapped,overlay,&scan,&var,&fix,mx,my,true)) {
-                last_x=mx;
-                last_y=my;
-                cursor_moved=false;
-            }
-        }
         if ((damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
             usleep(8000);
