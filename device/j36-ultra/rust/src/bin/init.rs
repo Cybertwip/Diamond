@@ -602,6 +602,33 @@ fn ensure_share_disk_signature(image: &fs::File) -> io::Result<()> {
 mod share_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a private mount namespace and empty ext4 loop volume mounted at /usb"]
+    fn private_swap_is_reusable_and_lower_priority_than_zram() -> io::Result<()> {
+        assert!(mounted_source("/usb").is_some_and(|s| s.starts_with("/dev/loop")));
+        assert!(Path::new("/usb/.swap-test-volume").is_file());
+        assert!(!Path::new(RUNTIME_SWAP).exists());
+        fs::create_dir("/usb/storage")?;
+        start_runtime_swap(0)?;
+        assert!(runtime_swap_active()?);
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) { unsafe { swapoff(c"/usb/storage/runtime.swap".as_ptr()); } }
+        }
+        let _release = Release;
+        let before = fs::metadata(RUNTIME_SWAP)?;
+        start_runtime_swap(0)?;
+        let swaps = fs::read_to_string("/proc/swaps")?;
+        let line = swaps.lines().find(|l| l.split_whitespace().next() == Some(RUNTIME_SWAP)).unwrap();
+        assert_eq!(line.split_whitespace().last(), Some("10"));
+        assert_eq!(unsafe { swapoff(c"/usb/storage/runtime.swap".as_ptr()) }, 0);
+        start_runtime_swap(0)?;
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(RUNTIME_SWAP)?.ino(), before.ino());
+        Ok(())
+    }
+
     #[test]
     fn repairing_an_existing_share_changes_only_the_missing_signature() -> io::Result<()> {
         let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();

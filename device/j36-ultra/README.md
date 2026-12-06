@@ -348,21 +348,27 @@ automatic switch until the cable is unplugged. The Storage card displays
 `PC MODE / CONNECTED` after USB configuration. Copy games to
 `VIRTUA/games`. The gadget reconnects automatically and transient binding
 errors are retried in the background. `config/pc-mode.log` records the latest
-export status and USB link state. Select PC or Standard in Settings >
-Storage Mode. Safely eject the host volume before changing modes if host writes
+export status and USB link state. Select PC or Standard in **Settings → USB Mode**. Safely eject the host volume before changing modes if host writes
 are outstanding. In Standard mode, MixOS mounts the public FAT partition locally
 at `/share`. It contains `games/`, `media/` and `downloads/`. The native ext4
 and internal eMMC stay private.
 
 PC mode requires the dashboard to reside on microSD. It can negotiate high-speed
 USB and uses DMA for full bulk data packets sent to the computer. Standard mode
-starts the OTG host after audio and backlight initialization and sources power
-for USB hot-plug at any battery percentage. Press Y at the volume list to retry an idle
+starts the OTG host while VIRTUA is being prepared. On a grounded OTG adapter it enables the local 5 V supply after verifying the upstream rail is clear. An externally supplied rail keeps the local boost off. Press Y at the volume list to retry an idle
 port. Storage shows USB detection status and lists the
 public Library and removable FAT, exFAT, NTFS3 and ext4 volumes. Volumes that
 cannot be mounted writable remain available for reading. The boot disk and
 internal eMMC are excluded. USB-only boot is attempted if SD discovery fails.
 The PMIC attempts a synchronous BC1.2 classification of an already attached charger before MUSB loads, with valid input voltage and VBUS sourcing off. Failed comparator reads are treated as unknown and retried within the early probe window, with the charging watchdog serviced between attempts. The data pins are released before the USB controller initializes. Subsequent plug events retain the conservative 450 mA default until safe runtime classification is supported. The stock-derived board policy permits 1500 mA for classified dedicated and charging downstream ports, with voltage-sag feedback and gradual current increases. A 500 mA USB data port retains the 450 mA hardware step. The PMIC charge-current table ends at 1600 mA, independently of the 5000 mA signed-current telemetry range. Unclassified inputs retain the conservative setpoint and report the source rating as unavailable. A charger rated for 1–3 A does not establish the safe charging current of the board. Physical enumeration, source classification and charging still need hardware verification. The public FAT backing file is passed to the mass-storage module before UDC binding, and controller runtime power management is held active during enumeration.
+
+### Wired gamepad and hubs
+
+In **Settings → USB Mode**, select **Gamepad (HID)** for a standard USB controller or **Gamepad (GIP)** for Power Engine’s wired Xbox protocol backend. Connect the handheld’s OTG port to the computer with a USB data cable. The handheld displays the connection state and sends its buttons, D-pad, triggers and both sticks. Press **MENU** to return to USB settings.
+
+Use **Standard mode** when the handheld is hosting a hub. Storage reports the hub as soon as it enumerates and lists mounted downstream drives. Linux handles compatible controllers on the downstream ports. HDMI mirroring through a USB graphics adapter requires a chipset supported by the bundled Linux `udl` driver. USB-C hubs that route DisplayPort Alt Mode require a DisplayPort source in the handheld hardware.
+
+The SD installation uses compressed RAM swap first and reserves up to 512 MiB of private ext4 space for lower-priority disk swap when capacity permits. **Settings → Device Info** shows total and free swap. The swapfile resides on the system card outside the exported VIRTUA volume.
 
 ### Settings and clock
 

@@ -39,15 +39,16 @@ static int put(const char *path,const void *buf,size_t len) {
 static int attr(const char *path,const char *s) { return put(path,s,strlen(s)); }
 static int directory(const char *p) { return mkdir(p,0755)==0 || errno==EEXIST ? 0:-1; }
 
-static void clean(void) {
-    if(chdir(ROOT))return;
+static int clean(void) {
+    if(chdir(ROOT))return errno==ENOENT?0:-1;
     attr("UDC","\n");
     unlink("os_desc/c.1");
     unlink("configs/c.1/pad");
     umount(FFS);
     rmdir("configs/c.1"); rmdir("functions/ffs.gip"); rmdir("functions/hid.pad");
     rmdir("strings/0x409");
-    chdir("/");rmdir(ROOT);
+    if(chdir("/"))return -1;
+    return rmdir(ROOT);
 }
 struct descriptors {
     struct usb_interface_descriptor interface;
@@ -155,7 +156,7 @@ static void *read_output(void *arg) {
     for (;;) {
         ssize_t n=read(reader->endpoint,p,sizeof p);
         if (n>=5 && p[0]==5 && p[1]==0x20 && p[4]==0) {
-            (void)write(reader->notify,p,1);
+            if(write(reader->notify,p,1)<0 && errno!=EAGAIN && errno!=EINTR) return NULL;
         } else if (n<=0) {
             usleep(16000);
         }
@@ -196,7 +197,8 @@ static int serve(bool gip,int control,int in,int out,int pad) {
             else if(e.type==FUNCTIONFS_SETUP){
                 /* Stall requests not implemented by this interface. */
                 uint8_t tmp;
-                if(e.u.setup.bRequestType&USB_DIR_IN) (void)read(control,&tmp,0); else (void)write(control,&tmp,0);
+                ssize_t result=(e.u.setup.bRequestType&USB_DIR_IN)?read(control,&tmp,0):write(control,&tmp,0);
+                if(result<0 && errno!=EL2HLT && errno!=EIDRM && errno!=ESHUTDOWN && errno!=EINTR) return -1;
             }
         }
         if(enabled && (fds[2].revents&POLLIN)){
@@ -218,13 +220,13 @@ static int serve(bool gip,int control,int in,int out,int pad) {
     return 0;
 }
 int main(int argc,char **argv) {
-    if(argc==2 && !strcmp(argv[1],"--clean")){clean();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--clean")){return clean()?1:0;}
     if(argc!=4 || (strcmp(argv[1],"gip") && strcmp(argv[1],"hid")))return 2;
     bool gip=!strcmp(argv[1],"gip");
     struct sigaction sa={.sa_handler=stop};sigaction(SIGTERM,&sa,NULL);sigaction(SIGINT,&sa,NULL);
     struct statfs mounted;
     if((statfs(CONFIG,&mounted) || mounted.f_type!=CONFIGFS_MAGIC) && mount("configfs",CONFIG,"configfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) && errno!=EBUSY){perror("configfs");return 1;}
-    clean();
+    if(clean()){perror("previous USB gamepad");return 1;}
     int rc=1,control=-1,in=-1,out=-1,pad=-1,notify[2]={-1,-1};
     struct output_reader reader;
     pthread_t thread;
@@ -264,5 +266,5 @@ done:
     if(out>=0)close(out);
     if(control>=0)close(control);
     if(pad>=0)close(pad);
-    clean();return rc;
+    return clean()?1:rc;
 }

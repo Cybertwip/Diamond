@@ -1892,9 +1892,10 @@ static u8 j36_musb_settle(struct j36_usb_phy *p)
 static bool j36_host_blocked(struct j36_usb_phy *p)
 {
 	/* With a grounded ID and confirmed external VBUS, a powered hub
-     * can enumerate while our boost remains off. An uncertain comparator
-     * or an upstream cable without host ID must never start a session. */
-    return !j36_otg_host_cable(p) || (vbus != 0 && p->external_vbus < 0);
+	 * can enumerate while our boost remains off. An uncertain comparator
+	 * or an upstream cable without host ID must never start a session.
+	 */
+	return !j36_otg_host_cable(p) || (vbus != 0 && p->external_vbus < 0);
 }
 
 static u8 j36_musb_host_arm(struct j36_usb_phy *p, bool sensed)
@@ -2016,7 +2017,7 @@ static void j36_musb_host_kick(struct j36_usb_phy *p)
 	 * VBUS/session edge after the root hub is up, even if DEVCTL already
 	 * looks armed. A device attached during probe may have lost CONNECT.
 	 */
-	if (j36_usb_devices() ||
+	if (j36_usb_devices() || (devctl & J36_MUSB_DEVCTL_HM) ||
 	    ((p->hm_kicks || p->hm_gave_up) && j36_musb_host_armed(devctl))) {
 		/* Initial bring-up is complete. Disconnect and reconnect are
 		 * handled by MUSB while the MAC still holds a valid session. */
