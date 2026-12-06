@@ -86,7 +86,7 @@ for file in firefox.rglob("*"):
 names = {"ld-linux-armhf.so.3", "libnss_files.so.2", "libnss_dns.so.2",
          "libpthread.so.0", "librt.so.1", "libdl.so.2",
          "libmpg123.so.0", "libSDL2-2.0.so.0", "libfreetype.so.6",
-         "libX11.so.6", "libXtst.so.6", "libXdamage.so.1", "libXcursor.so.1", "libasound.so.2",
+         "libX11.so.6", "libXtst.so.6", "libXdamage.so.1", "libXcursor.so.1", "libxkbcommon-x11.so.0", "libasound.so.2",
          "libgtk-3.so.0", "libplc4.so", "libnspr4.so", "libdbus-1.so.3", "libXt.so.6"}
 # Linux PowerGame uses GLX on Xvfb. Mesa opens the software DRI driver at
 # runtime, so DT_NEEDED alone cannot discover it.

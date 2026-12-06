@@ -212,6 +212,29 @@ static bool present_frame(int fb, char *mapped, const char *pixels, size_t strid
         if (!write_pixels(fb, pixels+y*stride, row, base+(off_t)y*fix->line_length)) return false;
     return true;
 }
+enum { CURSOR_WIDTH=8, CURSOR_HEIGHT=15 };
+static void draw_cursor(XImage *image, int mx, int my) {
+    for (int y=0; y<CURSOR_HEIGHT && my+y<image->height; ++y)
+        for (int x=0; x<=y/2 && mx+x<image->width; ++x)
+            XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==CURSOR_HEIGHT-1 ? 0x182335 : 0xffffff);
+}
+static bool present_cursor_area(int fb, char *mapped, XImage *image, const struct scanout *scan,
+                                const struct fb_var_screeninfo *var, const struct fb_fix_screeninfo *fix,
+                                int x, int y, bool visible) {
+    struct fb_var_screeninfo area=*var;
+    area.xres=var->xres-(unsigned)x;
+    area.yres=var->yres-(unsigned)y;
+    if (area.xres>CURSOR_WIDTH) area.xres=CURSOR_WIDTH;
+    if (area.yres>CURSOR_HEIGHT) area.yres=CURSOR_HEIGHT;
+    area.xoffset+=(unsigned)x;
+    area.yoffset+=(unsigned)y;
+    char *pixels=image->data+(size_t)y*image->bytes_per_line+x*4;
+    for (unsigned row=0; row<area.yres; ++row)
+        memcpy(pixels+(size_t)row*image->bytes_per_line,
+               scan->pixels+((size_t)y+row)*scan->stride+x*4,area.xres*4);
+    if (visible) draw_cursor(image,x,y);
+    return present_frame(fb,mapped,pixels,(size_t)image->bytes_per_line,&area,fix);
+}
 static void on_resume(int signal_number) {
     (void)signal_number;
     resumed=1;
@@ -1318,6 +1341,14 @@ int main(int argc,char **argv) {
         bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || monotonic_ms()<volume_until;
         bool cursor_moved=browser && (mx!=last_x || my!=last_y);
+        if (damage && cursor_moved && !redraw && !active_overlay && !last_overlay && overlay && last_x>=0) {
+            if (present_cursor_area(fb,mapped,overlay,&scan,&var,&fix,last_x,last_y,false) &&
+                present_cursor_area(fb,mapped,overlay,&scan,&var,&fix,mx,my,true)) {
+                last_x=mx;
+                last_y=my;
+                cursor_moved=false;
+            }
+        }
         if ((damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
             usleep(8000);
@@ -1351,10 +1382,7 @@ int main(int argc,char **argv) {
             if(image->bits_per_pixel==32 && image->red_mask==0xff0000 && image->green_mask==0xff00 && image->blue_mask==0xff) {
                 if(browser) {
                     // XGetImage excludes the hardware cursor.
-                    for(int y=0;y<15;y++) for(int x=0;x<=y/2;x++) {
-                        if ((unsigned)(mx+x)<(unsigned)image->width && (unsigned)(my+y)<(unsigned)image->height)
-                            XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==14?0x182335:0xffffff);
-                    }
+                    draw_cursor(image,mx,my);
                 }
                 if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused);
                 draw_keyboard(image);
