@@ -1314,8 +1314,11 @@ def generate(sources: dict[str, str]) -> str:
 \t\tclocks = <&msdc1_src_clk>, <&msdc1_h_clk>;
 \t\tclock-names = "source", "hclk";
 \t\tvmmc-supply = <&msdc0_vmmc>;
-\t\tmax-frequency = <25000000>;
-\t\tbus-width = <4>;
+\t\t/* MSDC0 wires DAT0..7. Use the same 3.3 V SDR modes as the
+\t\t * flash loader, with Linux negotiating timing and bus width. */
+\t\tmax-frequency = <50000000>;
+\t\tcap-mmc-highspeed;
+\t\tbus-width = <8>;
 \t\tnon-removable;
 \t\tno-sd;
 \t\tno-sdio;

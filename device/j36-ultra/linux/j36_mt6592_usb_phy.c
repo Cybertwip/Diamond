@@ -2211,6 +2211,16 @@ static void j36_usb_phy_decide_role(struct j36_usb_phy *p)
 		goto apply;
 	}
 
+	/* Legacy auto mode uses the same electrical interlock. Never cut the
+	 * supply to identify an accessory which is drawing from it. */
+	if (p->vbus_on == 1) {
+		if (j36_otg_host_cable(p))
+			return;
+		j36_usb_phy_vbus(p, false);
+		msleep(J36_VBUS_FALL_MS);
+		p->role_host = -1;
+	}
+
 	if (p->role_host == 1 && j36_port_attached(p)) {
 		/*
 		 * ── THE ATTACH LATCH, AND WHERE THE CHARGER USED TO GO MISSING ──
@@ -2449,68 +2459,21 @@ static void j36_usb_phy_sample_external_vbus(struct j36_usb_phy *p)
 
 static void j36_usb_phy_check_external_vbus(struct j36_usb_phy *p)
 {
-	bool line_active;
-	int present;
-
-	/* Open ID is an upstream or empty port. With the switch off, sample
-	 * every poll so a newly fitted adapter cannot inherit a stale low. */
-	if (vbus > 0 && (!j36_otg_host_cable(p) || !p->vbus_on)) {
-		if (p->vbus_on) {
-			j36_usb_phy_vbus(p, false);
-			msleep(J36_VBUS_FALL_MS);
-		}
-		p->external_vbus = j36_host_external_vbus(p);
+	if (vbus <= 0)
 		return;
-	}
-	if (vbus <= 0 || j36_usb_devices()) {
-		p->polls_since_probe = 0;
-		p->attach_polls = 0;
-		p->attach_probed = false;
-		return;
-	}
 
-	line_active = j36_port_attached(p);
-	if (!line_active) {
-		p->attach_polls = 0;
-		p->attach_probed = false;
-	}
-
-	if (p->external_vbus != 0) {
-		present = j36_host_external_vbus(p);
-		p->external_vbus = present < 0 ? -1 : present;
-		if (present == 0)
-			p->role_host = -1;
-		return;
-	}
-
-	/* A floating ID permits a direct computer cable. Some USB-C adapters
-	 * ground ID in either direction, so sample those after a longer idle
-	 * interval. A downstream pull-up or enumerated device owns the rail. */
-	if (!role_probe_every)
-		return;
-	if (line_active) {
-		/* A line level alone can persist without a downstream device.
-		 * Give enumeration time, then test once for an upstream supply.
-		 */
-		if (p->attach_probed || ++p->attach_polls < attach_grace_polls)
-			return;
-		p->attach_probed = true;
-	} else if (++p->polls_since_probe < (j36_otg_host_cable(p) ? role_probe_every : 1)) {
-		return;
-	}
-	p->polls_since_probe = 0;
-
-	/* Keep the A-session and forced valids while the idle rail falls.
-	 * Only expose the comparators for the measurement. A negative
-	 * result needs no role change. Normal host recovery can rearm a
-	 * session if the hardware dropped it during the reading.
+	/* With ID grounded we own this attachment. A power-only load has
+	 * no pull-up and a slow disk can take seconds to enumerate. Both
+	 * need uninterrupted VBUS. The host controller stays available if
+	 * a data device appears later on the same adapter.
 	 */
-	j36_usb_phy_vbus(p, false);
-	msleep(J36_VBUS_FALL_MS);
-	present = j36_host_external_vbus(p);
-	p->external_vbus = present < 0 ? -1 : present;
-	if (present == 0)
-		j36_usb_phy_vbus(p, true);
+	if (p->vbus_on && j36_otg_host_cable(p))
+		return;
+	if (p->vbus_on) {
+		j36_usb_phy_vbus(p, false);
+		msleep(J36_VBUS_FALL_MS);
+	}
+	p->external_vbus = j36_host_external_vbus(p);
 }
 
 static void j36_usb_phy_role_work(struct work_struct *work)
