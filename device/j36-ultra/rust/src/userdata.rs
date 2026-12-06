@@ -58,6 +58,36 @@ fn internal_emmc(path: &Path) -> bool {
             fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11230000")))
 }
 
+// Mount only the verified stock ANDROID extent containing our ext4 label.
+pub fn mount_apps() -> io::Result<String> {
+    const OFFSET: u64 = 0x05000000;
+    const BYTES: u64 = 0x4b000000;
+    let sys = fs::read_dir("/sys/class/block")?.filter_map(Result::ok)
+        .filter_map(|e| e.path().canonicalize().ok()).find(|p| internal_emmc(p))
+        .ok_or(io::ErrorKind::NotFound)?;
+    let node = Path::new("/dev").join(sys.file_name().unwrap());
+    let disk = fs::File::open(&node)?;
+    let capacity = sys_sectors(&sys.join("size"))? * 512;
+    stock_extents(&disk, capacity)?;
+    let (first, _) = entry(&disk, 0, 0, 5)?;
+    let slot = (0..4).filter_map(|i| entry(&disk, first, i, 0x83).ok())
+        .any(|(start, len)| (first + start) * 512 == OFFSET && len * 512 == BYTES);
+    if !slot { return Err(io::Error::other("Missing stock ANDROID extent")); }
+    let mut label = [0; 16];
+    disk.read_exact_at(&mut label, OFFSET + 1024 + 120)?;
+    if &label != b"MIXOS_APPS\0\0\0\0\0\0" { return Err(io::ErrorKind::NotFound.into()); }
+    check_ext4(&disk, OFFSET, BYTES)?;
+    let disk = fs::OpenOptions::new().read(true).write(true).open(node)?;
+    let (source, _handle) = attach_loop(&disk, Some((OFFSET, BYTES)))?;
+    mount_with_options(&source, "/usb", "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, None)?;
+    if fs::read_to_string("/usb/mixos-apps.marker").as_deref().ok() == Some("MixOS eMMC apps v1\n") &&
+       fs::read_to_string("/firmware-id").is_ok_and(|id| !id.trim().is_empty() && fs::read_to_string("/usb/system/firmware-id").is_ok_and(|apps| apps == id)) {
+        return Ok(source.trim_start_matches("/dev/").to_owned());
+    }
+    unsafe { umount(c"/usb".as_ptr()); }
+    Err(io::Error::other("Apps image does not match this firmware"))
+}
+
 fn mount_userdata(block: &Path, dev: &Path, target: &str) -> io::Result<&'static str> {
     let disk_path = fs::read_dir(block)?.filter_map(Result::ok)
         .filter_map(|d| d.path().canonicalize().ok()).find(|p| internal_emmc(p))

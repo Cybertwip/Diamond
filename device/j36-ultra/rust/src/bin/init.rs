@@ -9,6 +9,8 @@ use mixos_j36::usb::{ensure_bound, PHY_DEVICE, PHY_DRIVER, controller_child, is_
 mod warm_boot;
 #[path = "../userdata.rs"]
 mod userdata;
+#[path = "../emmc_library.rs"]
+mod emmc_library;
 #[path = "../init_supervisor.rs"]
 mod init_supervisor;
 use std::{
@@ -115,7 +117,8 @@ fn removable_storage(
     let mut missing = BTreeSet::new();
     let mut rejected = BTreeMap::<String, (std::path::PathBuf, Option<std::time::Instant>)>::new();
     let mut cable_conflict = false;
-    let mut probing_upstream = false;
+    let mut probing_upstream = active_gadget() == Some("g_mass_storage")
+        && gadget_lun().and_then(fs::read_to_string).is_ok_and(|lun| lun.trim().is_empty());
     loop {
         let stopping = stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
@@ -191,6 +194,7 @@ fn removable_storage(
                 .filter_map(|entry| {
                     let path = entry.path();
                     let kind = media_kind(&path)?;
+                    if kind == "SD" && Path::new("/usb/mixos-apps.marker").exists() { return None; }
                     if boot.is_none() && kind != "USB" { return None; }
                     let physical = path.canonicalize().ok()?;
                     if boot.as_ref().is_some_and(|boot| physical.starts_with(boot)) { return None; }
@@ -468,7 +472,13 @@ fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
 }
 
 fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>) -> Result<(&'static str, String), String> {
+    if mounted_source("/usb").is_none() {
+        if let Ok(name) = userdata::mount_apps() { return Ok(("eMMC", name)); }
+    }
     if let Some(source) = mounted_source("/usb") {
+        if source.starts_with("/dev/loop") && Path::new("/usb/mixos-apps.marker").is_file() {
+            return Ok(("eMMC", source[5..].to_owned()));
+        }
         if let Some(name) = source.strip_prefix("/dev/") {
             if fs::read_to_string("/usb/mixos.marker").is_ok_and(|s| s.trim() == "MixOS J36 Ultra v1") {
                 if let Some(kind) = media_kind(&Path::new("/sys/class/block").join(name)) {
@@ -568,12 +578,16 @@ use layout::share_image as share_path;
 // musl ARM statvfs has two unsigned longs followed by 64-bit counters.
 #[repr(C)]
 struct Space { block: c_ulong, fragment: c_ulong, blocks: u64, free: u64, available: u64, rest: [u64; 24] }
-fn share_capacity() -> io::Result<u64> {
+fn available_bytes(path: &std::ffi::CStr) -> io::Result<u64> {
     let mut space: Space = unsafe { std::mem::zeroed() };
-    if unsafe { statvfs(b"/usb\0".as_ptr().cast(), (&mut space as *mut Space).cast()) } != 0 {
+    if unsafe { statvfs(path.as_ptr(), (&mut space as *mut Space).cast()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(space.available.saturating_mul(space.fragment as u64) / 2 / 512 * 512)
+    Ok(space.available.saturating_mul(space.fragment as u64))
+}
+
+fn share_capacity() -> io::Result<u64> {
+    Ok(available_bytes(c"/usb")? / 2 / 512 * 512)
 }
 
 const SHARE_LABEL: &[u8; 11] = b"VIRTUA     ";
@@ -609,26 +623,27 @@ mod share_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires a private mount namespace and empty ext4 loop volume mounted at /usb"]
+    #[ignore = "requires a private mount namespace and empty ext4 loop volume mounted at /run/mixos-userdata"]
     fn private_swap_is_reusable_and_lower_priority_than_zram() -> io::Result<()> {
-        assert!(mounted_source("/usb").is_some_and(|s| s.starts_with("/dev/loop")));
-        assert!(Path::new("/usb/.swap-test-volume").is_file());
+        assert!(mounted_source("/run/mixos-userdata").is_some_and(|s| s.starts_with("/dev/loop")));
+        assert!(Path::new("/run/mixos-userdata/.swap-test-volume").is_file());
         assert!(!Path::new(RUNTIME_SWAP).exists());
-        fs::create_dir("/usb/storage")?;
-        start_runtime_swap(0)?;
+        fs::create_dir_all(layout::PREFS)?;
+        fs::write("/run/mixos-preferences-volume", "userdata")?;
+        start_runtime_swap()?;
         assert!(runtime_swap_active()?);
         struct Release;
         impl Drop for Release {
-            fn drop(&mut self) { unsafe { swapoff(c"/usb/storage/runtime.swap".as_ptr()); } }
+            fn drop(&mut self) { unsafe { swapoff(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr()); } }
         }
         let _release = Release;
         let before = fs::metadata(RUNTIME_SWAP)?;
-        start_runtime_swap(0)?;
+        start_runtime_swap()?;
         let swaps = fs::read_to_string("/proc/swaps")?;
         let line = swaps.lines().find(|l| l.split_whitespace().next() == Some(RUNTIME_SWAP)).unwrap();
         assert_eq!(line.split_whitespace().last(), Some("10"));
-        assert_eq!(unsafe { swapoff(c"/usb/storage/runtime.swap".as_ptr()) }, 0);
-        start_runtime_swap(0)?;
+        assert_eq!(unsafe { swapoff(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr()) }, 0);
+        start_runtime_swap()?;
         use std::os::unix::fs::MetadataExt;
         assert_eq!(fs::metadata(RUNTIME_SWAP)?.ino(), before.ino());
         Ok(())
@@ -1009,23 +1024,12 @@ fn usb_host_requested() -> io::Result<bool> {
 
 // external_vbus is sampled with the local boost off by the PHY. A grounded
 // host ID belongs to a downstream accessory, even if its hub supplies power.
-fn otg_input_power(attached: bool) -> Option<bool> {
+fn otg_voltage() -> Option<bool> {
     let host = fs::read_to_string(USB_HOST_ID).ok()?;
     match host.trim() {
         "1" => return Some(false),
         "0" => {},
         _ => return None,
-    }
-    // A configured upstream host is positive evidence even on boards whose
-    // peripheral comparator occasionally reads low. A suspended host is still attached.
-    if pc_has_data_link() { return Some(true); }
-    // Once the OTG connection has been independently established, its PMIC
-    // input can bridge the UDC teardown when the user chooses Charge Only.
-    // The separate DC inlet by itself must never initiate a USB session.
-    if attached && fs::read_to_string("/sys/class/power_supply/usb/vbus_sourcing").is_ok_and(|s|s.trim()=="0")
-        && fs::read_to_string("/sys/class/power_supply/usb/charger_present").is_ok_and(|s|s.trim()=="1")
-        && fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="charge") {
-        return Some(true);
     }
     let mut sample = None;
     for path in [USB_EXTERNAL_VBUS, "/sys/class/power_supply/usb/otg_vbus_present"] {
@@ -1038,7 +1042,31 @@ fn otg_input_power(attached: bool) -> Option<bool> {
     sample
 }
 
+fn otg_input_power(attached: bool, charge_fallback: bool, link: bool, port: Option<bool>) -> Option<bool> {
+    if fs::read_to_string(USB_HOST_ID).ok()?.trim() != "0" { return port; }
+    if link || port == Some(true) { return Some(true); }
+    if attached && charge_fallback && fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="charge") {
+        // On comparator-blind boards, CHRDET observed during a proven USB
+        // connection can track its loss after Charge Only removes the gadget.
+        return charger_input();
+    }
+    if attached && port.is_none() && otg_udc().is_ok_and(|udc|
+        fs::read_to_string(udc.join("state")).is_ok_and(|s|s.trim()=="not attached")) {
+        return Some(false);
+    }
+    port
+}
+
+fn charger_input() -> Option<bool> {
+    if fs::read_to_string("/sys/class/power_supply/usb/vbus_sourcing").ok()?.trim() != "0" { return None; }
+    match fs::read_to_string("/sys/class/power_supply/usb/charger_present").ok()?.trim() {
+        "0" => Some(false), "1" => Some(true), _ => None,
+    }
+}
+
 struct PoweredCable {
+    charge_fallback: bool,
+    disconnects: Option<u32>,
     attached: bool,
     candidate: Option<(bool,std::time::Instant)>,
     next: std::time::Instant,
@@ -1049,11 +1077,12 @@ impl PoweredCable {
     fn changing_descriptors(&mut self) {
         if self.attached {
             self.candidate = None;
+            self.disconnects = None;
             self.next = std::time::Instant::now() + Duration::from_secs(3);
         }
     }
     fn new() -> Self {
-        Self { attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now() }
+        Self { disconnects:None, charge_fallback:false, attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now() }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
         let Some(sample)=sample else { self.candidate=None; return None; };
@@ -1072,7 +1101,23 @@ impl PoweredCable {
         let now=std::time::Instant::now();
         if now<self.next {return None;}
         self.next=now+Duration::from_millis(100);
-        if self.observe(now,otg_input_power(self.attached))? {
+        let count = fs::read_to_string("/sys/module/musb_hdrc/parameters/j36_disconnects")
+            .ok().and_then(|v| v.trim().parse().ok());
+        let detached = self.attached && self.disconnects.zip(count).is_some_and(|(a,b)| a != b);
+        self.disconnects = count;
+        let link = pc_has_data_link();
+        let port = otg_voltage();
+        if link {
+            self.charge_fallback = port != Some(true) && charger_input() == Some(true);
+        }
+        let edge = if detached {
+            self.attached = false;
+            self.candidate = None;
+            false
+        } else {
+            self.observe(now,otg_input_power(self.attached, self.charge_fallback, link, port))?
+        };
+        if edge {
             let token=fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_else(|_|fs::read_to_string("/proc/uptime").unwrap_or_default().split_whitespace().next().unwrap_or("attached").to_owned());
             let tmp="/run/mixos-otg-attachment.new";
             if fs::write(tmp,token).and_then(|_|fs::rename(tmp,layout::USB_ATTACHMENT)).is_err() {
@@ -1083,6 +1128,7 @@ impl PoweredCable {
             // the Dashboard waits for a choice.
             None
         } else {
+            self.charge_fallback = false;
             let _=fs::remove_file(layout::USB_ATTACHMENT);
             Some(StorageSession::Standard)
         }
@@ -1096,7 +1142,7 @@ fn usb_attachment_needs_stable_known_samples_on_both_edges() {
     assert!(usb_data_link("high-speed", "configured"));
     assert!(usb_data_link("unknown", "suspended"));
     let t=std::time::Instant::now();
-    let mut cable=PoweredCable {attached:false,candidate:None,next:t};
+    let mut cable=PoweredCable {disconnects:None,charge_fallback:false,attached:false,candidate:None,next:t};
     for (ms,sample,event) in [(0,Some(true),None),(400,None,None),(800,Some(true),None),
         (1400,Some(true),Some(true)),(2600,Some(true),None),(2800,Some(false),None),
         (3000,Some(true),None),(3300,Some(false),None),(3900,Some(false),Some(false)),
@@ -1753,6 +1799,10 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
         }
         let _ = fs::remove_file("/storage-done");
 
+        if Path::new("/usb/mixos-apps.marker").is_file() {
+            emmc_library::serve(session);
+            return None;
+        }
         let mut local = initial_local;
         let peripheral = matches!(session, StorageSession::Pc | StorageSession::Debug);
         let mut bridge = None;
@@ -2239,18 +2289,19 @@ fn activate_boot_cpus(recovery: bool) -> bool {
         return true;
     }
     let present = fs::read_to_string("/sys/devices/system/cpu/present").unwrap_or_default();
+    if present.trim().is_empty() { return true; }
     for range in present.trim().split(',') {
         let (first, last) = range.split_once('-').unwrap_or((range, range));
         let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else { continue; };
-        // The observed init faults followed MP1 activation. Keep the second
-        // cluster available for explicit staged-SMP validation builds.
+        // Bring CPUs up in order so that the kernel can establish MP1 coherency first.
         for cpu in first..=if mp0_only { last.min(3) } else { last } {
             if cpu == 0 || fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/online")).is_ok_and(|value| value.trim() == "1") { continue; }
             if shutting_down() || !compute_power_ready() { return true; }
             eprintln!("MixOS: activating CPU {cpu}; battery {:?}% ({:?} uV)", battery_capacity(), battery_voltage());
             if let Err(error) = fs::write(control, cpu.to_string()) {
-                eprintln!("MixOS: CPU {cpu} activation failed: {error}; stopping further activation");
-                return false;
+                eprintln!("MixOS: CPU {cpu} activation failed: {error}; retrying after the power check");
+                thread::sleep(Duration::from_secs(5));
+                return true;
             }
             thread::sleep(Duration::from_secs(2));
         }
@@ -2408,7 +2459,7 @@ fn request_power_transition(restart: bool, clean: bool, splash: Option<&Splash>)
 }
 
 #[cfg(target_os = "linux")]
-const RUNTIME_SWAP: &str = "/usb/storage/runtime.swap";
+const RUNTIME_SWAP: &str = "/run/mixos-userdata/mixos/runtime.swap";
 
 #[cfg(target_os = "linux")]
 fn swap_header(size: u64) -> [u8; 4096] {
@@ -2425,15 +2476,18 @@ fn runtime_swap_active() -> io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn start_runtime_swap(reserve: u64) -> io::Result<()> {
+fn start_runtime_swap() -> io::Result<()> {
     const MIB: u64 = 1024 * 1024;
     if runtime_swap_active()? { return Ok(()); }
     let path = Path::new(RUNTIME_SWAP);
     let dir = path.parent().unwrap();
-    if !dir.is_dir() || mounted_source("/usb").is_none() { return Ok(()); }
+    if !dir.is_dir() || mounted_source("/run/mixos-userdata").is_none() ||
+        !fs::read_to_string("/run/mixos-preferences-volume").is_ok_and(|s| s.trim()=="userdata") {
+        return Err(io::Error::other("Internal userdata is unavailable"));
+    }
     if !path.try_exists()? {
-        let free = share_capacity()?.saturating_mul(2);
-        let mib = (free.saturating_sub(reserve + 256 * MIB) / MIB).min(512);
+        let free = available_bytes(c"/run/mixos-userdata")?;
+        let mib = (free.saturating_sub(256 * MIB) / MIB).min(3072);
         if mib < 64 { return Ok(()); }
         let size = mib * MIB;
         let tmp = dir.join(".runtime.swap.tmp");
@@ -2462,14 +2516,14 @@ fn start_runtime_swap(reserve: u64) -> io::Result<()> {
     }
     let meta = fs::symlink_metadata(path)?;
     use std::os::unix::fs::MetadataExt;
-    if !meta.is_file() || meta.uid()!=0 || meta.mode() & 0o077 != 0 || meta.len() < 64*MIB || meta.len() > 512*MIB {
+    if !meta.is_file() || meta.uid()!=0 || meta.mode() & 0o077 != 0 || meta.len() < 64*MIB || meta.len() > 3072*MIB {
         return Err(io::Error::other("Invalid private runtime swap file"));
     }
     check_power_transition()?;
-    if unsafe { swapon(c"/usb/storage/runtime.swap".as_ptr(), 0x8000 | 10) } != 0 {
+    if unsafe { swapon(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr(), 0x8000 | 10) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    eprintln!("MixOS: private SD swap online ({} MiB)", meta.len()/MIB);
+    eprintln!("MixOS: internal userdata swap online ({} MiB)", meta.len()/MIB);
     Ok(())
 }
 
@@ -2547,6 +2601,14 @@ fn main() {
     eprintln!("MixOS: initializing power");
     if let Err(error) = load_modules("/boot-power-modules", true) {
         eprintln!("MixOS: early power module: {error}");
+    }
+    let all_boot_cpus = boot_option("mixos.smp=staged");
+    if all_boot_cpus {
+        thread::spawn(|| {
+            while !shutting_down() && activate_boot_cpus(false) {
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
     }
     if let Err(error) = clock::restore() { eprintln!("MixOS: RTC: {error}"); }
     if let Some(language) = mixos_j36::localization::device_language().ok().flatten()
@@ -2703,7 +2765,7 @@ fn main() {
             mounted_source("/share").filter(|p| p.starts_with("/dev/loop"))
                 .and_then(|p| fs::OpenOptions::new().read(true).write(true).open(p).ok())
         } else { None };
-        let live_export = recovering_runtime && media == "SD" && active_gadget().is_some()
+        let live_export = recovering_runtime && matches!(media, "SD" | "eMMC") && active_gadget().is_some()
             && gadget_lun().and_then(fs::read_to_string).is_ok_and(|s| s.trim() == share_path());
         let live_debug = live_export && Path::new(layout::DEBUG_SELECTED).exists();
         if local_share.is_some() { let _ = fs::write("/storage-local", "1"); }
@@ -2741,22 +2803,20 @@ fn main() {
         let gpu_requested = !recovery && boot_option("mixos.gpu=on") && !boot_option("mixos.gpu=off");
         let wifi_enabled = !recovery && !boot_option("mixos.wifi=off");
         for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, layout::DEBUG_RECONNECT, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::WIFI_REQUEST, mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
-            if marker == layout::MODE_REQUEST && flash_started && media == "SD" { continue; }
+            if marker == layout::MODE_REQUEST && flash_started && matches!(media, "SD" | "eMMC") { continue; }
             if (marker == "/storage-exported" && live_export) || (marker == "/storage-local" && local_share.is_some()) { continue; }
             let _ = fs::remove_file(marker);
         }
         let mut cable=PoweredCable::new();
-        let flash_selection=flash_selection.filter(|_| media=="SD" && cable.attached);
-        let mut restore_debug=media=="SD";
+        let flash_selection=flash_selection.filter(|_| matches!(media, "SD" | "eMMC") && cable.attached);
+        let mut restore_debug=matches!(media, "SD" | "eMMC");
         let mut debug_enabled=flash_selection.map_or_else(||Path::new(layout::debug_marker()).exists() || live_debug,|(_,d)|d);
-        let mut session=if media=="SD" && cable.attached {
+        let mut session=if matches!(media, "SD" | "eMMC") && cable.attached {
             flash_selection.map_or_else(||if live_export {StorageSession::select(true,debug_enabled)} else {StorageSession::Standard},|(s,_)|s)
         } else if live_export { StorageSession::select(true,debug_enabled) } else { StorageSession::Standard };
         peripheral=session!=StorageSession::Standard;
         #[cfg(target_os = "linux")]
-        let disk_swap = media == "SD" && !warm_recovery;
-        #[cfg(target_os = "linux")]
-        let swap_reserve = warm_boot::space_to_reserve(&device_name);
+        let disk_swap = matches!(media, "SD" | "eMMC") && !warm_recovery;
         let mut peripherals = Some(thread::spawn(move || {
             let _ = fs::write("/usb-hardware-ready", "1");
             #[cfg(target_os = "linux")]
@@ -2778,12 +2838,12 @@ fn main() {
                 #[cfg(target_os = "linux")]
                 if disk_swap {
                     scope.spawn(move || {
-                        while !Path::new("/storage-prepared").exists() {
+                        while !Path::new(layout::PREFS_READY).exists() {
                             if shutting_down() { return; }
                             thread::sleep(Duration::from_millis(200));
                         }
-                        if let Err(error) = start_runtime_swap(swap_reserve) {
-                            eprintln!("MixOS: private SD swap unavailable: {error}");
+                        if let Err(error) = start_runtime_swap() {
+                            eprintln!("MixOS: internal userdata swap unavailable: {error}");
                         }
                     });
                 }
@@ -2792,12 +2852,14 @@ fn main() {
                 optional_hardware(gpu_requested, wifi_enabled);
             });
         }));
-        thread::spawn(move || {
-            while !shutting_down() {
-                if Path::new("/dashboard-ready").exists() && !activate_boot_cpus(recovery) { break; }
-                thread::sleep(Duration::from_secs(2));
-            }
-        });
+        if !all_boot_cpus {
+            thread::spawn(move || {
+                while !shutting_down() {
+                    if Path::new("/dashboard-ready").exists() && !activate_boot_cpus(recovery) { break; }
+                    thread::sleep(Duration::from_secs(2));
+                }
+            });
+        }
         let mut storage = Some(storage_worker(device_name.clone(), session, local_share.take(), warm_recovery));
         let removable_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let _ = fs::create_dir_all("/storage");
@@ -2826,7 +2888,7 @@ fn main() {
                     // Mode requests are serviced while the dashboard keeps rendering.
                     let mut mode_request = None;
                     let mut retry_export = false;
-                    if !shutting_down() && media == "SD" {
+                    if !shutting_down() && matches!(media, "SD" | "eMMC") {
                         mode_request=cable.poll();
                         let selected = requested_mode.map_or(session, |(target, _)| target);
                         if let Some(target) = selected.request(&mut debug_enabled) {
@@ -2885,7 +2947,7 @@ fn main() {
                         }
                     }
                     if !shutting_down() && !peripheral && requested_mode.is_none() && removable_worker.is_none()
-                        && active_gadget().is_none() && !Path::new(gadget_marker()).exists() && Path::new("/dashboard-ready").exists() {
+                        && !Path::new(gadget_marker()).exists() && Path::new("/storage-prepared").exists() && Path::new("/dashboard-ready").exists() {
                         removable_stop.store(false, std::sync::atomic::Ordering::Release);
                         let stop = removable_stop.clone();
                         let boot = device_name.clone();
@@ -2912,7 +2974,7 @@ fn main() {
                 local_share = storage.take().unwrap().join().ok().flatten();
             }
             // Older dashboard builds requested a mode using an exit status.
-            if !shutting_down() && media == "SD" && matches!(code, Some(70 | 71)) {
+            if !shutting_down() && matches!(media, "SD" | "eMMC") && matches!(code, Some(70 | 71)) {
                 let _ = fs::write("/storage-mode-request", if code == Some(70) { "pc" } else { "standard" });
                 continue;
             }
@@ -2999,8 +3061,8 @@ fn main() {
                     }
                     *progress.lock().unwrap() = (7, "SAVING STORAGE".into());
                     #[cfg(target_os = "linux")]
-                    if runtime_swap_active().unwrap_or(false) && unsafe { swapoff(c"/usb/storage/runtime.swap".as_ptr()) } != 0 {
-                        eprintln!("MixOS: private SD swap shutdown: {}", io::Error::last_os_error());
+                    if runtime_swap_active().unwrap_or(false) && unsafe { swapoff(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr()) } != 0 {
+                        eprintln!("MixOS: internal userdata swap shutdown: {}", io::Error::last_os_error());
                         let _ = tx.send(false);
                         return;
                     }

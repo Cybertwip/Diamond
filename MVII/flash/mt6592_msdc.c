@@ -155,9 +155,9 @@ static uint32_t g_ocr;
 static uint32_t g_high_capacity;
 static int g_initialized;
 static int g_last_write;
-#if MVII_MT6592_WARM_LK
-static int g_fast_read;
+static int g_fast_bus;
 static int g_legacy_only;
+#if MVII_MT6592_WARM_LK
 static int g_dma_disabled;
 static int g_single_block;
 extern void lk_storage_progress(void);
@@ -749,7 +749,6 @@ static int emmc_switch_part(uint32_t part) {
     return emmc_write_partition_config(value);
 }
 
-#if MVII_MT6592_WARM_LK
 static int emmc_switch_byte(uint32_t index, uint32_t value) {
     uint32_t arg = (EMMC_SWITCH_ACCESS_WRITE_BYTE << 24) | (index << 16) | (value << 8);
     int err = emmc_cmd(6u, arg, 7u);
@@ -758,7 +757,7 @@ static int emmc_switch_byte(uint32_t index, uint32_t value) {
     return err == MT6592_MSDC_OK && !(g_last_resp & BIT(7)) ? MT6592_MSDC_OK : MT6592_MSDC_ERR_CMD;
 }
 
-static int emmc_enable_fast_read(void) {
+static int emmc_enable_fast_bus(void) {
     int err = emmc_read_ext_csd();
     if (err != MT6592_MSDC_OK) return err;
     uint32_t card_type = g_ext_csd[196];
@@ -787,10 +786,9 @@ static int emmc_enable_fast_read(void) {
     for (unsigned i = 0; i < 4; ++i)
         if (g_ext_csd[EMMC_EXT_CSD_SEC_COUNT + i] != sector_count[i])
             return MT6592_MSDC_ERR_DATA;
-    g_fast_read = 1;
+    g_fast_bus = 1;
     return MT6592_MSDC_OK;
 }
-#endif
 
 int mt6592_emmc_user_init(void) {
     int err;
@@ -837,14 +835,12 @@ int mt6592_emmc_user_init(void) {
     err = emmc_wait_ready();
     if (err != MT6592_MSDC_OK) return err;
 
-#if MVII_MT6592_WARM_LK
-    if (!g_legacy_only && emmc_enable_fast_read() != MT6592_MSDC_OK) {
+    if (!g_legacy_only && emmc_enable_fast_bus() != MT6592_MSDC_OK) {
         /* CMD0 reinitializes card timing and width before retrying. */
         g_legacy_only = 1;
-        g_fast_read = 0;
+        g_fast_bus = 0;
         return mt6592_emmc_user_init();
     }
-#endif
     g_initialized = 1;
     g_active_part = EMMC_PARTITION_ACCESS_USER;
     return MT6592_MSDC_OK;
@@ -870,7 +866,9 @@ int mt6592_emmc_read_part(uint32_t part, uint64_t byte_offset, uint8_t* data, ui
         int was_legacy_pio = g_legacy_only && g_dma_disabled;
         int had_dma = !g_dma_disabled;
         if (!g_single_block)
-            blocks = min_u32((size - pos) / EMMC_BLOCK_SIZE, g_fast_read && !g_dma_disabled ? 127u : 16u);
+            blocks = min_u32((size - pos) / EMMC_BLOCK_SIZE, g_fast_bus && !g_dma_disabled ? 127u : 16u);
+#else
+        if (g_fast_bus) blocks = min_u32((size - pos) / EMMC_BLOCK_SIZE, MSDC_MAX_BURST_BLOCKS);
 #endif
         mt6592_watchdog_disable();
         if (g_high_capacity) arg = (uint32_t)(block + (uint64_t)(pos >> 9));
@@ -882,15 +880,24 @@ int mt6592_emmc_read_part(uint32_t part, uint64_t byte_offset, uint8_t* data, ui
             if (err == MT6592_MSDC_OK) err = stop;
         }
 #if MVII_MT6592_WARM_LK
-        if (err != MT6592_MSDC_OK && (g_fast_read || blocks > 1u)) {
+        if (err != MT6592_MSDC_OK && (g_fast_bus || blocks > 1u)) {
             /* A failed high-speed or DMA negotiation does not preclude
              * multi-block PIO at legacy speed. Retry the same offset. */
             if (was_legacy_pio) g_single_block = 1;
             g_dma_disabled = 1;
-            g_fast_read = 0;
+            g_fast_bus = 0;
             /* A DMA-engine error alone does not invalidate the verified bus
              * width/timing. Try high-speed PIO before returning to one bit. */
             if (!had_dma || blocks == 1u) g_legacy_only = 1;
+            g_initialized = 0;
+            err = mt6592_emmc_user_init();
+            if (err == MT6592_MSDC_OK) err = emmc_switch_part(part);
+            if (err == MT6592_MSDC_OK) continue;
+        }
+#else
+        if (err != MT6592_MSDC_OK && g_fast_bus) {
+            g_fast_bus = 0;
+            g_legacy_only = 1;
             g_initialized = 0;
             err = mt6592_emmc_user_init();
             if (err == MT6592_MSDC_OK) err = emmc_switch_part(part);

@@ -81,6 +81,8 @@ static int snapshot(const char *command, int app_storage)
             if (sscanf(option,"mixos.lk_verify_ms=%lu",&ms)==1) fprintf(out,"LK SHA-1 (ms): %lu\n",ms);
         }
         if (cmdline) fclose(cmdline);
+        field(out, "Online CPUs", "/sys/devices/system/cpu/online");
+        field(out, "Present CPUs", "/sys/devices/system/cpu/present");
         field(out, "Uptime", "/proc/uptime");
         field(out, "Recovery", "/run/mixos-recovery-reason");
         field(out, "Settings volume", "/run/mixos-preferences-volume");

@@ -215,10 +215,9 @@ python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage
 cp "$ARTIFACTS/mt6592-j36-ultra.dtb" "$stage/release.dtb"
 fdtput -t s "$stage/release.dtb" /usb@11200000 dr_mode peripheral
 cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
-# MP1 needs board validation. Keep the established four-core release profile
-# while allowing an eight-core build that onlines MP1 at application launch.
-smp=${J36_APP_SMP:-mp0}
-case "$smp" in mp0|apps) ;; *) echo "J36_APP_SMP must be mp0 or apps" >&2; exit 2;; esac
+# Bring both clusters online as soon as PMIC telemetry permits.
+smp=${J36_APP_SMP:-staged}
+case "$smp" in staged|mp0|apps) ;; *) echo "J36_APP_SMP must be staged, mp0 or apps" >&2; exit 2;; esac
 cmdline="mixos.usb=standard maxcpus=1 mixos.smp=$smp"
 # Use a sortable, numeric UTC build version for support and retain the content
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
@@ -293,7 +292,14 @@ mib=$(( (kib + kib / 8 + 4095) / 1024 ))
 truncate -s "${mib}M" "$stage/mixos-usb.img"
 mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_USB -O has_journal,resize_inode -d "$stage/usb" "$stage/mixos-usb.img"
 e2fsck -fn "$stage/mixos-usb.img"
-files=(boot.img mixos-usb.img initramfs-j36-ultra.cpio.compressed firmware-version.txt)
+# Size the filesystem to the verified stock ANDROID extent.
+(( mib <= 1200 )) || { echo "App payload exceeds the stock ANDROID slot" >&2; exit 1; }
+rm "$stage/usb/storage/expand"
+printf 'MixOS eMMC apps v1\n' > "$stage/usb/mixos-apps.marker"
+truncate -s 1200M "$stage/mixos-apps.img"
+mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_APPS -d "$stage/usb" "$stage/mixos-apps.img"
+e2fsck -fn "$stage/mixos-apps.img"
+files=(boot.img mixos-apps.img mixos-usb.img initramfs-j36-ultra.cpio.compressed firmware-version.txt)
 for file in "${files[@]}"; do
     mv "$stage/$file" "$ARTIFACTS/$file"
 done

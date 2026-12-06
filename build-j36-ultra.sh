@@ -29,7 +29,7 @@ else
     multipass transfer "$archive" "$vm:/tmp/mixos-source.tar.gz"
     multipass exec "$vm" -- mkdir -p /home/ubuntu/mixos-j36
     multipass exec "$vm" -- tar -xzf /tmp/mixos-source.tar.gz -C /home/ubuntu/mixos-j36
-    vm_env=(J36_APP_SMP="${J36_APP_SMP:-mp0}" J36_JOBS="${J36_JOBS:-}" J36_LK_ID="${J36_LK_ID:-}")
+    vm_env=(J36_APP_SMP="${J36_APP_SMP:-staged}" J36_JOBS="${J36_JOBS:-}" J36_LK_ID="${J36_LK_ID:-}")
     if [[ -n ${SOURCE_DATE_EPOCH:-} ]]; then
         vm_env+=(SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH")
     fi
@@ -40,7 +40,7 @@ else
         multipass transfer "$vm:/home/ubuntu/j36-ultra-work/artifacts/$file" "$artifacts/"
     done
     if [[ "${1:-}" != --kernel-only ]]; then
-        for file in boot.img mixos-usb.img initramfs-j36-ultra.cpio.compressed SHA256SUMS debug-hello firmware-version.txt; do
+        for file in boot.img mixos-apps.img mixos-usb.img initramfs-j36-ultra.cpio.compressed SHA256SUMS debug-hello firmware-version.txt; do
             multipass transfer "$vm:/home/ubuntu/j36-ultra-work/artifacts/$file" "$artifacts/"
         done
     fi
@@ -65,10 +65,12 @@ install -m 755 tools/mixos-debug.py "$package"/tools/mixos-debug
 install -m 755 tools/mixos-media.py "$package"/tools/mixos-media
 cp "$work/release-lk/mixos-lk.img" "$package"/j36-ultra/mixos-lk.img.new
 cp "$artifacts/boot.img" "$package"/j36-ultra/boot.img.new
+cp "$artifacts/mixos-apps.img" "$package"/mixos/mixos-apps.img.new
 cp "$artifacts/mixos-usb.img" "$package"/mixos/mixos-usb.img.new
 install -m 644 "$artifacts/firmware-version.txt" "$package/j36-ultra/firmware-version.txt.new"
 mv "$package"/j36-ultra/mixos-lk.img.new "$package"/j36-ultra/mixos-lk.img
 mv "$package"/j36-ultra/boot.img.new "$package"/j36-ultra/boot.img
+mv "$package"/mixos/mixos-apps.img.new "$package"/mixos/mixos-apps.img
 mv "$package"/mixos/mixos-usb.img.new "$package"/mixos/mixos-usb.img
 mv "$package/j36-ultra/firmware-version.txt.new" "$package/j36-ultra/firmware-version.txt"
 
@@ -78,4 +80,4 @@ if [[ -d build/j36-ultra && "$artifacts" != "$PWD/build/j36-ultra/artifacts" ]];
     mv build/j36-ultra "$legacy/"
 fi
 cat "$artifacts/firmware-version.txt"
-printf 'Release: %s\n' "$package"/j36-ultra/mixos-lk.img "$package"/j36-ultra/boot.img "$package"/mixos/mixos-usb.img
+printf 'Release: %s\n' "$package"/j36-ultra/mixos-lk.img "$package"/j36-ultra/boot.img "$package"/mixos/mixos-usb.img "$package"/mixos/mixos-apps.img

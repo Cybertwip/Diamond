@@ -42,15 +42,18 @@ impl Fat {
     fn open(image: File) -> io::Result<Self> {
         let mut block = [0; 512];
         image.read_exact_at(&mut block, 0)?;
-        if word(&block, 510) != 0xaa55 || !matches!(block[450], 0x0b | 0x0c) {
-            return Err(invalid());
-        }
-        let base = u64::from(dword(&block, 454)) * 512;
-        let length = u64::from(dword(&block, 458)) * 512;
-        if base < 512 || base + length > image.metadata()?.len() {
-            return Err(invalid());
-        }
-        image.read_exact_at(&mut block, base)?;
+        use std::io::{Seek, SeekFrom};
+        let capacity = (&image).seek(SeekFrom::End(0))?;
+        let (base, length) = if &block[82..90] == b"FAT32   " && word(&block, 11) == 512 {
+            (0, capacity)
+        } else {
+            if word(&block, 510) != 0xaa55 || !matches!(block[450], 0x0b | 0x0c) { return Err(invalid()); }
+            let base = u64::from(dword(&block, 454)) * 512;
+            let length = u64::from(dword(&block, 458)) * 512;
+            if base < 512 || base + length > capacity { return Err(invalid()); }
+            image.read_exact_at(&mut block, base)?;
+            (base, length)
+        };
         let sectors = u64::from(dword(&block, 32));
         let reserved = u64::from(word(&block, 14));
         let fats = u64::from(block[16]);

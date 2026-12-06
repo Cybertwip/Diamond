@@ -419,7 +419,7 @@ impl Screen {
         let first_frame = result.is_ok() && !self.dashboard_ready;
         if first_frame {
             self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
-            if std::env::var("MIXOS_MEDIA").is_ok_and(|medium| medium == "SD" || medium == "USB") {
+            if std::env::var("MIXOS_MEDIA").is_ok_and(|medium| matches!(medium.as_str(), "SD" | "USB" | "eMMC")) {
                 let _ = fs::write("/first-media-dashboard-frame", "1");
             }
         }
@@ -2159,7 +2159,7 @@ fn main() -> io::Result<()> {
     let mut gip_view = gamepad_view::View::default();
     let mut charge_only = false;
     let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
-    let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
+    let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH" | "eMMC"));
     let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
     let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();

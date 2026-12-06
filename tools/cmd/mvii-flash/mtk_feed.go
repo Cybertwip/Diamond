@@ -2239,6 +2239,8 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 		cfg.rawOffset = fmt.Sprintf("0x%x", targetOffset)
 		if strings.TrimSpace(cfg.mtkPreloadProfile) != "" {
 			fmt.Printf("Using MTK preloader profile raw offset 0x%x.\n", targetOffset)
+		} else if isMixOSAppsImage(image) {
+			fmt.Printf("Using stock ANDROID raw offset 0x%x.\n", targetOffset)
 		} else if isJ36LKSlotImagePath(cfg, image) {
 			fmt.Printf("Using J36 Ultra stock scatter UBOOT/LK raw offset 0x%x.\n", targetOffset)
 		} else {
@@ -2365,7 +2367,7 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 		if err != nil {
 			return err
 		}
-		if transferLength > sessionLimit || cfg.mtkFeedResume {
+		if transferLength > sessionLimit || cfg.mtkFeedResume || isMixOSAppsImage(image) {
 			return feedPayloadMTKSerialSegmented(cfg, payload, image, readSize, targetOffset,
 				transferLength, emmcPart, chunkSize, cfg.mtkFeedExtraFlags, sessionLimit, startMTKFeedPayloadSession)
 		}
@@ -2496,7 +2498,16 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			return err
 		}
 		chunkSize = negotiated
-		client, stopInterruptReset, seq = c, stop, 1
+		next := uint32(1)
+		if isMixOSAppsImage(image) {
+			next, err = verifyAppsSlot(c, next)
+			if err != nil {
+				stop()
+				_ = c.port.Close()
+				return err
+			}
+		}
+		client, stopInterruptReset, seq = c, stop, next
 		return nil
 	}
 
@@ -2849,7 +2860,50 @@ func isDefaultMVIILKImage(cfg config, image string) bool {
 	return cleanImage == filepath.Clean(filepath.Join(cfg.root, "lk.bin"))
 }
 
+const j36AppsStart uint64 = 0x05000000
+const j36AppsSize uint64 = 0x4b000000
+
+func isMixOSAppsImage(image string) bool {
+	return strings.EqualFold(filepath.Base(image), "mixos-apps.img")
+}
+
+// Check the live stock MBR and logical ANDROID entry before the first
+// transaction, including when reconnecting midway through an app update.
+func verifyAppsSlot(c *mtkSerialClient, seq uint32) (uint32, error) {
+	head, next, err := c.readMTKFeedBytes(seq, 0, 512, mtkLegacyEMMCPartUser, "MBR")
+	if err != nil {
+		return next, err
+	}
+	if len(head) != 512 || !bytes.Equal(head[510:], []byte{0x55, 0xaa}) || head[450] != 5 ||
+		binary.LittleEndian.Uint32(head[454:458]) != 0x400 {
+		return next, errors.New("unrecognized eMMC extended partition")
+	}
+	ebr, next, err := c.readMTKFeedBytes(next, 0x80000, 512, mtkLegacyEMMCPartUser, "ANDROID EBR")
+	if err != nil {
+		return next, err
+	}
+	if len(ebr) != 512 || !bytes.Equal(ebr[510:], []byte{0x55, 0xaa}) || ebr[466] != 0x83 ||
+		0x80000+uint64(binary.LittleEndian.Uint32(ebr[470:474]))*512 != j36AppsStart ||
+		uint64(binary.LittleEndian.Uint32(ebr[474:478]))*512 != j36AppsSize {
+		return next, errors.New("live ANDROID partition does not match the J36 apps slot")
+	}
+	return next, nil
+}
+
 func mtkFeedTargetOffset(cfg config, image string, emmcPart byte) (uint64, bool, error) {
+	if isMixOSAppsImage(image) {
+		if emmcPart != mtkLegacyEMMCPartUser {
+			return 0, false, errors.New("apps require eMMC USER")
+		}
+		if cfg.rawOffset == "" {
+			return j36AppsStart, true, nil
+		}
+		n, err := parseMTKNumber(cfg.rawOffset, "-raw-offset")
+		if err != nil || n != j36AppsStart {
+			return 0, false, errors.New("apps require the stock ANDROID offset 0x5000000")
+		}
+		return n, false, nil
+	}
 	if isMixOSLKImagePath(image) {
 		if emmcPart != mtkLegacyEMMCPartUser {
 			return 0, false, errors.New("MixOS LK requires the eMMC USER partition")
@@ -2915,6 +2969,9 @@ func isJ36AssetSlotImagePath(cfg config, image string) bool {
 }
 
 func validateJ36StockScatterFeedTarget(cfg config, image string, targetOffset, transferLength uint64) error {
+	if isMixOSAppsImage(image) && (targetOffset != j36AppsStart || transferLength > j36AppsSize) {
+		return errors.New("apps image exceeds the stock ANDROID extent")
+	}
 	if envFlag("MVII_MTK_IGNORE_SCATTER_OFFSET") {
 		return nil
 	}
@@ -3124,6 +3181,20 @@ const (
 )
 
 func validateMTKFeedImageForTarget(path string) error {
+	if isMixOSAppsImage(path) {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		var sb [136]byte
+		if _, err := f.ReadAt(sb[:], 1024); err != nil {
+			return err
+		}
+		if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != "MIXOS_APPS" {
+			return errors.New("expected a MIXOS_APPS ext4 image")
+		}
+	}
 	kind, err := detectMTKFeedFlashImageKind(path)
 	if err != nil {
 		return err
