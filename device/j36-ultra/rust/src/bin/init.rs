@@ -115,13 +115,14 @@ fn removable_storage(
     let mut missing = BTreeSet::new();
     let mut rejected = BTreeMap::<String, (std::path::PathBuf, Option<std::time::Instant>)>::new();
     let mut cable_conflict = false;
+    let mut probing_upstream = false;
     loop {
         let stopping = stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
         // Keep scanning removable SD storage if the local Library mount fails.
         let (attached, hub_attached) = if stopping { (false,false) } else { usb_attachments() };
         if !stopping && Path::new("/usb-hardware-ready").exists()
-            && !Path::new("/storage-cancel").exists() && active_gadget().is_none() {
+            && !Path::new("/storage-cancel").exists() && (active_gadget().is_none() || probing_upstream) {
 
             let usb_mounted = mounted.values().any(|path| is_otg_controller_path(path));
             let host_ready = usb_host_ready();
@@ -134,7 +135,22 @@ fn removable_storage(
                     _ => {}
                 }
             }
-            if !boot_from_otg && !usb_storage_ready() && std::time::Instant::now() >= retry_at {
+            // With open ID this port is a B-device. Some J36 units report
+            // zero VBUS even during a verified high-speed PC connection.
+            // Let the host enumerate an empty reader to provide independent
+            // evidence. Never attach the public image during discovery.
+            let host_id = usb_host_requested().ok();
+            if !boot_from_otg && !attached && !usb_mounted && host_id == Some(false) {
+                if (!probing_upstream || active_gadget().is_none() || unbound_otg_gadget().is_some()) && std::time::Instant::now() >= retry_at {
+                    retry_at = std::time::Instant::now() + Duration::from_secs(1);
+                    probing_upstream = true;
+                    if let Err(error) = arm_discovery_reader() {
+                        eprintln!("MixOS: USB upstream discovery: {error}");
+                    }
+                }
+            } else if probing_upstream && host_id == Some(true) {
+                if stop_gadget().is_ok() { probing_upstream = false; }
+            } else if !boot_from_otg && host_id == Some(true) && !usb_storage_ready() && std::time::Instant::now() >= retry_at {
                 // Keep the root hub registered between hot-plug events.
                 match switch_usb(UsbRole::Host) {
                     Ok(()) => {
@@ -285,6 +301,9 @@ fn removable_storage(
         thread::sleep(Duration::from_millis(500));
     }
     let _ = fs::remove_file("/usb-host-error");
+    if probing_upstream {
+        if let Err(error) = stop_gadget() { eprintln!("MixOS: release discovery reader: {error}"); }
+    }
     let _ = fs::remove_file(mixos_j36::USB_HOST_STATUS);
     if let Some(child) = mirror.as_mut() {
         let _ = child.kill();
@@ -988,7 +1007,7 @@ fn usb_host_requested() -> io::Result<bool> {
 
 // external_vbus is sampled with the local boost off by the PHY. A grounded
 // host ID belongs to a downstream accessory, even if its hub supplies power.
-fn otg_input_power() -> Option<bool> {
+fn otg_input_power(attached: bool) -> Option<bool> {
     let host = fs::read_to_string(USB_HOST_ID).ok()?;
     match host.trim() {
         "1" => return Some(false),
@@ -998,6 +1017,14 @@ fn otg_input_power() -> Option<bool> {
     // A configured upstream host is positive evidence even on boards whose
     // peripheral comparator occasionally reads low. A suspended host is still attached.
     if pc_has_data_link() { return Some(true); }
+    // Once the OTG connection has been independently established, its PMIC
+    // input can bridge the UDC teardown when the user chooses Charge Only.
+    // The separate DC inlet by itself must never initiate a USB session.
+    if attached && fs::read_to_string("/sys/class/power_supply/usb/vbus_sourcing").is_ok_and(|s|s.trim()=="0")
+        && fs::read_to_string("/sys/class/power_supply/usb/charger_present").is_ok_and(|s|s.trim()=="1")
+        && fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="charge") {
+        return Some(true);
+    }
     let mut sample = None;
     for path in [USB_EXTERNAL_VBUS, "/sys/class/power_supply/usb/otg_vbus_present"] {
         match fs::read_to_string(path).ok().as_deref().map(str::trim) {
@@ -1035,14 +1062,16 @@ impl PoweredCable {
         let now=std::time::Instant::now();
         if now<self.next {return None;}
         self.next=now+Duration::from_millis(100);
-        if self.observe(now,otg_input_power())? {
+        if self.observe(now,otg_input_power(self.attached))? {
             let token=fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_else(|_|fs::read_to_string("/proc/uptime").unwrap_or_default().split_whitespace().next().unwrap_or("attached").to_owned());
             let tmp="/run/mixos-otg-attachment.new";
             if fs::write(tmp,token).and_then(|_|fs::rename(tmp,layout::USB_ATTACHMENT)).is_err() {
                 self.attached=false;
                 return None;
             }
-            Some(StorageSession::Charge)
+            // Leave local storage and the detection link in place while
+            // the Dashboard waits for a choice.
+            None
         } else {
             let _=fs::remove_file(layout::USB_ATTACHMENT);
             Some(StorageSession::Standard)
@@ -1516,6 +1545,18 @@ fn arm_pc_reader() -> io::Result<()> {
     reprobe_otg_gadget()
 }
 
+fn arm_discovery_reader() -> io::Result<()> {
+    check_storage_transition()?;
+    if usb_host_requested()? { return Err(io::Error::other("OTG host adapter attached")); }
+    validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
+    if usb_host_requested()? { return Err(io::Error::other("OTG role changed during discovery")); }
+    if active_gadget().is_none() {
+        load_modules_with_gadget("/gadget-modules", false, true,
+            Some("removable=1 ro=1 luns=1 stall=0 iProduct=Virtua"))?;
+    }
+    reprobe_otg_gadget()
+}
+
 fn arm_debug_gadget() -> io::Result<()> {
     check_storage_transition()?;
     if active_gadget() == Some("g_mass_storage") {
@@ -1544,7 +1585,7 @@ fn arm_debug_gadget() -> io::Result<()> {
 fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Option<(StorageSession, bool)> {
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     let mut cable=PoweredCable::new();
-    let mut selected = if cable.attached {StorageSession::Charge} else {StorageSession::Standard};
+    let mut selected = StorageSession::Standard;
     let mut debug = false;
     let mut chosen = false;
     let mut restore = true;
@@ -2698,7 +2739,7 @@ fn main() {
         let mut restore_debug=media=="SD";
         let mut debug_enabled=flash_selection.map_or_else(||Path::new(layout::debug_marker()).exists() || live_debug,|(_,d)|d);
         let mut session=if media=="SD" && cable.attached {
-            flash_selection.map_or_else(||StorageSession::Charge,|(s,_)|s)
+            flash_selection.map_or_else(||if live_export {StorageSession::select(true,debug_enabled)} else {StorageSession::Standard},|(s,_)|s)
         } else if live_export { StorageSession::select(true,debug_enabled) } else { StorageSession::Standard };
         peripheral=session!=StorageSession::Standard;
         #[cfg(target_os = "linux")]
