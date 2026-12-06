@@ -127,7 +127,7 @@ class GamepadApplication(unittest.TestCase):
             builtin = device("J36 Ultra built-in gamepad", 0x19, 0x2454, 0x6500,
                              keys={k for k in codes if k >= 0x100}, axes=[a[1] for a in axes])
             system = device("J36 Ultra system keys", 0x19, 0, 0, keys={k for k in codes if k < 0x100})
-            keyboard = device("USB keyboard", 3, 1, 1, keys=[28, 30, 116])
+            keyboard = device("USB keyboard", 3, 1, 1, keys=[1, 15, 28, 30, 50, 116, 125, 126])
             device("USB mouse", 3, 1, 2, rel=[0, 1], keys=[0x110])
             device("Composite input", 3, 1, 3, keys=[0x130, 30, 115], axes=[0, 1])
             device("Old mixed J36 gamepad", 0x19, 0x2454, 0x6500, keys=[0x130, 0x13c], axes=[0, 1])
@@ -175,7 +175,14 @@ class GamepadApplication(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(builtin.node.stat().st_mode), 0o600)
             for code in (88, 114, 115, 139):
                 system.send((1, code, 1), (1, code, 0))
-            keyboard.send((1, 28, 1), (1, 28, 0))
+            for code, name in [(1, "Escape"), (15, "Tab"), (28, "Return"), (50, "M")]:
+                keyboard.send((1, code, 1), (1, code, 0))
+                expect(f"key {name} 1")
+                expect(f"key {name} 0")
+            for meta, name in [(125, "Left GUI"), (126, "Right GUI")]:
+                keyboard.send((1, meta, 1), (1, 50, 1), (1, meta, 0), (1, 50, 0))
+                expect(f"key {name} 1")
+                expect(f"key {name} 0")
             for code, button in [(matrix[k], v) for k, v in [
                 (12, "a"), (11, "b"), (9, "x"), (10, "y"), (0, "leftshoulder"),
                 (2, "rightshoulder"), (29, "back"), (30, "start")]] + [

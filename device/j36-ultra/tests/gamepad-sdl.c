@@ -67,8 +67,9 @@ int main(void)
             SDL_GameController *pad = SDL_GameControllerFromInstanceID(event.caxis.which);
             printf("pad %04x %s %d\n", SDL_GameControllerGetVendor(pad),
                    SDL_GameControllerGetStringForAxis(event.caxis.axis), event.caxis.value);
-        } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP ||
-                   event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
+        } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+            printf("key %s %u\n", SDL_GetScancodeName(event.key.keysym.scancode), event.key.state);
+        } else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
             fprintf(stderr, "Unexpected X11 input event %u\n", event.type);
             return 1;
         }
