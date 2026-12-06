@@ -209,7 +209,7 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
 }
 
 impl Library {
-    fn discover() -> io::Result<Self> {
+    fn discover() -> io::Result<Option<Self>> {
         fs::create_dir_all(CARD)?;
         let mut unsupported = None;
         for source in sd_volumes()? {
@@ -231,18 +231,18 @@ impl Library {
                     return Err(error);
                 }
             };
-            return Ok(Self {
+            return Ok(Some(Self {
                 source,
                 backing,
                 diskseq: sequence,
-            });
+            }));
         }
         if let Some((source, sequence)) = unsupported {
             offer_initialization(&source, &sequence)?;
         } else {
             clear_offer();
         }
-        Err(io::ErrorKind::NotFound.into())
+        Ok(None)
     }
 
     fn local(&self) -> io::Result<()> {
@@ -302,6 +302,7 @@ fn release(removed: bool) -> io::Result<()> {
     for path in [
         layout::PUBLIC_SD,
         "/storage-local",
+        "/storage-done",
         "/storage-exported",
         "/storage-ejected",
     ] {
@@ -345,14 +346,17 @@ pub fn serve(session: StorageSession) {
                 }
             }
             if library.is_none() {
-                match Library::discover() {
-                    Ok(card) => library = Some(card),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                    Err(error) => return Err(error),
-                }
+                library = Library::discover()?;
             }
-            let card = library.as_ref().unwrap();
+            let Some(card) = &library else {
+                // The internal runtime is ready even when both removable ports are empty.
+                if !Path::new("/storage-done").exists() {
+                    fs::write("/storage-done", "1")?;
+                }
+                return Ok(());
+            };
             if !active {
+                let _ = fs::remove_file("/storage-done");
                 let _ = fs::remove_file(layout::PUBLIC_SD);
                 symlink(&card.backing, layout::PUBLIC_SD)?;
                 if pc {

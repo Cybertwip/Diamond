@@ -561,6 +561,7 @@ impl FileBrowser {
                     let kind = entry.file_type().ok()?;
                     let path = entry.path();
                     let library = !media && path == Path::new("/storage/Library");
+                    if library && !Path::new("/storage-local").exists() && !image_browsable() { return None; }
                     let device = volumes && path == Path::new(layout::DEVICE_CARD)
                         && layout::preferences_ready() && path.is_dir();
                     if let Some(parent_device) = parent_device {
@@ -2838,7 +2839,7 @@ fn main() -> io::Result<()> {
                     }
                     unsafe { kill(-(game.id() as c_int), 9); }
                     notice = if status.success() || app_exiting.is_some() { String::new() }
-                    else if browser_running { eprintln!("MixOS: browser exited: {status}; config/browser.log"); "BROWSER EXITED".into() }
+                    else if browser_running { eprintln!("MixOS: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
                     else { eprintln!("MixOS: application exited: {status}"); "APPLICATION EXITED".into() };
                     let retry = browser_running && app_exiting.is_none() && !status.success() && !browser_start_retried
                         && !standby && !power_menu && paused.is_none() && exit_pending.is_none();
@@ -3396,7 +3397,7 @@ fn main() -> io::Result<()> {
                         1 => browsing = Some(FileBrowser::new(true)),
                         2 | 5 => {
                             if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
-                                notice = "INSERT MIXOS SD OR USB MEDIA".into();
+                                notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 wifi.request();
                                 let _=fs::write("/app-gpu-request","1");

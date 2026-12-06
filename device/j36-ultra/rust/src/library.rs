@@ -9,6 +9,7 @@ pub type Entries = Vec<(PathBuf, bool)>;
 
 pub fn image_available() -> bool {
     !Path::new("/storage-cancel").exists() && !Path::new("/storage-local").exists()
+        && Path::new(layout::share_image()).is_file()
         && ["/storage-prepared", "/storage-exported", "/storage-ejected"].iter().any(|p| Path::new(p).exists())
 }
 
@@ -106,7 +107,9 @@ pub fn entries(path: &Path, root: &Path, show_hidden: bool) -> io::Result<Entrie
     if path == root {
         let mut list = entries.unwrap_or_default();
         if games { crate::game_install::append_pending(&mut list); }
-        list.push((PathBuf::from(DOWNLOADS), true));
+        if Path::new("/storage-local").exists() || image_available() {
+            list.push((PathBuf::from(DOWNLOADS), true));
+        }
         for e in fs::read_dir("/storage").into_iter().flatten().flatten() {
             if !visible(&e, show_hidden) { continue; }
             if let Some(volume) = removable(&e.path()) { list.push((volume,true)); }

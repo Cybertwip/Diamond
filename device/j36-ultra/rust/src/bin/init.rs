@@ -2333,8 +2333,13 @@ fn activate_boot_cpus(recovery: bool) -> bool {
             thread::sleep(Duration::from_secs(2));
         }
     }
+    let online = fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default();
+    if !mp0_only && online.trim() != "0-7" {
+        // A partial present mask during device discovery is not the release target.
+        return true;
+    }
     if !defer_mp1 {
-        eprintln!("MixOS: staged CPUs online: {}",fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default().trim());
+        eprintln!("MixOS: staged CPUs online: {}", online.trim());
     }
     defer_mp1
 }
@@ -2632,7 +2637,8 @@ fn main() {
     let all_boot_cpus = boot_option("mixos.smp=staged");
     if all_boot_cpus {
         thread::spawn(|| {
-            while !shutting_down() && activate_boot_cpus(false) {
+            // A restarted runtime can inherit a transient power-transition marker.
+            while shutting_down() || activate_boot_cpus(false) {
                 thread::sleep(Duration::from_secs(2));
             }
         });

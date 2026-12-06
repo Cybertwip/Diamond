@@ -145,7 +145,13 @@ def connection(port, timeout=5, io_timeout=3, transferring=False):
         with serial_transport(port, io_timeout) as channel:
             if transferring:
                 interrupted.touch()
-            yield channel
+            try:
+                yield channel
+            except CommandError:
+                # Local validation and acknowledged device errors end on a command boundary.
+                if transferring:
+                    interrupted.unlink(missing_ok=True)
+                raise
             if transferring:
                 interrupted.unlink(missing_ok=True)
 
@@ -477,8 +483,10 @@ def operation(channel, name, args, capabilities, entry=None):
                 phase=f"Installing {remote}"
                 output(phase+"\n")
                 reply_command(channel,"COMMIT "+entry)
-        except (CommandError,OSError) as error:
+        except CommandError as error:
             raise CommandError(f"{phase}: {error}") from error
+        except OSError as error:
+            raise OSError(f"{phase}: {error}") from error
         return
     if name=="run":
         output(reply_command(channel,"RUN "+args[0]).decode()+"\n")
