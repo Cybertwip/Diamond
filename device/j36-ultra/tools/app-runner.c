@@ -36,6 +36,7 @@
 
 #include "debug-app.h"
 #include "app-gamepads.h"
+#include "video-scanout.h"
 #define ROOT "/usb/system/apps"
 static volatile sig_atomic_t resumed;
 static int volume_level = -1;
@@ -1120,6 +1121,20 @@ int main(int argc,char **argv) {
         controls_until = monotonic_ms() + 4000;
     }
     fprintf(stderr,"X11 display ready (%ux%u)\n",var.xres,var.yres);
+    int video_fd=-1;
+    unsigned video_front=0;
+    bool video_active=false;
+    struct video_scanout *video=MAP_FAILED;
+    size_t video_bytes=(size_t)var.xres*var.yres*4;
+    if (!browser && !xbox && !debug_app && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
+        video_fd=memfd_create("mixos-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+        size_t bytes=video_mapping_size(var.xres,var.yres);
+        if (video_fd>=0 && !ftruncate(video_fd,(off_t)bytes) &&
+            !fcntl(video_fd,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL)) {
+            video=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,video_fd,0);
+            if (video!=MAP_FAILED) atomic_init(&video->middle,1);
+        }
+    }
     pid_t app=fork();
     if(app==0) {
         stop_with_parent(runner);
@@ -1176,7 +1191,11 @@ int main(int argc,char **argv) {
                 snprintf(height,sizeof height,"%u",var.yres);
                 if (music_controls)
                     execl("/tmp/mixos-music","mixos-music",source,width,height,argv[2],(char*)NULL);
-                if (*render_node && configure_app_gl()) {
+                if (video!=MAP_FAILED && fcntl(video_fd,F_SETFD,0)==0) {
+                    char fd_text[32];
+                    snprintf(fd_text,sizeof fd_text,"%d",video_fd);
+                    setenv("MIXOS_VIDEO_SCANOUT_FD",fd_text,1);
+                } else if (*render_node && configure_app_gl()) {
                     setenv("MIXOS_MEDIA_GL","1",1);
                     setenv("SDL_RENDER_DRIVER","opengl",1);
                 }
@@ -1293,15 +1312,28 @@ int main(int argc,char **argv) {
                 for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
         } else if (!debug_app && !xbox) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        if (video!=MAP_FAILED && video_acquire(video,&video_front)) {
+            video_active=true;
+            redraw=true;
+        }
         bool active_overlay=show_buttons || keyboard_open || monotonic_ms()<volume_until;
         bool cursor_moved=browser && (mx!=last_x || my!=last_y);
-        if (damage && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
+        if ((damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
             usleep(8000);
             continue;
         }
         XImage *image=overlay;
-        if (image && image->bits_per_pixel == 32 && image->bytes_per_line >= (int)var.xres*4) {
+        if (video_active && !active_overlay) {
+            if (present_frame(fb,mapped,(const char *)video_slot(video,video_front,video_bytes),var.xres*4,&var,&fix)) {
+                heartbeat(&last_heartbeat);
+                last_overlay=false;
+                redraw=false;
+            }
+            image=NULL;
+        } else if (video_active && overlay && overlay->bytes_per_line==(int)var.xres*4) {
+            memcpy(overlay->data,video_slot(video,video_front,video_bytes),video_bytes);
+        } else if (image && image->bits_per_pixel == 32 && image->bytes_per_line >= (int)var.xres*4) {
             // SDL can update the Xvfb pixmap while it is being copied. Hold
             // the server only for the RAM copy, then let decoding continue.
             XGrabServer(display);
@@ -1347,6 +1379,8 @@ int main(int argc,char **argv) {
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);
     if (resolver_directory >= 0) close(resolver_directory);
+    if(video!=MAP_FAILED) munmap(video,video_mapping_size(var.xres,var.yres));
+    if(video_fd>=0) close(video_fd);
     if(overlay) XDestroyImage(overlay);
     free(keyboard_pixels);
     if(mapped) munmap(mapped,(size_t)visible_end);

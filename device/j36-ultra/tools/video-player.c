@@ -19,6 +19,8 @@
 #include <unistd.h>
 
 #include "video-scale.h"
+#include "video-scanout.h"
+#include <sys/stat.h>
 
 #define FRAME_CAPACITY 12
 
@@ -227,7 +229,7 @@ int main(int argc, char **argv) {
     v.track=v.file->streams[stream];
     v.codec=avcodec_alloc_context3(decoder);
     if(!v.codec || avcodec_parameters_to_context(v.codec,v.track->codecpar)<0) return fallback(argv);
-    v.codec->thread_count=FFMIN(8,FFMAX(1,av_cpu_count()));v.codec->flags2|=AV_CODEC_FLAG2_FAST;
+    v.codec->thread_count=FFMIN(8,FFMAX(1,av_cpu_count()-1));v.codec->flags2|=AV_CODEC_FLAG2_FAST;
     AVRational rate=av_guess_frame_rate(v.file,v.track,NULL);
     if (v.codec->width>=1280 && rate.num>0 && av_q2d(rate)>35)
         v.codec->skip_frame=AVDISCARD_NONREF;
@@ -252,8 +254,21 @@ int main(int argc, char **argv) {
     SDL_Texture *yuv=NULL,*rgb=NULL;
     SDL_Surface *surface=NULL;
     struct SwsContext *recovery_scaler=NULL;
+    unsigned back=2;
+    struct video_scanout *direct=MAP_FAILED;
+    const char *fd_text=getenv("MIXOS_VIDEO_SCANOUT_FD");
+    if (fd_text) {
+        char *end; long fd=strtol(fd_text,&end,10);
+        struct stat st;
+        size_t bytes=video_mapping_size(w,h);
+        if (*fd_text && !*end && fd>=3 && fd<=INT_MAX && !fstat((int)fd,&st) && st.st_size==(off_t)bytes) {
+            direct=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,(int)fd,0);
+            close((int)fd);
+        }
+        unsetenv("MIXOS_VIDEO_SCANOUT_FD");
+    }
     v.capacity=FRAME_CAPACITY;
-    if (getenv("MIXOS_MEDIA_GL")) {
+    if (direct==MAP_FAILED && getenv("MIXOS_MEDIA_GL")) {
         renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
         if (renderer) {
             yuv=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
@@ -267,7 +282,7 @@ int main(int argc, char **argv) {
         }
     }
     v.format=AV_PIX_FMT_BGRA;
-    if (!renderer) {
+    if (!renderer && direct==MAP_FAILED) {
         surface=SDL_GetWindowSurface(win);
         if (!surface || surface->format->BytesPerPixel!=4) return fallback(argv);
         if (surface->format->Rmask==0xff && surface->format->Bmask==0xff0000) v.format=AV_PIX_FMT_RGBA;
@@ -349,6 +364,12 @@ int main(int argc, char **argv) {
             bool empty=v.count==0;
             if(frame) SDL_CondSignal(v.space);
             SDL_UnlockMutex(v.lock);
+            if(frame && direct!=MAP_FAILED) {
+                uint8_t *out=video_slot(direct,back,(size_t)w*h*4)+((size_t)dest.y*w+dest.x)*4;
+                for(int y=0;y<dest.h;y++) memcpy(out+(size_t)y*w*4,frame->data[0]+y*frame->linesize[0],dest.w*4);
+                back=video_publish(direct,back);
+                av_frame_free(&frame);presented++;
+            }
             if(frame) {
                 if (renderer) {
                     SDL_Texture *texture=rgb;
@@ -404,6 +425,7 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Media: displayed %u frames, playback clock %.3f s\n",presented,clock);
     }while(running && rerun);
     stop_audio(&a);if(a.device)SDL_CloseAudioDevice(a.device);
+    if(direct!=MAP_FAILED) munmap(direct,video_mapping_size(w,h));
     if(renderer) SDL_DestroyRenderer(renderer);
     sws_freeContext(recovery_scaler);
     sws_freeContext(v.scaler);avcodec_free_context(&v.codec);avformat_close_input(&v.file);
