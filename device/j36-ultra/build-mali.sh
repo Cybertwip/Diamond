@@ -111,11 +111,11 @@ meson setup "${setup[@]}" "$BUILD" "$SOURCE/mesa-$VERSION" --cross-file "$SOURCE
 ninja -C "$BUILD" -j "${J36_MESA_JOBS:-8}"
 DESTDIR="$PREFIX" meson install -C "$BUILD" --no-rebuild
 LIB="$PREFIX/usr/$LIBDIR"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -I"$PREFIX/usr/include" \
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -I"$PREFIX/usr/include" \
     "$ROOT/tools/mali-render.c" -L"$LIB" -Wl,-rpath-link,"$LIB" \
     -Wl,-rpath-link,"$SYSROOT/usr/$LIBDIR" -lEGL -lGLESv2 -lgbm -o "$OUT/render"
 arm-linux-gnueabihf-strip "$OUT/render"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mfgpower.c" -o "$OUT/mfgpower"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mfgpower.c" -o "$OUT/mfgpower"
 python3 "$ROOT/stage-mali.py" "$PREFIX" "$SYSROOT" "$OUT"
 cp "$SOURCE/mesa-$VERSION/docs/license.rst" "$OUT/licenses/Mesa.rst"
 printf 'Mesa %s\nSource: https://archive.mesa3d.org/mesa-%s.tar.xz\n' "$VERSION" "$VERSION" > "$OUT/licenses/Mesa-source.txt"

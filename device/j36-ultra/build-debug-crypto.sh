@@ -25,7 +25,7 @@ if [[ ! -x ./configure ]]; then
     fi
     autoreconf -fi
 fi
-CC="arm-linux-gnueabihf-gcc -specs=$dest/musl.specs" CFLAGS="-Os -ffunction-sections -fdata-sections" LDFLAGS="-static" \
+CC="arm-linux-gnueabihf-gcc -specs=$dest/musl.specs" CFLAGS="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -ffunction-sections -fdata-sections" LDFLAGS="-static" \
     ./configure --host=arm-linux-gnueabihf --disable-shared --enable-static --enable-minimal --disable-asm
 make -j"${J36_JOBS:-$(nproc)}" -C src/libsodium
 cp src/libsodium/.libs/libsodium.a "$dest/libsodium.a"

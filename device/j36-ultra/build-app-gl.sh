@@ -32,8 +32,8 @@ cmake -S "$src" -B "$build/target" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROC
     -DCMAKE_C_COMPILER="/usr/bin/$arch-gcc" -DCMAKE_CXX_COMPILER="/usr/bin/$arch-g++" \
     -DCMAKE_FIND_ROOT_PATH="$dev;$sysroot" -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
     -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
-    -DCMAKE_C_FLAGS="-I$dev/usr/include -I$sysroot/usr/include -I$sysroot/usr/include/$arch" \
-    -DCMAKE_CXX_FLAGS="-I$dev/usr/include -I$sysroot/usr/include -I$sysroot/usr/include/$arch" \
+    -DCMAKE_C_FLAGS="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -I$dev/usr/include -I$sysroot/usr/include -I$sysroot/usr/include/$arch" \
+    -DCMAKE_CXX_FLAGS="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -I$dev/usr/include -I$sysroot/usr/include -I$sysroot/usr/include/$arch" \
     -DCMAKE_EXE_LINKER_FLAGS="-L$extra -L$lib -Wl,-rpath-link,$extra -Wl,-rpath-link,$lib" \
     -DCMAKE_SHARED_LINKER_FLAGS="-L$extra -L$lib -Wl,-rpath-link,$extra -Wl,-rpath-link,$lib" \
     -DTJPEG_LIBRARY="$extra/libturbojpeg.so" -DTJPEG_INCLUDE_DIR="$dev/usr/include" \

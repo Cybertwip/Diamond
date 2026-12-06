@@ -37,10 +37,10 @@ printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n'
 printf 'ctrl_interface=/run/mixos-wifi\nupdate_config=1\n' > "$stage/init/opt/mixos/etc/wifi.conf"
 mkdir -p "$stage/usb/system/assets/ui"
 cp "$ROOT/assets/ui/font.a8" "$ROOT/assets/ui/LICENSE_DEJAVU" "$ROOT/assets/ui/LICENSE_UNIFONT" "$stage/usb/system/assets/ui/"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mixer.c" -o "$stage/usb/system/bin/mixer"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/ui-sound.c" -o "$stage/usb/system/bin/ui-sound"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/j36-mixmirror.c" -o "$stage/usb/system/bin/j36-mixmirror"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s -pthread "$ROOT/tools/gamepad-usb.c" -o "$stage/usb/system/bin/gamepad-usb"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mixer.c" -o "$stage/usb/system/bin/mixer"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/ui-sound.c" -o "$stage/usb/system/bin/ui-sound"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/j36-mixmirror.c" -o "$stage/usb/system/bin/j36-mixmirror"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s -pthread "$ROOT/tools/gamepad-usb.c" -o "$stage/usb/system/bin/gamepad-usb"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gamepad-modules" libcomposite usb_f_hid usb_f_fs
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/display-modules" udl
 python3 "$ROOT/generate-ui-sounds.py" "$stage/usb/system/assets/audio"
@@ -51,10 +51,10 @@ cp -a "$ROOT/firmware" "$stage/usb/system/firmware"
 SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
 network="$stage/usb/system/network"
 mkdir -p "$network/bin"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/wifi-psk.c" \
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s "$ROOT/tools/wifi-psk.c" \
     -Wl,-rpath-link,"$SYSROOT/usr/lib/arm-linux-gnueabihf" \
     "$SYSROOT/usr/lib/arm-linux-gnueabihf/libcrypto.so.3" -o "$network/bin/mixos-psk"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/dhcp-hook.c" -o "$network/dhcp-hook"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/dhcp-hook.c" -o "$network/dhcp-hook"
 python3 "$ROOT/stage-network.py" "$SYSROOT" "$network"
 # Fullscreen applications run in an isolated ARM runtime, with only the public
 # FAT share bound into their filesystem.
@@ -107,15 +107,15 @@ if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/i
     fi
 fi
 arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" "$arm_lib/libX11.so.6" -o "$apps/usr/bin/mixos-gl-device"
-arm-linux-gnueabihf-gcc -O2 -mfpu=neon -Wall -Wextra -Werror -s \
+arm-linux-gnueabihf-gcc -O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libavformat.so.61" "$arm_lib/libavcodec.so.61" \
     "$arm_lib/libavutil.so.59" "$arm_lib/libswscale.so.8" -o "$apps/usr/bin/mixos-video"
-arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
+arm-linux-gnueabihf-gcc -O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" \
     -I"$SYSROOT/usr/include/freetype2" "$ROOT/tools/music-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
@@ -129,7 +129,7 @@ if [[ ! -f "$damage_headers/usr/include/X11/extensions/Xdamage.h" || ! -f "$dama
         -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libxdamage-dev:armhf libxfixes-dev:armhf)
     for archive in "$stage"/display-dev/*.deb; do dpkg-deb -x "$archive" "$damage_headers"; done
 fi
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -I"$damage_headers/usr/include" \
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -I"$damage_headers/usr/include" \
     -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \
     "$ROOT/tools/app-runner.c" \
     -Wl,-rpath-link,"$SYSROOT/usr/lib/arm-linux-gnueabihf" \
@@ -139,7 +139,7 @@ arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -I"$damage_headers/usr/include
     "$SYSROOT/usr/lib/arm-linux-gnueabihf/libXtst.so.6" "$arm_lib/libXdamage.so.1" \
     -o "$stage/init/opt/mixos/bin/app-runner"
 mkdir -p "$apps/opt/mixos-debug" "$stage/usb/config/debug-files"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s \
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s \
     -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/examples/usb-debug/hello.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
@@ -169,7 +169,7 @@ if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
 fi
 musl_lib="$musl_root/usr/lib/arm-linux-musleabihf"
 bash "$ROOT/build-debug-crypto.sh" "$WORK" "$SYSROOT" "$musl_root"
-arm-linux-gnueabihf-gcc -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" -nostdlib \
     "$musl_lib/crt1.o" "$musl_lib/crti.o" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
     -Wl,--start-group "$WORK/bridge-crypto/libsodium.a" "$musl_lib/libc.a" -lgcc -Wl,--end-group "$musl_lib/crtn.o" \
