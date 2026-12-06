@@ -62,7 +62,8 @@ apps="$stage/usb/system/apps"
 game_debs="$WORK/armhf-game-debs"
 game_libs="$stage/game-libs"
 mkdir -p "$game_debs" "$game_libs"
-for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:libnssckbi.so mesa-vulkan-drivers:libvulkan_lvp.so; do
+for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:libnssckbi.so \
+        mesa-vulkan-drivers:libvulkan_lvp.so libxkbcommon-x11-0:libxkbcommon-x11.so.0 libxcb-xkb1:libxcb-xkb.so.1; do
     package=${dependency%%:*}
     [[ -e "$SYSROOT/usr/lib/arm-linux-gnueabihf/${dependency#*:}" ]] && continue
     version=$(apt-cache -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
