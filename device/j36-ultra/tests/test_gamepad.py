@@ -107,6 +107,8 @@ class GamepadApplication(unittest.TestCase):
                 subprocess.run(["mount", "--bind", source, target], check=True)
                 stack.callback(subprocess.run, ["umount", target], check=True)
 
+            # The runner makes / private after entering its mount namespace.
+            bind(root, root)
             bind(runtime, apps)
             bind(root / "packages", apps / "opt/mixos-debug")
             shutil.copy(fixture / "app-runner", root / "runner")
