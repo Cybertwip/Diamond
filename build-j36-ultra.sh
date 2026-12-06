@@ -40,7 +40,7 @@ else
         multipass transfer "$vm:/home/ubuntu/j36-ultra-work/artifacts/$file" "$artifacts/"
     done
     if [[ "${1:-}" != --kernel-only ]]; then
-        for file in boot.img mixos-apps.img mixos-usb.img initramfs-j36-ultra.cpio.compressed SHA256SUMS debug-hello firmware-version.txt; do
+        for file in boot.img mixos-apps.img initramfs-j36-ultra.cpio.compressed SHA256SUMS debug-hello firmware-version.txt; do
             multipass transfer "$vm:/home/ubuntu/j36-ultra-work/artifacts/$file" "$artifacts/"
         done
     fi
@@ -66,13 +66,19 @@ install -m 755 tools/mixos-media.py "$package"/tools/mixos-media
 cp "$work/release-lk/mixos-lk.img" "$package"/j36-ultra/mixos-lk.img.new
 cp "$artifacts/boot.img" "$package"/j36-ultra/boot.img.new
 cp "$artifacts/mixos-apps.img" "$package"/mixos/mixos-apps.img.new
-cp "$artifacts/mixos-usb.img" "$package"/mixos/mixos-usb.img.new
 install -m 644 "$artifacts/firmware-version.txt" "$package/j36-ultra/firmware-version.txt.new"
 mv "$package"/j36-ultra/mixos-lk.img.new "$package"/j36-ultra/mixos-lk.img
 mv "$package"/j36-ultra/boot.img.new "$package"/j36-ultra/boot.img
 mv "$package"/mixos/mixos-apps.img.new "$package"/mixos/mixos-apps.img
-mv "$package"/mixos/mixos-usb.img.new "$package"/mixos/mixos-usb.img
 mv "$package/j36-ultra/firmware-version.txt.new" "$package/j36-ultra/firmware-version.txt"
+
+# Retire the former SD runtime from incremental builds after publication succeeds.
+for obsolete in "$package/mixos/mixos-usb.img" "$artifacts/mixos-usb.img"; do
+    if [[ -f "$obsolete" ]]; then
+        archive_dir=$(mktemp -d "$work/previous-sd-image.XXXXXX")
+        mv "$obsolete" "$archive_dir/"
+    fi
+done
 
 # Preserve old builds and recovery images outside the release tree.
 if [[ -d build/j36-ultra && "$artifacts" != "$PWD/build/j36-ultra/artifacts" ]]; then
@@ -80,4 +86,4 @@ if [[ -d build/j36-ultra && "$artifacts" != "$PWD/build/j36-ultra/artifacts" ]];
     mv build/j36-ultra "$legacy/"
 fi
 cat "$artifacts/firmware-version.txt"
-printf 'Release: %s\n' "$package"/j36-ultra/mixos-lk.img "$package"/j36-ultra/boot.img "$package"/mixos/mixos-usb.img "$package"/mixos/mixos-apps.img
+printf 'Release: %s\n' "$package"/j36-ultra/mixos-lk.img "$package"/j36-ultra/boot.img "$package"/mixos/mixos-apps.img

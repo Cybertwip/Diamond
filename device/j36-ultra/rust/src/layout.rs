@@ -12,6 +12,8 @@ pub const PREFS_ERROR: &str = "/run/mixos-preferences-error";
 pub const SETTINGS_PENDING: &str = "/run/mixos-settings.pending";
 pub const DEVICE_FILES: &str = "/run/mixos-userdata/Files";
 pub const DEVICE_CARD: &str = "/storage/Device";
+pub const SD_OFFER: &str = "/run/mixos-sd-offer";
+pub const SD_INITIALIZE: &str = "/run/mixos-sd-initialize";
 pub const PUBLIC_SD: &str = "/run/mixos-public-sd";
 pub fn share_image() -> &'static str { if Path::new("/usb/mixos-apps.marker").exists() { PUBLIC_SD } else { path("/usb/storage/share.img", "/usb/mixos-share.img") } }
 pub fn preferences_ready() -> bool {

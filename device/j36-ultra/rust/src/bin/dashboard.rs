@@ -2163,6 +2163,9 @@ fn main() -> io::Result<()> {
     let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
     let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();
+    let mut sd_seen = String::new();
+    let mut sd_prompt: Option<(String, bool)> = None;
+    let mut next_sd_scan = Instant::now();
     let mut next_usb_prompt=Instant::now();
     let mut mode_pending: Option<&str> = None;
     screen.light = settings.light;
@@ -2915,6 +2918,50 @@ fn main() -> io::Result<()> {
             }
             thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
             continue;
+        }
+        if !standby && !power_menu && child.is_none() && launch_pending.is_none() && exit_pending.is_none()
+            && pairing.is_none() && !setup_required && !storage_switching && !pad_controls {
+            if frame >= next_sd_scan {
+                next_sd_scan = frame + Duration::from_millis(250);
+                let offer = fs::read_to_string(layout::SD_OFFER).unwrap_or_default();
+                if sd_prompt.as_ref().is_some_and(|(id, _)| *id != offer) { sd_prompt = None; }
+                if !offer.is_empty() && offer != sd_seen && sd_prompt.is_none() {
+                    sd_prompt = Some((offer, false));
+                    let _ = keys(&mut devices);
+                }
+            }
+            if let Some((id, confirm)) = &mut sd_prompt {
+                let mut dismissed = false;
+                for key in keys(&mut devices) {
+                    match key {
+                        1 | 0x131 => dismissed = true,
+                        28 | 0x130 if !*confirm => *confirm = true,
+                        0x134 if *confirm => {
+                            if fs::read_to_string(layout::SD_OFFER).as_deref().ok() == Some(id.as_str()) {
+                                dismissed = fs::write("/run/mixos-sd-initialize.tmp", id.as_bytes())
+                                    .and_then(|_| fs::rename("/run/mixos-sd-initialize.tmp", layout::SD_INITIALIZE)).is_ok();
+                            }
+                        }
+                        _ => continue,
+                    }
+                    break;
+                }
+                let w = (screen.width as i32 - 16).min(450);
+                let x = (screen.width as i32 - w) / 2;
+                let y = (screen.height as i32 - 152) / 2;
+                screen.rounded_gradient(x,y,w,152,16,0x33383c,0x171a1c);
+                screen.text(x+16,y+14,if *confirm { "ERASE SD VOLUME?" } else { "INITIALIZE SD VOLUME?" },2,0xffffff);
+                let mut fields = id.split_whitespace();
+                let volume = fields.next().unwrap_or("");
+                let size = fields.nth(1).unwrap_or("");
+                screen.text(x+16,y+52,&format!("{volume}   {size} MiB"),2,0xffffff);
+                screen.text(x+16,y+86,if *confirm { "ALL FILES ON THIS VOLUME WILL BE ERASED." } else { "THIS SD VOLUME NEEDS EXT4 TO USE VIRTUA." },1,0xf2f5f3);
+                screen.text(x+16,y+119,if *confirm { "Y ERASE AND FORMAT   B CANCEL" } else { "A INITIALIZE   B KEEP FILES" },1,0xffffff);
+                if dismissed { sd_seen = id.clone(); sd_prompt = None; }
+                screen.present()?;
+                thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+                continue;
+            }
         }
         let gip = pad_controls && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
         if gip { gip_view.discover(frame,&devices); }

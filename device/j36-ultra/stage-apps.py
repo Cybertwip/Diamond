@@ -46,6 +46,8 @@ def copy(source, destination):
     return destination
 
 queue = [copy(extra / "usr/bin/openxcloud", output / "usr/bin/openxcloud")]
+queue.append(copy(sysroot / "usr/sbin/mke2fs", output / "usr/sbin/mke2fs"))
+copy(sysroot / "etc/mke2fs.conf", output / "etc/mke2fs.conf")
 for name in ("ffplay", "ffmpeg", "Xvfb", "xkbcomp"):
     queue.append(copy(sysroot / "usr/bin" / name, output / "usr/bin" / name))
 queue.append(copy(sysroot / "usr/bin/dash", output / "bin/sh"))

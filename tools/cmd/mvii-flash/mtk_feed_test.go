@@ -552,3 +552,27 @@ func TestMixOSLKTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyAppsSlotReadsStockLayout(t *testing.T) {
+	const firstEBR = 0x80000
+	storage := make([]byte, firstEBR+512)
+	for name, offset := range map[string]int{"MBR": 0, "EBR1": firstEBR} {
+		table, err := os.ReadFile(filepath.Join("..", "..", "..", "analysis", "j36-ultra", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(storage[offset:offset+512], table)
+	}
+	verify := func() error {
+		port := &segmentedFeedTestPort{t: t, storage: storage}
+		_, err := verifyAppsSlot(&mtkSerialClient{port: port}, 1)
+		return err
+	}
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	storage[firstEBR+474] ^= 1
+	if verify() == nil {
+		t.Fatal("accepted altered slot length")
+	}
+}

@@ -159,7 +159,7 @@ ln -s /opt/mixos/bin/app-runner "$stage/usb/system/bin/app-runner"
 
 
 printf 'MixOS J36 Ultra v1\n' > "$stage/usb/mixos.marker"
-printf 'whole-disk-v1\n' > "$stage/usb/storage/expand"
+printf 'MixOS eMMC apps v1\n' > "$stage/usb/mixos-apps.marker"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/modules"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-phy-modules" j36_mt6592_usb_phy
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-pc-modules" mediatek
@@ -289,23 +289,18 @@ pack_boot
 
 kib=$(du -sk "$stage/usb" | awk '{print $1}')
 mib=$(( (kib + kib / 8 + 4095) / 1024 ))
-truncate -s "${mib}M" "$stage/mixos-usb.img"
-mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_USB -O has_journal,resize_inode -d "$stage/usb" "$stage/mixos-usb.img"
-e2fsck -fn "$stage/mixos-usb.img"
 # Size the filesystem to the verified stock ANDROID extent.
 (( mib <= 1200 )) || { echo "App payload exceeds the stock ANDROID slot" >&2; exit 1; }
-rm "$stage/usb/storage/expand"
-printf 'MixOS eMMC apps v1\n' > "$stage/usb/mixos-apps.marker"
 truncate -s 1200M "$stage/mixos-apps.img"
 mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_APPS -d "$stage/usb" "$stage/mixos-apps.img"
 e2fsck -fn "$stage/mixos-apps.img"
-files=(boot.img mixos-apps.img mixos-usb.img initramfs-j36-ultra.cpio.compressed firmware-version.txt)
+files=(boot.img mixos-apps.img initramfs-j36-ultra.cpio.compressed firmware-version.txt)
 for file in "${files[@]}"; do
     mv "$stage/$file" "$ARTIFACTS/$file"
 done
 (cd "$ARTIFACTS"; sha256sum "${files[@]}" zImage zImage-j36-ultra mt6592-j36-ultra.dtb kernel.config > SHA256SUMS)
 # Keep previously built diagnostic firmware recoverable, outside the release.
-for file in boot-pc.img boot-charge.img boot-novbus.img boot-1cpu.img boot-4cpu.img mixos-usb-mali.img; do
+for file in boot-pc.img boot-charge.img boot-novbus.img boot-1cpu.img boot-4cpu.img mixos-usb.img mixos-usb-mali.img; do
     if [[ -f "$ARTIFACTS/$file" ]]; then
         recovery="${recovery:-$(mktemp -d "$(dirname "$ARTIFACTS")/previous-images.XXXXXX")}"
         mv "$ARTIFACTS/$file" "$recovery/$file"

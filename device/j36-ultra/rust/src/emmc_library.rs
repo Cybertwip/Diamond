@@ -30,7 +30,6 @@ fn sd_volumes() -> io::Result<Vec<String>> {
 struct Library {
     source: String,
     backing: String,
-    legacy: bool,
     diskseq: String,
 }
 
@@ -46,73 +45,213 @@ fn diskseq(source: &str) -> io::Result<String> {
     fs::read_to_string(disk.join("diskseq"))
 }
 
+// Keep the Mac/Windows mass-storage volume separate from the SD filesystem.
+// Publish a fully allocated image atomically. An interrupted allocation leaves
+// no directory entry, and cannot replace an existing library.
+fn public_image() -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = Path::new(CARD).join("storage");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("share.img");
+    match path.symlink_metadata() {
+        Ok(m) => {
+            if !m.is_file() || m.nlink() != 1 || share_partition(&fs::File::open(&path)?)?.is_none()
+            {
+                return Err(io::Error::other("Invalid existing VIRTUA library"));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let available = available_bytes(c"/run/mixos-library-card")?;
+            let bytes = (available.saturating_sub((available / 20).max(4 << 20)) / 512)
+                .min(u64::from(u32::MAX))
+                * 512;
+            if bytes < 36 << 20 {
+                return Err(io::Error::other("Insufficient SD space for VIRTUA"));
+            }
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(0o20200000)
+                .open(&dir)?; // Linux O_TMPFILE
+            let mut offset = 0;
+            while offset < bytes {
+                check_storage_transition()?;
+                let length = (bytes - offset).min(64 << 20);
+                let rc = unsafe { posix_fallocate(file.as_raw_fd(), offset as i64, length as i64) };
+                if rc != 0 {
+                    return Err(io::Error::from_raw_os_error(rc));
+                }
+                offset += length;
+            }
+            format_share(&file, bytes)?;
+            file.sync_all()?;
+            extern "C" {
+                fn linkat(
+                    a: c_int,
+                    p: *const c_char,
+                    b: c_int,
+                    q: *const c_char,
+                    flags: c_int,
+                ) -> c_int;
+            }
+            let directory = fs::File::open(&dir)?;
+            if unsafe {
+                linkat(
+                    file.as_raw_fd(),
+                    c"".as_ptr(),
+                    directory.as_raw_fd(),
+                    c"share.img".as_ptr(),
+                    0x1000,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            directory.sync_all()?;
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn clear_offer() {
+    let _ = fs::remove_file(layout::SD_OFFER);
+}
+
+fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
+    let name = Path::new(source).file_name().unwrap();
+    let sys = Path::new("/sys/class/block").join(name).canonicalize()?;
+    let disk = if sys.join("partition").exists() {
+        sys.parent().unwrap()
+    } else {
+        &sys
+    };
+    if !disk.ancestors().any(|p| {
+        p.ends_with("11240000.mmc")
+            || fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11240000"))
+    }) || fs::read_to_string(disk.join("device/type"))?.trim() != "SD"
+    {
+        clear_offer();
+        return Ok(());
+    }
+    let sectors: u64 = fs::read_to_string(sys.join("size"))?
+        .trim()
+        .parse()
+        .map_err(|_| io::Error::other("Invalid SD size"))?;
+    let token = format!(
+        "{} {} {}",
+        name.to_string_lossy(),
+        sequence.trim(),
+        sectors / 2048
+    );
+    if fs::read_to_string(layout::SD_OFFER).as_deref().ok() != Some(&token) {
+        fs::write("/run/mixos-sd-offer.tmp", &token)?;
+        fs::rename("/run/mixos-sd-offer.tmp", layout::SD_OFFER)?;
+    }
+    let Ok(request) = fs::read_to_string(layout::SD_INITIALIZE) else {
+        return Ok(());
+    };
+    fs::remove_file(layout::SD_INITIALIZE)?;
+    if request != token {
+        return Ok(());
+    }
+    check_storage_transition()?;
+    // Claim the volume exclusively, then verify the open file description's
+    // kernel insertion sequence. A replacement card can reuse the same name.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(0o200)
+        .open(source)?;
+    let mut actual = 0u64;
+    if unsafe { ioctl(file.as_raw_fd(), 0x80081280u32 as c_ulong, &mut actual) } != 0
+        || actual.to_string() != sequence.trim()
+        || !sd_volumes()?.iter().any(|p| p == source)
+    {
+        return Err(io::Error::other("SD card changed"));
+    }
+    match ext4_size_at(&file, 0) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
+        Err(e) => return Err(e),
+        Ok(_) => return Err(io::Error::other("SD already initialized")),
+    }
+    // The loop pins the exact confirmed volume throughout formatting, even
+    // on unplug. No host-selected path is ever passed to the formatter.
+    let (device, _handle) = attach_loop(&file, None)?;
+    let status = Command::new("/usb/system/apps/lib/ld-linux-armhf.so.3")
+        .args([
+            "--library-path",
+            "/usb/system/apps/lib/arm-linux-gnueabihf",
+            "/usb/system/apps/usr/sbin/mke2fs",
+            "-q",
+            "-F",
+            "-t",
+            "ext4",
+            "-m",
+            "0",
+            "-E",
+            "nodiscard",
+            "-L",
+            "MIXOS_SD",
+            &device,
+        ])
+        .env("MKE2FS_CONFIG", "/usb/system/apps/etc/mke2fs.conf")
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("SD format failed"));
+    }
+    file.sync_all()?;
+    clear_offer();
+    Ok(())
+}
+
 impl Library {
     fn discover() -> io::Result<Self> {
         fs::create_dir_all(CARD)?;
+        let mut unsupported = None;
         for source in sd_volumes()? {
             let sequence = diskseq(&source)?;
-            let file = fs::File::open(&source)?;
-            let mut boot = [0; 512];
-            file.read_exact_at(&mut boot, 0)?;
-            if boot[510..] == [0x55, 0xaa] && &boot[82..90] == b"FAT32   " && boot[11..13] == [0, 2]
-            {
-                return Ok(Self {
-                    backing: source.clone(),
-                    source,
-                    diskseq: sequence,
-                    legacy: false,
-                });
+            match ext4_size(&source) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    unsupported.get_or_insert((source, sequence));
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
-            if ext4_size(&source).is_err() {
-                continue;
-            }
-            // Older system cards keep VIRTUA in an ext4 image. Retain its
-            // MBR and existing games without copying or converting the card.
-            mount_with_options(
-                &source,
-                CARD,
-                "ext4",
-                MEDIA_MOUNT_FLAGS | 8 | MS_RDONLY,
-                Some("noload"),
-            )?;
-            let root = Path::new(CARD);
-            let backing = root.join("storage/share.img");
-            let valid = root
-                .join("storage")
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_dir())
-                && backing.symlink_metadata().is_ok_and(|m| m.is_file())
-                && fs::File::open(&backing)
-                    .and_then(|f| share_partition(&f))
-                    .is_ok_and(|p| p.is_some());
-            release_mount(c"/run/mixos-library-card", false)?;
-            if valid && mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 8).is_ok() {
-                return Ok(Self {
-                    source,
-                    backing: backing.to_string_lossy().into_owned(),
-                    diskseq: sequence,
-                    legacy: true,
-                });
-            }
+            clear_offer();
+            mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 8 | 256)?; // NOEXEC | NOSYMFOLLOW
+            let backing = match public_image() {
+                Ok(path) => path,
+                Err(error) => {
+                    release_mount(c"/run/mixos-library-card", false)?;
+                    return Err(error);
+                }
+            };
+            return Ok(Self {
+                source,
+                backing,
+                diskseq: sequence,
+            });
+        }
+        if let Some((source, sequence)) = unsupported {
+            offer_initialization(&source, &sequence)?;
+        } else {
+            clear_offer();
         }
         Err(io::ErrorKind::NotFound.into())
     }
 
     fn local(&self) -> io::Result<()> {
         if mounted_source("/share").is_none() {
-            let device;
-            let source = if self.legacy {
-                let image = fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&self.backing)?;
-                device = attach_loop(&image, share_partition(&image)?)?;
-                &device.0
-            } else {
-                &self.backing
-            };
+            let image = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.backing)?;
+            let (device, _handle) = attach_loop(&image, share_partition(&image)?)?;
             mount_with_options(
-                source,
+                &device,
                 "/share",
                 "vfat",
                 MEDIA_MOUNT_FLAGS,
@@ -170,6 +309,8 @@ fn release(removed: bool) -> io::Result<()> {
 }
 
 pub fn serve(session: StorageSession) {
+    clear_offer();
+    let _ = fs::remove_file(layout::SD_INITIALIZE);
     let pc = matches!(session, StorageSession::Pc | StorageSession::Debug);
     let mut bridge = None;
     let mut library: Option<Library> = None;
@@ -238,6 +379,7 @@ pub fn serve(session: StorageSession) {
         }
         thread::sleep(Duration::from_millis(250));
     }
+    clear_offer();
     drop(bridge);
     // The next session must acquire an unmounted card. If busy, it retries.
     if let Err(error) = release(library.is_some_and(|l| {
