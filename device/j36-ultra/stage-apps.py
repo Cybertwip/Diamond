@@ -143,6 +143,17 @@ for name in ("usr/share/X11", "usr/share/glvnd/egl_vendor.d", "usr/share/fonts/t
     if source.is_dir():
         # Keep symlinks to distribution paths intact inside the isolated root.
         shutil.copytree(source, output / name, symlinks=True, dirs_exist_ok=True)
+# dpkg-deb extraction does not run update-ca-certificates. Rustls needs a
+# system trust store even to construct the HTTP client on the sign-in screen.
+bundle = output / "etc/ssl/certs/ca-certificates.crt"
+if not bundle.is_file() or not bundle.stat().st_size:
+    roots = sorted((extra / "usr/share/ca-certificates/mozilla").glob("*.crt")) if extra else []
+    if not roots:
+        raise SystemExit("Missing distribution CA certificates for the app runtime")
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    if bundle.is_symlink():
+        bundle.unlink()
+    bundle.write_bytes(b"".join(cert.read_bytes().rstrip() + b"\n" for cert in roots))
 if (sysroot / "etc/ld.so.conf").exists():
     shutil.copy2(sysroot / "etc/ld.so.conf", output / "etc/ld.so.conf")
 (output / "var/lib").mkdir(parents=True, exist_ok=True)

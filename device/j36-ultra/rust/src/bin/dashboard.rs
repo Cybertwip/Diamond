@@ -2894,13 +2894,12 @@ fn main() -> io::Result<()> {
                     103|105=>prompt.selected=(prompt.selected+2)%3,
                     106|108=>prompt.selected=(prompt.selected+1)%3,
                     0x133 if prompt.selected==2=>prompt.protocol=if prompt.protocol=="gip" {"hid"} else {"gip"},
-                    28|0x130|0x13b=>{
-                        let mode=["charge","pc",prompt.protocol][prompt.selected];
-                        if prompt.selected==2 && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
+                    28|0x130|0x13b|1|0x131=>{
+                        let mode=if matches!(key,1|0x131) {"charge"} else {["charge","pc",prompt.protocol][prompt.selected]};
+                        if matches!(mode,"hid"|"gip") && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
                         let request=format!("{} {}",prompt.token.trim(),mode);
                         if fs::write("/storage-mode-request.tmp",request).and_then(|_|fs::rename("/storage-mode-request.tmp",layout::MODE_REQUEST)).is_ok() { dismiss=true; }
                     }
-                    1|0x131=>dismiss=true,
                     _=>{}
                 }
                 if dismiss {break;}

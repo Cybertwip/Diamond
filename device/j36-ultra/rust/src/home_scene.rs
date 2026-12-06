@@ -97,57 +97,63 @@ impl Model {
                 }
             }
             Icon::Xbox => {
-                // Align the mesh edges with the four cuts. Each cross-section
-                // has a luminous floor, a recessed wall, a lip and a black shell.
-                let sections=20;
-                let rings=40;
-                let sample=|u:f32,v:f32| {
-                    let polar=v*PI;
-                    let (r,z)=polar.sin_cos();
-                    let sector=(u*4.).floor() as i32;
-                    let t=(u*4.).fract();
-                    // The arms sweep apart near the rim, with wider upper shoulders.
-                    let arm=|i:i32| {
-                        let a=(i as f32+0.5)*PI*0.5;
-                        a + (2.*a).sin()*(0.12-0.30*r)
-                    };
-                    let width=|i:i32| {
-                        let upper=arm(i).sin()<0.;
-                        ((if upper {0.19} else {0.12})/r.max(0.32))
-                            .min(0.52)*(0.62+0.38*z.max(0.))
-                    };
-                    let a=arm(sector);
-                    let b=arm(sector+1);
-                    let wa=width(sector);
-                    let wb=width(sector+1);
-                    let anchors=[(0.,a,1.),(0.1,a+wa*0.70,1.),(0.15,a+wa*0.87,0.50),
-                        (0.20,a+wa,0.),(0.8,b-wb,0.),(0.85,b-wb*0.87,0.50),
-                        (0.9,b-wb*0.70,1.),(1.,b,1.)];
-                    let i=anchors.windows(2).position(|p| t<=p[1].0).unwrap_or(6);
-                    let (left,alpha,depth)=anchors[i];
-                    let (right,beta,next)=anchors[i+1];
-                    let f=(t-left)/(right-left);
-                    let (sy,cx)=(alpha+(beta-alpha)*f).sin_cos();
-                    let join=(1.-r/0.16).clamp(0.,1.);
-                    let cut=((depth+(next-depth)*f)*(1.-join)+join)*((z+0.25)/0.4).clamp(0.,1.);
-                    let radius=13.-1.65*cut;
-                    ([radius*r*cx,radius*r*sy,radius*z],cut)
-                };
-                m.surface(4*sections,rings,|u,v| {
-                    let (position,cut)=sample(u,v);
-                    let e=0.0002;
-                    let (a,_)=sample((u+e).rem_euclid(1.),v);
-                    let (b,_)=sample((u-e).rem_euclid(1.),v);
-                    let (c,_)=sample(u,(v+e).min(1.));
-                    let (d,_)=sample(u,(v-e).max(0.));
-                    let du:Point=std::array::from_fn(|i|a[i]-b[i]);
-                    let dv:Point=std::array::from_fn(|i|c[i]-d[i]);
-                    let normal=if v<e || v>1.-e {unit(position)} else {
-                        unit([dv[1]*du[2]-dv[2]*du[1],dv[2]*du[0]-dv[0]*du[2],dv[0]*du[1]-dv[1]*du[0]])
-                    };
-                    let color=if cut>0.93 {0x66dd21} else if cut>0.12 {0x254811} else {0x202326};
-                    Vertex {position,normal,color}
+                // Four raised spherical panels surround a recessed black X.
+                // Each outline follows the shell at its outside edge and a
+                // cubic curve at the cut. Extra rings form the polished lip.
+                m.surface(64,28,|u,v| {
+                    let (y,r)=(PI*(v-0.5)).sin_cos();
+                    let (s,c)=(TAU*u).sin_cos();
+                    let normal=[r*c,y,r*s];
+                    Vertex{position:normal.map(|n|12.0*n),normal,color:0x0d110d}
                 });
+                for panel in 0..4 {
+                    let (start, end, center, tip, outer_handle, tip_handle) = match panel {
+                        0 => (-121.5, -58.5, [0.,-0.86], [0.,-0.69], [0.32,-0.86], [0.14,-0.76]),
+                        1|2 => (-48., 37., [0.78,-0.12], [0.27,-0.44], [0.77,0.31], [0.43,-0.16]),
+                        _ => (47., 133., [0.,0.54], [0.,-0.19], [-0.77,0.57], [-0.40,0.19]),
+                    };
+                    let circle=|angle:f32| { let (s,c)=angle.to_radians().sin_cos(); [0.994*c,0.994*s] };
+                    let curve=|a:[f32;2], b:[f32;2], c:[f32;2], d:[f32;2], t:f32| {
+                        let f=1.-t;
+                        std::array::from_fn(|i| f*f*f*a[i]+3.*f*f*t*b[i]+3.*f*t*t*c[i]+t*t*t*d[i])
+                    };
+                    let outline=|u:f32| {
+                        if u<0.5 { circle(start+(end-start)*2.*u) }
+                        else if u<0.75 { curve(circle(end),outer_handle,tip_handle,tip,(u-0.5)*4.) }
+                        else {
+                            let (a,b)=if panel==1 || panel==2 {([0.39,-0.57],[0.61,-0.76])}
+                                      else {([-tip_handle[0],tip_handle[1]],[-outer_handle[0],outer_handle[1]])};
+                            curve(tip,a,b,circle(start),(u-0.75)*4.)
+                        }
+                    };
+                    let position=|u:f32,v:f32| {
+                        let edge=outline(u.rem_euclid(1.));
+                        let (r,height)=if v<=0.75 {(v/0.75*0.92,13.)}
+                            else {
+                                let t=(v-0.75)*4.;
+                                let a=t*PI*0.5;
+                                (0.92+0.08*a.sin(),13.-0.74*(1.-a.cos()))
+                            };
+                        let mut x=center[0]+r*(edge[0]-center[0]);
+                        let y=center[1]+r*(edge[1]-center[1]);
+                        if panel==2 {x= -x;}
+                        [height*x,height*y,height*(1.-x*x-y*y).max(0.).sqrt()]
+                    };
+                    m.surface(96,16,|u,v| {
+                        let p=position(u,v);
+                        let e=0.0001;
+                        let a=position(u+e,v); let b=position(u-e,v);
+                        let c=position(u,(v+e).min(1.)); let d=position(u,(v-e).max(0.));
+                        let du:Point=std::array::from_fn(|i|a[i]-b[i]);
+                        let dv:Point=std::array::from_fn(|i|c[i]-d[i]);
+                        let normal=if v<=0.75 {unit(p)} else {
+                            let n=unit([du[1]*dv[2]-du[2]*dv[1],du[2]*dv[0]-du[0]*dv[2],du[0]*dv[1]-du[1]*dv[0]]);
+                            if panel==2 {n} else {n.map(|x| -x)}
+                        };
+                        let color=if v>0.97 {0x56960b} else if v>0.78 {0xbaf627} else {0x376506};
+                        Vertex{position:p,normal,color}
+                    });
+                }
             }
             Icon::Media => {
                 m.tube(32,0xe077a3,2.1,|t| {let (s,c)=(PI*t).sin_cos();[11.3*c,-12.5*s+1.,0.]});
@@ -228,11 +234,13 @@ impl Model {
         let (s,c)=if self.xbox {(0.,1.)} else {(angle-0.28).sin_cos()};
         let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
         let rotate=|[x,y,z]:Point| {
+            if self.xbox { return [x,y,z]; }
             let (x,z)=(c*x+s*z,c*z-s*x);
             [x,0.975*y+0.222*z,0.975*z-0.222*y]
         };
         let shade=|material:u32,diffuse:f32,highlight:f32| {
-            let rgb=blend(blend(0x111b2a,material,0.43+0.57*diffuse),0xfff7e8,0.64*highlight);
+            let gloss=if self.xbox && material==0x0d110d {0.08} else {0.64};
+            let rgb=blend(blend(0x111b2a,material,0.43+0.57*diffuse),0xfff7e8,gloss*highlight);
             if self.xbox && (material>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb }
         };
         let points:Vec<_>=self.vertices.iter().map(|vertex| {

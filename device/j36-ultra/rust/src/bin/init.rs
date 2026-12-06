@@ -1044,6 +1044,14 @@ struct PoweredCable {
     next: std::time::Instant,
 }
 impl PoweredCable {
+    // Replacing the empty reader with a composite serial/disk gadget briefly
+    // removes the only reliable attach signal on some boards.
+    fn changing_descriptors(&mut self) {
+        if self.attached {
+            self.candidate = None;
+            self.next = std::time::Instant::now() + Duration::from_secs(3);
+        }
+    }
     fn new() -> Self {
         Self { attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now() }
     }
@@ -1599,6 +1607,7 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Opt
     while !stop.load(Ordering::Acquire) && !shutting_down() {
         if let Some(target) = cable.poll() { selected=target; chosen=false; let _=selected.publish(); }
         if let Some(target) = selected.request(&mut debug) {
+            if target != selected { cable.changing_descriptors(); }
             selected = target;
             chosen = true;
         }
@@ -2862,6 +2871,7 @@ fn main() {
                                 let _ = fs::remove_file(status);
                             }
                             session = target;
+                            cable.changing_descriptors();
                             peripheral = session != StorageSession::Standard;
                             let _ = session.publish();
                             let _ = fs::remove_file(layout::DEBUG_RECONNECT);
@@ -3020,6 +3030,11 @@ fn main() {
                     match warm_boot::hibernate(&device_name, restarting) {
                         Ok(()) => {
                             drop(power_splash);
+                            // A powered cable at resume is a new session. The
+                            // RAM snapshot contains the previous prompt's acknowledgement.
+                            for marker in [layout::USB_ATTACHMENT, "/run/mixos-otg-seen", layout::MODE_REQUEST] {
+                                let _ = fs::remove_file(marker);
+                            }
                             let _ = fs::remove_file("/power-transition");
                             break;
                         }

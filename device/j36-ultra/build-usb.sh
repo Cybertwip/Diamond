@@ -77,6 +77,16 @@ for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:lib
     fi
     dpkg-deb -x "$archive" "$game_libs"
 done
+if [[ ! -s "$SYSROOT/etc/ssl/certs/ca-certificates.crt" ]]; then
+    apt_ca=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
+    version=$(apt-cache "${apt_ca[@]}" policy ca-certificates | awk '/Candidate:/ { print $2 }')
+    archive="$game_debs/ca-certificates_${version}_all.deb"
+    if [[ ! -f "$archive" ]]; then
+        mkdir -p "$stage/debs/ca-certificates"
+        (cd "$stage/debs/ca-certificates" && apt-get "${apt_ca[@]}" download "ca-certificates=$version" && mv ./*.deb "$archive")
+    fi
+    dpkg-deb -x "$archive" "$game_libs"
+fi
 browser="$SYSROOT/usr/lib/firefox-esr"
 if [[ ! -x "$browser/firefox-esr" ]]; then
     apt_options=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt"
