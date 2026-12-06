@@ -348,8 +348,7 @@ automatic switch until the cable is unplugged. The Storage card displays
 `PC MODE / CONNECTED` after USB configuration. Copy games to
 `VIRTUA/games`. The gadget reconnects automatically and transient binding
 errors are retried in the background. `config/pc-mode.log` records the latest
-export status and USB link state. Select PC or Standard in **Settings → USB Mode**. Safely eject the host volume before changing modes if host writes
-are outstanding. In Standard mode, MixOS mounts the public FAT partition locally
+export status and USB link state. Each powered OTG attachment offers **Charge Only**, **PC Mode**, and **Gamepad**. Select PC Mode to export VIRTUA. Eject the volume before unplugging while the host has outstanding writes. Disconnecting returns the handheld to Standard mode. In Standard mode, MixOS mounts the public FAT partition locally
 at `/share`. It contains `games/`, `media/` and `downloads/`. The native ext4
 and internal eMMC stay private.
 
@@ -364,7 +363,7 @@ The PMIC attempts a synchronous BC1.2 classification of an already attached char
 
 ### Wired gamepad and hubs
 
-In **Settings → USB Mode**, select **Gamepad (HID)** for a standard USB controller or **Gamepad (GIP)** for Power Engine’s wired Xbox protocol backend. Connect the handheld’s OTG port to the computer with a USB data cable. The handheld displays the connection state and sends its buttons, D-pad, triggers and both sticks. In GIP mode, tap **MENU** to switch between the front view and the live input test. Hold **MENU** continuously for five seconds to return to PC mode. In HID mode, press **MENU** to open USB settings.
+Connect the OTG port to a computer with a data cable and highlight **Gamepad** in the connection prompt. GIP is selected initially. X switches between GIP and HID, and A starts the selected protocol. The handheld displays the connection state and sends its buttons, D-pad, triggers and both sticks. In GIP mode, tap **MENU** to switch between the front view and the live input test. Hold **MENU** continuously for five seconds to return to PC mode. In HID mode, **MENU** returns to Settings.
 
 Use **Standard mode** when the handheld is hosting a hub. Storage reports the hub as soon as it enumerates and lists mounted downstream drives. Linux handles compatible controllers on the downstream ports. HDMI mirroring through a USB graphics adapter requires a chipset supported by the bundled Linux `udl` driver. USB-C hubs that route DisplayPort Alt Mode require a DisplayPort source in the handheld hardware.
 
@@ -372,7 +371,7 @@ The SD installation uses compressed RAM swap first and reserves up to 512 MiB of
 
 ### Settings and clock
 
-Home shows five extruded objects. Use the D-pad or a USB mouse to focus an object and make it rotate. Open Games or Media to browse folders in the same list layout as Storage. Games opens Linux ARM executables in the selected folder. Both explorers offer Downloads and mounted removable drives.
+Use the D-pad or keyboard arrows to navigate the Home carousel. The Xbox sphere pulses when selected. Open Games or Media to browse folders in the same list layout as Storage. Games opens Linux ARM executables in the selected folder. Both explorers offer Downloads and mounted removable drives.
 
 Media streams from the public FAT volume in PC mode and opens local files in Standard mode. Audio plays at 48 kHz stereo. Video presentation follows the audio clock. Use the D-pad to focus playback controls, A to activate a control and B to close the player.
 
@@ -380,10 +379,13 @@ For a high-resolution MP4, `build/package/tools/mixos-media movie.mp4 --director
 
 Inside a Storage volume, highlight a file or folder and press Y to open Copy,
 Cut, Paste and Delete. Navigate to the destination folder before choosing
-Paste. Pendrives appear automatically. Press A on the Storage Mode card in
-Settings to change modes.
+Paste. Pendrives appear automatically.
 
 Browser runs Firefox ESR from the private application volume in PC and Standard modes. It fills the display, resizes above the on-screen keyboard and returns to full height on dismissal. The left stick moves the pointer, A clicks and B right-clicks. Y opens the address keyboard, X opens text entry. With the keyboard open, Select toggles Shift, holding Select locks it, and Start presses Done. MENU opens the application controls. Downloads go to the public downloads folder when the Library is mounted locally.
+
+On the Dashboard, Enter selects, Esc goes back and Tab opens the available options or app manager. While an app is in the foreground, it receives the USB keyboard directly. Press **Command+M** or **Windows+M** to open app management. The handheld **MENU** button also opens app management.
+
+**Settings → Restore** offers two resets, each with two confirmations. Settings resets Dashboard preferences. Device also clears saved networks, paired computers, browser profiles and internal Files, then returns to setup after restarting. Both keep the VIRTUA library. Warm Boot defaults to On.
 
 Press A, B, X or Y to change the boot diamond's color while the kernel loads.
 The panel frame interrupt drives the early LK animation. The ARM decompressor advances the diamond as it consumes gzip input. The Linux splash
@@ -449,7 +451,7 @@ A USB charger wake after shutdown or a crash opens the charge park screen in LK,
 
 ### USB debug bridge
 
-Enable **USB Debug** in Settings from either storage mode. This selects PC mode and starts the bridge. If a computer already has VIRTUA open through ordinary mass storage, eject VIRTUA and reconnect the cable when Settings prompts you. Connect the OTG port to the computer. The selected debug PC session persists across reboot. The firmware exposes a CDC ACM serial port alongside VIRTUA. The flash Dashboard can serve live diagnostics with the app card removed. In Device Info, “Service ready” means the device-side process is running. “configured” in USB link means the host completed enumeration. Turn off USB Debug to stop diagnostics while keeping VIRTUA available. Selecting Standard mode ends the PC session and restores OTG host operation.
+Enable **USB Debug** in Settings from either storage mode. The saved preference starts the bridge whenever you choose PC Mode. If a computer already has VIRTUA open through ordinary mass storage, eject VIRTUA and reconnect the cable when Settings prompts you. Connect the OTG port to the computer. Each new powered connection asks for a mode. The firmware exposes a CDC ACM serial port alongside VIRTUA. The flash Dashboard can serve live diagnostics with the app card removed. In Device Info, “Service ready” means the device-side process is running. “configured” in USB link means the host completed enumeration. Turn off USB Debug to stop diagnostics while keeping VIRTUA available. Selecting Standard mode ends the PC session and restores OTG host operation.
 
 Run these commands from the project root on macOS or Linux. The client uses OpenSSH’s `ssh-keygen` for its dedicated Ed25519 identity. Windows also needs Python, pyserial and OpenSSH Client.
 
@@ -471,7 +473,7 @@ In Power Engine, select the paired Virtua device and press **Play**. The editor 
 
 From the command line, deploy a single ARMv7 ELF with `deploy EXECUTABLE APP_ID` or a directory with `deploy DIRECTORY APP_ID --exec relative/path/to/program`. The bridge validates the executable before publishing the package. The Dashboard starts it in the package directory under the unprivileged X11 runtime. Absolute paths, traversal and symbolic links are rejected during package transfer. A running package retains its files until it closes.
 
-The release includes an X11 demo and sample data in `examples/usb-debug`. These commands transfer the directory, install its executable, launch it, and follow both output streams. The demo displays both sticks and live button states through SDL GameController, and prints button presses to the paired terminal. Use the system Menu to leave the demo or Escape on a keyboard.
+The release includes an X11 demo and sample data in `examples/usb-debug`. These commands transfer the directory, install its executable, launch it, and follow both output streams. The demo displays both sticks and live button states through SDL GameController, and prints button presses to the paired terminal. Use MENU, Command+M or Windows+M to open app management.
 
 ```sh
 tools/mixos-debug pair
