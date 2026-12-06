@@ -263,7 +263,7 @@ static void refresh_resolver(int directory, const char *target) {
     close(fd);
     if (!complete || rename(next,target) < 0) unlink(next);
 }
-static int enter_runtime(bool browser, bool debug_app, int library_fd, int media_fd, const char *media_path, bool stream) {
+static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int media_fd, const char *media_path, bool stream) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -277,7 +277,7 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    if (browser || debug_app) {
+    if (browser || xbox || debug_app) {
         for (int retry=0;retry<20 && access("/app-gpu-request",F_OK)==0 &&
              access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
         for (int i=128; i<144; ++i) {
@@ -350,6 +350,14 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
         }
     }
     if (mkdir(ROOT "/tmp/runtime",0700)<0 || chown(ROOT "/tmp/runtime",65534,65534)<0) return -1;
+    if (debug_app || xbox) {
+        if (mkdir(ROOT "/dev/input",0755)<0 || setenv("SDL_JOYSTICK_DISABLE_UDEV","1",1)<0) return -1;
+    }
+    if (xbox) {
+        if (!*render_node && mount("sysfs",ROOT "/sys","sysfs",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
+        if (mount("tmpfs",ROOT "/run","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,"mode=0755,size=128k")<0 ||
+            mkdir(ROOT "/run/udev",0755)<0 || mkdir(ROOT "/run/udev/data",0755)<0) return -1;
+    }
     if (debug_app) {
         if (library_fd >= 0) {
             char source[64];
@@ -358,13 +366,12 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
                 mount(NULL,ROOT "/tmp/game",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
             close(library_fd);
         }
-        if (mkdir(ROOT "/dev/input", 0755) < 0) return -1;
-        /* The chroot has evdev nodes and inotify, without the host udev database. */
-        if (setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 1) < 0) return -1;
+
+
         const char *exchange = ROOT "/tmp/bridge-files";
         if (mkdir(exchange, 0755) || bind_path(DEBUG_FILES, exchange, 0) ||
             mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
-    } else if (!browser) {
+    } else if (!browser && !xbox) {
         const char *player = "/opt/mixos/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/mixos-music";
@@ -392,7 +399,7 @@ static int enter_runtime(bool browser, bool debug_app, int library_fd, int media
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : debug_app ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -435,10 +442,24 @@ static float stick_value(const struct input_absinfo *axis, int value) {
     return 0;
 }
 
+/* gilrs discovers controllers through libudev. Describe only the evdev
+ * nodes that the supervisor actually publishes into this private runtime. */
+static void gamepad_property(dev_t device, bool present) {
+    char path[80];
+    snprintf(path,sizeof path,"/run/udev/data/c%u:%u",major(device),minor(device));
+    if (!present) { unlink(path); return; }
+    FILE *file=fopen(path,"w");
+    if (file) {
+        fputs("I:1\nE:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\n",file);
+        fclose(file);
+    }
+}
+
 static void close_input(struct InputDevice *input, int gamepads) {
     if (gamepads >= 0) {
         fchmod(input->fd, 0400);
         unlinkat(gamepads, input->name, 0);
+        gamepad_property(input->host_rdev,false);
     }
     close(input->fd);
 }
@@ -481,6 +502,7 @@ static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *
             device.fd = publish_gamepad(gamepads, name, host.st_rdev);
             close(fd);
             if (device.fd < 0) { perror("Publish game controller"); continue; }
+            gamepad_property(host.st_rdev,true);
             inputs[count++] = device;
             continue;
         }
@@ -961,6 +983,7 @@ static int prepare_browser(void) {
     return 0;
 }
 int main(int argc,char **argv) {
+    bool xbox=argc==2 && !strcmp(argv[1],"xbox");
     bool browser=argc==2 && !strcmp(argv[1],"browser");
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
@@ -976,7 +999,7 @@ int main(int argc,char **argv) {
     int media_fd = -1;
     const char *stream=NULL;
     char snapshot[PATH_MAX];
-    if (!browser && !debug_app) {
+    if (!browser && !xbox && !debug_app) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
              (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
@@ -1021,13 +1044,13 @@ int main(int argc,char **argv) {
     }
     struct InputDevice inputs[32];
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    int resolver_directory = browser ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
+    int resolver_directory = (browser || xbox) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, debug_app, library_fd, media_fd, snapshot,stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, xbox, debug_app, library_fd, media_fd, snapshot,stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
     if (media_fd >= 0) argv[2] = snapshot;
     int gamepads = -1;
-    if (debug_app) {
+    if (debug_app || xbox) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (gamepads < 0) { perror("Game controller directory"); return 1; }
     }
@@ -1081,7 +1104,7 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
-    if (browser) wm=start_browser_wm(display,root);
+    if (browser || xbox) wm=start_browser_wm(display,root);
     struct scanout scan = {0};
     XImage *overlay = NULL;
     if (open_scanout(&scan,var.xres,var.yres)) {
@@ -1092,7 +1115,7 @@ int main(int argc,char **argv) {
             overlay=NULL;
         }
     }
-    if (!browser && !debug_app) {
+    if (!browser && !xbox && !debug_app) {
         const char *extension = strrchr(argv[2],'.');
         music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/mixos-music",X_OK);
         controls_until = monotonic_ms() + 4000;
@@ -1129,6 +1152,10 @@ int main(int argc,char **argv) {
                 argv[3]=NULL;
             } else if (*executable) argv[2]=executable;
             fexecve(program,argv+2,environ);
+        } else if (xbox) {
+            setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
+            setenv("WINIT_UNIX_BACKEND","x11",1);
+            execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
             char width[16], height[16];
@@ -1217,10 +1244,11 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
-        if (browser) { browser_wm_events(display,&wm); update_keyboard(display); }
+        if (browser || xbox) browser_wm_events(display,&wm);
+        if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
-        if (browser && monotonic_ms() >= next_window_check) {
+        if ((browser || xbox) && monotonic_ms() >= next_window_check) {
             fitted = fit_browser_window(display, root);
             next_window_check = monotonic_ms() + (fitted ? 250 : 100);
         }
@@ -1240,7 +1268,7 @@ int main(int argc,char **argv) {
             if(browser) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
-        if (!browser && !fitted) fitted=media_window_ready(display,root);
+        if (!browser && !xbox && !fitted) fitted=media_window_ready(display,root);
         if (!fitted) { usleep(16000); continue; }
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
@@ -1254,8 +1282,8 @@ int main(int argc,char **argv) {
             struct input_event ignored;
             for (unsigned i=0; i<count; ++i)
                 for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
-        } else if (!debug_app) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
-        bool show_buttons = !debug_app && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        } else if (!debug_app && !xbox) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
+        bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
         XImage *image=overlay;
         if (image && image->bits_per_pixel == 32 && image->bytes_per_line >= (int)var.xres*4) {
             // SDL can update the Xvfb pixmap while it is being copied. Hold

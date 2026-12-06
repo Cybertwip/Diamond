@@ -7,8 +7,7 @@ mod wifi;
 mod library_launch;
 #[path = "../clock.rs"]
 mod clock;
-#[path = "../preferences.rs"]
-mod preferences;
+use mixos_j36::preferences;
 #[path = "../keyboard.rs"]
 mod keyboard;
 #[path = "../debug_bridge.rs"]
@@ -900,6 +899,7 @@ struct Settings {
     brightness: u8,
     speaker: bool,
     auto_audio: bool,
+    default_usb: &'static str,
     show_hidden: bool,
     clock_configured: bool,
     warm_boot: bool,
@@ -907,7 +907,7 @@ struct Settings {
 }
 impl Settings {
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: false, language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, default_usb: "pc", show_hidden: false, clock_configured: false, warm_boot: false, language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -915,6 +915,7 @@ impl Settings {
                 "theme" => settings.light = value == "light",
                 "brightness" => settings.brightness = value.parse::<u8>().unwrap_or(DEFAULT_BRIGHTNESS).clamp(5,100),
                 "speaker" => settings.speaker = value == "1",
+                "default_usb_mode" => settings.default_usb=match value.as_str() { "charge"=>"charge","gip"=>"gip","hid"=>"hid",_=>"pc" },
                 "show_hidden" => settings.show_hidden = value == "1",
                 "auto_audio" => settings.auto_audio = value == "1",
                 "clock_configured" => settings.clock_configured = value == "1",
@@ -932,6 +933,7 @@ impl Settings {
             ("volume", self.volume.to_string()), ("muted", (self.muted as u8).to_string()),
             ("theme", if self.light { "light" } else { "dark" }.into()),
             ("brightness", self.brightness.to_string()), ("speaker", (self.speaker as u8).to_string()),
+            ("default_usb_mode",self.default_usb.into()),
             ("show_hidden", (self.show_hidden as u8).to_string()),
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
@@ -995,7 +997,7 @@ fn jack_inserted() -> Option<bool> {
 }
 
 #[derive(Clone, Copy)]
-enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme }
+enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox }
 fn icon(s: &mut Screen, x: i32, y: i32, size: i32, kind: Icon, color: u32) {
     // The lower atlas rows contain original 80px antialiased icon masks.
     let sx = kind as usize * 84 + 2;
@@ -1026,7 +1028,7 @@ mod home_scene;
 mod gamepad_view;
 fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: Icon, label: &str, value: &str) {
     let accent = match kind {
-        Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Browser => 0x078fe5, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
+        Icon::Xbox => 0x69c636, Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Browser => 0x078fe5, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
         Icon::Storage => 0xe07832, Icon::Volume => 0x326bdc,
         Icon::Headphones => 0x9c4ddc, Icon::Brightness => 0xd68b23,
         Icon::Joystick => 0x0ba77e, Icon::Clock => 0x216ac4, Icon::Theme => 0x887bd9,
@@ -1492,7 +1494,7 @@ fn watch_native_display() -> Option<File> {
         if fd < 0 { return None; }
         let watch = unsafe { File::from_raw_fd(fd) };
         let mut active = false;
-        for path in [b"/dev/fb0\0".as_slice(), b"/dev/dri/card0\0", b"/dev/dri/renderD128\0"] {
+        for path in [b"/dev/fb0\0".as_slice(), b"/dev/dri/card0\0"] {
             active |= unsafe { inotify_add_watch(fd,path.as_ptr().cast(),0x20) } >= 0; // IN_OPEN
         }
         active.then_some(watch)
@@ -1509,21 +1511,53 @@ fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
     } else { None }
 }
 const BACKGROUND_LIMIT: usize = 3;
+fn usb_label(mode:&str)->&'static str {
+    match mode {"charge"=>"CHARGE ONLY","pc"=>"PC MODE","gip"=>"GAMEPAD (GIP)","hid"=>"GAMEPAD (HID)",_=>"STANDARD MODE"}
+}
+struct UsbPrompt {
+    token:String, selected:usize, protocol:&'static str, snapshot:Vec<u8>, suspended:Option<u32>,
+}
+impl UsbPrompt {
+    fn draw(&self, screen:&mut Screen) {
+        screen.pixels.copy_from_slice(&self.snapshot);
+        let w=(screen.width as i32-24).min(380);
+        let x=(screen.width as i32-w)/2;
+        let y=(screen.height as i32-212)/2;
+        screen.rounded_gradient(x,y,w,212,16,0x33383c,0x171a1c);
+        screen.text(x+18,y+16,"USB CONNECTED",2,0xffffff);
+        for (i,mode) in ["charge","pc",self.protocol].into_iter().enumerate() {
+            let top=y+46+i as i32*42;
+            if i==self.selected { screen.rounded(x+12,top,w-24,38,8,0x465750); }
+            screen.text(x+24,top+9,usb_label(mode),2,0xf2f5f3);
+        }
+        let hint=if self.selected==2 && !Path::new("/usb/system/bin/gamepad-usb").is_file() {"GAMEPAD REQUIRES APP CARD"}
+            else if self.selected==2 {"A SELECT   X PROTOCOL   B CLOSE"} else {"A SELECT   B CLOSE"};
+        screen.text(x+20,y+183,hint,1,0xd9e0df);
+    }
+    fn restore(self,screen:&mut Screen,child:&Option<Child>,control:&mut Option<AppControl>,resume:bool) {
+        screen.pixels.copy_from_slice(&self.snapshot);
+        let _=screen.present();
+        if resume && self.suspended.is_some() && self.suspended==child.as_ref().map(Child::id) { signal_game(child,control,18); }
+    }
+}
 struct BackgroundApp {
     output: Option<debug_bridge::Output>,
     identity: AppIdentity,
     child: Option<Child>,
     control: Option<AppControl>,
 }
-impl BackgroundApp {
-    fn label(&self) -> String {
-        let (path, args) = &self.identity;
+fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
+            Some("xbox") => "Xbox".to_owned(),
+            Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
+            Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => localization::translate("BROWSER").to_owned(),
             Some("media") => args.get(1).and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("MEDIA").to_owned()),
             _ => path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("GAMES").to_owned()),
         }
-    }
+}
+impl BackgroundApp {
+    fn label(&self) -> String { app_label(&self.identity) }
 }
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
@@ -2008,6 +2042,7 @@ fn main() -> io::Result<()> {
     let mut power_requested = None;
     let mut power_exit_started = None;
     let mut power_pixels = Vec::new();
+    let mut launch_splash: Option<(AppIdentity, Instant, Vec<u32>)> = None;
     let debug_launcher = (|| -> io::Result<std::os::unix::net::UnixDatagram> {
         use std::os::unix::fs::PermissionsExt;
         let path = "/run/j36/debug-launch";
@@ -2041,6 +2076,9 @@ fn main() -> io::Result<()> {
     let mut gip_view = gamepad_view::View::default();
     let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
+    let mut usb_prompt: Option<UsbPrompt> = None;
+    let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();
+    let mut next_usb_prompt=Instant::now();
     let mut mode_pending: Option<&str> = None;
     screen.light = settings.light;
     // A retained RTC locale preselects the flag on fresh media, but only a
@@ -2057,9 +2095,9 @@ fn main() -> io::Result<()> {
     let mut settings_open = false;
     let mut home = true;
     let mut home_selected = 0usize;
-    let mut home_focus = [0.0f32;5];
-    let mut home_angles = [0.0f32;5];
-    let home_meshes = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings].map(home_scene::Model::new);
+    let mut home_focus = [0.0f32;home_scene::COUNT];
+    let mut home_angles = [0.0f32;home_scene::COUNT];
+    let home_meshes = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox].map(home_scene::Model::new);
     let mut home_pointer = home_scene::Pointer::new(screen.width,screen.height);
     let mut settings_focus = [0.0f32;14];
     game_install::start();
@@ -2331,11 +2369,10 @@ fn main() -> io::Result<()> {
             pad_mode = match mode.trim() { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
             if pad_mode != previous { pad_controls = pad_mode.is_some(); gip_view=gamepad_view::View::default(); }
         }
-        let modes = if Path::new("/usb/system/bin/gamepad-usb").is_file() {
-            &["standard", "pc", "hid", "gip"][..]
-        } else { &["standard", "pc"][..] };
-        let mode_index = modes.iter().position(|&m| m == pad_mode.unwrap_or(if pc_mode {"pc"} else {"standard"})).unwrap_or(0);
-        let mode_label = |mode:&str| match mode { "hid" => "GAMEPAD (HID)", "gip" => "GAMEPAD (GIP)", "pc" => "PC MODE", _ => "STANDARD MODE" };
+        let pad_protocol=if settings.default_usb=="hid" {"hid"} else {"gip"};
+        let modes=["charge","pc",pad_protocol];
+        let mode_index=modes.iter().position(|m|*m==settings.default_usb).unwrap_or(1);
+        let mode_label=usb_label;
         let usb_status = if storage_switching { String::new() } else {
             fs::read_to_string(if pc_mode { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS }).unwrap_or_default()
         };
@@ -2367,7 +2404,7 @@ fn main() -> io::Result<()> {
         }
         if let Some(socket) = &debug_launcher {
             let enabled=Path::new(layout::DEBUG_SELECTED).exists();
-            let busy=child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby || power_menu;
+            let busy=usb_prompt.is_some() || child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby || power_menu;
             if pairing.as_ref().is_some_and(|p| !enabled || busy || frame>=p.expires || !p.peer.exists()) {
                 if let Some(p)=pairing.take() { let _=socket.send_to(b"deny",p.peer); }
             }
@@ -2471,7 +2508,7 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
-        if child.is_none() && paused.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
+        if usb_prompt.is_none() && child.is_none() && paused.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
             if let Some((game,args)) = launch_pending.take() {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
@@ -2745,6 +2782,53 @@ fn main() -> io::Result<()> {
                     }
                 }
             }
+        }
+        if can_switch_usb && !power_menu && exit_pending.is_none() && frame>=next_usb_prompt {
+            next_usb_prompt=frame+Duration::from_millis(200);
+            let token=fs::read_to_string(layout::USB_ATTACHMENT).unwrap_or_default();
+            if usb_prompt.as_ref().is_some_and(|p|p.token!=token) {
+                if let Some(p)=usb_prompt.take() {p.restore(&mut screen,&child,&mut app_control,paused.is_none());}
+            }
+            if !token.is_empty() && token!=usb_ack && usb_prompt.is_none() && native_volume_snapshot.is_none() {
+                let suspend=child.is_some() && paused.is_none();
+                if !suspend || signal_game(&child,&mut app_control,19) {
+                    screen.retire_gpu();
+                    let mut snapshot=screen.pixels.clone();
+                    let _=screen.file.read_exact_at(&mut snapshot,0);
+                    usb_prompt=Some(UsbPrompt {token,selected:mode_index,protocol:pad_protocol,snapshot,
+                        suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
+                }
+            }
+        }
+        if let Some(prompt)=usb_prompt.as_mut().filter(|_|!power_menu && exit_pending.is_none()) {
+            let mut dismiss=false;
+            for key in keys(&mut devices,None) {
+                match key {
+                    103|105=>prompt.selected=(prompt.selected+2)%3,
+                    106|108=>prompt.selected=(prompt.selected+1)%3,
+                    0x133 if prompt.selected==2=>prompt.protocol=if prompt.protocol=="gip" {"hid"} else {"gip"},
+                    28|0x130|0x13b=>{
+                        let mode=["charge","pc",prompt.protocol][prompt.selected];
+                        if prompt.selected==2 && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
+                        let request=format!("{} {}",prompt.token.trim(),mode);
+                        if fs::write("/storage-mode-request.tmp",request).and_then(|_|fs::rename("/storage-mode-request.tmp",layout::MODE_REQUEST)).is_ok() { dismiss=true; }
+                    }
+                    1|0x131=>dismiss=true,
+                    _=>{}
+                }
+                if dismiss {break;}
+            }
+            if dismiss {
+                let prompt=usb_prompt.take().unwrap();
+                usb_ack=prompt.token.clone();
+                let _=fs::write("/run/mixos-otg-seen",&usb_ack);
+                prompt.restore(&mut screen,&child,&mut app_control,paused.is_none());
+            } else {
+                prompt.draw(&mut screen);
+                screen.present()?;
+            }
+            thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+            continue;
         }
         let point_home = home && browsing.is_none() && child.is_none() && !settings_open && !setup_required
             && !wifi.active() && !power_menu && recent_selection.is_none() && pairing.is_none();
@@ -3035,7 +3119,8 @@ fn main() -> io::Result<()> {
                             4 => calibration = true,
                             5 => if can_switch_usb {
                                 let step = if up { 1 } else { modes.len()-1 };
-                                mode_pending = Some(modes[(mode_index+step)%modes.len()]);
+                                settings.default_usb=modes[(mode_index+step)%modes.len()];
+                                changed=true;
                             } else { notice = "BOOT FROM SD TO USE PC MODE".into(); },
                             6 => if matches!(key,28|0x130) { wifi.open(); },
                             7 => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
@@ -3096,12 +3181,12 @@ fn main() -> io::Result<()> {
             if home {
                 match key {
                     home_scene::FIRST_TILE..=home_scene::LAST_TILE => home_selected = (key-home_scene::FIRST_TILE) as usize,
-                    105|103 => home_selected = (home_selected+4)%5,
-                    106|108 => home_selected = (home_selected+1)%5,
+                    105|103 => home_selected = (home_selected+home_scene::COUNT-1)%home_scene::COUNT,
+                    106|108 => home_selected = (home_selected+1)%home_scene::COUNT,
                     28|0x130|0x13b => match home_selected {
                         0 => { home = false; games.refresh(); },
                         1 => browsing = Some(FileBrowser::new(true)),
-                        2 => {
+                        2 | 5 => {
                             if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INSERT MIXOS SD OR USB MEDIA".into();
                             } else {
@@ -3110,7 +3195,7 @@ fn main() -> io::Result<()> {
                                 screen.retire_gpu();
                                 browser_start_retried = false;
                                 browser_retry_at = Instant::now();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("browser")]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==5 { "xbox" } else { "browser" })]));
                             }
                         }
                         3 => browsing = Some(FileBrowser::new(false)),
@@ -3160,11 +3245,21 @@ fn main() -> io::Result<()> {
             else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
             else { None };
-        if opening.is_some() && !power_menu && paused.is_none() && exit_pending.is_none() {
-            // Keep the last dashboard frame until the application owns scanout.
+        if let Some(identity) = opening.filter(|_| !power_menu && paused.is_none() && exit_pending.is_none()) {
+            if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
+                let label = app_label(identity);
+                let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
+                boot_splash::render_titled(&mut pixels, 6, false, "OPENING", &label, 0);
+                launch_splash = Some((identity.clone(), frame, pixels));
+            }
+            if let Some((_, start, pixels)) = &mut launch_splash {
+                boot_splash::animate(pixels, 6, boot_splash::spin_phase(start.elapsed().as_micros()));
+                screen.present_splash(pixels)?;
+            }
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
         }
+        launch_splash = None;
         if exit_pending.is_some() || (launch_pending.is_some() && paused.is_none()) {
             if let Some(code @ (72 | 73)) = exit_pending {
                 if screen.gpu_released() && gpu_pending.is_none() && child.is_none() {
@@ -3212,9 +3307,11 @@ fn main() -> io::Result<()> {
         screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
         let drift = (phase*0.5).sin()*20.;
         screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
-        home_pointer.position = (home_pointer.position + home_scene::offset(home_selected,home_pointer.position)*easing).rem_euclid(5.);
+        home_pointer.position = (home_pointer.position + home_scene::offset(home_selected,home_pointer.position)*easing).rem_euclid(home_scene::COUNT as f32);
         for (i, focus) in home_focus.iter_mut().enumerate() {
-            if home && i == home_selected {
+            if i == 5 {
+                home_angles[i] = phase;
+            } else if home && i == home_selected {
                 home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
             } else {
                 let rest = (home_angles[i]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
@@ -3302,7 +3399,7 @@ fn main() -> io::Result<()> {
                 (Icon::Headphones,"AUDIO OUTPUT",route.into()),
                 (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
                 (Icon::Joystick,"JOYSTICK","RECENTER".into()),
-                (Icon::Storage,"USB MODE",mode_label(modes[mode_index]).into()),
+                (Icon::Storage,"DEFAULT USB MODE",mode_label(modes[mode_index]).into()),
                 (Icon::Wifi,"WI-FI",wifi.label()),
                 (Icon::Clock,"DATE / TIME","SET UTC".into()),
                 (Icon::Settings,"DEVICE INFO","SYSTEM / THERMALS".into()),
@@ -3379,6 +3476,7 @@ fn main() -> io::Result<()> {
                 (Icon::Browser,"BROWSER",String::new()),
                 (Icon::Storage,"STORAGE",storage_status),
                 (Icon::Settings,"SETTINGS",String::new()),
+                (Icon::Xbox,"Xbox",String::new()),
             ];
             for (i,(kind,label,value)) in cards.iter().enumerate() {
                 let (x,y,width,height) = home_scene::bounds(w,h,i,home_pointer.position);

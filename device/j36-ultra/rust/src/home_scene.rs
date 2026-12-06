@@ -2,11 +2,13 @@
 use super::{blend, fit_text, localization, text_width, Icon, Screen};
 
 pub const FIRST_TILE: u16 = 0xf000;
-pub const LAST_TILE: u16 = FIRST_TILE + 4;
+pub const COUNT: usize = 6;
+pub const LAST_TILE: u16 = FIRST_TILE + COUNT as u16 - 1;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {
-    (index as f32 - position + 2.5).rem_euclid(5.) - 2.5
+    let half = COUNT as f32 / 2.;
+    (index as f32 - position + half).rem_euclid(COUNT as f32) - half
 }
 
 pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
@@ -29,7 +31,7 @@ impl Pointer {
             _ => return,
         }
         if kind==2 { return; }
-        for i in 0..5 {
+        for i in 0..COUNT {
             let (x,y,w,h)=bounds(self.width,self.height,i,self.position);
             if (x..x+w).contains(&self.x) && (y..y+h).contains(&self.y) {
                 keys.push(FIRST_TILE+i as u16);
@@ -43,7 +45,7 @@ impl Pointer {
 #[derive(Clone, Copy)]
 struct Vertex { position: Point, normal: Point, color: u32 }
 
-pub struct Model { vertices: Vec<Vertex>, faces: Vec<[usize;4]> }
+pub struct Model { xbox: bool, vertices: Vec<Vertex>, faces: Vec<[usize;4]> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -100,7 +102,7 @@ impl Model {
 
     pub fn new(icon: Icon) -> Self {
         use std::f32::consts::{PI,TAU};
-        let mut m=Self{vertices:Vec::new(),faces:Vec::new()};
+        let mut m=Self{xbox:matches!(icon,Icon::Xbox),vertices:Vec::new(),faces:Vec::new()};
         match icon {
             Icon::Games => {
                 m.shell([0.,-1.,0.],[14.,7.2,4.5],0x259c91,0.78);
@@ -112,6 +114,19 @@ impl Model {
                 for (x,y,color) in [(7.,-4.,0xffcf68),(9.2,-1.6,0xe87988),(4.8,-1.6,0x91dced),(7.,0.8,0x9de8b5)] {
                     m.shell([x,y,4.1],[1.1,1.1,0.8],color,1.);
                 }
+            }
+            Icon::Xbox => {
+                m.surface(64,36,|u,v| {
+                    let (s,c)=(TAU*u).sin_cos();
+                    let (y,r)=(PI*(v-0.5)).sin_cos();
+                    let n=[r*c,y,r*s];
+                    let center=(y+0.17).abs()*(0.72-0.20*y);
+                    let width=0.16-0.085*y;
+                    let edge=((width-(n[0].abs()-center).abs())*16.).clamp(0.,1.);
+                    let channel=if n[2]>0. {edge} else {0.};
+                    Vertex { position:n.map(|p|p*(13.-0.30*channel)), normal:n,
+                        color:blend(0x202327,0x65d923,channel) }
+                });
             }
             Icon::Media => {
                 m.tube(32,0xe077a3,2.1,|t| {let (s,c)=(PI*t).sin_cos();[11.3*c,-12.5*s+1.,0.]});
@@ -189,7 +204,8 @@ impl Model {
     }
 
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
-        let (s,c)=(angle-0.28).sin_cos();
+        let (s,c)=if self.xbox {(0.,1.)} else {(angle-0.28).sin_cos()};
+        let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
         let rotate=|[x,y,z]:Point| {
             let (x,z)=(c*x+s*z,c*z-s*x);
             [x,0.975*y+0.222*z,0.975*z-0.222*y]
@@ -200,6 +216,7 @@ impl Model {
             let diffuse=(-0.42*n[0]-0.48*n[1]+0.76*n[2]).max(0.);
             let highlight=(-0.23*n[0]-0.28*n[1]+0.932*n[2]).clamp(0.,1.).powi(18);
             let rgb=blend(blend(0x111b2a,vertex.color,0.43+0.57*diffuse),0xfff7e8,0.64*highlight);
+            let rgb=if self.xbox && (vertex.color>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb };
             let projection=size/(32.-z*0.15);
             ((cx+x*projection,cy+y*projection),z,n[2],rgb)
         }).collect();
@@ -218,7 +235,7 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
             focus: f32, kind: Icon, label: &str, value: &str) {
     let (x,y,w,h)=bounds;
     let tint=match kind {
-        Icon::Games => 0x19c991, Icon::Media => 0xeb629c, Icon::Browser => 0x47aafa,
+        Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xeb629c, Icon::Browser => 0x47aafa,
         Icon::Storage => 0xe99a50, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }

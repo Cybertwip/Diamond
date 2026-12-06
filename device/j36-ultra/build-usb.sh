@@ -89,7 +89,13 @@ if [[ ! -x "$browser/firefox-esr" ]]; then
     browser="$game_libs/usr/lib/firefox-esr"
 fi
 bash "$ROOT/build-app-gl.sh" "$WORK" "$SYSROOT" "$game_libs"
+bash "$ROOT/build-openxcloud.sh" "$WORK" "$SYSROOT"
+cloud_target="$WORK/openxcloud-build/target/armv7-unknown-linux-gnueabihf/release/openxcloud"
+install -Dm755 "$cloud_target" "$game_libs/usr/bin/openxcloud"
+arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
+mkdir -p "$apps/licenses/openxcloud"
+cp "$ROOT"/../../apps/openxcloud/{LICENSE,THIRD_PARTY_NOTICES.md} "$apps/licenses/openxcloud/"
 music_headers="$SYSROOT"
 if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libswscale/swscale.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavformat/avio.h" ]]; then
     music_headers="$WORK/armhf-music-dev"

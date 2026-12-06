@@ -38,4 +38,5 @@ pub fn debug_marker() -> &'static str {
 pub const DEBUG_SELECTED: &str = "/usb-debug-selected";
 pub const DEBUG_RUNNING: &str = "/run/mixos-debug-running";
 pub const DEBUG_RECONNECT: &str = "/usb-debug-reconnect";
+pub const USB_ATTACHMENT: &str = "/run/mixos-otg-attachment";
 pub const MODE_REQUEST: &str = "/storage-mode-request";

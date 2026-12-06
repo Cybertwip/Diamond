@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+set -euo pipefail
+work=$1
+sysroot=$2
+source_dir=$(cd "$(dirname "$0")/../../apps/openxcloud" && pwd)
+cd "$source_dir"
+arch=arm-linux-gnueabihf
+target=armv7-unknown-linux-gnueabihf
+cache="$work/openxcloud-build"
+mkdir -p "$cache/debs"
+export PATH="$HOME/.cargo/bin:$PATH"
+toolchain=$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)
+rustup toolchain install "$toolchain" --profile minimal --target "$target"
+if ! command -v clang >/dev/null || ! ldconfig -p | grep 'libclang-.*\.so' >/dev/null; then
+    sudo apt-get install -y clang libclang-dev cmake
+fi
+# Use an independent sysroot so desktop build dependencies never enter the boot image.
+dev="$cache/arm-dev"
+if [[ ! -f "$dev/.ready" ]]; then
+    mkdir -p "$dev/usr/lib" "$dev/usr/share"
+    ln -sfn usr/lib "$dev/lib"
+    cp -a --reflink=auto "$sysroot/usr/include" "$dev/usr/"
+    cp -a --reflink=auto "$sysroot/usr/lib/$arch" "$dev/usr/lib/"
+    cp -a --reflink=auto "$sysroot/usr/share/pkgconfig" "$dev/usr/share/"
+    opts=(-o APT::Architecture=armhf -o Dir::Etc="$sysroot/etc/apt" -o Dir::State::Lists="$sysroot/var/lib/apt/lists" -o Dir::State::status="$sysroot/var/lib/dpkg/status")
+    mkdir -p "$cache/debs/partial"
+    apt-get -y --download-only --no-install-recommends -o Debug::NoLocking=true "${opts[@]}" -o Dir::Cache::archives="$cache/debs" install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libasound2-dev libudev-dev libopus-dev libssl-dev libdbus-1-dev libxkbcommon-dev libwayland-dev
+    for archive in "$cache"/debs/*.deb; do dpkg-deb -x "$archive" "$dev"; done
+    touch "$dev/.ready"
+fi
+export CARGO_TARGET_DIR="$cache/target"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$arch-gcc"
+export CC_armv7_unknown_linux_gnueabihf="$arch-gcc" CXX_armv7_unknown_linux_gnueabihf="$arch-g++" AR_armv7_unknown_linux_gnueabihf="$arch-ar"
+export PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf="$dev"
+export PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf="$dev/usr/lib/$arch/pkgconfig:$dev/usr/share/pkgconfig"
+export BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf="--target=$arch --sysroot=$dev -I$dev/usr/include/$arch"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C link-arg=--sysroot=$dev -L native=$dev/usr/lib/$arch -C link-arg=-Wl,-rpath-link,$dev/usr/lib/$arch"
+cargo +"$toolchain" build --locked --release --target "$target" -p xcloud-app --bin openxcloud --no-default-features --features ffmpeg -j "${J36_JOBS:-4}"
