@@ -244,7 +244,7 @@ make tools
 
 ### SD library and PC transfer mode
 
-The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for Games, Media and Downloads. The Dashboard offers to initialize an unsupported volume. A selects initialization and Y confirms the erase. B keeps existing files. On partitioned cards the prompt prefers the largest data volume when initialization is needed. It shows the filesystem label, selected volume size and whole card capacity. Only the selected volume is formatted.
+The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for Games, Media and Downloads. For an unsupported card, the dashboard shows its label and total capacity. Press A to continue and Y to confirm a full-card wipe, or B to keep all files. Initialization erases every addressable sector, including all partitions and the space between them. MixOS issues native SD erase commands in aligned ranges and checks the edges of each range against the card’s advertised erased value. Cards without working native erase support use kernel zero-fill. Keep the card inserted until formatting finishes. MixOS creates one ext4 filesystem directly on the whole card and prepares the PC-readable VIRTUA share inside it.
 
 Choose PC Mode in the USB attachment dialog to give the computer exclusive access to VIRTUA. The SD is ext4. The PC-readable FAT32 volume lives in `storage/share.img` inside it. Standard mode mounts that volume at `/share`. OTG disks are discovered independently.
 

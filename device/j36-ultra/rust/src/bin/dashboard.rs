@@ -1866,6 +1866,7 @@ struct Notification {
 struct Notifications {
     previous: String,
     previous_storage: String,
+    sd_erase_percent: Option<u32>,
     previous_usb: &'static str,
     pending: std::collections::VecDeque<(String, NoticeAction)>,
     active: Option<Notification>,
@@ -1962,6 +1963,11 @@ impl Notifications {
         }
     }
     fn draw(&mut self, screen: &mut Screen, show_action: bool) {
+        if let Some(percent) = self.sd_erase_percent {
+            let message = if percent < 100 { "ERASING SD CARD" } else { "FORMATTING SD CARD" };
+            Self::draw_transfer(screen, message, Some(percent), Instant::now());
+            return;
+        }
         if let Some(op) = &self.operation {
             if let Some(progress) = &op.progress {
                 Self::draw_transfer(screen, "TRANSFERRING FILES", progress.percent(), op.started);
@@ -2937,6 +2943,8 @@ fn main() -> io::Result<()> {
         modal_was_open = other_modal;
         if frame >= next_sd_scan {
             next_sd_scan = frame + Duration::from_millis(200);
+            notifications.sd_erase_percent = fs::read_to_string(layout::SD_ERASE_PERCENT).ok()
+                .and_then(|value| value.parse().ok()).filter(|&percent| percent <= 100);
             for (kind, path, seen) in [(Usb,layout::USB_ATTACHMENT,&mut usb_ack),
                 (Update,layout::UPDATE_OFFER,&mut update_seen), (Sd,layout::SD_OFFER,&mut sd_seen)] {
                 let token = fs::read_to_string(path).unwrap_or_default();
@@ -3062,21 +3070,19 @@ fn main() -> io::Result<()> {
                 let x = (screen.width as i32 - w) / 2;
                 let y = (screen.height as i32 - 152) / 2;
                 screen.rounded_gradient(x,y,w,152,16,0x33383c,0x171a1c);
-                screen.text(x+16,y+14,if *confirm { "ERASE SD VOLUME?" } else { "INITIALIZE SD VOLUME?" },2,0xffffff);
-                let (identity, label) = id.split_once('\n').unwrap_or(("", "SD volume"));
-                let mut sizes = identity.split_whitespace().skip(2).filter_map(|s| s.parse::<u64>().ok());
-                let volume = sizes.next().unwrap_or(0);
-                let card = sizes.next().unwrap_or(0);
+                screen.text(x+16,y+14,if *confirm { "ERASE ENTIRE SD CARD?" } else { "INITIALIZE ENTIRE SD CARD?" },2,0xffffff);
+                let (identity, label) = id.split_once('\n').unwrap_or(("", "SD card"));
+                let card = identity.split_whitespace().nth(3).and_then(|s| s.parse().ok()).unwrap_or(0);
                 screen.text_case(x+16,y+44,fit_text(label,2,w-32),2,0xffffff);
                 let capacity = |sectors:u64| {
                     let bytes = sectors.saturating_mul(512);
                     if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) }
                     else { format!("{} MB", bytes / 1_000_000) }
                 };
-                let detail = format!("SD card: {}   Selected volume: {}", capacity(card), capacity(volume));
+                let detail = format!("Entire card  {}", capacity(card));
                 screen.text_case(x+16,y+70,&detail,1,0xffffff);
-                screen.text(x+16,y+92,if *confirm { "ALL FILES ON THIS VOLUME WILL BE ERASED." } else { "THIS SD VOLUME NEEDS EXT4 TO USE VIRTUA." },1,0xf2f5f3);
-                screen.text(x+16,y+119,if *confirm { "Y ERASE AND FORMAT   B CANCEL" } else { "A INITIALIZE   B KEEP FILES" },1,0xffffff);
+                screen.text(x+16,y+92,if *confirm { "ALL PARTITIONS AND FILES WILL BE ERASED." } else { "INITIALIZATION WIPES ALL PARTITIONS AND FILES." },1,0xf2f5f3);
+                screen.text(x+16,y+119,if *confirm { "Y WIPE ENTIRE CARD   B CANCEL" } else { "A CONTINUE   B KEEP FILES" },1,0xffffff);
                 if dismissed {
                     sd_seen = id.clone();
                     sd_prompt = None;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! Public microSD ownership when the runtime lives on the stock ANDROID slot.
 use super::*;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
+#[path = "sd_erase.rs"]
+mod sd_erase;
 
 const CARD: &str = "/run/mixos-library-card";
 
@@ -143,17 +145,17 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
         clear_offer();
         return Ok(());
     }
-    let sectors: u64 = fs::read_to_string(sys.join("size"))?
-        .trim()
-        .parse()
-        .map_err(|_| io::Error::other("Invalid SD size"))?;
     let card_sectors = fs::read_to_string(disk.join("size"))?.trim().parse::<u64>()
         .map_err(|_| io::Error::other("Invalid card size"))?;
-    let identity = format!("{} {} {sectors} {card_sectors}", name.to_string_lossy(), sequence.trim());
+    let disk_name = disk.file_name().ok_or_else(|| io::Error::other("Missing SD card name"))?;
+    let identity = format!("erase-card-v1 {} {} {card_sectors}", disk_name.to_string_lossy(), sequence.trim());
     let token = match fs::read_to_string(layout::SD_OFFER) {
         Ok(saved) if saved.lines().next() == Some(&identity) => saved,
         _ => {
-            let label = volume_label(source).unwrap_or_else(|| "Unnamed SD volume".into());
+            let label = volume_label(source)
+                .or_else(|| fs::read_to_string(disk.join("device/name")).ok()
+                    .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| "Unnamed SD card".into());
             let token = format!("{identity}\n{label}");
             fs::write("/run/mixos-sd-offer.tmp", &token)?;
             fs::rename("/run/mixos-sd-offer.tmp", layout::SD_OFFER)?;
@@ -168,33 +170,70 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
         return Ok(());
     }
     check_storage_transition()?;
-    // Claim the volume exclusively, then verify the open file description's
-    // kernel insertion sequence. A replacement card can reuse the same name.
+    let result = initialize_card(disk, sequence, card_sectors);
+    let _ = fs::remove_file(layout::SD_ERASE_PERCENT);
+    let notice = if result.is_ok() { "SD CARD FORMATTED" } else { "SD INITIALIZATION FAILED / REINSERT CARD TO RETRY" };
+    let _ = fs::write("/storage-notice", notice);
+    result?;
+    clear_offer();
+    Ok(())
+}
+
+fn initialize_card(disk: &Path, sequence: &str, sectors: u64) -> io::Result<()> {
+    // O_EXCL on the parent also rejects mounted partitions. Keep this same
+    // open description throughout the erase and format, including on unplug.
+    let node = disk.file_name().ok_or_else(|| io::Error::other("Missing SD card name"))?;
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(0o200)
-        .open(source)?;
+        .open(Path::new("/dev").join(node))?;
+    let meta = file.metadata()?;
+    let rdev = meta.rdev() as u64;
+    let major = ((rdev >> 8) & 0xfff) | ((rdev >> 32) & 0xfffff000);
+    let minor = (rdev & 0xff) | ((rdev >> 12) & 0xffffff00);
     let mut actual = 0u64;
-    if unsafe { ioctl(file.as_raw_fd(), 0x80081280u32 as c_ulong, &mut actual) } != 0
+    let mut bytes = 0u64;
+    let blkgetsize64 = 0x80001272 | ((std::mem::size_of::<usize>() as c_ulong) << 16);
+    if !meta.file_type().is_block_device()
+        || fs::read_to_string(disk.join("dev"))?.trim() != format!("{major}:{minor}")
+        || unsafe { ioctl(file.as_raw_fd(), 0x80081280u32 as c_ulong, &mut actual) } != 0
         || actual.to_string() != sequence.trim()
-        || !sd_volumes()?.iter().any(|p| p == source)
+        || unsafe { ioctl(file.as_raw_fd(), blkgetsize64, &mut bytes) } != 0
+        || bytes == 0 || Some(bytes) != sectors.checked_mul(512)
     {
-        return Err(io::Error::other("SD card changed"));
+        return Err(io::Error::other("SD card identity or capacity changed"));
     }
-    match ext4_size_at(&file, 0) {
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
-        Err(e) => return Err(e),
-        Ok(_) => return Err(io::Error::other("SD already initialized")),
+    let mut has_partitions = false;
+    for entry in fs::read_dir(disk)? {
+        let entry = entry?;
+        if entry.path().join("partition").is_file() {
+            has_partitions = true;
+            // Check all partitions again under the exclusive claim. Discovery
+            // normally mounts an existing ext4 library without offering a wipe.
+            let path = Path::new("/dev").join(entry.file_name());
+            require_unformatted(&fs::File::open(path)?)?;
+        }
     }
-    // The loop pins the exact confirmed volume throughout formatting, even
-    // on unplug. No host-selected path is ever passed to the formatter.
+    require_unformatted(&file)?;
     let (device, _handle) = attach_loop(&file, None)?;
-    let status = Command::new("/usb/system/apps/lib/ld-linux-armhf.so.3")
-        .args([
-            "--library-path",
-            "/usb/system/apps/lib/arm-linux-gnueabihf",
-            "/usb/system/apps/usr/sbin/mke2fs",
+    let formatter = || {
+        let mut cmd = Command::new("/usb/system/apps/lib/ld-linux-armhf.so.3");
+        cmd.args(["--library-path", "/usb/system/apps/lib/arm-linux-gnueabihf",
+                  "/usb/system/apps/usr/sbin/mke2fs"])
+            .env("MKE2FS_CONFIG", "/usb/system/apps/etc/mke2fs.conf");
+        cmd
+    };
+    if !formatter().arg("-V").output()?.status.success() {
+        return Err(io::Error::other("SD formatter unavailable"));
+    }
+    check_storage_transition()?;
+    sd_erase::erase(&file, disk, bytes)?;
+    if has_partitions && unsafe { ioctl(file.as_raw_fd(), 0x125f as c_ulong, 0) } != 0 { // BLKRRPART
+        return Err(io::Error::last_os_error());
+    }
+    let _ = fs::write(layout::SD_ERASE_PERCENT, "100");
+    let status = formatter().args([
             "-q",
             "-F",
             "-t",
@@ -207,14 +246,24 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
             "MIXOS_SD",
             &device,
         ])
-        .env("MKE2FS_CONFIG", "/usb/system/apps/etc/mke2fs.conf")
         .status()?;
     if !status.success() {
         return Err(io::Error::other("SD format failed"));
     }
     file.sync_all()?;
-    clear_offer();
+    let (blocks, block_size) = ext4_size_at(&file, 0)?;
+    if blocks != bytes / block_size {
+        return Err(io::Error::other("Formatted SD filesystem does not span the card"));
+    }
     Ok(())
+}
+
+fn require_unformatted(file: &fs::File) -> io::Result<()> {
+    match ext4_size_at(file, 0) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other("SD already contains an ext4 filesystem")),
+    }
 }
 
 impl Library {
