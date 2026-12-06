@@ -2519,7 +2519,7 @@ fn main() -> io::Result<()> {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
-                if launches_browser || launches_debug || args.first().is_some_and(|a| a==Path::new("library-game")) {
+                if managed {
                     let _=fs::write("/app-gpu-request","1");
                 }
                 let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
@@ -2604,6 +2604,7 @@ fn main() -> io::Result<()> {
                         Ok(())
                     }); }
                 }
+                let _ = fs::write("/app-cpu-request","1");
                 power_policy.prepare_game(&mut command);
                 native_display = if managed { None } else { watch_native_display() };
                 match command.spawn() {

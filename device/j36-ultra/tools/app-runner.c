@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XTest.h>
+#include <X11/extensions/Xdamage.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -277,7 +278,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    if (browser || xbox || debug_app) {
+    if (browser || xbox || debug_app || !access("/app-gpu-request",F_OK) || !access("/dev/dri/renderD128",F_OK)) {
         for (int retry=0;retry<20 && access("/app-gpu-request",F_OK)==0 &&
              access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
         for (int i=128; i<144; ++i) {
@@ -406,7 +407,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     setenv("SDL_VIDEODRIVER","x11",1);
     setenv("SDL_RENDER_DRIVER","software",1);
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
-    if (debug_app) setenv("LP_NUM_THREADS","2",1);
+
     setenv("LD_LIBRARY_PATH","/lib/arm-linux-gnueabihf",1);
     return 0;
 }
@@ -777,11 +778,13 @@ static struct browser_wm start_browser_wm(Display *d, Window root) {
     XSync(d,False);
     return wm;
 }
-static void browser_wm_events(Display *d, const struct browser_wm *wm) {
+static bool display_events(Display *d, const struct browser_wm *wm, int damage_event) {
+    bool changed = false;
     while (XPending(d)) {
         XEvent e;
         XNextEvent(d,&e);
-        if (e.type!=ClientMessage || e.xclient.message_type!=wm->state || e.xclient.format!=32)
+        if (e.type == damage_event) changed = true;
+        if (!wm || e.type!=ClientMessage || e.xclient.message_type!=wm->state || e.xclient.format!=32)
             continue;
         long *arg=e.xclient.data.l;
         if ((Atom)arg[1]!=wm->fullscreen && (Atom)arg[2]!=wm->fullscreen) continue;
@@ -806,6 +809,7 @@ static void browser_wm_events(Display *d, const struct browser_wm *wm) {
         }
         if (bytes) XFree(bytes);
     }
+    return changed;
 }
 
 static bool fit_browser_window(Display *display, Window root) {
@@ -964,6 +968,7 @@ static int prepare_browser(void) {
         (access("/tmp/home/profile/bookmarks.html",F_OK)<0 && copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0)) return -1;
     // Firefox selects its compositor in its GPU process. VirtualGL interposition
     // also wraps its content, decoder and sandbox helper processes.
+    if (*render_node) unsetenv("LIBGL_ALWAYS_SOFTWARE");
     setenv("NO_AT_BRIDGE","1",1);
     return 0;
 }
@@ -1090,6 +1095,15 @@ int main(int argc,char **argv) {
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
     if (browser || xbox) wm=start_browser_wm(display,root);
+    int event_base, damage_error;
+    Damage damage = None;
+    if (XDamageQueryExtension(display,&event_base,&damage_error)) {
+        int major, minor;
+        if (XDamageQueryVersion(display,&major,&minor))
+            damage=XDamageCreate(display,root,XDamageReportNonEmpty);
+    }
+    bool redraw=true, last_overlay=false;
+    int last_x=-1, last_y=-1;
     struct scanout scan = {0};
     XImage *overlay = NULL;
     if (open_scanout(&scan,var.xres,var.yres)) {
@@ -1162,6 +1176,10 @@ int main(int argc,char **argv) {
                 snprintf(height,sizeof height,"%u",var.yres);
                 if (music_controls)
                     execl("/tmp/mixos-music","mixos-music",source,width,height,argv[2],(char*)NULL);
+                if (*render_node && configure_app_gl()) {
+                    setenv("MIXOS_MEDIA_GL","1",1);
+                    setenv("SDL_RENDER_DRIVER","opengl",1);
+                }
                 execl("/usr/bin/mixos-video","mixos-video",source,width,height,(char*)NULL);
                 // Earlier cards have ffplay but no preparation helper.
                 if (errno==ENOENT) execl("/usr/bin/ffplay","ffplay","-noborder","-x",width,"-y",height,
@@ -1231,7 +1249,10 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
-        if (browser || xbox) browser_wm_events(display,&wm);
+        if (display_events(display,(browser || xbox) ? &wm : NULL,damage ? event_base+XDamageNotify : -1)) {
+            XDamageSubtract(display,damage,None,None);
+            redraw=true;
+        }
         if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
@@ -1241,6 +1262,7 @@ int main(int argc,char **argv) {
         }
         if(resumed) {
             resumed=0;
+            redraw=true;
             struct input_event event;
             for(unsigned i=0;i<count;i++) {
                 for(unsigned n=0;n<512 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {}
@@ -1271,6 +1293,13 @@ int main(int argc,char **argv) {
                 for (unsigned n=0; n<256 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; ++n) {}
         } else if (!debug_app && !xbox) send_input(display,inputs,count,browser,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        bool active_overlay=show_buttons || keyboard_open || monotonic_ms()<volume_until;
+        bool cursor_moved=browser && (mx!=last_x || my!=last_y);
+        if (damage && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
+            heartbeat(&last_heartbeat);
+            usleep(8000);
+            continue;
+        }
         XImage *image=overlay;
         if (image && image->bits_per_pixel == 32 && image->bytes_per_line >= (int)var.xres*4) {
             // SDL can update the Xvfb pixmap while it is being copied. Hold
@@ -1298,11 +1327,21 @@ int main(int argc,char **argv) {
                 if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused);
                 draw_keyboard(image);
                 draw_volume(image);
-                if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) heartbeat(&last_heartbeat);
+                if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) {
+                    heartbeat(&last_heartbeat);
+                    redraw=false;
+                    last_overlay=active_overlay;
+                    last_x=mx;
+                    last_y=my;
+                }
             }
             if (image != overlay) XDestroyImage(image);
         }
-        usleep(browser ? 40000 : debug_app ? 16000 : 25000);
+        // Budget the whole frame, including the X11 round trip and scanout.
+        struct timespec end;
+        clock_gettime(CLOCK_MONOTONIC,&end);
+        int64_t spent=(end.tv_sec-now.tv_sec)*1000000LL+(end.tv_nsec-now.tv_nsec)/1000;
+        if (spent<16667) usleep((useconds_t)(16667-spent));
     }
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);

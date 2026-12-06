@@ -29,7 +29,7 @@ else
     multipass transfer "$archive" "$vm:/tmp/mixos-source.tar.gz"
     multipass exec "$vm" -- mkdir -p /home/ubuntu/mixos-j36
     multipass exec "$vm" -- tar -xzf /tmp/mixos-source.tar.gz -C /home/ubuntu/mixos-j36
-    multipass exec "$vm" -- env J36_JOBS="${J36_JOBS:-}" J36_LK_ID="${J36_LK_ID:-}" SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-}" bash /home/ubuntu/mixos-j36/device/j36-ultra/build-in-vm.sh "$@"
+    multipass exec "$vm" -- env J36_APP_SMP="${J36_APP_SMP:-mp0}" J36_JOBS="${J36_JOBS:-}" J36_LK_ID="${J36_LK_ID:-}" SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-}" bash /home/ubuntu/mixos-j36/device/j36-ultra/build-in-vm.sh "$@"
     artifacts="$work/artifacts"
     mkdir -p "$artifacts"
     for file in zImage zImage-j36-ultra mt6592-j36-ultra.dtb kernel.config; do

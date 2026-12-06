@@ -81,7 +81,7 @@ extern "C" {
 
 fn governor(game: bool) {
     let Ok(policies) = fs::read_dir("/sys/devices/system/cpu/cpufreq") else { return; };
-    let choices = if game { ["schedutil", "ondemand", "conservative"] }
+    let choices = if game { ["performance", "schedutil", "ondemand"] }
         else { ["schedutil", "conservative", "ondemand"] };
     for policy in policies.flatten().filter(|p| p.file_name().to_string_lossy().starts_with("policy")) {
         let path = policy.path();

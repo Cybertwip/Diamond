@@ -33,7 +33,8 @@ struct video {
     SDL_mutex *lock;
     SDL_atomic_t stop, eof;
     struct picture queue[FRAME_CAPACITY];
-    unsigned head, count;
+    unsigned head, count, capacity;
+    SDL_atomic_t gpu_yuv;
     SDL_cond *space;
     enum AVPixelFormat format;
     int width,height;
@@ -74,7 +75,7 @@ static int decode_video(void *opaque) {
             continue;
         }
         if (rc<0) break;
-        double pts=in->best_effort_timestamp==AV_NOPTS_VALUE ? last+1./30 :
+        double pts=in->best_effort_timestamp==AV_NOPTS_VALUE ? (last<0 ? reference(v) : last+1./30) :
             in->best_effort_timestamp*av_q2d(v->track->time_base)-v->origin;
         double clock=reference(v);
         // Never hold up audio behind a full video packet queue. When decode
@@ -91,29 +92,38 @@ static int decode_video(void *opaque) {
                 resume_key=key->timestamp;
                 next_jump=clock+.35;
             }
-            next_jump=clock+.2;
+            if (resume_key!=AV_NOPTS_VALUE) continue;
         }
         // Converting pictures between 30 Hz presentation slots consumes time
         // needed for reference-frame decode on a 60 Hz source.
+        if (pts<clock-.10 && last>=0 && pts-last<.25) continue;
         if (pts-last<1./30-.002 && pts>=last && pts>=clock-.04) continue;
         SDL_LockMutex(v->lock);
-        while (v->count == FRAME_CAPACITY && !interrupted(v))
+        while (v->count == v->capacity && !interrupted(v))
             SDL_CondWait(v->space,v->lock);
         SDL_UnlockMutex(v->lock);
         if (interrupted(v)) break;
-        screen->format=v->format;
-        screen->width=v->width;
-        screen->height=v->height;
-        if (av_frame_get_buffer(screen,32)<0) break;
-        if (!scale_scanout(in,screen)) {
-            v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
-                v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
-            if (!v->scaler) break;
-            sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
+        AVFrame *next;
+        if (SDL_AtomicGet(&v->gpu_yuv) && in->format==AV_PIX_FMT_YUV420P &&
+            in->linesize[0]>0 && in->linesize[1]>0 && in->linesize[2]>0 &&
+            in->width==v->codec->width && in->height==v->codec->height) {
+            next=av_frame_clone(in);
+            if (!next) break;
+        } else {
+            screen->format=v->format;
+            screen->width=v->width;
+            screen->height=v->height;
+            if (av_frame_get_buffer(screen,32)<0) break;
+            if (!scale_scanout(in,screen)) {
+                v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
+                    v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
+                if (!v->scaler) break;
+                sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
+            }
+            next=av_frame_alloc();
+            if (!next) break;
+            av_frame_move_ref(next,screen);
         }
-        AVFrame *next=av_frame_alloc();
-        if (!next) break;
-        av_frame_move_ref(next,screen);
         SDL_LockMutex(v->lock);
         v->queue[(v->head+v->count)%FRAME_CAPACITY]=(struct picture){next,pts};
         v->count++;
@@ -195,7 +205,7 @@ static bool pump_audio(struct audio *a, uint64_t *silence, bool buffered) {
 
 static int fallback(char **argv) {
     execl("/usr/bin/ffplay","ffplay","-noborder","-left","0","-top","0","-x",argv[2],"-y",argv[3],
-          "-sync","audio","-framedrop","-threads","3","-af","aresample=48000,aformat=channel_layouts=stereo,volume=6dB,alimiter=limit=0.96:level=0",
+          "-sync","audio","-framedrop","-threads","0","-af","aresample=48000,aformat=channel_layouts=stereo,volume=6dB,alimiter=limit=0.96:level=0",
           "-loglevel","warning","-autoexit",argv[1],(char *)NULL);
     perror("Media player"); return 127;
 }
@@ -242,14 +252,35 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION,"0");
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_TIMER)<0) return fallback(argv);
     SDL_Window *win=SDL_CreateWindow("MixOS Video",0,0,w,h,SDL_WINDOW_BORDERLESS);
-    SDL_Surface *surface=win ? SDL_GetWindowSurface(win) : NULL;
-    if(!surface || surface->format->BytesPerPixel!=4 || !(v.lock=SDL_CreateMutex()) ||
-       !(v.space=SDL_CreateCond())) return fallback(argv);
-    if (surface->format->Rmask==0xff0000 && surface->format->Bmask==0xff) v.format=AV_PIX_FMT_BGRA;
-    else if (surface->format->Rmask==0xff && surface->format->Bmask==0xff0000) v.format=AV_PIX_FMT_RGBA;
-    else return fallback(argv);
-    SDL_FillRect(surface,NULL,0);
-    SDL_UpdateWindowSurface(win);
+    if(!win || !(v.lock=SDL_CreateMutex()) || !(v.space=SDL_CreateCond())) return fallback(argv);
+    SDL_Renderer *renderer=NULL;
+    SDL_Texture *yuv=NULL,*rgb=NULL;
+    SDL_Surface *surface=NULL;
+    struct SwsContext *recovery_scaler=NULL;
+    v.capacity=FRAME_CAPACITY;
+    if (getenv("MIXOS_MEDIA_GL")) {
+        renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
+        if (renderer) {
+            yuv=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.codec->width,v.codec->height);
+            rgb=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
+            if (!rgb || !yuv) {
+                SDL_DestroyRenderer(renderer); renderer=NULL; yuv=NULL; rgb=NULL;
+            } else {
+                v.capacity=FFMIN(FRAME_CAPACITY,FFMAX(2,16LL*1024*1024/(v.codec->width*(int64_t)v.codec->height*3/2+1)));
+                SDL_AtomicSet(&v.gpu_yuv,1);
+                fprintf(stderr,"Media: using GL video presentation (%u queued frames)\n",v.capacity);
+            }
+        }
+    }
+    v.format=AV_PIX_FMT_BGRA;
+    if (!renderer) {
+        surface=SDL_GetWindowSurface(win);
+        if (!surface || surface->format->BytesPerPixel!=4) return fallback(argv);
+        if (surface->format->Rmask==0xff && surface->format->Bmask==0xff0000) v.format=AV_PIX_FMT_RGBA;
+        else if(surface->format->Rmask!=0xff0000 || surface->format->Bmask!=0xff) return fallback(argv);
+        SDL_FillRect(surface,NULL,0);
+        SDL_UpdateWindowSurface(win);
+    }
     SDL_Rect dest={(w-v.width)/2,(h-v.height)/2,v.width,v.height};
     if(audio>=0) {
         SDL_AudioSpec want={.freq=MIXOS_OUTPUT_RATE,.format=AUDIO_S16SYS,.channels=MIXOS_OUTPUT_CHANNELS,.samples=2048};
@@ -301,7 +332,7 @@ int main(int argc, char **argv) {
             if(!running || rerun) break;
             if (!buffered) {
                 SDL_LockMutex(v.lock);
-                buffered=v.count>=4 || SDL_AtomicGet(&v.eof) || (v.count && SDL_GetTicks64()-buffer_start>=600);
+                buffered=v.count>=FFMIN(4u,v.capacity) || SDL_AtomicGet(&v.eof) || (v.count && SDL_GetTicks64()-buffer_start>=600);
                 SDL_UnlockMutex(v.lock);
             }
             if(a.device && !audio_tail) {
@@ -325,10 +356,45 @@ int main(int argc, char **argv) {
             if(frame) SDL_CondSignal(v.space);
             SDL_UnlockMutex(v.lock);
             if(frame) {
+                if (renderer) {
+                    SDL_Texture *texture=rgb;
+                    int uploaded;
+                    if (frame->format==AV_PIX_FMT_YUV420P) {
+                        texture=yuv;
+                        SDL_SetYUVConversionMode(frame->color_range==AVCOL_RANGE_JPEG ? SDL_YUV_CONVERSION_JPEG :
+                            frame->colorspace==AVCOL_SPC_BT709 ? SDL_YUV_CONVERSION_BT709 : SDL_YUV_CONVERSION_BT601);
+                        uploaded=SDL_UpdateYUVTexture(yuv,NULL,frame->data[0],frame->linesize[0],
+                            frame->data[1],frame->linesize[1],frame->data[2],frame->linesize[2]);
+                    } else uploaded=SDL_UpdateTexture(rgb,NULL,frame->data[0],frame->linesize[0]);
+                    if (!uploaded && !SDL_RenderClear(renderer) && !SDL_RenderCopy(renderer,texture,NULL,&dest)) {
+                        SDL_RenderPresent(renderer);
+                        av_frame_free(&frame); presented++;
+                    } else {
+                        SDL_AtomicSet(&v.gpu_yuv,0);
+                        SDL_DestroyRenderer(renderer); renderer=NULL;
+                        surface=SDL_GetWindowSurface(win);
+                        if (!surface || surface->format->format!=SDL_PIXELFORMAT_RGB888) {
+                            av_frame_free(&frame); rc=1; running=false; break;
+                        }
+                        SDL_FillRect(surface,NULL,0);
+                        SDL_UpdateWindowSurface(win);
+                    }
+                }
+            }
+            if(frame) {
                 if (SDL_LockSurface(surface)<0) { av_frame_free(&frame);rc=1;running=false;break; }
                 Uint8 *row=(Uint8*)surface->pixels+dest.y*surface->pitch+dest.x*4;
-                for(int y=0;y<dest.h;y++,row+=surface->pitch)
-                    memcpy(row,frame->data[0]+y*frame->linesize[0],dest.w*4);
+                if (frame->format==AV_PIX_FMT_YUV420P) {
+                    // Frames already queued when GL failed still own decoder planes.
+                    recovery_scaler=sws_getCachedContext(recovery_scaler,frame->width,frame->height,frame->format,
+                        dest.w,dest.h,AV_PIX_FMT_BGRA,SWS_FAST_BILINEAR,NULL,NULL,NULL);
+                    uint8_t *out[4]={row}; int pitch[4]={surface->pitch};
+                    if (!recovery_scaler || sws_scale(recovery_scaler,(const uint8_t *const*)frame->data,
+                        frame->linesize,0,frame->height,out,pitch)<=0) {rc=1;running=false;}
+                } else {
+                    for(int y=0;y<dest.h;y++,row+=surface->pitch)
+                        memcpy(row,frame->data[0]+y*frame->linesize[0],dest.w*4);
+                }
                 SDL_UnlockSurface(surface);
                 if (SDL_UpdateWindowSurfaceRects(win,&dest,1)<0) {rc=1;running=false;}
                 av_frame_free(&frame);presented++;
@@ -344,6 +410,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,"Media: displayed %u frames, playback clock %.3f s\n",presented,clock);
     }while(running && rerun);
     stop_audio(&a);if(a.device)SDL_CloseAudioDevice(a.device);
+    if(renderer) SDL_DestroyRenderer(renderer);
+    sws_freeContext(recovery_scaler);
     sws_freeContext(v.scaler);avcodec_free_context(&v.codec);avformat_close_input(&v.file);
     SDL_DestroyCond(v.space);SDL_DestroyMutex(v.lock);SDL_DestroyWindow(win);SDL_Quit();
     return rc;

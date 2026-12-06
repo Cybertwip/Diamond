@@ -17,7 +17,7 @@ if ! command -v clang >/dev/null || ! ldconfig -p | grep 'libclang-.*\.so' >/dev
 fi
 # Use an independent sysroot so desktop build dependencies never enter the boot image.
 dev="$cache/arm-dev"
-if [[ ! -f "$dev/.ready" ]]; then
+if [[ ! -f "$dev/.ready" || ! -f "$dev/usr/include/vulkan/vulkan.h" ]]; then
     mkdir -p "$dev/usr/lib" "$dev/usr/share"
     ln -sfn usr/lib "$dev/lib"
     cp -a --reflink=auto "$sysroot/usr/include" "$dev/usr/"
@@ -25,7 +25,7 @@ if [[ ! -f "$dev/.ready" ]]; then
     cp -a --reflink=auto "$sysroot/usr/share/pkgconfig" "$dev/usr/share/"
     opts=(-o APT::Architecture=armhf -o Dir::Etc="$sysroot/etc/apt" -o Dir::State::Lists="$sysroot/var/lib/apt/lists" -o Dir::State::status="$sysroot/var/lib/dpkg/status")
     mkdir -p "$cache/debs/partial"
-    apt-get -y --download-only --no-install-recommends -o Debug::NoLocking=true "${opts[@]}" -o Dir::Cache::archives="$cache/debs" install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libasound2-dev libudev-dev libopus-dev libssl-dev libdbus-1-dev libxkbcommon-dev libwayland-dev
+    apt-get -y --download-only --no-install-recommends -o Debug::NoLocking=true "${opts[@]}" -o Dir::Cache::archives="$cache/debs" install libvulkan-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libasound2-dev libudev-dev libopus-dev libssl-dev libdbus-1-dev libxkbcommon-dev libwayland-dev
     for archive in "$cache"/debs/*.deb; do dpkg-deb -x "$archive" "$dev"; done
     touch "$dev/.ready"
 fi

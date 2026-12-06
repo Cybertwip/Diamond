@@ -481,7 +481,7 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
                 };
                 // Sequential dashboard and asset loading benefits from a
                 // larger read-ahead window on removable flash.
-                let _ = fs::write(whole.join("queue/read_ahead_kb"), "512");
+                let _ = fs::write(whole.join("queue/read_ahead_kb"), "1024");
             }
         }
         let device = format!("/dev/{name}");
@@ -2153,11 +2153,13 @@ fn compute_power_ready() -> bool {
 
 // maxcpus=1 delays secondary startup without shrinking the possible CPU set.
 // The PMIC driver exposes a one-way online operation for this platform.
-fn activate_boot_cpus() -> bool {
+fn activate_boot_cpus(recovery: bool) -> bool {
     let command = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let options: Vec<_> = command.split_whitespace().collect();
-    let mp0_only = options.contains(&"mixos.smp=mp0");
-    if (!mp0_only && !options.contains(&"mixos.smp=staged"))
+    let app_mode = options.contains(&"mixos.smp=apps") && !recovery;
+    let defer_mp1 = app_mode && !Path::new("/app-cpu-request").exists();
+    let mp0_only = options.contains(&"mixos.smp=mp0") || recovery || defer_mp1;
+    if (!mp0_only && !app_mode && !options.contains(&"mixos.smp=staged"))
         || options.iter().filter(|arg| arg.starts_with("maxcpus=")).copied().collect::<Vec<_>>() != ["maxcpus=1"]
         || options.iter().any(|arg| *arg == "nosmp" || arg.starts_with("nr_cpus=")) {
         return false;
@@ -2190,8 +2192,10 @@ fn activate_boot_cpus() -> bool {
             thread::sleep(Duration::from_secs(2));
         }
     }
-    eprintln!("MixOS: staged CPUs online: {}", fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default().trim());
-    false
+    if !defer_mp1 {
+        eprintln!("MixOS: staged CPUs online: {}",fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default().trim());
+    }
+    defer_mp1
 }
 
 fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
@@ -2725,9 +2729,9 @@ fn main() {
                 optional_hardware(gpu_requested, wifi_enabled);
             });
         }));
-        thread::spawn(|| {
+        thread::spawn(move || {
             while !shutting_down() {
-                if Path::new("/dashboard-ready").exists() && !activate_boot_cpus() { break; }
+                if Path::new("/dashboard-ready").exists() && !activate_boot_cpus(recovery) { break; }
                 thread::sleep(Duration::from_secs(2));
             }
         });

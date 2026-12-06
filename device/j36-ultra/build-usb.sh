@@ -122,14 +122,21 @@ arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -s \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libmpg123.so.0" \
     "$arm_lib/libfreetype.so.6" "$arm_lib/libavformat.so.61" -lm -o "$stage/init/opt/mixos/bin/music-player"
 mkdir -p "$stage/usb/system/bin"
-arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+damage_headers="$WORK/armhf-display-dev"
+if [[ ! -f "$damage_headers/usr/include/X11/extensions/Xdamage.h" || ! -f "$damage_headers/usr/include/X11/extensions/Xfixes.h" ]]; then
+    mkdir -p "$stage/display-dev" "$damage_headers"
+    (cd "$stage/display-dev" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+        -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libxdamage-dev:armhf libxfixes-dev:armhf)
+    for archive in "$stage"/display-dev/*.deb; do dpkg-deb -x "$archive" "$damage_headers"; done
+fi
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -I"$damage_headers/usr/include" \
     -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \
     "$ROOT/tools/app-runner.c" \
     -Wl,-rpath-link,"$SYSROOT/usr/lib/arm-linux-gnueabihf" \
     -Wl,--dynamic-linker=/usb/system/apps/lib/ld-linux-armhf.so.3 \
     -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
     "$SYSROOT/usr/lib/arm-linux-gnueabihf/libX11.so.6" \
-    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libXtst.so.6" \
+    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libXtst.so.6" "$arm_lib/libXdamage.so.1" \
     -o "$stage/init/opt/mixos/bin/app-runner"
 mkdir -p "$apps/opt/mixos-debug" "$stage/usb/config/debug-files"
 arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s \
@@ -197,7 +204,11 @@ python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage
 cp "$ARTIFACTS/mt6592-j36-ultra.dtb" "$stage/release.dtb"
 fdtput -t s "$stage/release.dtb" /usb@11200000 dr_mode peripheral
 cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
-cmdline="mixos.usb=standard maxcpus=1 mixos.smp=mp0"
+# MP1 needs board validation. Keep the established four-core release profile
+# while allowing an eight-core build that onlines MP1 at application launch.
+smp=${J36_APP_SMP:-mp0}
+case "$smp" in mp0|apps) ;; *) echo "J36_APP_SMP must be mp0 or apps" >&2; exit 2;; esac
+cmdline="mixos.usb=standard maxcpus=1 mixos.smp=$smp"
 # Use a sortable, numeric UTC build version for support and retain the content
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
 version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')
