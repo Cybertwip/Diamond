@@ -34,5 +34,6 @@ int j36_pmic_pwrap_write(u32 adr, u32 value);
 /* Sleepable; only MUSB may grant a pre-pull-up probe window.
  * vbus: -1 unavailable, 0 absent, 1 externally powered. */
 int j36_pmic_usb_source(int vbus, bool probe, bool data_session);
+int j36_pmic_usb_charger_present(void);
 
 #endif /* J36_MT6592_PMIC_H */

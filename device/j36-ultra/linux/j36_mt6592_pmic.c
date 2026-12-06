@@ -2669,6 +2669,23 @@ out:
 }
 EXPORT_SYMBOL_GPL(j36_pmic_usb_source);
 
+/* CHRDET is shared with the DC inlet. The gadget uses this cached reading
+ * only to corroborate continued power after a host established a data link. */
+int j36_pmic_usb_charger_present(void)
+{
+	struct j36_pmic *p;
+	int online = -ENODATA;
+
+	if (!mutex_trylock(&j36_source_lock))
+		return -EAGAIN;
+	p = READ_ONCE(j36_pmic_singleton);
+	if (p && j36_drvvbus_level(p) == 0)
+		online = READ_ONCE(p->pub.online);
+	mutex_unlock(&j36_source_lock);
+	return online;
+}
+EXPORT_SYMBOL_GPL(j36_pmic_usb_charger_present);
+
 /* MUSB reports every 100 ms. A stopped or rebound controller cannot
  * identify the connector on a subsequent charger attachment. */
 static bool j36_otg_report_fresh(struct j36_pmic *p)
