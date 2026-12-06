@@ -355,8 +355,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     }
     if (xbox) {
         if (!*render_node && mount("sysfs",ROOT "/sys","sysfs",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
-        if (mount("tmpfs",ROOT "/run","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,"mode=0755,size=128k")<0 ||
-            mkdir(ROOT "/run/udev",0755)<0 || mkdir(ROOT "/run/udev/data",0755)<0) return -1;
+        if (setenv("GILRS_DISABLE_UDEV","1",1)<0) return -1;
     }
     if (debug_app) {
         if (library_fd >= 0) {
@@ -366,8 +365,6 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
                 mount(NULL,ROOT "/tmp/game",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
             close(library_fd);
         }
-
-
         const char *exchange = ROOT "/tmp/bridge-files";
         if (mkdir(exchange, 0755) || bind_path(DEBUG_FILES, exchange, 0) ||
             mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
@@ -442,31 +439,17 @@ static float stick_value(const struct input_absinfo *axis, int value) {
     return 0;
 }
 
-/* gilrs discovers controllers through libudev. Describe only the evdev
- * nodes that the supervisor actually publishes into this private runtime. */
-static void gamepad_property(dev_t device, bool present) {
-    char path[80];
-    snprintf(path,sizeof path,"/run/udev/data/c%u:%u",major(device),minor(device));
-    if (!present) { unlink(path); return; }
-    FILE *file=fopen(path,"w");
-    if (file) {
-        fputs("I:1\nE:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\n",file);
-        fclose(file);
-    }
-}
-
 static void close_input(struct InputDevice *input, int gamepads) {
     if (gamepads >= 0) {
         fchmod(input->fd, 0400);
         unlinkat(gamepads, input->name, 0);
-        gamepad_property(input->host_rdev,false);
     }
     close(input->fd);
 }
 
 /* Only the supervisor retains the host directory across chroot. Games open
  * their own read-only evdev nodes; Browser and media use the X11 translator. */
-static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *inputs, unsigned count) {
+static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct InputDevice *inputs, unsigned count) {
     if (directory < 0) return count;
     for (unsigned i = 0; i < count;) {
         struct stat current;
@@ -502,7 +485,9 @@ static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *
             device.fd = publish_gamepad(gamepads, name, host.st_rdev);
             close(fd);
             if (device.fd < 0) { perror("Publish game controller"); continue; }
-            gamepad_property(host.st_rdev,true);
+            /* gilrs opens evdev O_RDWR for force feedback. Only the built-in
+             * cloud client gets this permission in its private /dev. */
+            if (xbox && fchmod(device.fd,0660)<0) { close_input(&device,gamepads); continue; }
             inputs[count++] = device;
             continue;
         }
@@ -1054,7 +1039,7 @@ int main(int argc,char **argv) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (gamepads < 0) { perror("Game controller directory"); return 1; }
     }
-    unsigned count = refresh_inputs(input_directory, gamepads, inputs, 0);
+    unsigned count = refresh_inputs(input_directory, gamepads, xbox, inputs, 0);
     char executable[1024] = {0};
     int package = -1, program = -1;
     if (library_game) {
@@ -1218,7 +1203,7 @@ int main(int argc,char **argv) {
             next_resolver_check = monotonic_ms() + 1000;
         }
         if (input_frames++ % 15 == 0)
-            count = refresh_inputs(input_directory, gamepads, inputs, count);
+            count = refresh_inputs(input_directory, gamepads, xbox, inputs, count);
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         float dt = (float)(now.tv_sec - previous_time.tv_sec) +
