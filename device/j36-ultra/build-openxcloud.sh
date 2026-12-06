@@ -3,12 +3,23 @@
 set -euo pipefail
 work=$1
 sysroot=$2
-source_dir=$(cd "$(dirname "$0")/../../apps/openxcloud" && pwd)
-cd "$source_dir"
+board=$(cd "$(dirname "$0")" && pwd)
+source_dir="$board/../../apps/openxcloud"
 arch=arm-linux-gnueabihf
 target=armv7-unknown-linux-gnueabihf
 cache="$work/openxcloud-build"
 mkdir -p "$cache/debs"
+# Build the board patch in the cache so native Linux builds also leave the
+# pinned submodule clean. Preserve mtimes on identical inputs for Cargo.
+app=crates/xcloud-app/src/app.rs
+rsync -a --delete --exclude='/.git' --exclude='/target' --exclude="/$app" "$source_dir/" "$cache/source/"
+patched=$(mktemp "$cache/app-rs.XXXXXX")
+trap 'rm -f "$patched"' EXIT
+patch --silent --fuzz=0 -o "$patched" "$source_dir/$app" "$board/openxcloud-gl.patch"
+if ! cmp -s "$patched" "$cache/source/$app"; then
+    install -m 644 "$patched" "$cache/source/$app"
+fi
+cd "$cache/source"
 export PATH="$HOME/.cargo/bin:$PATH"
 toolchain=$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)
 rustup toolchain install "$toolchain" --profile minimal --target "$target"

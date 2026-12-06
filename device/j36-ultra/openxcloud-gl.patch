@@ -1,0 +1,42 @@
+--- a/crates/xcloud-app/src/app.rs
++++ b/crates/xcloud-app/src/app.rs
+@@ -245,12 +245,11 @@
+             app_version: services.app_version.clone(),
+         };
+ 
+-        let gpu = cc
+-            .wgpu_render_state
+-            .as_ref()
+-            .map(|render_state| GpuVideo::new(render_state, &controllers.settings.read()));
++        let gpu = cc.wgpu_render_state.as_ref().and_then(|state| {
++            Self::video_renderer(state, &controllers.settings.read())
++        });
+         if gpu.is_none() {
+-            tracing::warn!(target: LOG, "no wgpu render state; video uses the CPU image path");
++            tracing::warn!(target: LOG, "video uses the CPU image path");
+         }
+ 
+         let mut app = Self::assemble(controllers, Box::new(artwork), store, gpu);
+@@ -383,11 +382,21 @@
+         self.session_events = Some(events);
+     }
+ 
++    // GL adapters can draw egui while exposing no compute-stage storage textures.
++    // Use the existing CPU video path when the conversion pipeline cannot run.
++    fn video_renderer(state: &egui_wgpu::RenderState, settings: &AppSettings) -> Option<GpuVideo> {
++        let limits = state.device.limits();
++        if limits.max_compute_invocations_per_workgroup == 0 || limits.max_storage_textures_per_shader_stage == 0 {
++            return None;
++        }
++        Some(GpuVideo::new(state, settings))
++    }
++
+     /// Attaches the wgpu video path after construction (smoke run).
+     pub fn attach_gpu(&mut self, render_state: &egui_wgpu::RenderState) {
+         let settings = self.controllers.settings.read().clone();
+         self.stream_view
+-            .set_gpu(Some(GpuVideo::new(render_state, &settings)));
++            .set_gpu(Self::video_renderer(render_state, &settings));
+     }
+ 
+     pub fn controllers(&self) -> &Controllers {
