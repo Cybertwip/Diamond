@@ -271,7 +271,7 @@ static void refresh_resolver(int directory, const char *target) {
     close(fd);
     if (!complete || rename(next,target) < 0) unlink(next);
 }
-static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int media_fd, const char *media_path, bool stream) {
+static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int *media_fd, const char *media_path, bool stream) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -386,14 +386,24 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
             if (bind_path(player,target,0) < 0 ||
                 mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL) < 0) return -1;
         }
-        if (media_fd >= 0) {
+        if (*media_fd >= 0) {
             char source[64], target[PATH_MAX];
             if (mkdir(ROOT "/tmp/media",0755)<0) return -1;
-            snprintf(source,sizeof source,"/proc/self/fd/%d",media_fd);
+            snprintf(source,sizeof source,"/proc/self/fd/%d",*media_fd);
             if (snprintf(target,sizeof target,ROOT "%s",media_path) >= (int)sizeof target) { errno=ENAMETOOLONG; return -1; }
-            /* An O_TMPFILE inode has no mountable dentry. The player opens
-             * its own read-only descriptor through this extension-bearing name. */
-            if (symlink(source,target)<0) return -1;
+            struct stat st;
+            if (fstat(*media_fd,&st)<0) return -1;
+            if (st.st_nlink) {
+                /* Pin the selected inode. Every decoder and its audio subprocess can reopen
+                 * this name for independent reads even if they close inherited descriptors. */
+                int placeholder = open(target,O_CREAT|O_EXCL|O_RDONLY|O_CLOEXEC,0444);
+                if (placeholder<0) return -1;
+                close(placeholder);
+                if (bind_path(source,target,0)<0 ||
+                    mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
+                close(*media_fd);
+                *media_fd = -1;
+            } else if (symlink(source,target)<0) return -1; /* Legacy unnamed snapshot. */
         } else if (!stream) {
             if (bind_path("/share",ROOT "/share",0)<0) return -1;
             if (mount(NULL,ROOT "/share",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
@@ -1039,7 +1049,7 @@ int main(int argc,char **argv) {
     }
     int media_fd = -1;
     const char *stream=NULL;
-    char snapshot[PATH_MAX];
+    char snapshot[PATH_MAX] = "";
     if (!browser && !xbox && !debug_app) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
@@ -1088,8 +1098,8 @@ int main(int argc,char **argv) {
     int resolver_directory = (browser || xbox) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, xbox, debug_app, library_fd, media_fd, snapshot,stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
-    if (media_fd >= 0) argv[2] = snapshot;
+    if(enter_runtime(browser, xbox, debug_app, library_fd, &media_fd, snapshot,stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
+    if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app || xbox) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);

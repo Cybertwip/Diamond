@@ -33,7 +33,7 @@ struct video {
     struct SwsContext *scaler;
     double origin, duration, clock;
     SDL_mutex *lock;
-    SDL_atomic_t stop, eof;
+    SDL_atomic_t stop, eof, read_error;
     struct picture queue[FRAME_CAPACITY];
     unsigned head, count, capacity;
     SDL_atomic_t gpu_yuv;
@@ -66,7 +66,12 @@ static int decode_video(void *opaque) {
                 } while (rc>=0 && (pkt->stream_index!=v->track->index ||
                     (resume_key!=AV_NOPTS_VALUE && (!(pkt->flags&AV_PKT_FLAG_KEY) ||
                      (pkt->dts!=AV_NOPTS_VALUE && pkt->dts<resume_key)))) && !interrupted(v));
-                if (rc<0) { avcodec_send_packet(v->codec,NULL); drain=true; continue; }
+                if (rc==AVERROR(EAGAIN) || rc==AVERROR(EINTR)) { SDL_Delay(4); continue; }
+                if (rc<0) {
+                    int error=v->file->pb && v->file->pb->error<0 ? v->file->pb->error : rc;
+                    if (error!=AVERROR_EOF && !interrupted(v)) SDL_AtomicSet(&v->read_error,error);
+                    avcodec_send_packet(v->codec,NULL); drain=true; continue;
+                }
                 if (resume_key!=AV_NOPTS_VALUE) {
                     avcodec_flush_buffers(v->codec);
                     resume_key=AV_NOPTS_VALUE;
@@ -116,7 +121,7 @@ static int decode_video(void *opaque) {
             v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
                 v->width,v->height,screen->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
             if (!v->scaler) break;
-            sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
+            if (sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize)<=0) break;
         }
         AVFrame *next=av_frame_alloc();
         if (!next) break;
@@ -323,6 +328,11 @@ int main(int argc, char **argv) {
         bool audio_tail=false, buffered=false;
         unsigned presented=0;
         while(running && !rerun) {
+            int error=SDL_AtomicGet(&v.read_error);
+            if (error) {
+                fprintf(stderr,"Media: reading input: %s\n",av_err2str(error));
+                rc=1; running=false; break;
+            }
             SDL_Event e;
             while(SDL_PollEvent(&e)) {
                 if(e.type==SDL_QUIT) running=false;

@@ -12,6 +12,5 @@ pub mod game_install;
 pub mod usb;
 pub mod virtua;
 
-pub const WIFI_REQUEST: &str = "/wifi-request";
 pub const USB_HOST_STATUS: &str = "/usb-host-status";
 pub const USB_PC_STATUS: &str = "/usb-pc-status";

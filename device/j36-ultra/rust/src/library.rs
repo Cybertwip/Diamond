@@ -13,11 +13,16 @@ pub fn image_available() -> bool {
         && ["/storage-prepared", "/storage-exported", "/storage-ejected"].iter().any(|p| Path::new(p).exists())
 }
 
-fn removable(path: &Path) -> Option<PathBuf> {
+pub fn removable_root(path: &Path) -> Option<PathBuf> {
     let mut relative = path.strip_prefix("/storage").ok()?.components();
     let Component::Normal(name) = relative.next()? else { return None };
     let volume = Path::new("/storage").join(name);
     if volume == Path::new(layout::DEVICE_CARD) || volume == Path::new("/storage/Library") { return None; }
+    Some(volume)
+}
+
+fn removable(path: &Path) -> Option<PathBuf> {
+    let volume = removable_root(path)?;
     let info = fs::symlink_metadata(&volume).ok()?;
     (info.is_dir() && info.dev() != fs::metadata("/storage").ok()?.dev()).then_some(volume)
 }

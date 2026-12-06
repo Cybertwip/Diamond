@@ -86,6 +86,26 @@ fn mounted_source(target: &str) -> Option<String> {
     })
 }
 
+#[derive(PartialEq, Eq)]
+struct RemovableDisk {
+    path: std::path::PathBuf,
+    sequence: u64,
+}
+
+impl RemovableDisk {
+    fn from_sysfs(path: std::path::PathBuf) -> Option<Self> {
+        let whole = if path.join("partition").exists() { path.parent()? } else { &path };
+        if is_otg_controller_path(whole) && fs::read_to_string(whole.join("device/state"))
+            .is_ok_and(|s| matches!(s.trim(), "offline" | "transport-offline" | "cancel" | "deleted")) {
+            return None;
+        }
+        let sequence = fs::read_to_string(whole.join("diskseq")).ok()?.trim().parse().ok()?;
+        Some(Self { path, sequence })
+    }
+
+    fn on_otg(&self) -> bool { is_otg_controller_path(&self.path) }
+}
+
 fn removable_storage(
     boot_name: Option<String>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -116,9 +136,11 @@ fn removable_storage(
     let mut mirror = None::<std::process::Child>;
     let mut mirror_retry_at = retry_at;
     let mut announced_update = None;
-    let mut mounted = BTreeMap::<String, std::path::PathBuf>::new();
+    let mut mounted = BTreeMap::<String, RemovableDisk>::new();
     let mut missing = BTreeSet::new();
-    let mut rejected = BTreeMap::<String, (std::path::PathBuf, Option<std::time::Instant>)>::new();
+    let mut rejected = BTreeMap::<String, (RemovableDisk, Option<std::time::Instant>)>::new();
+    let mut grounded = false;
+    let mut open_id_since = None;
     let mut cable_conflict = false;
     let mut probing_upstream = active_gadget() == Some("g_mass_storage")
         && gadget_lun().and_then(fs::read_to_string).is_ok_and(|lun| lun.trim().is_empty());
@@ -126,14 +148,22 @@ fn removable_storage(
         let stopping = stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
         // Keep scanning removable SD storage if the local Library mount fails.
-        let (attached, hub_attached) = if stopping { (false,false) } else { usb_attachments() };
+        let host_ready = usb_host_ready();
+        if !boot_from_otg && !stopping && host_ready {
+            match fs::read_to_string(USB_HOST_ID).ok().as_deref().map(str::trim) {
+                Some("1") => { grounded = true; open_id_since = None; }
+                Some("0") if grounded => { open_id_since.get_or_insert_with(std::time::Instant::now); }
+                _ => open_id_since = None,
+            }
+        } else if !host_ready { grounded = false; open_id_since = None; }
+        let adapter_removed = open_id_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(500));
+        let (attached, hub_attached) = if stopping || adapter_removed { (false,false) } else { usb_attachments() };
         let gadget = active_gadget();
         let unbound_reader = gadget == Some("g_mass_storage") && unbound_otg_gadget().is_some();
         if !stopping && Path::new("/usb-hardware-ready").exists()
             && !Path::new("/storage-cancel").exists() && (gadget.is_none() || probing_upstream || unbound_reader) {
 
-            let usb_mounted = mounted.values().any(|path| is_otg_controller_path(path));
-            let host_ready = usb_host_ready();
+            let usb_mounted = mounted.values().any(RemovableDisk::on_otg);
             if !boot_from_otg && !attached && !usb_mounted && host_ready {
                 let external = fs::read_to_string(USB_EXTERNAL_VBUS).unwrap_or_default();
                 let id = fs::read_to_string(USB_HOST_ID).unwrap_or_default();
@@ -207,7 +237,8 @@ fn removable_storage(
                         fs::read_dir(&path).ok()?.flatten().any(|p| p.path().join("partition").exists()) {
                         return None;
                     }
-                    Some((entry.file_name().into_string().ok()?, physical))
+                    if adapter_removed && is_otg_controller_path(&physical) { return None; }
+                    Some((entry.file_name().into_string().ok()?, RemovableDisk::from_sysfs(physical)?))
                 }).collect(),
             Err(_) => {
                 if stopping && mounted.is_empty() { break; }
@@ -216,7 +247,7 @@ fn removable_storage(
             }
         };
         mounted.retain(|name, identity| {
-            let present = devices.get(name) == Some(identity) || identity.exists();
+            let present = devices.get(name) == Some(identity);
             if present { missing.remove(name); }
             // Confirm removal across two scans. A transient sysfs lookup
             // failure must not detach a live mount during a file transfer.
@@ -260,9 +291,9 @@ fn removable_storage(
             let source = CString::new(format!("/dev/{name}")).unwrap();
             let destination = CString::new(target.to_string_lossy().as_bytes()).unwrap();
             // ext4 must not replay its journal on an external read-only mount.
-            if is_otg_controller_path(&identity) {
+            if identity.on_otg() {
                 // The request queue belongs to the whole disk rather than its partition.
-                let disk=if identity.join("partition").exists() { identity.parent() } else { Some(identity.as_path()) };
+                let disk=if identity.path.join("partition").exists() { identity.path.parent() } else { Some(identity.path.as_path()) };
                 if let Some(disk)=disk { let _ = fs::write(disk.join("queue/read_ahead_kb"),"1024"); }
             }
             let kind = ["vfat", "exfat", "ntfs3", "ext4"].into_iter().find(|kind| {
@@ -283,7 +314,7 @@ fn removable_storage(
                 if let Err(error) = mount_fs(&source, &target.to_string_lossy(), kind, MEDIA_MOUNT_FLAGS | MS_REMOUNT | 8) {
                     eprintln!("MixOS: {name} remains read-only: {error}");
                 }
-                let label = volume_label(&source).unwrap_or_else(|| if is_otg_controller_path(&identity) { "USB drive" } else { "SD card" }.into());
+                let label = volume_label(&source).unwrap_or_else(|| if identity.on_otg() { "USB drive" } else { "SD card" }.into());
                 let labels = Path::new(layout::VOLUME_LABELS);
                 let _ = fs::create_dir_all(labels).and_then(|_| fs::write(labels.join(&name), label));
                 eprintln!("MixOS: mounted removable storage {name}");
@@ -299,7 +330,7 @@ fn removable_storage(
             }
         }
         if !recovery && !stopping {
-            let bundle = mounted.iter().filter(|(_, disk)| is_otg_controller_path(disk))
+            let bundle = mounted.iter().filter(|(_, disk)| disk.on_otg())
                 .map(|(name,_)| root.join(name).join("update.ctw"))
                 .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
             let identity = bundle.as_ref().and_then(|p| {
@@ -318,11 +349,11 @@ fn removable_storage(
                 }
             }
         }
-        let storage_attached = mounted.values().any(|path| is_otg_controller_path(path));
+        let storage_attached = mounted.values().any(RemovableDisk::on_otg);
         let connected = attached || storage_attached;
         saw_attachment |= connected;
         let status = if cable_conflict && !connected { "CHECK USB ADAPTER" } else if storage_attached { "USB STORAGE READY" }
-            else if attached && rejected.values().any(|(path, _)| is_otg_controller_path(path)) { "USB STORAGE UNAVAILABLE" }
+            else if attached && rejected.values().any(|(disk, _)| disk.on_otg()) { "USB STORAGE UNAVAILABLE" }
             else if hub_attached { "USB HUB CONNECTED" }
             else if connected { "USB CONNECTED" }
             else if saw_attachment { "USB DISCONNECTED" }
@@ -2385,7 +2416,7 @@ fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
             if app_gpu { let _=fs::remove_file("/app-gpu-request"); }
         }
         if wifi_enabled && std::time::Instant::now()>=wifi_retry &&
-            Path::new(mixos_j36::WIFI_REQUEST).exists() && !Path::new("/sys/class/net/wlan0").exists() {
+            Path::new("/usb/system/wifi-modules").is_dir() && !Path::new("/sys/class/net/wlan0").exists() {
             wifi_retry=std::time::Instant::now()+Duration::from_secs(5);
             if let Err(error)=load_modules("/usb/system/wifi-modules",false) {
                 eprintln!("MixOS: Wi-Fi modules: {error}");
@@ -2880,7 +2911,7 @@ fn main() {
         // with the old, automatically installed GPU enable file.
         let gpu_requested = !recovery && boot_option("mixos.gpu=on") && !boot_option("mixos.gpu=off");
         let wifi_enabled = !recovery && !boot_option("mixos.wifi=off");
-        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, layout::DEBUG_RECONNECT, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::WIFI_REQUEST, mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
+        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, layout::DEBUG_RECONNECT, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
             if marker == layout::MODE_REQUEST && flash_started && matches!(media, "SD" | "eMMC") { continue; }
             if (marker == "/storage-exported" && live_export) || (marker == "/storage-local" && local_share.is_some()) { continue; }
             let _ = fs::remove_file(marker);

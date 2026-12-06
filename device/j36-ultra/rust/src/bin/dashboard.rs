@@ -504,6 +504,7 @@ struct FileBrowser {
     root: PathBuf,
     directory: PathBuf,
     parents: Vec<PathBuf>,
+    volume_mount: Option<(PathBuf, u64)>,
     entries: BrowserEntries,
     volume_labels: std::collections::HashMap<PathBuf,String>,
     selected: usize,
@@ -522,7 +523,7 @@ impl FileBrowser {
     fn at(root: &str) -> Self {
         let media = root == library::MEDIA;
         let root = PathBuf::from(root);
-        Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), root, entries: Vec::new(), selected: 0,
+        Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), volume_mount: None, root, entries: Vec::new(), selected: 0,
             volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None }
     }
     fn set_visibility(&mut self, show_hidden: bool) {
@@ -533,6 +534,28 @@ impl FileBrowser {
         }
     }
     fn refresh(&mut self) {
+        // The kernel mount ID changes even when a replacement stick gets the same sdX name.
+        // Reading mountinfo also works while outstanding file I/O is unwinding on unplug.
+        if let Some(volume) = library::removable_root(&self.directory) {
+            if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
+                let id = mounts.lines().find_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let id = fields.next()?.parse::<u64>().ok()?;
+                    (Path::new(fields.nth(3)?) == volume).then_some(id)
+                });
+                if id.is_none() || self.volume_mount.as_ref().is_some_and(|(old, n)| old == &volume && Some(*n) != id) {
+                    self.directory = self.root.clone();
+                    self.parents.clear();
+                    self.entries.clear();
+                    self.preferred = None;
+                    self.selected = 0;
+                    self.clipboard = None;
+                    self.menu = None;
+                    self.scan = None;
+                    self.volume_mount = None;
+                } else { self.volume_mount = id.map(|id| (volume, id)); }
+            }
+        } else { self.volume_mount = None; }
         if self.scan.is_some() || self.menu.is_some() { return; }
         let directory = self.directory.clone();
         let path = directory.clone();
@@ -2225,7 +2248,6 @@ fn main() -> io::Result<()> {
     let mut language_picker = settings.language.is_none();
     let mut initial_settings = false;
     let mut wifi = wifi::Wifi::new();
-    wifi.request();
     let mut status = wifi::Status::default();
     let mut settings_open = false;
     let mut home = true;
@@ -3496,7 +3518,6 @@ fn main() -> io::Result<()> {
                             if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
-                                wifi.request();
                                 let _=fs::write("/app-gpu-request","1");
                                 screen.retire_gpu();
                                 browser_start_retried = false;

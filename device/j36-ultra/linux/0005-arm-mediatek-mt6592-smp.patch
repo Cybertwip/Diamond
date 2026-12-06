@@ -30,13 +30,13 @@ layout. MP1 has separate SPM domains for the cluster, four cores and debug
 block. Prepare MP0 coherency at boot, and power MP1 domains only when Linux
 actually starts the corresponding secondary CPU. The power and retention
 register sequences retain their bounded polls. Enable MP1 coherency before
-releasing its first CPU. Keep the helpers available after kernel init so
+releasing its first CPU. Use the MT6592 secondary ROM entry to enable DVM
+and verify coherency on the arriving cluster before enabling the MMU. Keep the helpers available after kernel init so
 Linux can online CPUs after the board PMIC is initialized.
 
 Signed-off-by: MixOS J36 Ultra bring-up
 ---
 diff --git a/arch/arm/mach-mediatek/platsmp.c b/arch/arm/mach-mediatek/platsmp.c
-index 16a4ee6c9..6932619db 100644
 --- a/arch/arm/mach-mediatek/platsmp.c
 +++ b/arch/arm/mach-mediatek/platsmp.c
 @@ -6,6 +6,8 @@
@@ -48,7 +48,7 @@ index 16a4ee6c9..6932619db 100644
  #include <linux/io.h>
  #include <linux/memblock.h>
  #include <linux/of.h>
-@@ -41,6 +43,37 @@ static const struct mtk_smp_boot_info mtk_mt7623_boot = {
+@@ -41,6 +43,37 @@
  	{ 0x38, 0x3c, 0x40 },
  };
  
@@ -86,7 +86,7 @@ index 16a4ee6c9..6932619db 100644
  static const struct of_device_id mtk_tz_smp_boot_infos[] __initconst = {
  	{ .compatible   = "mediatek,mt8135", .data = &mtk_mt8135_tz_boot },
  	{ .compatible   = "mediatek,mt8127", .data = &mtk_mt8135_tz_boot },
-@@ -50,6 +83,7 @@ static const struct of_device_id mtk_tz_smp_boot_infos[] __initconst = {
+@@ -50,10 +83,13 @@
  
  static const struct of_device_id mtk_smp_boot_infos[] __initconst = {
  	{ .compatible   = "mediatek,mt6589", .data = &mtk_mt6589_boot },
@@ -94,7 +94,24 @@ index 16a4ee6c9..6932619db 100644
  	{ .compatible   = "mediatek,mt7623", .data = &mtk_mt7623_boot },
  	{ .compatible   = "mediatek,mt7629", .data = &mtk_mt7623_boot },
  	{},
-@@ -141,3 +175,287 @@ static const struct smp_operations mt6589_smp_ops __initconst = {
+ };
++
++extern void mt6592_secondary_startup(void);
+ 
+ static void __iomem *mtk_smp_base;
+ static const struct mtk_smp_boot_info *mtk_smp_info;
+@@ -116,8 +152,8 @@
+ 	 * write the address of slave startup address into the system-wide
+ 	 * jump register
+ 	 */
+-	writel_relaxed(__pa_symbol(secondary_startup_arm),
+-			mtk_smp_base + mtk_smp_info->jump_reg);
++	writel(mtk_smp_info == &mtk_mt6592_boot ? __pa_symbol(mt6592_secondary_startup) :
++	       __pa_symbol(secondary_startup_arm), mtk_smp_base + mtk_smp_info->jump_reg);
+ }
+ 
+ static void __init mtk_tz_smp_prepare_cpus(unsigned int max_cpus)
+@@ -141,3 +177,307 @@
  	.smp_boot_secondary = mtk_boot_secondary,
  };
  CPU_METHOD_OF_DECLARE(mt6589_smp, "mediatek,mt6589-smp", &mt6589_smp_ops);
@@ -288,12 +305,18 @@ index 16a4ee6c9..6932619db 100644
 +static int mt6592_snoop_on(void __iomem *mcucfg, u32 axi_config,
 +				  void __iomem *cci, u32 snoop_ctrl)
 +{
-+	mt6592_rmw(mcucfg, axi_config, 0, MT6592_ACINACTM);
-+	mt6592_rmw(cci, snoop_ctrl,
-+		   MT6592_CCI400_SNOOP_REQ | MT6592_CCI400_DVM_MSG_REQ, 0);
++	const u32 enable = MT6592_CCI400_SNOOP_REQ | MT6592_CCI400_DVM_MSG_REQ;
++	int ret;
 +
-+	return mt6592_poll(cci, MT6592_CCI400_STATUS,
-+			   MT6592_CCI400_CHANGE_PENDING, 0, "the CCI-400");
++	mt6592_rmw(mcucfg, axi_config, 0, MT6592_ACINACTM);
++	if (readl(mcucfg + axi_config) & MT6592_ACINACTM)
++		return -EIO;
++	writel(readl(cci + snoop_ctrl) | enable, cci + snoop_ctrl);
++	ret = mt6592_poll(cci, MT6592_CCI400_STATUS,
++			  MT6592_CCI400_CHANGE_PENDING, 0, "the CCI-400");
++	if (ret)
++		return ret;
++	return (readl(cci + snoop_ctrl) & enable) == enable ? 0 : -EIO;
 +}
 +
 +static bool mt6592_mp0_ready;
@@ -302,6 +325,20 @@ index 16a4ee6c9..6932619db 100644
 +static void __init mt6592_smp_prepare_cpus(unsigned int max_cpus)
 +{
 +	void __iomem *mcucfg, *cci;
++	u32 actlr;
++
++	/* The ROM can hand off CPU0 with broadcast TLB maintenance disabled.
++	 * Generic Cortex-A7 startup sets SMP but preserves the DDVM bit. */
++	asm volatile("mrc p15, 0, %0, c1, c0, 1" : "=r" (actlr));
++	actlr &= ~BIT(15);
++	dsb(sy);
++	asm volatile("mcr p15, 0, %0, c1, c0, 1" :: "r" (actlr) : "memory");
++	isb();
++	asm volatile("mrc p15, 0, %0, c1, c0, 1" : "=r" (actlr));
++	if ((actlr & (BIT(15) | BIT(6))) != BIT(6)) {
++		pr_err("mt6592-smp: boot CPU cannot participate in DVM (ACTLR=%#x)\n", actlr);
++		return;
++	}
 +
 +	__mtk_smp_prepare_cpus(max_cpus, 0);
 +	if (!mtk_smp_base)
@@ -382,3 +419,11 @@ index 16a4ee6c9..6932619db 100644
 +	.smp_boot_secondary = mt6592_boot_secondary,
 +};
 +CPU_METHOD_OF_DECLARE(mt6592_smp, "mediatek,mt6592-smp", &mt6592_smp_ops);
+diff --git a/arch/arm/mach-mediatek/Makefile b/arch/arm/mach-mediatek/Makefile
+--- a/arch/arm/mach-mediatek/Makefile
++++ b/arch/arm/mach-mediatek/Makefile
+@@ -1,3 +1,3 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-obj-$(CONFIG_SMP)	+= platsmp.o
++obj-$(CONFIG_SMP)	+= platsmp.o mt6592-secondary.o
+ obj-y			+= mediatek.o
