@@ -96,34 +96,29 @@ static int decode_video(void *opaque) {
         }
         // Converting pictures between 30 Hz presentation slots consumes time
         // needed for reference-frame decode on a 60 Hz source.
-        if (pts<clock-.10 && last>=0 && pts-last<.25) continue;
         if (pts-last<1./30-.002 && pts>=last && pts>=clock-.04) continue;
         SDL_LockMutex(v->lock);
         while (v->count == v->capacity && !interrupted(v))
             SDL_CondWait(v->space,v->lock);
         SDL_UnlockMutex(v->lock);
         if (interrupted(v)) break;
-        AVFrame *next;
-        if (SDL_AtomicGet(&v->gpu_yuv) && in->format==AV_PIX_FMT_YUV420P &&
-            in->linesize[0]>0 && in->linesize[1]>0 && in->linesize[2]>0 &&
-            in->width==v->codec->width && in->height==v->codec->height) {
-            next=av_frame_clone(in);
-            if (!next) break;
-        } else {
-            screen->format=v->format;
-            screen->width=v->width;
-            screen->height=v->height;
-            if (av_frame_get_buffer(screen,32)<0) break;
-            if (!scale_scanout(in,screen)) {
-                v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
-                    v->width,v->height,v->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
-                if (!v->scaler) break;
-                sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
-            }
-            next=av_frame_alloc();
-            if (!next) break;
-            av_frame_move_ref(next,screen);
+        bool yuv=SDL_AtomicGet(&v->gpu_yuv) && in->format==AV_PIX_FMT_YUV420P &&
+            in->colorspace!=AVCOL_SPC_BT2020_NCL && in->colorspace!=AVCOL_SPC_BT2020_CL;
+        screen->format=yuv ? AV_PIX_FMT_YUV420P : v->format;
+        screen->width=v->width;
+        screen->height=v->height;
+        screen->colorspace=in->colorspace;
+        screen->color_range=in->color_range;
+        if (av_frame_get_buffer(screen,32)<0) break;
+        if (!(yuv ? reduce_yuv(in,screen) : scale_scanout(in,screen))) {
+            v->scaler=sws_getCachedContext(v->scaler,in->width,in->height,in->format,
+                v->width,v->height,screen->format,SWS_FAST_BILINEAR,NULL,NULL,NULL);
+            if (!v->scaler) break;
+            sws_scale(v->scaler,(const uint8_t*const*)in->data,in->linesize,0,in->height,screen->data,screen->linesize);
         }
+        AVFrame *next=av_frame_alloc();
+        if (!next) break;
+        av_frame_move_ref(next,screen);
         SDL_LockMutex(v->lock);
         v->queue[(v->head+v->count)%FRAME_CAPACITY]=(struct picture){next,pts};
         v->count++;
@@ -232,7 +227,7 @@ int main(int argc, char **argv) {
     v.track=v.file->streams[stream];
     v.codec=avcodec_alloc_context3(decoder);
     if(!v.codec || avcodec_parameters_to_context(v.codec,v.track->codecpar)<0) return fallback(argv);
-    v.codec->thread_count=FFMIN(8,FFMAX(1,av_cpu_count()-1));v.codec->flags2|=AV_CODEC_FLAG2_FAST;
+    v.codec->thread_count=FFMIN(8,FFMAX(1,av_cpu_count()));v.codec->flags2|=AV_CODEC_FLAG2_FAST;
     AVRational rate=av_guess_frame_rate(v.file,v.track,NULL);
     if (v.codec->width>=1280 && rate.num>0 && av_q2d(rate)>35)
         v.codec->skip_frame=AVDISCARD_NONREF;
@@ -261,12 +256,11 @@ int main(int argc, char **argv) {
     if (getenv("MIXOS_MEDIA_GL")) {
         renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
         if (renderer) {
-            yuv=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.codec->width,v.codec->height);
+            yuv=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
             rgb=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
             if (!rgb || !yuv) {
                 SDL_DestroyRenderer(renderer); renderer=NULL; yuv=NULL; rgb=NULL;
             } else {
-                v.capacity=FFMIN(FRAME_CAPACITY,FFMAX(2,16LL*1024*1024/(v.codec->width*(int64_t)v.codec->height*3/2+1)));
                 SDL_AtomicSet(&v.gpu_yuv,1);
                 fprintf(stderr,"Media: using GL video presentation (%u queued frames)\n",v.capacity);
             }

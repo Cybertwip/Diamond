@@ -15,6 +15,9 @@ rustup toolchain install "$toolchain" --profile minimal --target "$target"
 if ! command -v clang >/dev/null || ! ldconfig -p | grep 'libclang-.*\.so' >/dev/null; then
     sudo apt-get install -y clang libclang-dev cmake
 fi
+# Kernel builds prepend compiler-cache wrappers to PATH. Bindgen needs the
+# real clang binary to locate its builtin headers.
+export CLANG_PATH="${CLANG_PATH:-/usr/bin/clang}"
 # Use an independent sysroot so desktop build dependencies never enter the boot image.
 dev="$cache/arm-dev"
 if [[ ! -f "$dev/.ready" || ! -f "$dev/usr/include/vulkan/vulkan.h" ]]; then
