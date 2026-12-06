@@ -1128,13 +1128,25 @@ fn usb_bit(path: &str) -> Option<bool> {
     }
 }
 
+struct GadgetRebind {
+    deadline: std::time::Instant,
+    saw_link_down: bool,
+}
+
+impl GadgetRebind {
+    fn waiting(&mut self, now: std::time::Instant, link: bool) -> bool {
+        self.saw_link_down |= !link;
+        now < self.deadline && !(self.saw_link_down && link)
+    }
+}
+
 struct PoweredCable {
     charge_fallback: bool,
     disconnects: Option<u32>,
     attached: bool,
     candidate: Option<(bool,std::time::Instant)>,
     next: std::time::Instant,
-    rebind_until: Option<std::time::Instant>,
+    rebind: Option<GadgetRebind>,
 }
 impl PoweredCable {
     // Replacing the empty reader with a composite serial/disk gadget briefly
@@ -1142,12 +1154,14 @@ impl PoweredCable {
     fn changing_descriptors(&mut self) {
         if self.attached {
             self.candidate = None;
-            self.disconnects = None;
-            self.rebind_until = Some(std::time::Instant::now() + Duration::from_secs(3));
+            self.rebind = Some(GadgetRebind {
+                deadline: std::time::Instant::now() + Duration::from_secs(3),
+                saw_link_down: false,
+            });
         }
     }
     fn new() -> Self {
-        Self { disconnects:None, charge_fallback:false, attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now(), rebind_until:None }
+        Self { disconnects:None, charge_fallback:false, attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now(), rebind:None }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
         let Some(sample)=sample else { self.candidate=None; return None; };
@@ -1181,16 +1195,17 @@ impl PoweredCable {
 
         // Only physical disconnect interrupts increment the kernel counter.
         // Descriptor changes and bus resets can also drop the logical link.
-        let unplugged = self.attached && self.disconnects.zip(count).is_some_and(|(a,b)| a != b);
+        // Reloading the controller resets its counter to zero.
+        let unplugged = self.attached && self.disconnects.zip(count).is_some_and(|(old,new)| new > old);
         if count.is_some() { self.disconnects = count; }
         let correlated = if self.attached && self.charge_fallback { charger } else { None };
         let sample = upstream_power(host_id, sourcing, port, link, correlated);
-        if let Some(until) = self.rebind_until {
-            if now < until && host_id != Some(true) && sourcing != Some(true) &&
+        if let Some(rebind) = &mut self.rebind {
+            if rebind.waiting(now, link) && !unplugged && host_id != Some(true) && sourcing != Some(true) &&
                 !(correlated == Some(false) && !link && port != Some(true)) {
                 return None;
             }
-            self.rebind_until = None;
+            self.rebind = None;
         }
         let edge = if unplugged && port != Some(true) {
             self.attached = false;
@@ -1234,7 +1249,11 @@ fn usb_attachment_needs_stable_known_samples_on_both_edges() {
     assert_eq!(upstream_power(Some(false), Some(false), Some(true), false, None), Some(true));
     assert_eq!(upstream_power(Some(false), None, Some(true), true, None), None);
     let t=std::time::Instant::now();
-    let mut cable=PoweredCable {disconnects:None,charge_fallback:false,attached:false,candidate:None,next:t,rebind_until:None};
+    let mut rebind=GadgetRebind {deadline:t+Duration::from_secs(3),saw_link_down:false};
+    assert!(rebind.waiting(t,true));
+    assert!(rebind.waiting(t+Duration::from_millis(100),false));
+    assert!(!rebind.waiting(t+Duration::from_millis(200),true));
+    let mut cable=PoweredCable {disconnects:None,charge_fallback:false,attached:false,candidate:None,next:t,rebind:None};
     for (ms,sample,event) in [(0,Some(true),None),(400,None,None),(800,Some(true),None),
         (1400,Some(true),Some(true)),(2600,Some(true),None),(2800,Some(false),None),
         (3000,Some(true),None),(3300,Some(false),None),(3900,Some(false),Some(false)),
