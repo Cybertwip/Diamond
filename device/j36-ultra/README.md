@@ -230,7 +230,7 @@ build dependencies and the small runtime ELF closure. Its root filesystem is
 never copied to the media image. Kernel-only builds do not require
 these Mesa dependencies.
 
-The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes only the LK and boot image in `build/package/j36-ultra/` and the media image in `build/package/mixos/`. The J36 has two four-core clusters. Release firmware uses the first cluster. Diagnostic builds with `mixos.smp=staged` can also bring up the second cluster. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
+The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes only the LK and boot image in `build/package/j36-ultra/` and the media image in `build/package/mixos/`. The J36 has two four-core clusters. Release firmware starts both clusters in sequence once PMIC telemetry permits. `J36_APP_SMP=mp0` selects a four-core diagnostic build. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
 
 ## Deployment
 
@@ -367,7 +367,7 @@ Connect the OTG port to a computer with a data cable and highlight **Gamepad** i
 
 Use **Standard mode** when the handheld is hosting a hub. Storage reports the hub as soon as it enumerates and lists mounted downstream drives. Linux handles compatible controllers on the downstream ports. HDMI mirroring through a USB graphics adapter requires a chipset supported by the bundled Linux `udl` driver. USB-C hubs that route DisplayPort Alt Mode require a DisplayPort source in the handheld hardware.
 
-The SD installation uses compressed RAM swap first and reserves up to 512 MiB of private ext4 space for lower-priority disk swap when capacity permits. **Settings → Device Info** shows total and free swap. The swapfile resides on the system card outside the exported VIRTUA volume.
+Compressed RAM swap has priority 100. Disk swap has priority 10 and uses verified internal userdata, leaving 256 MiB free when allocated. **Settings → Device Info** shows total and free swap.
 
 ### Settings and clock
 

@@ -1,8 +1,6 @@
 # MVIIFlash firmware payload
 
-Copied from the existing Power Engine Release build for ARMv7 MediaTek J36 Ultra, dated August 17, 2026. Its original license terms apply. It has not been hardware-tested in this migration.
-
-SHA-256: `233de28ca0ae90721727f6c1011010a185c230b07589c106c9cdc1bb667a2356`
+The bundled MVIIFlash.bin is built from the J36 source below. It requests the fastest supported SDR bus profile implemented by the board driver (8-bit, up to 50 MHz), checks invariant EXT_CSD fields over the negotiated bus and falls back to legacy timing if negotiation fails. Actual end-to-end write speed also depends on the card and USB transport.
 
 The minimal source closure (26 files including the linker script) is now
 vendored at `MVII/flash/`. Original source hashes and licensing are recorded
@@ -17,10 +15,6 @@ make firmware
 make firmware-check
 ```
 
-The local build produces `build/stage/mvii-flash/MVIIFlash.bin` (23,960 bytes in
-the verified Clang 22.1.4 build). Its source regression passes and the
-linker enforces the 128 KiB SRAM budget. The bundled 43,432-byte release
-payload remains the default because its exact source revision is unknown
-and the rebuilt payload has yet to be validated against hardware.
+The local build produces `build/stage/mvii-flash/MVIIFlash.bin`. The linker enforces the 128 KiB SRAM budget.
 
 Use `-mtk-feed-payload tools/boot/MVIIFlash.bin` from the MixOS repository root when the MTK feed backend is appropriate.

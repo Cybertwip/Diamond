@@ -29,20 +29,36 @@ Release images are published under `build/package/`:
 | --- | --- |
 | `j36-ultra/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
 | `j36-ultra/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
+| `mixos/mixos-apps.img` | Internal apps runtime for the stock 1,200 MiB ANDROID partition |
 | `mixos/mixos-usb.img` | ext4 SD image with animated dashboard, audio cues, Wi-Fi and Lima GLES2 |
 
-Kernel components and `SHA256SUMS` remain in `build/stage/j36-ultra/artifacts/`, and optional LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing all three images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
+Kernel components and `SHA256SUMS` remain in `build/stage/j36-ultra/artifacts/`, and optional LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing the images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
 
-The single release media image contains the minimal ARMhf networking and Lima graphics runtimes, plus original dashboard audio cues. The native ext4 filesystem organizes executables in `system/bin/`, graphics in `system/gpu/`, audio in `system/assets/audio/`, settings in `config/`, the private FAT32 backing image in `storage/`, and games in `games/`. Only the separate FAT32 image is exported over USB. Previously generated diagnostic images are archived under `build/stage/legacy-j36-ultra.*`.
+Both runtime images contain the minimal ARMhf networking and Lima graphics runtimes, plus original dashboard audio cues. The native ext4 filesystem organizes executables in `system/bin/`, graphics in `system/gpu/`, audio in `system/assets/audio/`, settings in `config/`, the private FAT32 backing image in `storage/`, and games in `games/`. Only the separate FAT32 image is exported over USB. Previously generated diagnostic images are archived under `build/stage/legacy-j36-ultra.*`.
 Raw USB disks expand automatically after the first dashboard frame. On microSD, expansion is deferred until the first PC transfer session that needs a new share, so Standard mode starts without large storage writes. Expansion runs in 256 MiB steps, records progress and resumes from the actual filesystem size after an interruption. Existing completed shares bypass expansion. Failed attempts can be retried explicitly.
 The dashboard opens to Home in both USB modes, with animated focus, page transitions and controller-navigable Games, Media, Browser, Storage and Settings icon menus (Wi-Fi is under Settings), with rotating 3D home icons, a game file browser, a compact status bar and CPU or Mali GLES2 rendering. On first use (or after losing the clock), date/time setup in UTC is required before entering the menus or launching a game. Text entry for secure Wi-Fi automatically opens a QWERTY keyboard with Shift, numbers, symbols, space and delete. Audio output supports automatic routing when Linux exposes a headphone insertion switch. The J36 input driver accepts an optional `j36,headphone-detect-pad` property on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. It debounces the already configured input without driving it. The actual J36 jack wiring is pending verification; manual speaker/headphone selection remains available. Input is read from nonblocking evdev descriptors; settings, audio, power polling and media discovery run in independent workers. Add
 executable, statically linked ARMv7 Linux games to the public USB share's `games/` directory.
 Select with the D-pad, launch with A or Start, and return to the library when
 the game exits.
 
+## Internal apps installation
+
+Flash the matching `j36-ultra/boot.img` and `mixos/mixos-apps.img` from one build. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run the following from the repository root after `make tools`.
+
+```sh
+build/package/tools/mvii-flash -backend mtk-serial -device auto \
+  -image build/package/mixos/mixos-apps.img \
+  -mtk-feed-payload tools/boot/MVIIFlash.bin -mtk-feed-part user \
+  -mtk-feed-reuse=false -raw-length minimal -mtk-feed-reboot=false
+```
+
+The flasher verifies the live MBR and Android slot in EBR1 before writing. For an interrupted apps write, add `-mtk-feed-resume` to compare ranges and verify repaired ranges. The complete apps filesystem occupies the 1,200 MiB slot at `0x05000000`. The matching boot firmware loads apps from eMMC even with the card removed. A FAT32 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
+
+Linux uses compressed RAM first, then a private swapfile on the verified userdata filesystem. It leaves 256 MiB free at allocation and caps disk swap at 3 GiB. The physical stock layout generally permits substantially less. The normal release brings both CPU clusters online after power telemetry is ready. `mixos-debug status` reports the kernel’s present and online CPU lists.
+
 ## USB connection to macOS or Windows
 
-MixOS keeps its native ext4 filesystem private. Fresh installations boot into Standard mode. Select PC in Settings > Storage Mode to prepare and export the public FAT32 disk image, `storage/share.img`. The Storage card reports CONNECTED when the PC configures the USB gadget. The export stays available across cable reconnections. Standard mounts the public Library locally and detects drives connected through an OTG host adapter. The Library contains `games/`, `media/` and `downloads/`. See the [PC transfer instructions](device/j36-ultra/README.md#pc-transfer-mode).
+MixOS keeps its native ext4 filesystem private. Fresh installations boot into Standard mode. Select PC Mode in the powered USB attachment dialog to export the public library. The Storage card reports CONNECTED when the PC configures the USB gadget. Unplugging returns the device to Standard mode. Reconnecting opens a new selection dialog. Standard mounts the public Library locally and detects drives connected through an OTG host adapter. The Library contains `games/`, `media/` and `downloads/`. See the [PC transfer instructions](device/j36-ultra/README.md#pc-transfer-mode).
 
 Tap Power to blank the screen and pause the game. Tap Power again to resume. Hold Power for one second to open the shutdown, reboot and suspend menu. Hardware suspend-to-RAM and PC charging/enumeration require device testing.
 

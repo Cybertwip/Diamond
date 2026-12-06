@@ -2310,8 +2310,9 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 	if sparse {
 		feedFlags |= mtkFeedFlagSparseStream
 	}
-	if cfg.mtkFeedResume && (sparse || feedFlags != 0 || emmcPart != mtkLegacyEMMCPartUser || !isJ36BootSlotImagePath(cfg, image) || targetOffset != j36UltraScatterBootImageOffset) {
-		return errors.New("-mtk-feed-resume requires a raw J36 Ultra BOOTIMG write with -mtk-feed-reboot=false and no extra feed flags")
+	resumable := isJ36BootSlotImagePath(cfg, image) && targetOffset == j36UltraScatterBootImageOffset || isMixOSAppsImage(image) && targetOffset == j36AppsStart
+	if cfg.mtkFeedResume && (sparse || feedFlags != 0 || emmcPart != mtkLegacyEMMCPartUser || !resumable) {
+		return errors.New("-mtk-feed-resume requires a raw J36 Ultra BOOTIMG or ANDROID apps write with -mtk-feed-reboot=false and no extra feed flags")
 	}
 	if emmcPart == mtkLegacyEMMCPartUser {
 		if err := validateMTKFeedOffsetAgainstScatter(image, targetOffset, transferLength); err != nil {

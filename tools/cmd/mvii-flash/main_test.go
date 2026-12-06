@@ -1471,3 +1471,20 @@ func TestBootStatusMarkerSeparatesDisplayDiagFromStage1(t *testing.T) {
 		})
 	}
 }
+
+func TestAppsFlashConfinedToAndroidUserSlot(t *testing.T) {
+	image := "mixos-apps.img"
+	off, auto, err := mtkFeedTargetOffset(config{}, image, mtkLegacyEMMCPartUser)
+	if err != nil || !auto || off != 0x5000000 {
+		t.Fatalf("unexpected apps slot %#x, %v, %v", off, auto, err)
+	}
+	if _, _, err = mtkFeedTargetOffset(config{rawOffset: "0x1f40000"}, image, mtkLegacyEMMCPartUser); err == nil {
+		t.Fatal("accepted BOOTIMG offset")
+	}
+	if _, _, err = mtkFeedTargetOffset(config{}, image, 1); err == nil {
+		t.Fatal("accepted hardware boot partition")
+	}
+	if err = validateJ36StockScatterFeedTarget(config{}, image, off, j36AppsSize+512); err == nil {
+		t.Fatal("accepted image overlapping CACHE")
+	}
+}
