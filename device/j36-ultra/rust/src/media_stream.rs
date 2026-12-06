@@ -2,7 +2,7 @@
 use mixos_j36::{layout, library, virtua};
 use std::{
     fs::File, io::{self, BufRead, BufReader, Read, Write}, net::{TcpListener,TcpStream,UdpSocket},
-    os::{fd::AsRawFd,unix::{fs::FileExt,process::CommandExt}}, path::Path, process::Command,
+    os::{fd::AsRawFd,unix::{fs::{FileExt,MetadataExt},process::CommandExt}}, path::Path, process::Command,
     sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}}, thread, time::Duration,
 };
 
@@ -148,6 +148,18 @@ pub fn play(path:&Path)->io::Result<()> {
     } else {path.to_owned()};
     if on_share && !shared {
         return Err(Command::new(layout::app_runner()).arg("media").arg(selected).exec());
+    }
+    // A local removable volume already has a seekable file. Give the player
+    // that inode directly. Independent audio/video reads share the kernel cache.
+    if let Source::Local(file,_) = &input {
+        if file.metadata()?.mode() & 0o004 != 0 {
+            extern "C" { fn fcntl(fd:i32, cmd:i32, ...)->i32; }
+            let fd=file.as_raw_fd();
+            let mut cmd=Command::new(layout::app_runner());
+            cmd.arg("media").arg(selected).arg(fd.to_string());
+            unsafe { cmd.pre_exec(move || if fcntl(fd,2,0)<0 {Err(io::Error::last_os_error())} else {Ok(())}); }
+            return Err(cmd.exec());
+        }
     }
     loopback()?;
     let listen=TcpListener::bind(("127.0.0.1",0))?;

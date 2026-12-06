@@ -247,6 +247,11 @@ fn removable_storage(
             let source = CString::new(format!("/dev/{name}")).unwrap();
             let destination = CString::new(target.to_string_lossy().as_bytes()).unwrap();
             // ext4 must not replay its journal on an external read-only mount.
+            if is_otg_controller_path(&identity) {
+                // The request queue belongs to the whole disk rather than its partition.
+                let disk=if identity.join("partition").exists() { identity.parent() } else { Some(identity.as_path()) };
+                if let Some(disk)=disk { let _ = fs::write(disk.join("queue/read_ahead_kb"),"1024"); }
+            }
             let kind = ["vfat", "exfat", "ntfs3", "ext4"].into_iter().find(|kind| {
                 let data = match *kind {
                     "ext4" => b"noload\0".as_ptr().cast(),
@@ -1351,7 +1356,7 @@ impl Drop for DebugBridge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StorageSession { Standard, Pc, Debug }
+enum StorageSession { Standard, Pc, Debug, Hid, Gip }
 
 impl StorageSession {
     fn select(pc: bool, debug: bool) -> Self {
@@ -1364,13 +1369,21 @@ impl StorageSession {
         } else if Path::new(layout::DEBUG_SELECTED).exists() {
             fs::remove_file(layout::DEBUG_SELECTED)?;
         }
-        fs::write("/storage-mode", if self == Self::Standard { "standard" } else { "pc" })
+        fs::write("/storage-mode", match self {
+            Self::Standard => "standard", Self::Hid => "hid", Self::Gip => "gip", Self::Pc | Self::Debug => "pc"
+        })
     }
 
     fn request(self, debug: &mut bool) -> Option<Self> {
         fs::rename(layout::MODE_REQUEST, "/storage-mode-processing").ok()?;
         let value = fs::read_to_string("/storage-mode-processing").unwrap_or_default();
         let _ = fs::remove_file("/storage-mode-processing");
+        if matches!(value.trim(), "hid" | "gip") && Path::new("/usb/system/bin/gamepad-usb").is_file() {
+            let target = if value.trim() == "hid" { Self::Hid } else { Self::Gip };
+            if *debug { let _ = fs::write(DEBUG_PREFERENCE_PENDING,"standard"); }
+            let _ = target.publish();
+            return Some(target);
+        }
         let pc = match value.trim() {
             "standard" => false,
             "pc" => true,
@@ -1528,6 +1541,7 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>, pc: bo
                         arm_debug_gadget()?;
                         DebugBridge::maintain(&mut bridge, true)?;
                     }
+                    StorageSession::Hid | StorageSession::Gip => return Err(io::Error::other("Controller mode needs SD runtime")),
                     StorageSession::Pc => {
                         drop(bridge.take());
                         arm_pc_reader()?;
@@ -1597,7 +1611,8 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
         let _ = fs::remove_file("/storage-done");
 
         let mut local = initial_local;
-        let peripheral = session != StorageSession::Standard;
+        let gamepad = matches!(session, StorageSession::Hid | StorageSession::Gip);
+        let peripheral = matches!(session, StorageSession::Pc | StorageSession::Debug);
         let mut bridge = None;
         if wait_for_stage("/dashboard-ready").is_err() { return local; }
         let mut prepared = false;
@@ -1659,6 +1674,38 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
             let _ = fs::remove_file("/storage-error");
             let _ = fs::write("/storage-done", "1");
             let _ = fs::write("/storage-notice", "STORAGE READY");
+            if gamepad {
+                while check_storage_transition().is_ok() {
+                    let result = (|| -> io::Result<()> {
+                        if validate_peripheral().is_err() { switch_usb(UsbRole::Peripheral)?; }
+                        load_modules("/usb/system/gamepad-modules", false)?;
+                        let udc = otg_udc()?;
+                        let name = udc.file_name().ok_or(io::ErrorKind::NotFound)?;
+                        let mode = if session == StorageSession::Gip { "gip" } else { "hid" };
+                        let mut child = Command::new("/usb/system/bin/gamepad-usb").arg(mode).arg(name)
+                            .arg(board_usb_serial().unwrap_or_else(|| "VirtuaJ36".into())).spawn()?;
+                        while check_storage_transition().is_ok() {
+                            if let Some(status) = child.try_wait()? {
+                                return Err(io::Error::other(format!("USB controller exited {status}")));
+                            }
+                            let _ = fs::remove_file("/storage-error");
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        // A FunctionFS interrupt transfer can sleep waiting for a host read.
+                        let _ = child.kill(); let _ = child.wait();
+                        let status = Command::new("/usb/system/bin/gamepad-usb").arg("--clean").status()?;
+                        if !status.success() { return Err(io::Error::other("USB controller teardown failed")); }
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        let _ = fs::write("/storage-error",format!("USB gamepad: {error}"));
+                        for _ in 0..10 {
+                            if check_storage_transition().is_err() { break; }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                }
+            }
             return local;
         }
 
@@ -2599,7 +2646,7 @@ fn main() {
                         if let Some(target) = selected.request(&mut debug_enabled) {
                             restore_debug = false;
                             auto_pc = None;
-                            mode_request = Some(target != StorageSession::Standard);
+                            mode_request = Some(target);
                         }
                         if Path::new(DEBUG_PREFERENCE_PENDING).exists() && std::time::Instant::now() >= next_debug_save {
                             next_debug_save = std::time::Instant::now() + Duration::from_secs(1);
@@ -2613,7 +2660,7 @@ fn main() {
                         if let Ok(saved) = fs::read_to_string(layout::debug_marker()) {
                             debug_enabled = true;
                             if saved.trim() == "pc" {
-                                mode_request = Some(true);
+                                mode_request = Some(StorageSession::select(true, debug_enabled));
                                 let _ = StorageSession::Debug.publish();
                             }
                         }
@@ -2627,7 +2674,7 @@ fn main() {
                         if detected_pc && media == "SD" && !manual_request && requested_mode.is_none()
                             && !shutting_down() {
                             auto_pc = Some(PcDetection::Releasing);
-                            mode_request = Some(true);
+                            mode_request = Some(StorageSession::select(true, debug_enabled));
                         }
                     }
                     if let Some(probe) = auto_pc.as_mut().filter(|_| peripheral && requested_mode.is_none()) {
@@ -2638,12 +2685,11 @@ fn main() {
                             if connected {
                                 let _ = session.publish();
                             } else {
-                                mode_request = Some(false);
+                                mode_request = Some(StorageSession::Standard);
                             }
                         }
                     }
                     if let Some(target) = mode_request.filter(|_| !shutting_down()) {
-                        let target = StorageSession::select(target, debug_enabled);
                         let selected = requested_mode.map_or(session, |(target, _)| target);
                         if target != selected {
                             let _ = fs::write("/storage-cancel", "1");

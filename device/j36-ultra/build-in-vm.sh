@@ -201,6 +201,7 @@ apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchd
 install -m 644 "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
 apply_kernel_patch 0008-mt6592-gpt-delay.patch "MT6592 boot delay timer"
 
+apply_kernel_patch 0010-xpad-virtua-gip.patch "Virtua wired GIP controller"
 apply_kernel_patch 0009-j36-decompress-splash.patch "J36 zImage splash"
 install -m 644 "$ROOT/device/j36-ultra/linux/"{j36_decompress_splash.c,j36_splash_diamond.h} \
     "$KERNEL_SRC/arch/arm/boot/compressed/"
@@ -781,6 +782,9 @@ config_m USB_GADGET
 config_y USB_MUSB_DUAL_ROLE
 config_m USB_MASS_STORAGE
 config_m USB_G_ACM_MS
+config_m USB_CONFIGFS
+config_y USB_CONFIGFS_F_HID
+config_y USB_CONFIGFS_F_FS
 "$SC" --file "$CONFIG" --set-val USB_GADGET_STORAGE_NUM_BUFFERS 8
 config_y BLK_DEV_LOOP
 config_y MAGIC_SYSRQ

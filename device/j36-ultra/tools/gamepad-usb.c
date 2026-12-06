@@ -1,0 +1,268 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <linux/usb/functionfs.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
+#include <time.h>
+#include <unistd.h>
+#include "gamepad-reports.h"
+
+#ifndef CONFIGFS_MAGIC
+#define CONFIGFS_MAGIC 0x62656570
+#endif
+#define CONFIG "/sys/kernel/config"
+#define ROOT CONFIG "/usb_gadget/mixos-pad"
+#define FFS "/run/j36/gip"
+static volatile sig_atomic_t stopping;
+static void stop(int sig) { (void)sig; stopping=1; }
+static int put(const char *path,const void *buf,size_t len) {
+    int fd=open(path,O_WRONLY|O_CLOEXEC);
+    if(fd<0)return -1;
+    ssize_t n=write(fd,buf,len);int e=errno;close(fd);errno=e;
+    return n==(ssize_t)len?0:-1;
+}
+static int attr(const char *path,const char *s) { return put(path,s,strlen(s)); }
+static int directory(const char *p) { return mkdir(p,0755)==0 || errno==EEXIST ? 0:-1; }
+
+static void clean(void) {
+    if(chdir(ROOT))return;
+    attr("UDC","\n");
+    unlink("os_desc/c.1");
+    unlink("configs/c.1/pad");
+    umount(FFS);
+    rmdir("configs/c.1"); rmdir("functions/ffs.gip"); rmdir("functions/hid.pad");
+    rmdir("strings/0x409");
+    chdir("/");rmdir(ROOT);
+}
+struct descriptors {
+    struct usb_interface_descriptor interface;
+    struct usb_endpoint_descriptor_no_audio in,out;
+} __attribute__((packed));
+
+static int functionfs(int fd) {
+    struct {
+        struct usb_functionfs_descs_head_v2 header;
+        uint32_t fs,hs,os;
+        struct descriptors speed[2];
+        struct usb_os_desc_header ms;
+        struct usb_ext_compat_desc compat;
+    } __attribute__((packed)) d={0};
+    d.header.magic=htole32(FUNCTIONFS_DESCRIPTORS_MAGIC_V2);
+    d.header.length=htole32(sizeof d);
+    d.header.flags=htole32(FUNCTIONFS_HAS_FS_DESC|FUNCTIONFS_HAS_HS_DESC|FUNCTIONFS_HAS_MS_OS_DESC);
+    d.fs=d.hs=htole32(3); d.os=htole32(1);
+    for(unsigned i=0;i<2;i++){
+        struct descriptors *p=&d.speed[i];
+        p->interface=(struct usb_interface_descriptor){
+            .bLength=USB_DT_INTERFACE_SIZE,.bDescriptorType=USB_DT_INTERFACE,.bNumEndpoints=2,
+            .bInterfaceClass=USB_CLASS_VENDOR_SPEC,.bInterfaceSubClass=0x47,.bInterfaceProtocol=0xd0};
+        p->in=(struct usb_endpoint_descriptor_no_audio){
+            .bLength=USB_DT_ENDPOINT_SIZE,.bDescriptorType=USB_DT_ENDPOINT,
+            .bEndpointAddress=USB_DIR_IN|1,.bmAttributes=USB_ENDPOINT_XFER_INT,
+            .wMaxPacketSize=htole16(64),.bInterval=i?6:4};
+        p->out=p->in;p->out.bEndpointAddress=2;
+    }
+    d.ms.dwLength=htole32(sizeof d.ms+sizeof d.compat);
+    d.ms.bcdVersion=htole16(0x0100);d.ms.wIndex=htole16(4);d.ms.bCount=1;
+    d.compat.Reserved1=1;memcpy(d.compat.CompatibleID,"WINUSB",6);
+    if(write(fd,&d,sizeof d)!=(ssize_t)sizeof d)return -1;
+    struct usb_functionfs_strings_head strings={htole32(FUNCTIONFS_STRINGS_MAGIC),htole32(sizeof strings),0,0};
+    return write(fd,&strings,sizeof strings)==sizeof strings?0:-1;
+}
+
+static int builtin(void) {
+    DIR *dir=opendir("/dev/input");if(!dir)return -1;
+    struct dirent *e;int fd=-1;
+    while((e=readdir(dir))){
+        if(strncmp(e->d_name,"event",5))continue;
+        fd=openat(dirfd(dir),e->d_name,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+        struct input_id id;
+        if(fd>=0 && !ioctl(fd,EVIOCGID,&id) && id.bustype==BUS_HOST && id.vendor==0x2454 && id.product==0x6500)break;
+        if(fd>=0)close(fd);
+        fd=-1;
+    }
+    closedir(dir);return fd;
+}
+static bool held(const uint8_t *keys,unsigned code) { return keys[code/8]&(1u<<(code%8)); }
+static const unsigned buttons[] = {
+    BTN_START, BTN_SELECT, BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
+    BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
+    BTN_TL, BTN_TR, BTN_THUMBL, BTN_THUMBR
+};
+static const unsigned axes[] = {ABS_X, ABS_Y, ABS_RX, ABS_RY};
+
+static int16_t normalize(int value, const struct input_absinfo *axis) {
+    int64_t min = axis->minimum, max = axis->maximum, mid = (min + max) / 2;
+    if (value <= min) return INT16_MIN;
+    if (value >= max) return INT16_MAX;
+    return value < mid ? (int16_t)((value-mid)*32768/(mid-min))
+                       : (int16_t)((value-mid)*32767/(max-mid));
+}
+
+static int sample(int fd, struct pad_state *s, struct input_absinfo ranges[4]) {
+    uint8_t keys[(KEY_CNT+7)/8]={0};
+    if (ioctl(fd,EVIOCGKEY(sizeof keys),keys)<0) return -1;
+    s->buttons=0;
+    for (unsigned i=0; i<sizeof buttons/sizeof *buttons; i++)
+        if (held(keys,buttons[i])) s->buttons |= 1u<<(i+2);
+    s->triggers[0]=held(keys,BTN_TL2)?1023:0;
+    s->triggers[1]=held(keys,BTN_TR2)?1023:0;
+    for (unsigned i=0; i<4; i++) {
+        if (ioctl(fd,EVIOCGABS(axes[i]),&ranges[i])<0 || ranges[i].maximum <= ranges[i].minimum)
+            return -1;
+        s->axes[i]=normalize(ranges[i].value,&ranges[i]);
+    }
+    return 0;
+}
+
+static void apply_event(struct pad_state *s, const struct input_event *e,
+                        const struct input_absinfo ranges[4]) {
+    if (e->type == EV_KEY) {
+        for (unsigned i=0; i<sizeof buttons/sizeof *buttons; i++) {
+            if (e->code != buttons[i]) continue;
+            uint16_t mask=1u<<(i+2);
+            if (e->value) s->buttons |= mask;
+            else s->buttons &= ~mask;
+        }
+        if (e->code==BTN_TL2 || e->code==BTN_TR2) s->triggers[e->code==BTN_TR2]=e->value?1023:0;
+    } else if (e->type==EV_ABS) {
+        for (unsigned i=0; i<4; i++)
+            if (e->code==axes[i]) s->axes[i]=normalize(e->value,&ranges[i]);
+    }
+}
+
+// Synchronous FunctionFS endpoint reads may sleep until the host sends a packet.
+// Keep that wait independent of the input endpoint and evdev.
+struct output_reader { int endpoint, notify; };
+static void *read_output(void *arg) {
+    const struct output_reader *reader=arg;
+    uint8_t p[64];
+    for (;;) {
+        ssize_t n=read(reader->endpoint,p,sizeof p);
+        if (n>=5 && p[0]==5 && p[1]==0x20 && p[4]==0) {
+            (void)write(reader->notify,p,1);
+        } else if (n<=0) {
+            usleep(16000);
+        }
+    }
+    return NULL;
+}
+static int64_t now_ms(void) {
+    struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static int serve(bool gip,int control,int in,int out,int pad) {
+    struct pad_state state={0};
+    uint8_t seq=0;
+    bool enabled=!gip, powered=false, dirty=true;
+    int64_t last=0;
+    struct input_absinfo ranges[4];
+    bool dropped=false;
+    if(sample(pad,&state,ranges))return -1;
+    while(!stopping){
+        struct pollfd fds[]={{pad,POLLIN,0},{control,POLLIN,0},{enabled?out:-1,POLLIN,0}};
+        int rc=poll(fds,3,16);
+        if(rc<0){if(errno==EINTR)continue;return -1;}
+        if(fds[0].revents&(POLLHUP|POLLERR))return -1;
+        if(fds[0].revents&POLLIN){
+            struct input_event e;
+            if(read(pad,&e,sizeof e)!=sizeof e)return -1;
+            if(e.type==EV_SYN && e.code==SYN_DROPPED) dropped=true;
+            else if(e.type==EV_SYN && e.code==SYN_REPORT) {
+                if(dropped && sample(pad,&state,ranges)) return -1;
+                dropped=false;
+                dirty=true;
+            } else if(!dropped) apply_event(&state,&e,ranges);
+        }
+        if(fds[1].revents&POLLIN){
+            struct usb_functionfs_event e;
+            if(read(control,&e,sizeof e)!=sizeof e)return -1;
+            if(e.type==FUNCTIONFS_ENABLE){enabled=true;powered=false;dirty=true;last=0;seq=0;}
+            else if(e.type==FUNCTIONFS_DISABLE || e.type==FUNCTIONFS_UNBIND)enabled=false;
+            else if(e.type==FUNCTIONFS_SETUP){
+                /* Stall requests not implemented by this interface. */
+                uint8_t tmp;
+                if(e.u.setup.bRequestType&USB_DIR_IN) (void)read(control,&tmp,0); else (void)write(control,&tmp,0);
+            }
+        }
+        if(enabled && (fds[2].revents&POLLIN)){
+            uint8_t byte;
+            if(read(out,&byte,1)==1){powered=true;dirty=true;}
+        }
+        int64_t now=now_ms();
+        if(!enabled || (!dirty && now-last<250))continue;
+        uint8_t report[18]={0};size_t n;
+        if(gip && !powered){
+            if(now-last<250)continue;
+            report[0]=2;report[1]=0x20;report[2]=seq;report[3]=14;n=18;
+        } else if(gip){gip_report(&state,seq,report);n=18;}
+        else {hid_report(&state,report);n=15;}
+        ssize_t sent=write(in,report,n);
+        if(sent==(ssize_t)n){seq++;dirty=false;last=now;}
+        else if(sent<0 && errno!=EAGAIN && errno!=EINTR && errno!=ESHUTDOWN && errno!=ENODEV)return -1;
+    }
+    return 0;
+}
+int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--clean")){clean();return 0;}
+    if(argc!=4 || (strcmp(argv[1],"gip") && strcmp(argv[1],"hid")))return 2;
+    bool gip=!strcmp(argv[1],"gip");
+    struct sigaction sa={.sa_handler=stop};sigaction(SIGTERM,&sa,NULL);sigaction(SIGINT,&sa,NULL);
+    struct statfs mounted;
+    if((statfs(CONFIG,&mounted) || mounted.f_type!=CONFIGFS_MAGIC) && mount("configfs",CONFIG,"configfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) && errno!=EBUSY){perror("configfs");return 1;}
+    clean();
+    int rc=1,control=-1,in=-1,out=-1,pad=-1,notify[2]={-1,-1};
+    struct output_reader reader;
+    pthread_t thread;
+    bool listening=false;
+    const char *fn=gip?"functions/ffs.gip":"functions/hid.pad";
+    if(directory(ROOT)||chdir(ROOT)||attr("idVendor","0x1209")||attr("idProduct",gip?"0x0001":"0x0002")||
+       directory("strings/0x409")||attr("strings/0x409/manufacturer","MixOS")||
+       attr("strings/0x409/product",gip?"Virtua J36 GIP Gamepad":"Virtua J36 Gamepad")||
+       attr("strings/0x409/serialnumber",argv[3])||directory("configs/c.1")||
+       attr("configs/c.1/MaxPower","100")||directory(fn))goto done;
+    if(gip){
+        if(directory("/run/j36")||directory(FFS)||mount("gip",FFS,"functionfs",MS_NOSUID|MS_NODEV,NULL)||
+           (control=open(FFS "/ep0",O_RDWR|O_NONBLOCK|O_CLOEXEC))<0||functionfs(control)||
+           attr("os_desc/use","1")||attr("os_desc/b_vendor_code","0x21")||attr("os_desc/qw_sign","MSFT100")||
+           symlink("../configs/c.1","os_desc/c.1"))goto done;
+    } else if(attr("functions/hid.pad/protocol","0")||attr("functions/hid.pad/subclass","0")||
+              attr("functions/hid.pad/report_length","15")||
+              put("functions/hid.pad/report_desc",hid_descriptor,sizeof hid_descriptor))goto done;
+    if(symlink(gip?"../../functions/ffs.gip":"../../functions/hid.pad","configs/c.1/pad")||
+       (pad=builtin())<0||attr("UDC",argv[2]))goto done;
+    if(gip){
+        in=open(FFS "/ep1",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+        out=open(FFS "/ep2",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+        if(out<0 || pipe2(notify,O_CLOEXEC|O_NONBLOCK))goto done;
+        reader=(struct output_reader){out,notify[1]};
+        int err=pthread_create(&thread,NULL,read_output,&reader);
+        if(err){errno=err;goto done;}
+        listening=true;
+    } else in=open("/dev/hidg0",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+    if(in<0)goto done;
+    rc=serve(gip,control,in,notify[0],pad)?1:0;
+done:
+    if(rc)perror("Virtua USB controller");
+    if(listening){pthread_cancel(thread);pthread_join(thread,NULL);}
+    if(notify[0]>=0){close(notify[0]);close(notify[1]);}
+    if(in>=0)close(in);
+    if(out>=0)close(out);
+    if(control>=0)close(control);
+    if(pad>=0)close(pad);
+    clean();return rc;
+}

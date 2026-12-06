@@ -1891,7 +1891,10 @@ static u8 j36_musb_settle(struct j36_usb_phy *p)
  */
 static bool j36_host_blocked(struct j36_usb_phy *p)
 {
-	return !j36_otg_host_cable(p) || (vbus != 0 && p->external_vbus != 0);
+	/* With a grounded ID and confirmed external VBUS, a powered hub
+     * can enumerate while our boost remains off. An uncertain comparator
+     * or an upstream cable without host ID must never start a session. */
+    return !j36_otg_host_cable(p) || (vbus != 0 && p->external_vbus < 0);
 }
 
 static u8 j36_musb_host_arm(struct j36_usb_phy *p, bool sensed)
@@ -2005,7 +2008,7 @@ static void j36_musb_host_kick(struct j36_usb_phy *p)
 	bool sensed;
 	u8 devctl;
 
-	if (!p->musb || !musb_session || (vbus > 0 && p->external_vbus != 0))
+	if (!p->musb || !musb_session || j36_host_blocked(p))
 		return;
 
 	devctl = readb(p->musb + J36_MUSB_DEVCTL);
@@ -2338,7 +2341,7 @@ static void j36_usb_phy_decide_role(struct j36_usb_phy *p)
 	} else {
 		p->external_vbus = fed == 0 ? 0 : fed >= J36_MUSB_VBUS_AVALID ? 1 : -1;
 		host = !j36_host_blocked(p);
-		why = host ? "nothing is feeding the port"
+		why = host ? (p->external_vbus ? "externally powered host port" : "nothing is feeding the port")
 			   : "something outside is driving the bus";
 	}
 

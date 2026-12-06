@@ -2025,6 +2025,8 @@ fn main() -> io::Result<()> {
     let mut settings_dirty = false;
     let mut settings_completion = (generation > 0).then_some(generation);
 
+    let mut pad_mode = None;
+    let mut pad_controls = false;
     let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH"));
     let mut mode_pending: Option<&str> = None;
@@ -2313,7 +2315,15 @@ fn main() -> io::Result<()> {
         }
         if let Ok(mode) = fs::read_to_string("/storage-mode") {
             pc_mode = mode.trim() == "pc";
+            let previous = pad_mode;
+            pad_mode = match mode.trim() { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
+            if pad_mode != previous { pad_controls = pad_mode.is_some(); }
         }
+        let modes = if Path::new("/usb/system/bin/gamepad-usb").is_file() {
+            &["standard", "pc", "hid", "gip"][..]
+        } else { &["standard", "pc"][..] };
+        let mode_index = modes.iter().position(|&m| m == pad_mode.unwrap_or(if pc_mode {"pc"} else {"standard"})).unwrap_or(0);
+        let mode_label = |mode:&str| match mode { "hid" => "GAMEPAD (HID)", "gip" => "GAMEPAD (GIP)", "pc" => "PC MODE", _ => "STANDARD MODE" };
         let usb_status = if storage_switching { String::new() } else {
             fs::read_to_string(if pc_mode { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS }).unwrap_or_default()
         };
@@ -2724,6 +2734,14 @@ fn main() -> io::Result<()> {
         let point_home = home && browsing.is_none() && child.is_none() && !settings_open && !setup_required
             && !wifi.active() && !power_menu && recent_selection.is_none() && pairing.is_none();
         for key in keys(&mut devices,point_home.then_some(&mut home_pointer)) {
+            if pad_controls && !standby && !power_menu && exit_pending.is_none() {
+                if matches!(key,0x13c|88) {
+                    pad_controls = false;
+                    settings_open = true;
+                    setting_row = 5;
+                }
+                continue;
+            }
             if pairing.is_some() && !standby && !power_menu && exit_pending.is_none() {
                 let answer=match key { 0x134|21 => Some("allow"), 1|0x131 => Some("deny"), _=>None };
                 if let (Some(answer),Some(socket))=(answer,&debug_launcher) {
@@ -2994,7 +3012,10 @@ fn main() -> io::Result<()> {
                             }
                             3 => { settings.brightness = if up {(settings.brightness+5).min(100)} else {settings.brightness.saturating_sub(5).max(5)}; changed = true; }
                             4 => calibration = true,
-                            5 => if matches!(key,28|0x130) { if can_switch_usb { mode_pending = Some(if pc_mode { "standard" } else { "pc" }); } else { notice = "BOOT FROM SD TO USE PC MODE".into(); } },
+                            5 => if can_switch_usb {
+                                let step = if up { 1 } else { modes.len()-1 };
+                                mode_pending = Some(modes[(mode_index+step)%modes.len()]);
+                            } else { notice = "BOOT FROM SD TO USE PC MODE".into(); },
                             6 => if matches!(key,28|0x130) { wifi.open(); },
                             7 => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
                             8 => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
@@ -3185,6 +3206,14 @@ fn main() -> io::Result<()> {
         }
         status.draw(&mut screen);
         screen.rect(24,35,w-48,1,0x383838);
+        if pad_controls {
+            screen.text(24,49,mode_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
+            button_hints(&mut screen,24,h-45,w-48,&[("MENU","SETTINGS")]);
+            if power_menu { power_overlay(&mut screen,power_row,false)?; }
+            screen.present()?;
+            thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+            continue;
+        }
         if !wifi.active() { screen.text(24,49,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" },2,0xb7c4d9); }
         if language_picker {
             draw_language_picker(&mut screen,language_selected);
@@ -3245,7 +3274,7 @@ fn main() -> io::Result<()> {
                 (Icon::Headphones,"AUDIO OUTPUT",route.into()),
                 (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
                 (Icon::Joystick,"JOYSTICK","RECENTER".into()),
-                (Icon::Storage,"STORAGE MODE",if pc_mode {"PC MODE"} else {"STANDARD MODE"}.into()),
+                (Icon::Storage,"USB MODE",mode_label(modes[mode_index]).into()),
                 (Icon::Wifi,"WI-FI",wifi.label()),
                 (Icon::Clock,"DATE / TIME","SET UTC".into()),
                 (Icon::Settings,"DEVICE INFO","SYSTEM / THERMALS".into()),
@@ -3267,7 +3296,8 @@ fn main() -> io::Result<()> {
                 screen.text(36,h/2+6,"A RECENTER   B CANCEL",2,0xf0efff);
             }
             if let Some((value, field)) = &clock_editor { draw_clock_editor(&mut screen,value,*field,false,clock_busy); }
-            button_hints(&mut screen,24,h-45,w-48,if setting_row == 5 && pc_mode { &[("A","STANDARD MODE"),("B","BACK")] } else if setting_row == 5 { &[("A","PC MODE"),("B","BACK")] } else if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
+            let usb_hints = [("A",mode_label(modes[(mode_index+1)%modes.len()])),("B","BACK")];
+            button_hints(&mut screen,24,h-45,w-48,if setting_row == 5 { &usb_hints } else if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
