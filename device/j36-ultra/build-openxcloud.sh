@@ -29,6 +29,15 @@ if [[ ! -f "$dev/.ready" ]]; then
     for archive in "$cache"/debs/*.deb; do dpkg-deb -x "$archive" "$dev"; done
     touch "$dev/.ready"
 fi
+# ffmpeg-sys executes its C version probe on the build host. Expose only
+# FFmpeg's headers there so stdio.h and glibc use the host ABI. Bindgen
+# and the final link still use the target sysroot.
+export FFMPEG_DIR="$cache/ffmpeg"
+mkdir -p "$FFMPEG_DIR/include"
+for library in libavcodec libavformat libavutil libswscale libswresample; do
+    ln -sfn "$dev/usr/include/$arch/$library" "$FFMPEG_DIR/include/$library"
+done
+ln -sfn "$dev/usr/lib/$arch" "$FFMPEG_DIR/lib"
 export CARGO_TARGET_DIR="$cache/target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$arch-gcc"
 export CC_armv7_unknown_linux_gnueabihf="$arch-gcc" CXX_armv7_unknown_linux_gnueabihf="$arch-g++" AR_armv7_unknown_linux_gnueabihf="$arch-ar"
