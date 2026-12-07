@@ -429,7 +429,12 @@ fn release(removed: bool, keep_reader: bool) -> io::Result<()> {
     if !keep_reader || !empty_pc_reader() { stop_gadget()?; }
     release_mount(c"/opt/mixos/volumes/downloads", removed)?;
     release_mount(c"/share", removed)?;
-    release_mount(c"/run/mixos-library-card", removed)?;
+    if let Err(error) = release_mount(c"/run/mixos-library-card", removed) {
+        if error.raw_os_error() != Some(16) || shutting_down() { return Err(error); }
+        // Native SD games can hold the outer ext4 mount across a cable change.
+        // The exported FAT and its downloads bind have already been released.
+        release_mount(c"/run/mixos-library-card", true)?;
+    }
     for path in [
         layout::PUBLIC_SD,
         "/storage-local",
