@@ -152,6 +152,7 @@ fn fit_text(text: &str, scale: i32, width: i32) -> &str {
 
 struct Screen {
     file: File,
+    mapped: Option<mixos_j36::framebuffer::Scanout>,
     width: usize,
     height: usize,
     stride: usize,
@@ -177,7 +178,9 @@ impl Screen {
             || var[4] != 0 || var[5] != 0 || width < 320 || height < 240 || stride < width * 4 {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Expected J36 x8r8g8b8 framebuffer"));
         }
-        Ok(Self { file, width, height, stride, pixels: vec![0; stride * height], gpu: None, retiring: None, gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
+        let len = stride.checked_mul(height).ok_or(io::ErrorKind::InvalidData)?;
+        let mapped = mixos_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
+        Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None, gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
     }
     fn retire_gpu(&mut self) {
         if let Some(gpu) = self.gpu.take() { self.retiring = gpu.retire(); }
@@ -415,7 +418,11 @@ impl Screen {
             self.recover_framebuffer(error);
             return Ok(());
         }
-        let result = self.file.write_all_at(&self.pixels,0);
+        let result = match &mut self.mapped {
+            Some(scanout) => scanout.write(0, &self.pixels),
+            None => self.file.write_all_at(&self.pixels, 0),
+        };
+        unsafe { flock(fd, 8); }
         let first_frame = result.is_ok() && !self.dashboard_ready;
         if first_frame {
             self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
@@ -423,7 +430,6 @@ impl Screen {
                 let _ = fs::write("/first-media-dashboard-frame", "1");
             }
         }
-        unsafe { flock(fd, 8); }
         match result {
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) || error.raw_os_error() == Some(16) => Ok(()),
             Err(error) => { self.recover_framebuffer(error); Ok(()) },
@@ -449,12 +455,25 @@ impl Screen {
         if let Ok(reopened) = Self::open() {
             if (self.width, self.height, self.stride) == (reopened.width, reopened.height, reopened.stride) {
                 self.file = reopened.file;
+                self.mapped = reopened.mapped;
             }
         }
     }
 }
 
 type BrowserEntries = Vec<(PathBuf, bool)>;
+type MountIdentity = (u64, Option<u64>);
+
+fn volume_identity(volume: &Path) -> io::Result<Option<MountIdentity>> {
+    let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+    Ok(mounts.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let id = fields.next()?.parse().ok()?;
+        let device = fields.nth(1)?;
+        if Path::new(fields.nth(1)?) != volume { return None; }
+        Some((id, library::disk_sequence(&Path::new("/sys/dev/block").join(device))))
+    }))
+}
 
 #[derive(Clone, Copy)]
 enum FileCommand { Copy, Cut, Paste, Delete }
@@ -504,7 +523,8 @@ struct FileBrowser {
     root: PathBuf,
     directory: PathBuf,
     parents: Vec<PathBuf>,
-    volume_mount: Option<(PathBuf, u64, Option<u64>)>,
+    volume_mount: Option<(PathBuf, MountIdentity)>,
+    mount_probe: Option<(PathBuf, mpsc::Receiver<io::Result<Option<MountIdentity>>>)>,
     entries: BrowserEntries,
     volume_labels: std::collections::HashMap<PathBuf,String>,
     selected: usize,
@@ -523,7 +543,7 @@ impl FileBrowser {
     fn at(root: &str) -> Self {
         let media = root == library::MEDIA;
         let root = PathBuf::from(root);
-        Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), volume_mount: None, root, entries: Vec::new(), selected: 0,
+        Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), volume_mount: None, mount_probe: None, root, entries: Vec::new(), selected: 0,
             volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None }
     }
     fn set_visibility(&mut self, show_hidden: bool) {
@@ -534,31 +554,13 @@ impl FileBrowser {
         }
     }
     fn refresh(&mut self) {
-        // Linux can reuse both a mount ID and an sdX name. The disk sequence identifies
-        // this insertion. Both observations work while file I/O is unwinding on unplug.
         if let Some(volume) = library::removable_root(&self.directory) {
-            if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
-                let mounted = mounts.lines().find_map(|line| {
-                    let mut fields = line.split_whitespace();
-                    let id = fields.next()?.parse::<u64>().ok()?;
-                    let device = fields.nth(1)?;
-                    if Path::new(fields.nth(1)?) != volume { return None; }
-                    let sequence = library::disk_sequence(&Path::new("/sys/dev/block").join(device));
-                    Some((volume.clone(), id, sequence))
-                });
-                if mounted.is_none() || self.volume_mount.as_ref().is_some_and(|old| old.0 == volume && Some(old) != mounted.as_ref()) {
-                    self.directory = self.root.clone();
-                    self.parents.clear();
-                    self.entries.clear();
-                    self.preferred = None;
-                    self.selected = 0;
-                    self.clipboard = None;
-                    self.menu = None;
-                    self.scan = None;
-                    self.volume_mount = None;
-                } else { self.volume_mount = mounted; }
+            if self.mount_probe.as_ref().is_none_or(|(pending, _)| pending != &volume) {
+                let (tx, rx) = mpsc::channel();
+                self.mount_probe = Some((volume.clone(), rx));
+                thread::spawn(move || { let _ = tx.send(volume_identity(&volume)); });
             }
-        } else { self.volume_mount = None; }
+        } else { self.volume_mount = None; self.mount_probe = None; }
         if self.scan.is_some() || self.menu.is_some() { return; }
         let directory = self.directory.clone();
         let path = directory.clone();
@@ -603,6 +605,32 @@ impl FileBrowser {
         self.scan = Some((directory, rx));
     }
     fn poll(&mut self) {
+        // Check the insertion even when a file menu is open or a directory read
+        // is stuck on unplug. Linux may reuse the device name and the mount ID.
+        if let Some((volume, rx)) = &self.mount_probe {
+            match rx.try_recv() {
+                Ok(Ok(identity)) => {
+                    let same_path = library::removable_root(&self.directory).as_ref() == Some(volume);
+                    if same_path && (identity.is_none() || self.volume_mount.as_ref()
+                        .is_some_and(|(path, old)| path == volume && Some(*old) != identity)) {
+                        self.directory = self.root.clone();
+                        self.parents.clear();
+                        self.entries.clear();
+                        self.preferred = None;
+                        self.selected = 0;
+                        self.clipboard = None;
+                        self.menu = None;
+                        self.scan = None;
+                        self.refresh();
+                    } else {
+                        if same_path { self.volume_mount = identity.map(|id| (volume.clone(), id)); }
+                        self.mount_probe = None;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                _ => self.mount_probe = None,
+            }
+        }
         if self.menu.is_some() { return; }
         let Some((directory, rx)) = &self.scan else { return; };
         let entries = match rx.try_recv() {
@@ -897,18 +925,47 @@ impl InputDevice {
     }
 }
 
-fn refresh_inputs(devices: &mut Vec<InputDevice>) {
-    devices.retain(|device| device.path.exists());
-    for entry in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !entry.file_name().to_string_lossy().starts_with("event") ||
-            devices.iter().any(|device| device.path == path) { continue; }
+fn discover_inputs(known: Vec<PathBuf>, found: mpsc::Sender<InputDevice>) {
+    let mut paths: Vec<_> = fs::read_dir("/dev/input").into_iter().flatten().flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("event"))
+        .map(|entry| entry.path()).filter(|path| !known.contains(path)).collect();
+    paths.sort();
+    for path in paths {
         if let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
             let mut id = [0u16; 4];
             let usb = unsafe { ioctl(file.as_raw_fd(), 0x8008_4502, id.as_mut_ptr()) } >= 0 && id[0] == 3;
             let mut device = InputDevice { path, file, usb, meta: 0 };
             device.sync_meta();
-            devices.push(device);
+            if found.send(device).is_err() { break; }
+        }
+    }
+}
+
+struct InputDiscovery {
+    scan: Option<mpsc::Receiver<InputDevice>>,
+    next: Instant,
+}
+
+impl InputDiscovery {
+    fn poll(&mut self, devices: &mut Vec<InputDevice>, now: Instant) {
+        if let Some(scan) = &self.scan {
+            loop {
+                match scan.try_recv() {
+                    Ok(device) => devices.push(device),
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+            self.scan = None;
+        }
+        if now >= self.next {
+            let known = devices.iter().map(|d| d.path.clone()).collect();
+            let (tx, rx) = mpsc::channel();
+            // Opening evdev may resume a USB interface even with O_NONBLOCK.
+            // Existing descriptors stay with the UI and report ENODEV on unplug.
+            thread::spawn(move || discover_inputs(known, tx));
+            self.scan = Some(rx);
+            self.next = now + Duration::from_secs(1);
         }
     }
 }
@@ -980,6 +1037,39 @@ impl<T: Send + 'static> Service<T> {
 
 const BACKLIGHT: &str = "/sys/class/backlight/j36-backlight";
 const DEFAULT_BRIGHTNESS: u8 = 40;
+
+struct SoundCue {
+    cancel: mpsc::SyncSender<()>,
+    finished: mpsc::Receiver<()>,
+}
+
+impl SoundCue {
+    fn play(name: &'static str) -> Self {
+        let (cancel, requests) = mpsc::sync_channel(1);
+        let (done, finished) = mpsc::channel();
+        let deadline = Instant::now() + Duration::from_millis(700);
+        thread::spawn(move || {
+            // exec may fault in the player from storage during USB handover.
+            if matches!(requests.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                if let Ok(mut child) = Command::new("/usb/system/bin/ui-sound")
+                    .arg(format!("/usb/system/assets/audio/{name}.pcm"))
+                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                    while matches!(child.try_wait(), Ok(None)) {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() || !matches!(requests.recv_timeout(remaining.min(Duration::from_millis(20))),
+                            Err(mpsc::RecvTimeoutError::Timeout)) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = done.send(());
+        });
+        Self { cancel, finished }
+    }
+}
 
 #[derive(Clone)]
 struct Settings {
@@ -1637,6 +1727,55 @@ impl RestoreMenu {
 enum AttachmentDialog { Usb, Update, Sd }
 
 #[derive(Default)]
+struct StorageStatus {
+    mode: &'static str,
+    switching: bool,
+    ready: bool,
+    local: bool,
+    notice: String,
+    usb: String,
+    attachment: String,
+    update: String,
+    sd: String,
+    erase_percent: Option<u32>,
+}
+
+impl StorageStatus {
+    fn read(previous_mode: &'static str) -> Self {
+        let read = |path| fs::read_to_string(path).unwrap_or_default();
+        let mode = match read("/storage-mode").trim() {
+            "pc" => "pc", "gip" => "gip", "hid" => "hid", "charge" => "charge",
+            "standard" => "standard", _ => previous_mode,
+        };
+        let switching = Path::new("/storage-cancel").exists();
+        let ready = !switching && Path::new("/storage-done").exists();
+        let notice = if !switching && !ready && Path::new("/storage-error").exists() {
+            if mode == "pc" { "VIRTUA EXPORT FAILED" } else { "LOCAL STORAGE UNAVAILABLE" }.into()
+        } else { read("/storage-notice") };
+        let usb = if switching { String::new() } else {
+            read(if mode == "pc" { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS })
+        };
+        Self {
+            mode, switching, ready, local: ready && Path::new("/storage-local").exists(), notice, usb,
+            attachment: read(layout::USB_ATTACHMENT), update: read(layout::UPDATE_OFFER), sd: read(layout::SD_OFFER),
+            erase_percent: read(layout::SD_ERASE_PERCENT).trim().parse().ok().filter(|&n| n <= 100),
+        }
+    }
+
+    fn monitor(&self) -> mpsc::Receiver<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut mode = self.mode;
+        thread::spawn(move || loop {
+            let snapshot = Self::read(mode);
+            mode = snapshot.mode;
+            if tx.send(snapshot).is_err() { break; }
+            thread::sleep(Duration::from_millis(100));
+        });
+        rx
+    }
+}
+
+#[derive(Default)]
 struct AttachmentQueue(std::collections::VecDeque<(AttachmentDialog,String)>);
 
 impl AttachmentQueue {
@@ -2122,9 +2261,9 @@ fn main() -> io::Result<()> {
             }
         }
     };
-    let mut power_policy = power::Policy::new();
     let mut devices = Vec::new();
-    refresh_inputs(&mut devices);
+    let mut input_discovery = InputDiscovery { scan: None, next: Instant::now() };
+    input_discovery.poll(&mut devices, Instant::now());
     let mut games = FileBrowser::at(library::GAMES);
     let (power_tx, power_rx) = mpsc::channel();
     thread::spawn(move || loop {
@@ -2215,7 +2354,6 @@ fn main() -> io::Result<()> {
     let mut browser_retry_at = Instant::now();
     let mut native_display = None;
     let mut browser_keyboard: Option<(keyboard::Keyboard, bool)> = None;
-    let mut last_scan = Instant::now();
     let mut notice = std::env::var("MIXOS_NOTICE").unwrap_or_default();
     let mut notifications = Notifications { previous_storage: fs::read_to_string("/storage-notice-seen").unwrap_or_default(), ..Notifications::default() };
     let mut settings_dirty = false;
@@ -2224,8 +2362,11 @@ fn main() -> io::Result<()> {
     let mut pad_mode = None;
     let mut pad_controls = false;
     let mut gip_view = gamepad_view::View::default();
-    let mut charge_only = false;
-    let mut pc_mode = std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1");
+    let mut storage_status = StorageStatus {
+        mode: if std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1") { "pc" } else { "standard" },
+        ..StorageStatus::default()
+    };
+    let storage_updates = storage_status.monitor();
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH" | "eMMC"));
     let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
@@ -2236,7 +2377,6 @@ fn main() -> io::Result<()> {
     let mut modal_was_open = false;
     let mut sd_seen = String::new();
     let mut sd_prompt: Option<(String, bool)> = None;
-    let mut next_sd_scan = Instant::now();
 
     let mut mode_pending: Option<&str> = None;
     screen.light = settings.light;
@@ -2263,7 +2403,7 @@ fn main() -> io::Result<()> {
     let mut page_started = Instant::now();
     let mut last_page = 255u8;
     let mut last_frame = Instant::now();
-    let mut cue: Option<(Child, Instant)> = None;
+    let mut cue: Option<SoundCue> = None;
     let mut last_cue = Instant::now();
     let mut setup_required = !settings.clock_configured || language_picker;
     let mut clock_busy = false;
@@ -2305,11 +2445,15 @@ fn main() -> io::Result<()> {
     let mut clear_retry = Instant::now();
     let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
     let mut boot_clear_in_flight = false;
-    let mut boot_complete = false;
+    let mut power_policy = power::Policy::new();
+    let power_updates = Service::new(move |(foreground, standby, group)| power_policy.update(foreground, standby, group));
+    let mut last_power_context = None;
+    let mut next_power_check = Instant::now();
     let mut storage_idle_since = None;
     let mut last_storage_refresh = Instant::now();
     loop {
         let frame = Instant::now();
+        input_discovery.poll(&mut devices, frame);
         if exit_pending.is_none() {
             if let Some(code) = power_requested.take() {
                 if committed < generation {
@@ -2326,11 +2470,21 @@ fn main() -> io::Result<()> {
                 notice = "POWER TRANSITION".into();
             }
         }
-        let storage_switching = Path::new("/storage-cancel").exists();
-        let storage_ready = !storage_switching && Path::new("/storage-done").exists();
-        let storage_failed = !storage_switching && !storage_ready && Path::new("/storage-error").exists();
-        let local_ready = storage_ready && Path::new("/storage-local").exists();
-        if storage_ready {
+        if let Ok(snapshot) = storage_updates.try_recv() {
+            notifications.sd_erase_percent = snapshot.erase_percent;
+            for (kind, token, seen) in [(AttachmentDialog::Usb, &snapshot.attachment, &mut usb_ack),
+                (AttachmentDialog::Update, &snapshot.update, &mut update_seen),
+                (AttachmentDialog::Sd, &snapshot.sd, &mut sd_seen)] {
+                if token.is_empty() { seen.clear(); }
+                dialogs.observe(kind, token, seen);
+            }
+            storage_status = snapshot;
+        }
+        let storage_switching = storage_status.switching;
+        let local_ready = storage_status.local;
+        let pc_mode = storage_status.mode == "pc";
+        let charge_only = storage_status.mode == "charge";
+        if storage_status.ready {
             if storage_idle_since.is_none() {
                 if let Some(browser) = &mut browsing { browser.refresh(); }
             }
@@ -2411,11 +2565,6 @@ fn main() -> io::Result<()> {
             thread::spawn(move || { let _ = tx.send(device_info()); });
             info_rx = Some(rx);
         }
-        let storage_notice = if storage_failed {
-            if pc_mode { "VIRTUA EXPORT FAILED" } else { "LOCAL STORAGE UNAVAILABLE" }.into()
-        } else {
-            fs::read_to_string("/storage-notice").unwrap_or_default()
-        };
         status.update_wifi(&wifi);
         status.update_clock();
 
@@ -2487,7 +2636,7 @@ fn main() -> io::Result<()> {
             settings_completion = None;
             notifications.enqueue("SETTINGS SAVED");
         }
-        notifications.update(&notice, &storage_notice);
+        notifications.update(&notice, &storage_status.notice);
         if !setup_required && !Path::new("/setup-complete").exists() {
             let _ = fs::write("/setup-complete", "1");
         }
@@ -2515,28 +2664,23 @@ fn main() -> io::Result<()> {
                 Err(error) => { eprintln!("MixOS: clock: {error}"); notice = "CLOCK ERROR / RETRY".into(); },
             }
         }
-        if let Some((player, started)) = &mut cue {
-            if launch_pending.is_some() || exit_pending.is_some() || mode_pending.is_some() || storage_switching || settings.muted
-                || started.elapsed() > Duration::from_millis(700) {
-                let _ = player.kill();
+        if let Some(player) = &cue {
+            if launch_pending.is_some() || exit_pending.is_some() || mode_pending.is_some() || storage_switching || settings.muted {
+                let _ = player.cancel.try_send(());
             }
-            if !matches!(player.try_wait(), Ok(None)) { cue = None; }
+            if !matches!(player.finished.try_recv(), Err(mpsc::TryRecvError::Empty)) { cue = None; }
         }
-        if let Ok(mode) = fs::read_to_string("/storage-mode") {
-            pc_mode = mode.trim() == "pc";
-            charge_only = mode.trim() == "charge";
-            let previous = pad_mode;
-            pad_mode = match mode.trim() { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
-            if pad_mode != previous { pad_controls = pad_mode.is_some(); gip_view=gamepad_view::View::default(); }
+        let previous = pad_mode;
+        pad_mode = match storage_status.mode { "hid" => Some("hid"), "gip" => Some("gip"), _ => None };
+        if pad_mode != previous {
+            pad_controls = pad_mode.is_some();
+            gip_view = gamepad_view::View::default();
         }
         let debug_selected=settings_open && match fs::read_to_string("/run/mixos-debug.pending") {
             Ok(value)=>value.trim()!="off",
             Err(_)=>Path::new(layout::debug_marker()).exists() || Path::new(layout::DEBUG_SELECTED).exists(),
         };
-        let usb_status = if storage_switching { String::new() } else {
-            fs::read_to_string(if pc_mode { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS }).unwrap_or_default()
-        };
-        let usb_status = usb_status.trim();
+        let usb_status = storage_status.usb.trim();
         let usb_event = match usb_status {
             "USB HUB CONNECTED" => "USB HUB CONNECTED",
             "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
@@ -2783,7 +2927,7 @@ fn main() -> io::Result<()> {
                     }); }
                 }
                 let _ = fs::write("/app-cpu-request","1");
-                power_policy.prepare_game(&mut command);
+                power::prepare_game(&mut command);
                 native_display = if managed { None } else { watch_native_display() };
                 match command.spawn() {
                     Ok(mut game) => {
@@ -2852,8 +2996,6 @@ fn main() -> io::Result<()> {
                 power_row = 0;
             }
         }
-        // A runtime role change keeps the running Dashboard's CPU policy.
-        boot_complete |= screen.dashboard_ready;
         if native_volume_snapshot.is_some() && frame >= overlay_until && !standby && !power_menu && paused.is_none() {
             if let Some(snapshot) = native_volume_snapshot.take() {
                 screen.pixels.copy_from_slice(&snapshot);
@@ -2863,13 +3005,14 @@ fn main() -> io::Result<()> {
             }
         }
         let foreground = child.is_some() && !standby && !power_menu && paused.is_none();
-        power_policy.update(foreground, standby, !boot_complete, child.as_ref().map(|app| app.id()));
+        let power_context = (foreground, standby, child.as_ref().map(Child::id));
+        if Some(power_context) != last_power_context || frame >= next_power_check {
+            power_updates.submit(power_context);
+            last_power_context = Some(power_context);
+            next_power_check = frame + Duration::from_secs(1);
+        }
         if standby || power_menu { gip_view.cancel_hold(); }
         if standby {
-            if last_scan.elapsed() >= Duration::from_secs(3) {
-                refresh_inputs(&mut devices);
-                last_scan = frame;
-            }
             let show = keys(&mut devices).into_iter().any(|key| key != 116);
             if show { preview_until = Some(frame + Duration::from_secs(15)); }
             if let Some(until) = preview_until {
@@ -2903,10 +3046,6 @@ fn main() -> io::Result<()> {
                 Err(mpsc::TryRecvError::Disconnected) => { gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
-        }
-        if last_scan.elapsed() >= Duration::from_secs(3) {
-            refresh_inputs(&mut devices);
-            last_scan = Instant::now();
         }
         if games_visible { games.poll(); }
         if let Some(game) = &mut child {
@@ -2975,17 +3114,6 @@ fn main() -> io::Result<()> {
         let other_modal = settings_modal || power_menu || standby || pairing.is_some() || paused.is_some() || browser_keyboard.is_some();
         let allow_dialog = !other_modal && !modal_was_open && exit_pending.is_none();
         modal_was_open = other_modal;
-        if frame >= next_sd_scan {
-            next_sd_scan = frame + Duration::from_millis(200);
-            notifications.sd_erase_percent = fs::read_to_string(layout::SD_ERASE_PERCENT).ok()
-                .and_then(|value| value.parse().ok()).filter(|&percent| percent <= 100);
-            for (kind, path, seen) in [(Usb,layout::USB_ATTACHMENT,&mut usb_ack),
-                (Update,layout::UPDATE_OFFER,&mut update_seen), (Sd,layout::SD_OFFER,&mut sd_seen)] {
-                let token = fs::read_to_string(path).unwrap_or_default();
-                if token.is_empty() { seen.clear(); }
-                dialogs.observe(kind, &token, seen);
-            }
-        }
         let media_allowed = child.is_none() && (launch_pending.is_none() || dialog_backdrop.is_some()) && !storage_switching && !pad_controls;
         let next = dialogs.0.iter().find(|(kind,_)| match kind { Usb => can_switch_usb, _ => media_allowed });
         let usb_token = next.filter(|(kind,_)| *kind == Usb).map(|(_,token)| token);
@@ -3000,9 +3128,10 @@ fn main() -> io::Result<()> {
             if let Some(token) = usb_token.filter(|t| t.as_str() != usb_ack).cloned() {
                 let suspend=child.is_some() && paused.is_none();
                 if !suspend || signal_game(&child,&mut app_control,19) {
+                    let external_frame = suspend || screen.gpu.is_some() || screen.retiring.is_some();
                     screen.retire_gpu();
                     let mut snapshot=screen.pixels.clone();
-                    let _=screen.file.read_exact_at(&mut snapshot,0);
+                    if external_frame { let _=screen.file.read_exact_at(&mut snapshot,0); }
                     let _ = keys(&mut devices);
                     usb_prompt=Some(UsbPrompt {token,selected:1,protocol:"gip",snapshot,
                         suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
@@ -3171,11 +3300,7 @@ fn main() -> io::Result<()> {
                     _ => None,
                 };
                 if let Some(sound) = sound {
-                    if let Ok(player) = Command::new("/usb/system/bin/ui-sound")
-                        .arg(format!("/usb/system/assets/audio/{sound}.pcm"))
-                        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                        cue = Some((player, Instant::now()));
-                    }
+                    cue = Some(SoundCue::play(sound));
                     last_cue = Instant::now();
                 }
             }
@@ -3291,11 +3416,7 @@ fn main() -> io::Result<()> {
                         PauseMenu { snapshot, started: Instant::now(), selected: 0 }
                     } else { PauseMenu::new(&screen) });
                     if !settings.muted && settings.volume > 0 && cue.is_none() {
-                        if let Ok(player) = Command::new("/usb/system/bin/ui-sound")
-                            .arg("/usb/system/assets/audio/pause.pcm")
-                            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                            cue = Some((player,Instant::now()));
-                        }
+                        cue = Some(SoundCue::play("pause"));
                     }
                     break;
                 }

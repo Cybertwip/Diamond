@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-use std::{fs, io, process::Command, time::{Duration, Instant}};
+use std::{fs, io, process::Command};
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 
@@ -92,92 +92,40 @@ fn governor(game: bool) {
     }
 }
 
-fn usage(mask: CpuMask) -> Option<(u64, u64)> {
-    let stat = fs::read_to_string("/proc/stat").ok()?;
-    let (mut total, mut idle) = (0, 0);
-    for line in stat.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(cpu) = fields.next().and_then(|s| s.strip_prefix("cpu")).and_then(|s| s.parse::<usize>().ok()) else { continue; };
-        if !mask.contains(cpu) { continue; }
-        let values: Vec<u64> = fields.take(8).filter_map(|s| s.parse().ok()).collect();
-        if values.len() < 4 { continue; }
-        total += values.iter().sum::<u64>();
-        idle += values[3] + values.get(4).copied().unwrap_or(0);
+pub fn prepare_game(command: &mut Command) {
+    #[cfg(target_os = "linux")]
+    if let Ok(mask) = CpuMask::from_sysfs("possible") {
+        unsafe { command.pre_exec(move || mask.apply(0)); }
     }
-    Some((total, idle))
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
 }
 
 pub struct Policy {
     available: Option<CpuMask>,
-    active: usize,
     game: bool,
     standby: bool,
-    booting: bool,
-    next: Instant,
-    previous: Option<(u64, u64)>,
-    quiet: u8,
 }
 
 impl Policy {
     pub fn new() -> Self {
-        let available = CpuMask::from_sysfs("online").or_else(|_| CpuMask::available()).ok();
-        let active = available.map_or(1, |m| m.count());
-        // Keep all cores available while startup workers initialize. The
-        // normal governor raises frequency under load without forcing idle
-        // cores to their highest clock before power telemetry is available.
-        governor(false);
-        if !std::path::Path::new("/sys/devices/system/cpu/cpufreq/policy0").exists() {
-            eprintln!("MixOS: CPUFreq unavailable; using scheduler affinity and kernel idle");
-        }
-        Self { available, active, game: false, standby: false, booting: true, next: Instant::now(), previous: None, quiet: 0 }
+        Self { available: None, game: false, standby: false }
     }
-    pub fn prepare_game(&self, command: &mut Command) {
-        #[cfg(target_os = "linux")]
-        if let Some(mask) = CpuMask::from_sysfs("possible").ok().or(self.available) {
-            unsafe { command.pre_exec(move || mask.apply(0)); }
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = command;
-    }
-    pub fn update(&mut self, game: bool, standby: bool, booting: bool, app_group: Option<u32>) {
-        let now = Instant::now();
-        let changed = self.game != game || self.standby != standby || self.booting != booting;
-        if self.game != game { governor(game); }
-        self.booting = booting;
-        self.game = game;
-        self.standby = standby;
-        if !changed && now < self.next { return; }
-        self.next = now + Duration::from_secs(1);
-        let previous_mask = self.available;
-        self.available = CpuMask::from_sysfs("online").ok().or(previous_mask);
-        let Some(mask) = self.available else { return; };
-        let cores_changed = previous_mask != self.available;
-        if cores_changed || (game && changed) {
-            self.previous = None;
+    pub fn update(&mut self, game: bool, standby: bool, app_group: Option<u32>) {
+        let online = CpuMask::from_sysfs("online").ok().or(self.available).or_else(|| CpuMask::available().ok());
+        let Some(mask) = online else { return; };
+        let cores_changed = self.available != online;
+        if cores_changed || game != self.game {
             governor(game);
             if let Some(group) = app_group { mask.apply_group(group); }
         }
-        let minimum = mask.count().min(if standby || game { 1 } else { 2 });
-        let maximum = mask.count();
-        let mut count = self.active.clamp(minimum, maximum);
-        if booting || game {
-            count = maximum;
-            self.quiet = 0;
-        } else if changed || standby {
-            count = minimum;
-            self.quiet = 0;
-        } else if let (Some((total, idle)), Some((old_total, old_idle))) = (usage(mask.first(count)), self.previous) {
-            let elapsed = total.saturating_sub(old_total);
-            let busy = elapsed.saturating_sub(idle.saturating_sub(old_idle));
-            if elapsed > 0 && busy * 100 >= elapsed * 70 {
-                count = (count + 1).min(maximum);
-                self.quiet = 0;
-            } else if elapsed > 0 && busy * 100 <= elapsed * 25 {
-                self.quiet = self.quiet.saturating_add(1);
-                if self.quiet >= 5 { count = count.saturating_sub(1).max(minimum); self.quiet = 0; }
-            } else { self.quiet = 0; }
+        if cores_changed || standby != self.standby {
+            // Keep the awake dashboard schedulable away from USB and MMC IRQs.
+            let dashboard = if standby { mask.first(1) } else { mask };
+            dashboard.apply_threads();
         }
-        if count != self.active || cores_changed { mask.first(count).apply_threads(); self.active = count; }
-        self.previous = usage(mask.first(count));
+        self.available = online;
+        self.game = game;
+        self.standby = standby;
     }
 }

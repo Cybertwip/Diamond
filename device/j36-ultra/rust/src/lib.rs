@@ -3,6 +3,7 @@
 
 pub mod boot_splash;
 pub mod font;
+pub mod framebuffer;
 
 pub mod localization;
 pub mod layout;

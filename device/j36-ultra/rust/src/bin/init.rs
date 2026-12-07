@@ -41,8 +41,6 @@ extern "C" {
     fn reboot(command: c_int) -> c_int;
     fn posix_fallocate(fd: c_int, offset: i64, len: i64) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
-    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
-    fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn setpriority(which: c_int, who: c_int, prio: c_int) -> c_int;
     #[cfg(target_os = "linux")]
     fn swapon(path: *const c_char, flags: c_int) -> c_int;
@@ -2059,15 +2057,8 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
 
 struct SplashFramebuffer {
     fb: fs::File, var: [u32; 40], stride: usize, pixels: Vec<u32>, frame: Vec<u8>,
-    mapped: Option<*mut u8>,
+    mapped: Option<mixos_j36::framebuffer::Scanout>,
     previous: Option<(usize, String, String, usize)>,
-}
-impl Drop for SplashFramebuffer {
-    fn drop(&mut self) {
-        if let Some(mapped) = self.mapped {
-            unsafe { munmap(mapped.cast(), self.frame.len()); }
-        }
-    }
 }
 impl SplashFramebuffer {
 fn open() -> io::Result<Self> {
@@ -2088,9 +2079,8 @@ fn open() -> io::Result<Self> {
     let frame_len = stride * height;
     // fb_fix_screeninfo.smem_len (32-bit Linux). Map only the native scanout.
     // Keep a RAM render buffer and a shadow of the last presented frame.
-    let mapped = if var[5] == 0 && frame_len <= fix[5] as usize {
-        let ptr = unsafe { mmap(std::ptr::null_mut(), frame_len, 3, 1, fb.as_raw_fd(), 0) };
-        if ptr as isize == -1 { None } else { Some(ptr.cast::<u8>()) }
+    let mapped = if var[5] == 0 {
+        mixos_j36::framebuffer::Scanout::map(&fb, frame_len, fix[5] as usize)
     } else { None };
     Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None })
 }
@@ -2114,7 +2104,7 @@ fn present(&mut self, animated: bool) -> io::Result<()> {
     if width == boot_splash::WIDTH && height == boot_splash::HEIGHT && bytes == 4 &&
        var[4] == 0 && stride == width * 4 && var[8..10] == [16,8] && var[11..13] == [8,8] && var[14..16] == [0,8] {
         let data = unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), self.pixels.len()*4) };
-        if let Some(mapped) = self.mapped {
+        if let Some(mapped) = &mut self.mapped {
             // Present completed rows only. A static background is never erased
             // in scanout while the next diamond is being rasterized.
             let (top, bottom, left, right) = if animated {
@@ -2126,7 +2116,7 @@ fn present(&mut self, animated: bool) -> io::Result<()> {
                 let row = &data[offset..y * stride + right];
                 let previous = &mut self.frame[offset..y * stride + right];
                 if !animated || row != previous {
-                    unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), mapped.add(offset), row.len()); }
+                    mapped.write(offset, row)?;
                     previous.copy_from_slice(row);
                 }
             }
@@ -2165,8 +2155,8 @@ fn present(&mut self, animated: bool) -> io::Result<()> {
             }
             destination.copy_from_slice(&packed.to_le_bytes()[..bytes]);
         }
-        if let Some(mapped) = self.mapped {
-            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), mapped.add(offset), row.len()); }
+        if let Some(mapped) = &mut self.mapped {
+            mapped.write(offset, row)?;
         }
     }
     if self.mapped.is_none() {
