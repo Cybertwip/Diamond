@@ -2370,7 +2370,7 @@ fn main() -> io::Result<()> {
     let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH" | "eMMC"));
     let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
-    let mut usb_ack=fs::read_to_string("/run/mixos-otg-seen").unwrap_or_default();
+    let mut usb_ack=fs::read_to_string(layout::USB_SEEN).unwrap_or_default();
     let mut update_seen = String::new();
     let mut dialogs = AttachmentQueue::default();
     let mut dialog_backdrop: Option<Vec<u8>> = None;
@@ -3159,7 +3159,7 @@ fn main() -> io::Result<()> {
                 let prompt=usb_prompt.take().unwrap();
                 dialogs.0.retain(|(kind,_)| *kind != Usb);
                 usb_ack=prompt.token.clone();
-                let _=fs::write("/run/mixos-otg-seen",&usb_ack);
+                let _=fs::write(layout::USB_SEEN,&usb_ack);
                 prompt.restore(&mut screen,&child,&mut app_control,paused.is_none());
             } else {
                 prompt.draw(&mut screen);

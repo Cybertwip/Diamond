@@ -441,7 +441,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	} else {
  		csr = musb_readw(epio, MUSB_RXCSR);
  		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;
-@@ -1631,12 +1701,194 @@
+@@ -1631,12 +1701,202 @@
  	return usb_phy_set_power(musb->xceiv, mA);
  }
  
@@ -514,6 +514,11 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
 +		musb_writeb(musb->mregs, MUSB_POWER, next);
 +}
 +
++/* Userspace can distinguish a retained gadget configuration from new
++ * traffic without reading or changing the controller registers itself. */
++static unsigned int j36_host_frames;
++module_param_named(j36_host_frames, j36_host_frames, uint, 0444);
++
 +#define J36_SOURCE_POLL_MS 100
 +#define J36_RECONNECT_MS 150
 +#define J36_ATTACH_POLLS 50
@@ -553,11 +558,14 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
 +	 * A verified high supply also preserves legitimate USB suspend. */
 +	if (data && charger == 1 && vbus != 1)
 +		musb->j36_charger_seen = true;
-+	if (data && (vbus == 0 || vbus == -ENODATA) &&
-+	    !(musb->j36_charger_seen && charger != 0)) {
++	if (data) {
 +		u16 frame = musb_readw(musb->mregs, MUSB_FRAME);
++		bool moving = frame != musb->j36_last_frame;
 +
-+		if (frame != musb->j36_last_frame)
++		if (moving)
++			WRITE_ONCE(j36_host_frames, j36_host_frames + 1);
++		if (moving || (vbus != 0 && vbus != -ENODATA) ||
++		    (musb->j36_charger_seen && charger != 0))
 +			musb->j36_idle_samples = 0;
 +		else if (musb->j36_idle_samples < 15)
 +			musb->j36_idle_samples++;
@@ -636,7 +644,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	pm_runtime_get_sync(musb->controller);
  	spin_lock_irqsave(&musb->lock, flags);
  	musb_pullup(musb, musb->softconnect);
-@@ -1658,7 +1910,19 @@
+@@ -1658,7 +1918,19 @@
  	spin_lock_irqsave(&musb->lock, flags);
  	if (is_on != musb->softconnect) {
  		musb->softconnect = is_on;
@@ -657,7 +665,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	}
  	spin_unlock_irqrestore(&musb->lock, flags);
  
-@@ -1769,6 +2033,7 @@
+@@ -1769,6 +2041,7 @@
   */
  int musb_gadget_setup(struct musb *musb)
  {
@@ -665,7 +673,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	int status;
  
  	/* REVISIT minor race:  if (erroneously) setting up two
-@@ -1777,7 +2042,8 @@
+@@ -1777,7 +2050,8 @@
  	 */
  
  	musb->g.ops = &musb_gadget_operations;
@@ -675,7 +683,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	musb->g.speed = USB_SPEED_UNKNOWN;
  
  	MUSB_DEV_MODE(musb);
-@@ -1797,6 +2063,13 @@
+@@ -1797,6 +2071,13 @@
  	if (status)
  		goto err;
  
@@ -689,7 +697,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	return 0;
  err:
  	musb->g.dev.parent = NULL;
-@@ -1806,11 +2079,21 @@
+@@ -1806,11 +2087,21 @@
  
  void musb_gadget_cleanup(struct musb *musb)
  {
@@ -711,7 +719,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  }
  
  /*
-@@ -1838,7 +2121,15 @@
+@@ -1838,7 +2129,15 @@
  
  	pm_runtime_get_sync(musb->controller);
  
@@ -727,7 +735,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	musb->gadget_driver = driver;
  
  	spin_lock_irqsave(&musb->lock, flags);
-@@ -1846,13 +2137,17 @@
+@@ -1846,13 +2145,17 @@
  
  	if (musb->xceiv)
  		otg_set_peripheral(musb->xceiv->otg, &musb->g);
@@ -747,7 +755,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  
  	/* REVISIT:  funcall to other code, which also
  	 * handles power budgeting ... this way also
-@@ -1861,6 +2156,19 @@
+@@ -1861,6 +2164,19 @@
  	if (musb->xceiv && musb->xceiv->last_event == USB_EVENT_ID)
  		musb_platform_set_vbus(musb, 1);
  
@@ -767,7 +775,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	pm_runtime_mark_last_busy(musb->controller);
  	pm_runtime_put_autosuspend(musb->controller);
  
-@@ -1881,6 +2189,13 @@
+@@ -1881,6 +2197,13 @@
  	struct musb	*musb = gadget_to_musb(g);
  	unsigned long	flags;
  
@@ -781,7 +789,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	pm_runtime_get_sync(musb->controller);
  
  	/*
-@@ -1890,6 +2205,8 @@
+@@ -1890,6 +2213,8 @@
  
  	spin_lock_irqsave(&musb->lock, flags);
  
@@ -790,7 +798,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  	musb_hnp_stop(musb);
  
  	(void) musb_gadget_vbus_draw(&musb->g, 0);
-@@ -1899,7 +2216,7 @@
+@@ -1899,7 +2224,7 @@
  
  	if (musb->xceiv)
  		otg_set_peripheral(musb->xceiv->otg, NULL);
@@ -799,7 +807,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  		phy_set_mode(musb->phy, PHY_MODE_INVALID);
  
  	musb->is_active = 0;
-@@ -1913,6 +2230,15 @@
+@@ -1913,6 +2238,15 @@
  	 * that currently misbehaves.
  	 */
  	usb_gadget_set_state(g, USB_STATE_NOTATTACHED);
@@ -815,7 +823,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  
  	/* Force check of devctl register for PM runtime */
  	pm_runtime_mark_last_busy(musb->controller);
-@@ -1990,8 +2316,22 @@
+@@ -1990,8 +2324,22 @@
  
  	musb_dbg(musb, "musb_g_disconnect: devctl %02x", devctl);
  
@@ -840,7 +848,7 @@ diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
  
  	/* don't draw vbus until new b-default session */
  	(void) musb_gadget_vbus_draw(&musb->g, 0);
-@@ -2001,6 +2341,17 @@
+@@ -2001,6 +2349,17 @@
  		spin_unlock(&musb->lock);
  		musb->gadget_driver->disconnect(&musb->g);
  		spin_lock(&musb->lock);

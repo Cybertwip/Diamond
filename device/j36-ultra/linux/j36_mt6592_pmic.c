@@ -2669,8 +2669,9 @@ out:
 }
 EXPORT_SYMBOL_GPL(j36_pmic_usb_source);
 
-/* CHRDET is shared with the DC inlet. The gadget uses this cached reading
- * only to corroborate continued power after a host established a data link. */
+/* CHRDET is shared with the DC inlet. Once a host established a data
+ * link, sample the comparator directly so a replug between gauge polls
+ * can retire the old session. The gadget worker calls this in process context. */
 int j36_pmic_usb_charger_present(void)
 {
 	struct j36_pmic *p;
@@ -2680,7 +2681,7 @@ int j36_pmic_usb_charger_present(void)
 		return -EAGAIN;
 	p = READ_ONCE(j36_pmic_singleton);
 	if (p && j36_drvvbus_level(p) == 0)
-		online = READ_ONCE(p->pub.online);
+		online = j36_charger_online(p, NULL);
 	mutex_unlock(&j36_source_lock);
 	return online;
 }
@@ -3508,7 +3509,7 @@ static ssize_t charger_present_show(struct device *dev,
 	struct j36_pmic *p = power_supply_get_drvdata(psy);
 	int online;
 
-	online = (chrin_shared || j36_drvvbus_asserted(p)) ? READ_ONCE(p->pub.online) :
+	online = j36_drvvbus_asserted(p) ? READ_ONCE(p->pub.online) :
 		j36_charger_online(p, NULL);
 
 	if (online < 0)

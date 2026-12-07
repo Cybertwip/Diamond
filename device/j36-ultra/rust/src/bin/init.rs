@@ -1144,6 +1144,12 @@ impl GadgetRebind {
 
 struct PoweredCable {
     charge_fallback: bool,
+    port_power_seen: bool,
+    link_seen: bool,
+    stale_link: bool,
+    supply_went_low: bool,
+    host_frames: Option<u32>,
+    last_traffic: Option<std::time::Instant>,
     disconnects: Option<u32>,
     attached: bool,
     candidate: Option<(bool,std::time::Instant)>,
@@ -1155,6 +1161,8 @@ impl PoweredCable {
     // remove the only reliable attach signal on some boards.
     fn changing_descriptors(&mut self) {
         if self.attached {
+            self.link_seen = false;
+            self.supply_went_low = false;
             self.candidate = None;
             self.rebind = Some(GadgetRebind {
                 deadline: std::time::Instant::now() + Duration::from_secs(3),
@@ -1163,7 +1171,9 @@ impl PoweredCable {
         }
     }
     fn new() -> Self {
-        Self { disconnects:None, charge_fallback:false, attached:Path::new(layout::USB_ATTACHMENT).is_file(), candidate:None, next:std::time::Instant::now(), rebind:None }
+        Self { disconnects:None, charge_fallback:false, port_power_seen:false, link_seen:false,
+            stale_link:false, supply_went_low:false, host_frames:None, last_traffic:None, attached:Path::new(layout::USB_ATTACHMENT).is_file(),
+            candidate:None, next:std::time::Instant::now(), rebind:None }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
         let Some(sample)=sample else { self.candidate=None; return None; };
@@ -1178,47 +1188,68 @@ impl PoweredCable {
         self.candidate.get_or_insert((sample,now));
         None
     }
-    fn poll(&mut self) -> Option<StorageSession> {
-        let now=std::time::Instant::now();
-        if now<self.next {return None;}
-        self.next=now+Duration::from_millis(100);
-        let count = fs::read_to_string("/sys/module/musb_hdrc/parameters/j36_disconnects")
-            .ok().and_then(|v| v.trim().parse().ok());
-        let host_id = usb_bit(USB_HOST_ID);
-        let sourcing = usb_bit("/sys/class/power_supply/usb/vbus_sourcing");
-        let link = pc_has_data_link();
-        let port = otg_voltage();
-        let charger = if sourcing == Some(false) {
-            usb_bit("/sys/class/power_supply/usb/charger_present")
-        } else { None };
-        if host_id == Some(false) && link && port != Some(true) && charger == Some(true) {
-            self.charge_fallback = true;
+    fn transition(&mut self, now: std::time::Instant, input: CableInput) -> Option<bool> {
+        let CableInput { host_id, sourcing, port, charger, link, frames, disconnects } = input;
+        let receiving = host_id == Some(false) && sourcing == Some(false);
+        let new_frames = self.host_frames.zip(frames).is_some_and(|(old, new)| old != new && new != 0);
+        if frames.is_some() { self.host_frames = frames; }
+        if receiving && new_frames { self.last_traffic = Some(now); }
+        if link == Some(false) || new_frames { self.stale_link = false; }
+        let connected = link == Some(true) && !self.stale_link;
+        if receiving && (connected || port == Some(true)) {
+            self.charge_fallback |= charger == Some(true);
+            self.port_power_seen |= port == Some(true);
         }
-
-        // Only physical disconnect interrupts increment the kernel counter.
-        // Descriptor changes and bus resets can also drop the logical link.
-        // Reloading the controller resets its counter to zero.
-        let unplugged = self.attached && self.disconnects.zip(count).is_some_and(|(old,new)| new > old);
-        if count.is_some() { self.disconnects = count; }
+        let unplugged = self.attached && self.disconnects.zip(disconnects)
+            .is_some_and(|(old, new)| new != old && new.wrapping_sub(old) < (1 << 31));
+        if disconnects.is_some() { self.disconnects = disconnects; }
         let correlated = if self.attached && self.charge_fallback { charger } else { None };
-        let sample = upstream_power(host_id, sourcing, port, link, correlated);
+        // On some J36s the UDC keeps its last configured speed after the plug is
+        // out. Real SOFs distinguish that state from a host still using the bus.
+        let traffic = self.last_traffic.is_some_and(|at| now.duration_since(at) < Duration::from_millis(350));
+        let lost_supply = receiving && self.attached && !traffic && port != Some(true) &&
+            (correlated == Some(false) || (self.port_power_seen && port == Some(false)));
         if let Some(rebind) = &mut self.rebind {
-            if rebind.waiting(now, link) && !unplugged && host_id != Some(true) && sourcing != Some(true) &&
-                !(correlated == Some(false) && !link && port != Some(true)) {
+            if rebind.waiting(now, connected) && !unplugged && !lost_supply &&
+                host_id != Some(true) && sourcing != Some(true) {
                 return None;
             }
             self.rebind = None;
         }
-        // An unplug/replug between samples can leave VBUS high at both
-        // samples. The controller counted the physical disconnect in between.
-        let edge = if unplugged {
+        self.link_seen |= receiving && connected;
+        // Only a still-bound function can report an actual "not attached".
+        // Charge Only deliberately has no data function; suspend keeps its speed.
+        let lost_peer = self.link_seen && link == Some(false) && port != Some(true) && !traffic;
+        let sample = if lost_supply || lost_peer { Some(false) } else {
+            upstream_power(host_id, sourcing, port, connected, correlated)
+        };
+        // Charge Only has no disconnect IRQ. Retain a witnessed supply break
+        // even when power is back before the usual disconnect debounce expires.
+        let power_returned = self.supply_went_low && receiving &&
+            (port == Some(true) || (self.charge_fallback && charger == Some(true)));
+        self.supply_went_low = lost_supply && port == Some(false) && charger == Some(false);
+        let edge = if unplugged || power_returned {
             self.attached = false;
             self.candidate = None;
             false
         } else {
             self.observe(now, sample)?
         };
-        if edge {
+        if !edge {
+            self.stale_link = link == Some(true);
+            self.last_traffic = None;
+            self.link_seen = false;
+            self.supply_went_low = false;
+            self.charge_fallback = false;
+            self.port_power_seen = false;
+        }
+        Some(edge)
+    }
+    fn poll(&mut self) -> Option<StorageSession> {
+        let now=std::time::Instant::now();
+        if now<self.next {return None;}
+        self.next=now+Duration::from_millis(100);
+        if self.transition(now, CableInput::read())? {
             // This is an attachment ID in tmpfs. Reading random/uuid here can
             // block the runtime supervisor until the boot RNG is initialized.
             let Ok(uptime) = fs::read_to_string("/proc/uptime") else { self.attached=false; return None; };
@@ -1232,10 +1263,32 @@ impl PoweredCable {
             // the Dashboard waits for a choice.
             None
         } else {
-            self.charge_fallback = false;
             let _=fs::remove_file(layout::USB_ATTACHMENT);
+            let _=fs::remove_file(layout::USB_SEEN);
             Some(StorageSession::Standard)
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CableInput {
+    host_id: Option<bool>,
+    sourcing: Option<bool>,
+    port: Option<bool>,
+    charger: Option<bool>,
+    link: Option<bool>,
+    frames: Option<u32>,
+    disconnects: Option<u32>,
+}
+
+impl CableInput {
+    fn read() -> Self {
+        let counter = |name: &str| fs::read_to_string(Path::new("/sys/module/musb_hdrc/parameters").join(name))
+            .ok().and_then(|v| v.trim().parse().ok());
+        let sourcing = usb_bit("/sys/class/power_supply/usb/vbus_sourcing");
+        Self { host_id: usb_bit(USB_HOST_ID), sourcing, port: otg_voltage(),
+            charger: if sourcing == Some(false) { usb_bit("/sys/class/power_supply/usb/charger_present") } else { None },
+            link: gadget_link(), frames: counter("j36_host_frames"), disconnects: counter("j36_disconnects") }
     }
 }
 
@@ -1245,6 +1298,7 @@ fn usb_attachment_needs_stable_known_samples_on_both_edges() {
     assert!(!usb_data_link("high-speed", "not attached"));
     assert!(usb_data_link("high-speed", "configured"));
     assert!(!usb_data_link("unknown", "suspended"));
+    assert!(!usb_data_link("unknown", "configured"));
     assert!(usb_data_link("high-speed", "suspended"));
     assert_eq!(upstream_power(Some(true), Some(true), Some(true), true, Some(true)), Some(false));
     assert_eq!(upstream_power(Some(false), Some(false), Some(false), false, None), Some(false));
@@ -1257,12 +1311,95 @@ fn usb_attachment_needs_stable_known_samples_on_both_edges() {
     assert!(rebind.waiting(t,true));
     assert!(rebind.waiting(t+Duration::from_millis(100),false));
     assert!(!rebind.waiting(t+Duration::from_millis(200),true));
-    let mut cable=PoweredCable {disconnects:None,charge_fallback:false,attached:false,candidate:None,next:t,rebind:None};
+    let mut cable=PoweredCable { attached:false, ..PoweredCable::new() };
     for (ms,sample,event) in [(0,Some(true),None),(400,None,None),(800,Some(true),None),
         (1400,Some(true),Some(true)),(2600,Some(true),None),(2800,Some(false),None),
         (3000,Some(true),None),(3300,Some(false),None),(3900,Some(false),Some(false)),
         (4100,Some(true),None),(4400,Some(true),Some(true))] {
         assert_eq!(cable.observe(t+Duration::from_millis(ms),sample),event);
+    }
+}
+
+#[cfg(test)]
+mod cable_reconnect_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn pc() -> CableInput {
+        CableInput { host_id:Some(false), sourcing:Some(false), port:Some(false), charger:Some(true),
+            link:Some(true), frames:Some(10), disconnects:Some(0) }
+    }
+
+    fn attached(start: Instant, input: CableInput) -> PoweredCable {
+        let mut cable = PoweredCable { attached:false, ..PoweredCable::new() };
+        assert_eq!(cable.transition(start, input), None);
+        assert_eq!(cable.transition(start + Duration::from_millis(300), input), Some(true));
+        cable
+    }
+
+    #[test]
+    fn stale_configured_mac_disconnects_and_requires_fresh_host_evidence() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut cable = attached(start, pc());
+        let mut input = pc();
+        input.charger = Some(false);
+        // A live bus takes precedence over an unrelated DC-in change.
+        for frame in 11..20 {
+            input.frames = Some(frame);
+            assert_eq!(cable.transition(at(u64::from(frame)*100), input), None);
+        }
+        // This controller kept both its speed and configuration after unplug.
+        assert_eq!(cable.transition(at(2500), input), None);
+        assert_eq!(cable.transition(at(2800), input), Some(false));
+        for ms in [3100, 3500, 3900] { assert_eq!(cable.transition(at(ms), input), None); }
+        input.charger = Some(true);
+        assert_eq!(cable.transition(at(4200), input), None); // DC alone
+        input.frames = Some(20);
+        assert_eq!(cable.transition(at(4500), input), None);
+        assert_eq!(cable.transition(at(4800), input), Some(true));
+        assert_eq!(cable.transition(at(6500), input), None);
+    }
+
+    #[test]
+    fn fast_charge_only_replug_rearms_once_without_a_disconnect_irq() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut input = CableInput { port:Some(true), link:None, ..pc() };
+        let mut cable = attached(start, input);
+        input.port = Some(false);
+        input.charger = Some(false);
+        assert_eq!(cable.transition(at(500), input), None);
+        input.port = Some(true);
+        input.charger = Some(true);
+        assert_eq!(cable.transition(at(600), input), Some(false));
+        assert_eq!(cable.transition(at(700), input), None);
+        assert_eq!(cable.transition(at(1000), input), Some(true));
+        assert_eq!(cable.transition(at(2000), input), None);
+    }
+
+    #[test]
+    fn bound_peer_loss_retires_selection_even_with_dc_still_plugged() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut cable = attached(start, pc());
+        let mut input = pc();
+        cable.changing_descriptors();
+        input.link = None;
+        assert_eq!(cable.transition(at(500), input), None);
+        input.link = Some(true);
+        assert_eq!(cable.transition(at(850), input), None);
+        assert_eq!(cable.transition(at(4800), input), None); // suspended, still bound
+        input.link = Some(false);
+        assert_eq!(cable.transition(at(5000), input), None);
+        assert_eq!(cable.transition(at(5300), input), Some(false));
+        input.host_id = Some(true);
+        input.sourcing = Some(true);
+        input.port = Some(true);
+        for ms in [6000, 6500] { assert_eq!(cable.transition(at(ms), input), None); }
+        input = pc();
+        assert_eq!(cable.transition(at(7200), input), None);
+        assert_eq!(cable.transition(at(7500), input), Some(true));
     }
 }
 
@@ -1412,15 +1549,23 @@ fn unbound_otg_gadget() -> Option<std::path::PathBuf> {
 fn usb_data_link(speed: &str, state: &str) -> bool {
     match state.trim() {
         "not attached" => false,
-        "configured" => true,
-        "default" | "addressed" | "suspended" => matches!(speed.trim(), "full-speed" | "high-speed"),
+        "configured" | "default" | "addressed" | "suspended" => matches!(speed.trim(), "full-speed" | "high-speed"),
         _ => false,
     }
 }
 
 fn pc_has_data_link() -> bool {
-    otg_udc().is_ok_and(|udc| usb_data_link(&fs::read_to_string(udc.join("current_speed")).unwrap_or_default(),
-                                             &fs::read_to_string(udc.join("state")).unwrap_or_default()))
+    gadget_link() == Some(true)
+}
+
+fn gadget_link() -> Option<bool> {
+    let udc = otg_udc().ok()?;
+    let speed = fs::read_to_string(udc.join("current_speed")).ok()?;
+    let state = fs::read_to_string(udc.join("state")).ok()?;
+    if usb_data_link(&speed, &state) { return Some(true); }
+    if state.trim() == "not attached" &&
+        fs::read_to_string(udc.join("function")).is_ok_and(|f| !f.trim().is_empty()) { return Some(false); }
+    None
 }
 
 fn monitor_gadget_connection() {
@@ -3059,6 +3204,7 @@ fn main() {
                             else { session = target; }
                             let _ = target.publish();
                         } else if target != selected || retry_export {
+                            cable.changing_descriptors();
                             let _ = fs::write("/storage-cancel", "1");
                             removable_stop.store(true, std::sync::atomic::Ordering::Release);
                             let _ = target.publish();
@@ -3232,7 +3378,7 @@ fn main() {
                             drop(power_splash);
                             // A powered cable at resume is a new session. The
                             // RAM snapshot contains the previous prompt's acknowledgement.
-                            for marker in [layout::USB_ATTACHMENT, "/run/mixos-otg-seen", layout::MODE_REQUEST] {
+                            for marker in [layout::USB_ATTACHMENT, layout::USB_SEEN, layout::MODE_REQUEST] {
                                 let _ = fs::remove_file(marker);
                             }
                             let _ = fs::remove_file("/power-transition");
