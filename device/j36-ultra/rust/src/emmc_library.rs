@@ -5,7 +5,7 @@ use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
 #[path = "sd_erase.rs"]
 mod sd_erase;
 
-const CARD: &str = "/run/mixos-library-card";
+const CARD: &str = layout::SD_ROOT;
 // A confirmed whole-card erase belongs to the insertion, not to the USB
 // session. Its child survives a Standard/PC/Charge handoff.
 static FORMAT: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
@@ -73,7 +73,8 @@ pub(super) fn public_image() -> io::Result<String> {
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let available = available_bytes(c"/run/mixos-library-card")?;
-            let bytes = (available.saturating_sub((available / 20).max(4 << 20)) / 512)
+            // Keep independent space for native games while a PC owns VIRTUA.
+            let bytes = ((available / 2) / 512)
                 .min(u64::from(u32::MAX))
                 * 512;
             if bytes < 36 << 20 {
@@ -319,7 +320,16 @@ impl Library {
             }
             clear_offer();
             mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 8 | 256)?; // NOEXEC | NOSYMFOLLOW
-            let backing = match prepare_public_image() {
+            let backing = match prepare_public_image().and_then(|path| {
+                let store = Path::new(layout::SD_DEPLOY);
+                for dir in [store.to_owned(), store.join("apps"), store.join("files")] {
+                    match fs::create_dir(&dir) {
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&dir)?.is_dir() => {}
+                        result => result?,
+                    }
+                }
+                Ok(path)
+            }) {
                 Ok(path) => path,
                 Err(error) => {
                     release_mount(c"/run/mixos-library-card", false)?;
@@ -425,6 +435,7 @@ pub fn serve(session: StorageSession) {
                 diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq)
                     || !Path::new(&l.source).exists()
             }) {
+                drop(bridge.take());
                 release(true)?;
                 library = None;
                 active = false;
@@ -435,13 +446,16 @@ pub fn serve(session: StorageSession) {
             if pc {
                 if session == StorageSession::Debug {
                     arm_debug_gadget()?;
-                    DebugBridge::maintain(&mut bridge, false)?;
+                    DebugBridge::maintain(&mut bridge, library.is_none())?;
                 } else {
                     arm_pc_reader()?;
                 }
             }
             if library.is_none() {
                 library = Library::discover()?;
+                if session == StorageSession::Debug && library.is_some() {
+                    DebugBridge::maintain(&mut bridge, false)?;
+                }
             }
             let Some(card) = &library else {
                 // The internal runtime is ready even when both removable ports are empty.

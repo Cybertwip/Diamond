@@ -17,6 +17,8 @@ pub const SD_OFFER: &str = "/run/mixos-sd-offer";
 pub const SD_INITIALIZE: &str = "/run/mixos-sd-initialize";
 pub const SD_ERASE_PERCENT: &str = "/run/mixos-sd-erase-percent";
 pub const PUBLIC_SD: &str = "/run/mixos-public-sd";
+pub const SD_ROOT: &str = "/run/mixos-library-card";
+pub const SD_DEPLOY: &str = "/run/mixos-library-card/.mixos-deploy";
 pub fn share_image() -> &'static str { if Path::new("/usb/mixos-apps.marker").exists() { PUBLIC_SD } else { path("/usb/storage/share.img", "/usb/mixos-share.img") } }
 pub fn preferences_ready() -> bool {
     !Path::new(DASHBOARD).is_file() || Path::new(PREFS_READY).is_file()

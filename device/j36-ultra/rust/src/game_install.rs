@@ -8,8 +8,8 @@ use std::{
     time::Duration,
 };
 
-pub const APPS: &str = "/usb/system/apps/opt/mixos-debug";
-const RECEIPTS: &str = "/usb/config/published-games";
+pub const APPS: &str = "/run/mixos-library-card/.mixos-deploy/apps";
+const RECEIPTS: &str = "/run/mixos-library-card/.mixos-deploy/published-games";
 const OWNER: &str = ".mixos-package-owner";
 
 pub fn app_id(path: &Path) -> Option<&str> {

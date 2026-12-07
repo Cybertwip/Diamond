@@ -1571,11 +1571,11 @@ fn check_storage_transition() -> io::Result<()> {
     Ok(())
 }
 
-struct DebugBridge(std::process::Child);
+struct DebugBridge(std::process::Child, bool);
 impl DebugBridge {
     fn maintain(service: &mut Option<Self>, flash: bool) -> io::Result<()> {
         if let Some(bridge) = service {
-            if bridge.0.try_wait()?.is_none() { return Ok(()); }
+            if bridge.1 == flash && bridge.0.try_wait()?.is_none() { return Ok(()); }
             *service = None;
         }
         let mut command = Command::new("/opt/mixos/bin/usb-debug");
@@ -1584,7 +1584,7 @@ impl DebugBridge {
             Err(e) if !flash && e.kind() == io::ErrorKind::NotFound => Command::new("/usb/system/bin/usb-debug").spawn()?,
             result => result?,
         };
-        *service = Some(Self(child));
+        *service = Some(Self(child, flash));
         let _ = fs::write(layout::DEBUG_RUNNING, "1");
         Ok(())
     }
@@ -2808,7 +2808,7 @@ fn main() {
             }
             if flash_dashboard.is_none() && Path::new(layout::DASHBOARD).is_file() &&
                 std::time::Instant::now() >= next_flash_attempt {
-                if !flash_started && flash_preferences.is_none() { flash_preferences = userdata::prepare(false); }
+                if !flash_started && flash_preferences.is_none() { flash_preferences = userdata::prepare(false, false); }
                 match Command::new(layout::DASHBOARD).current_dir("/")
                     .env("MIXOS_MEDIA", "FLASH").env("MIXOS_WIFI_ENABLED", "0").spawn() {
                     Ok(child) => {
@@ -2896,7 +2896,7 @@ fn main() {
             kernel_crash.archive();
             let _ = fs::remove_file(reboot_marker());
         }
-        let mut preferences_retry = userdata::prepare(true);
+        let mut preferences_retry = userdata::prepare(true, media == "eMMC" && writable);
         let _ = fs::write("/sys/module/firmware_class/parameters/path", "/usb/system/firmware");
         let mut local_share = if recovering_runtime {
             mounted_source("/share").filter(|p| p.starts_with("/dev/loop"))

@@ -99,7 +99,7 @@ class GamepadApplication(unittest.TestCase):
         codes = direct.values() | matrix.values() if False else set(direct.values()) | set(matrix.values())
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             root = Path(tmp) / "root"
-            for name in ("dev/input", "etc", "usb/config/debug-files", "usb/system/apps", "packages"):
+            for name in ("dev/input", "etc", "run/mixos-library-card/.mixos-deploy/files", "usb/system/apps", "run/mixos-library-card/.mixos-deploy/apps"):
                 (root / name).mkdir(parents=True, exist_ok=True)
             apps = root / "usb/system/apps"
 
@@ -110,9 +110,9 @@ class GamepadApplication(unittest.TestCase):
             # The runner makes / private after entering its mount namespace.
             bind(root, root)
             bind(runtime, apps)
-            bind(root / "packages", apps / "opt/mixos-debug")
+            packages = root / "run/mixos-library-card/.mixos-deploy/apps"
             shutil.copy(fixture / "app-runner", root / "runner")
-            shutil.copy(fixture / "gamepad-sdl", root / "packages/probe")
+            shutil.copy(fixture / "gamepad-sdl", packages / "probe")
             shutil.copy(fixture / "fb.so", root / "fb.so")
             for name in ("null", "zero", "urandom", "random"):
                 target = root / "dev" / name

@@ -8,8 +8,8 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/file.h>
-#define DEBUG_FILES "/usb/config/debug-files"
-#define DEBUG_APPS "/usb/system/apps/opt/mixos-debug"
+#define DEBUG_FILES "/run/mixos-library-card/.mixos-deploy/files"
+#define DEBUG_APPS "/run/mixos-library-card/.mixos-deploy/apps"
 #define DEBUG_LAUNCH "/run/j36/debug-launch"
 static int app_name(const char *name)
 {

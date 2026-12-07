@@ -185,43 +185,51 @@ fn remove_reset_entry(path: &Path) -> io::Result<()> {
         Err(e) => Err(e),
     }
 }
-// Keep the reset request until the internal phase has reached disk. The card
-// has a separate completion record so it can be inserted on a later boot.
-fn apply_factory_reset(dir:&Path, files:&Path, card:Option<&Path>, boot:&str,
+// PID 1 can recover preferences before the internal apps partition is mounted.
+// Record that second cleanup on userdata. Removable volumes are never reset.
+fn apply_factory_reset(dir:&Path, files:&Path, internal_apps:Option<&Path>, boot:&str,
                        reset_locale: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let marker=dir.join(layout::RESET_REQUEST);
-    let profiles=dir.join("reset-card-profiles");
+    let pending=dir.join("reset-internal-apps");
     if marker.try_exists()? {
         let request=mixos_j36::preferences::read(&marker)?;
         if request.get("requested_in").is_none_or(|id| id.is_empty() || id==boot) {return Ok(());}
-        for name in ["settings","wifi.conf","usb-debug-enabled","paired-hosts"] {remove_reset_entry(&dir.join(name))?;}
+        for entry in fs::read_dir(dir)? {
+            let p=entry?.path();
+            if p != marker && p != pending { remove_reset_entry(&p)?; }
+        }
         remove_reset_entry(files)?;
-        remove_reset_entry(&dir.join("firefox-profile"))?;
         fs::File::open(files.parent().unwrap())?.sync_all()?;
         reset_locale()?;
         // Prevent legacy SD preferences from being imported again.
-        for marker in [dir.join("migrated"), profiles.clone()] {fs::File::create(marker)?.sync_all()?;}
+        for marker in [dir.join("migrated"), pending.clone()] {fs::File::create(marker)?.sync_all()?;}
         fs::File::open(dir)?.sync_all()?;
         fs::remove_file(marker)?;
         fs::File::open(dir)?.sync_all()?;
     }
-    if let Some(card)=card.filter(|_|profiles.is_file()) {
-        match card.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {
-                for name in ["firefox-profile","browser-cache"] {remove_reset_entry(&card.join(name))?;}
-                fs::File::open(card)?.sync_all()?;
-            }
-            Ok(_) => return Err(io::Error::other("Invalid profile directory")),
-            Err(error) if error.kind()==io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+    if let Some(root)=internal_apps.filter(|_| pending.is_file() || dir.join("reset-card-profiles").is_file()) {
+        // These are the writable areas used by earlier eMMC releases. Retain
+        // the empty package mountpoint required by the isolated app runner.
+        let packages=root.join("system/apps/opt/mixos-debug");
+        if packages.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            for entry in fs::read_dir(&packages)? { remove_reset_entry(&entry?.path())?; }
+            fs::File::open(packages)?.sync_all()?;
         }
-        fs::remove_file(profiles)?;
+        for path in ["config/debug-files","config/game-sessions","config/published-games",
+                     "storage/firefox-profile","storage/browser-cache"] {
+            remove_reset_entry(&root.join(path))?;
+        }
+        for name in ["config","storage"] {
+            if let Ok(parent)=fs::File::open(root.join(name)) { parent.sync_all()?; }
+        }
+        remove_reset_entry(&dir.join("reset-card-profiles"))?;
+        remove_reset_entry(&pending)?;
         fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
 }
 
-fn mount_preferences(import: bool, generation: u64) -> io::Result<()> {
+fn mount_preferences(import: bool, internal_apps: bool, generation: u64) -> io::Result<()> {
     let _guard = MOUNT_LOCK.lock().unwrap();
     check_power_transition()?;
     if generation != *DISCOVERY.lock().unwrap() { return Err(io::ErrorKind::Interrupted.into()); }
@@ -244,20 +252,13 @@ fn mount_preferences(import: bool, generation: u64) -> io::Result<()> {
     }
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     let files = Path::new(layout::DEVICE_FILES);
-    if dir.join(layout::RESET_REQUEST).try_exists()? || dir.join("reset-card-profiles").try_exists()? {
+    if dir.join(layout::RESET_REQUEST).try_exists()? || dir.join("reset-internal-apps").try_exists()? || dir.join("reset-card-profiles").try_exists()? {
         let boot=fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-        let card=(import && Path::new("/usb/mixos.marker").is_file()).then_some(Path::new("/usb/storage"));
-        apply_factory_reset(dir, files, card, boot.trim(), || {
+        apply_factory_reset(dir, files, internal_apps.then_some(Path::new("/usb")), boot.trim(), || {
             mixos_j36::localization::save_device_language(0)?;
             mixos_j36::localization::set(0);
             Ok(())
         })?;
-    }
-    if fs::DirBuilder::new().mode(0o755).create(files).is_ok() ||
-        fs::symlink_metadata(files).is_ok_and(|m| m.is_dir() && m.uid() == 0) {
-        if let Err(e) = fs::create_dir_all("/storage").and_then(|_| std::os::unix::fs::symlink(files, layout::DEVICE_CARD)) {
-            if e.kind() != io::ErrorKind::AlreadyExists { eprintln!("MixOS: device files: {e}"); }
-        }
     }
     if import && Path::new("/usb/mixos.marker").is_file() && !dir.join("migrated").try_exists()? {
         migrate(dir)?;
@@ -299,7 +300,7 @@ pub struct Retry { _stop: mpsc::Sender<()> }
 
 // The first eMMC probe can take as long as the controller's I/O timeout.
 // Let the Dashboard render and stage edits while the same worker retries.
-pub fn prepare(import: bool) -> Option<Retry> {
+pub fn prepare(import: bool, internal_apps: bool) -> Option<Retry> {
     if !Path::new(layout::DASHBOARD).is_file() { return None; }
     // A flash-only probe may still hold the mount while the microSD appears.
     // Only the current probe may publish readiness after settings migration.
@@ -314,7 +315,7 @@ pub fn prepare(import: bool) -> Option<Retry> {
         let mut last = String::new();
         loop {
             if rx.try_recv() != Err(mpsc::TryRecvError::Empty) { break; }
-            match mount_preferences(import, generation) {
+            match mount_preferences(import, internal_apps, generation) {
                 Ok(()) => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
                 Err(e) => {
@@ -355,6 +356,11 @@ fn factory_reset_defers_until_reboot_and_preserves_the_public_library() {
     let private = base.join("storage");
     let public = base.join("VIRTUA");
     for d in [&settings,&files,&private,&public] { fs::create_dir(d).unwrap(); }
+    let packages=base.join("system/apps/opt/mixos-debug");
+    fs::create_dir_all(packages.join(".mixdbg-pkg-interrupted")).unwrap();
+    fs::write(packages.join("old-game"), "payload").unwrap();
+    fs::create_dir_all(base.join("config/game-sessions/1")).unwrap();
+    fs::create_dir(public.join("firefox-profile")).unwrap();
     for name in ["settings","wifi.conf","usb-debug-enabled","paired-hosts"] {
         fs::write(settings.join(name), "old").unwrap();
     }
@@ -365,7 +371,7 @@ fn factory_reset_defers_until_reboot_and_preserves_the_public_library() {
     std::os::unix::fs::symlink(&public, private.join("browser-cache")).unwrap();
     fs::write(private.join("share.img"), "public disk").unwrap();
     fs::write(settings.join(layout::RESET_REQUEST), "requested_in=first\n").unwrap();
-    apply_factory_reset(&settings, &files, Some(&private), "first", || panic!()).unwrap();
+    apply_factory_reset(&settings, &files, Some(&base), "first", || panic!()).unwrap();
     assert!(files.join("private").exists());
     apply_factory_reset(&settings, &files, None, "second", || Ok(())).unwrap();
     assert!(!files.exists());
@@ -373,10 +379,13 @@ fn factory_reset_defers_until_reboot_and_preserves_the_public_library() {
         assert!(!settings.join(name).exists());
     }
     assert!(settings.join("migrated").exists());
-    assert!(settings.join("reset-card-profiles").exists());
+    assert!(settings.join("reset-internal-apps").exists());
     assert!(private.join("firefox-profile").exists());
-    apply_factory_reset(&settings, &files, Some(&private), "second", || panic!()).unwrap();
-    assert!(!settings.join("reset-card-profiles").exists());
+    apply_factory_reset(&settings, &files, Some(&base), "second", || panic!()).unwrap();
+    assert!(!settings.join("reset-internal-apps").exists());
+    assert_eq!(fs::read_dir(&packages).unwrap().count(), 0);
+    assert!(!base.join("config/game-sessions").exists());
+    assert!(public.join("firefox-profile").is_dir());
     assert!(!private.join("firefox-profile").exists());
     assert!(!private.join("browser-cache").exists());
     for name in ["games","media"] { assert_eq!(fs::read(public.join(name)).unwrap(), b"keep"); }

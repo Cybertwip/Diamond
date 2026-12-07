@@ -367,15 +367,31 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     }
     if (debug_app) {
         if (library_fd >= 0) {
-            char source[64];
+            char source[64], path[PATH_MAX];
+            struct stat before, after;
             snprintf(source,sizeof source,"/proc/self/fd/%d",library_fd);
+            ssize_t n=readlink(source,path,sizeof path-1);
+            if (n<=0 || (size_t)n>=sizeof path-1 || fstat(library_fd,&before)<0) return -1;
+            path[n]=0;
+            int local=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+            if (local<0 || fstat(local,&after)<0) return -1;
+            if (before.st_dev!=after.st_dev || before.st_ino!=after.st_ino) { errno=ESTALE; return -1; }
+            snprintf(source,sizeof source,"/proc/self/fd/%d",local);
             if (mkdir(ROOT "/tmp/game",0755)<0 || bind_path(source,ROOT "/tmp/game",0)<0 ||
                 mount(NULL,ROOT "/tmp/game",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
+            close(local);
             close(library_fd);
+        } else {
+            const char *installed=ROOT "/opt/mixos-debug";
+            if (bind_path(DEBUG_APPS,installed,0)<0 ||
+                mount(NULL,installed,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
         }
         const char *exchange = ROOT "/tmp/bridge-files";
-        if (mkdir(exchange, 0755) || bind_path(DEBUG_FILES, exchange, 0) ||
-            mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
+        if (mkdir(exchange, 0755)) return -1;
+        if (library_fd < 0 || access(DEBUG_FILES,F_OK)==0) {
+            if (bind_path(DEBUG_FILES, exchange, 0) ||
+                mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
+        }
     } else if (!browser && !xbox) {
         const char *player = "/opt/mixos/bin/music-player";
         if (!access(player, X_OK)) {
@@ -1170,7 +1186,7 @@ int main(int argc,char **argv) {
     if (mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
-        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",debug_app || *render_node ? "+extension" : "-extension","GLX",(char*)NULL);
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",debug_app || xbox || *render_node ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
     if(server<0) { perror("Xvfb fork"); return 1; }
@@ -1268,7 +1284,7 @@ int main(int argc,char **argv) {
             setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
             /* The client lays out its desktop UI at a minimum of 900x560. */
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
-            setenv("WGPU_BACKEND","gl",1);
+            if (*render_node) (void)configure_app_gl();
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }

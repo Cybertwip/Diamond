@@ -168,7 +168,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         if (!strncmp(cmd, "MIXDBG/2 ", 9)) {
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;
-            } else if (paths ? transfer(fd, cmd+9, paths, &package) : v2_reply(fd,"ERR","MixOS app storage is offline")) break;
+            } else if (paths ? transfer(fd, cmd+9, paths, &package) : v2_reply(fd,"ERR","MixOS app storage is offline. Insert a valid VIRTUA SD card.")) break;
         } else if (!strncmp(cmd, "MIXDBG/1 ", 9)) {
             char *command = cmd+9;
             if (!strcmp(command,"hello") || !strcmp(command,"challenge")) {
@@ -203,12 +203,12 @@ int main(int argc, char **argv)
     int flash = argc == 2 && !strcmp(argv[1], "--flash");
     if (argc != 1 && !flash) return 2;
     if (!flash) {
-        int files = directory_at(AT_FDCWD, paths.files, 1);
+        int files = directory_at(AT_FDCWD, paths.files, 0);
         if (files >= 0) {
             if (fchown(files, 0, 65534) || fchmod(files, 02770)) perror("Debug exchange directory");
             close(files);
         }
-        int apps = directory_at(AT_FDCWD, paths.apps, 1);
+        int apps = directory_at(AT_FDCWD, paths.apps, 0);
         if (apps >= 0) {
             if (flock(apps, LOCK_EX|LOCK_NB)) { perror("Debug app store in use"); return 1; }
             if (fchown(apps, 0, 0) || fchmod(apps, 0755)) perror("Debug apps directory");

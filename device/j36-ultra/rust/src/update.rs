@@ -146,7 +146,7 @@ fn install(splash: &Splash, requested: Option<&str>) -> io::Result<()> {
 
 pub fn boot(animation: &mut Option<Splash>) {
     // Sample held key state even when Linux emitted the press before init.
-    let prefs = userdata::prepare(false);
+    let prefs = userdata::prepare(false, false);
     let start = Instant::now();
     let mut chord = false;
     while start.elapsed() < Duration::from_secs(3) {

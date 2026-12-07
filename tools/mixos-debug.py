@@ -423,7 +423,7 @@ def package_manifest(source, tree, entry):
 def operation(channel, name, args, capabilities, entry=None):
     required = "apps-v2" if name in ("deploy","run") else "files-v2"
     if "flash-diagnostics" in capabilities:
-        raise CommandError("MixOS app storage is offline. USB diagnostics are available.")
+        raise CommandError("MixOS app storage is offline. Insert a valid VIRTUA SD card for deployment. USB diagnostics are available.")
     if required not in capabilities:
         raise CommandError("Install the matching MixOS USB debug service on the handheld")
     if name in ("deploy","push"):

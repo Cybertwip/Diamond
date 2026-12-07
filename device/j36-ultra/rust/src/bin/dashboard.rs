@@ -589,13 +589,12 @@ impl FileBrowser {
                     let path = entry.path();
                     let library = !media && path == Path::new("/storage/Library");
                     if library && !Path::new("/storage-local").exists() && !image_browsable() { return None; }
-                    let device = volumes && path == Path::new(layout::DEVICE_CARD)
-                        && layout::preferences_ready() && path.is_dir();
+                    if volumes && path == Path::new(layout::DEVICE_CARD) { return None; }
                     if let Some(parent_device) = parent_device {
-                        if !library && !device && entry.metadata().ok()?.dev() == parent_device { return None; }
+                        if !library && entry.metadata().ok()?.dev() == parent_device { return None; }
                     }
-                    if kind.is_dir() || kind.is_file() || library || device {
-                        Some((path, kind.is_dir() || library || device))
+                    if kind.is_dir() || kind.is_file() || library {
+                        Some((path, kind.is_dir() || library))
                     } else { None }
                 }).collect();
             entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
@@ -741,7 +740,6 @@ impl FileBrowser {
                 if storage_root {
                     icon(screen,38,y+10,35,Icon::Storage,accent);
                     let origin = if library { if local_ready { "LOCAL STORAGE" } else if pc_mode { "SHARED WITH COMPUTER / READ ONLY" } else { "LOCAL STORAGE UNAVAILABLE" } }
-                        else if path == Path::new(layout::DEVICE_CARD) { "INTERNAL STORAGE" }
                         else if path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"mmcblk")) { "SD" } else { "USB" };
                     screen.text(86,y+33,origin,1,0xb4c6d3);
                 } else if *is_dir {
@@ -2627,7 +2625,7 @@ fn main() -> io::Result<()> {
                             continue;
                         };
                         let path=PathBuf::from(layout::app_runner());
-                        let installed=Path::new("/usb/system/apps/opt/mixos-debug").join(id);
+                        let installed=Path::new(game_install::APPS).join(id);
                         if exit_pending.is_some() || standby || power_menu || pairing.is_some() {
                             Some(b"Finish the system dialog or wake the device to launch".to_vec())
                         }

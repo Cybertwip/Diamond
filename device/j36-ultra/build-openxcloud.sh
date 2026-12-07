@@ -12,12 +12,17 @@ mkdir -p "$cache/debs"
 # Build the board patch in the cache so native Linux builds also leave the
 # pinned submodule clean. Preserve mtimes on identical inputs for Cargo.
 app=crates/xcloud-app/src/app.rs
-rsync -a --delete --exclude='/.git' --exclude='/target' --exclude="/$app" "$source_dir/" "$cache/source/"
+main=crates/xcloud-app/src/main.rs
+rsync -a --delete --exclude='/.git' --exclude='/target' --exclude="/$app" --exclude="/$main" "$source_dir/" "$cache/source/"
 patched=$(mktemp "$cache/app-rs.XXXXXX")
 trap 'rm -f "$patched"' EXIT
 patch --silent --fuzz=0 -o "$patched" "$source_dir/$app" "$board/openxcloud-gl.patch"
 if ! cmp -s "$patched" "$cache/source/$app"; then
     install -m 644 "$patched" "$cache/source/$app"
+fi
+patch --silent --fuzz=0 -o "$patched" "$source_dir/$main" "$board/openxcloud-handheld.patch"
+if ! cmp -s "$patched" "$cache/source/$main"; then
+    install -m 644 "$patched" "$cache/source/$main"
 fi
 cd "$cache/source"
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -68,4 +73,4 @@ export PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf="$dev/usr/lib/$arch/pkgco
 # argument and aborts bindgen before it parses the FFmpeg headers.
 export BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf="--target=$target -mcpu=cortex-a7 -mfpu=neon-vfpv4 --sysroot=$dev -I$dev/usr/include -I$dev/usr/include/$arch -include$dev/usr/include/vulkan/vulkan.h"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C link-arg=--sysroot=$dev -L native=$dev/usr/lib/$arch -C link-arg=-Wl,-rpath-link,$dev/usr/lib/$arch"
-cargo +"$toolchain" build --locked --release --target "$target" -p xcloud-app --bin openxcloud --no-default-features --features ffmpeg -j "${J36_JOBS:-4}"
+cargo +"$toolchain" build --locked --release --target "$target" -p xcloud-app --bin openxcloud --no-default-features --features ffmpeg,eframe/glow -j "${J36_JOBS:-4}"

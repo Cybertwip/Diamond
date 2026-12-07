@@ -8,14 +8,14 @@ struct Generation { dir: PathBuf, _lock: File }
 impl Drop for Generation { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
 impl Generation {
     fn new() -> io::Result<Self> {
-        let base=Path::new("/usb/config/game-sessions");
-        match fs::DirBuilder::new().mode(0o700).create(base) {
+        let base=Path::new(layout::SD_DEPLOY).join("game-sessions");
+        match fs::DirBuilder::new().mode(0o700).create(&base) {
             Err(e) if e.kind()!=io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        let store=File::open(base)?;
+        let store=File::open(&base)?;
         if unsafe { flock(store.as_raw_fd(),2) } != 0 { return Err(io::Error::last_os_error()); }
-        for entry in fs::read_dir(base)?.flatten() {
+        for entry in fs::read_dir(&base)?.flatten() {
             if entry.file_type()?.is_dir() && entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
                 let stale=File::open(entry.path())?;
                 if unsafe { flock(stale.as_raw_fd(),2|4) } == 0 { fs::remove_dir_all(entry.path())?; }

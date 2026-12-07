@@ -1,0 +1,22 @@
+--- a/crates/xcloud-app/src/main.rs
++++ b/crates/xcloud-app/src/main.rs
+@@ -36,5 +36,5 @@
+ use tracing_subscriber::util::SubscriberInitExt as _;
+ use xcloud_app::app::{
+-    APP_ID, App, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, SmokeRunner, WINDOW_TITLE,
++    APP_ID, App, MIN_WINDOW_SIZE, SmokeRunner, WINDOW_TITLE,
+ };
+ use xcloud_app::services::APP_VERSION;
+@@ -250,9 +250,10 @@
+                 .expect("embedded app icon is a valid PNG"),
+             )
+             .with_app_id(APP_ID)
+-            .with_inner_size(DEFAULT_WINDOW_SIZE)
++            .with_inner_size([914.0, 686.0])
+             .with_min_inner_size(MIN_WINDOW_SIZE),
+-        renderer: eframe::Renderer::Wgpu,
++        // The J36's Mali450 exposes the GL 2.1 / GLES 2 rendering path.
++        renderer: eframe::Renderer::Glow,
+         wgpu_options: egui_wgpu::WgpuConfiguration {
+             surface: egui_wgpu::SurfaceConfig {
+                 present_mode,
