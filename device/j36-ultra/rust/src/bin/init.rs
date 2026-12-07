@@ -142,8 +142,7 @@ fn removable_storage(
     let mut grounded = false;
     let mut open_id_since = None;
     let mut cable_conflict = false;
-    let mut probing_upstream = active_gadget() == Some("g_mass_storage")
-        && gadget_lun().and_then(fs::read_to_string).is_ok_and(|lun| lun.trim().is_empty());
+    let mut probing_upstream = empty_pc_reader();
     loop {
         let stopping = stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
@@ -159,7 +158,7 @@ fn removable_storage(
         let adapter_removed = open_id_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(500));
         let (attached, hub_attached) = if stopping || adapter_removed { (false,false) } else { usb_attachments() };
         let gadget = active_gadget();
-        let unbound_reader = gadget == Some("g_mass_storage") && unbound_otg_gadget().is_some();
+        let unbound_reader = gadget.is_some() && unbound_otg_gadget().is_some();
         if !stopping && Path::new("/usb-hardware-ready").exists()
             && !Path::new("/storage-cancel").exists() && (gadget.is_none() || probing_upstream || unbound_reader) {
 
@@ -1060,6 +1059,11 @@ fn active_gadget() -> Option<&'static str> {
     ["g_mass_storage","g_acm_ms"].into_iter().find(|name| Path::new("/sys/module").join(name).is_dir())
 }
 
+fn empty_pc_reader() -> bool {
+    active_gadget().is_some() &&
+        gadget_lun().and_then(fs::read_to_string).is_ok_and(|lun| lun.trim().is_empty())
+}
+
 fn stop_gadget() -> io::Result<()> {
     if let Some(name) = active_gadget() {
         let name = CString::new(name).unwrap();
@@ -1149,8 +1153,8 @@ struct PoweredCable {
     rebind: Option<GadgetRebind>,
 }
 impl PoweredCable {
-    // Replacing the empty reader with a composite serial/disk gadget briefly
-    // removes the only reliable attach signal on some boards.
+    // Switching between a reader and a different USB function can briefly
+    // remove the only reliable attach signal on some boards.
     fn changing_descriptors(&mut self) {
         if self.attached {
             self.candidate = None;
@@ -1207,7 +1211,9 @@ impl PoweredCable {
             }
             self.rebind = None;
         }
-        let edge = if unplugged && port != Some(true) {
+        // An unplug/replug between samples can leave VBUS high at both
+        // samples. The controller counted the physical disconnect in between.
+        let edge = if unplugged {
             self.attached = false;
             self.candidate = None;
             false
@@ -1573,6 +1579,24 @@ fn check_storage_transition() -> io::Result<()> {
 
 struct DebugBridge(std::process::Child, bool);
 impl DebugBridge {
+    fn selected(service: &mut Option<Self>, diagnostics_only: bool) {
+        let result = if Path::new(layout::DEBUG_SELECTED).is_file() {
+            if Path::new("/dev/ttyGS0").exists() {
+                Self::maintain(service, diagnostics_only)
+            } else {
+                drop(service.take());
+                Err(io::Error::other("USB debug serial port unavailable"))
+            }
+        } else {
+            drop(service.take());
+            Ok(())
+        };
+        if let Err(error) = result {
+            let _ = fs::write("/run/mixos-debug-error", error.to_string());
+        } else if Path::new("/run/mixos-debug-error").exists() {
+            let _ = fs::remove_file("/run/mixos-debug-error");
+        }
+    }
     fn maintain(service: &mut Option<Self>, flash: bool) -> io::Result<()> {
         if let Some(bridge) = service {
             if bridge.1 == flash && bridge.0.try_wait()?.is_none() { return Ok(()); }
@@ -1601,6 +1625,8 @@ impl Drop for DebugBridge {
 enum StorageSession { Standard, Charge, Pc, Debug, Hid, Gip }
 
 impl StorageSession {
+    fn is_pc(self) -> bool { matches!(self, Self::Pc | Self::Debug) }
+
     fn select(pc: bool, debug: bool) -> Self {
         if !pc { Self::Standard } else if debug { Self::Debug } else { Self::Pc }
     }
@@ -1689,24 +1715,30 @@ fn board_usb_serial() -> Option<String> {
     None
 }
 
-fn reader_options(debug: bool) -> String {
-    let mut args = format!("removable=1 luns=1 ro=0 stall=0 iProduct={}", if debug { "MixOS-Debug" } else { "VIRTUA" });
+fn reader_options() -> String {
+    // Existing Power Engine clients match this product name and the ACM/MS
+    // VID/PID. The public filesystem has its own volume label, VIRTUA.
+    let mut args = String::from("removable=1 luns=1 ro=0 stall=0 iProduct=MixOS-Debug");
     let serial = board_usb_serial();
     if let Some(id) = serial.as_ref() {
         let _ = fs::create_dir_all("/run/j36").and_then(|_| fs::write("/run/j36/usb-serial",id));
     }
-    let disk = if debug { None } else { fs::File::open(share_path()).ok()
-        .and_then(|file| share_disk_signature(&file).ok()).filter(|id| *id!=0).map(|id| format!("0000{id:08X}")) };
-    if let Some(id) = disk.or(serial) { args.push_str(" iSerialNumber="); args.push_str(&id); }
+    if let Some(id) = serial { args.push_str(" iSerialNumber="); args.push_str(&id); }
     args
 }
 
 fn arm_pc_reader() -> io::Result<()> {
     check_storage_transition()?;
-    if active_gadget()==Some("g_acm_ms") && !pc_has_data_link() { stop_gadget()?; }
     validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
     if active_gadget().is_none() {
-        load_modules_with_gadget("/gadget-modules", false, true, Some(&reader_options(false)))?;
+        // Enumerate one stable USB configuration. Debug permission controls
+        // the service on ttyGS0 while the host holds the mass-storage LUN.
+        let options = reader_options();
+        if let Err(error) = load_modules_with_gadget("/debug-modules", false, true, Some(&options)) {
+            check_storage_transition()?;
+            eprintln!("MixOS: composite USB reader unavailable: {error}");
+            load_modules_with_gadget("/gadget-modules", false, true, Some(&options))?;
+        }
     }
     reprobe_otg_gadget()
 }
@@ -1716,34 +1748,7 @@ fn arm_discovery_reader() -> io::Result<()> {
     if usb_host_requested()? { return Err(io::Error::other("OTG host adapter attached")); }
     validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
     if usb_host_requested()? { return Err(io::Error::other("OTG role changed during discovery")); }
-    if active_gadget().is_none() {
-        load_modules_with_gadget("/gadget-modules", false, true,
-            Some("removable=1 ro=0 luns=1 stall=0 iProduct=VIRTUA"))?;
-    }
-    reprobe_otg_gadget()
-}
-
-fn arm_debug_gadget() -> io::Result<()> {
-    check_storage_transition()?;
-    if active_gadget() == Some("g_mass_storage") {
-        // Changing USB descriptors disconnects a configured host's filesystem.
-        if pc_has_data_link() && gadget_lun().is_ok_and(|lun| fs::read_to_string(lun).is_ok_and(|value| !value.trim().is_empty())) {
-            if !Path::new(layout::DEBUG_RECONNECT).exists() { fs::write(layout::DEBUG_RECONNECT, "1")?; }
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Eject VIRTUA and reconnect USB"));
-        }
-        stop_share()?;
-    }
-    if validate_peripheral().is_err() { switch_usb(UsbRole::Peripheral)?; }
-    if active_gadget().is_none() {
-        // Enumerate the debug TTY even if the public disk is absent or busy.
-        load_modules_with_gadget("/debug-modules", false, true,
-            Some(&reader_options(true)))?;
-    }
-    reprobe_otg_gadget()?;
-    if !Path::new("/dev/ttyGS0").exists() {
-        return Err(io::Error::other("USB debug serial port unavailable"));
-    }
-    Ok(())
+    arm_pc_reader()
 }
 
 // The flash Dashboard can serve diagnostics while PID 1 looks for the app
@@ -1763,7 +1768,7 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (Po
     while !stop.load(Ordering::Acquire) && !shutting_down() {
         if let Some(target) = cable.poll() { selected=target; chosen=false; let _=selected.publish(); }
         if let Some(target) = selected.request(&mut debug) {
-            if target != selected { cable.changing_descriptors(); }
+            if target != selected && !(selected.is_pc() && target.is_pc()) { cable.changing_descriptors(); }
             selected = target;
             chosen = true;
         }
@@ -1786,7 +1791,7 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (Po
                 match selected {
                     StorageSession::Standard => {
                         drop(bridge.take());
-                        stop_gadget()?;
+                        if !empty_pc_reader() { stop_gadget()?; }
                         host_stop.store(false, Ordering::Release);
                         let cancel = host_stop.clone();
                         host = Some(thread::spawn(move || removable_storage(None, cancel, false)));
@@ -1796,14 +1801,10 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (Po
                         stop_gadget()?;
                         validate_peripheral().or_else(|_|switch_usb(UsbRole::Peripheral))?;
                     }
-                    StorageSession::Debug => {
-                        arm_debug_gadget()?;
-                        DebugBridge::maintain(&mut bridge, true)?;
-                    }
                     StorageSession::Hid | StorageSession::Gip => return Err(io::Error::other("Controller mode needs SD runtime")),
-                    StorageSession::Pc => {
-                        drop(bridge.take());
+                    StorageSession::Pc | StorageSession::Debug => {
                         arm_pc_reader()?;
+                        DebugBridge::selected(&mut bridge, true);
                     }
                 }
                 Ok(())
@@ -1990,12 +1991,8 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
                 if validate_peripheral().is_err() {
                     switch_usb(UsbRole::Peripheral)?;
                 }
-                if session == StorageSession::Debug {
-                    arm_debug_gadget()?;
-                    DebugBridge::maintain(&mut bridge, false)?;
-                } else if active_gadget() == Some("g_acm_ms") && !pc_has_data_link() {
-                    stop_gadget()?;
-                }
+                arm_pc_reader()?;
+                DebugBridge::selected(&mut bridge, false);
                 start_share()
             })();
             match result {
@@ -2026,7 +2023,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
                             // Respect the host's eject until the next physical connection.
                             if disconnected && pc_has_data_link() { break; }
                         }
-                        if session == StorageSession::Debug && DebugBridge::maintain(&mut bridge, false).is_err() { break; }
+                        DebugBridge::selected(&mut bridge, false);
                         thread::sleep(Duration::from_millis(250));
                     }
                     if check_storage_transition().is_err() { break; }
@@ -2945,7 +2942,7 @@ fn main() {
         // with the old, automatically installed GPU enable file.
         let gpu_requested = !recovery && boot_option("mixos.gpu=on") && !boot_option("mixos.gpu=off");
         let wifi_enabled = !recovery && !boot_option("mixos.wifi=off");
-        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, layout::DEBUG_RECONNECT, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
+        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
             if marker == layout::MODE_REQUEST && flash_started && matches!(media, "SD" | "eMMC") { continue; }
             if (marker == "/storage-exported" && live_export) || (marker == "/storage-local" && local_share.is_some()) { continue; }
             let _ = fs::remove_file(marker);
@@ -2979,6 +2976,9 @@ fn main() {
             }
             eprintln!("MixOS: dashboard audio and backlight stage after {:?}", started.elapsed());
             thread::scope(|scope| {
+                if media == "eMMC" && !recovery {
+                    scope.spawn(|| { let _ = Command::new(layout::app_runner()).arg("--warm-firefox").status(); });
+                }
                 #[cfg(target_os = "linux")]
                 if disk_swap {
                     scope.spawn(move || {
@@ -3036,7 +3036,7 @@ fn main() {
                         mode_request=cable.poll();
                         let selected = requested_mode.map_or(session, |(target, _)| target);
                         if let Some(target) = selected.request(&mut debug_enabled) {
-                            retry_export = matches!(target, StorageSession::Pc | StorageSession::Debug)
+                            retry_export = target.is_pc() && target == selected && !Path::new(DEBUG_PREFERENCE_PENDING).exists()
                                 && requested_mode.is_none() && !Path::new("/storage-exported").exists();
                             mode_request = Some(target);
                         }
@@ -3064,7 +3064,11 @@ fn main() {
                     }
                     if let Some(target) = mode_request.filter(|_| !shutting_down()) {
                         let selected = requested_mode.map_or(session, |(target, _)| target);
-                        if target != selected || retry_export {
+                        if target.is_pc() && selected.is_pc() && !retry_export {
+                            if let Some((pending, _)) = requested_mode.as_mut() { *pending = target; }
+                            else { session = target; }
+                            let _ = target.publish();
+                        } else if target != selected || retry_export {
                             let _ = fs::write("/storage-cancel", "1");
                             removable_stop.store(true, std::sync::atomic::Ordering::Release);
                             let _ = target.publish();
@@ -3080,7 +3084,6 @@ fn main() {
                             cable.changing_descriptors();
                             peripheral = session != StorageSession::Standard;
                             let _ = session.publish();
-                            let _ = fs::remove_file(layout::DEBUG_RECONNECT);
                             let _ = fs::remove_file("/storage-cancel");
                             let _ = fs::remove_file("/storage-error");
                             storage = Some(storage_worker(device_name.clone(), session, local_share.take(), warm_recovery));

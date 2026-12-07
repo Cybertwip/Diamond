@@ -361,6 +361,14 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
     char *args = strchr(command,' ');
     if (!args) return v2_reply(fd,"ERR","Missing argument");
     *args++=0;
+    if (!strcmp(command,"SPACE")) {
+        if (!*pkg->path || strcmp(args,pkg->id)) return v2_reply(fd,"ERR","No matching package upload");
+        struct statvfs space;
+        if (statvfs(pkg->path,&space) || !space.f_frsize) return v2_reply(fd,"ERR","Cannot read SD capacity");
+        char info[64];
+        snprintf(info,sizeof info,"%llu %lu",(unsigned long long)space.f_bavail,(unsigned long)space.f_frsize);
+        return v2_reply(fd,"OK",info);
+    }
     if (!strcmp(command,"CURRENT") || !strcmp(command,"REUSE"))
         return reuse_entry(fd,paths,pkg,args,!strcmp(command,"CURRENT"));
     if (!strcmp(command,"MANIFEST")) {

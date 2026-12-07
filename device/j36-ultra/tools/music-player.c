@@ -8,7 +8,7 @@
 #include FT_FREETYPE_H
 #include <math.h>
 #include "media-controls.h"
-#include "audio-output.h"
+#include "media-audio.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,10 +84,9 @@ static int open_audio(struct player *p) {
     int encoding;
     if (mpg123_getformat(p->decoder,&p->rate,&p->channels,&encoding)!=MPG123_OK ||
         encoding!=MPG123_ENC_SIGNED_16 || p->rate<=0 || p->channels<1 || p->channels>2) return -1;
-    SDL_AudioSpec want={.freq=MIXOS_OUTPUT_RATE,.channels=MIXOS_OUTPUT_CHANNELS,.format=AUDIO_S16SYS,.samples=1024};
-    if (!p->audio) p->audio=SDL_OpenAudioDevice(NULL,0,&want,NULL,0);
+    if (!p->audio) p->audio=open_media_audio(1024);
     if (!p->audio) return -1;
-    p->converter=SDL_NewAudioStream(AUDIO_S16SYS,p->channels,p->rate,want.format,want.channels,want.freq);
+    p->converter=SDL_NewAudioStream(AUDIO_S16SYS,p->channels,p->rate,AUDIO_S16SYS,MIXOS_OUTPUT_CHANNELS,MIXOS_OUTPUT_RATE);
     return p->converter ? 0 : -1;
 }
 static int queue_converted(struct player *p) {
@@ -207,7 +206,7 @@ static void render(struct view *v,struct player *p) {
         }
     }
     label(v,v->title,30,12,243,245,255); label(v,v->artist,32,52,171,180,207);
-    int sec=(int)(position(p)/p->rate);
+    int sec=p->audio && p->rate>0 ? (int)(position(p)/p->rate) : 0;
     if (v->second!=sec) {
         char now[32],length[32]="--:--",clock[72];
         stamp(now,sizeof now,sec);
@@ -240,11 +239,19 @@ int main(int argc,char **argv) {
     static struct player p;
     struct view v={.second=-1,.paused=-1};
     int rc=1;
-    if (SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_TIMER) || mpg123_init()!=MPG123_OK) return 1;
+    if (SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER) || mpg123_init()!=MPG123_OK) return 1;
     SDL_Window *win=SDL_CreateWindow("MixOS Music",0,0,atoi(argv[2]),atoi(argv[3]),SDL_WINDOW_BORDERLESS);
     if (!win || !(v.r=SDL_CreateRenderer(win,-1,SDL_RENDERER_SOFTWARE))) goto done;
     SDL_RenderSetLogicalSize(v.r,W,H);
     if (FT_Init_FreeType(&v.ft) || FT_New_Face(v.ft,"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",0,&v.face)) goto done;
+    const char *name=argc==5?argv[4]:argv[1];
+    const char *base=strrchr(name,'/'); char *filename=strdup(base?base+1:name);
+    if (!filename) goto done;
+    char *ext=strrchr(filename,'.'); if (ext) *ext=0;
+    v.title=text(&v,filename,32,579);
+    free(filename);
+    render(&v,&p);
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) goto done;
     p.decoder=mpg123_new(NULL,NULL);
     if (!p.decoder) goto done;
     mpg123_format_none(p.decoder);
@@ -258,14 +265,12 @@ int main(int argc,char **argv) {
     if (open_audio(&p)) goto done;
     p.duration=mpg123_length(p.decoder); p.gain=2;
     for(int i=0;i<FFT;i++) p.window[i]=.5f-.5f*cosf(6.28318531f*i/(FFT-1));
-    const char *name=argc==5?argv[4]:argv[1];
-    const char *base=strrchr(name,'/'); char *filename=strdup(base?base+1:name);
-    if (!filename) goto done;
-    char *ext=strrchr(filename,'.'); if (ext) *ext=0;
     mpg123_id3v1 *v1=NULL; mpg123_id3v2 *id=NULL; mpg123_id3(p.decoder,&v1,&id);
-    v.title=text(&v,id && id->title && id->title->fill>1?id->title->p:filename,32,579);
+    if (id && id->title && id->title->fill>1) {
+        SDL_DestroyTexture(v.title.texture); v.title=text(&v,id->title->p,32,579);
+    }
     v.artist=text(&v,id && id->artist && id->artist->fill>1?id->artist->p:"",16,565);
-    free(filename);
+    v.second=-1;
     rc=0;
     int running=1;
     while (running) {

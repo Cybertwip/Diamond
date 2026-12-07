@@ -30,6 +30,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -285,8 +286,9 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    if (browser || xbox || debug_app || !access("/app-gpu-request",F_OK) || !access("/dev/dri/renderD128",F_OK)) {
-        for (int retry=0;retry<20 && access("/app-gpu-request",F_OK)==0 &&
+    bool graphics_app = browser || xbox || debug_app;
+    if (graphics_app || !access("/dev/dri/renderD128",F_OK)) {
+        for (int retry=0;graphics_app && retry<20 && access("/app-gpu-request",F_OK)==0 &&
              access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
         for (int i=128; i<144; ++i) {
             char node[64], target[128], driver[128], link[PATH_MAX];
@@ -1048,6 +1050,9 @@ static int prepare_browser(void) {
     setenv("LD_LIBRARY_PATH","/opt/firefox:/lib/arm-linux-gnueabihf",1);
     setenv("GDK_BACKEND","x11",1);
     setenv("GSETTINGS_BACKEND","memory",1);
+    // The private X11 session has no desktop bus. Avoid X11 dbus autolaunch
+    // and its retries on media that does not contain a desktop session.
+    setenv("DBUS_SESSION_BUS_ADDRESS","unix:path=/tmp/runtime/bus",1);
     setenv("PATH","/opt/firefox:/usr/bin:/bin",1);
     setenv("XDG_CONFIG_HOME",home,1);
     setenv("XDG_CACHE_HOME","/tmp/home/cache",1);
@@ -1064,10 +1069,16 @@ static int prepare_browser(void) {
 
 /* Let the kernel bring startup pages in sequentially while Xvfb starts.
  * Each hint is bounded. The mapped application and the loader share these pages. */
-static void prefetch_startup(const char *path) {
+static void prefetch_startup(const char *path, off_t limit) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
-        (void)posix_fadvise(fd, 0, 8 * 1024 * 1024, POSIX_FADV_WILLNEED);
+        struct stat st;
+        if (!fstat(fd,&st)) {
+            if (st.st_size < limit) limit = st.st_size;
+            const off_t chunk = 256 * 1024;
+            for (off_t at = 0; at < limit; at += chunk)
+                if (posix_fadvise(fd, at, limit-at < chunk ? limit-at : chunk, POSIX_FADV_WILLNEED)) break;
+        }
         close(fd);
     }
 }
@@ -1084,6 +1095,15 @@ static unsigned long startup_resident_pages(pid_t app) {
     return pages;
 }
 int main(int argc,char **argv) {
+    if (argc == 2 && !strcmp(argv[1],"--warm-firefox")) {
+        (void)nice(19);
+        (void)syscall(SYS_ioprio_set, 1, 0, 3 << 13); /* current process, idle I/O */
+        prefetch_startup(ROOT "/usr/bin/Xvfb", 2 << 20);
+        prefetch_startup(ROOT "/opt/firefox/libxul.so", 32 << 20);
+        prefetch_startup(ROOT "/opt/firefox/omni.ja", 6 << 20);
+        prefetch_startup(ROOT "/opt/firefox/browser/omni.ja", 6 << 20);
+        return 0;
+    }
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
     bool browser=argc==2 && !strcmp(argv[1],"browser");
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
@@ -1148,11 +1168,10 @@ int main(int argc,char **argv) {
     int resolver_directory = (browser || xbox) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    if(enter_runtime(browser, xbox, debug_app, library_fd, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
     if (browser || xbox) {
-        prefetch_startup(browser ? "/opt/firefox/libxul.so" : "/usr/bin/openxcloud");
-        if (browser) prefetch_startup("/opt/firefox/omni.ja");
+        prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
+    if(enter_runtime(browser, xbox, debug_app, library_fd, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app || xbox) {
@@ -1186,7 +1205,9 @@ int main(int argc,char **argv) {
     if (mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
-        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",debug_app || xbox || *render_node ? "+extension" : "-extension","GLX",(char*)NULL);
+        const char *ext = argc > 2 ? strrchr(argv[2],'.') : NULL;
+        bool glx = xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
     if(server<0) { perror("Xvfb fork"); return 1; }

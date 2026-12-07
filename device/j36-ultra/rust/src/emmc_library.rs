@@ -425,8 +425,8 @@ fn release_mount(target: &std::ffi::CStr, removed: bool) -> io::Result<()> {
     }
 }
 
-fn release(removed: bool) -> io::Result<()> {
-    stop_gadget()?;
+fn release(removed: bool, keep_reader: bool) -> io::Result<()> {
+    if !keep_reader || !empty_pc_reader() { stop_gadget()?; }
     release_mount(c"/opt/mixos/volumes/downloads", removed)?;
     release_mount(c"/share", removed)?;
     release_mount(c"/run/mixos-library-card", removed)?;
@@ -445,13 +445,13 @@ fn release(removed: bool) -> io::Result<()> {
 pub fn serve(session: StorageSession) {
     clear_offer();
     let _ = fs::remove_file(layout::SD_INITIALIZE);
-    let pc = matches!(session, StorageSession::Pc | StorageSession::Debug);
+    let pc = session.is_pc();
     let mut bridge = None;
     let mut library: Option<Library> = None;
     let mut active = false;
     let mut last_error = String::new();
     // Retire the old session before accepting a new owner.
-    while check_storage_transition().is_ok() && release(false).is_err() {
+    while check_storage_transition().is_ok() && release(false, pc || session == StorageSession::Standard).is_err() {
         thread::sleep(Duration::from_millis(150));
     }
     let _ = fs::write("/storage-prepared", "1");
@@ -462,7 +462,7 @@ pub fn serve(session: StorageSession) {
                     || !Path::new(&l.source).exists()
             }) {
                 drop(bridge.take());
-                release(true)?;
+                release(true, pc)?;
                 library = None;
                 active = false;
             }
@@ -470,17 +470,13 @@ pub fn serve(session: StorageSession) {
                 validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
             }
             if pc {
-                if session == StorageSession::Debug {
-                    arm_debug_gadget()?;
-                    DebugBridge::maintain(&mut bridge, library.is_none())?;
-                } else {
-                    arm_pc_reader()?;
-                }
+                arm_pc_reader()?;
+                DebugBridge::selected(&mut bridge, library.is_none());
             }
             if library.is_none() {
                 library = Library::discover()?;
-                if session == StorageSession::Debug && library.is_some() {
-                    DebugBridge::maintain(&mut bridge, false)?;
+                if pc && library.is_some() {
+                    DebugBridge::selected(&mut bridge, false);
                 }
             }
             let Some(card) = &library else {
@@ -526,9 +522,10 @@ pub fn serve(session: StorageSession) {
         while formatting().unwrap_or(false) { thread::sleep(Duration::from_millis(100)); }
     }
     // The next session must acquire an unmounted card. If busy, it retries.
+    let keep_reader = !shutting_down() && fs::read_to_string("/storage-mode").is_ok_and(|mode| mode.trim() == "pc");
     if let Err(error) = release(library.is_some_and(|l| {
         diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq) || !Path::new(&l.source).exists()
-    })) {
+    }), keep_reader) {
         eprintln!("MixOS: releasing public SD: {error}");
     }
 }

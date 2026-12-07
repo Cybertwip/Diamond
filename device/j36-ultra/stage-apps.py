@@ -191,7 +191,8 @@ shutil.copy2(font_root / "LICENSE_UNIFONT", output / "licenses/UNIFONT")
 # times and uses different cache layouts on the 32-bit target and build host.
 fonts = output / "usr/share/fonts"
 for directory in [fonts, *(p for p in fonts.rglob("*") if p.is_dir() and not p.is_symlink())]:
-    os.utime(directory, (946684800, 946684800))
+    # A newly reset handheld may still be at the Unix epoch on first launch.
+    os.utime(directory, (0, 0))
 cache = output / "var/cache/fontconfig"
 cache.mkdir(parents=True, exist_ok=True)
 target_lib = sysroot / "usr/lib" / arch

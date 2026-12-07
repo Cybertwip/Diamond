@@ -86,7 +86,6 @@ fn range(value:&str, size:u64)->Option<(u64,u64)> {
 }
 fn serve(mut peer:TcpStream, path:&str, source:&Mutex<Source>, size:u64)->io::Result<()> {
     peer.set_read_timeout(Some(Duration::from_secs(5)))?;
-    peer.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut reader=BufReader::new((&peer).take(8192));
     let mut line=String::new();
     reader.read_line(&mut line)?;
@@ -112,6 +111,8 @@ fn serve(mut peer:TcpStream, path:&str, source:&Mutex<Source>, size:u64)->io::Re
     };
     write!(peer,"Accept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",end-offset)?;
     if !head {
+        // The player can pause or fill its decode queue for any duration.
+        // Each player owns this bounded set of connections until it exits.
         let mut buf=vec![0;128*1024];
         while offset<end {
             let len=(end-offset).min(buf.len() as u64) as usize;

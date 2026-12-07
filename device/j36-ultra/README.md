@@ -248,7 +248,7 @@ The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for G
 
 Choose PC Mode in the USB attachment dialog to give the computer exclusive access to VIRTUA. The SD is ext4. The PC-readable FAT32 volume lives in `storage/share.img` inside it. Standard mode mounts that volume at `/share`. OTG disks are discovered independently.
 
-Debug deployments and their manifests live on the removable SD. The handheld can receive and launch them while a computer owns the FAT volume, then publish them under VIRTUA Games when local access resumes. New cards reserve about half their capacity for VIRTUA. On older cards the firmware can reclaim an unused tail of a clean MixOS volume by copying its live clusters and atomically replacing the image. It retains the original volume if the tail is occupied or the card lacks space for the copy. Device restore clears earlier internal deployments and keeps the SD intact.
+Debug deployments and their manifests live on the removable SD. The handheld can receive and launch them while a computer owns the FAT volume, then publish them under VIRTUA Games when local access resumes. New cards reserve about half their capacity for VIRTUA. On older cards the firmware can resize the offline VIRTUA volume. It verifies both FATs and the directory tree, copies live data into a smaller image, and publishes that image atomically. The original volume stays in place if validation fails or there is insufficient workspace. Device restore clears earlier internal deployments and keeps the SD intact.
 
 ### Signed release updates
 
@@ -344,7 +344,7 @@ A USB charger wake after shutdown or a crash opens the charge park screen in LK,
 
 ### USB debug bridge
 
-Enable **USB Debug** in Settings from either storage mode. The saved preference starts the bridge whenever you choose PC Mode. If a computer already has VIRTUA open through ordinary mass storage, eject VIRTUA and reconnect the cable when Settings prompts you. Connect the OTG port to the computer. Each new powered connection asks for a mode. The firmware exposes a CDC ACM serial port alongside VIRTUA. The flash Dashboard can serve live diagnostics with the app card removed. In Device Info, “Service ready” means the device-side process is running. “configured” in USB link means the host completed enumeration. Turn off USB Debug to stop diagnostics while keeping VIRTUA available. Selecting Standard mode ends the PC session and restores OTG host operation.
+Enable **USB Debug** in Settings from either storage mode. The saved preference starts the bridge whenever you choose PC Mode. Changing USB Debug starts or stops the paired service on the existing USB connection. An open VIRTUA volume keeps its mount. Connect the OTG port to the computer. Each new powered connection asks for a mode. The firmware exposes a CDC ACM serial port alongside VIRTUA. The flash Dashboard can serve live diagnostics with the app card removed. In Device Info, “Service ready” means the device-side process is running. “configured” in USB link means the host completed enumeration. Turn off USB Debug to stop diagnostics while keeping VIRTUA available. Selecting Standard mode ends the PC session and restores OTG host operation.
 
 Run these commands from the project root on macOS or Linux. The client uses OpenSSH’s `ssh-keygen` for its dedicated Ed25519 identity. Windows also needs Python, pyserial and OpenSSH Client.
 

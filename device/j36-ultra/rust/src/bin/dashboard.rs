@@ -2516,7 +2516,7 @@ fn main() -> io::Result<()> {
             }
         }
         if let Some((player, started)) = &mut cue {
-            if exit_pending.is_some() || mode_pending.is_some() || storage_switching || settings.muted
+            if launch_pending.is_some() || exit_pending.is_some() || mode_pending.is_some() || storage_switching || settings.muted
                 || started.elapsed() > Duration::from_millis(700) {
                 let _ = player.kill();
             }
@@ -2548,7 +2548,7 @@ fn main() -> io::Result<()> {
         notifications.update_usb(usb_event);
         background.retain_mut(|app| app.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))));
         if exit_pending.is_some() { background.clear(); recent_selection = None; }
-        else if mode_pending.is_some() {
+        else if mode_pending.is_some_and(|request| !matches!(request,"debug-on"|"debug-off")) {
             background.retain(|app| app.identity.0 == Path::new(layout::app_runner()) &&
                 app.identity.1.first().and_then(|arg|arg.to_str()).is_some_and(|arg| matches!(arg,"browser"|"xbox")));
             recent_selection = None;
@@ -2683,15 +2683,20 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
-        if !attachment_open && pairing.is_none() && child.is_none() && paused.is_none() && gpu_released && gpu_pending.is_none() && exit_pending.is_none() && cue.is_none() && frame >= browser_retry_at {
+        // The managed runner acquires the framebuffer lock at its first frame.
+        // It can start X11 and open its input while the dashboard GPU exits.
+        let runner_pending = launch_pending.as_ref().is_some_and(|(path,_)| path == Path::new(layout::app_runner()));
+        if !attachment_open && pairing.is_none() && child.is_none() && paused.is_none()
+            && (runner_pending || (gpu_released && gpu_pending.is_none() && cue.is_none()))
+            && exit_pending.is_none() && frame >= browser_retry_at {
             if let Some((game,args)) = launch_pending.take() {
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
-                if managed {
+                let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
+                if managed && !media {
                     let _=fs::write("/app-gpu-request","1");
                 }
-                let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
                 let on_share = args.get(1).is_some_and(|p| p.starts_with("/share"));
                 if media && on_share && (storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
                     launch_pending=Some((game,args));
@@ -3156,7 +3161,7 @@ fn main() -> io::Result<()> {
             }
             if exit_pending.is_some() || app_exiting.is_some() { continue; }
             if child.is_none() && launch_pending.is_some() && paused.is_none() && !matches!(key,0x13c|88) { continue; }
-            if child.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
+            if child.is_none() && launch_pending.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
                 && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
                 let sound = match key {
                     103|108|105|106 => Some("move"),
@@ -3731,7 +3736,7 @@ fn main() -> io::Result<()> {
                 (Icon::Headphones,"AUDIO OUTPUT",route.into()),
                 (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
                 (Icon::Joystick,"JOYSTICK","RECENTER".into()),
-                (Icon::Storage,"USB DEBUG",if !debug_selected {"OFF"} else if Path::new(layout::DEBUG_RECONNECT).exists() {"EJECT AND RECONNECT"} else {"ON"}.into()),
+                (Icon::Storage,"USB DEBUG",if debug_selected {"ON"} else {"OFF"}.into()),
                 (Icon::Wifi,"WI-FI",wifi.label()),
                 (Icon::Clock,"DATE / TIME","SET UTC".into()),
                 (Icon::Settings,"DEVICE INFO","SYSTEM / THERMALS".into()),

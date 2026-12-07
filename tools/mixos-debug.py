@@ -464,6 +464,8 @@ def operation(channel, name, args, capabilities, entry=None):
         try:
             output(f"{phase} ({total/1048576:.1f} MiB)\n")
             reply_command(channel,("BEGIN " if package else "MKDIR ")+remote)
+            check_space = incremental and "space-v1" in capabilities
+            pending = []
             for relative,directory in tree:
                 target=relative if package else remote+"/"+relative
                 phase=f"Transferring {relative}"
@@ -471,8 +473,22 @@ def operation(channel, name, args, capabilities, entry=None):
                     reply_command(channel,("PDIR " if package else "MKDIR ")+target)
                 elif incremental and reply_command(channel,f"REUSE {hashes[relative]} {target}")==b"yes":
                     reused += 1
+                elif check_space:
+                    pending.append(relative)
                 else:
                     upload(channel,"PPUT" if package else "PUT",source/relative,target,advance)
+            if check_space:
+                phase = "Checking SD deployment space"
+                blocks, unit = map(int,reply_command(channel,"SPACE "+remote).split())
+                if unit <= 0 or blocks < 0:
+                    raise CommandError("Invalid SD capacity from the handheld")
+                sizes = [(source/path).stat().st_size for path in pending] + [len(manifest)]
+                required = sum((size+unit-1)//unit for size in sizes)
+                if required > blocks:
+                    raise CommandError(f"Package needs {required*unit/1048576:.1f} MiB, {blocks*unit/1048576:.1f} MiB available for SD deployments")
+                for relative in pending:
+                    phase = f"Transferring {relative}"
+                    upload(channel,"PPUT",source/relative,relative,advance)
             if incremental:
                 with tempfile.TemporaryDirectory() as temp:
                     path=Path(temp)/"manifest"

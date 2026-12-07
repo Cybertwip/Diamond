@@ -10,6 +10,8 @@
 #include <string.h>
 #include <sys/klog.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include "debug-app.h"
 #include <termios.h>
 #include <unistd.h>
 
@@ -43,7 +45,7 @@ static int snapshot(const char *command, int app_storage)
 {
     if (!strcmp(command, "hello")) return snprintf(reply, sizeof reply, "MixOS J36 debug 1\n");
     if (!strcmp(command, "capabilities"))
-        return snprintf(reply, sizeof reply, "%s\n", app_storage ? "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 logs-v3 control-v1 argv-v1 identity-v1" : "pair-v1 identity-v1 flash-diagnostics");
+        return snprintf(reply, sizeof reply, "%s\n", app_storage ? "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1" : "pair-v1 identity-v1 flash-diagnostics");
     if (!strcmp(command,"identity")) {
         FILE *out=fmemopen(reply,sizeof reply,"w");
         if (!out) return -1;
@@ -89,10 +91,14 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Settings volume", "/run/mixos-preferences-volume");
         field(out, "Settings storage error", "/run/mixos-preferences-error");
         field(out, "First dashboard frame (s)", "/first-dashboard-frame");
+        struct statvfs space;
+        if (app_storage && !statvfs(DEBUG_APPS,&space))
+            fprintf(out,"SD deployment space (MiB): %llu\n",(unsigned long long)space.f_bavail*space.f_frsize/1048576);
     }
     if (strcmp(command, "power")) {
         field(out, "Storage mode", "/storage-mode");
         field(out, "Storage error", "/storage-error");
+        field(out, "USB debug error", "/run/mixos-debug-error");
         fprintf(out, "VIRTUA exported: %s\n", access("/storage-exported", F_OK) ? "no" : "yes");
         DIR *udcs = opendir("/sys/class/udc");
         if (udcs) {

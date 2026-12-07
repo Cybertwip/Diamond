@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
-#include "audio-output.h"
+#include "media-audio.h"
 #include <SDL.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -305,8 +305,7 @@ int main(int argc, char **argv) {
     }
     SDL_Rect dest={(w-v.width)/2,(h-v.height)/2,v.width,v.height};
     if(audio>=0) {
-        SDL_AudioSpec want={.freq=MIXOS_OUTPUT_RATE,.format=AUDIO_S16SYS,.channels=MIXOS_OUTPUT_CHANNELS,.samples=2048};
-        a.device=SDL_OpenAudioDevice(NULL,0,&want,NULL,0);
+        a.device=open_media_audio(2048);
         if(!a.device) {fprintf(stderr,"Audio output: %s\n",SDL_GetError());return 1;}
     }
     bool running=true,paused=false,rerun;
