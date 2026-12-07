@@ -4,6 +4,8 @@ use super::*;
 use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
 #[path = "sd_erase.rs"]
 mod sd_erase;
+#[path = "sd_library_space.rs"]
+mod sd_library_space;
 
 const CARD: &str = layout::SD_ROOT;
 // A confirmed whole-card erase belongs to the insertion, not to the USB
@@ -61,6 +63,13 @@ fn diskseq(source: &str) -> io::Result<String> {
 // no directory entry, and cannot replace an existing library.
 pub(super) fn public_image() -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
+    let source = mounted_source(CARD).ok_or(io::ErrorKind::NotFound)?;
+    let name = Path::new(&source).file_name().ok_or(io::ErrorKind::InvalidData)?;
+    if media_kind(&Path::new("/sys/class/block").join(name)) != Some("SD") {
+        return Err(io::Error::other("Deployment storage must be on the physical SD card"));
+    }
+    let (blocks, block_size) = ext4_size(&source)?;
+    let public_target = (blocks * block_size / 2 / 512) * 512;
     let dir = Path::new(CARD).join("storage");
     fs::create_dir_all(&dir)?;
     let path = dir.join("share.img");
@@ -69,6 +78,14 @@ pub(super) fn public_image() -> io::Result<String> {
             if !m.is_file() || m.nlink() != 1 || share_partition(&fs::File::open(&path)?)?.is_none()
             {
                 return Err(io::Error::other("Invalid existing VIRTUA library"));
+            }
+            if m.len() > public_target + (32 << 20) {
+                sd_library_space::reserve_native_space(&path, public_target, available_bytes(c"/run/mixos-library-card")?)?;
+            }
+            let image = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+            let meta = image.metadata()?;
+            if meta.blocks() * 512 < meta.len() {
+                allocate_image(&image, meta.len())?;
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -88,16 +105,7 @@ pub(super) fn public_image() -> io::Result<String> {
                 .mode(0o600)
                 .custom_flags(0o20000000 | directory_flag)
                 .open(&dir)?; // Linux O_TMPFILE
-            let mut offset = 0;
-            while offset < bytes {
-                check_storage_transition()?;
-                let length = (bytes - offset).min(64 << 20);
-                let rc = unsafe { posix_fallocate(file.as_raw_fd(), offset as i64, length as i64) };
-                if rc != 0 {
-                    return Err(io::Error::from_raw_os_error(rc));
-                }
-                offset += length;
-            }
+            allocate_image(&file, bytes)?;
             format_share(&file, bytes)?;
             file.sync_all()?;
             extern "C" {
@@ -127,6 +135,18 @@ pub(super) fn public_image() -> io::Result<String> {
         Err(error) => return Err(error),
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+fn allocate_image(file: &fs::File, bytes: u64) -> io::Result<()> {
+    let mut offset = 0;
+    while offset < bytes {
+        check_storage_transition()?;
+        let length = (bytes - offset).min(64 << 20);
+        let rc = unsafe { posix_fallocate(file.as_raw_fd(), offset as i64, length as i64) };
+        if rc != 0 { return Err(io::Error::from_raw_os_error(rc)); }
+        offset += length;
+    }
+    Ok(())
 }
 
 fn clear_offer() {
@@ -320,16 +340,7 @@ impl Library {
             }
             clear_offer();
             mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 8 | 256)?; // NOEXEC | NOSYMFOLLOW
-            let backing = match prepare_public_image().and_then(|path| {
-                let store = Path::new(layout::SD_DEPLOY);
-                for dir in [store.to_owned(), store.join("apps"), store.join("files")] {
-                    match fs::create_dir(&dir) {
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&dir)?.is_dir() => {}
-                        result => result?,
-                    }
-                }
-                Ok(path)
-            }) {
+            let backing = match prepare_public_image().and_then(|path| { prepare_deploy_store()?; Ok(path) }) {
                 Ok(path) => path,
                 Err(error) => {
                     release_mount(c"/run/mixos-library-card", false)?;
@@ -385,6 +396,21 @@ impl Library {
         fs::write(lun, &self.backing)?;
         fs::write("/storage-exported", "1")
     }
+}
+
+pub(super) fn prepare_deploy_store() -> io::Result<()> {
+    let store = Path::new(layout::SD_DEPLOY);
+    for dir in [store.to_owned(), store.join("apps"), store.join("files")] {
+        match fs::create_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
+            result => result?,
+        }
+        let info=fs::symlink_metadata(&dir)?;
+        if !info.is_dir() || info.uid()!=0 || (dir != store.join("files") && info.mode() & 0o022 != 0) {
+            return Err(io::Error::other("Invalid SD deployment directory"));
+        }
+    }
+    Ok(())
 }
 
 fn release_mount(target: &std::ffi::CStr, removed: bool) -> io::Result<()> {

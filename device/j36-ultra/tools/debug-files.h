@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <elf.h>
 #include <sys/xattr.h>
+#include <sys/statvfs.h>
 #include <limits.h>
 
 #include "debug-app.h"
@@ -211,6 +212,9 @@ static int commit_package(struct package_upload *pkg, const struct debug_paths *
 
 static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int app, int staged, const char *launcher)
 {
+    struct statvfs space;
+    if (fstatvfs(parent,&space)==0 && space.f_frsize && size/space.f_frsize+(size%space.f_frsize!=0)>space.f_bavail)
+        return v2_reply(fd,"ERR","Not enough free space on the SD card");
     static unsigned serial;
     char tmp[64], buf[32768];
     /* O_TMPFILE keeps interrupted transfers invisible, including when the
