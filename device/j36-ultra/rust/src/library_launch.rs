@@ -8,7 +8,9 @@ struct Generation { dir: PathBuf, _lock: File }
 impl Drop for Generation { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
 impl Generation {
     fn new() -> io::Result<Self> {
-        let base=Path::new(layout::SD_DEPLOY).join("game-sessions");
+        let backing=Path::new(layout::SD_DEPLOY);
+        let base=if backing.is_dir() { backing.join("game-sessions") }
+            else { PathBuf::from("/run/mixos-game-sessions") };
         match fs::DirBuilder::new().mode(0o700).create(&base) {
             Err(e) if e.kind()!=io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}

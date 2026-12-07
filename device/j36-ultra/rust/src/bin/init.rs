@@ -2895,6 +2895,12 @@ fn main() {
         if writable {
             kernel_crash.archive();
             let _ = fs::remove_file(reboot_marker());
+            if media == "SD" && mounted_source(layout::SD_ROOT).is_none() {
+                let store=fs::create_dir_all(layout::SD_ROOT)
+                    .and_then(|_| mount_fs("/usb", layout::SD_ROOT, "none", MS_BIND))
+                    .and_then(|_| emmc_library::prepare_deploy_store());
+                if let Err(e)=store { eprintln!("MixOS: SD deployment store: {e}"); }
+            }
         }
         let mut preferences_retry = userdata::prepare(true, media == "eMMC" && writable);
         let _ = fs::write("/sys/module/firmware_class/parameters/path", "/usb/system/firmware");

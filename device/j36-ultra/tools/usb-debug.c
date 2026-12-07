@@ -204,12 +204,14 @@ int main(int argc, char **argv)
     if (argc != 1 && !flash) return 2;
     if (!flash) {
         int files = directory_at(AT_FDCWD, paths.files, 0);
-        if (files >= 0) {
+        if (files < 0) flash = 1;
+        else {
             if (fchown(files, 0, 65534) || fchmod(files, 02770)) perror("Debug exchange directory");
             close(files);
         }
         int apps = directory_at(AT_FDCWD, paths.apps, 0);
-        if (apps >= 0) {
+        if (apps < 0) flash = 1;
+        else {
             if (flock(apps, LOCK_EX|LOCK_NB)) { perror("Debug app store in use"); return 1; }
             if (fchown(apps, 0, 0) || fchmod(apps, 0755)) perror("Debug apps directory");
             DIR *entries=fdopendir(dup(apps));

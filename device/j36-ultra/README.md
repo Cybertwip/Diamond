@@ -248,6 +248,8 @@ The handheld boots from eMMC with an empty SD slot. Insert an ext4 microSD for G
 
 Choose PC Mode in the USB attachment dialog to give the computer exclusive access to VIRTUA. The SD is ext4. The PC-readable FAT32 volume lives in `storage/share.img` inside it. Standard mode mounts that volume at `/share`. OTG disks are discovered independently.
 
+Debug deployments and their manifests live on the removable SD. The handheld can receive and launch them while a computer owns the FAT volume, then publish them under VIRTUA Games when local access resumes. New cards reserve about half their capacity for VIRTUA. On older cards the firmware can reclaim an unused tail of a clean MixOS volume by copying its live clusters and atomically replacing the image. It retains the original volume if the tail is occupied or the card lacks space for the copy. Device restore clears earlier internal deployments and keeps the SD intact.
+
 ### Signed release updates
 
 Follow the [pendrive update and recovery instructions](../../README.md#pendrive-updates-and-recovery) to install from USB or enter the recovery menu with both volume buttons.

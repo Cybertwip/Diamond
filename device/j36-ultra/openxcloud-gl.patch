@@ -40,9 +40,6 @@
      }
  
      pub fn controllers(&self) -> &Controllers {
-@@ -711,4 +720,4 @@
+@@ -711 +720 @@
 -    fn on_exit(&mut self) {
 +    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-         self.shutdown();
-     }
- }
