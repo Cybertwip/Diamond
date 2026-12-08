@@ -49,22 +49,67 @@ func readAttribute(files fs.FS, name string) ([]byte, error) {
 	return data, nil
 }
 
-func requireMSM8916(files fs.FS) error {
+// identifyMSM8916 supports the stock 9006W kernel, which does not export its
+// device tree. Related pinned socinfo code maps ID 206 to MSM8916 and supplies
+// the exact Hardware name below. These are consistency checks, not hardware
+// attestation. Never fall back past a readable conflicting identity.
+func identifyMSM8916(files fs.FS) (string, error) {
 	var details []string
+	var deviceTree, socID string
 	for _, name := range []string{"sys/firmware/devicetree/base/compatible", "proc/device-tree/compatible"} {
 		data, err := readAttribute(files, name)
 		if err != nil {
 			details = append(details, fmt.Sprintf("/%s: %v", name, err))
 			continue
 		}
+		matched := false
 		for _, compatible := range bytes.Split(data, []byte{0}) {
 			if string(compatible) == "qcom,msm8916" {
-				return nil
+				matched = true
 			}
 		}
-		details = append(details, fmt.Sprintf("/%s identifies %s", name, quoted(data)))
+		if !matched {
+			return "", fmt.Errorf("edl refused: conflicting device-tree identity at /%s: %s; expected exact token qcom,msm8916", name, quoted(data))
+		}
+		deviceTree = "/" + name
 	}
-	return fmt.Errorf("reboot-edl refused: no device-tree compatible token qcom,msm8916; %s", strings.Join(details, "; "))
+	for _, name := range []string{"sys/devices/soc0/soc_id", "sys/bus/soc/devices/soc0/soc_id"} {
+		data, err := readAttribute(files, name)
+		if err != nil {
+			details = append(details, fmt.Sprintf("/%s: %v", name, err))
+			continue
+		}
+		if strings.TrimSpace(string(data)) != "206" {
+			return "", fmt.Errorf("edl refused: conflicting SoC identity at /%s: %s; expected decimal 206 (MSM8916)", name, quoted(data))
+		}
+		socID = "/" + name
+	}
+	if deviceTree != "" {
+		return deviceTree + " contains qcom,msm8916", nil
+	}
+	if socID != "" {
+		data, err := readAttribute(files, "proc/cpuinfo")
+		if err != nil {
+			details = append(details, fmt.Sprintf("/proc/cpuinfo: %v", err))
+		} else {
+			found := false
+			for _, line := range strings.Split(string(data), "\n") {
+				key, value, ok := strings.Cut(line, ":")
+				if !ok || strings.TrimSpace(key) != "Hardware" {
+					continue
+				}
+				if strings.TrimSpace(value) != "Qualcomm Technologies, Inc MSM8916" {
+					return "", fmt.Errorf("edl refused: conflicting CPU Hardware identity: %s; expected Qualcomm Technologies, Inc MSM8916", quoted([]byte(value)))
+				}
+				found = true
+			}
+			if found {
+				return socID + "=206 and /proc/cpuinfo Hardware=Qualcomm Technologies, Inc MSM8916", nil
+			}
+			details = append(details, "/proc/cpuinfo has no Hardware field")
+		}
+	}
+	return "", fmt.Errorf("edl refused: MSM8916 identity is not established; require device-tree token qcom,msm8916 or legacy SoC ID 206 plus exact CPU Hardware name; %s", strings.Join(details, "; "))
 }
 
 func quoted(data []byte) string {
@@ -144,7 +189,11 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 		}
 	}
 	if found == 0 {
-		p.printf("  No matching entries in /%s.\n", directory)
+		if truncated {
+			p.printf("  No matches among the first %d entries in /%s; later entries were not inspected.\n", maxClassEntries, directory)
+		} else {
+			p.printf("  No matching entries in /%s.\n", directory)
+		}
 	}
 	if truncated {
 		p.printf("  Listing stopped at %d entries.\n", maxClassEntries)
@@ -153,17 +202,28 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 
 func printStatus(output io.Writer, files fs.FS) error {
 	p := statusPrinter{out: output, files: files}
-	p.printf("Diamond Alcatel 9006W target status v1 (%s/%s)\n", runtime.GOOS, runtime.GOARCH)
+	p.printf("Diamond Alcatel 9006W target status v2 (r7; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
 	p.printf("Read-only procfs/sysfs snapshot; device nodes are not opened.\n")
 	p.section("Kernel and device tree", "proc/version", "proc/uptime", "proc/cmdline", "proc/meminfo",
 		"sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible",
 		"proc/device-tree/model", "proc/device-tree/compatible")
+	p.section("Legacy SoC identity", "sys/devices/soc0/soc_id", "sys/bus/soc/devices/soc0/soc_id", "proc/cpuinfo")
+	if p.err == nil {
+		evidence, err := identifyMSM8916(files)
+		if err != nil {
+			p.printf("  EDL identity check: %s\n", strconv.QuoteToASCII(err.Error()))
+		} else {
+			p.printf("  EDL identity check: %s\n", evidence)
+		}
+	}
 	p.section("Legacy Android USB gadget", "sys/class/android_usb/android0/state",
 		"sys/class/android_usb/android0/enable", "sys/class/android_usb/android0/functions",
-		"sys/class/android_usb/android0/idVendor", "sys/class/android_usb/android0/idProduct",
-		"sys/class/android_usb/android0/f_acm/acm_transports")
+		"sys/class/android_usb/android0/idVendor", "sys/class/android_usb/android0/idProduct")
+	p.printf("  f_acm/acm_transports is write-only in the related legacy driver and is not read here.\n")
 	p.class("USB device controllers", "sys/class/udc", "", "state", "current_speed", "maximum_speed")
-	p.class("USB serial nodes", "sys/class/tty", "ttyGS", "dev")
+	// ttyGS0 is the configured console. A generic scan of /sys/class/tty can
+	// truncate before reaching it on the stock kernel's long tty list.
+	p.section("USB diagnostic serial node", "sys/class/tty/ttyGS0/dev")
 	p.section("Framebuffer registry", "proc/fb")
 	p.class("Framebuffer sysfs", "sys/class/graphics", "fb", "name", "dev", "bits_per_pixel",
 		"virtual_size", "stride", "mode", "blank", "pan", "rotate")

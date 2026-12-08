@@ -2,7 +2,7 @@
 // Copyright (c) 2026, Cybertwip contributors.
 
 // mixos-target is an initramfs helper for the Alcatel 9006W. Its normal commands
-// only read bounded, named procfs/sysfs files. The separate, explicit reboot-edl
+// only read bounded, named procfs/sysfs files. The separate, explicit edl
 // command is compiled to a reboot syscall only for ARM32 Linux targets.
 package main
 
@@ -15,14 +15,17 @@ import (
 )
 
 const usage = `Usage: mixos-target status
+       mixos-target edl
        mixos-target reboot-edl
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
             information from procfs/sysfs. No device nodes are opened.
-reboot-edl  Explicitly request the kernel's "edl" restart command. Requires
-            ARM32 Linux, root, and a device tree identifying qcom,msm8916.
+edl         Sync filesystems and request the kernel's "edl" restart command.
+            Requires ARM32 Linux, root, and a confirmed MSM8916 identity
+            from the device tree or legacy SoC ID plus CPU hardware name.
             Run this on the tablet, not on the computer running qdl.
+reboot-edl  Compatibility alias for edl.
 
 With no command, print this help. Nothing reboots automatically.
 `
@@ -45,18 +48,19 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	switch args[0] {
 	case "status":
 		return printStatus(output, deps.files)
-	case "reboot-edl":
+	case "edl", "reboot-edl":
 		if !deps.rebootSupported {
-			return fmt.Errorf("reboot-edl is available only in an ARM32 Linux target build; this binary is %s/%s", runtime.GOOS, runtime.GOARCH)
+			return fmt.Errorf("edl is available only in an ARM32 Linux target build; this binary is %s/%s", runtime.GOOS, runtime.GOARCH)
 		}
 		uid, euid := deps.identity()
 		if uid != 0 || euid != 0 {
-			return fmt.Errorf("reboot-edl requires root on the tablet (uid=%d, euid=%d)", uid, euid)
+			return fmt.Errorf("edl requires root on the tablet (uid=%d, euid=%d)", uid, euid)
 		}
-		if err := requireMSM8916(deps.files); err != nil {
+		evidence, err := identifyMSM8916(deps.files)
+		if err != nil {
 			return err
 		}
-		if _, err := io.WriteString(output, "Requesting the kernel's edl restart. USB will disconnect if the kernel accepts it.\n"); err != nil {
+		if _, err := fmt.Fprintf(output, "MSM8916 identity: %s\nSyncing filesystems and requesting the kernel's edl restart. USB will disconnect if the kernel accepts it.\n", evidence); err != nil {
 			return err
 		}
 		if err := deps.reboot(); err != nil {

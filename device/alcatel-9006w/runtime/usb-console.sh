@@ -148,10 +148,11 @@ serve_tty() {
             return 1
         fi
         (
-            printf '\nDiamond 9006W USB diagnostic console (r6)\n'
+            printf '\nDiamond 9006W USB diagnostic console (r7)\n'
             printf 'Starting BusyBox shell. Internal filesystems remain unmounted.\n'
             printf 'Logs: /run/diagnostics/boot.log and /run/diagnostics/dmesg.log\n'
-            printf 'Status: /sbin/mixos-target status\n\n'
+            printf 'Status: /sbin/mixos-target status\n'
+            printf 'Return to Qualcomm EDL: /sbin/mixos-target edl\n\n'
             # Attach the known tty directly. cttyhack searches the kernel's
             # active console and may select an unrelated UART or virtual tty.
             # Keep the first output small; request bulk logs from the shell.

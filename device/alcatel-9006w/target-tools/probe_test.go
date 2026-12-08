@@ -62,6 +62,73 @@ func TestClassDiscoveryStopsAtEntryLimit(t *testing.T) {
 	}
 }
 
+func TestLegacyIdentityRequiresExactCorroboratingValues(t *testing.T) {
+	const hardware = "Hardware\t: Qualcomm Technologies, Inc MSM8916\n"
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		ok     bool
+	}{
+		{"native", map[string]string{"sys/devices/soc0/soc_id": "206\n", "proc/cpuinfo": hardware}, true},
+		{"bus-alias", map[string]string{"sys/bus/soc/devices/soc0/soc_id": "206\n", "proc/cpuinfo": hardware}, true},
+		{"both-agree", map[string]string{"sys/devices/soc0/soc_id": "206\n", "sys/bus/soc/devices/soc0/soc_id": "206\n", "proc/cpuinfo": hardware}, true},
+		{"cpu-only", map[string]string{"proc/cpuinfo": hardware}, false},
+		{"soc-only", map[string]string{"sys/devices/soc0/soc_id": "206\n"}, false},
+		{"variant", map[string]string{"sys/devices/soc0/soc_id": "247\n", "proc/cpuinfo": hardware}, false},
+		{"number-substring", map[string]string{"sys/devices/soc0/soc_id": "2060\n", "proc/cpuinfo": hardware}, false},
+		{"signed-number", map[string]string{"sys/devices/soc0/soc_id": "+206\n", "proc/cpuinfo": hardware}, false},
+		{"hex-number", map[string]string{"sys/devices/soc0/soc_id": "0xce\n", "proc/cpuinfo": hardware}, false},
+		{"conflicting-soc-alias", map[string]string{"sys/devices/soc0/soc_id": "206\n", "sys/bus/soc/devices/soc0/soc_id": "247\n", "proc/cpuinfo": hardware}, false},
+		{"generic-cpu", map[string]string{"sys/devices/soc0/soc_id": "206\n", "proc/cpuinfo": "Hardware: Qualcomm Snapdragon\n"}, false},
+		{"cpu-substring", map[string]string{"sys/devices/soc0/soc_id": "206\n", "proc/cpuinfo": "Hardware: Qualcomm Technologies, Inc MSM8916-other\n"}, false},
+		{"conflicting-cpu", map[string]string{"sys/devices/soc0/soc_id": "206\n", "proc/cpuinfo": hardware + "Hardware: Qualcomm Technologies, Inc MSM8996\n"}, false},
+		{"no-hardware-field", map[string]string{"sys/devices/soc0/soc_id": "206\n", "proc/cpuinfo": "Processor: ARMv7\n"}, false},
+		{"conflicting-dt", map[string]string{"sys/devices/soc0/soc_id": "206\n", "proc/cpuinfo": hardware, "proc/device-tree/compatible": "qcom,msm8996\x00"}, false},
+		{"dt-and-soc-disagree", map[string]string{"sys/devices/soc0/soc_id": "247\n", "proc/device-tree/compatible": "qcom,msm8916\x00"}, false},
+		{"dt-aliases-disagree", map[string]string{"sys/firmware/devicetree/base/compatible": "qcom,msm8916\x00", "proc/device-tree/compatible": "qcom,msm8996\x00"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := fstest.MapFS{}
+			for name, value := range tc.values {
+				files[name] = &fstest.MapFile{Data: []byte(value)}
+			}
+			evidence, err := identifyMSM8916(files)
+			if (err == nil) != tc.ok || (evidence != "") != tc.ok {
+				t.Fatalf("unexpected identity result: evidence=%q, error=%v", evidence, err)
+			}
+		})
+	}
+}
+
+func TestStatusFindsLiveConsoleBeyondOldTTYScanLimit(t *testing.T) {
+	files := fstest.MapFS{}
+	for n := 0; n < maxClassEntries+5; n++ {
+		files[fmt.Sprintf("sys/class/tty/tty%03d/dev", n)] = &fstest.MapFile{Data: []byte("4:0")}
+	}
+	files["sys/class/tty/ttyGS0/dev"] = &fstest.MapFile{Data: []byte("240:0\n")}
+	var output bytes.Buffer
+	if err := printStatus(&output, files); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "/sys/class/tty/ttyGS0/dev: \"240:0\"") {
+		t.Fatalf("live console lost to generic TTY scan: %s", output.String())
+	}
+}
+
+func TestTruncatedClassDoesNotClaimDeviceAbsence(t *testing.T) {
+	files := fstest.MapFS{}
+	for n := 0; n < maxClassEntries+5; n++ {
+		files[fmt.Sprintf("sys/class/tty/tty%03d/dev", n)] = &fstest.MapFile{Data: []byte("4:0")}
+	}
+	files["sys/class/tty/ttyGS0/dev"] = &fstest.MapFile{Data: []byte("240:0")}
+	var output bytes.Buffer
+	p := statusPrinter{out: &output, files: files}
+	p.class("USB TTYs", "sys/class/tty", "ttyGS", "dev")
+	if strings.Contains(output.String(), "No matching entries") || !strings.Contains(output.String(), "later entries were not inspected") {
+		t.Fatalf("truncated scan overstates absence: %s", output.String())
+	}
+}
+
 type failingWriter struct{ err error }
 
 func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }

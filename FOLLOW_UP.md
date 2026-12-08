@@ -1,4 +1,52 @@
-# Follow-up r6: repair the Pixi 7 USB console startup
+# Follow-up r7: return to EDL from the working tablet shell
+
+The new user log confirms a working r6 root shell and execution of the static
+`mixos-target status` helper on ARM32 Linux 3.10.49-gae251e7. A subsequent
+read-only command confirmed `/sys/devices/soc0/soc_id` is `206` and the
+`/proc/cpuinfo` Hardware field is `Qualcomm Technologies, Inc MSM8916`.
+
+The requested tablet command is now:
+
+```sh
+mixos-target edl
+```
+
+`reboot-edl` remains an alias. The helper checks architecture, root and MSM8916
+identity, syncs filesystems, and issues one Linux `RESTART2` request with `edl`.
+This fixes the old helper's requirement for exported device-tree files, which
+this actual stock kernel does not provide. The new legacy path requires both
+confirmed identity values and rejects conflicting readable DT or SoC data.
+It does not use an arbitrary force option, physical register writes, or a
+BusyBox `reboot` argument. Physical EDL entry is not yet confirmed for r7;
+confirm it with the Mac's `./build/package/tools/qdl list` after the request.
+
+There is no need to flash just to try the new command. The supplied
+`device/alcatel-9006w/install-target-helper.py` transfers a static ARM helper
+through the already working serial shell into a fresh directory on `/run`'s
+tmpfs. It checks frame acknowledgements, byte count and SHA-256 before making
+the uploaded file executable. It does not execute the helper or reboot.
+Close Miniterm before running the installer, then reconnect and run the exact
+`/run/.../mixos-target edl` command it prints. The old `/sbin/mixos-target` in
+the running r6 ramdisk is unchanged. See
+[BRINGUP.md](device/alcatel-9006w/BRINGUP.md) for the complete sequence.
+
+The updated `make alcatel-pixi7` includes the new helper in `/sbin` so the short
+command persists after installing that boot image. The separate r7 device
+bundle contains the prebuilt helper, RAM installer, diagnostic boot image and
+matching boot-only XML for this measured tablet. The new image has 17,136
+512-byte sectors; it must use its own XML. The existing programmer is unchanged,
+and no patch XML or GPT update is involved.
+
+Status now reads the configured `ttyGS0` directly, reports the legacy identity,
+and avoids reading the write-only `acm_transports` attribute. The log also shows
+the HX8279A panel selection and a registered Goodix input device at `event5`.
+Those observations do not establish a rendered Diamond dashboard or usable
+telephony. The runtime remains diagnostic; UI and phone userspace are not
+included. An EDL command requires the diagnostic kernel and shell to be running.
+
+## Earlier r6 console fix (historical)
+
+The evidence below describes the state before the working r6 log above.
 
 The user's Mac now reports `Diamond 9006W diagnostic`, USB `18d1:0001`, on the
 port that disappears when the tablet is unplugged. The custom initramfs has

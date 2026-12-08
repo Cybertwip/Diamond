@@ -21,6 +21,10 @@ const targetCanReboot = true
 // Never call this from startup, a watchdog, status, help, or an automatic retry.
 func rebootEDL() error {
 	command := [4]byte{'e', 'd', 'l', 0}
+	// A direct reboot syscall does not sync mounted filesystems. Keep this
+	// inside the target-only operation so every explicit EDL request flushes
+	// pending writes before the one restart attempt, without involving init.
+	syscall.Sync()
 	_, _, errno := syscall.Syscall6(syscall.SYS_REBOOT,
 		syscall.LINUX_REBOOT_MAGIC1, syscall.LINUX_REBOOT_MAGIC2,
 		syscall.LINUX_REBOOT_CMD_RESTART2, uintptr(unsafe.Pointer(&command[0])), 0, 0)

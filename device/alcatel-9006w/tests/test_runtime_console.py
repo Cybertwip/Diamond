@@ -185,7 +185,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
             return result
 
         try:
-            read_until(b"Diamond 9006W USB diagnostic console (r6)")
+            read_until(b"Diamond 9006W USB diagnostic console (r7)")
             read_until(b"diamond-9006w# ")
             self.assertNotIn(b"BULK_BOOT_LOG", transcript)
             # Construct markers in the shell and require entire output lines:
@@ -194,7 +194,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
             read_until(b"\r\n__COMMAND_OK__\r\n")
             read_until(b"\r\n__CTTY_OK__\r\n")
             os.write(master, b"exit\n")
-            read_until(b"Diamond 9006W USB diagnostic console (r6)")
+            read_until(b"Diamond 9006W USB diagnostic console (r7)")
             read_until(b"diamond-9006w# ")
             os.write(master, b"printf '\\n__RESTART_%s__\\n' OK\n")
             read_until(b"\r\n__RESTART_OK__\r\n")

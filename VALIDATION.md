@@ -1,9 +1,58 @@
 # Validation of the Qualcomm / Alcatel source adaptation
 
-Prepared for the 7 December 2026 handoff. This report describes checks actually
+Updated for the 8 December 2026 r7 handoff. This report describes checks actually
 run on this source. The archive is a source deliverable; generated test fixtures,
 host binaries, downloaded toolchains, build directories and Git internals are
 excluded.
+
+## r7 software EDL and the confirmed r6 shell
+
+The newly supplied transcript shows a working `diamond-9006w#` prompt, successful
+`uname -a`, and execution of the ARM32 target helper on Linux
+3.10.49-gae251e7. This supersedes the r6 pre-handoff absence of shell output
+recorded below. The user also read SoC ID `206` at `/sys/devices/soc0/soc_id`
+and the exact `/proc/cpuinfo` Hardware name `Qualcomm Technologies, Inc MSM8916`.
+The old helper's DT-only identity condition would reject this actual runtime,
+because neither live device-tree path is exported.
+
+r7 adds the requested `edl` command, retains `reboot-edl`, and validates the
+confirmed legacy identity when DT is unavailable. Readable conflicting DT/SoC
+identity is rejected. The target-only action syncs, then makes one
+`RESTART2("edl")` request. Host builds have no restart syscall implementation;
+tests inject that action. Status directly reads the working `ttyGS0` node,
+includes legacy identity, and avoids the write-only ACM transport attribute.
+
+Checks actually performed for this update:
+
+| Check | Result |
+| --- | --- |
+| Go target helper | PASS: unit tests with race detection; `go vet`; both command spellings, exact legacy identity, conflicting/missing identities, privilege/host/output refusals |
+| Static ARM32 helper | PASS: Go 1.25.5 / CGO0 / GOARM7 build; valid ELF, no PT_INTERP or PT_DYNAMIC; no ARM execution in the build environment |
+| Runtime/packaging tests | PASS: 15 tests, including real host PTY shell command/response and restart after exit |
+| RAM installer tests | PASS: 11 focused cases, including full-size modeled transfer, acknowledgement/echo failures, checksum failure, static-ELF validation, and host watchdog |
+| Real PySerial 3.4 / host PTY | PASS: 1769656-byte helper, 3073 frames, complete-byte comparison and executable mode; deliberate bad SHA rejected without executable publication |
+| PTY receiver scope | Native bash/coreutils substitute for BusyBox; no USB tablet operation or target executable invocation |
+| BusyBox 1.31 compatibility review | Removed unsupported timeout `-k`; verified `read -r -t -n` and `timeout -s`; one-byte serial reads avoid per-ACK timeout delays |
+| Actual `make alcatel-pixi7 -j16` | PASS: 8773632-byte r7 image with new helper and banner |
+| Independent image checks | PASS: 30 checks; unchanged captured kernel/QCDT/BusyBox; only target helper and console banner differ from r6 ramdisk; original backup hashes preserved |
+| QDL and mvii-flash offline plans | PASS: identical single boot write, LUN 0, sector 400480, 17136 sectors, 8773632 bytes; no device access or patches |
+
+The prebuilt helper SHA-256 is
+`2391618e50fb74f10fd045ffc54b7ac2e03e84e8cb617b8cbb24632851aa01cf`.
+The r7 boot SHA-256 is
+`3d57f53f4755b4f8a3365a13a51a74d127638974af15205b00df9976e7530c34`.
+Use its newly generated XML: the prebuilt r7 image contains 17136 sectors,
+whereas the prebuilt r6 image contained 17128. Locally built images can differ.
+
+The receiver installs only to a fresh directory on the existing `/run` tmpfs,
+checks the final byte count and hash, and does not execute the helper or replace
+the boot image. This provides a way to try software EDL entry from the already
+working r6 shell without first flashing. The new helper's physical EDL roundtrip,
+the r7 boot image on hardware, a rendered Diamond UI, and telephony operation
+remain unverified. No modem firmware or radio userspace is added by r7.
+
+The older sections are release-time records; their hardware status is
+superseded by the observations at the start of this section.
 
 ## r6 console compatibility fix and observed USB progress
 

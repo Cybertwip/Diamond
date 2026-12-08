@@ -1,14 +1,16 @@
-# 9006W r5 diagnostic boot notes
+# 9006W diagnostic boot and r7 helper notes
 
 This is a stock-kernel diagnostic runtime for establishing usable hardware
 observations before the Diamond UI and radio userspace are ported. It is not a
-finished Diamond system. Host-side checks do not establish hardware bootability.
+finished Diamond system. The user's r6 transcript now confirms hardware boot,
+an interactive USB shell, and execution of the target status helper. The r7 EDL
+command and the display, touch, and phone userspace still need hardware validation.
 
 ## Evidence from the supplied device
 
 The supplied primary/backup GPT copies pass CRC, hash, geometry and agreement
 checks. The captured boot partition is 32 MiB, LUN 0, start sector 400480, with
-512-byte sectors. The old generated image kept the stock kernel and QCDT exactly.
+512-byte sectors. The inspected r5 and r6 images kept the stock kernel and QCDT exactly.
 Stock boot SHA-256:
 
 ```text
@@ -27,11 +29,15 @@ never treats a source-tree defconfig as proof of what an existing kernel contain
 | `CONFIG_SERIAL_MSM_HSL=n` | `console=ttyHSL0` in the stock header does not make that console available. |
 | `CONFIG_USB_G_ANDROID=y`, `CONFIG_USB_F_ACM=y`, `CONFIG_USB_U_SERIAL=y` | The existing Android gadget provides a supported local USB tty route to test. |
 | `CONFIG_MSM_DLOAD_MODE=y`, `CONFIG_POWER_RESET_MSM=y` | The kernel includes the machinery related to an explicit `edl` restart request; the roundtrip remains untested. |
+| `CONFIG_SOC_BUS=y`, `CONFIG_PROC_DEVICETREE=n`, `CONFIG_IKCONFIG_PROC=n` | Supports legacy SoC-bus identity; exported device-tree and `/proc/config.gz` files cannot be required. |
 
 The QCDT declares a 600x1024 HX8279A display and multiple candidate touch nodes.
-That does not prove the currently bound touchscreen, its axis ranges, framebuffer
-memory format, or display commit behavior. The new shell is intended to collect
-that missing live information. Matching source evidence is referenced in
+The r6 live command line selects the HX8279A panel, and the input registry now
+shows `goodix-ts` bound at `event5`. Framebuffer 0 reports 32 bits per pixel,
+600x2048 virtual geometry, and a 2432-byte stride. These observations do not
+establish visible geometry, color bitfields, touch axis ranges, successful touch
+events, or display commit behavior. The shell provides a route to measure those
+remaining properties. Related source evidence is referenced in
 `target-tools/README.md`; the related source checkout is not claimed to reproduce
 the supplied stock kernel byte for byte.
 
@@ -60,25 +66,22 @@ The output boot image includes `/init`, a verified static BusyBox,
 the existing boot partition and needs no patch XML. Nothing flashes during
 `make alcatel-pixi7` or `make alcatel-rawprogram`.
 
-## Boot test boundary
+## Verified boot and remaining test boundary
 
-The stock kernel and DT are preserved, but changing the ramdisk changes the boot
-image. The Android header digest is not an OEM authentication signature. The
-bootloader's acceptance policy remains unknown. A valid layout and a successful
-QDL read do not prove that a modified image will boot.
-
-First establish bootloader acceptance and a recovery path that works without
-the replacement Android/diagnostic image running. Where supported, a temporary
-RAM boot through the bootloader is preferable for an initial test. Do not assume
-this vendor implements `fastboot boot` or that an unsupported property means the
-bootloader is unlocked. Do not unlock or erase a device merely to test this image.
+The user's r6 log confirms this tablet accepted the modified boot image and ran
+the captured ARM32 kernel with the diagnostic ramdisk. That is a result for this
+image and device, not a general statement about the bootloader's unlock policy
+or its support for `fastboot boot`. The Android header digest remains an integrity
+field, not an OEM authentication signature. Changes to later images still need
+their own validation and a recovery path that works when the diagnostic runtime
+cannot start.
 
 The explicit EDL helper works only after the kernel and runtime have started.
 It cannot recover an image that the bootloader rejects, a kernel panic before
-init, or broken USB enumeration. No persistent flash or hardware boot was
-performed when producing these files.
+init, or broken USB enumeration. Its restart request has not yet been followed
+by a confirmed return to USB EDL on this tablet.
 
-## USB shell, once a controlled boot succeeds
+## USB shell
 
 The runtime configures only the local ACM tty on
 `/sys/class/android_usb/android0`. It sets `f_acm/acm_transports=tty` before the
@@ -105,13 +108,14 @@ python3 -m serial.tools.miniterm --filter direct --eol LF --dtr 1 \
   /dev/cu.usbmodemACTUAL_NAME 115200
 ```
 
-Expect a `Diamond 9006W USB diagnostic console (r6)` banner and a
+Expect a `Diamond 9006W USB diagnostic console (r7)` banner and a
 `diamond-9006w#` prompt. This is a root diagnostic shell over the connected USB
 cable, with no ADB or network service. The screen may remain black because the
 runtime does not draw a user interface. The user's Mac has reported the product
 `Diamond 9006W diagnostic` with VID/PID `18d1:0001`, confirming that the custom
-startup reached USB configuration. An interactive prompt has not yet been
-confirmed; enumeration alone does not establish that a shell is attached.
+startup reached USB configuration. The later r6 transcript additionally confirms
+the prompt, `uname -a`, and `/sbin/mixos-target status` responses. The USB session
+implementation is retained in r7; its banner now advertises `mixos-target edl`.
 
 ### Port opens but no prompt or command response
 
@@ -144,12 +148,13 @@ BusyBox `stty ... 115200` readback fail before reaching the shell. The host
 terminal's 115200 setting may stay as shown. Full logs are available from the
 shell instead of being transmitted before it starts.
 
-The user's bounded probe on the earlier image opened the port, observed
+The user's bounded probe on the earlier r5 image opened the port, observed
 DSR/CD true, completed a host write of 51 command bytes, and received zero
-bytes. These observations establish neither command execution nor an EDL
-return path. Stock Android's `adb reboot edl` was the only demonstrated EDL
-entry, and this diagnostic runtime has no ADB service. A source rebuild alone
-does not update the currently installed boot image.
+bytes. The later r6 shell transcript resolves that console failure. Stock
+Android's `adb reboot edl` remains the demonstrated software route into EDL;
+this diagnostic runtime has no ADB service, and the new helper route is still
+untested on hardware. A source rebuild alone does not update the installed
+boot image or the helper in an already running ramdisk.
 
 At the tablet's shell:
 
@@ -165,17 +170,69 @@ restart the device. It reports missing attributes individually. Save this output
 for the display/touch integration; it cannot itself establish color bitfields
 or touchscreen axis calibration.
 
-To explicitly request a return to EDL from a running diagnostic shell:
+In the earlier status helper, the 64-entry directory limit could hide `ttyGS0`
+before the tty prefix filter was applied. That inventory message did not mean
+the working serial driver was absent. `f_acm/acm_transports` is a write-only
+vendor attribute, so a read permission error there is expected. The legacy
+gadget's `CONFIGURED` state and actual command responses establish the working
+USB connection even when the UDC class reports `not attached`.
+
+## Update the running r6 helper in RAM
+
+The r6 helper cannot use the new legacy identity fallback. A corrected source
+file or a newly built boot image also leaves the helper in the already running
+ramdisk unchanged. To update the current session, cross-build `mixos-target`
+using `target-tools/README.md`, then run this from the Diamond repository root
+on the computer:
 
 ```sh
-mixos-target reboot-edl
+python3 device/alcatel-9006w/install-target-helper.py \
+  --helper build/package/alcatel-9006w/mixos-target --dry-run
 ```
 
-This command checks Linux ARM32, root, and the exact `qcom,msm8916` device-tree
-compatible token, then calls `RESTART2` with `edl`. It is not an alias for
-BusyBox `reboot edl`. No watchdog or automatic reboot is installed. A successful
-USB 9008 enumeration must still be observed with the host QDL tool afterward;
-the shell disconnecting alone is not proof of EDL.
+Close Miniterm before opening the same serial port for transfer:
+
+```sh
+python3 device/alcatel-9006w/install-target-helper.py \
+  --port /dev/cu.usbmodem14301 \
+  --helper build/package/alcatel-9006w/mixos-target
+```
+
+Use the actual port if its name has changed. The installer uses the existing
+PySerial environment and the working r6 BusyBox shell. It validates the local
+static ARM32 ELF, verifies that `/run` is tmpfs, transfers to an exclusive new
+`/run/mixos-helper-<nonce>/mixos-target` path, and verifies the transferred bytes.
+Dry-run prints the size, SHA-256, and frame count without opening USB.
+
+The installer prints the exact helper path and a separate command for requesting
+EDL. Reopen the serial terminal and use that printed full path. The existing
+`/sbin/mixos-target` still names the old helper. Transfer does not reboot or flash
+the tablet, and the new RAM copy disappears on restart. A later image rebuilt
+from the updated source includes the corrected helper for subsequent boots.
+
+## Explicit return to EDL
+
+On a runtime already built with the r7 helper, request EDL from its shell with:
+
+```sh
+mixos-target edl
+```
+
+The original `mixos-target reboot-edl` spelling remains accepted. Both commands
+check Linux ARM32 and real/effective root identity. They require an exact
+`qcom,msm8916` live device-tree token or, when the device tree is not exported,
+both decimal SoC ID `206` and the exact `/proc/cpuinfo` Hardware value
+`Qualcomm Technologies, Inc MSM8916`. The user has now confirmed both fallback
+values on the live tablet: `/sys/devices/soc0/soc_id` returns `206`, and the CPU
+Hardware field matches exactly. Readable conflicting DT or SoC evidence is
+rejected; there is no force option. See `target-tools/README.md` for the bounded
+sysfs sources and the limits of this SoC check. When using the RAM update above,
+invoke the installer's printed full path instead of the old command in `/sbin`.
+
+After the checks, the helper calls Linux `sync`, followed by `RESTART2` with
+`edl`. No watchdog or automatic reboot is installed. Confirm the resulting EDL
+enumeration with the host QDL tool; the shell disconnecting alone is not proof
+of EDL. This r7 restart path still needs its first physical roundtrip test.
 
 ## What remains
 

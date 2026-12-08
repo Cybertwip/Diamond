@@ -27,7 +27,7 @@ func TestHelpAndInvalidCommandsHaveNoActions(t *testing.T) {
 		ok   bool
 	}{
 		{nil, true}, {[]string{"--help"}, true}, {[]string{"-h"}, true}, {[]string{"help"}, true},
-		{[]string{"reboot"}, false}, {[]string{"reboot-edl", "--force"}, false},
+		{[]string{"reboot"}, false}, {[]string{"reboot-edl", "--force"}, false}, {[]string{"edl", "--force"}, false},
 		{[]string{"status", "reboot-edl"}, false}, {[]string{"--help", "reboot-edl"}, false},
 	} {
 		t.Run(strings.Join(tc.args, "/"), func(t *testing.T) {
@@ -97,7 +97,7 @@ func TestRebootUnsupportedOrUnprivilegedFailsBeforeProbe(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := &observedFS{FS: fstest.MapFS{}}
-			err := run([]string{"reboot-edl"}, &bytes.Buffer{}, dependencies{
+			err := run([]string{"edl"}, &bytes.Buffer{}, dependencies{
 				files: files, rebootSupported: tc.supported,
 				identity: func() (int, int) {
 					if !tc.supported {
@@ -114,7 +114,7 @@ func TestRebootUnsupportedOrUnprivilegedFailsBeforeProbe(t *testing.T) {
 	}
 }
 
-func TestRebootRequiresExactDeviceTreeToken(t *testing.T) {
+func TestRebootRejectsMissingOrInexactIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -134,7 +134,7 @@ func TestRebootRequiresExactDeviceTreeToken(t *testing.T) {
 				files: files, rebootSupported: true, identity: func() (int, int) { return 0, 0 },
 				reboot: func() error { t.Fatal("reboot reached without a matching device tree"); return nil },
 			})
-			if err == nil || !strings.Contains(err.Error(), "no device-tree compatible token qcom,msm8916") || output.Len() != 0 {
+			if err == nil || !strings.Contains(err.Error(), "edl refused:") || output.Len() != 0 {
 				t.Fatalf("wrong identity result: %v; output=%q", err, output.String())
 			}
 		})
@@ -143,20 +143,43 @@ func TestRebootRequiresExactDeviceTreeToken(t *testing.T) {
 
 func TestExplicitRebootCallsInjectedFunctionOnceAndPreservesError(t *testing.T) {
 	for _, source := range []string{"sys/firmware/devicetree/base/compatible", "proc/device-tree/compatible"} {
-		t.Run(source, func(t *testing.T) {
-			files := fstest.MapFS{source: {Data: []byte("qcom,msm8916-mtp\x00qcom,msm8916\x00qcom,mtp\x00")}}
-			failure := errors.New("kernel denied restart")
+		for _, command := range []string{"edl", "reboot-edl"} {
+			t.Run(command+"/"+source, func(t *testing.T) {
+				files := fstest.MapFS{source: {Data: []byte("qcom,msm8916-mtp\x00qcom,msm8916\x00qcom,mtp\x00")}}
+				failure := errors.New("kernel denied restart")
+				called := 0
+				var output bytes.Buffer
+				err := run([]string{command}, &output, dependencies{
+					files: files, rebootSupported: true, identity: func() (int, int) { return 0, 0 },
+					reboot: func() error { called++; return failure },
+				})
+				if called != 1 || !errors.Is(err, failure) || !strings.Contains(err.Error(), "EDL restart request failed") {
+					t.Fatalf("calls=%d err=%v", called, err)
+				}
+				if !strings.Contains(output.String(), "requesting") || strings.Contains(output.String(), "entered EDL") {
+					t.Fatalf("misleading restart result: %s", output.String())
+				}
+			})
+		}
+	}
+}
+
+func TestBothEDLCommandsUseLegacyKernelIdentity(t *testing.T) {
+	for _, command := range []string{"edl", "reboot-edl"} {
+		t.Run(command, func(t *testing.T) {
+			files := fstest.MapFS{
+				"sys/devices/soc0/soc_id": {Data: []byte("206\n")},
+				"proc/cpuinfo":            {Data: []byte("Processor\t: ARMv7 Processor rev 0 (v7l)\nHardware\t: Qualcomm Technologies, Inc MSM8916\nRevision\t: 0000\n")},
+			}
+			failure := errors.New("injected restart failure")
 			called := 0
 			var output bytes.Buffer
-			err := run([]string{"reboot-edl"}, &output, dependencies{
+			err := run([]string{command}, &output, dependencies{
 				files: files, rebootSupported: true, identity: func() (int, int) { return 0, 0 },
 				reboot: func() error { called++; return failure },
 			})
-			if called != 1 || !errors.Is(err, failure) || !strings.Contains(err.Error(), "EDL restart request failed") {
-				t.Fatalf("calls=%d err=%v", called, err)
-			}
-			if !strings.Contains(output.String(), "Requesting") || strings.Contains(output.String(), "entered EDL") {
-				t.Fatalf("misleading restart result: %s", output.String())
+			if called != 1 || !errors.Is(err, failure) || !strings.Contains(output.String(), "soc_id=206") {
+				t.Fatalf("legacy command failed: calls=%d, error=%v, output=%s", called, err, output.String())
 			}
 		})
 	}
