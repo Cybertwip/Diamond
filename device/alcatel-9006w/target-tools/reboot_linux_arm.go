@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// Copyright (c) 2026, Cybertwip contributors.
+
+//go:build linux && arm
+
+package main
+
+import (
+	"errors"
+	"runtime"
+	"syscall"
+	"unsafe"
+)
+
+const targetCanReboot = true
+
+// The 9006W stock kernel has CONFIG_MSM_DLOAD_MODE=y. The related Qualcomm
+// msm-poweroff driver handles RESTART2's "edl" argument through its normal
+// restart path; no physical registers or device blocks are accessed here.
+// See README.md for the pinned source and the limits of this evidence.
+// Never call this from startup, a watchdog, status, help, or an automatic retry.
+func rebootEDL() error {
+	command := [4]byte{'e', 'd', 'l', 0}
+	_, _, errno := syscall.Syscall6(syscall.SYS_REBOOT,
+		syscall.LINUX_REBOOT_MAGIC1, syscall.LINUX_REBOOT_MAGIC2,
+		syscall.LINUX_REBOOT_CMD_RESTART2, uintptr(unsafe.Pointer(&command[0])), 0, 0)
+	runtime.KeepAlive(command)
+	if errno != 0 {
+		return errno
+	}
+	// A successful restart does not return to userspace. Do not claim the
+	// target entered EDL if a modified kernel unexpectedly returns success.
+	return errors.New("kernel returned from the restart syscall; EDL entry is not confirmed")
+}

@@ -4,12 +4,48 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mount -t tmpfs -o mode=0755 tmpfs /run
 mount -t tmpfs -o mode=1777 tmpfs /tmp
+/bin/busybox mkdir -p /run/diagnostics
+exec >>/run/diagnostics/boot.log 2>&1
 
 echo 'Diamond / MixOS - Alcatel Qualcomm bring-up'
 echo 'Booted diagnostic initramfs. Internal filesystems remain unmounted.'
+
+# The supplied 9006W stock kernel has CONFIG_DEVTMPFS=n. Its command line
+# names ttyHSL0, but CONFIG_SERIAL_MSM_HSL and CONFIG_VT are also disabled.
+# Device discovery and the USB console must not rely on those facilities.
+if ! mount -t devtmpfs devtmpfs /dev; then
+    mount -t tmpfs -o mode=0755,nosuid tmpfs /dev || echo 'Could not mount a RAM-backed /dev.'
+fi
+/bin/busybox mkdir -p /dev/pts /dev/shm /dev/socket
+make_character_device() {
+    if [ ! -c "/dev/$1" ]; then
+        /bin/busybox rm -f "/dev/$1"
+        /bin/busybox mknod "/dev/$1" c "$2" "$3" || return
+    fi
+    /bin/busybox chmod "$4" "/dev/$1"
+}
+make_character_device null 1 3 666
+make_character_device zero 1 5 666
+make_character_device random 1 8 666
+make_character_device urandom 1 9 666
+make_character_device tty 5 0 666
+make_character_device console 5 1 600
+make_character_device ptmx 5 2 666
+make_character_device kmsg 1 11 600
+mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts || true
+/bin/busybox ln -sf /proc/self/fd /dev/fd
+/bin/busybox ln -sf /proc/self/fd/0 /dev/stdin
+/bin/busybox ln -sf /proc/self/fd/1 /dev/stdout
+/bin/busybox ln -sf /proc/self/fd/2 /dev/stderr
+/bin/busybox ln -sf /bin/busybox /sbin/mdev
+if [ -w /proc/sys/kernel/hotplug ]; then
+    printf '%s\n' /sbin/mdev >/proc/sys/kernel/hotplug
+fi
+/bin/busybox mdev -s || echo 'Initial device-node scan failed.'
+/bin/busybox dmesg >/run/diagnostics/dmesg.log 2>&1 || true
+
 uname -a
 echo 'Kernel input devices:'
 cat /proc/bus/input/devices 2>/dev/null || true
@@ -21,10 +57,12 @@ cat /proc/partitions 2>/dev/null || true
 # Optional module list is explicit; the board defconfig supplies its real drivers.
 mixos_root=
 mixos_modules=
+mixos_usb_console=on
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         mixos.root=*) mixos_root=${arg#mixos.root=} ;;
         mixos.modules=*) mixos_modules=${arg#mixos.modules=} ;;
+        mixos.usb_console=*) mixos_usb_console=${arg#mixos.usb_console=} ;;
     esac
 done
 if [ -n "$mixos_modules" ]; then
@@ -62,8 +100,29 @@ if [ -n "$mixos_root" ]; then
     esac
 fi
 
-echo 'Diagnostic shell on the kernel console. No partition writes have been requested.'
-while true; do
-    setsid sh </dev/console >/dev/console 2>&1
-    sleep 1
-done
+case "$mixos_usb_console" in
+    off|0|disabled) echo 'USB diagnostic console disabled by the explicit kernel command line.' ;;
+    *)
+        if [ -f /sbin/mixos-usb-console ]; then
+            /bin/sh /sbin/mixos-usb-console &
+            echo "USB diagnostic console supervisor started (PID $!)."
+        else
+            echo 'USB diagnostic console helper is missing from this ramdisk.'
+        fi
+        ;;
+esac
+
+# Retain the old console as a secondary path when a supplied kernel actually
+# implements one. USB supervision and any board UI continue independently.
+if ( : </dev/console >/dev/console 2>&1 ); then
+    (
+        while true; do
+            /bin/busybox setsid /bin/busybox cttyhack /bin/busybox sh -i </dev/console >/dev/console 2>&1
+            sleep 5
+        done
+    ) &
+else
+    echo 'No usable kernel console; USB diagnostics remain independent.'
+fi
+echo 'Diagnostics are in /run/diagnostics. No partition writes have been requested.'
+while true; do sleep 60; done

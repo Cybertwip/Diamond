@@ -16,12 +16,17 @@ import tempfile
 from pathlib import Path
 
 from boot_image import build_image, kernel_architecture, parse_stock
+from kernel_config import extract_kernel_config
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 MODEL_DEFCONFIGS = ("lineage_9006w_defconfig", "cyanogenmod_9006W_defconfig")
 CONFIG_FRAGMENTS = ("mixos.config", "msm8916-drivers.config", "msm8916-modem.config")
+RUNTIME_SYMBOLS = ("CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_VT", "CONFIG_TTY",
+                   "CONFIG_SERIAL_MSM_HSL", "CONFIG_SERIAL_MSM_HSL_CONSOLE",
+                   "CONFIG_USB_GADGET", "CONFIG_USB_G_ANDROID", "CONFIG_USB_F_ACM",
+                   "CONFIG_USB_U_SERIAL", "CONFIG_MSM_DLOAD_MODE", "CONFIG_POWER_RESET_MSM")
 
 
 def env_path(name: str) -> Path | None:
@@ -216,10 +221,13 @@ def validate_config(actual: dict[str, str], desired: dict[str, str]) -> None:
 
 
 def write_driver_report(stage: Path, kernel: Path, origin: str, config: Path | None = None,
-                        modules: Path | None = None) -> dict:
-    check_output_paths([stage / "driver-config-report.json"], [kernel] + ([config] if config else []))
+                        modules: Path | None = None, *, observed_config: Path | None = None) -> dict:
+    if config is not None and observed_config is not None:
+        raise ValueError("select resolved source configuration or observed embedded configuration")
+    evidence = config or observed_config
+    check_output_paths([stage / "driver-config-report.json"], [kernel] + ([evidence] if evidence else []))
     mapping = json.loads((HERE / "linux/driver-map.json").read_text())
-    actual = config_values(config.read_text()) if config else None
+    actual = config_values(evidence.read_text()) if evidence else None
     fragments = []
     required = {}
     for name in CONFIG_FRAGMENTS:
@@ -227,7 +235,7 @@ def write_driver_report(stage: Path, kernel: Path, origin: str, config: Path | N
         values = config_values(path.read_text())
         required.update(values)
         fragments.append({"filename": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "requested": values})
-    if actual is not None:
+    if config is not None:
         validate_config(actual, required)
     features = {}
     for name, feature in mapping["features"].items():
@@ -236,22 +244,35 @@ def write_driver_report(stage: Path, kernel: Path, origin: str, config: Path | N
                                       for symbol in feature["symbols"]}}
         if "note" in feature:
             features[name]["note"] = feature["note"]
-    report = {"schema": "diamond.kernel-driver-report.v2", "kernel_origin": origin,
+    if config is not None:
+        note = "Resolved source configuration checked; hardware operation remains untested."
+    elif observed_config is not None:
+        note = ("Symbols were extracted from this compiled kernel's embedded IKCONFIG. "
+                "The stock/prebuilt kernel and built-in drivers are preserved; no configuration "
+                "fragments or new drivers were injected. Symbol presence does not prove hardware operation.")
+    else:
+        note = ("Existing compiled kernel and built-in drivers are preserved. No embedded configuration "
+                "was found; driver selections are unknown. No fragments or new modem drivers were injected.")
+    report = {"schema": "diamond.kernel-driver-report.v3", "kernel_origin": origin,
               "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
-              "configuration_validated": actual is not None,
-              "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest() if config else None,
-              "profile_source": mapping["source"], "fragments_applied": fragments if actual is not None else [],
+              "configuration_available": actual is not None,
+              "configuration_source": "resolved-source" if config else "embedded-ikconfig" if observed_config else None,
+              "configuration_validated": config is not None,
+              "config_sha256": hashlib.sha256(evidence.read_bytes()).hexdigest() if evidence else None,
+              "profile_source": mapping["source"], "fragments_applied": fragments if config else [],
               "features": features, "modules_directory": str(modules) if modules else None,
-              "telephony": {**mapping["telephony"], "kernel_configuration_validated": actual is not None},
-              "note": "Resolved source configuration checked; hardware operation remains untested." if actual is not None else
-                      "Existing compiled kernel and built-in drivers are preserved. Driver selections cannot be inferred without its actual kernel configuration; no fragments or new modem drivers were injected."}
+              "diagnostic_runtime": {symbol: actual.get(symbol, "unset") if actual is not None else None
+                                     for symbol in RUNTIME_SYMBOLS},
+              "telephony": {**mapping["telephony"], "kernel_configuration_available": actual is not None,
+                            "kernel_configuration_validated": config is not None},
+              "note": note}
     write_atomic(stage / "driver-config-report.json", (json.dumps(report, indent=2) + "\n").encode())
     return report
 
 
 def preflight_build_outputs(stage: Path, inputs: list[Path], source_build: bool,
                             package_outputs: list[Path]) -> None:
-    outputs = [stage / "driver-config-report.json"] + package_outputs
+    outputs = [stage / "driver-config-report.json", stage / "observed-kernel.config"] + package_outputs
     if source_build:
         build_directory = (stage / "kernel").resolve()
         outputs += [build_directory, build_directory / ".config", stage / "kernel.config"]
@@ -266,9 +287,37 @@ def preflight_build_outputs(stage: Path, inputs: list[Path], source_build: bool,
     check_output_paths(outputs, inputs)
 
 
-def run(command: list[str]) -> None:
+def run(command: list[str], **kwargs) -> None:
     print("+ " + " ".join(command), flush=True)
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, **kwargs)
+
+
+def build_target_helper(args, inputs: list[Path]) -> Path:
+    """Cross-compile only this small stdlib module; never run an ARM executable."""
+    source = HERE / "target-tools"
+    destination = args.stage / "mixos-target"
+    check_output_paths([destination], inputs + [source])
+    executable = shutil.which(args.go)
+    if executable is None:
+        raise ValueError(f"Go compiler not found: {args.go}; install Go 1.23+ or pass --target-helper PATH "
+                         "for a previously built static helper matching the kernel architecture")
+    executable = str(Path(executable).resolve())
+    env = dict(os.environ)
+    env.update({"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": args.arch,
+                "GOWORK": "off", "GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off",
+                "GOFLAGS": ""})
+    if args.arch == "arm":
+        env["GOARM"] = "7"
+    # Go's -o writes only into a fresh staging directory. Atomic publication
+    # below does not truncate a file behind a destination symlink/hardlink.
+    with tempfile.TemporaryDirectory(prefix="target-tools-", dir=args.stage) as temporary:
+        built = Path(temporary) / "mixos-target"
+        run([executable, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
+             "-o", str(built), "."], cwd=source, env=env)
+        check_output_paths([destination], inputs + [source])
+        write_atomic(destination, built.read_bytes())
+        destination.chmod(0o755)
+    return destination
 
 
 def build_kernel(args, stage: Path) -> Path:
@@ -336,6 +385,9 @@ def main() -> int:
     p.add_argument("--stock-boot", type=Path, default=env_path("ALCATEL_STOCK_BOOT"), help="Exact stock backup; discovered from capture.json or INPUT_DIR/stock-boot.img")
     p.add_argument("--ramdisk", type=Path, default=env_path("ALCATEL_RAMDISK"), help="Explicit prepared diagnostic ramdisk; stale staged images are never auto-reused")
     p.add_argument("--busybox", type=Path, default=env_path("ALCATEL_BUSYBOX"), help="Build the diagnostic ramdisk from a matching static BusyBox (default INPUT_DIR/busybox)")
+    p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
+    p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static mixos-target instead of cross-building; must match the kernel architecture")
+    p.add_argument("--go", default=os.environ.get("GO", "go"), help="Go compiler for --with-target-tools; no module downloads are needed")
     p.add_argument("--dt-image", type=Path, default=env_path("ALCATEL_DT_IMAGE"), help="Matching QCDT or raw .dtb; captured stock QCDT is reused with its stock kernel")
     p.add_argument("--partition-size", type=lambda x: int(x, 0), default=os.environ.get("ALCATEL_PARTITION_SIZE"), help="Verified boot partition byte capacity; defaults to validated capture.json")
     p.add_argument("--cmdline", help="Complete cmdline override; default preserves stock command line")
@@ -351,10 +403,17 @@ def main() -> int:
         stage = args.stage
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
         inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
-                                    args.kernel_source, args.capture, args.capture.parent if args.capture else None) if path is not None]
+                                    args.kernel_source, args.target_helper, HERE, HERE / "runtime/init",
+                                    HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture,
+                                    args.capture.parent if args.capture else None) if path is not None]
+        package_outputs = [] if args.kernel_only else [args.output, metadata_path]
+        if not args.kernel_only and args.busybox:
+            package_outputs.append(stage / "initramfs.cpio.gz")
+            if args.with_target_tools and args.target_helper is None:
+                package_outputs.append(stage / "mixos-target")
         preflight_build_outputs(stage, inputs, bool(args.kernel_source),
-                                [] if args.kernel_only else [args.output, metadata_path])
-        for path in (args.ramdisk, args.busybox, args.dt_image):
+                                package_outputs)
+        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper):
             if not args.kernel_only and path is not None and not path.is_file():
                 raise ValueError(f"input is not a regular file: {path}")
         stage.mkdir(parents=True, exist_ok=True)
@@ -371,19 +430,32 @@ def main() -> int:
         if not args.kernel_only:
             report_outputs += [args.output, metadata_path]
         check_output_paths(report_outputs, inputs + [kernel])
+        observed_config = None
+        if not args.kernel_source:
+            extracted = extract_kernel_config(kernel.read_bytes())
+            if extracted is not None:
+                observed_config = stage / "observed-kernel.config"
+                check_output_paths([observed_config], inputs + [kernel])
+                write_atomic(observed_config, extracted.encode("utf-8"))
         driver_report = write_driver_report(stage, kernel, origin,
-                                            stage / "kernel.config" if args.kernel_source else None, modules)
+                                            stage / "kernel.config" if args.kernel_source else None, modules,
+                                            observed_config=observed_config)
         print(f"Driver report: {stage / 'driver-config-report.json'} ({origin}; telephony userspace not included).")
         if args.kernel_only:
             print(f"Kernel ready: {kernel}")
             return 0
         if args.busybox:
+            if args.with_target_tools and args.target_helper is None:
+                args.target_helper = build_target_helper(args, inputs + [kernel])
             args.ramdisk = stage / "initramfs.cpio.gz"
-            check_output_paths([args.output, metadata_path, args.ramdisk], inputs + [kernel])
+            check_output_paths([args.output, metadata_path, args.ramdisk], inputs + [kernel] +
+                               ([args.target_helper] if args.target_helper else []))
             runtime_command = [sys.executable, str(HERE / "build-initramfs.py"), "--busybox", str(args.busybox),
                                "--arch", args.arch, "--output", str(args.ramdisk)]
             if modules:
                 runtime_command += ["--modules", str(modules)]
+            if args.target_helper:
+                runtime_command += ["--target-helper", str(args.target_helper)]
             run(runtime_command)
         check_output_paths([args.output, metadata_path], inputs + [kernel, args.ramdisk] + ([args.dt_image] if args.dt_image else []))
         image, meta = build_image(stock, kernel.read_bytes(), args.ramdisk.read_bytes(),
@@ -394,9 +466,18 @@ def main() -> int:
                           "capture": str(args.capture) if capture else None,
                           "partition_capacity_source": "validated-gpt-capture" if capture else "explicit-partition-size"}
         meta["drivers"] = {"report": str(stage / "driver-config-report.json"),
+                           "configuration_available": driver_report["configuration_available"],
+                           "configuration_source": driver_report["configuration_source"],
                            "configuration_validated": driver_report["configuration_validated"],
                            "modules_packaged": bool(modules and args.busybox),
                            "telephony_userspace_included": False}
+        meta["runtime"] = {"kind": "usb-diagnostic" if args.busybox else "explicit-ramdisk",
+                           "usb_console_included": True if args.busybox else None,
+                           "target_helper_included": bool(args.target_helper) if args.busybox else None,
+                           "target_helper_sha256": hashlib.sha256(args.target_helper.read_bytes()).hexdigest()
+                               if args.busybox and args.target_helper else None,
+                           "diamond_ui_included": False if args.busybox else None, "hardware_boot_tested": False,
+                           "usb_console_hardware_tested": False, "edl_restart_hardware_tested": False}
         write_atomic(args.output, image)
         write_atomic(metadata_path, (json.dumps(meta, indent=2) + "\n").encode())
         print(f"Created {args.output} ({len(image)} bytes). Hardware boot acceptance has not been tested.")

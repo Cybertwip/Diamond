@@ -16,13 +16,17 @@ from safe_output import check_output_paths, write_atomic
 HERE = Path(__file__).resolve().parent
 APPLETS = ("sh", "mount", "umount", "cat", "ls", "uname", "sleep", "modprobe",
            "setsid", "switch_root", "dmesg", "readlink", "mkdir", "poweroff", "reboot")
+# Keep the original APPLETS list stable: prepare-busybox.py records it in the
+# provenance of existing local downloads. These additional links are useful
+# at the USB shell; runtime scripts also invoke them through BusyBox directly.
+CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail")
 
 
-def require_static_arm(data: bytes) -> str:
+def require_static_arm(data: bytes, label: str = "BusyBox") -> str:
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[5] != 1:
-        raise ValueError("BusyBox must be a little-endian ARM/ARM64 ELF executable")
+        raise ValueError(f"{label} must be a little-endian ARM/ARM64 ELF executable")
     if struct.unpack_from("<H", data, 16)[0] not in (2, 3):
-        raise ValueError("BusyBox ELF must be an executable or static PIE")
+        raise ValueError(f"{label} ELF must be an executable or static PIE")
     machine = struct.unpack_from("<H", data, 18)[0]
     if data[4] == 2 and machine == 183:
         arch = "arm64"
@@ -35,17 +39,17 @@ def require_static_arm(data: bytes) -> str:
         phsize, phnum = struct.unpack_from("<HH", data, 42)
         required_size = 32
     else:
-        raise ValueError("BusyBox ELF must identify ARM or ARM64")
+        raise ValueError(f"{label} ELF must identify ARM or ARM64")
     if not phnum or phsize < required_size or phnum > 65535 or phoff + phsize * phnum > len(data):
-        raise ValueError("BusyBox ELF program headers are invalid")
+        raise ValueError(f"{label} ELF program headers are invalid")
     loadable = False
     for index in range(phnum):
         kind = struct.unpack_from("<I", data, phoff + index * phsize)[0]
         if kind == 3:
-            raise ValueError("BusyBox has PT_INTERP; supply a statically linked build")
+            raise ValueError(f"{label} has PT_INTERP; supply a statically linked build")
         loadable = loadable or kind == 1
     if not loadable:
-        raise ValueError("BusyBox ELF has no loadable segments")
+        raise ValueError(f"{label} ELF has no loadable segments")
     return arch
 
 
@@ -60,16 +64,28 @@ def cpio_entry(stream, name: str, content: bytes, mode: int, inode: int,
     stream.write(bytes((-len(content)) % 4))
 
 
-def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None) -> list[tuple[str, bytes, int]]:
+def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
+                    target_helper: Path | None = None) -> list[tuple[str, bytes, int]]:
     binary = busybox.read_bytes()
-    require_static_arm(binary)
+    arch = require_static_arm(binary)
+    helper_binary = None
+    if target_helper is not None:
+        if not target_helper.is_file():
+            raise ValueError(f"target helper is not a regular file: {target_helper}")
+        helper_binary = target_helper.read_bytes()
+        helper_arch = require_static_arm(helper_binary, "Target helper")
+        if helper_arch != arch:
+            raise ValueError(f"target helper architecture {helper_arch} differs from BusyBox architecture {arch}")
     entries = {name: (b"", stat.S_IFDIR | mode) for name, mode in (
         ("bin", 0o755), ("sbin", 0o755), ("dev", 0o755), ("proc", 0o755), ("sys", 0o755),
         ("run", 0o755), ("tmp", 0o1777), ("newroot", 0o755), ("lib", 0o755),
         ("lib/modules", 0o755), ("lib/firmware", 0o755))}
     entries["bin/busybox"] = binary, stat.S_IFREG | 0o755
     entries["init"] = (HERE / "runtime/init").read_bytes(), stat.S_IFREG | 0o755
-    for applet in APPLETS:
+    entries["sbin/mixos-usb-console"] = (HERE / "runtime/usb-console.sh").read_bytes(), stat.S_IFREG | 0o755
+    if helper_binary is not None:
+        entries["sbin/mixos-target"] = helper_binary, stat.S_IFREG | 0o755
+    for applet in APPLETS + CONSOLE_APPLETS:
         entries[f"bin/{applet}"] = b"busybox", stat.S_IFLNK | 0o777
     for source, dest in ((modules, "lib/modules"), (firmware, "lib/firmware")):
         if source is None:
@@ -101,14 +117,16 @@ def main() -> int:
     p.add_argument("--arch", choices=("arm", "arm64"), help="Check BusyBox against the actual device kernel architecture")
     p.add_argument("--modules", type=Path, help="Contents of matching kernel lib/modules (version directories)")
     p.add_argument("--firmware", type=Path, help="Verified device firmware files; upstream donor blobs are never auto-installed")
+    p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 mixos-target helper matching BusyBox and the actual kernel")
     p.add_argument("--output", required=True, type=Path)
     args = p.parse_args()
     try:
-        check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware) if path is not None])
+        check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
+                           args.target_helper, HERE / "runtime/init", HERE / "runtime/usb-console.sh") if path is not None])
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
-        entries = archive_entries(args.busybox, args.modules, args.firmware)
+        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper)
         buf = io.BytesIO()
         for inode, (name, data, mode) in enumerate(entries, 1):
             cpio_entry(buf, name, data, mode, inode)

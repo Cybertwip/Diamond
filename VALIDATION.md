@@ -5,6 +5,98 @@ run on this source. The archive is a source deliverable; generated test fixtures
 host binaries, downloaded toolchains, build directories and Git internals are
 excluded.
 
+## r6 console compatibility fix and observed USB progress
+
+The user's Mac now enumerates `Diamond 9006W diagnostic`, VID/PID `18d1:0001`,
+on `/dev/cu.usbmodem14301`. The port disappears when that tablet is unplugged.
+The custom startup has reached USB gadget setup. A bounded host probe reported
+DSR and CD asserted, a completed host write of 51 command bytes, and zero bytes
+received over its 15-second capture. That host write is not evidence of command
+execution on the tablet; no interactive shell response has been observed.
+
+Source review found that r5 requests a target tty baud change before its shell.
+The related vendor gserial implementation has no `set_termios` callback and
+defaults to B9600, so the tty fallback preserves the old speed and BusyBox's
+readback check rejects the requested 115200. r6 removes the speed request,
+retains one RDWR tty descriptor across configuration and shell sessions, uses
+BusyBox `setsid -c`, and sends a short versioned banner before the prompt.
+Only that script changes inside the new ramdisk. The related source is evidence
+for the correction, not proof of the exact build provenance of the stock kernel.
+
+Checks actually run for r6:
+
+| Check | Result |
+| --- | --- |
+| Complete Python board-tool suite | PASS: 121 tests |
+| New host serial probe | PASS: 14 focused fake-serial tests, syntax compilation and CLI help; no real USB ports opened in the build environment |
+| USB runtime suite | PASS: 8 tests, including a real host PTY command/response, controlling-terminal access and a second working shell after exit |
+| PTY test scope | Native host utilities substitute for BusyBox; numeric target baud and `stty -F` are rejected by the shim; returned complete markers cannot be satisfied by input echo |
+| Actual `make alcatel-pixi7 -j16` | PASS: 8769536-byte image using the validated captured kernel/QCDT and unchanged static BusyBox/target helper |
+| Independent binary comparison and provenance | PASS: 30 checks; only `sbin/mixos-usb-console` changes within the ramdisk; stock kernel/QCDT exact; stock/GPT inputs and r5 image unchanged |
+| Both Go QDL entry points, offline dry-run | PASS: identical single boot write, LUN 0, sector 400480, 17128 sectors, 8769536 bytes; no patches or device access |
+| Source archive and ZIP validation | Recorded in the archive manifest and packaging receipts after packaging |
+
+The r6 boot image SHA256 is
+`a7d74a0a9e8da7439cabfbd709c9f3ebd1c0f8f60c349fd14ef6099fb7cf4631`.
+The original stock boot remains
+`3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90`.
+The new image requires its new 17128-sector XML; the r5 descriptor covered
+17124 sectors. The corrected runtime has not yet been tested on the tablet.
+
+The user confirmed that stock Android's `adb reboot edl` was their only working
+EDL route. The running diagnostic gadget provides no ADB service, and its
+`mixos-target reboot-edl` command needs a working shell. Installing r6 therefore
+depends on establishing a recovery/EDL route from the current state. The host
+probe does not provide that route or modify the installed image.
+
+Primary source review:
+
+- [Related vendor u_serial.c](https://raw.githubusercontent.com/pixi7-lineage/android_kernel_alcatel_msm8916/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/usb/gadget/u_serial.c): B9600 initialization, no termios callback, and reset-on-last-close behavior.
+- [Related vendor tty_ioctl.c](https://raw.githubusercontent.com/pixi7-lineage/android_kernel_alcatel_msm8916/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/tty/tty_ioctl.c): fallback preserving hardware terminal attributes.
+- [Official BusyBox 1.31.0 source](https://busybox.net/downloads/busybox-1.31.0.tar.bz2): `coreutils/stty.c` readback validation and `util-linux/setsid.c` support for `-c`.
+- [Alcatel 9006W manual](https://nasupport.alcatelmobile.com/hc/en-us/article_attachments/115004553008): restart and recovery-menu entry; it does not document direct EDL entry.
+
+## r5 actual-device input validation and USB diagnostic runtime
+
+The user supplied the binary primary/backup GPT, full stock boot partition, and
+their generated diagnostic boot image. Unlike the earlier transcript-only
+checks below, these files were parsed and their hashes/CRCs validated. Both GPT
+copies agree. The old generated image preserves the stock ARM32 kernel and QCDT
+exactly. The supplied boot partition is 32 MiB at sector 400480 (LUN 0, 512-byte
+sectors); no donor-tree partition numbers were used.
+
+The actual stock kernel contains a 102217-byte embedded configuration, SHA-256
+`dc210488c0ce0ca8d7c3f7187ced73daeba5795baf0fa17b0bed106d756136db`.
+It disables devtmpfs, VT, and the HSL serial driver named by the stock cmdline,
+and includes Android USB ACM. r5 changes init and gadget setup accordingly,
+adds a static target status/explicit EDL helper, and records observed kernel
+configuration without claiming source fragments were applied.
+
+Checks run for r5:
+
+| Check | Result |
+| --- | --- |
+| Complete Python board-tool suite | PASS: 106 tests, including bounded IKCONFIG parsing, mocked USB sysfs setup, runtime packaging, and input/source preservation |
+| Static Go target helper | PASS: 9 top-level tests and 18 subcases with race detection; `go vet`; Linux ARMv7/CGO0 cross-build with Go 1.25.5 |
+| Actual `make alcatel-pixi7 -j16` using the supplied stock/GPT and verified BusyBox | PASS: 8767488-byte image, below measured 33554432-byte capacity |
+| Source configuration observation | PASS: extracted stock IKCONFIG matches the independently inspected configuration exactly; fragments_applied remains empty |
+| Both compiled QDL CLI entry points, offline dry-run | PASS: one boot program operation, start 400480, 17124 sectors, 8767488 bytes; no USB access, patches or other operations |
+| Build command/source review | PASS: relative Go paths resolved before changing directory; early alias protection covers new staged outputs and runtime source files |
+| Original stock/GPT backup preservation | PASS: source captures are read-only build inputs; no replacement or hardware write requested |
+
+The binary candidate is delivered separately from the source archives. The
+generic source ZIP does not contain the user's stock boot/GPT captures or built
+candidate. The USB console, bootloader acceptance, framebuffer/input operation,
+and explicit EDL return are not hardware-tested. The user reported only
+`adb reboot edl` as their demonstrated EDL route; both queried Android boot-lock
+properties were empty. Neither result establishes acceptance of an unsigned
+replacement boot image or recovery after failure before Android starts.
+
+The older sections below describe evidence as it existed at each release;
+their former absence of a complete capture is superseded by the r5 binary
+validation. No new modem firmware, Android radio stack, or Diamond dashboard
+is included in this diagnostic runtime.
+
 ## r4 direct-read compatibility update
 
 The user's next r3 run accepted the complete programmer through Sahara with

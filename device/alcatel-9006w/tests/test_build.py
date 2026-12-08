@@ -251,8 +251,75 @@ class BuildDiscoveryTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), stock())
         self.assertFalse(self.output.exists())
 
+    def test_new_staged_outputs_are_preflighted_before_stock_kernel_staging(self):
+        for name, flags in (("observed-kernel.config", []),
+                            ("mixos-target", ["--with-target-tools"]),
+                            ("initramfs.cpio.gz", [])):
+            with self.subTest(name=name):
+                self.stage.mkdir(exist_ok=True)
+                original = self.stage / name
+                original.write_bytes(stock())
+                (self.inputs / "busybox").write_bytes(busybox())
+                result = self.run_build("--stock-boot", str(original), "--partition-size", "32768", *flags)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("aliases an input backup", result.stderr)
+                self.assertEqual(original.read_bytes(), stock())
+                self.assertFalse((self.stage / "stock").exists())
+                self.assertFalse(self.output.exists())
+                original.unlink()
+
 
 class SourceSelectionTests(unittest.TestCase):
+    def test_runtime_source_output_is_rejected_before_staging(self):
+        for runtime_name in ("init", "usb-console.sh"):
+            with self.subTest(runtime_name=runtime_name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                board = root / "board"
+                runtime = board / "runtime" / runtime_name
+                runtime.parent.mkdir(parents=True)
+                runtime.write_bytes(b"original runtime source\n")
+                stock_path = root / "stock.img"
+                stock_path.write_bytes(stock())
+                ramdisk = root / "explicit-ramdisk"
+                ramdisk.write_bytes(b"ramdisk")
+                args = ["build.py", "--stock-boot", str(stock_path), "--ramdisk", str(ramdisk),
+                        "--input-dir", str(root / "inputs"), "--stage", str(root / "stage"),
+                        "--output", str(runtime), "--partition-size", "32768"]
+                env = {key: value for key, value in os.environ.items() if not key.startswith("ALCATEL_")}
+                with mock.patch.object(builder, "HERE", board), mock.patch.object(sys, "argv", args), \
+                        mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as failure:
+                        builder.main()
+                self.assertEqual(failure.exception.code, 1)
+                self.assertEqual(runtime.read_bytes(), b"original runtime source\n")
+                self.assertFalse((root / "stage").exists())
+
+    def test_relative_go_path_is_resolved_before_cross_build_changes_directory(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            root = Path(directory)
+            stage = root / "stage"
+            stage.mkdir()
+            compiler = root / "go-test"
+            compiler.write_text("#!/bin/sh\nexit 0\n")
+            compiler.chmod(0o755)
+            relative = str(compiler.relative_to(Path.cwd()))
+            args = argparse.Namespace(stage=stage, go=relative, arch="arm")
+
+            def fake_run(command, *, cwd, env):
+                self.assertEqual(command[0], str(compiler.resolve()))
+                self.assertEqual(cwd, ROOT / "target-tools")
+                self.assertEqual(env["GOOS"], "linux")
+                self.assertEqual(env["GOARCH"], "arm")
+                self.assertEqual(env["GOARM"], "7")
+                self.assertEqual(env["CGO_ENABLED"], "0")
+                self.assertEqual(env["GOTOOLCHAIN"], "local")
+                self.assertEqual(env["GOPROXY"], "off")
+                Path(command[command.index("-o") + 1]).write_bytes(busybox("arm"))
+
+            with mock.patch.object(builder, "run", side_effect=fake_run):
+                result = builder.build_target_helper(args, [])
+            self.assertEqual(result.read_bytes(), busybox("arm"))
+
     def test_source_output_aliases_are_rejected_before_build_kernel_is_called(self):
         for location in ("kernel.config", "driver-config-report.json", "kernel/.config", "kernel/stock-backup.img",
                          "source-is-output", "output-inside-source"):

@@ -1,4 +1,106 @@
-# Follow-up r4: Pixi 7 direct-read compatibility
+# Follow-up r6: repair the Pixi 7 USB console startup
+
+The user's Mac now reports `Diamond 9006W diagnostic`, USB `18d1:0001`, on the
+port that disappears when the tablet is unplugged. The custom initramfs has
+therefore reached gadget configuration. A working interactive shell has not
+yet been observed: Miniterm opens the port but receives no banner or response.
+
+The r5 target-side `stty` requests 115200 and refuses to start the shell if
+`stty` returns an error. The reviewed related vendor `u_serial` initializes the
+tty to 9600 and provides no `set_termios` callback; the Linux tty fallback keeps
+the old hardware-rate fields. BusyBox 1.31 checks the settings after applying
+them and rejects that mismatch. This explains a concrete path from successful
+USB enumeration to an endless retry before the first banner. It is a
+source-supported diagnosis, not a recovered live boot log from the tablet.
+
+r6 omits the target-side speed request, retains an open read/write tty descriptor
+while configuring and serving the shell, and attaches the known tty using
+BusyBox `setsid -c`. Initial console output is short; full logs remain available
+under `/run/diagnostics`. The Mac terminal may still use 115200: the failed
+operation was the target's `stty`, not the host terminal's baud setting.
+
+The standalone host `device/alcatel-9006w/console-probe.py` requires no interactive
+keypresses. After closing other serial terminals, run:
+
+```sh
+python3 device/alcatel-9006w/console-probe.py \
+  --port /dev/cu.usbmodem14301 --send-shell-probe
+```
+
+Substitute the current port name if it changes. The probe records USB identity,
+bounded serial reads/writes, and best-effort carrier status. It sends only a
+newline, `uname -a`, and a fixed marker when explicitly requested. It installs
+nothing and does not change the tablet image. Without `--send-shell-probe`,
+it sends no payload. Its fake-serial tests do not establish hardware success.
+
+With the existing validated stock capture and BusyBox, rebuild the updated
+source with `make alcatel-pixi7`, followed by `make alcatel-rawprogram`.
+Neither command flashes. The separately supplied `9006w-r6/boot.img` is a
+prebuilt candidate for the already measured device, paired with its own
+`rawprogram0.xml`. A patch XML is not required. Do not substitute an older
+rawprogram when the new image's sector count differs.
+
+Installing the corrected startup requires an EDL connection. The diagnostic
+ACM port is not an EDL interface, and the diagnostic image provides no ADB
+service. The existing `mixos-target reboot-edl` helper requires a functioning
+tablet shell. The host probe cannot request that action or return the tablet
+to EDL. Preserve the original full stock boot and GPT backups.
+
+The kernel, device tree, modem firmware and static target helper are unchanged
+by this console correction. The runtime still does not include the Diamond
+dashboard or operational telephony userspace. The r6 console fix requires a
+hardware test even though the earlier custom runtime now enumerates over USB.
+
+## Earlier r5 runtime and captured-device validation
+
+The supplied GPT backups, full stock boot backup, and r4-generated boot image
+have now been inspected as binary files. Both GPT copies validate and agree;
+the old generated image preserved the stock ARM32 kernel and QCDT byte for byte.
+The measured boot partition is 65,536 sectors of 512 bytes (32 MiB), beginning
+at sector 400,480 on LUN 0. These measurements belong to this captured device;
+the build continues to validate the capture instead of hardcoding them.
+
+The embedded stock configuration exposed a concrete problem with the old runtime:
+`CONFIG_DEVTMPFS=n`, `CONFIG_VT=n`, and `CONFIG_SERIAL_MSM_HSL=n`, despite the
+stock command line naming `ttyHSL0`. A successful host build did not provide a
+working console. The stock kernel does include legacy Android USB ACM support.
+
+r5 adds a RAM-backed `/dev` with `mdev`, boot/kernel logs, and a supervised USB
+serial shell through `android_usb/android0` using the tty-only ACM transport.
+It preserves the kernel-exported USB identifiers. A static Go target helper
+provides bounded `status` reads and an explicitly requested `reboot-edl` action.
+Nothing resets the tablet automatically or mounts internal filesystems by default.
+
+With your existing valid capture and BusyBox, rebuild with:
+
+```sh
+make alcatel-pixi7 -j16
+make alcatel-rawprogram
+```
+
+The first command now cross-builds the target helper with Go 1.23+ as well as
+regenerating the runtime. `GO=/path/to/go` selects the compiler. An explicit
+`--target-helper PATH`/`ALCATEL_TARGET_HELPER` can supply an already-built static
+binary. A caller-selected `--ramdisk` is preserved as an explicit override and
+does not receive automatic helper injection.
+
+The driver report now extracts embedded IKCONFIG and distinguishes observed
+stock driver selections from source-fragment validation. Stock compiled drivers
+are retained. This is still a diagnostic image: it does not include Diamond's
+dashboard or an operational telephony userspace stack.
+
+Do not treat successful packaging as permission to write boot. The candidate's
+layout is checked, but bootloader acceptance, USB enumeration and a return to
+EDL still require hardware evidence. An in-kernel EDL command cannot recover a
+failure that prevents the kernel from starting. Keep the original full stock
+boot and GPT backups. [BRINGUP.md](device/alcatel-9006w/BRINGUP.md) documents the
+console commands and the remaining test boundary.
+
+## Earlier r4 protocol update (retained)
+
+The sections below record the read-protocol correction and capture workflow.
+The supplied capture has since validated; there is no need to repeat a completed
+capture or overwrite the existing backup merely to apply r5.
 
 This revision includes the user's requested programmer location:
 
@@ -131,7 +233,8 @@ pinned kernel's Kconfig tools. The profile includes storage, USB, power,
 display/GPU, WLAN/audio, modem lifecycle, SMD/QMI, RMNET and DSP audio transport.
 Source-built modules are staged separately for that build and included with
 its BusyBox runtime. Stock reuse preserves the existing compiled drivers and
-reports their configuration as unknown.
+reports their actual embedded configuration when available; absent IKCONFIG
+remains unknown. No fragments are claimed to be applied to a prebuilt kernel.
 
 The diagnostic image does not implement a complete radio userspace stack.
 Working calls, SMS and mobile data require compatible radio services, the

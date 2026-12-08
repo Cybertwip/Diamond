@@ -32,7 +32,10 @@ used as flash offsets or default capacities. A candidate signed programmer is
 included at `firehose/prog_firehose.mbn`; its certificate/HWID evidence and full
 signature verification are documented in that directory. The user's subsequent
 9006W trace completed Sahara and received a Firehose configure ACK for target
-8916/eMMC. A complete validated backup remains the next hardware check.
+8916/eMMC. The subsequently supplied primary/backup GPT and full stock boot
+backup now pass binary hash, CRC, and geometry checks. The actual stock kernel
+is ARM32 Linux 3.10.49 with separate QCDT v3; the donor ARM64 declaration above
+does not override that evidence. See [r5 bring-up notes](BRINGUP.md).
 Kernel source, board DTBs,
 and complete Android proprietary HALs are not bundled. The imported touchscreen
 and WLAN data remain reference files; they are not automatically installed onto
@@ -43,7 +46,8 @@ a potentially different board.
 The plain `make alcatel-9006w -j16` target now discovers this board's input
 directory. It reuses the device's actual stock kernel and device-tree payload,
 then builds the diagnostic ramdisk. It does not require a vendor kernel checkout
-or a cross compiler for this path. Run these steps from the repository root:
+or a C cross compiler for this path. Go 1.23+ cross-builds the small static target
+helper without external module downloads. Run these steps from the repository root:
 
 ```sh
 make tools-qualcomm
@@ -65,6 +69,13 @@ ARM64 stock kernel, supply a compatible local static binary with
 `python3 device/alcatel-9006w/prepare-busybox.py --source /path/static-busybox`;
 that local-input option is also available for ARM32. The normal image build does
 not initiate a network download.
+
+If you already have a validated capture and BusyBox, keep them and run only
+`make alcatel-pixi7 -j16`. Repeating `alcatel-prepare` deliberately refuses to
+overwrite the existing backup. The r5 make target includes USB console startup
+and `/sbin/mixos-target` in the regenerated ramdisk. Direct `build.py` callers
+can add `--with-target-tools` or supply `--target-helper /path/mixos-target`.
+Use `GO=/path/to/go` with make or `--go /path/to/go` with the Python builder.
 
 `alcatel-prepare` uploads the programmer into RAM and reads the actual primary
 GPT, backup GPT, and boot partition. It issues no storage writes. It stores
@@ -100,7 +111,7 @@ make alcatel-9006w ALCATEL_ARGS='--stock-boot /path/stock-boot.img --busybox /pa
 
 `ALCATEL_INPUT_DIR`, `ALCATEL_CAPTURE`, `ALCATEL_STOCK_BOOT`,
 `ALCATEL_BUSYBOX`, `ALCATEL_RAMDISK`, `ALCATEL_KERNEL_SOURCE`,
-`ALCATEL_KERNEL_IMAGE`, `ALCATEL_DT_IMAGE`, and `ALCATEL_PARTITION_SIZE`
+`ALCATEL_KERNEL_IMAGE`, `ALCATEL_DT_IMAGE`, `ALCATEL_TARGET_HELPER`, and `ALCATEL_PARTITION_SIZE`
 are equivalent environment defaults for their matching options. An explicit
 option overrides its corresponding environment value. Use either a prebuilt
 `--ramdisk` or `--busybox`; the latter rebuilds the runtime on every invocation
@@ -125,16 +136,25 @@ All 66 requested symbols were validated against the actual pinned kernel's
 Kconfig; `linux/KCONFIG-VALIDATION.json` records that evidence. The actual board
 device tree and vendor touchscreen selections remain authoritative.
 
-`driver-config-report.json` records resolved driver symbols for a source build
-and unknown selections for a stock/prebuilt kernel. Freshly installed modules
+`driver-config-report.json` records resolved driver symbols for a source build.
+For stock/prebuilt images, a bounded IKCONFIG extractor now records the actual
+embedded configuration when present, staged as `observed-kernel.config`.
+`configuration_available` means values are observed; `configuration_validated`
+retains its narrower meaning that the source build satisfies the requested
+fragments. Observing the stock configuration never claims fragments were
+applied. Images without IKCONFIG still report unknown selections. Freshly installed modules
 from a source build are included in its BusyBox ramdisk; modules from an older
 build are not reused. Stock-kernel packaging retains compiled drivers without
 claiming to inject new ones. A compatible radio userspace stack and matching
 firmware are still needed for calls, SMS and mobile data. No J36 GPIO, PMIC,
 MMC, display, or flash addresses are transplanted.
 
-The separate `runtime/init` mounts virtual kernel filesystems, prints block,
-framebuffer, and input information, and opens a console shell. Internal storage
+The separate `runtime/init` mounts virtual kernel filesystems, creates a RAM-backed
+`/dev` when devtmpfs is absent, runs `mdev`, logs block/framebuffer/input information,
+and configures the stock Android gadget's ACM tty for a USB shell. It preserves
+the exported USB vendor/product IDs and does not select modem or mass-storage
+functions. Boot logs are under `/run/diagnostics`; `/sbin/mixos-target status`
+reads a fixed set of procfs/sysfs attributes. Internal storage
 is not mounted automatically. `mixos.modules=module1,module2` can explicitly load
 matching kernel modules; `mixos.root=/dev/...`, `UUID=...`, or `PARTUUID=...` can
 select a prepared root filesystem, initially mounted read-only, then handed to
@@ -144,6 +164,13 @@ This is an executable board bring-up path. Diamond's J36 dashboard, gamepad,
 graphics acceleration, audio policy, storage service, and power management have
 not been claimed to work on the Alcatel. That requires the actual board drivers
 and physical validation.
+
+The earlier UART-only diagnostic shell was insufficient for the actual stock
+configuration: `CONFIG_SERIAL_MSM_HSL`, `CONFIG_VT`, and `CONFIG_DEVTMPFS` are
+disabled, while `CONFIG_USB_G_ANDROID` and `CONFIG_USB_F_ACM` are built in.
+The r5 runtime addresses that mismatch. Its USB enumeration, shell, and explicit
+EDL restart still require a hardware boot test; they do not establish bootloader
+acceptance of a modified ramdisk. See [BRINGUP.md](BRINGUP.md) before testing.
 
 ## 1. Capture identity and measured partition geometry
 

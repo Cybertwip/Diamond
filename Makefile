@@ -24,9 +24,10 @@ tools-gui:
 	cd tools && CGO_ENABLED=1 $(GO) build -trimpath -tags 'gui,libusb' -o ../build/package/tools/mvii-flash-gui ./cmd/mvii-flash
 test-qualcomm:
 	cd tools && $(GO) test $(if $(HOST_TOOL_TAGS),-tags '$(HOST_TOOL_TAGS)') ./internal/qdl/... ./internal/qdlcli/... ./cmd/mvii-flash
+	cd device/alcatel-9006w/target-tools && $(GO) test ./...
 	python3 -m unittest discover -s device/alcatel-9006w/tests -v
 alcatel-9006w:
-	bash build-alcatel-9006w.sh $(ALCATEL_ARGS)
+	GO="$(GO)" bash build-alcatel-9006w.sh --with-target-tools $(ALCATEL_ARGS)
 alcatel-pixi7: alcatel-9006w
 alcatel-kernel:
 	bash build-alcatel-9006w.sh --kernel-only $(ALCATEL_ARGS)

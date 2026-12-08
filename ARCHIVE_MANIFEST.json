@@ -2,7 +2,7 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-07",
-  "revision": "qualcomm-9006w-follow-up-r4",
+  "revision": "qualcomm-9006w-follow-up-r6",
   "note": "Hashes cover every packaged source/firmware file except this manifest. Host binaries, build products, local device captures, test fixtures and Git internals are excluded. The signed programmer is intentionally included; downloaded BusyBox is not.",
   "files": [
     {
@@ -21,8 +21,8 @@
     },
     {
       "path": "FOLLOW_UP.md",
-      "size_bytes": 7027,
-      "sha256": "ca3118127d0e421df8f91ad28f799961b0e442981a7cfec4282c5ce7d9896811",
+      "size_bytes": 12845,
+      "sha256": "b49716385313fbf36f5020fe06c831c965da040612d187b5cb367e6d18094c70",
       "mode": "0o644",
       "type": "file"
     },
@@ -371,8 +371,8 @@
     },
     {
       "path": "Makefile",
-      "size_bytes": 2314,
-      "sha256": "16f0708706de3df84e2e82cfc5935883f0f4fe79914268de3112faf4f7196deb",
+      "size_bytes": 2403,
+      "sha256": "1fe52594f67df7d9f0c928adce131b1bebbf497e5b9c62d8073b4ae88f6f8ef0",
       "mode": "0o644",
       "type": "file"
     },
@@ -406,8 +406,8 @@
     },
     {
       "path": "VALIDATION.md",
-      "size_bytes": 13224,
-      "sha256": "54a21e585598078e2c36616264ecb9682572d79408a2f333ca2516cc595ad48b",
+      "size_bytes": 20104,
+      "sha256": "e8e23b5554ca4415a0f21a872aa1b593ce583b415d01abe91482635452894bb1",
       "mode": "0o644",
       "type": "file"
     },
@@ -1588,6 +1588,13 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/BRINGUP.md",
+      "size_bytes": 9029,
+      "sha256": "ed573aef3e4dee7d5c1eb879eaec6174a9335fedc8edd9ff29f1b10b9a0976ad",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/LICENSE",
       "size_bytes": 810,
       "sha256": "45e7c6b6e94d16663f4267eabea1645b01ab81debb11b9a7d3cef015ad9a0e9f",
@@ -1596,8 +1603,8 @@
     },
     {
       "path": "device/alcatel-9006w/README.md",
-      "size_bytes": 18714,
-      "sha256": "ac96fb4de7773b7fb831aac015fc82f065f166082aab7ab8e93eb3d08dd445b9",
+      "size_bytes": 20714,
+      "sha256": "f5edec27be047f024b06c52c60b372f6e8fb4a405f4b956efb181787b9450e40",
       "mode": "0o644",
       "type": "file"
     },
@@ -1624,15 +1631,15 @@
     },
     {
       "path": "device/alcatel-9006w/build-initramfs.py",
-      "size_bytes": 6248,
-      "sha256": "e9b399ed6b2ae7a2cfcfe0e5176aabbbd24a6e74809f24bf4386e20452348a70",
+      "size_bytes": 7606,
+      "sha256": "02c356a616b57934ac1090a4c4054a8e957516bd1c45a4ac9ac482a3e0a0076f",
       "mode": "0o755",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/build.py",
-      "size_bytes": 24415,
-      "sha256": "19c8590e34de60be91393528667c9735d0315cf2cacd41167c88b7f11cca02f2",
+      "size_bytes": 30092,
+      "sha256": "6390e42d57b4e8da5f09295ff979a5b0df851d6a9845fb6cf63a14ff3ecb8cba",
       "mode": "0o755",
       "type": "file"
     },
@@ -1640,6 +1647,13 @@
       "path": "device/alcatel-9006w/capture-device.py",
       "size_bytes": 9125,
       "sha256": "c83c234766b96ed0c4ada739d63295a074c3645a694f72fe523963cb8914be60",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/console-probe.py",
+      "size_bytes": 19291,
+      "sha256": "40b5c942ff588d7319d5d718955547b9fabcae1ebdb68448ae0e03e395a55005",
       "mode": "0o644",
       "type": "file"
     },
@@ -1714,6 +1728,13 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/kernel_config.py",
+      "size_bytes": 8354,
+      "sha256": "b60408531666cb511e1304f15a908fe181d3c41d00024dd410b9a1c3f28f4ca0",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/linux/KCONFIG-VALIDATION.json",
       "size_bytes": 16087,
       "sha256": "9c1b3c979be2f5c38e5ff48bcd0ff7b16dcd1de643f65e0f2d2505d24ae197a7",
@@ -1771,15 +1792,78 @@
     },
     {
       "path": "device/alcatel-9006w/runtime/init",
-      "size_bytes": 2540,
-      "sha256": "b127bc31da4217c108c0f2245c3d4bd72106191749a4dab67172fd654562c653",
+      "size_bytes": 4914,
+      "sha256": "87e7be22ef9f63f29331633d14e019931e1c1c152050f55b0eb6c6b9a1ef5f66",
       "mode": "0o755",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/runtime/usb-console.sh",
+      "size_bytes": 6542,
+      "sha256": "5e26dbc1c80840990ca5fd39c3ca021c5729562b9f939cb548b387c45fcec603",
+      "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/safe_output.py",
       "size_bytes": 2517,
       "sha256": "3901a6ab47ecea1effaddb7e621420566e3dae85905196ae776d170b16c79211",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/README.md",
+      "size_bytes": 4931,
+      "sha256": "f397af432426ce5cb7ae8f943c94d3cd0f41f68115ac373a1a7f85a7b0ed61d6",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/go.mod",
+      "size_bytes": 81,
+      "sha256": "51ac6355cd264fe9992c7565f175aa5c2d6b2d5d18be997eaa77bc5289c495b1",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/main.go",
+      "size_bytes": 2585,
+      "sha256": "b3630c71ab75b9ba4f05ed24c5a4fc40a631494428925668c510b25f62989f5b",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/main_test.go",
+      "size_bytes": 6169,
+      "sha256": "7127e67891ce237bf683dd47dfb0d540789935e30d785573d8ab6674cb8d3e34",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/probe.go",
+      "size_bytes": 6322,
+      "sha256": "7a062fb1e241a66403b1d23ebcf965113d50e423319fa35931f07dc4d5713c81",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/probe_test.go",
+      "size_bytes": 3199,
+      "sha256": "96389127cd24ba8bf26bd314abed345c4dcb8976caa9c1a452fadc1c7d69593d",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/reboot_linux_arm.go",
+      "size_bytes": 1167,
+      "sha256": "c3b2c91355f075865bf6c319b8033960c5cdbadda9f8feada3de73d14bbb206b",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/reboot_unsupported.go",
+      "size_bytes": 357,
+      "sha256": "075cc8dcdf27da598379464c55a2aec7d8bda08d38c024c86c82d50791d660e7",
       "mode": "0o644",
       "type": "file"
     },
@@ -1792,15 +1876,22 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_build.py",
-      "size_bytes": 15163,
-      "sha256": "d5446e3beab6a8a7288eea1cf3c18a1c434e1320c26811a265e52b44bd0adbe8",
+      "size_bytes": 19043,
+      "sha256": "440e88d8ed589d1b92c87a4efb55b3ded8ec80dbcee0a6e12a011cd4caf86df1",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_console_probe.py",
+      "size_bytes": 14663,
+      "sha256": "c4a1d65537ee9dc0b0b2b0700fc2d1b71f0029a80e313589885cc0add1c68c09",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/tests/test_driver_config.py",
-      "size_bytes": 5830,
-      "sha256": "cc5d991950834485e22f45969ae5abb434f4e9b00678ceb249f326c6e71c7d5c",
+      "size_bytes": 7284,
+      "sha256": "d47e464616d1ca2ec42e948a8b3416da0dea0fd040299fae5bc38ebf8921a7a0",
       "mode": "0o644",
       "type": "file"
     },
@@ -1812,9 +1903,30 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/tests/test_kernel_config.py",
+      "size_bytes": 7157,
+      "sha256": "e3672104950284987c3e0f0e9e11fc6cc43c95794be90fe10202e86caf62bcec",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/tests/test_prepare_busybox.py",
       "size_bytes": 6849,
       "sha256": "b6c62d247852090fe370db0f76ce4c10702779d125d198195aed01fa1f245990",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_runtime_console.py",
+      "size_bytes": 11564,
+      "sha256": "5a5fbe7cf1ece2ee72725422480fb4e814d1690b4942c4e6c7c154a6681ee872",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_runtime_packaging.py",
+      "size_bytes": 6908,
+      "sha256": "9c95ba6f5182d25c0d1733432e475dc9cacd4f670399e0ce4710c4555a2b9097",
       "mode": "0o644",
       "type": "file"
     },

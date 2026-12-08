@@ -58,6 +58,27 @@ class DriverProfileTests(unittest.TestCase):
             self.assertEqual(report["fragments_applied"], [])
             self.assertIsNone(report["features"]["modem_boot"]["symbols"]["CONFIG_MSM_PIL_MSS_QDSP6V5"])
 
+    def test_embedded_stock_config_is_observed_without_claiming_fragment_conformance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            image = stage / "zImage"
+            image.write_bytes(kernel())
+            observed = stage / "observed-kernel.config"
+            observed.write_text("CONFIG_ARM=y\n# CONFIG_DEVTMPFS is not set\n"
+                                "# CONFIG_SERIAL_MSM_HSL is not set\nCONFIG_USB_F_ACM=y\n"
+                                "CONFIG_MSM_PIL_MSS_QDSP6V5=y\n")
+            report = builder.write_driver_report(stage, image, "captured-stock", observed_config=observed)
+            self.assertTrue(report["configuration_available"])
+            self.assertEqual(report["configuration_source"], "embedded-ikconfig")
+            self.assertFalse(report["configuration_validated"])
+            self.assertEqual(report["fragments_applied"], [])
+            self.assertEqual(report["diagnostic_runtime"]["CONFIG_DEVTMPFS"], "n")
+            self.assertEqual(report["diagnostic_runtime"]["CONFIG_USB_F_ACM"], "y")
+            self.assertEqual(report["features"]["modem_boot"]["symbols"]["CONFIG_MSM_PIL_MSS_QDSP6V5"], "y")
+            self.assertTrue(report["telephony"]["kernel_configuration_available"])
+            self.assertFalse(report["telephony"]["kernel_configuration_validated"])
+            self.assertFalse(report["telephony"]["userspace_stack_included"])
+
     def test_source_module_outputs_enter_only_the_matching_runtime_build(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
