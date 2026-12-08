@@ -70,6 +70,7 @@ type config struct {
 	mtkFeedHandoff       bool
 	mtkFeedReboot        bool
 	mtkFeedRebootSet     bool
+	mtkFeedNoReset       bool // Board CLI: never reset on completion, interruption or recovery.
 	mtkFeedBootPreloader bool
 	mtkFeedFollowBoot    bool
 	mtkFeedFollowTimeout string
@@ -112,7 +113,7 @@ func main() {
 	if guiBuild {
 		os.Exit(runFlashGUI())
 	}
-	if err := run(); err != nil {
+	if err := runBoardFlash(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", filepath.Base(os.Args[0]), err)
 		os.Exit(1)
 	}

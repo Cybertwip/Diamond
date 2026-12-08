@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Package the implemented ARM32 Diamond applications for the measured system slot.
+
+The apps filesystem contains the real compiled Alcatel dashboard, target helper
+and static BusyBox utilities. It does not import J36 kernel modules, Mali binaries
+or claim browser/media/game ports which this board has not implemented.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import uuid
+import xml.etree.ElementTree as ET
+
+from gpt import SECTOR_SIZE, file_sha256, load_capture
+from safe_output import check_output_paths, write_atomic
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+CONFIG_KEYS = {"board", "architecture", "start_sector", "num_sectors",
+               "filesystem_uuid", "release_id", "manifest_sha256"}
+MIB = 1024 * 1024
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def system_partition(capture):
+    matches = [part for part in capture["partitions"] if part["name"].casefold() == "system"]
+    if len(matches) != 1 or matches[0]["name"] != "system":
+        raise ValueError("Alcatel apps require one unambiguous captured system partition")
+    part = matches[0]
+    start, count = part["start_sector"], part["num_sectors"]
+    if (type(start) is not int or type(count) is not int or start < 1 or count < 1
+            or start + count > capture["disk_sectors"]
+            or count * SECTOR_SIZE % MIB or not 16 * MIB <= count * SECTOR_SIZE <= 2 * 1024 * MIB):
+        raise ValueError("Captured system partition is outside the supported apps filesystem bounds")
+    return dict(name="system", start_sector=start, num_sectors=count)
+
+
+def validate_config(data):
+    if not isinstance(data, bytes) or not 0 < len(data) <= 2048:
+        raise ValueError("Apps runtime configuration must be bounded UTF-8 text")
+    values = {}
+    for line in data.decode("ascii").splitlines():
+        if not line or line.count("=") != 1:
+            raise ValueError("Malformed apps runtime configuration")
+        key, value = line.split("=", 1)
+        if key not in CONFIG_KEYS or key in values or not value:
+            raise ValueError("Unknown, duplicate or empty apps runtime field")
+        values[key] = value
+    if set(values) != CONFIG_KEYS or values["board"] != "alcatel-pixi7" or values["architecture"] != "arm":
+        raise ValueError("Apps runtime configuration is not the complete Alcatel ARM32 profile")
+    for key in ("start_sector", "num_sectors"):
+        if not re.fullmatch(r"[1-9][0-9]{0,14}", values[key]):
+            raise ValueError("Invalid apps partition sector count or start")
+    if int(values["num_sectors"]) * SECTOR_SIZE > 2 * 1024 * MIB:
+        raise ValueError("Apps runtime partition capacity is unsupported")
+    if str(uuid.UUID(values["filesystem_uuid"])) != values["filesystem_uuid"] or uuid.UUID(values["filesystem_uuid"]).int == 0:
+        raise ValueError("Invalid apps filesystem UUID")
+    for key in ("release_id", "manifest_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", values[key]):
+            raise ValueError("Invalid apps runtime hash")
+    return values
+
+
+def make_config(partition, receipt, release_id, manifest_sha256):
+    values = {"board": "alcatel-pixi7", "architecture": "arm",
+              "start_sector": str(partition["start_sector"]),
+              "num_sectors": str(partition["num_sectors"]),
+              "filesystem_uuid": receipt["filesystem"]["uuid"],
+              "release_id": release_id, "manifest_sha256": manifest_sha256}
+    data = "".join(f"{key}={values[key]}\n" for key in sorted(values)).encode("ascii")
+    validate_config(data)
+    return data
+
+
+def make_apps_xml(capture_path, capture, partition, image, output, build_report):
+    size = image.stat().st_size
+    capacity = partition["num_sectors"] * SECTOR_SIZE
+    if not 0 < size <= capacity or size % SECTOR_SIZE:
+        raise ValueError("Apps image does not fit its measured system partition")
+    root = ET.Element("data")
+    ET.SubElement(root, "program", {
+        "SECTOR_SIZE_IN_BYTES": str(SECTOR_SIZE), "file_sector_offset": "0",
+        "filename": image.name, "label": "system", "num_partition_sectors": str(size // SECTOR_SIZE),
+        "physical_partition_number": "0", "start_sector": str(partition["start_sector"]), "sparse": "false",
+    })
+    ET.indent(root)
+    write_atomic(output, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n")
+    metadata = {"schema": "diamond.rawprogram-provenance.v1", "source": "qdl-gpt",
+                "device_id": capture["device_id"], "capture_sha256": file_sha256(capture_path),
+                "disk_guid": capture["disk_guid"], "gpt": capture["gpt"],
+                "disk_sectors": capture["disk_sectors"],
+                "entries": [{"partition": "system", "filename": image.name, "size_bytes": size,
+                             "sha256": file_sha256(image), "start_sector": partition["start_sector"],
+                             "sector_size": SECTOR_SIZE, "num_partition_sectors": size // SECTOR_SIZE,
+                             "partition_size_bytes": capacity}],
+                "patch_required": False, "build_report_sha256": file_sha256(build_report),
+                "note": "Only the existing captured system partition contains the Diamond apps payload; no GPT or other partition is written."}
+    write_atomic(output.with_suffix(output.suffix + ".json"), (json.dumps(metadata, indent=2) + "\n").encode())
+
+
+def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, package, stage):
+    """Build a real checked ext4 image and the exact mount contract for boot.img."""
+    capture_path = Path(capture_path).resolve(strict=True)
+    capture = load_capture(capture_path)
+    partition = system_partition(capture)
+    if kernel_report.get("profile") != "msm8916-mainline" or kernel_report.get("arch") != "arm":
+        raise ValueError("Alcatel apps require the matching compiled mainline ARM32 kernel profile")
+    if not re.fullmatch(r"[0-9a-f]{64}", kernel_report.get("kernel", {}).get("sha256", "")):
+        raise ValueError("Compiled kernel report has no valid image hash")
+    read_mode = capture.get("device", {}).get("read_mode", "direct")
+    if read_mode not in ("standard", "direct"):
+        raise ValueError("Captured Firehose read framing is unsupported")
+    runtime = load_module("alcatel_apps_initramfs", HERE / "build-initramfs.py")
+    sources = {"dashboard": Path(dashboard).resolve(strict=True),
+               "mixos-target": Path(target_helper).resolve(strict=True),
+               "busybox": Path(busybox).resolve(strict=True)}
+    identities = {}
+    for name, path in sources.items():
+        if not path.is_file() or runtime.require_static_arm(path.read_bytes(), name) != "arm":
+            raise ValueError(f"Apps executable is not static ARM32: {name}")
+        identities[name] = {"sha256": file_sha256(path), "size_bytes": path.stat().st_size}
+    runtime.require_apps_applets(sources["busybox"].read_bytes())
+    kernel_release = kernel_report.get("kernel_release") or kernel_report.get("release")
+    if not isinstance(kernel_release, str) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", kernel_release):
+        raise ValueError("Compiled kernel report has no usable release string")
+    version = "MixOS Diamond alcatel-pixi7 " + kernel_release
+    identity = {"board": "alcatel-pixi7", "architecture": 32, "kernel_release": kernel_release,
+                "kernel": kernel_report["kernel"]["sha256"], "executables": identities,
+                "disk_guid": capture["disk_guid"], "partition": partition}
+    release_id = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    package, stage = Path(package).resolve(), Path(stage).resolve()
+    protected_directories = (capture_path.parent, HERE, REPO / "device/j36-ultra")
+    for directory in (package, stage):
+        if directory == REPO or directory in REPO.parents:
+            raise ValueError("Apps output must not be the source root or one of its ancestors")
+        for source in protected_directories:
+            if directory == source or source in directory.parents:
+                raise ValueError("Apps output must not be inside sources or captured inputs")
+    image = package / "mixos-apps.img"
+    config = stage / "apps-runtime.conf"
+    outputs = [image, package / "apps-image.json", package / "apps-build.json", config,
+               package / "rawprogram-apps.xml", package / "rawprogram-apps.xml.json",
+               package / "firmware-version.txt"]
+    check_output_paths(outputs + [stage], [*protected_directories, *sources.values()])
+    stage.mkdir(parents=True, exist_ok=True)
+    package.mkdir(parents=True, exist_ok=True)
+    image_builder = load_module("alcatel_shared_apps_image", HERE.parent / "j36-ultra/build-apps-image.py")
+    with tempfile.TemporaryDirectory(prefix="apps-source-", dir=stage) as temporary:
+        tree = Path(temporary)
+        for name in ("etc", "opt/mixos/bin", "opt/mixos/share/licenses"):
+            (tree / name).mkdir(parents=True, exist_ok=True)
+        for name, source in sources.items():
+            destination = tree / "opt/mixos/bin" / name
+            shutil.copyfile(source, destination)
+            destination.chmod(0o755)
+        info = tree / "opt/mixos/bin/mixos-info"
+        info.write_text("#!/bin/sh\n/opt/mixos/bin/busybox uname -a\nexec /opt/mixos/bin/mixos-target status\n")
+        info.chmod(0o755)
+        (tree / "etc/diamond-apps-release").write_text(release_id + "\n")
+        (tree / "etc/diamond-apps-board").write_text("alcatel-pixi7\narm\n")
+        (tree / "etc/diamond-apps-kernel").write_text(kernel_release + "\n")
+        (tree / "opt/mixos/firmware-version").write_text(version + "\n")
+        for source in runtime.FONT_LICENSES:
+            shutil.copyfile(source, tree / "opt/mixos/share/licenses" / source.name)
+        manifest = "".join(f"{file_sha256(path)}  {path.relative_to(tree).as_posix()}\n"
+                           for path in sorted(tree.rglob("*")) if path.is_file())
+        manifest_path = tree / "etc/diamond-apps.sha256"
+        manifest_path.write_text(manifest)
+        manifest_sha256 = file_sha256(manifest_path)
+        receipt = image_builder.build(tree, image, report=package / "apps-image.json", mode="compact",
+                                      partition_bytes=partition["num_sectors"] * SECTOR_SIZE, board="alcatel-pixi7")
+    config_data = make_config(partition, receipt, release_id, manifest_sha256)
+    write_atomic(config, config_data)
+    report = {"schema": "diamond.alcatel9006w.apps.v1", "board": "alcatel-pixi7",
+              "architecture": 32, "kernel_arch": "arm", "release_id": release_id,
+              "kernel_release": kernel_release, "kernel_sha256": kernel_report["kernel"]["sha256"],
+              "capture_sha256": file_sha256(capture_path), "disk_guid": capture["disk_guid"],
+              "disk_sectors": capture["disk_sectors"], "gpt": capture["gpt"], "read_mode": read_mode,
+              "partition": partition,
+              "image": {"filename": image.name, "sha256": file_sha256(image), "size_bytes": image.stat().st_size},
+              "filesystem_uuid": receipt["filesystem"]["uuid"], "manifest_sha256": manifest_sha256,
+              "runtime_config_sha256": hashlib.sha256(config_data).hexdigest(),
+              "executables": identities, "payload": "compiled Diamond dashboard, target helper and static BusyBox utilities",
+              "browser_media_game_ports_included": False, "mounted_read_only": True,
+              "hardware_tested": False, "source_inventory": receipt["source_inventory"]}
+    report_path = package / "apps-build.json"
+    write_atomic(report_path, (json.dumps(report, indent=2) + "\n").encode())
+    write_atomic(package / "firmware-version.txt", (version + "\n").encode())
+    make_apps_xml(capture_path, capture, partition, image, package / "rawprogram-apps.xml", report_path)
+    return report, config

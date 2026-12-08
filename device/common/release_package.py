@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Publish portable flash images separately from detailed build reports."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+import uuid
+
+SCHEMA = "diamond.flash-package.v1"
+J36_BOOT = ("BOOTIMG", 0x1F40000 // 512, 9 * 1024 * 1024 // 512)
+J36_APPS = ("ANDROID", 0x05000000 // 512, 1200 * 1024 * 1024 // 512)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def json_file(path):
+    if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError(f"release metadata is not bounded regular JSON: {path}")
+    result = json.loads(path.read_text())
+    if not isinstance(result, dict):
+        raise ValueError(f"release metadata is not a JSON object: {path}")
+    return result
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def file_record(directory, name):
+    require(Path(name).name == name and name not in (".", ".."), "release filenames must be flat")
+    path = directory / name
+    require(stat.S_ISREG(path.lstat().st_mode) and path.stat().st_size > 0,
+            f"release file is not regular and nonempty: {path}")
+    return {"filename": name, "sha256": sha256(path), "size_bytes": path.stat().st_size}
+
+
+def image_record(directory, name, geometry):
+    partition, start, sectors = geometry
+    require(type(start) is int and type(sectors) is int and 0 < start < 2**64 and 0 < sectors < 2**64 - start,
+            "release partition geometry is invalid")
+    result = file_record(directory, name)
+    require(result["size_bytes"] % 512 == 0 and result["size_bytes"] <= sectors * 512,
+            f"{name} does not fit its validated partition")
+    result.update(partition=partition, start_sector=start, partition_sectors=sectors,
+                  sector_size=512, physical_partition=0)
+    return result
+
+
+def alcatel_details(args, staged):
+    capture = json_file(args.capture)
+    apps = json_file(staged / "apps-build.json")
+    require(apps.get("schema") == "diamond.alcatel9006w.apps.v1" and apps.get("board") == args.target
+            and apps.get("architecture") == args.architecture and apps.get("kernel_arch") == args.kernel_arch,
+            "Alcatel apps report differs from the requested board architecture")
+    require(apps.get("capture_sha256") == sha256(args.capture) and apps.get("disk_guid") == capture.get("disk_guid"),
+            "Alcatel apps image is not bound to this validated device capture")
+    partitions = {}
+    for label in ("boot", "system"):
+        matches = [p for p in capture["partitions"] if p["name"] == label]
+        require(len(matches) == 1, f"capture does not identify exactly one {label} partition")
+        partitions[label] = matches[0]
+    require(apps.get("partition") == partitions["system"], "Alcatel apps partition differs from the validated system partition")
+    images = {
+        "diamond": image_record(staged, args.output_name,
+                                ("boot", partitions["boot"]["start_sector"], partitions["boot"]["num_sectors"])),
+        "apps": image_record(staged, "mixos-apps.img",
+                             ("system", partitions["system"]["start_sector"], partitions["system"]["num_sectors"])),
+    }
+    require(apps.get("image") == {key: images["apps"][key] for key in ("filename", "sha256", "size_bytes")},
+            "Alcatel apps image differs from its build report")
+    config = file_record(staged, "apps-runtime.conf")
+    require(config["size_bytes"] <= 2048 and apps.get("runtime_config_sha256") == config["sha256"],
+            "Alcatel apps runtime configuration differs from its build report")
+    fields = {}
+    for line in (staged / "apps-runtime.conf").read_text(encoding="ascii").splitlines():
+        require(line.count("=") == 1, "Alcatel apps runtime configuration is malformed")
+        key, value = line.split("=", 1)
+        require(key not in fields, "Alcatel apps runtime configuration has duplicate fields")
+        fields[key] = value
+    expected = {"board": args.target, "architecture": args.kernel_arch,
+                "start_sector": str(partitions["system"]["start_sector"]),
+                "num_sectors": str(partitions["system"]["num_sectors"]),
+                "filesystem_uuid": apps.get("filesystem_uuid"), "release_id": apps.get("release_id"),
+                "manifest_sha256": apps.get("manifest_sha256")}
+    require(fields == expected, "Alcatel boot-pinned apps identity differs from the built filesystem")
+    require(bool(re.fullmatch(r"[0-9a-f]{64}", fields["release_id"]))
+            and bool(re.fullmatch(r"[0-9a-f]{64}", fields["manifest_sha256"]))
+            and str(uuid.UUID(fields["filesystem_uuid"])) == fields["filesystem_uuid"]
+            and uuid.UUID(fields["filesystem_uuid"]).int != 0, "Alcatel apps identity is malformed")
+    boot = json_file(staged / (args.output_name + ".json"))
+    require(boot.get("runtime", {}).get("apps_mount_config_sha256") == config["sha256"]
+            and boot.get("runtime", {}).get("apps_mount_mode") == "ro,noload,nodev,nosuid",
+            "Alcatel boot image does not pin the matching read-only apps configuration")
+    kernel = json_file(staged / "kernel-build-manifest.json")
+    require(isinstance(apps.get("kernel_sha256"), str) and bool(re.fullmatch(r"[0-9a-f]{64}", apps["kernel_sha256"]))
+            and isinstance(apps.get("kernel_release"), str) and bool(re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", apps["kernel_release"]))
+            and apps.get("kernel_sha256") == kernel.get("kernel", {}).get("sha256")
+            and apps.get("kernel_release") == (kernel.get("kernel_release") or kernel.get("release")),
+            "Alcatel apps image targets a different compiled kernel")
+    loader = dict(file_record(staged, "prog_firehose.mbn"), kind="firehose")
+    read_mode = apps.get("read_mode", capture.get("device", {}).get("read_mode", "direct"))
+    require(read_mode in ("direct", "standard") and read_mode == capture.get("device", {}).get("read_mode", "direct"),
+            "Alcatel Firehose read mode differs from its captured device profile")
+    loader["read_mode"] = read_mode
+    expected_loader = capture.get("device", {}).get("programmer_sha256")
+    require(expected_loader == loader["sha256"], "Alcatel programmer differs from the validated capture programmer")
+    layout = {"disk_guid": capture["disk_guid"], "disk_sectors": capture["disk_sectors"]}
+    require(type(layout["disk_sectors"]) is int and 0 < layout["disk_sectors"] < 2**64,
+            "Alcatel captured disk sector count is invalid")
+    for side in ("primary", "backup"):
+        record = capture["gpt"][side]
+        require(type(record["start_sector"]) is int and type(record["num_sectors"]) is int
+                and record["start_sector"] >= 0 and 0 < record["num_sectors"] <= 16384
+                and record["start_sector"] + record["num_sectors"] <= layout["disk_sectors"]
+                and re.fullmatch(r"[0-9a-f]{64}", record["sha256"]), "Alcatel captured GPT record is invalid")
+        layout["gpt_" + side] = {key: record[key] for key in ("start_sector", "num_sectors", "sha256")}
+    return images, loader, layout
+
+
+def split(args, staged, package, reports, source_files, write_checksums, verify_checksums):
+    """Consume an already verified internal package and return a portable pair."""
+    require(not (staged / "release.json").exists() and not (staged / "release-binding.json").exists(),
+            "expected a complete internal build export, not an already split release")
+    source = json_file(staged / "kernel-source.json")
+    require(source.get("board") == args.target and source.get("architecture") == args.architecture
+            and source.get("kernel_arch") == args.kernel_arch and source.get("kernel_only") is args.kernel_only,
+            "release source receipt differs from the requested build")
+    manifest = {"schema": SCHEMA, "board": args.target, "architecture": args.architecture,
+                "kernel_arch": args.kernel_arch, "kernel_only": args.kernel_only,
+                "kernel": {key: source[key] for key in ("url", "branch", "commit", "version")}}
+    require(bool(re.fullmatch(r"[0-9a-f]{40}", manifest["kernel"]["commit"])), "release source commit is invalid")
+    keep = set()
+    if not args.kernel_only:
+        if args.target == "j36-ultra":
+            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT),
+                                  "apps": image_record(staged, "mixos-apps.img", J36_APPS)}
+            manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
+            keep.update(("boot.img", "mixos-apps.img", "MVIIFlash.bin", "mixos-lk.img", "update.ctw", "firmware-version.txt"))
+        else:
+            manifest["images"], manifest["loader"], manifest["layout"] = alcatel_details(args, staged)
+            keep.update((args.output_name, "mixos-apps.img", "prog_firehose.mbn", "firmware-version.txt"))
+        for name in keep:
+            file_record(staged, name)
+    else:
+        manifest["images"] = {}
+    # A deterministic ID binds board, kernel, images and loader without making
+    # the portable package depend on external report paths.
+    manifest["release_id"] = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    package.mkdir()
+    reports.mkdir()
+    for path in source_files:
+        relative = path.relative_to(staged)
+        destination = package / relative if relative.as_posix() in keep else reports / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Both are private staging directories on the same filesystem in the
+        # normal pipeline. Final publication makes independent copies below.
+        try:
+            os.link(path, destination)
+        except OSError:
+            shutil.copy2(path, destination)
+    binding = {"schema": "diamond.build-reports.v1", "release_id": manifest["release_id"],
+               "board": args.target, "architecture": args.architecture, "kernel_arch": args.kernel_arch}
+    (reports / "release-binding.json").write_text(json.dumps(binding, indent=2, sort_keys=True) + "\n")
+    write_checksums(reports)
+    manifest["reports_sha256"] = sha256(reports / "SHA256SUMS")
+    (package / "release.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    write_checksums(package)
+    verify_checksums(reports)
+    verify_checksums(package)
+    return manifest
+
+
+def publish_pair(package, reports, package_destination, reports_destination, work, verify_checksums):
+    """Publish both directories, restoring the preceding pair on any failure."""
+    sources = [(reports, reports_destination), (package, package_destination)]
+    for source, destination in sources:
+        verify_checksums(source)
+        require(not destination.is_symlink() and (not destination.exists() or destination.is_dir()),
+                f"release destination is not a regular directory: {destination}")
+    token = uuid.uuid4().hex
+    prepared = []
+    previous = []
+    installed = []
+    committed = False
+    try:
+        # Complete copies before moving either current directory. Each final
+        # rename occurs on its destination filesystem.
+        for source, destination in sources:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            new = Path(tempfile.mkdtemp(prefix=".diamond-release-", dir=destination.parent))
+            prepared.append((new, destination))
+            shutil.copytree(source, new, dirs_exist_ok=True)
+            verify_checksums(new)
+        for new, destination in prepared:
+            if destination.exists():
+                backup = destination.parent / (".diamond-previous-" + token + "-" + destination.name)
+                os.replace(destination, backup)
+                previous.append((backup, destination))
+            os.replace(new, destination)
+            installed.append(destination)
+        committed = True
+    except BaseException:
+        for destination in reversed(installed):
+            shutil.rmtree(destination)
+        for backup, destination in reversed(previous):
+            os.replace(backup, destination)
+        raise
+    finally:
+        for new, _ in prepared:
+            if new.exists():
+                shutil.rmtree(new)
+    if committed:
+        saved = work / "previous-releases" / token
+        for backup, destination in previous:
+            label = "package" if destination == package_destination else "reports"
+            try:
+                saved.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(backup), str(saved / label))
+            except OSError:
+                print(f"Previous {label} preserved in {backup}", flush=True)
+        print(f"Published images: {package_destination}", flush=True)
+        print(f"Build reports: {reports_destination}", flush=True)
+        if previous and saved.exists():
+            print(f"Previous release preserved in {saved}", flush=True)

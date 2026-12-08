@@ -295,14 +295,11 @@ fit_ramdisk LZ4 LZ4 lz4 -l -12 -q -c ||
     { echo "No supported ramdisk fits the J36 BOOTIMG slot" >&2; exit 1; }
 pack_boot
 
-kib=$(du -sk "$stage/usb" | awk '{print $1}')
-mib=$(( (kib + kib / 8 + 4095) / 1024 ))
-# Size the filesystem to the verified stock ANDROID extent.
-(( mib <= 1200 )) || { echo "App payload exceeds the stock ANDROID slot" >&2; exit 1; }
-truncate -s 1200M "$stage/mixos-apps.img"
-mke2fs -q -F -t ext4 -b 4096 -m 0 -L MIXOS_APPS -d "$stage/usb" "$stage/mixos-apps.img"
-e2fsck -fn "$stage/mixos-apps.img"
-files=(boot.img mixos-apps.img initramfs-j36-ultra.cpio.compressed firmware-version.txt)
+# Keep the verified 1200 MiB ANDROID partition, while publishing only the
+# filesystem bytes needed by this release. Legacy mode retains full-size
+# images for a device still using the original signed-update verifier.
+python3 "$ROOT/build-apps-image.py" --source "$stage/usb" --output "$stage/mixos-apps.img"
+files=(boot.img mixos-apps.img apps-image.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
 for file in "${files[@]}"; do
     mv "$stage/$file" "$ARTIFACTS/$file"
 done

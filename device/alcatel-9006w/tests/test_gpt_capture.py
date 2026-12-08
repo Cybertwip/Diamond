@@ -151,9 +151,9 @@ class CaptureFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.path = Path(self.temporary.name)
-        self.qdl = self.path / "qdl"
-        self.qdl.write_text("#!/bin/false\n")
-        self.qdl.chmod(0o755)
+        self.flash = self.path / "flash"
+        self.flash.write_text("#!/bin/false\n")
+        self.flash.chmod(0o755)
         self.programmer = self.path / "programmer.mbn"
         self.programmer.write_bytes(b"unit-test-loader-not-a-real-programmer")
         self.programmer_sha256 = gpt.file_sha256(self.programmer)
@@ -164,26 +164,25 @@ class CaptureFixture(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def fake_qdl(self, command, *, check):
+    def fake_flash(self, command, *, check):
         self.assertTrue(check)
-        self.assertEqual(command[:2], [str(self.qdl), "read"])
+        self.assertEqual(command[:2], [str(self.flash), "_capture-read"])
         self.assertNotIn("flash", command)
         self.assertNotIn("erase", command)
         self.assertNotIn("-reset", command)
         self.calls.append(command)
         value = lambda flag: command[command.index(flag) + 1]
-        self.assertEqual(value("-device"), "usb:020:009:0")
-        self.assertEqual(value("-storage"), "emmc")
-        self.assertEqual(value("-physical-partition"), "0")
-        self.assertEqual(value("-sector-size"), "512")
-        start, count = int(value("-start-sector")), int(value("-num-sectors"))
+        self.assertEqual(value("--device"), "usb:020:009:0")
+        allowed = {"--device", "--start-sector", "--num-sectors", "--output", "--resident", "--direct"}
+        self.assertTrue({word for word in command[2:] if word.startswith("-")} <= allowed)
+        start, count = int(value("--start-sector")), int(value("--num-sectors"))
         self.assertLessEqual(start + count, DISK_SECTORS)
-        with Path(value("-output")).open("xb") as out:
+        with Path(value("--output")).open("xb") as out:
             out.write(self.disk[start * SECTOR:(start + count) * SECTOR])
 
     def capture(self, **overrides):
-        args = {"qdl": self.qdl, "programmer": self.programmer,
-                "device": "usb:020:009:0", "output": self.output, "run": self.fake_qdl,
+        args = {"flash": self.flash, "programmer": self.programmer,
+                "device": "usb:020:009:0", "output": self.output, "run": self.fake_flash,
                 "expected_programmer_sha256": self.programmer_sha256}
         args.update(overrides)
         with contextlib.redirect_stdout(io.StringIO()):
@@ -198,41 +197,46 @@ class CaptureTests(CaptureFixture):
         self.assertEqual(captured["device_write_operations"], [])
         self.assertEqual(captured["boot"]["partition_size_bytes"], 32768)
         self.assertEqual(captured["boot"]["sha256"], hashlib.sha256(boot_image().ljust(32768, b"\0")).hexdigest())
-        self.assertEqual([int(call[call.index("-num-sectors") + 1]) for call in self.calls], [2, 66, 1, 65, 64])
-        self.assertIn("-programmer", self.calls[0])
-        self.assertNotIn("-firehose", self.calls[0])
+        self.assertEqual([int(call[call.index("--num-sectors") + 1]) for call in self.calls], [2, 66, 1, 65, 64])
+        self.assertNotIn("--resident", self.calls[0])
         for command in self.calls:
-            self.assertEqual(command[command.index("-read-mode") + 1], "standard")
+            self.assertIn("--direct", command)
+            self.assertNotIn("--programmer", command)
         for command in self.calls[1:]:
-            self.assertIn("-firehose", command)
-            self.assertNotIn("-programmer", command)
+            self.assertIn("--resident", command)
+        self.assertEqual(captured["device"]["read_mode"], "direct")
+
+    def test_explicit_standard_read_framing_is_recorded(self):
+        captured = self.capture(read_mode="standard")
+        self.assertEqual(captured["device"]["read_mode"], "standard")
+        self.assertTrue(all("--direct" not in command for command in self.calls))
 
     def test_resident_firehose_skips_all_sahara_uploads(self):
-        self.capture(already_firehose=True, debug=True)
+        self.capture(already_firehose=True)
         self.assertEqual(len(self.calls), 5)
         for command in self.calls:
-            self.assertIn("-firehose", command)
-            self.assertNotIn("-programmer", command)
-            self.assertIn("-debug", command)
+            self.assertIn("--resident", command)
+            self.assertNotIn("--programmer", command)
+            self.assertNotIn("--debug", command)
 
     def test_direct_read_mode_propagates_through_cli_to_all_five_reads(self):
         original_capture = capture_script.capture_device
 
         def simulated_capture(*args, **kwargs):
-            return original_capture(*args, **kwargs, run=self.fake_qdl,
+            return original_capture(*args, **kwargs, run=self.fake_flash,
                                     expected_programmer_sha256=self.programmer_sha256)
 
-        argv = ["capture-device.py", "--qdl", str(self.qdl),
+        argv = ["capture-device.py", "--flash", str(self.flash),
                 "--programmer", str(self.programmer), "--device", "usb:020:009:0",
-                "--output", str(self.output), "--firehose", "--debug", "--read-mode", "direct"]
+                "--output", str(self.output), "--firehose", "--read-mode", "direct"]
         with patch.object(sys, "argv", argv), patch.object(capture_script, "capture_device", side_effect=simulated_capture), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(capture_script.main(), 0)
         self.assertEqual(len(self.calls), 5)
         for command in self.calls:
-            self.assertEqual(command[command.index("-read-mode") + 1], "direct")
-            self.assertIn("-firehose", command)
-            self.assertIn("-debug", command)
-            self.assertNotIn("-programmer", command)
+            self.assertIn("--direct", command)
+            self.assertIn("--resident", command)
+            self.assertNotIn("--programmer", command)
+            self.assertNotIn("--debug", command)
         captured = gpt.load_capture(self.output / "capture.json")
         self.assertEqual(captured["device_write_operations"], [])
         self.assertEqual(captured["boot"]["partition_size_bytes"], 32768)
@@ -279,9 +283,9 @@ class CaptureTests(CaptureFixture):
 
     def test_incomplete_read_never_publishes_capture_manifest(self):
         def incomplete(command, *, check):
-            self.fake_qdl(command, check=check)
+            self.fake_flash(command, check=check)
             if len(self.calls) == 2:
-                target = Path(command[command.index("-output") + 1])
+                target = Path(command[command.index("--output") + 1])
                 target.write_bytes(target.read_bytes()[:-SECTOR])
         with self.assertRaisesRegex(ValueError, "complete read"):
             self.capture(run=incomplete)
@@ -353,6 +357,16 @@ class RawprogramTests(CaptureFixture):
         _, provenance = self.make(require_build_provenance=True)
         self.assertEqual(provenance["build_report_sha256"], gpt.file_sha256(report))
 
+    def test_both_architecture_package_paths_require_build_provenance(self):
+        default = self.path / "build/package/arm/alcatel-pixi7/boot.img"
+        with patch.object(xml_script, "REPO", self.path), patch.object(xml_script, "DEFAULT_IMAGE", default):
+            for arch in ("arm", "arm64"):
+                image = self.path / "build/package" / arch / "alcatel-pixi7/boot.img"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(boot_image())
+                with self.subTest(arch=arch), self.assertRaisesRegex(ValueError, "matching boot.img.json"):
+                    xml_script.make_rawprogram(self.capture_path, image, image.parent / "rawprogram0.xml")
+
     def test_build_report_rejects_wrong_device_or_modified_image(self):
         for changes in ({"sha256": "00" * 32}, {"inputs": {"stock_boot_sha256": "00" * 32}},
                         {"partition_size": 16384}, {"inputs": {}}):
@@ -386,6 +400,15 @@ class RawprogramTests(CaptureFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(ET.parse(self.xml).getroot()[0].get("start_sector"), "128")
         self.assertFalse(json.loads(self.xml.with_suffix(".xml.json").read_text())["patch_required"])
+        self.assertEqual(len(self.calls), 5)
+
+    def test_cli_defaults_xml_to_selected_image_directory(self):
+        result = subprocess.run([sys.executable, str(ROOT / "generate-gpt-rawprogram.py"),
+                                 "--capture", str(self.capture_path), "--image", str(self.image)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(ET.parse(self.xml).getroot()[0].get("filename"), self.image.name)
+        self.assertTrue(self.xml.with_suffix(".xml.json").is_file())
         self.assertEqual(len(self.calls), 5)
 
 

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Create a compact ext4 apps filesystem within the unchanged J36 ANDROID slot.
+
+Only a private temporary regular file is passed to e2fsprogs. The populated
+filesystem is checked, shrunk by resize2fs, and given 32 MiB of extra space by
+default. The runtime mounts this system image read-only; downloads and mutable
+application data live elsewhere. The headroom allows filesystem metadata and
+layout slack without padding every release to the full partition capacity.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import subprocess
+import tempfile
+import uuid
+
+
+MIB = 1 << 20
+BLOCK_BYTES = 4096
+PARTITION_BYTES = 1200 * MIB
+DEFAULT_HEADROOM_MIB = 32
+LABEL = b"MIXOS_APPS"
+
+
+def inventory(source):
+    """Count source objects without following symlinks, and detect concurrent edits.
+
+    The fingerprint covers names and lstat metadata, not file content. atime is
+    deliberately excluded because e2fsprogs reads these files while populating.
+    Filesystem usage is measured independently from the completed superblock.
+    """
+    counts = {"regular_files": 0, "directories": 0, "symlinks": 0,
+              "regular_file_bytes": 0, "unique_regular_file_bytes": 0}
+    unique = set()
+    records = []
+    pending = [source]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        mode = info.st_mode
+        record = [os.fsdecode(path.relative_to(source)), mode, info.st_size,
+                  info.st_mtime_ns, info.st_dev, info.st_ino, info.st_nlink]
+        if stat.S_ISDIR(mode):
+            counts["directories"] += 1
+            pending.extend(sorted(path.iterdir(), reverse=True))
+        elif stat.S_ISREG(mode):
+            counts["regular_files"] += 1
+            counts["regular_file_bytes"] += info.st_size
+            identity = (info.st_dev, info.st_ino)
+            if identity not in unique:
+                counts["unique_regular_file_bytes"] += info.st_size
+                unique.add(identity)
+        elif stat.S_ISLNK(mode):
+            counts["symlinks"] += 1
+            record.append(os.readlink(path))
+        else:
+            raise ValueError(f"Unsupported object in apps source: {path}")
+        records.append(record)
+    counts["metadata_sha256"] = hashlib.sha256(
+        json.dumps(records, ensure_ascii=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return counts, unique
+
+
+def destination(path, source, source_inodes):
+    path = Path(path).expanduser()
+    # Resolve parent directories, but never dereference a destination symlink.
+    if path.is_symlink():
+        raise ValueError(f"Refusing a symlink destination: {path}")
+    path = path.parent.resolve() / path.name
+    if path == source or path.is_relative_to(source) or source.is_relative_to(path):
+        raise ValueError(f"Destination overlaps the apps source: {path}")
+    if path.exists():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Destination is not a regular file: {path}")
+        if (info.st_dev, info.st_ino) in source_inodes:
+            raise ValueError(f"Destination aliases an apps source file: {path}")
+    return path
+
+
+def run(command):
+    result = subprocess.run([str(arg) for arg in command], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        detail = (result.stdout + result.stderr).strip()
+        raise RuntimeError(f"{Path(command[0]).name} failed ({result.returncode}):\n{detail[-6000:]}")
+    return result.stdout + result.stderr
+
+
+def filesystem_info(image, partition_bytes=None):
+    if partition_bytes is None:
+        partition_bytes = PARTITION_BYTES
+    with image.open("rb") as stream:
+        stream.seek(1024)
+        sb = stream.read(1024)
+    if len(sb) != 1024 or struct.unpack_from("<H", sb, 56)[0] != 0xEF53:
+        raise ValueError("Apps image has no valid ext4 superblock")
+    word = lambda at: struct.unpack_from("<I", sb, at)[0]
+    log_block_bytes = word(24)
+    if log_block_bytes != 2:
+        raise ValueError(f"Unexpected apps filesystem block-size exponent: {log_block_bytes}")
+    block_bytes = BLOCK_BYTES
+    blocks, free = word(4), word(12)
+    if word(96) & 0x80:  # EXT4_FEATURE_INCOMPAT_64BIT
+        blocks |= word(336) << 32
+        free |= word(344) << 32
+    label = sb[120:136].rstrip(b"\0")
+    if label != LABEL or not blocks or free > blocks:
+        raise ValueError("Invalid apps filesystem label or block accounting")
+    if not (struct.unpack_from("<H", sb, 58)[0] & 1):
+        raise ValueError("Apps filesystem is not marked clean")
+    size = blocks * block_bytes
+    if size > partition_bytes or size != image.stat().st_size:
+        raise ValueError("Apps filesystem does not match its bounded regular image file")
+    return {"label": label.decode(), "uuid": str(uuid.UUID(bytes=sb[104:120])), "block_bytes": block_bytes,
+            "total_blocks": blocks, "free_blocks": free,
+            "filesystem_bytes": size, "free_bytes": free * block_bytes,
+            "used_bytes": (blocks - free) * block_bytes,
+            "total_inodes": word(0), "free_inodes": word(16)}
+
+
+def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
+          report=None, partition_bytes=None, board="j36-ultra"):
+    if partition_bytes is None:
+        partition_bytes = PARTITION_BYTES
+    if (type(partition_bytes) is not int or partition_bytes < 16 * MIB
+            or partition_bytes > 8 * 1024 * MIB or partition_bytes % MIB):
+        raise ValueError("Apps partition capacity must be a whole MiB from 16 MiB through 8 GiB")
+    if board not in ("j36-ultra", "alcatel-pixi7"):
+        raise ValueError("Unknown apps filesystem board profile")
+    if board != "j36-ultra" and mode != "compact":
+        raise ValueError("The Alcatel apps filesystem uses compact mode")
+    if mode not in ("compact", "legacy"):
+        raise ValueError("J36_APPS_IMAGE_MODE must be compact or legacy")
+    if isinstance(headroom_mib, bool) or not isinstance(headroom_mib, int) or not 0 <= headroom_mib <= 256:
+        raise ValueError("Apps headroom must be an integer from 0 through 256 MiB")
+    source = Path(source).expanduser().resolve()
+    if not source.is_dir():
+        raise ValueError(f"Apps source is not a directory: {source}")
+    before, source_inodes = inventory(source)
+    output = destination(output, source, source_inodes)
+    report = destination(report or output.parent / "apps-image.json", source, source_inodes)
+    if report == output or (report.exists() and output.exists() and os.path.samefile(report, output)):
+        raise ValueError("Image and report destinations must be different files")
+    if report.parent != output.parent:
+        raise ValueError("The apps image and its report must be in the same directory")
+    tools = {}
+    for name in ("mke2fs", "e2fsck", "resize2fs"):
+        tools[name] = shutil.which(name)
+        if not tools[name]:
+            raise ValueError(f"Missing {name}; install the e2fsprogs build dependency")
+    version = run([tools["mke2fs"], "-V"]).strip()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".apps-image-", dir=output.parent) as directory:
+        temporary = Path(directory)
+        image = temporary / "mixos-apps.img"
+        with image.open("xb") as stream:
+            stream.truncate(partition_bytes)
+        # The starting capacity and filesystem options preserve the existing
+        # J36 image layout. mke2fs fails if the complete payload does not fit.
+        run([tools["mke2fs"], "-q", "-F", "-t", "ext4", "-b", BLOCK_BYTES,
+             "-m", "0", "-L", LABEL.decode(), "-d", source, image])
+        run([tools["e2fsck"], "-fn", image])
+        initial = filesystem_info(image, partition_bytes)
+        minimum = None
+        added_headroom = 0
+        limited = False
+        if mode == "compact":
+            run([tools["resize2fs"], "-M", image])
+            run([tools["e2fsck"], "-fn", image])
+            minimum = filesystem_info(image, partition_bytes)["filesystem_bytes"]
+            desired = ((minimum + headroom_mib * MIB + MIB - 1) // MIB) * MIB
+            target = min(desired, partition_bytes)
+            limited = target < desired
+            if target < minimum:
+                raise ValueError("Minimum apps filesystem exceeds the verified partition capacity")
+            if target != minimum:
+                run([tools["resize2fs"], image, target // BLOCK_BYTES])
+            added_headroom = target - minimum
+        run([tools["e2fsck"], "-fn", image])
+        final = filesystem_info(image, partition_bytes)
+        if final["filesystem_bytes"] % MIB:
+            raise ValueError("Published apps image must be aligned to one MiB")
+        if mode == "legacy" and final["filesystem_bytes"] != partition_bytes:
+            raise ValueError("Legacy apps image must fill the verified partition capacity")
+        after, _ = inventory(source)
+        if after != before:
+            raise ValueError("Apps source changed during image creation; previous outputs were preserved")
+        with image.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        receipt = {
+            "schema": "diamond.j36.apps-image.v1" if board == "j36-ultra" else "diamond.alcatel.apps-image.v1",
+            "board": board, "mode": mode,
+            "partition_capacity_bytes": partition_bytes,
+            "image_bytes": final["filesystem_bytes"], "image_sha256": digest,
+            "bytes_saved_against_full_slot": partition_bytes - final["filesystem_bytes"],
+            "resize2fs_minimum_bytes": minimum,
+            "requested_extra_headroom_bytes": headroom_mib * MIB if mode == "compact" else 0,
+            "added_after_minimum_bytes": added_headroom,
+            "headroom_limited_by_partition_capacity": limited,
+            "filesystem": final, "initial_filesystem": initial,
+            "source_inventory": before,
+            "source_metadata_unchanged": True, "e2fsck": "passed",
+            "mke2fs_version": version,
+            "measurement_scope": "This actual staged tree and ext4 image; no browser size or performance comparison.",
+            "compatibility": ("Capture-bound Alcatel system image; read-only apps runtime, no J36 signed-update format."
+                              if board == "alcatel-pixi7" else
+                              "Compact signed updates require the new verifier; raw writes retain the stock partition geometry."
+                              if mode == "compact" else "Full-size image for the original J36CTW01 verifier."),
+        }
+        staged_report = temporary / "apps-image.json"
+        staged_report.write_text(json.dumps(receipt, indent=2) + "\n")
+        image.chmod(0o644)
+        staged_report.chmod(0o644)
+        for path in (image, staged_report):
+            with path.open("rb") as stream:
+                os.fsync(stream.fileno())
+        # Each file is published atomically. The enclosing board pipeline
+        # verifies and publishes the complete package directory as one unit.
+        os.replace(image, output)
+        os.replace(staged_report, report)
+    return receipt
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--mode", choices=("compact", "legacy"),
+                        default=os.environ.get("J36_APPS_IMAGE_MODE", "compact"))
+    parser.add_argument("--headroom-mib", type=int, default=DEFAULT_HEADROOM_MIB)
+    args = parser.parse_args(argv)
+    try:
+        receipt = build(args.source, args.output, mode=args.mode,
+                        headroom_mib=args.headroom_mib, report=args.report)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"Apps image build failed: {error}\n")
+    print(f"Apps image: {receipt['mode']}, {receipt['image_bytes'] // MIB} MiB / "
+          f"{PARTITION_BYTES // MIB} MiB slot, "
+          f"{receipt['filesystem']['free_bytes'] // MIB} MiB free; e2fsck passed")
+
+
+if __name__ == "__main__":
+    main()

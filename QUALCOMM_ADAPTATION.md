@@ -1,13 +1,59 @@
 # Qualcomm / Alcatel 9006W adaptation
 
-The current r9 source package includes Qualcomm EDL flashing, the OEM programmer,
+## Current r11 workflow
+
+Use [BUILD_BOTH.md](BUILD_BOTH.md) for the single cumulative source archive and
+[FLASHING.md](FLASHING.md) for the normal flash commands. Both board builds
+prepare the native `flash` tool automatically; Alcatel also prepares BusyBox.
+
+```sh
+make j36-ultra -j16
+make alcatel-pixi7 -j16
+./flash list
+./flash alcatel-pixi7 apps
+./flash alcatel-pixi7 diamond
+```
+
+Each board now publishes `boot.img`, `mixos-apps.img`, `firmware-version.txt`,
+`release.json` and `SHA256SUMS` under `build/package/arm/BOARD/`, plus necessary
+loader/update files. Detailed configuration, XML and build reports live under
+`build/reports/arm/BOARD/`. No standalone qdl command is required.
+
+`diamond` writes the boot image; `apps` writes the apps image to the captured
+system partition, replacing stock Android system. Alcatel checks both live GPT
+copies against the package capture and verifies readback. It uses the validated
+OEM programmer and recorded read framing internally. Each write is confirmed;
+no automatic reboot or reset is requested. Power the device on manually after
+all intended writes finish.
+
+The Alcatel apps filesystem contains the currently implemented compiled Diamond
+dashboard, target helper, BusyBox and utilities. Its matching boot image verifies
+and mounts it read-only, retaining an embedded UI/USB fallback. J36 browser,
+media/game ports and a telephony service stack remain outside this Alcatel payload.
+The shared moving kernel pipeline and board-specific drivers are unchanged.
+See [VALIDATION.md](VALIDATION.md) for actual build/test results and hardware limits.
+
+## Historical protocol and low-level interface reference (through r10)
+
+The material below records the original port and developer interfaces. Its
+standalone qdl/mvii-flash recipes and flags are not the normal r11 user interface.
+Use the compact `flash` commands above for current releases.
+
+
+The current r10 source package includes Qualcomm EDL flashing, the OEM programmer,
 both board ports and the common J36 build pipeline. Follow the numbered
 [BUILD_BOTH.md](BUILD_BOTH.md) guide for the single cumulative ZIP.
 `make j36-ultra` and `make alcatel-pixi7` use the moving `linux-6.12.y` source
-cache and publish to `build/package/j36-ultra/` and
-`build/package/alcatel-pixi7/`. Plain `make` retains J36 with Mali/Lima enabled.
+cache and publish to `build/package/arm/j36-ultra/` and
+`build/package/arm/alcatel-pixi7/`. Plain `make` retains J36 with Mali/Lima enabled.
+The shared runner accepts `--architecture 32|64`; Make uses `ARCHITECTURE=32|64`.
+The current full board profiles support 32 only and reject 64 before building.
+Installed macOS Multipass services and the selected VM now start automatically
+when a build needs them; native sudo prompts handle service-start privileges.
 
-Both source kernels and the complete Alcatel package were compiled and checked;
+Both source kernels and the complete Alcatel package were compiled and checked
+for r9; r10 adds host/package changes and their regression checks without changing
+those kernel profiles. For the exact distinction between new and historical tests,
 see [VALIDATION.md](VALIDATION.md). The new Alcatel mainline kernel has not yet
 been booted on the physical tablet. Its normal build uses
 `device/alcatel-9006w/mainline/`, while the older pinned 3.10 tools remain as

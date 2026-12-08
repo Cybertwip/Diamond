@@ -15,7 +15,7 @@ from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-DEFAULT_IMAGE = REPO / "build/package/alcatel-pixi7/boot.img"
+DEFAULT_IMAGE = REPO / "build/package/arm/alcatel-pixi7/boot.img"
 
 
 def make_rawprogram(capture_path: Path, image: Path, output: Path,
@@ -35,7 +35,9 @@ def make_rawprogram(capture_path: Path, image: Path, output: Path,
     if sectors * SECTOR_SIZE > capture["boot"]["partition_size_bytes"]:
         raise ValueError("selected boot image exceeds the measured boot partition")
     image_sha256 = file_sha256(image)
-    provenance_required = require_build_provenance or image == DEFAULT_IMAGE.resolve()
+    automatic_images = {DEFAULT_IMAGE.resolve(),
+                        (REPO / "build/package/arm64/alcatel-pixi7/boot.img").resolve()}
+    provenance_required = require_build_provenance or image in automatic_images
     build_report = None
     if image_report_path.exists():
         if not image_report_path.is_file() or image_report_path.stat().st_size > 4 * 1024 * 1024:
@@ -87,8 +89,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", type=Path, default=REPO / "firmware/alcatel-9006w/capture.json")
     parser.add_argument("--image", type=Path, default=DEFAULT_IMAGE)
-    parser.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-pixi7/rawprogram0.xml")
+    parser.add_argument("--output", type=Path, help="Default: rawprogram0.xml beside the selected boot image")
     args = parser.parse_args()
+    if args.output is None:
+        args.output = args.image.parent / "rawprogram0.xml"
     try:
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
         check_output_paths([args.output, metadata_path], [args.capture, args.image,

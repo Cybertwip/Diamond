@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Exercise board dispatch, VM argv and package publication without compiling."""
 import importlib.util
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -41,28 +42,54 @@ class CommonBuildTests(unittest.TestCase):
     def report(self, args):
         return {"schema": "diamond.kernel-source.v1", "source_directory": str(args.stage / "source checkout"),
                 "commit": "a" * 40, "url": args.kernel_url, "branch": args.kernel_branch,
-                "version": "6.12.121", "source_snapshot_bundled": False}
+                "version": "6.12.121", "source_snapshot_bundled": False,
+                "architecture": args.architecture, "kernel_arch": args.kernel_arch}
 
     def capture(self, args):
         args.capture.parent.mkdir(parents=True, exist_ok=True)
-        args.capture.write_text(json.dumps({"boot": {"sha256": "b" * 64}}))
+        args.capture.write_text(json.dumps({
+            "boot": {"sha256": "b" * 64, "filename": "stock-boot.img"},
+            "partitions": [{"name": "boot", "start_sector": 1000, "num_sectors": 100},
+                           {"name": "system", "start_sector": 2000, "num_sectors": 200}],
+            "disk_guid": "98101b32-bbe2-4bf2-a06e-2bb33d000c20", "disk_sectors": 10000,
+            "device": {"programmer_sha256": build.hashlib.sha256(b"programmer").hexdigest()},
+            "gpt": {"primary": {"start_sector": 0, "num_sectors": 34, "sha256": "1" * 64},
+                    "backup": {"start_sector": 9967, "num_sectors": 33, "sha256": "2" * 64}}}))
 
     def alcatel_products(self, args, directory, report):
         directory.mkdir(parents=True, exist_ok=True)
         manifest = {"schema": "diamond.alcatel9006w.kernel-build.v1", "profile": "msm8916-mainline",
                     "arch": "arm", "source": {"commit": report["commit"], "url": report["url"]},
-                    "stock_boot_sha256": "b" * 64}
+                    "stock_boot_sha256": "b" * 64, "kernel": {"sha256": "c" * 64}, "kernel_release": "6.12.121-fixture"}
         path = directory / "kernel-build-manifest.json"
         path.write_text(json.dumps(manifest))
         if args.kernel_only:
             (directory / "zImage").write_bytes(b"compiled ARM kernel")
         else:
             image = directory / args.output_name
-            image.write_bytes(b"compiled Diamond boot image")
+            image.write_bytes(b"compiled Diamond boot image".ljust(512, b"\0"))
+            app_identity = {"board": args.target, "architecture": args.kernel_arch, "start_sector": "2000", "num_sectors": "200",
+                            "filesystem_uuid": "12345678-1234-5678-1234-567812345678", "release_id": "d" * 64, "manifest_sha256": "e" * 64}
+            (directory / "apps-runtime.conf").write_text("".join(f"{key}={value}\n" for key, value in sorted(app_identity.items())))
+            runtime_config_sha = build.sha256(directory / "apps-runtime.conf")
             image.with_suffix(image.suffix + ".json").write_text(json.dumps({
-                "sha256": build.sha256(image), "runtime": {"kind": "diamond"},
+                "sha256": build.sha256(image), "runtime": {"kind": "diamond", "apps_mount_config_sha256": runtime_config_sha,
+                                                          "apps_mount_mode": "ro,noload,nodev,nosuid"},
                 "inputs": {"stock_boot_sha256": "b" * 64, "kernel_origin": "source-built",
                            "kernel_build_manifest_sha256": build.sha256(path)}}))
+            (directory / "mixos-apps.img").write_bytes(b"apps".ljust(512, b"\0"))
+            (directory / "prog_firehose.mbn").write_bytes(b"programmer")
+            (directory / "firmware-version.txt").write_text("Diamond Alcatel fixture\n")
+            capture = json.loads(args.capture.read_text())
+            (directory / "apps-build.json").write_text(json.dumps({
+                "schema": "diamond.alcatel9006w.apps.v1", "board": args.target,
+                "architecture": args.architecture, "kernel_arch": args.kernel_arch,
+                "image": {"filename": "mixos-apps.img", "sha256": build.sha256(directory / "mixos-apps.img"), "size_bytes": 512},
+                "partition": capture["partitions"][1], "capture_sha256": build.sha256(args.capture),
+                "disk_guid": capture["disk_guid"], "runtime_config_sha256": runtime_config_sha,
+                "filesystem_uuid": app_identity["filesystem_uuid"], "release_id": app_identity["release_id"],
+                "manifest_sha256": app_identity["manifest_sha256"], "kernel_sha256": "c" * 64,
+                "kernel_release": "6.12.121-fixture"}))
         build.write_checksums(directory)
 
     def test_defaults_use_shared_source_and_vm_with_separate_board_paths(self):
@@ -75,8 +102,126 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(j36.vm, alcatel.vm)
         self.assertNotEqual(j36.stage, alcatel.stage)
         self.assertEqual(j36.stage, self.repo / "build/stage/j36-ultra")
-        self.assertEqual(j36.package_dir, self.repo / "build/package/j36-ultra")
-        self.assertEqual(alcatel.package_dir, self.repo / "build/package/alcatel-pixi7")
+        self.assertEqual(j36.architecture, 32)
+        self.assertEqual(j36.kernel_arch, "arm")
+        self.assertEqual(j36.package_dir, self.repo / "build/package/arm/j36-ultra")
+        self.assertEqual(alcatel.package_dir, self.repo / "build/package/arm/alcatel-pixi7")
+        self.assertEqual(alcatel.reports_dir, self.repo / "build/reports/arm/alcatel-pixi7")
+
+    def test_reports_override_stays_separate_from_package_stage_and_inputs(self):
+        reports = self.root / "separate reports"
+        args = self.args("alcatel-pixi7", "--reports-dir", str(reports))
+        self.assertEqual(args.reports_dir, reports)
+        for forbidden in (args.package_dir, args.stage, args.input_dir, self.repo / "device", self.repo / "build/reports/arm64/alcatel-pixi7"):
+            with self.subTest(forbidden=forbidden), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.args("alcatel-pixi7", "--reports-dir", str(forbidden))
+
+    def test_architecture64_refusal_precedes_every_build_side_effect(self):
+        for board, reason in (("j36-ultra", "cannot execute an ARM64 kernel"),
+                              ("alcatel-pixi7", "ARM64 port is not implemented or validated"),
+                              ("alcatel-9006w", "ARM64 port is not implemented or validated")):
+            for host in ("linux", "mac"):
+                with self.subTest(board=board, host=host):
+                    error = io.StringIO()
+                    with patch.object(build.kernel_source, "prepare") as prepare, \
+                         patch.object(build.kernel_source, "refresh") as refresh, \
+                         patch.object(build.multipass_host, "ensure_vm") as vm, \
+                         patch.object(build.host_tools, "prepare") as tools, \
+                         patch.object(build, "run") as command, patch.object(Path, "mkdir") as mkdir, \
+                         redirect_stderr(error), self.assertRaises(SystemExit) as stopped:
+                        build.main([board, "--architecture", "64", "--host", host, "--kernel-only"])
+                    self.assertEqual(stopped.exception.code, 2)
+                    self.assertIn(reason, error.getvalue())
+                    prepare.assert_not_called()
+                    refresh.assert_not_called()
+                    vm.assert_not_called()
+                    tools.assert_not_called()
+                    command.assert_not_called()
+                    mkdir.assert_not_called()
+
+    def test_architecture_cli_overrides_shared_then_make_environment(self):
+        with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "64", "ARCHITECTURE": "32"}):
+            explicit = self.args("alcatel-pixi7", "--architecture", "32")
+            self.assertEqual(explicit.architecture, 32)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.args("alcatel-pixi7")
+        with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "32", "ARCHITECTURE": "64"}):
+            self.assertEqual(self.args("j36-ultra").architecture, 32)
+        with patch.dict(os.environ, {"ARCHITECTURE": "64"}), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.args("j36-ultra")
+        with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "arm64"}), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.args("alcatel-pixi7")
+
+    def test_read_only_architecture_check_creates_nothing(self):
+        with patch.object(Path, "mkdir") as mkdir, patch.object(build, "run") as command, \
+             patch.object(build.kernel_source, "prepare") as prepare, redirect_stdout(io.StringIO()):
+            self.assertEqual(build.main(["alcatel-pixi7", "--architecture", "32", "--check-architecture"]), 0)
+        mkdir.assert_not_called()
+        command.assert_not_called()
+        prepare.assert_not_called()
+
+    def test_refresh_uses_one_cache_for_both_architecture_selections(self):
+        arm = self.args("kernel-refresh", "--architecture", "32")
+        arm64 = self.args("kernel-refresh", "--architecture", "64")
+        self.assertEqual(arm.cache, arm64.cache)
+        self.assertEqual(arm.stage, arm64.stage)
+        self.assertEqual(arm64.kernel_arch, "arm64")
+        command = build.vm_worker_command(arm64, "/remote refresh")
+        self.assertEqual(command[command.index("--architecture") + 1], "64")
+        with patch.object(build.kernel_source, "refresh", return_value={"branch": "linux-6.12.y", "version": "6.12.121", "commit": "a" * 40}) as refresh, \
+             patch.object(build, "linux_build") as compile_board, redirect_stdout(io.StringIO()):
+            self.assertEqual(build.main(["kernel-refresh", "--architecture", "64", "--host", "linux"]), 0)
+        refresh.assert_called_once()
+        compile_board.assert_not_called()
+        self.assertFalse((self.repo / "build/package/arm64").exists())
+
+    def test_opposite_architecture_output_and_symlink_alias_are_rejected_without_writes(self):
+        wrong = self.repo / "build/package/arm64/alcatel-pixi7"
+        alias = self.root / "output alias"
+        alias.symlink_to(wrong, target_is_directory=True)
+        for options in (("--package-dir", str(wrong)), ("--package-dir", str(alias)),
+                        ("--output", str(wrong / "boot.img"))):
+            with self.subTest(options=options), patch.object(Path, "mkdir") as mkdir, \
+                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                build.main(["alcatel-pixi7", "--architecture", "32", *options])
+            mkdir.assert_not_called()
+        self.assertFalse(wrong.exists())
+        custom = self.args("alcatel-pixi7", "--package-dir", str(self.root / "custom output"))
+        self.assertEqual(custom.package_dir, self.root / "custom output")
+
+    def test_imported_source_receipt_must_match_target_architecture(self):
+        args = self.args("j36-ultra")
+        correct = dict(self.report(args), board=args.target)
+        build.validate_source_receipt(args, correct)
+        for changes in ({"architecture": 64, "kernel_arch": "arm64"}, {"architecture": "32"},
+                        {"kernel_arch": "arm64"}, {"architecture": None}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "target architecture"):
+                build.validate_source_receipt(args, dict(correct, **changes))
+
+    def test_make_architecture_variable_routes_flags_and_all_board_namespaces(self):
+        targets = ("j36-ultra", "kernel", "alcatel-pixi7", "alcatel-kernel", "alcatel-diagnostic", "alcatel-ui", "firmware", "lk")
+        for bits, kernel_arch in (("32", "arm"), ("64", "arm64")):
+            result = subprocess.run(["make", "-f", str(REPO / "Makefile"), "-n", "ARCHITECTURE=" + bits, *targets],
+                                    cwd=self.repo, env=dict(os.environ), text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('--architecture "' + bits + '"', result.stdout)
+            self.assertIn("build/reports/" + kernel_arch + "/alcatel-pixi7/diagnostic/boot.img", result.stdout)
+            self.assertIn("build/reports/" + kernel_arch + "/alcatel-pixi7/ui/dashboard", result.stdout)
+            self.assertIn("build/package/" + kernel_arch + "/j36-ultra/MVIIFlash.bin", result.stdout)
+            self.assertIn("--check-architecture", result.stdout)
+        # Exercise each real Make recipe's first command. An incompatible
+        # board exits before its loader/UI/diagnostic scripts or output mkdir.
+        guard = self.repo / "build-device.sh"
+        guard.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GUARD_LOG\"\nexit 42\n")
+        log = self.root / "make guard.log"
+        for target in targets:
+            log.unlink(missing_ok=True)
+            result = subprocess.run(["make", "-f", str(REPO / "Makefile"), "ARCHITECTURE=64", target],
+                                    cwd=self.repo, env=dict(os.environ, GUARD_LOG=str(log)), text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(len(log.read_text().splitlines()), 1)
+            self.assertIn("--architecture 64", log.read_text())
+        self.assertFalse((self.repo / "build").exists())
 
     def test_shared_settings_override_legacy_and_keep_explicit_zero(self):
         with patch.dict(os.environ, {"J36_KERNEL_BRANCH": "legacy", "J36_UPDATE_KERNEL": "1",
@@ -135,6 +280,7 @@ class CommonBuildTests(unittest.TestCase):
                 records.append((board, command, options))
                 self.assertEqual(options["env"]["DIAMOND_KERNEL_SOURCE"], report["source_directory"])
                 self.assertEqual(options["env"]["DIAMOND_UPDATE_KERNEL"], "0")
+                self.assertEqual(options["env"]["DIAMOND_ARCHITECTURE"], "32")
                 if board == "j36-ultra":
                     artifacts = args.stage / "artifacts"
                     artifacts.mkdir()
@@ -149,6 +295,8 @@ class CommonBuildTests(unittest.TestCase):
             receipt = json.loads((destination / "kernel-source.json").read_text())
             self.assertEqual(receipt["board"], board)
             self.assertEqual(receipt["commit"], report["commit"])
+            self.assertEqual(receipt["architecture"], 32)
+            self.assertEqual(receipt["kernel_arch"], "arm")
         self.assertEqual(prepares[0][0][0], prepares[1][0][0])
         self.assertNotEqual(prepares[0][0][1], prepares[1][0][1])
         self.assertTrue(records[0][1][1].endswith("device/j36-ultra/build-in-vm.sh"))
@@ -156,6 +304,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertTrue(records[1][1][1].endswith("device/alcatel-9006w/build-diamond.py"))
         self.assertIn("--host", records[1][1])
         self.assertIn("--kernel-source", records[1][1])
+        self.assertEqual(records[1][1][records[1][1].index("--architecture") + 1], "32")
         self.assertNotIn("--mali", records[1][1])
 
     def test_vm_arguments_keep_spaces_literal_and_do_not_forward_mac_paths(self):
@@ -163,13 +312,16 @@ class CommonBuildTests(unittest.TestCase):
         literal = f"file:///source with spaces/kernel.git?literal=$(touch '{marker}')"
         with patch.dict(os.environ, {"J36_UPDATE_KERNEL": "1", "J36_KERNEL_URL": literal,
                                      "J36_WORK_DIR": "/a host-only work path", "SOURCE_DATE_EPOCH": "1234",
-                                     "J36_ARM_SYSROOT": "/a VM-side sysroot with spaces"}):
+                                     "J36_ARM_SYSROOT": "/a VM-side sysroot with spaces",
+                                     "J36_APPS_IMAGE_MODE": "legacy"}):
             args = self.args("j36-ultra", "--kernel-only")
             command = build.vm_worker_command(args, "/a remote run with spaces")
         self.assertEqual(command[command.index("--kernel-url") + 1], literal)
         self.assertIn("--update-kernel", command)
         self.assertIn("SOURCE_DATE_EPOCH=1234", command)
         self.assertIn("J36_ARM_SYSROOT=/a VM-side sysroot with spaces", command)
+        self.assertIn("J36_APPS_IMAGE_MODE=legacy", command)
+        self.assertEqual(command[command.index("--architecture") + 1], "32")
         self.assertEqual(command[command.index("--stage") + 1], "/home/ubuntu/j36-ultra-work")
         self.assertIn("/a remote run with spaces/Diamond/device/common/build.py", command)
         self.assertNotIn("/a host-only work path", command)
@@ -222,6 +374,9 @@ class CommonBuildTests(unittest.TestCase):
                 sums = artifacts / "SHA256SUMS"
                 sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines()
                                         if not line.endswith("  debug-hello")))
+                runtime = artifacts / "sd-root/opt/mixos/bin"
+                runtime.mkdir(parents=True)
+                (runtime / "mixshutdown").symlink_to("/bin/busybox")
             else:
                 self.assertTrue(command[1].endswith("device/j36-ultra/build-update.py"))
                 self.assertEqual(command[2], str(destination))
@@ -262,6 +417,7 @@ class CommonBuildTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
 
         with patch.object(build.platform, "machine", return_value="x86_64"), patch.object(build.shutil, "which", return_value="/mock/multipass"), \
+             patch.object(build.multipass_host, "ensure_vm") as startup, \
              patch.object(build, "source_archive", side_effect=lambda path, unused: path.write_bytes(b"source archive")), \
              patch.object(build.subprocess, "run", side_effect=fake_process):
             for count in range(2):
@@ -269,6 +425,8 @@ class CommonBuildTests(unittest.TestCase):
                 destination.mkdir()
                 build.mac_build(args, destination)
                 build.verify_checksums(destination)
+            self.assertEqual(startup.call_count, 2)
+            startup.assert_called_with(args.vm, args.jobs)
         worker_calls = [call for call in calls if "--worker" in call]
         self.assertEqual(len(worker_calls), 2)
         paths = [next(value for value in call if value.endswith("/device/common/build.py")) for call in worker_calls]
@@ -278,7 +436,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(len([call for call in calls if "rm" in call]), 2)
 
     def test_alcatel_export_binds_capture_source_runtime_and_custom_image(self):
-        args = self.args("alcatel-pixi7", "--output", str(self.repo / "build/package/alcatel-pixi7/custom.img"))
+        args = self.args("alcatel-pixi7", "--output", str(self.repo / "build/package/arm/alcatel-pixi7/custom.img"))
         self.capture(args)
         directory = self.root / "alcatel export"
         report = self.report(args)
@@ -346,6 +504,153 @@ class CommonBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported path"):
             build.safe_extract(payload, destination)
         self.assertFalse((self.root / "escaped").exists())
+
+    def j36_artifacts(self, directory):
+        directory.mkdir(parents=True)
+        for name in (*build.J36_KERNEL_FILES, *build.J36_RELEASE_FILES):
+            (directory / name).write_bytes(name.encode())
+        build.write_checksums(directory)
+        sums = directory / "SHA256SUMS"
+        sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines()
+                                if not line.endswith("  debug-hello")))
+
+    def test_j36_worker_exports_only_leaf_files_with_symlinked_runtime_staging(self):
+        args = self.args("j36-ultra", "--worker")
+        destination = self.root / "worker export"
+        destination.mkdir()
+        report = self.report(args)
+        artifacts = args.stage / "artifacts"
+
+        def compile_worker(command, **options):
+            self.j36_artifacts(artifacts)
+            runtime = artifacts / "sd-root/opt/mixos/bin"
+            runtime.mkdir(parents=True)
+            (runtime / "mixshutdown").symlink_to("/bin/busybox")
+            (runtime / "external").symlink_to(self.root)
+            (artifacts / "old-diagnostic.img").write_bytes(b"keep in work directory")
+
+        with patch.object(build.kernel_source, "prepare", return_value=report), \
+             patch.object(build, "run", side_effect=compile_worker):
+            build.linux_build(args, destination)
+        self.assertEqual({p.name for p in destination.iterdir()},
+                         set(build.J36_KERNEL_FILES + build.J36_RELEASE_FILES) | {"kernel-source.json", "SHA256SUMS"})
+        build.verify_checksums(destination)
+        self.assertTrue((artifacts / "sd-root/opt/mixos/bin/mixshutdown").is_symlink())
+        self.assertEqual((artifacts / "old-diagnostic.img").read_bytes(), b"keep in work directory")
+
+    def test_j36_artifact_inventory_rejects_stale_or_unexpected_entries(self):
+        artifacts = self.root / "artifacts"
+        self.j36_artifacts(artifacts)
+        inventory = artifacts / "SHA256SUMS"
+        good = inventory.read_text()
+        for name, content, reason in (
+            ("parent traversal", good + "a" * 64 + "  ../secret\n", "unexpected"),
+            ("runtime entry", good + "a" * 64 + "  sd-root/bin/mixshutdown\n", "unexpected"),
+            ("duplicate", good + good.splitlines()[0] + "\n", "duplicate"),
+            ("missing boot", "\n".join(line for line in good.splitlines() if not line.endswith("  boot.img")), "incomplete"),
+            ("bad hash", good.replace(build.sha256(artifacts / "boot.img"), "f" * 64), "checksum mismatch"),
+        ):
+            with self.subTest(name=name):
+                inventory.write_text(content)
+                with self.assertRaisesRegex(ValueError, reason):
+                    build.verify_j36_artifacts(artifacts)
+        inventory.write_text(good)
+        build.verify_j36_artifacts(artifacts)
+
+    def test_j36_actual_artifacts_and_published_packages_still_reject_links_and_specials(self):
+        artifacts = self.root / "artifacts"
+        self.j36_artifacts(artifacts)
+        saved = self.root / "saved boot"
+        (artifacts / "boot.img").rename(saved)
+        (artifacts / "boot.img").symlink_to(saved)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            build.verify_j36_artifacts(artifacts)
+        (artifacts / "boot.img").unlink()
+        os.mkfifo(artifacts / "boot.img")
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            build.verify_j36_artifacts(artifacts)
+        (artifacts / "boot.img").unlink()
+        saved.rename(artifacts / "boot.img")
+        (artifacts / "unexpected-link").symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, "link or special"):
+            build.verify_checksums(artifacts)
+        alias = self.root / "artifact alias"
+        alias.symlink_to(artifacts, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "regular directory"):
+            build.verify_j36_artifacts(alias)
+
+    def test_kernel_only_export_ignores_old_release_inventory_but_requires_regular_kernel(self):
+        artifacts = self.root / "artifacts"
+        self.j36_artifacts(artifacts)
+        (artifacts / "SHA256SUMS").write_text("old release inventory is not used\n")
+        self.assertEqual(build.verify_j36_artifacts(artifacts, kernel_only=True), build.J36_KERNEL_FILES)
+        (artifacts / "zImage").unlink()
+        (artifacts / "zImage").symlink_to(artifacts / "boot.img")
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            build.verify_j36_artifacts(artifacts, kernel_only=True)
+
+    def test_build_children_receive_selected_jobs_without_dead_jobserver_descriptors(self):
+        environment = dict(os.environ, MAKEFLAGS=" --jobserver-fds=3,4 -j", MFLAGS="-j",
+                           MAKELEVEL="1", MAKEOVERRIDES="J36_JOBS=16", CARGO_MAKEFLAGS="--jobserver-auth=3,4",
+                           CARGO_BUILD_JOBS="16", J36_JOBS="16", PATH="/tool chain/bin")
+        with patch.object(build.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as child:
+            build.run(["example", "literal path"], env=environment)
+        passed = child.call_args.kwargs["env"]
+        for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "CARGO_MAKEFLAGS"):
+            self.assertNotIn(name, passed)
+        self.assertEqual(passed["CARGO_BUILD_JOBS"], "16")
+        self.assertEqual(passed["J36_JOBS"], "16")
+        self.assertIn("MAKEFLAGS", environment)
+
+    def test_normal_build_prepares_host_tools_and_runtime_but_worker_never_builds_host_tools(self):
+        for board in build.BOARDS:
+            for worker in (False, True):
+                with self.subTest(board=board, worker=worker):
+                    args = self.args(board, *(('--worker',) if worker else ()))
+                    calls = []
+                    with patch.object(build, "parse_args", return_value=args), \
+                         patch.object(build, "capture_files", side_effect=lambda *a, **k: calls.append("capture")), \
+                         patch.object(build.host_tools, "prepare", side_effect=lambda *a: calls.append("tools")), \
+                         patch.object(build, "prepare_alcatel_runtime", side_effect=lambda *a: calls.append("runtime")), \
+                         patch.object(build, "prepare_j36_host", return_value="loader") as loader, \
+                         patch.object(build, "linux_build", side_effect=lambda *a: calls.append("build")), \
+                         patch.object(build, "publish", side_effect=lambda *a: calls.append("publish")), \
+                         patch.object(build, "publish_release", side_effect=lambda *a: calls.append("publish")):
+                        self.assertEqual(build.main(), 0)
+                    self.assertEqual(calls.count("tools"), 0 if worker else 1)
+                    self.assertEqual(calls.count("runtime"), 1 if board == "alcatel-pixi7" else 0)
+                    self.assertEqual(calls[-2:], ["build", "publish"])
+                    self.assertEqual(loader.call_count, 1 if board == "j36-ultra" and not worker else 0)
+                    if board == "alcatel-pixi7":
+                        self.assertEqual(calls[0], "capture")
+                        self.assertLess(calls.index("runtime"), calls.index("build"))
+
+    def test_alcatel_runtime_preparation_preserves_explicit_inputs_and_capture_filename(self):
+        for options, explicit in (((), False), (("--busybox", str(self.root / "custom runtime")), True)):
+            args = self.args("alcatel-pixi7", *options)
+            args.capture.parent.mkdir(parents=True, exist_ok=True)
+            args.capture.write_text(json.dumps({"boot": {"filename": "measured-stock.img"}}))
+            with patch.object(build, "run") as command:
+                build.prepare_alcatel_runtime(args)
+            argv = list(map(str, command.call_args.args[0]))
+            self.assertEqual(argv[argv.index("--stock-boot") + 1], str(args.capture.parent / "measured-stock.img"))
+            self.assertEqual(argv[argv.index("--output") + 1], str(args.busybox))
+            self.assertEqual("--check-existing" in argv, explicit)
+        args = self.args("alcatel-pixi7", "--kernel-only")
+        with patch.object(build, "run") as command:
+            build.prepare_alcatel_runtime(args)
+        command.assert_not_called()
+
+    def test_failed_runtime_preparation_never_builds_or_publishes_board(self):
+        args = self.args("alcatel-pixi7")
+        with patch.object(build, "parse_args", return_value=args), \
+             patch.object(build, "capture_files"), patch.object(build.host_tools, "prepare"), \
+             patch.object(build, "prepare_alcatel_runtime", side_effect=ValueError("runtime was preserved")), \
+             patch.object(build, "linux_build") as compile_board, patch.object(build, "publish_release") as publish, \
+             redirect_stderr(io.StringIO()):
+            self.assertEqual(build.main(), 1)
+        compile_board.assert_not_called()
+        publish.assert_not_called()
 
 
 if __name__ == "__main__":

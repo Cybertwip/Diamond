@@ -154,7 +154,7 @@ func (f *Firehose) unexpectedSahara(ctx context.Context, command, length uint32)
 		status := binary.LittleEndian.Uint32(packet[12:16])
 		detail = fmt.Sprintf("; END_OF_IMAGE image=%d status=0x%02x (%s)", imageID, status, saharaStatus(status))
 	}
-	return fmt.Errorf("target returned Sahara packet 0x%x (length %d)%s while awaiting Firehose; programmer startup is not confirmed; restart the target into fresh EDL and use -programmer first", command, length, detail)
+	return fmt.Errorf("target returned Sahara packet 0x%x (length %d)%s while awaiting Firehose; programmer startup is not confirmed; restart the target into fresh EDL before uploading its matching programmer", command, length, detail)
 }
 
 func (f *Firehose) parseDocument(doc []byte) (*firehoseResponse, error) {

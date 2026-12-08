@@ -44,7 +44,7 @@ static ARM32 executable:
 
 ```sh
 python3 device/alcatel-9006w/build-diamond-ui.py --prepare-toolchain \
-  --output build/package/alcatel-pixi7/dashboard
+  --output build/package/arm/alcatel-pixi7/dashboard
 ```
 
 The underlying Cargo command is:

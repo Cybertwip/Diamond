@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"powerengine/deployment/internal/qdl"
+	"strings"
+	"time"
+	"unicode/utf16"
+)
+
+type boardQualcommSession interface {
+	Read(context.Context, uint32, uint64, uint64, uint64, io.Writer) error
+	Execute(context.Context, *qdl.Plan) error
+}
+type boardPrefixedTransport struct {
+	qdl.Transport
+	prefix []byte
+	ended  bool
+}
+
+func (p *boardPrefixedTransport) Read(ctx context.Context, out []byte) (int, error) {
+	if len(p.prefix) > 0 {
+		n := copy(out, p.prefix)
+		p.prefix = p.prefix[n:]
+		p.ended = false
+		return n, nil
+	}
+	n, err := p.Transport.Read(ctx, out)
+	p.ended = false
+	if boundary, ok := p.Transport.(qdl.TransferBoundary); ok {
+		p.ended = boundary.LastReadEndedTransfer()
+	}
+	return n, err
+}
+func (p *boardPrefixedTransport) LastReadEndedTransfer() bool { return p.ended }
+
+func executeBoardQualcomm(ctx context.Context, p *boardFlashPlan, device qdl.DeviceInfo, out io.Writer) error {
+	transport, err := qdl.OpenSelectedDevice(ctx, device)
+	if err != nil {
+		return err
+	}
+	defer transport.Close()
+	session, err := initializeBoardQualcomm(ctx, transport, p.programmer, p.release.Loader.ReadMode, out, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	return verifyAndWriteBoardQualcomm(ctx, p, session, out)
+}
+func initializeBoardQualcomm(ctx context.Context, t qdl.Transport, programmer, readMode string, out io.Writer, probeTimeout time.Duration) (*qdl.Firehose, error) {
+	// Only an observed Sahara HELLO selects upload. A quiet resident session
+	// still needs a Configure ACK before any read/write; silence is not proof.
+	probe, cancel := context.WithTimeout(ctx, probeTimeout)
+	var prefix []byte
+	for len(prefix) < 8 {
+		buffer := make([]byte, 8-len(prefix))
+		n, err := t.Read(probe, buffer)
+		if n < 0 || n > len(buffer) {
+			cancel()
+			return nil, errors.New("invalid transport read length")
+		}
+		if n > 0 {
+			prefix = append(prefix, buffer[:n]...)
+		}
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				break
+			}
+			cancel()
+			return nil, err
+		}
+		if n == 0 {
+			select {
+			case <-probe.Done():
+				cancel()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				goto probed
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+probed:
+	cancel()
+	transport := &boardPrefixedTransport{Transport: t, prefix: prefix}
+	if len(prefix) > 0 && prefix[0] != '<' && prefix[0] != 0x00 && prefix[0] != '\r' && prefix[0] != '\n' && prefix[0] != ' ' {
+		if len(prefix) < 8 || binary.LittleEndian.Uint32(prefix[:4]) != 1 || binary.LittleEndian.Uint32(prefix[4:8]) != 48 {
+			return nil, errors.New("target is not a fresh Sahara HELLO or responding Firehose session; manually re-enter EDL")
+		}
+		fmt.Fprintln(out, "Uploading the matching Alcatel programmer...")
+		if err := qdl.UploadProgrammer(ctx, transport, programmer, qdl.SaharaOptions{Timeout: 30 * time.Second, AllowDonePending: true}); err != nil {
+			return nil, fmt.Errorf("Sahara: %w; no reset was requested", err)
+		}
+	}
+	firehose := qdl.NewFirehose(transport, qdl.FirehoseOptions{MemoryName: "emmc", MaxPayloadSize: 8192, ReadMode: readMode, Timeout: 30 * time.Second})
+	if err := firehose.Configure(ctx); err != nil {
+		return nil, fmt.Errorf("programmer startup was not confirmed: %w; manually re-enter EDL if needed", err)
+	}
+	return firehose, nil
+}
+func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session boardQualcommSession, out io.Writer) error {
+	var evidence [2]boardGPTEvidence
+	for index, record := range []boardGPTRecord{p.release.Layout.Primary, p.release.Layout.Backup} {
+		var data bytes.Buffer
+		if err := session.Read(ctx, 0, record.StartSector, record.NumSectors, 512, &data); err != nil {
+			return fmt.Errorf("read captured GPT before flash: %w; no image write was requested", err)
+		}
+		if uint64(data.Len()) != record.NumSectors*512 {
+			return errors.New("live GPT read length differs; no image write was requested")
+		}
+		digest := sha256.Sum256(data.Bytes())
+		if hex.EncodeToString(digest[:]) != record.SHA256 {
+			return errors.New("connected device GPT differs from this package's capture; no image write was requested")
+		}
+		headerLBA := uint64(1)
+		if index == 1 {
+			headerLBA = p.release.Layout.DiskSectors - 1
+		}
+		var err error
+		evidence[index], err = validateBoardGPT(data.Bytes(), record, headerLBA, p.release, p.selected)
+		if err != nil {
+			return fmt.Errorf("live GPT validation: %w; no image write was requested", err)
+		}
+	}
+	if evidence[0] != evidence[1] {
+		return errors.New("live primary and backup GPT disagree; no image write was requested")
+	}
+	if err := p.revalidate(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Verified captured GPT and %s partition. Writing %d bytes...\n", p.selected.Partition, p.bytes)
+	if err := session.Execute(ctx, p.qualcomm); err != nil {
+		return fmt.Errorf("flash stopped: %w; no reset was requested", err)
+	}
+	hash := sha256.New()
+	if err := session.Read(ctx, 0, p.selected.StartSector, p.bytes/512, 512, hash); err != nil {
+		return fmt.Errorf("image was written but readback could not be verified: %w; no reset was requested", err)
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != p.imageHash {
+		return errors.New("image readback does not match; no reset was requested")
+	}
+	return nil
+}
+
+type boardGPTEvidence struct {
+	DiskGUID, ArrayHash     string
+	FirstUsable, LastUsable uint64
+}
+
+func validateBoardGPT(data []byte, record boardGPTRecord, headerLBA uint64, release boardRelease, image boardImageRecord) (boardGPTEvidence, error) {
+	fail := func(message string) (boardGPTEvidence, error) { return boardGPTEvidence{}, errors.New(message) }
+	if headerLBA < record.StartSector || headerLBA-record.StartSector >= record.NumSectors {
+		return fail("GPT record does not cover its header")
+	}
+	offset := (headerLBA - record.StartSector) * 512
+	if offset+512 > uint64(len(data)) {
+		return fail("GPT header is truncated")
+	}
+	header := data[offset : offset+512]
+	if string(header[:8]) != "EFI PART" || binary.LittleEndian.Uint32(header[8:12]) != 0x00010000 {
+		return fail("unsupported GPT header")
+	}
+	size := binary.LittleEndian.Uint32(header[12:16])
+	if size < 92 || size > 512 {
+		return fail("invalid GPT header size")
+	}
+	copyHeader := append([]byte(nil), header[:size]...)
+	expectedCRC := binary.LittleEndian.Uint32(copyHeader[16:20])
+	clear(copyHeader[16:20])
+	if crc32.ChecksumIEEE(copyHeader) != expectedCRC {
+		return fail("GPT header CRC mismatch")
+	}
+	current, alternate := binary.LittleEndian.Uint64(header[24:32]), binary.LittleEndian.Uint64(header[32:40])
+	expectedAlternate := release.Layout.DiskSectors - 1
+	if headerLBA != 1 {
+		expectedAlternate = 1
+	}
+	if current != headerLBA || alternate != expectedAlternate {
+		return fail("GPT disk/header addresses disagree")
+	}
+	first, last := binary.LittleEndian.Uint64(header[40:48]), binary.LittleEndian.Uint64(header[48:56])
+	if first < 2 || first > last || last >= release.Layout.DiskSectors-1 {
+		return fail("invalid GPT usable interval")
+	}
+	guid := fmt.Sprintf("%08x-%04x-%04x-%x-%x", binary.LittleEndian.Uint32(header[56:60]), binary.LittleEndian.Uint16(header[60:62]), binary.LittleEndian.Uint16(header[62:64]), header[64:66], header[66:72])
+	if guid != strings.ToLower(release.Layout.DiskGUID) {
+		return fail("GPT disk GUID differs from package")
+	}
+	entriesLBA := binary.LittleEndian.Uint64(header[72:80])
+	count := uint64(binary.LittleEndian.Uint32(header[80:84]))
+	entrySize := uint64(binary.LittleEndian.Uint32(header[84:88]))
+	if count == 0 || entrySize < 128 || entrySize > 1024 || entrySize%8 != 0 || count > boardGPTLimit/entrySize || entriesLBA < record.StartSector {
+		return fail("invalid GPT partition array bounds")
+	}
+	if entriesLBA-record.StartSector > uint64(len(data))/512 {
+		return fail("GPT partition array is outside captured bytes")
+	}
+	entriesOffset := (entriesLBA - record.StartSector) * 512
+	length := count * entrySize
+	if entriesOffset > uint64(len(data)) || length > uint64(len(data))-entriesOffset {
+		return fail("GPT partition array is outside captured bytes")
+	}
+	entries := data[entriesOffset : entriesOffset+length]
+	if crc32.ChecksumIEEE(entries) != binary.LittleEndian.Uint32(header[88:92]) {
+		return fail("GPT partition array CRC mismatch")
+	}
+	matches := 0
+	for index := uint64(0); index < count; index++ {
+		entry := entries[index*entrySize : (index+1)*entrySize]
+		if bytes.Equal(entry[:16], make([]byte, 16)) {
+			continue
+		}
+		var words []uint16
+		for pos := 56; pos < 128; pos += 2 {
+			word := binary.LittleEndian.Uint16(entry[pos : pos+2])
+			if word == 0 {
+				break
+			}
+			words = append(words, word)
+		}
+		if string(utf16.Decode(words)) != image.Partition {
+			continue
+		}
+		start, end := binary.LittleEndian.Uint64(entry[32:40]), binary.LittleEndian.Uint64(entry[40:48])
+		if start < first || end > last || end < start || start != image.StartSector || end-start+1 != image.PartitionSectors {
+			return fail("selected partition differs from package bounds")
+		}
+		matches++
+	}
+	if matches != 1 {
+		return fail("selected partition is missing or ambiguous in GPT")
+	}
+	arrayHash := sha256.Sum256(entries)
+	return boardGPTEvidence{guid, hex.EncodeToString(arrayHash[:]), first, last}, nil
+}

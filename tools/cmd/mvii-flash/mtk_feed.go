@@ -519,7 +519,7 @@ func flashMTKScatterSegment(cfg config, payload mtkFeedPayloadImage, item mtkSca
 }
 
 func startMTKFeedPayloadSession(cfg config, payload mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error) {
-	client, err := connectMTKSerialForFeedWithOptions(cfg.device, cfg.mtkFeedReuse)
+	client, err := connectMTKSerialForFeedWithPolicy(cfg.device, cfg.mtkFeedReuse, cfg.mtkFeedNoReset)
 	if err != nil {
 		return nil, mtkFeedHello{}, func() {}, err
 	}
@@ -1592,9 +1592,14 @@ func connectMTKSerialForFeedReadOnly(device string) (*mtkSerialClient, error) {
 }
 
 func connectMTKSerialForFeedWithOptions(device string, reuseFeedPayload bool) (*mtkSerialClient, error) {
+	return connectMTKSerialForFeedWithPolicy(device, reuseFeedPayload, false)
+}
+
+func connectMTKSerialForFeedWithPolicy(device string, reuseFeedPayload, noReset bool) (*mtkSerialClient, error) {
 	client, err := connectMTKSerialWithOptions(device, mtkSerialConnectOptions{
 		recoverFeedPayload: !reuseFeedPayload,
 		reuseFeedPayload:   reuseFeedPayload,
+		noReset:            noReset,
 	})
 	if err != nil {
 		return nil, err
@@ -1609,7 +1614,7 @@ func connectMTKSerialForFeedWithOptions(device string, reuseFeedPayload bool) (*
 	if client.isBROM {
 		return client, nil
 	}
-	if envFlag("MVII_MTK_FEED_NO_PRELOADER_BROM_RESET") {
+	if noReset || envFlag("MVII_MTK_FEED_NO_PRELOADER_BROM_RESET") {
 		err := client.requireBROMForMTKFeed()
 		_ = client.port.Close()
 		return nil, err
@@ -2073,6 +2078,11 @@ func feedDefaultMVIIBundleMTKSerial(cfg config) error {
 }
 
 func applyDefaultMTKFeedReboot(cfg *config, image string) string {
+	if cfg != nil && cfg.mtkFeedNoReset {
+		cfg.mtkFeedReboot = false
+		cfg.mtkFeedRebootSet = true
+		return ""
+	}
 	if cfg == nil || cfg.mtkFeedRebootSet || cfg.mtkFeedReboot {
 		return ""
 	}
@@ -2486,6 +2496,9 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 	var stopInterruptReset func()
 	seq := uint32(1)
 	connectCfg := cfg
+	if connectCfg.mtkFeedNoReset {
+		connectCfg.mtkFeedReuse = true
+	}
 	closeSession := func() {
 		if client != nil {
 			stopInterruptReset()
@@ -2563,7 +2576,7 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			// Reuse requires a fresh, matching HELLO response, so a partial frame
 			// or an old DATA acknowledgement cannot be mistaken for recovery.
 			// If this fails, fall back to a clean payload on the next attempt.
-			connectCfg.mtkFeedReuse = attempt == 1
+			connectCfg.mtkFeedReuse = cfg.mtkFeedNoReset || attempt == 1
 			if errors.Is(sessErr, errMTKBROMRecovery) {
 				break
 			}
@@ -2642,7 +2655,7 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 		mtkFeedFlagBootStatus | mtkFeedFlagEnableBoot1)
 	if final {
 		flags |= extraFlags & mtkFeedFlagEnableBoot1
-		if cfg.mtkFeedReboot {
+		if cfg.mtkFeedReboot && !cfg.mtkFeedNoReset {
 			flags |= mtkFeedFlagRebootAfterFlash
 			if isLegacyJ36LKSlotImagePath(cfg, source.Name()) {
 				flags |= mtkFeedFlagBootStatus
@@ -2679,7 +2692,7 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 	}
 	*nextSeq = seq + 1
 
-	if final && cfg.mtkFeedReboot {
+	if final && cfg.mtkFeedReboot && !cfg.mtkFeedNoReset {
 		fmt.Println("Watchdog reset armed; the board reboots into the flashed image now.")
 		if isLegacyJ36LKSlotImagePath(cfg, source.Name()) {
 			fmt.Println("Watch the panel: the MVII LK drives the display, then hands back to BROM on its own.")
@@ -2690,7 +2703,7 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 }
 
 func bootPreloaderAfterMTKFeed(cfg config) (string, error) {
-	if !cfg.mtkFeedReboot || !cfg.mtkFeedBootPreloader {
+	if cfg.mtkFeedNoReset || !cfg.mtkFeedReboot || !cfg.mtkFeedBootPreloader {
 		return "", nil
 	}
 	if strings.TrimSpace(cfg.preloader) == "" {
@@ -2711,7 +2724,7 @@ func bootPreloaderAfterMTKFeed(cfg config) (string, error) {
 }
 
 func followMTKFeedBoot(cfg config) error {
-	if !cfg.mtkFeedFollowBoot {
+	if cfg.mtkFeedNoReset || !cfg.mtkFeedFollowBoot {
 		return nil
 	}
 	timeout, err := parseMTKFeedFollowTimeout(cfg.mtkFeedFollowTimeout)
@@ -3765,6 +3778,9 @@ func (c *mtkSerialClient) probeMTKFeedPayloadQuick() (mtkFeedHello, bool, error)
 }
 
 func (c *mtkSerialClient) requestMTKFeedPayloadResetQuick() (bool, error) {
+	if c.feedNoReset {
+		return false, errors.New("automatic payload reset is disabled; power-cycle the board manually if recovery is needed")
+	}
 	hello, recovered, err := c.probeMTKFeedPayloadQuick()
 	if !recovered {
 		return false, err
@@ -3782,6 +3798,9 @@ func (c *mtkSerialClient) requestMTKFeedPayloadReboot(seq uint32) error {
 }
 
 func (c *mtkSerialClient) requestMTKFeedPayloadRebootWithReason(seq uint32, reason string) error {
+	if c.feedNoReset {
+		return errors.New("automatic payload reset is disabled; power-cycle the board manually when ready")
+	}
 	if err := c.writeMTKFeedFrame(mtkFeedFrameReboot, seq, []byte(reason)); err != nil {
 		return err
 	}
@@ -3820,6 +3839,9 @@ func (c *mtkSerialClient) requestMTKFeedPayloadRebootWithReason(seq uint32, reas
 }
 
 func (c *mtkSerialClient) writeMTKFeedFrameTimeout(frameType uint16, seq uint32, payload []byte, timeout time.Duration) error {
+	if err := c.checkMTKFeedResetPolicy(frameType, payload); err != nil {
+		return err
+	}
 	if c.writeMu.TryLock() {
 		defer c.writeMu.Unlock()
 	}
@@ -3834,14 +3856,7 @@ func installMTKFeedInterruptReset(client *mtkSerialClient) func() {
 		select {
 		case <-sigCh:
 			fmt.Println()
-			fmt.Println("Interrupt received; requesting MVIIFlash payload reset to BROM before exit.")
-			if client != nil && client.port != nil {
-				if err := client.writeMTKFeedFrameTimeout(mtkFeedFrameReboot, 0x7ffffffe, []byte("host interrupted"), 750*time.Millisecond); err != nil {
-					fmt.Printf("Warning: could not send MVIIFlash reset frame: %v\n", err)
-				}
-				time.Sleep(300 * time.Millisecond)
-				_ = client.port.Close()
-			}
+			closeMTKFeedOnInterrupt(client)
 			os.Exit(130)
 		case <-done:
 		}
@@ -3849,6 +3864,27 @@ func installMTKFeedInterruptReset(client *mtkSerialClient) func() {
 	return func() {
 		signal.Stop(sigCh)
 		close(done)
+	}
+}
+
+// The board CLI leaves all reset decisions to the user, including after an
+// interrupted write. Keep this separate from signal delivery for transcript
+// tests: the only allowed transport action in no-reset mode is Close.
+func closeMTKFeedOnInterrupt(client *mtkSerialClient) {
+	if client != nil && client.feedNoReset {
+		fmt.Println("Flash interrupted; no device reset was requested. The image may be incomplete; retry before powering on.")
+		if client.port != nil {
+			_ = client.port.Close()
+		}
+		return
+	}
+	fmt.Println("Interrupt received; requesting MVIIFlash payload reset to BROM before exit.")
+	if client != nil && client.port != nil {
+		if err := client.writeMTKFeedFrameTimeout(mtkFeedFrameReboot, 0x7ffffffe, []byte("host interrupted"), 750*time.Millisecond); err != nil {
+			fmt.Printf("Warning: could not send MVIIFlash reset frame: %v\n", err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		_ = client.port.Close()
 	}
 }
 
@@ -4386,7 +4422,26 @@ func (c *mtkSerialClient) waitMTKFeedReadDataAt(seq uint32, label string, wantOf
 }
 
 func (c *mtkSerialClient) writeMTKFeedFrame(frameType uint16, seq uint32, payload []byte) error {
+	if err := c.checkMTKFeedResetPolicy(frameType, payload); err != nil {
+		return err
+	}
 	return c.writeRaw(encodeMTKFeedFrame(frameType, seq, payload))
+}
+
+func (c *mtkSerialClient) checkMTKFeedResetPolicy(frameType uint16, payload []byte) error {
+	if !c.feedNoReset {
+		return nil
+	}
+	if frameType == mtkFeedFrameReboot {
+		return errors.New("automatic payload reset is disabled")
+	}
+	if frameType == mtkFeedFrameStart && len(payload) >= 40 {
+		flags := binary.LittleEndian.Uint32(payload[36:40])
+		if flags&(mtkFeedFlagBootAfterFlash|mtkFeedFlagRebootAfterFlash) != 0 {
+			return errors.New("automatic boot/reset flags are disabled")
+		}
+	}
+	return nil
 }
 
 func encodeMTKFeedFrame(frameType uint16, seq uint32, payload []byte) []byte {

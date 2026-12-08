@@ -488,26 +488,35 @@ def main() -> int:
     p.add_argument("--busybox", type=Path, default=env_path("ALCATEL_BUSYBOX"), help="Build the diagnostic ramdisk from a matching static BusyBox (default INPUT_DIR/busybox)")
     p.add_argument("--runtime", choices=("diagnostic", "diamond"), default="diagnostic", help="Select the packaged userspace; make alcatel-pixi7 selects diamond")
     p.add_argument("--dashboard", type=Path, default=env_path("ALCATEL_DASHBOARD"), help="Static ARM32 Diamond dashboard compiled with the alcatel-9006w feature")
+    p.add_argument("--apps-config", type=Path, help="Read-only Alcatel apps mount contract generated with the matching apps image")
     p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
     p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static mixos-target instead of cross-building; must match the kernel architecture")
     p.add_argument("--go", default=os.environ.get("GO", "go"), help="Go compiler for --with-target-tools; no module downloads are needed")
     p.add_argument("--dt-image", type=Path, default=env_path("ALCATEL_DT_IMAGE"), help="Matching QCDT or raw .dtb; captured stock QCDT is reused with its stock kernel")
     p.add_argument("--partition-size", type=lambda x: int(x, 0), default=os.environ.get("ALCATEL_PARTITION_SIZE"), help="Verified boot partition byte capacity; defaults to validated capture.json")
     p.add_argument("--cmdline", help="Complete cmdline override; default preserves stock command line")
-    p.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-pixi7/boot.img")
+    p.add_argument("--output", type=Path,
+                   help="Default: build/package/<validated kernel arch>/alcatel-pixi7/boot.img")
     p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w")
     args = p.parse_args()
     if args.jobs < 1:
         p.error("--jobs must be positive")
     try:
+        if args.apps_config is not None:
+            if args.runtime != "diamond":
+                raise ValueError("--apps-config requires the Diamond runtime")
+            from apps import validate_config
+            validate_config(args.apps_config.read_bytes())
         stock, stock_meta, capture = prepare_inputs(args)
+        if args.output is None:
+            args.output = REPO / "build/package" / args.arch / "alcatel-pixi7/boot.img"
         if not args.cross_compile:
             args.cross_compile = "aarch64-linux-gnu-" if args.arch == "arm64" else "arm-linux-gnueabi-"
         stage = args.stage
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
         inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
                                     args.kernel_source, args.kernel_build_manifest, getattr(args, "source_config", None),
-                                    args.target_helper, args.dashboard, HERE, HERE / "runtime/init",
+                                    args.target_helper, args.dashboard, args.apps_config, HERE, HERE / "runtime/init",
                                     HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture,
                                     args.capture.parent if args.capture else None) if path is not None]
         package_outputs = [] if args.kernel_only else [args.output, metadata_path]
@@ -517,7 +526,7 @@ def main() -> int:
                 package_outputs.append(stage / "mixos-target")
         preflight_build_outputs(stage, inputs, bool(args.kernel_source),
                                 package_outputs)
-        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard):
+        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard, args.apps_config):
             if not args.kernel_only and path is not None and not path.is_file():
                 raise ValueError(f"input is not a regular file: {path}")
         stage.mkdir(parents=True, exist_ok=True)
@@ -569,6 +578,8 @@ def main() -> int:
                 runtime_command += ["--target-helper", str(args.target_helper)]
             if args.dashboard:
                 runtime_command += ["--dashboard", str(args.dashboard)]
+            if args.apps_config:
+                runtime_command += ["--apps-config", str(args.apps_config)]
             run(runtime_command)
         check_output_paths([args.output, metadata_path], inputs + [kernel, args.ramdisk] + ([args.dt_image] if args.dt_image else []))
         command_line = args.cmdline
@@ -600,6 +611,8 @@ def main() -> int:
                            "diamond_ui_included": bool(args.dashboard) if args.busybox else None,
                            "dashboard_sha256": hashlib.sha256(args.dashboard.read_bytes()).hexdigest() if args.dashboard else None,
                            "dashboard_path": "/opt/mixos/bin/dashboard" if args.dashboard else None,
+                           "apps_mount_config_sha256": hashlib.sha256(args.apps_config.read_bytes()).hexdigest() if args.apps_config else None,
+                           "apps_mount_mode": "ro,noload,nodev,nosuid" if args.apps_config else None,
                            "settings_storage": "ram" if args.dashboard else None,
                            "hardware_boot_tested": False,
                            "usb_console_hardware_tested": False, "edl_restart_hardware_tested": False}

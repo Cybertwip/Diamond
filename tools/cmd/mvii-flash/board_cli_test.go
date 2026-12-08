@@ -1,0 +1,359 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"powerengine/deployment/internal/qdl"
+	"strings"
+	"testing"
+)
+
+func boardTestHash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
+func boardTestBoot() []byte {
+	data := make([]byte, 6144)
+	copy(data, "ANDROID!")
+	binary.LittleEndian.PutUint32(data[8:12], 512)
+	binary.LittleEndian.PutUint32(data[16:20], 512)
+	binary.LittleEndian.PutUint32(data[36:40], 2048)
+	return data
+}
+func boardTestApps() []byte {
+	data := make([]byte, 1024*1024)
+	binary.LittleEndian.PutUint32(data[1028:1032], 256)
+	binary.LittleEndian.PutUint32(data[1048:1052], 2)
+	binary.LittleEndian.PutUint16(data[1080:1082], 0xef53)
+	copy(data[1144:1160], "MIXOS_APPS")
+	return data
+}
+
+type boardFixture struct {
+	root, dir       string
+	release         boardRelease
+	files           map[string][]byte
+	primary, backup []byte
+}
+
+func newBoardFixture(t *testing.T, board string) *boardFixture {
+	t.Helper()
+	f := &boardFixture{root: t.TempDir(), files: map[string][]byte{"boot.img": boardTestBoot(), "mixos-apps.img": boardTestApps()}}
+	f.dir = filepath.Join(f.root, "build/package/arm", board)
+	if err := os.MkdirAll(f.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	full := false
+	f.release = boardRelease{Schema: "diamond.flash-package.v1", Board: board, Architecture: 32, KernelArch: "arm", KernelOnly: &full, Images: map[string]boardImageRecord{}}
+	f.release.Kernel.URL = "https://example.invalid/linux.git"
+	f.release.Kernel.Branch = "test"
+	f.release.Kernel.Commit = strings.Repeat("a", 40)
+	f.release.Kernel.Version = "6.12.test"
+	bootStart, bootSize, appsStart, appsSize := j36UltraScatterBootImageOffset/512, j36UltraScatterBootImageSize/512, j36AppsStart/512, j36AppsSize/512
+	bootName, appsName := "BOOTIMG", "ANDROID"
+	if board == "j36-ultra" {
+		f.release.Loader.Filename = "MVIIFlash.bin"
+		f.release.Loader.Kind = "mvii-feed"
+		f.files["MVIIFlash.bin"] = []byte("synthetic protocol-test payload; never executed")
+	} else {
+		bootStart, bootSize, appsStart, appsSize = 64, 128, 256, 4096
+		bootName, appsName = "boot", "system"
+		f.release.Loader.Filename = "prog_firehose.mbn"
+		f.release.Loader.Kind = "firehose"
+		f.release.Loader.ReadMode = "direct"
+		loader, err := os.ReadFile("../../../device/alcatel-9006w/firehose/prog_firehose.mbn")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.files["prog_firehose.mbn"] = loader
+		f.release.Layout.DiskSectors = 8192
+		f.release.Layout.DiskGUID = "12345678-1234-5678-0102-030405060708"
+	}
+	for action, item := range map[string]struct {
+		name, partition string
+		start, size     uint64
+	}{"diamond": {"boot.img", bootName, bootStart, bootSize}, "apps": {"mixos-apps.img", appsName, appsStart, appsSize}} {
+		f.release.Images[action] = boardImageRecord{Filename: item.name, SHA256: boardTestHash(f.files[item.name]), SizeBytes: uint64(len(f.files[item.name])), Partition: item.partition, StartSector: item.start, PartitionSectors: item.size, SectorSize: 512}
+	}
+	f.release.Loader.SHA256 = boardTestHash(f.files[f.release.Loader.Filename])
+	if board == "alcatel-pixi7" {
+		f.primary, f.backup = boardTestGPT(t, f.release)
+		f.release.Layout.Primary = boardGPTRecord{0, uint64(len(f.primary) / 512), boardTestHash(f.primary)}
+		f.release.Layout.Backup = boardGPTRecord{f.release.Layout.DiskSectors - uint64(len(f.backup)/512), uint64(len(f.backup) / 512), boardTestHash(f.backup)}
+	}
+	f.write(t)
+	return f
+}
+func (f *boardFixture) write(t *testing.T) {
+	t.Helper()
+	manifest, err := json.MarshalIndent(f.release, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.files["release.json"] = manifest
+	var inventory strings.Builder
+	for name, data := range f.files {
+		if err := os.WriteFile(filepath.Join(f.dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&inventory, "%s  %s\n", boardTestHash(data), name)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "SHA256SUMS"), []byte(inventory.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func (f *boardFixture) options(action string) boardOptions {
+	return boardOptions{board: f.release.Board, action: action, device: "auto"}
+}
+
+func TestBoardCLIOnlyKnownMinimalCommands(t *testing.T) {
+	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
+		if _, err := parseBoardOptions(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"-backend", "qdl"}, {"qdl", "read"}, {"run", "payload.bin"}, {"j36-ultra", "diamond", "--raw-offset", "0"}, {"j36-ultra", "diamond", "--reboot"}, {"j36-ultra", "diamond", "--yes"}, {"j36-ultra", "diamond", "--debug"}, {"j36-ultra", "diamond", "--dry-run=false"}, {"j36-ultra", "apps", "--device", "auto", "--device", "other"}, {"other", "diamond"}, {"list", "--package", "."}} {
+		if _, err := parseBoardOptions(args); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+func TestBoardDryRunAllImagesNeverAccessesDevice(t *testing.T) {
+	for _, board := range []string{"j36-ultra", "alcatel-pixi7"} {
+		f := newBoardFixture(t, board)
+		for _, action := range []string{"diamond", "apps"} {
+			o := f.options(action)
+			o.dryRun = true
+			var out bytes.Buffer
+			svc := boardServices{listMTK: func() ([]boardMTKDevice, error) { t.Fatal("dry run enumerated MTK"); return nil, nil }, listQDL: func(context.Context) ([]qdl.DeviceInfo, error) { t.Fatal("dry run enumerated USB"); return nil, nil }}
+			if err := executeBoardCommand(context.Background(), f.root, o, strings.NewReader(""), &out, svc); err != nil {
+				t.Fatal(board, action, err)
+			}
+			if !strings.Contains(out.String(), "Dry run passed") {
+				t.Fatal(out.String())
+			}
+		}
+	}
+}
+func TestBoardManifestRejectsWrongBoardArchGeometryAndLoaders(t *testing.T) {
+	mutations := []func(*boardRelease){func(r *boardRelease) { r.Board = "alcatel-pixi7" }, func(r *boardRelease) { r.Architecture = 64 }, func(r *boardRelease) { r.KernelArch = "arm64" }, func(r *boardRelease) { v := true; r.KernelOnly = &v }, func(r *boardRelease) { r.KernelOnly = nil }, func(r *boardRelease) { v := r.Images["diamond"]; v.StartSector++; r.Images["diamond"] = v }, func(r *boardRelease) { v := r.Images["apps"]; v.PartitionSectors++; r.Images["apps"] = v }, func(r *boardRelease) { v := r.Images["diamond"]; v.Filename = "../boot.img"; r.Images["diamond"] = v }, func(r *boardRelease) { r.Loader.Kind = "firehose" }, func(r *boardRelease) { delete(r.Images, "apps") }}
+	for index, mutate := range mutations {
+		f := newBoardFixture(t, "j36-ultra")
+		mutate(&f.release)
+		f.write(t)
+		if _, err := prepareBoardFlash(f.root, f.options("diamond")); err == nil {
+			t.Fatalf("accepted mutation %d", index)
+		}
+	}
+	f := newBoardFixture(t, "alcatel-pixi7")
+	f.release.Loader.SHA256 = strings.Repeat("0", 64)
+	f.write(t)
+	if _, err := prepareBoardFlash(f.root, f.options("diamond")); err == nil {
+		t.Fatal("wrong OEM accepted")
+	}
+}
+func TestBoardRejectsChangedSymlinkOrInvalidImages(t *testing.T) {
+	for _, kind := range []string{"hash", "symlink", "boot-header", "apps-size", "apps-label", "inventory-duplicate"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newBoardFixture(t, "j36-ultra")
+			action := "diamond"
+			switch kind {
+			case "hash":
+				if err := os.WriteFile(filepath.Join(f.dir, "boot.img"), []byte("different"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Rename(filepath.Join(f.dir, "boot.img"), filepath.Join(f.dir, "elsewhere.img")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("elsewhere.img", filepath.Join(f.dir, "boot.img")); err != nil {
+					t.Fatal(err)
+				}
+			case "boot-header":
+				f.files["boot.img"][0] = 'X'
+				image := f.release.Images[action]
+				image.SHA256 = boardTestHash(f.files[image.Filename])
+				f.release.Images[action] = image
+				f.write(t)
+			case "apps-size":
+				action = "apps"
+				binary.LittleEndian.PutUint32(f.files["mixos-apps.img"][1028:1032], 255)
+				image := f.release.Images[action]
+				image.SHA256 = boardTestHash(f.files[image.Filename])
+				f.release.Images[action] = image
+				f.write(t)
+			case "apps-label":
+				action = "apps"
+				f.files["mixos-apps.img"][1144] = 'X'
+				image := f.release.Images[action]
+				image.SHA256 = boardTestHash(f.files[image.Filename])
+				f.release.Images[action] = image
+				f.write(t)
+			case "inventory-duplicate":
+				p := filepath.Join(f.dir, "SHA256SUMS")
+				data, _ := os.ReadFile(p)
+				data = append(data, []byte(fmt.Sprintf("%s  boot.img\n", f.release.Images[action].SHA256))...)
+				if err := os.WriteFile(p, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := prepareBoardFlash(f.root, f.options(action)); err == nil {
+				t.Fatal("invalid package accepted")
+			}
+		})
+	}
+}
+func TestBoardSnapshotPinsConfirmedBytesAcrossBuildPublication(t *testing.T) {
+	f := newBoardFixture(t, "j36-ultra")
+	p, err := prepareBoardFlash(f.root, f.options("diamond"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, cleanup, err := p.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	previous := f.dir + "-previous"
+	if err := os.Rename(f.dir, previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "boot.img"), []byte("new package"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, _, err := hashBoardFile(snapshot.image, j36UltraScatterBootImageSize)
+	if err != nil || digest != p.imageHash {
+		t.Fatal(digest, err)
+	}
+	if err := snapshot.revalidate(); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestBoardSnapshotRejectsMutationAfterConfirmation(t *testing.T) {
+	f := newBoardFixture(t, "j36-ultra")
+	p, err := prepareBoardFlash(f.root, f.options("apps"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.image, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, cleanup, err := p.snapshot(); err == nil {
+		cleanup()
+		t.Fatal("changed bytes copied")
+	}
+}
+func TestBoardConfirmationAndDeviceSelection(t *testing.T) {
+	for _, caseName := range []string{"cancel", "multiple", "replace", "confirm"} {
+		t.Run(caseName, func(t *testing.T) {
+			f := newBoardFixture(t, "j36-ultra")
+			calls, writes := 0, 0
+			svc := boardServices{listMTK: func() ([]boardMTKDevice, error) {
+				calls++
+				devices := []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003"}}
+				if caseName == "multiple" {
+					devices = append(devices, boardMTKDevice{"/dev/ttyACM1", "USB 0e8d:0003"})
+				}
+				if caseName == "replace" && calls > 1 {
+					devices[0].Description = "different device"
+				}
+				return devices, nil
+			}, writeMTK: func(cfg config, image string, info os.FileInfo) error {
+				writes++
+				if !cfg.mtkFeedNoReset || cfg.mtkFeedReboot || !cfg.mtkFeedRebootSet || !cfg.mtkFeedReuse || !cfg.mtkFeedResume || cfg.rawOffset != "0x1f40000" {
+					t.Fatalf("wrong policy: %+v", cfg)
+				}
+				if strings.HasPrefix(image, f.dir) || info.Size() != 6144 {
+					t.Fatal("unsealed source used")
+				}
+				return nil
+			}}
+			input := "FLASH\n"
+			if caseName == "cancel" {
+				input = "no\n"
+			}
+			var out bytes.Buffer
+			err := executeBoardCommand(context.Background(), f.root, f.options("diamond"), strings.NewReader(input), &out, svc)
+			if caseName == "confirm" {
+				if err != nil || writes != 1 {
+					t.Fatal(err, writes)
+				}
+			} else if err == nil || writes != 0 {
+				t.Fatal("unexpected write", err, writes)
+			}
+		})
+	}
+}
+func TestBoardPrivateCaptureSurfaceIsReadOnly(t *testing.T) {
+	valid := []string{"--device", "usb:020:008:0", "--start-sector", "0", "--num-sectors", "64", "--output", "backup.bin", "--resident", "--direct"}
+	got, err := captureReadOptions(valid)
+	if err != nil || got["resident"] != "true" || got["direct"] != "true" {
+		t.Fatal(got, err)
+	}
+	for _, extra := range [][]string{{"--rawprogram", "x.xml"}, {"--programmer", "x.mbn"}, {"--reboot"}, {"--storage", "ufs"}, {"--physical-partition", "1"}, {"--debug"}, {"--device", "auto"}} {
+		if _, err := captureReadOptions(append(append([]string{}, valid...), extra...)); err == nil {
+			t.Fatal(extra)
+		}
+	}
+	for _, count := range []string{"0", "524289", "18446744073709551615"} {
+		args := append([]string{}, valid...)
+		args[5] = count
+		if _, err := captureReadOptions(args); err == nil {
+			t.Fatal(count)
+		}
+	}
+}
+func TestBoardLinuxDiscoveryFiltersOtherVendorsAndConsole(t *testing.T) {
+	root := t.TempDir()
+	sysRoot := filepath.Join(root, "tty")
+	if err := os.Mkdir(sysRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, pair := range map[string][]string{"ttyACM0": {"0e8d", "0003"}, "ttyACM1": {"05c6", "9008"}, "ttyACM2": {"0e8d", "4d56"}, "ttyUSB0": {"0e8d", "2000"}} {
+		device := filepath.Join(root, name, "usb", "interface")
+		if err := os.MkdirAll(device, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for file, value := range map[string]string{"idVendor": pair[0], "idProduct": pair[1]} {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(device), file), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(filepath.Join(sysRoot, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(device, filepath.Join(sysRoot, name, "device")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	devices, err := listLinuxBoardMTKDevices(sysRoot, "/dev")
+	if err != nil || len(devices) != 2 {
+		t.Fatal(devices, err)
+	}
+	if devices[0].ID != "/dev/ttyACM0" || devices[1].ID != "/dev/ttyUSB0" {
+		t.Fatal(devices)
+	}
+}
+func TestBoardListDoesNotOpenDevices(t *testing.T) {
+	var out bytes.Buffer
+	svc := boardServices{listMTK: func() ([]boardMTKDevice, error) { return []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003"}}, nil }, listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
+		return []qdl.DeviceInfo{{ID: "usb:020:008:0", VendorID: 0x05c6, ProductID: 0x9008}}, nil
+	}, writeMTK: func(config, string, os.FileInfo) error { t.Fatal("list write"); return nil }, writeQDL: func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
+		t.Fatal("list write")
+		return nil
+	}}
+	if err := listBoardDevices(context.Background(), "", &out, svc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "j36-ultra") || !strings.Contains(out.String(), "Qualcomm EDL") {
+		t.Fatal(out.String())
+	}
+}

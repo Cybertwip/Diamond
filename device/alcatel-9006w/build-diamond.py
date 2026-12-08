@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Compile the 9006W kernel/drivers and Diamond UI, then package a boot-only update.
+"""Compile the 9006W kernel/drivers and Diamond UI, then package boot and apps.
 
 This is the Alcatel board hook of the shared J36-derived build pipeline. The
 normal target compiles the selected upstream kernel, its board drivers and the
@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 
 from build import default_jobs
 from gpt import load_capture
@@ -37,7 +38,9 @@ GO_ARCHIVES = {
 PACKAGE_FILES = {"dashboard", "dashboard.json", "mixos-target", "driver-config-report.json",
                  "kernel-build-manifest.json", "kernel.config", "diamond-build.json",
                  "kernel-config-report.json", "kernel-dt-report.json",
-                 "rawprogram0.xml", "rawprogram0.xml.json"}
+                 "rawprogram0.xml", "rawprogram0.xml.json", "mixos-apps.img", "apps-image.json",
+                 "apps-build.json", "apps-runtime.conf", "rawprogram-apps.xml", "rawprogram-apps.xml.json",
+                 "prog_firehose.mbn", "firmware-version.txt"}
 
 
 def run(command, **kwargs):
@@ -161,21 +164,33 @@ def linux_build(args, stock):
     ui_report = ui_builder.build_ui(dashboard, args.stage / "ui-build", cargo=args.cargo,
                                    rustc=args.rustc, prepare_toolchain=not bool(args.cargo or args.rustc))
     go = prepare_go(args.go, args.stage, ui_builder)
+    boot_builder = module("alcatel_apps_boot_builder", "build.py")
+    helper_args = SimpleNamespace(go=go, arch="arm", stage=args.stage / "runtime")
+    helper = boot_builder.build_target_helper(helper_args, [stock, args.capture, args.busybox, dashboard])
+    from kernel_products import load_products
+    products, kernel_report = load_products(kernel_manifest)
+    apps_builder = module("alcatel_apps_builder", "apps.py")
+    apps_report, apps_config = apps_builder.build_apps(
+        args.capture, dashboard, helper, args.busybox, kernel_report, args.output.parent, args.stage / "apps")
     run([sys.executable, HERE / "build.py", "--kernel-build-manifest", kernel_manifest,
          "--input-dir", args.input_dir, "--capture", args.capture, "--busybox", args.busybox,
-         "--runtime", "diamond", "--dashboard", dashboard, "--with-target-tools", "--go", go,
+         "--runtime", "diamond", "--dashboard", dashboard, "--target-helper", helper,
+         "--apps-config", apps_config,
          "--stage", args.stage / "image", "--output", args.output])
 
     package = args.output.parent
     exports = {
         "dashboard": dashboard,
         "dashboard.json": dashboard.with_suffix(dashboard.suffix + ".json"),
-        "mixos-target": args.stage / "image/mixos-target",
+        "mixos-target": helper,
+        "apps-runtime.conf": apps_config,
         "driver-config-report.json": args.stage / "image/driver-config-report.json",
         "kernel-build-manifest.json": kernel_manifest,
     }
-    from kernel_products import load_products
-    products, kernel_report = load_products(kernel_manifest)
+    programmer = HERE / "firehose/prog_firehose.mbn"
+    if sha256(programmer) != "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4":
+        raise ValueError("The packaged OEM programmer differs from the validated 9006W loader")
+    exports["prog_firehose.mbn"] = programmer
     exports["kernel.config"] = products["config"]
     exports["kernel-config-report.json"] = products["config_report"]
     exports["kernel-dt-report.json"] = products["dt_report"]
@@ -188,20 +203,23 @@ def linux_build(args, stock):
     xml = package / "rawprogram0.xml"
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
          "--image", args.output, "--output", xml])
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r9",
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r11",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
+              "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
               "kernel_manifest_sha256": sha256(kernel_manifest), "dashboard": ui_report,
               "boot_image": {"filename": args.output.name, "sha256": sha256(args.output),
                              "size_bytes": args.output.stat().st_size},
+              "apps_image": apps_report["image"], "apps_release_id": apps_report["release_id"],
               "runtime": "diamond", "hardware_boot_tested": False,
               "telephony_userspace_included": False, "flashed": False}
     write_atomic(package / "diamond-build.json", (json.dumps(report, indent=2) + "\n").encode())
     names = [args.output.name, args.output.name + ".json", "rawprogram0.xml", "rawprogram0.xml.json",
-             "diamond-build.json", *exports]
+             "diamond-build.json", "mixos-apps.img", "apps-image.json", "apps-build.json",
+             "rawprogram-apps.xml", "rawprogram-apps.xml.json", "firmware-version.txt", *exports]
     sums = "".join(f"{sha256(package/name)}  {name}\n" for name in sorted(set(names)))
     write_atomic(package / "SHA256SUMS", sums.encode())
-    print(f"Diamond boot package: {package}\nKernel/drivers and dashboard were compiled. No device was flashed.", flush=True)
+    print(f"Diamond boot/apps package: {package}\nKernel/drivers, dashboard and apps filesystem were built. No device was flashed.", flush=True)
 
 
 def export_kernel_products(manifest, package, protected):
@@ -277,6 +295,7 @@ def mac_build(args, capture, stock):
     if args.kernel_source:
         raise ValueError("a custom local kernel checkout is Linux-only; use DIAMOND_KERNEL_URL/DIAMOND_KERNEL_BRANCH for the shared VM source selection")
     command = [sys.executable, REPO / "device/common/build.py", "alcatel-pixi7",
+               "--architecture", "32",
                "--input-dir", args.input_dir, "--capture", args.capture,
                "--stage", args.stage, "--output", args.output, "--jobs", str(args.jobs),
                "--vm", args.vm, "--panel", getattr(args, "panel", "preferred")]
@@ -293,11 +312,14 @@ def mac_build(args, capture, stock):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--architecture", type=int, choices=(32, 64),
+                   default=os.environ.get("DIAMOND_ARCHITECTURE") or os.environ.get("ARCHITECTURE") or "32",
+                   help="Target architecture in bits; the current 9006W source-build profile supports 32")
     p.add_argument("--input-dir", type=Path, default=Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w")))
     p.add_argument("--capture", type=Path)
     p.add_argument("--busybox", type=Path, default=Path(os.environ["ALCATEL_BUSYBOX"]) if os.environ.get("ALCATEL_BUSYBOX") else None)
     p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w-diamond")
-    p.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-pixi7/boot.img")
+    p.add_argument("--output", type=Path, default=REPO / "build/package/arm/alcatel-pixi7/boot.img")
     p.add_argument("--jobs", type=int, default=default_jobs())
     p.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"),
                    default=os.environ.get("ALCATEL_PANEL", "preferred"),
@@ -312,6 +334,10 @@ def main(argv=None):
     p.add_argument("--vm", default=os.environ.get("DIAMOND_VM") or os.environ.get("ALCATEL_VM") or os.environ.get("J36_VM", "darkos-r36"))
     p.add_argument("--host", choices=("auto", "linux", "mac"), default="auto", help="Shared runner worker selection")
     args = p.parse_args(argv)
+    if args.architecture != 32:
+        p.error("alcatel-pixi7 currently supports --architecture 32 only; the captured 9006W boot layout "
+                "and mainline board profile do not establish an ARM64 boot path")
+    args.kernel_arch = "arm"
     if args.jobs < 1:
         p.error("--jobs must be positive")
     try:

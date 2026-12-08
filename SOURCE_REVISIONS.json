@@ -64,14 +64,18 @@
         "alcatel-pixi7": "Qualcomm MSM8916 ARM32; device/alcatel-9006w/mainline"
       },
       "package_directories": {
-        "j36-ultra": "build/package/j36-ultra",
-        "alcatel-pixi7": "build/package/alcatel-pixi7"
+        "j36-ultra": "build/package/arm/j36-ultra",
+        "alcatel-pixi7": "build/package/arm/alcatel-pixi7"
+      },
+      "reports_directories": {
+        "j36-ultra": "build/reports/arm/j36-ultra",
+        "alcatel-pixi7": "build/reports/arm/alcatel-pixi7"
       }
     }
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "r9 mainline kernel and board drivers compiled through shared J36 pipeline; complete Diamond boot package built and checked; physical mainline boot/display/touch/software EDL untested",
+  "alcatel_status": "r11 normal shared pipeline rebuilt kernel/runtime, matching boot and compact apps images, then published clean portable package plus separate reports; physical boot/display/touch/EDL untested",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -89,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "actual captured inputs and working r6 stock-kernel USB shell are confirmed; r9 mainline hardware tests pending"
   },
-  "revision": "diamond-shared-pipeline-r9",
+  "revision": "diamond-shared-pipeline-r11",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -136,14 +140,15 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r9.zip",
+    "archive": "Diamond_Dual_Board_r11.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
     "kernel_source_snapshot_included": false,
     "prebuilt_replacement_kernel_included": false,
     "private_captures_included": false,
-    "private_signing_keys_included": false
+    "private_signing_keys_included": false,
+    "flash_guide": "FLASHING.md"
   },
   "r9_validation": {
     "build_host": "Linux x86_64",
@@ -194,6 +199,226 @@
     "hardware_boot_tested": false,
     "software_edl_roundtrip_tested": false,
     "flashed": false,
+    "details": "VALIDATION.md"
+  },
+  "architecture_selection": {
+    "make_variable": "ARCHITECTURE=32|64",
+    "runner_option": "--architecture 32|64",
+    "default_bits": 32,
+    "namespaces": {
+      "32": "build/package/arm/{board}",
+      "64": "build/package/arm64/{board}"
+    },
+    "current_full_board_profiles": {
+      "j36-ultra": [
+        32
+      ],
+      "alcatel-pixi7": [
+        32
+      ]
+    },
+    "unsupported_selection": "reject before tool preparation, VM startup, downloads or output creation",
+    "j36_64_limitation": "MediaTek MT6592 is ARMv7 hardware",
+    "alcatel_64_limitation": "MSM8916 silicon supports ARM64; current board kernel/boot/runtime port only implements ARM32",
+    "source_refresh": "architecture-independent",
+    "host_tools": "build/package/tools",
+    "manual_boot_packer": "explicit kernel/stock inputs are validated; default output follows their actual arm/arm64 architecture; no new ARM64 board port claimed"
+  },
+  "multipass_startup": {
+    "implementation": "device/common/multipass_host.py",
+    "automatic_for_shared_mac_builds": true,
+    "password_handling": "native sudo controlling-terminal prompt for local service startup only; no script password read or storage",
+    "noninteractive": "sudo -n; fail clearly if unavailable",
+    "vm_behavior": "reuse running, resume stopped/suspended, wait on transients, launch only after validated absence",
+    "existing_j36_work_preserved": "/home/ubuntu/j36-ultra-work",
+    "actual_macos_execution_tested": false
+  },
+  "j36_apps_packaging": {
+    "default_mode": "compact",
+    "legacy_mode": "J36_APPS_IMAGE_MODE=legacy",
+    "physical_partition_capacity_bytes": 1258291200,
+    "image_algorithm": "populate ext4, check, shrink with resize2fs -M, add bounded 32 MiB headroom aligned to MiB, check again",
+    "image_report": "build/reports/arm/j36-ultra/apps-image.json",
+    "compact_update_format": "J36CTW02",
+    "legacy_update_format": "J36CTW01",
+    "old_verifier_migration": "install one legacy full-size signed update containing the new boot verifier before compact signed updates",
+    "production_signing_key_changed": false,
+    "full_apps_image_measured": false
+  },
+  "browser_status": {
+    "requested": "Ladybird",
+    "replacement_completed": false,
+    "j36_current": "Firefox",
+    "alcatel_current": "compact apps filesystem with Diamond dashboard, target helper and BusyBox utilities; no packaged browser",
+    "ladybird_repository": "https://github.com/LadybirdBrowser/ladybird",
+    "inspected_commit": "b4397215b63e87ad45ec455f4c61a5eb779e3328",
+    "blocker": "unconditional 64-bit pointer and virtual-address assumptions in the current engine; both current Diamond runtimes are ARM32",
+    "full_ladybird_build_attempted": false,
+    "browser_size_comparison_measured": false,
+    "evidence": "device/j36-ultra/LADYBIRD_COMPATIBILITY.md"
+  },
+  "r10_validation": {
+    "build_host": "Linux x86_64",
+    "final_common_integration_tests_passed": 94,
+    "final_common_integration_tests_skipped": 0,
+    "tests_by_module": {
+      "test_apps_image": 16,
+      "test_common_build": 22,
+      "test_compact_ctw": 19,
+      "test_compact_update_producer": 4,
+      "test_j36_kernel_forwarding": 1,
+      "test_j36_worker_guards": 2,
+      "test_kernel_source": 8,
+      "test_multipass_host": 22
+    },
+    "alcatel_tests_passed": 220,
+    "python_tests_total_passed": 314,
+    "e2fsprogs": "1.47.2",
+    "actual_crypto_producer_and_reader": "OpenSSL Ed25519 producer, libsodium C verifier; compact and full 1200 MiB legacy packages",
+    "filesystem_fixture": {
+      "compact": {
+        "scope": "Synthetic fixture only; not the complete J36 app tree or a browser comparison.",
+        "source_logical_bytes": 4194368,
+        "image_bytes": 95420416,
+        "resize2fs_minimum_bytes": 61652992,
+        "extra_headroom_bytes": 33767424,
+        "used_bytes": 40677376,
+        "free_bytes": 54743040,
+        "image_sha256": "8467f26d9b0a5d0943ceb8e74ad48fe5e53629a45cc555cceee1ab4f6dd1001d",
+        "extracted_payload_sha256": "2b07811057df887086f06a67edc6ebf911de8b6741156e7a2eb1416a4b8b1b2e"
+      },
+      "legacy": {
+        "scope": "Synthetic fixture only; not the complete J36 app tree or a browser comparison.",
+        "source_logical_bytes": 4194368,
+        "image_bytes": 1258291200,
+        "resize2fs_minimum_bytes": null,
+        "extra_headroom_bytes": 0,
+        "used_bytes": 61538304,
+        "free_bytes": 1196752896,
+        "image_sha256": "4a9e90cb4ef6cef010603f5e49cc96b964e3c3f36112f020d5a8521bc03539c7",
+        "extracted_payload_sha256": "2b07811057df887086f06a67edc6ebf911de8b6741156e7a2eb1416a4b8b1b2e"
+      }
+    },
+    "verifier_arm_compile": {
+      "compiler": "GCC 14.2.0 arm-linux-gnueabihf",
+      "result": "pass; production usb-debug.c / ctw.h with -Wall -Wextra -Werror",
+      "object_sha256": "0d7e3295b5eeabb9e6e3bccd510126342f1c0115d6b0e7c4909b0f9a78329d79",
+      "object_bytes": 33868,
+      "linked_or_executed": false
+    },
+    "kernel_profiles_changed": false,
+    "new_kernel_build_executed": false,
+    "full_j36_apps_build_executed": false,
+    "mac_daemon_or_vm_executed": false,
+    "physical_device_executed": false,
+    "ladybird_full_build_executed": false,
+    "independent_integration_review": "no blocker found in Multipass, filesystem-size and signed-update integration",
+    "details": "VALIDATION.md"
+  },
+  "unified_flash": {
+    "binary": "build/package/tools/flash",
+    "launcher": "./flash",
+    "source": "tools/cmd/mvii-flash",
+    "public_commands": [
+      "flash list [BOARD]",
+      "flash j36-ultra diamond|apps",
+      "flash alcatel-pixi7 diamond|apps"
+    ],
+    "optional_flags": [
+      "--device",
+      "--package",
+      "--dry-run"
+    ],
+    "automatic_reboot_or_reset": false,
+    "write_confirmation_required": true,
+    "dry_run_opens_devices": false,
+    "package_manifest": "release.json",
+    "portable_package_requires_separate_reports": false,
+    "alcatel_gpt_before_write": "both captured copies, hashes and CRC/geometry identity",
+    "image_readback_verified": true,
+    "confirmed_inputs": "private hash-verified temporary copy protects against concurrent rebuild",
+    "normal_make_prepares_native_tools": true,
+    "normal_make_prepares_alcatel_busybox": true
+  },
+  "release_layout": {
+    "common_files": [
+      "boot.img",
+      "mixos-apps.img",
+      "firmware-version.txt",
+      "release.json",
+      "SHA256SUMS"
+    ],
+    "j36_additional_files": [
+      "MVIIFlash.bin",
+      "mixos-lk.img",
+      "update.ctw"
+    ],
+    "alcatel_additional_files": [
+      "prog_firehose.mbn"
+    ],
+    "build_reports": "build/reports/{arm|arm64}/{board}",
+    "previous_release_preserved": true,
+    "paired_publication_rollback": true
+  },
+  "alcatel_apps": {
+    "implementation": "device/alcatel-9006w/apps.py",
+    "filesystem_builder": "device/j36-ultra/build-apps-image.py",
+    "partition": "captured system partition; replaces stock Android system",
+    "payload": "compiled Alcatel dashboard, target helper, BusyBox and utilities",
+    "read_only_mount": "ro,noload,nodev,nosuid",
+    "boot_binding": [
+      "partition geometry",
+      "filesystem UUID",
+      "release ID",
+      "manifest hash",
+      "file hashes"
+    ],
+    "fallback": "embedded dashboard and independent USB console",
+    "j36_browser_media_game_ports_included": false,
+    "telephony_userspace_included": false,
+    "physical_mount_boot_tested": false
+  },
+  "r11_validation": {
+    "build_host": "Linux x86_64",
+    "common_python_tests_passed": 113,
+    "alcatel_python_tests_passed": 247,
+    "python_tests_total_passed": 360,
+    "python_test_skips": 0,
+    "go_top_level_tests_without_libusb": 141,
+    "go_top_level_tests_with_libusb": 142,
+    "native_libusb_flash_build": "pass",
+    "mtk_no_reset_transport_tests": 7,
+    "apps_mount_fixture_tests": 18,
+    "arm_busybox_apps_verification": "actual ARM ash and read-only verification applets under QEMU, mount/block operations mocked",
+    "real_ext4_apps_build": "pass; e2fsprogs checks, actual compiled dashboard/helper/BusyBox bytes",
+    "alcatel_normal_shared_build": "pass; automatic native tools, custom BusyBox validation, incremental source kernel build, runtime/apps, paired clean publication",
+    "kernel_source_cache_reused": true,
+    "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_version": "6.12.121",
+    "kernel_sha256": "d2343d35e649b8de6c0b06ebea73785a87c3e85ed0f3938fba40498d5710d7d0",
+    "kernel_config_settings_verified": 175,
+    "compiled_driver_objects_verified": 17,
+    "dashboard": "unchanged compiled source reused through Cargo",
+    "images": {
+      "boot.img": {
+        "size_bytes": 5783552,
+        "sha256": "1448de71177b2fea0d592cdeebc8720f494d6f481ac5d54b1f409ef187f9e961"
+      },
+      "mixos-apps.img": {
+        "size_bytes": 146800640,
+        "sha256": "b5914d78f013e8161b243d2dae70284556b793c842d9ba551687df02a9c0c3c1"
+      }
+    },
+    "portable_flash_dry_runs": [
+      "alcatel-pixi7 diamond",
+      "alcatel-pixi7 apps"
+    ],
+    "protected_capture_busybox_and_prior_package_unchanged": true,
+    "full_j36_signed_apps_release_rebuilt": false,
+    "macos_multipass_executed": false,
+    "native_macos_flash_build_tested": false,
+    "physical_flash_performed": false,
+    "physical_boot_tested": false,
     "details": "VALIDATION.md"
   }
 }

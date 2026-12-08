@@ -72,6 +72,18 @@ class BusyBoxPreparationTests(unittest.TestCase):
         meta = json.loads(self.output.with_name("busybox.provenance.json").read_text())
         self.assertEqual(meta["sha256"], hashlib.sha256(binary()).hexdigest())
 
+    def test_check_existing_accepts_explicit_custom_runtime_without_writes_or_downloads(self):
+        before = self.source.read_bytes()
+        argv = ["prepare-busybox.py", "--arch", "arm", "--stock-boot", str(self.stock),
+                "--output", str(self.source), "--check-existing"]
+        with patch.object(sys, "argv", argv), patch.object(helper, "prepare") as prepare, \
+             patch.object(helper, "download_official", side_effect=AssertionError("unexpected download")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(helper.main(), 0)
+        prepare.assert_not_called()
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertFalse(self.source.with_name(self.source.name + ".provenance.json").exists())
+
     def test_pin_rejects_same_size_tampering_and_truncation(self):
         data = binary()
         expected = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "version": "1.31.0"}

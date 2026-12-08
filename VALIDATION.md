@@ -1,13 +1,165 @@
-# Diamond shared pipeline r9 validation
+# Diamond shared pipeline r11 validation
+
+Prepared on 8 December 2026. The deliverable is one cumulative
+`Diamond_Dual_Board_r11.zip`, containing the complete source checkout and
+[BUILD_BOTH.md](BUILD_BOTH.md) / [FLASHING.md](FLASHING.md). Earlier ZIPs are not
+required. The archive retains the OEM programmer and board sources, but excludes
+new build images, upstream kernel checkouts, private captures and signing keys.
+
+## Current r11 results
+
+| Check | Observed result |
+| --- | --- |
+| Common Python integration | **113 tests passed, zero skips** with real e2fsprogs, OpenSSL and libsodium. Includes the J36 staging-symlink regression, native tools, BusyBox workflow routing, architecture guards, Multipass fixtures and paired release publication/rollback. |
+| Alcatel Python regression | **247 tests passed, zero skips**, including actual ext4 construction, boot/apps binding, captured partition limits, runtime verification, missing/mismatched apps fallback and original capture protection. |
+| Go protocol and frontend | **141 top-level tests passed** without libusb and **142 passed** with libusb. Covers both board/actions, malformed/mismatched packages, confirmation, immutable confirmed inputs, live GPT checks, readback and no-reset transport behavior. |
+| Native flash tool | Actual Linux libusb-enabled `flash` build passed. Public help exposes board/action, list, device/package selection and USB-free dry run. Normal builds do not require a separate qdl executable. |
+| Actual normal Alcatel pipeline | **Passed** through the shared runner, including automatic native host tool build, read-only validation of existing BusyBox, incremental source kernel build, dashboard/helper stages, both images and clean paired publication. |
+| Source kernel | Reused the existing Git source/cache at `linux-6.12.y`, commit `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, version `6.12.121`. The normal Make pipeline refreshed configuration, rebuilt configuration/version objects and relinked zImage; it did not copy the previous packaged kernel. All 175 requested config settings and 17 representative compiled driver objects were verified. |
+| Dashboard/helper | Cargo reused the unchanged compiled ARM32 dashboard after checking its source. The Go helper build was invoked. New apps content and boot initramfs were assembled from the actual outputs. |
+| Real Alcatel apps | Built a real 140 MiB ext4 image within the captured 2 GiB system partition. Contains the Alcatel dashboard, target helper, BusyBox and small utilities. The matching boot pins geometry, UUID, release and file manifest. |
+| ARM runtime check | Actual ARM BusyBox ash and verification applets passed under QEMU. A separately built real apps image was extracted using read-only debugfs and accepted by the same verifier. Device/block/mount operations were mocked; this is not a physical filesystem-mount test. |
+| Portable real-package dry runs | Both `flash alcatel-pixi7 diamond --package ... --dry-run` and `apps` passed from `/tmp` using the actual published package, without the reports directory or any device access. |
+| Published directory | Exactly six Alcatel files: boot.img, mixos-apps.img, firmware-version.txt, prog_firehose.mbn, release.json and SHA256SUMS. Detailed config, XML, executable and build evidence was published separately. |
+| Preservation | Capture manifest, selected BusyBox and every prior r9 published package file retained its original SHA-256. Paired publication tests exercise rollback and preserve the prior release on failure. |
+| Physical and Mac limits | No USB/device flashing, physical boot, display/touch/charging/EDL test, actual Mac libusb build or Mac Multipass startup was performed here. A complete new J36 signed apps release was not rebuilt; it still needs the user's prepared ARMhf sysroot and matching private key. |
+
+The final recorded Python commands are:
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s device/alcatel-9006w/tests -v
+```
+
+The ARM applet fixture used `DIAMOND_TEST_ARM_BUSYBOX` and `QEMU_ARM` pointing
+to the actual pinned runtime and QEMU. It copies the test binary before setting
+its executable bit, preserving the original input. Dependency-specific tests
+may skip on a host missing those dependencies; none skipped in this recorded gate.
+
+## Actual r11 Alcatel validation products
+
+| Product | Bytes | SHA-256 |
+| --- | ---: | --- |
+| boot.img | 5,783,552 | `1448de71177b2fea0d592cdeebc8720f494d6f481ac5d54b1f409ef187f9e961` |
+| mixos-apps.img | 146,800,640 | `b5914d78f013e8161b243d2dae70284556b793c842d9ba551687df02a9c0c3c1` |
+| source-built zImage | 3,805,816 | `d2343d35e649b8de6c0b06ebea73785a87c3e85ed0f3938fba40498d5710d7d0` |
+
+These are validation products, not hard-coded future image identities. A new
+build may change timestamps, filesystem UUIDs and hashes. Use its own complete
+package and manifest. Both full board targets continue to use the moving J36
+kernel pipeline; the source archive contains no replacement kernel snapshot.
+
+## Attached build logs and fixes
+
+The older J36 log reached successful kernel, boot and apps image creation before
+failing when a packaging check traversed `artifacts/sd-root/.../mixshutdown`.
+That path is a legitimate staged runtime symlink. The collector now checks only
+the complete declared release artifact inventory; exported/published packages
+still reject links and special files. Tests cover stale, missing, duplicate and
+injected inventory entries as well as symlink/FIFO replacements.
+
+The old Make jobserver descriptor warning is addressed by removing inherited
+dead jobserver variables before subprocess builds and passing explicit selected
+jobs. Apple Make 3.81 may omit the original numeric job count; `DIAMOND_JOBS=16`
+or the runner's `--jobs 16` selects it deterministically. The automatic Multipass
+startup behavior introduced in r10 remains in the normal pipeline.
+
+The newer attached Alcatel log was a successful source-kernel/dashboard build,
+not another failure. r11 adds the actual apps filesystem and clean portable
+package/report separation to that pipeline.
+
+## Scope retained from earlier work
+
+The J36 ARMv7 profile and current Alcatel ARM32 port reject unsupported 64-bit
+full builds early. Firefox remains the J36 browser; Ladybird replacement is
+unfinished, as recorded in the compatibility audit. Alcatel's new apps image
+does not contain those J36 browser/media/game ports or radio services. A compiled
+modem transport driver does not establish functional telephony.
+
+The records below are historical. Their old filenames, paths and flash commands
+describe those releases, not the current compact `flash` interface.
+
+# Historical r10 validation
 
 Prepared on 8 December 2026. The current deliverable is the single cumulative
-`Diamond_Dual_Board_r9.zip`. It contains the project source, board adaptations,
-OEM programmer and numbered [build instructions](BUILD_BOTH.md). It contains
-no kernel checkout, kernel source snapshot, prebuilt replacement kernel, private
-device capture or signing key. The binary hashes below identify actual validation
-builds; those build products are not extra downloads required by this release.
+`Diamond_Dual_Board_r10.zip`. It contains the complete source checkout, both
+board adaptations, all earlier Qualcomm fixes, the OEM programmer and numbered
+[build instructions](BUILD_BOTH.md). Earlier update archives are not required.
+Generated replacement kernels, downloaded upstream kernel/toolchain checkouts,
+private captures and signing keys are excluded. Baseline reference assets remain.
 
-## Current r9 results
+## r10 results
+
+This update changes architecture selection and package paths, automatic macOS
+Multipass startup, and J36 application-image/update packaging. It preserves the
+shared moving `linux-6.12.y` source selector and both r9 kernel/driver profiles.
+The actual r9 kernel and full Alcatel builds below remain historical evidence;
+r10 does not claim a new kernel build or physical-device test.
+
+| Check | Observed result |
+| --- | --- |
+| Final common integration suite | **94 tests passed, zero skips**, using real e2fsprogs 1.47.2, OpenSSL and libsodium where required. This includes 33 shared source/build/architecture/worker tests, 22 mocked Multipass lifecycle tests, 16 ext4 image tests, 19 C update-reader tests and four real producer/reader integration tests. |
+| Alcatel regression suite | **220 tests passed** after the namespace changes. Synthetic ARM32 and ARM64 manual boot inputs package to their matching default directories; the normal ARM64 board build is refused before capture access. |
+| Architecture routing | Make forwards `ARCHITECTURE=32|64` as `--architecture 32|64`. Current full board profiles support 32 only. Both 64-bit requests stop before tool preparation, downloads, VM startup or output creation. Explicit opposite-architecture namespace aliases are refused. |
+| Architecture provenance | Package source receipts include integer `architecture` and normalized `kernel_arch`; VM imports reject mismatches. Current outputs are `build/package/arm/j36-ultra/` and `build/package/arm/alcatel-pixi7/`. Native tools remain in `build/package/tools/`. |
+| Existing build state | Established ARM32 J36 work directories and its ARMhf app/sysroot inputs remain in use. Source refresh remains architecture independent. |
+| Multipass lifecycle | Tests cover local service start with native sudo, parallel Make's controlling terminal, noninteractive failure, running/stopped/suspended/transient VM states, valid absence before launch, authentication errors, malformed listings, configured endpoints and bounded readiness waits. No password is read or stored by Python. |
+| Real ext4 construction | Compact and legacy images were created with e2fsprogs, checked before/after resizing, and inspected with debugfs. Payload hashes, links and modes survive. Capacity failures and changed-source/output-alias cases preserve prior published files. |
+| Compact signed updates | Real Ed25519 production/verification tests cover CTW02 compact and full 1,200 MiB CTW01 packages, exact payload offsets/chunk tables, wrong keys, tampering, truncation, geometry bounds, regular-file installation and readback. Original-verifier constraints reject CTW02 and accept the legacy migration package. No block device is written by these tests. |
+| ARM compile of changed verifier | Actual production `usb-debug.c`, including the changed `ctw.h`, compiled as an ARMv7 hard-float object with GCC 14.2.0, `-Wall -Wextra -Werror`, and no warnings. This was an object compile, not a linked release or device execution. |
+| Ladybird compatibility | Inspected official commit `b4397215b63e87ad45ec455f4c61a5eb779e3328` and verified a focused ARM32 pointer-width probe. The current engine requires 64-bit pointers and address regions unavailable to ARM32. No full browser build or browser-size comparison was performed. Firefox remains on J36; Alcatel has no packaged browser. |
+| Independent integration review | No blocker found in native sudo handling, unchanged partition capacity, image-report export, authenticated CTW01/CTW02 geometry or migration instructions. |
+| macOS / physical hardware | No actual Mac daemon/VM startup, new full J36 apps release, ARM64 board boot or tablet flash/boot was executed for r10. Those remain local validation steps. |
+
+The 94-test integration command is:
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The separate Alcatel regression command is:
+
+```sh
+python3 -m unittest discover -s device/alcatel-9006w/tests -p 'test_*.py'
+```
+
+The Linux validation environment supplies e2fsprogs 1.47.2, a native C compiler,
+OpenSSL and libsodium. Tests requiring unavailable external dependencies may
+skip in a different local environment; there were no skips in the recorded
+94-test final gate. No additional kernel rebuild is implied by these commands.
+
+### Measured image-compaction fixture
+
+A synthetic tree with 4,194,368 logical source bytes produced:
+
+| Mode | Image size | Extracted payload SHA-256 |
+| --- | ---: | --- |
+| Compact | 95,420,416 bytes (91 MiB) | `2b07811057df887086f06a67edc6ebf911de8b6741156e7a2eb1416a4b8b1b2e` |
+| Legacy full slot | 1,258,291,200 bytes (1,200 MiB) | `2b07811057df887086f06a67edc6ebf911de8b6741156e7a2eb1416a4b8b1b2e` |
+
+This checks filesystem mechanics. It is **not** the complete J36 apps tree and
+is **not** a Firefox/Ladybird size comparison. Your build's `apps-image.json`
+records the achieved size and remaining filesystem space. The physical
+partition retains its original 1,200 MiB capacity.
+
+An original/r9 signed-update verifier must first receive one compatible
+`J36_APPS_IMAGE_MODE=legacy` build carrying the new boot verifier, then reboot,
+before it can install compact CTW02 updates. The existing raw workflow can
+instead flash a matching new boot/apps pair. The production public key and the
+requirement for the user's matching private signing key are unchanged.
+
+For details, see [APPS_PACKAGING.md](device/j36-ultra/APPS_PACKAGING.md),
+[MULTIPASS.md](device/common/MULTIPASS.md), and
+[LADYBIRD_COMPATIBILITY.md](device/j36-ultra/LADYBIRD_COMPATIBILITY.md).
+
+## Historical r9 validation
+
+The following records the actual kernel/runtime builds completed for r9.
+Its unqualified package paths describe that release. Current paths include
+`arm/` as documented above; build products from these historical checks are not
+extra downloads required by the single r10 ZIP.
+
+### r9 results
 
 Both normal board targets now use `build-device.sh` and
 `device/common/build.py`, the same moving upstream source cache, separate board

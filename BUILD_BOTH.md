@@ -1,4 +1,4 @@
-# Build both boards from the single r9 source ZIP
+# Build both boards from the single r11 source ZIP
 
 This cumulative ZIP contains the complete Diamond checkout with all earlier
 Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
@@ -16,12 +16,64 @@ newest Linux release series.
 
 | Command | Hardware profile | Published directory |
 | --- | --- | --- |
-| `make j36-ultra` or plain `make` | MediaTek MT6592, ARMv7, J36 board drivers and Mali/Lima runtime | `build/package/j36-ultra/` |
-| `make alcatel-pixi7` | Qualcomm MSM8916, ARM32, Pixi 9006W board drivers and Diamond framebuffer/touch runtime | `build/package/alcatel-pixi7/` |
-| `make tools-qualcomm` | Native host Go tools with libusb | `build/package/tools/` |
+| `make j36-ultra` or plain `make` | MediaTek MT6592, ARMv7, J36 board drivers and Mali/Lima runtime | `build/package/arm/j36-ultra/` |
+| `make alcatel-pixi7` | Qualcomm MSM8916, ARM32, Pixi 9006W board drivers and Diamond framebuffer/touch runtime | `build/package/arm/alcatel-pixi7/` |
+| automatic native host tools | One `flash` binary with MediaTek and Qualcomm support | `build/package/tools/` |
 
 The targets share build orchestration and upstream source selection. Each
 retains its own device tree, drivers, boot image format and flash protocol.
+
+## Existing setup: routine builds need no Multipass startup commands
+
+After extracting this version and selecting your existing capture/VM, run the
+normal targets. The runner starts the installed macOS service and VM as needed;
+the service-start operation uses the native sudo password prompt. A running
+service/VM is reused. The build runs as your normal user. Both normal board
+targets build native host tools automatically; Alcatel also prepares or
+validates its static BusyBox before entering the board build. The one-time dependency
+steps below do not need repeating for a working r9 environment.
+
+```sh
+make j36-ultra -j16
+make alcatel-pixi7 -j16
+```
+
+On old Apple GNU Make 3.81, `-j16` can reach a child as an unnumbered `-j`.
+Use `DIAMOND_JOBS=16 make j36-ultra` or `DIAMOND_JOBS=16 make alcatel-pixi7`
+when an exact job count is required. Stale jobserver descriptors are removed
+before child Make/Cargo invocations.
+
+Use `make kernel-refresh` when intentionally advancing the shared kernel branch,
+not as a required service-start command before each build.
+
+## Architecture selection
+
+The current board profiles default to 32-bit ARM. Standard GNU Make accepts
+the selection as a variable, while the shared runner accepts the requested
+two-argument option:
+
+```sh
+make j36-ultra ARCHITECTURE=32 -j16
+make alcatel-pixi7 ARCHITECTURE=32 -j16
+./build-device.sh alcatel-pixi7 --architecture 32 --jobs 16
+```
+
+The reserved 64-bit forms are:
+
+```sh
+make alcatel-pixi7 ARCHITECTURE=64 -j16
+./build-device.sh alcatel-pixi7 --architecture 64 --jobs 16
+```
+
+GNU Make itself does not accept `make --architecture 64`; use the Make variable
+or the runner option above. Output namespaces are `build/package/arm/BOARD/`
+and `build/package/arm64/BOARD/`. Native host tools stay in `build/package/tools/`.
+
+The MT6592 J36 is ARMv7 and cannot run an ARM64 kernel. The current Alcatel
+MSM8916 port uses the measured ARM32 boot layout and ARM32 kernel/runtime profile;
+an ARM64 boot port has not been implemented. Both full board targets therefore
+reject `64` before tool preparation, VM startup or output creation. This selector
+does not claim a working ARM64 image merely by changing a directory name.
 
 ## 1. Extract one complete checkout and select the existing capture
 
@@ -29,9 +81,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r9"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r9.zip" -d "$HOME/Projects/diamond-r9"
-cd "$HOME/Projects/diamond-r9/Diamond"
+mkdir -p "$HOME/Projects/diamond-r11"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r11.zip" -d "$HOME/Projects/diamond-r11"
+cd "$HOME/Projects/diamond-r11/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -77,7 +129,8 @@ export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
 make kernel-refresh
 ```
 
-On macOS the shared runner creates or reuses Ubuntu 24.04 VM `darkos-r36`,
+On macOS the shared runner automatically starts the installed Multipass system
+service when needed, with a native sudo prompt, then creates or reuses Ubuntu 24.04 VM `darkos-r36`,
 installs Linux build dependencies and refreshes the kernel cache there. For a
 new VM it requests up to 8 vCPUs, 8 GiB RAM and 40 GiB disk. Set
 `export DIAMOND_VM=your-existing-builder` before this step to use a different
@@ -102,16 +155,11 @@ multipass exec "${DIAMOND_VM:-darkos-r36}" -- bash -lc '
 '
 ```
 
-Prepare or verify the existing BusyBox and rebuild the native host tools:
-
-```sh
-make alcatel-busybox
-make tools-qualcomm
-```
-
-The BusyBox step is idempotent for the matching file and preserves a different
-existing file. Host binaries are rebuilt for your Mac; Linux executables are
-not copied into the host tools directory.
+Normal board builds now prepare the native `flash` tool and Alcatel BusyBox
+as part of the same command. Existing matching inputs are validated and reused.
+An explicit custom BusyBox is checked and preserved. Host binaries are compiled
+for the Mac, never copied from the Linux VM. `make tools` and
+`make alcatel-busybox` remain optional maintenance commands.
 
 ## 4. Compile J36 Ultra
 
@@ -122,6 +170,19 @@ make j36-ultra -j16
 The existing J36 stages compile its LK, upstream kernel, MT6592 patches and
 board modules, Rust init/dashboard, apps filesystem and signed update. The
 release includes Mali/Lima by default; `make mali` is no longer required.
+The apps image is compact by default and its actual size is recorded in
+`build/reports/arm/j36-ultra/apps-image.json`. An installed original/r9 signed-update verifier needs one
+legacy migration package before accepting compact CTW02 updates:
+
+```sh
+J36_APPS_IMAGE_MODE=legacy make j36-ultra ARCHITECTURE=32 -j16
+```
+
+Install that full-size update using the existing flow, then use normal compact
+builds afterward. Directly flashing a matching new boot/apps pair is the other
+existing installation route. See `device/j36-ultra/APPS_PACKAGING.md` for details.
+Firefox is retained: current Ladybird requires an ARM32 engine port and is not
+a working replacement in this release.
 
 The existing private update key must match
 `device/j36-ultra/resources/update-public.pem`. The default key location remains
@@ -132,19 +193,27 @@ pipeline does not generate a replacement key or change the device's verifier.
 The completed package is:
 
 ```text
-build/package/j36-ultra/boot.img
-build/package/j36-ultra/mixos-lk.img
-build/package/j36-ultra/mixos-apps.img
-build/package/j36-ultra/MVIIFlash.bin
-build/package/j36-ultra/update.ctw
-build/package/j36-ultra/kernel-source.json
-build/package/j36-ultra/SHA256SUMS
+build/package/arm/j36-ultra/boot.img
+build/package/arm/j36-ultra/mixos-apps.img
+build/package/arm/j36-ultra/firmware-version.txt
+build/package/arm/j36-ultra/release.json
+build/package/arm/j36-ultra/SHA256SUMS
+build/package/arm/j36-ultra/MVIIFlash.bin
+build/package/arm/j36-ultra/mixos-lk.img
+build/package/arm/j36-ultra/update.ctw
 ```
 
+Build reports and configuration files are under `build/reports/arm/j36-ultra/`.
+The intermediate `sd-root` remains in the Linux board work directory. Its
+normal runtime symlinks are not exported and no longer cause the reported
+`package contains a link or special file .../sd-root/.../mixshutdown` failure.
+Published packages still require verified regular files.
+
 For a kernel/driver-only compile without the apps image or signing key, use
-`make kernel -j16`. That publishes kernel components under the same board
-directory and preserves the prior complete package in that board's stage.
-It deliberately does not leave an older `boot.img` beside the new kernel.
+`make kernel -j16`. Actual kernel products go to the reports directory and the
+package receives a kernel-only receipt with no flashable images. The previous
+complete package/report pair is preserved in the board stage. A kernel-only
+build deliberately does not leave an older `boot.img` beside a new kernel.
 
 ## 5. Compile Alcatel Pixi 7
 
@@ -152,47 +221,52 @@ It deliberately does not leave an older `boot.img` beside the new kernel.
 make alcatel-pixi7 -j16
 ```
 
-`make alcatel-9006w -j16` remains an alias. This target compiles the selected
-upstream kernel with the MSM8916 profile, a fresh 9006W DT/QCDT, HX8279A panel
-driver, upstream Goodix/storage/USB/modem transport drivers, the real Diamond
-dashboard and `mixos-target`. It assembles the configfs USB console and UI in
-the RAM filesystem, then generates an image-specific boot-only flash plan.
+`make alcatel-9006w -j16` remains an alias. This target prepares BusyBox,
+compiles the selected upstream kernel with the MSM8916 profile, a fresh 9006W
+DT/QCDT, HX8279A panel driver, upstream Goodix/storage/USB/modem transport drivers,
+the real Diamond dashboard and `mixos-target`, then builds both images.
 
-The completed package is:
+The completed package has the same core layout as J36:
 
 ```text
-build/package/alcatel-pixi7/boot.img
-build/package/alcatel-pixi7/rawprogram0.xml
-build/package/alcatel-pixi7/dashboard
-build/package/alcatel-pixi7/mixos-target
-build/package/alcatel-pixi7/kernel.config
-build/package/alcatel-pixi7/kernel-build-manifest.json
-build/package/alcatel-pixi7/kernel-source.json
-build/package/alcatel-pixi7/driver-config-report.json
-build/package/alcatel-pixi7/SHA256SUMS
+build/package/arm/alcatel-pixi7/boot.img
+build/package/arm/alcatel-pixi7/mixos-apps.img
+build/package/arm/alcatel-pixi7/firmware-version.txt
+build/package/arm/alcatel-pixi7/release.json
+build/package/arm/alcatel-pixi7/SHA256SUMS
+build/package/arm/alcatel-pixi7/prog_firehose.mbn
 ```
 
-Additional config, DT, image and build reports are included. `boot.img` is the
-Alcatel boot-partition image. The programmer remains at
-`device/alcatel-9006w/firehose/prog_firehose.mbn`. No `patch0.xml` is required
-for this boot-only update. `make alcatel-kernel -j16` exports a self-contained
-kernel product manifest and its files without building a boot image.
+All detailed config, DT, driver, kernel, boot, apps and build reports, standalone
+executables and development XML descriptions are under
+`build/reports/arm/alcatel-pixi7/`. They are not required to flash a copied release
+directory. The release manifest carries the image/loader hashes and the measured
+partition identity. No user-supplied rawprogram or patch file is required.
 
-The old stock-kernel USB diagnostic path is explicit:
-`make alcatel-diagnostic`, which writes under
-`build/package/alcatel-pixi7/diagnostic/`. It is not the normal Diamond target.
+The apps image is a real compact ext4 filesystem for the captured `system`
+partition. It contains the compiled Alcatel dashboard, `mixos-target`, BusyBox
+and small utilities. Boot verifies its partition geometry, filesystem UUID,
+release identity, manifest and file hashes, then mounts it read-only. The
+embedded dashboard and independently started USB console remain available if
+apps are absent or mismatched. This does not add the J36 browser/media/game
+runtime or a telephony service stack to Alcatel.
+
+`make alcatel-kernel -j16` exports source-built kernel products into reports
+without claiming a flashable full release. The old stock-kernel diagnostic path
+is explicit: `make alcatel-diagnostic`, which writes under
+`build/reports/arm/alcatel-pixi7/diagnostic/`. It is not the normal Diamond target.
 
 ## 6. Check both packages
 
 ```sh
-(cd build/package/j36-ultra && shasum -a 256 -c SHA256SUMS)
-(cd build/package/alcatel-pixi7 && shasum -a 256 -c SHA256SUMS)
+(cd build/package/arm/j36-ultra && shasum -a 256 -c SHA256SUMS)
+(cd build/package/arm/alcatel-pixi7 && shasum -a 256 -c SHA256SUMS)
 python3 - <<'PY'
 import json
 from pathlib import Path
 revisions = []
 for board in ('j36-ultra', 'alcatel-pixi7'):
-    data = json.loads((Path('build/package') / board / 'kernel-source.json').read_text())
+    data = json.loads((Path('build/package/arm') / board / 'release.json').read_text())['kernel']
     revisions.append(data['commit'])
     print(board, data['version'], data['branch'], data['commit'])
 if len(set(revisions)) != 1:
@@ -207,77 +281,47 @@ preserved; source conflicts fail with a message instead of resetting edits.
 `DIAMOND_KERNEL_URL` and `DIAMOND_KERNEL_BRANCH` are explicit developer
 overrides. Another kernel series may need board patch changes before it builds.
 
-## 7. Alcatel first-boot installation, when ready to test hardware
+## 7. Flash the matching apps and boot images
 
-Compilation does not flash. The new upstream-kernel board port has not been
-booted on the tablet here. In particular, display rail handoff, charging policy,
-panel/touch operation and software EDL need physical validation. Keep the
-working stock backup and the hardware EDL route you already demonstrated.
-
-First inspect the newly generated write plan without opening USB:
+The normal tool is `./flash`; `diamond` means `boot.img` and `apps` means
+`mixos-apps.img`. First inspect the plans without opening USB:
 
 ```sh
-./build/package/tools/qdl \
-  -programmer device/alcatel-9006w/firehose/prog_firehose.mbn \
-  -storage emmc -max-payload 8192 -timeout 15s \
-  -rawprogram build/package/alcatel-pixi7/rawprogram0.xml \
-  -dry-run
+./flash j36-ultra apps --dry-run
+./flash j36-ultra diamond --dry-run
+./flash alcatel-pixi7 apps --dry-run
+./flash alcatel-pixi7 diamond --dry-run
 ```
 
-It should contain exactly one boot program operation derived from your capture.
-The sector count comes from this image; do not reuse an earlier image's count.
-In a working tablet shell, the explicit software request is:
+The apps operation replaces the existing Android system partition. Alcatel's
+GPT/stock-boot capture does not back up stock system. Keep a separate system
+backup if Android restoration is required.
+
+With the relevant device in its download mode, use only its two commands:
 
 ```sh
-mixos-target status
-mixos-target edl
+./flash j36-ultra apps
+./flash j36-ultra diamond
 ```
-
-On mainline the helper requires `/sys/kernel/diamond_edl/ready` to identify the
-registered MSM8916 handler. A successful build or a readiness marker does not
-prove the hardware reset roundtrip. This command needs a running kernel and
-shell; an early boot failure still requires the independent hardware route.
-
-Back on the Mac, use a fresh EDL session with one tablet connected:
 
 ```sh
-./build/package/tools/qdl list
-./build/package/tools/qdl \
-  -device auto -wait 0 \
-  -programmer device/alcatel-9006w/firehose/prog_firehose.mbn \
-  -storage emmc -max-payload 8192 -timeout 15s \
-  -rawprogram build/package/alcatel-pixi7/rawprogram0.xml \
-  -debug
+./flash alcatel-pixi7 apps
+./flash alcatel-pixi7 diamond
 ```
 
-Confirm the displayed plan at the tool's `FLASH QUALCOMM` prompt. It writes
-`boot.img` and resets after success. `-firehose` is only for a programmer already
-running; USB 9008 enumeration alone is not evidence of that state. Do not use
-J36's MTK images or `MVIIFlash.bin` as a Qualcomm programmer.
+Each command confirms one image write. Board loaders, live partition checks,
+readback and resident-session reuse are handled internally. **No automatic
+reset or reboot is requested.** After all intended writes finish, disconnect
+and manually power the device on. `./flash list` lists matching devices.
 
-When the console returns, reopen its current port without local echo:
+From a working Alcatel tablet shell, `mixos-target edl` requests software EDL
+through its supported kernel handler. A failed early boot still needs the
+independent hardware EDL route. The new mainline port's physical boot, display,
+touch, charging and EDL behavior remain to be validated on the tablet.
 
-```sh
-python3 -m serial.tools.miniterm /dev/cu.usbmodem14301 115200 --eol LF
-```
-
-Use `ls /dev/cu.usbmodem*` if macOS assigned a different port. In the tablet shell:
-
-```sh
-uname -a
-mixos-target status
-cat /proc/fb
-cat /proc/bus/input/devices
-cat /run/diagnostics/diamond.log
-cat /sys/kernel/diamond_edl/ready
-```
-
-The intended boot starts the Diamond dashboard alongside the USB shell. The
-Alcatel runtime includes the home UI, touch navigation, brightness, theme,
-orientation, RAM settings and EDL action. It does not yet provide a working
-radio service stack, Wi-Fi/audio services or the J36 apps filesystem. See
-`device/alcatel-9006w/mainline/README.md` and `TELEPHONY.md` for the exact
-driver/runtime boundary.
+See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
+selection, copied packages and first-boot checks. Do not use old `qdl` or
+`mvii-flash` flag recipes for the normal r11 workflow.
 
 ## Linux equivalent
 

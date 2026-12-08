@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
+	return nil, false, nil
+}
+
 // The libusb raw-bulk transport is only needed (and only implemented) on macOS,
 // where the kernel CDC-ACM driver destabilises the MT6592 BROM. On other
 // platforms the tty serial path is used, so this is a no-op hook.

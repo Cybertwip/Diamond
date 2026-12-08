@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Portable package layout, capture binding and paired publication rollback."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_common_build import build
+
+
+class ReleasePublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="release publication ")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.repo = self.root / "checkout"
+        self.repo.mkdir()
+        self.repo_patch = patch.object(build, "REPO", self.repo)
+        self.repo_patch.start()
+        self.addCleanup(self.repo_patch.stop)
+        self.env_patch = patch.dict(os.environ, {"PATH": os.environ["PATH"], "HOME": str(self.root)}, clear=True)
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def fixture(self, board, kernel_only=False):
+        args = build.parse_args([board, "--host", "linux", "--jobs", "2", *(("--kernel-only",) if kernel_only else ())])
+        args.stage.mkdir(parents=True, exist_ok=True)
+        staged = args.stage / "complete-export"
+        staged.mkdir()
+        source = {"schema": "diamond.kernel-source.v1", "board": board, "architecture": 32, "kernel_arch": "arm",
+                  "kernel_only": kernel_only, "url": args.kernel_url, "branch": args.kernel_branch,
+                  "commit": "a" * 40, "version": "6.12.121"}
+        (staged / "kernel-source.json").write_text(json.dumps(source))
+        (staged / "kernel.config").write_text("CONFIG_ARM=y\n")
+        (staged / "zImage").write_bytes(b"kernel fixture")
+        if not kernel_only:
+            (staged / "boot.img").write_bytes(b"boot fixture".ljust(512, b"\0"))
+            (staged / "mixos-apps.img").write_bytes(b"filesystem fixture".ljust(1024, b"\0"))
+            (staged / "firmware-version.txt").write_text("Diamond fixture\n")
+            (staged / "apps-image.json").write_text('{"image_bytes":1024}\n')
+            if board == "j36-ultra":
+                for name in ("MVIIFlash.bin", "mixos-lk.img", "update.ctw"):
+                    (staged / name).write_bytes(name.encode())
+                (staged / "tools").mkdir()
+                (staged / "tools/mixos-debug").write_text("#!/usr/bin/env python3\n")
+            else:
+                (staged / "prog_firehose.mbn").write_bytes(b"programmer fixture")
+                capture = {
+                    "disk_guid": "98101b32-bbe2-4bf2-a06e-2bb33d000c20", "disk_sectors": 10000,
+                    "device": {"programmer_sha256": build.sha256(staged / "prog_firehose.mbn")},
+                    "partitions": [{"name": "boot", "start_sector": 1000, "num_sectors": 100},
+                                   {"name": "system", "start_sector": 2000, "num_sectors": 200}],
+                    "gpt": {"primary": {"start_sector": 0, "num_sectors": 34, "sha256": "1" * 64},
+                            "backup": {"start_sector": 9967, "num_sectors": 33, "sha256": "2" * 64}}}
+                args.capture.parent.mkdir(parents=True)
+                args.capture.write_text(json.dumps(capture))
+                identity = {"board": board, "architecture": "arm", "start_sector": "2000", "num_sectors": "200",
+                            "filesystem_uuid": "12345678-1234-5678-1234-567812345678", "release_id": "d" * 64, "manifest_sha256": "e" * 64}
+                (staged / "apps-runtime.conf").write_text("".join(f"{key}={value}\n" for key, value in sorted(identity.items())))
+                config_sha = build.sha256(staged / "apps-runtime.conf")
+                (staged / "boot.img.json").write_text(json.dumps({"runtime": {
+                    "apps_mount_config_sha256": config_sha, "apps_mount_mode": "ro,noload,nodev,nosuid"}}))
+                (staged / "kernel-build-manifest.json").write_text(json.dumps({"kernel": {"sha256": "c" * 64},
+                                                                            "kernel_release": "6.12.121-fixture"}))
+                (staged / "apps-build.json").write_text(json.dumps({
+                    "schema": "diamond.alcatel9006w.apps.v1", "board": board, "architecture": 32, "kernel_arch": "arm",
+                    "capture_sha256": build.sha256(args.capture), "disk_guid": capture["disk_guid"],
+                    "partition": capture["partitions"][1], "runtime_config_sha256": config_sha,
+                    "filesystem_uuid": identity["filesystem_uuid"], "release_id": identity["release_id"],
+                    "manifest_sha256": identity["manifest_sha256"], "kernel_sha256": "c" * 64,
+                    "kernel_release": "6.12.121-fixture", "image": {
+                        "filename": "mixos-apps.img", "sha256": build.sha256(staged / "mixos-apps.img"), "size_bytes": 1024}}))
+                (staged / "rawprogram0.xml").write_text('<data><program filename="boot.img"/></data>\n')
+        build.write_checksums(staged)
+        return args, staged
+
+    def test_both_boards_publish_clean_portable_packages_and_hash_bound_reports(self):
+        for board in build.BOARDS:
+            with self.subTest(board=board):
+                args, staged = self.fixture(board)
+                build.publish_release(args, staged)
+                expected = {"boot.img", "mixos-apps.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
+                expected |= {"MVIIFlash.bin", "mixos-lk.img", "update.ctw"} if board == "j36-ultra" else {"prog_firehose.mbn"}
+                self.assertEqual({p.name for p in args.package_dir.iterdir()}, expected)
+                self.assertTrue(all(p.is_file() for p in args.package_dir.iterdir()))
+                self.assertTrue((args.reports_dir / "kernel.config").is_file())
+                self.assertTrue((args.reports_dir / "kernel-source.json").is_file())
+                self.assertFalse((args.reports_dir / "boot.img").exists())
+                manifest = json.loads((args.package_dir / "release.json").read_text())
+                self.assertEqual(manifest["schema"], "diamond.flash-package.v1")
+                self.assertEqual((manifest["board"], manifest["architecture"], manifest["kernel_arch"]), (board, 32, "arm"))
+                self.assertEqual(manifest["reports_sha256"], build.sha256(args.reports_dir / "SHA256SUMS"))
+                binding = json.loads((args.reports_dir / "release-binding.json").read_text())
+                self.assertEqual(binding["release_id"], manifest["release_id"])
+                for image in manifest["images"].values():
+                    self.assertEqual(image["sha256"], build.sha256(args.package_dir / image["filename"]))
+                    self.assertEqual(image["sector_size"], 512)
+                if board == "j36-ultra":
+                    self.assertEqual(manifest["images"]["diamond"]["start_sector"], 64000)
+                    self.assertEqual(manifest["images"]["apps"]["start_sector"], 163840)
+                    self.assertEqual(manifest["images"]["apps"]["partition_sectors"], 2457600)
+                    self.assertEqual(manifest["images"]["apps"]["partition"], "ANDROID")
+                else:
+                    self.assertEqual(manifest["images"]["apps"]["partition"], "system")
+                    self.assertEqual(manifest["images"]["apps"]["start_sector"], 2000)
+                    self.assertEqual(manifest["layout"]["gpt_backup"]["start_sector"], 9967)
+                    self.assertEqual(manifest["loader"]["read_mode"], "direct")
+                    self.assertFalse((args.package_dir / "rawprogram0.xml").exists())
+                build.verify_checksums(args.package_dir)
+                build.verify_checksums(args.reports_dir)
+                # The published files do not alias the mutable build stage.
+                (staged / "boot.img").write_bytes(b"changed staging data")
+                build.verify_checksums(args.package_dir)
+
+    def test_alcatel_mismatched_apps_or_loader_preserve_previous_release(self):
+        args, staged = self.fixture("alcatel-pixi7")
+        args.package_dir.mkdir(parents=True)
+        (args.package_dir / "boot.img").write_bytes(b"previous image")
+        apps = json.loads((staged / "apps-build.json").read_text())
+        for changes, reason in (({"capture_sha256": "f" * 64}, "validated device capture"),
+                                ({"partition": {"name": "system", "start_sector": 2001, "num_sectors": 200}}, "system partition"),
+                                ({"image": {"filename": "mixos-apps.img", "sha256": "f" * 64, "size_bytes": 1024}}, "build report"),
+                                ({"read_mode": "guess"}, "read mode"),
+                                ({"filesystem_uuid": "22345678-1234-5678-1234-567812345678"}, "boot-pinned apps identity"),
+                                ({"kernel_sha256": "f" * 64}, "different compiled kernel")):
+            with self.subTest(changes=changes):
+                (staged / "apps-build.json").write_text(json.dumps(dict(apps, **changes)))
+                build.write_checksums(staged)
+                with self.assertRaisesRegex(ValueError, reason):
+                    build.publish_release(args, staged)
+                self.assertEqual((args.package_dir / "boot.img").read_bytes(), b"previous image")
+        (staged / "apps-build.json").write_text(json.dumps(apps))
+        (staged / "prog_firehose.mbn").write_bytes(b"wrong loader")
+        build.write_checksums(staged)
+        with self.assertRaisesRegex(ValueError, "programmer differs"):
+            build.publish_release(args, staged)
+
+    def test_kernel_only_release_has_no_flash_images_and_keeps_kernel_evidence_in_reports(self):
+        args, staged = self.fixture("j36-ultra", kernel_only=True)
+        args.package_dir.mkdir(parents=True)
+        (args.package_dir / "boot.img").write_bytes(b"preceding full release")
+        build.publish_release(args, staged)
+        self.assertEqual({p.name for p in args.package_dir.iterdir()}, {"release.json", "SHA256SUMS"})
+        manifest = json.loads((args.package_dir / "release.json").read_text())
+        self.assertTrue(manifest["kernel_only"])
+        self.assertEqual(manifest["images"], {})
+        self.assertEqual((args.reports_dir / "zImage").read_bytes(), b"kernel fixture")
+        prior = list((args.stage / "previous-releases").glob("*/package/boot.img"))
+        self.assertEqual(len(prior), 1)
+        self.assertEqual(prior[0].read_bytes(), b"preceding full release")
+
+    def test_failure_during_second_publication_restores_both_previous_directories(self):
+        args, staged = self.fixture("j36-ultra")
+        args.package_dir.mkdir(parents=True)
+        args.reports_dir.mkdir(parents=True)
+        (args.package_dir / "old.img").write_bytes(b"old package")
+        (args.reports_dir / "old.json").write_bytes(b"old reports")
+        replace = os.replace
+
+        def fail_new_package(source, destination):
+            if Path(source).name.startswith(".diamond-release-") and destination == args.package_dir:
+                raise OSError("modeled package rename failure")
+            return replace(source, destination)
+
+        with patch.object(build.release_package.os, "replace", side_effect=fail_new_package), \
+             self.assertRaisesRegex(OSError, "modeled package rename"):
+            build.publish_release(args, staged)
+        self.assertEqual({p.name for p in args.package_dir.iterdir()}, {"old.img"})
+        self.assertEqual((args.package_dir / "old.img").read_bytes(), b"old package")
+        self.assertEqual({p.name for p in args.reports_dir.iterdir()}, {"old.json"})
+        self.assertEqual((args.reports_dir / "old.json").read_bytes(), b"old reports")
+        for parent in (args.package_dir.parent, args.reports_dir.parent):
+            self.assertFalse(list(parent.glob(".diamond-*")))
+
+    def test_corrupted_final_copy_is_rejected_before_current_release_is_moved(self):
+        args, staged = self.fixture("j36-ultra")
+        args.package_dir.mkdir(parents=True)
+        (args.package_dir / "old.img").write_bytes(b"preserved")
+        copytree = build.release_package.shutil.copytree
+
+        def corrupt_copy(source, destination, *arguments, **options):
+            result = copytree(source, destination, *arguments, **options)
+            if (Path(destination) / "boot.img").exists():
+                (Path(destination) / "boot.img").write_bytes(b"bad copy")
+            return result
+
+        with patch.object(build.release_package.shutil, "copytree", side_effect=corrupt_copy), \
+             self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            build.publish_release(args, staged)
+        self.assertEqual((args.package_dir / "old.img").read_bytes(), b"preserved")
+
+
+if __name__ == "__main__":
+    unittest.main()

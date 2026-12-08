@@ -3,7 +3,7 @@
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r9.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r11.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 ```sh
@@ -17,20 +17,39 @@ locally; macOS uses the existing J36-style Multipass Ubuntu builder, default
 `darkos-r36`. Set `DIAMOND_VM` to select another shared VM. The pipeline shares
 kernel acquisition, host/VM orchestration, checksums and package publication.
 Board configurations, drivers, device trees and image formats remain separate.
+Make uses `ARCHITECTURE=32|64`; the shared runner uses `--architecture 32|64`.
+The default ARM32 profiles publish under `build/package/arm/BOARD/`, and ARM64
+has a separate `build/package/arm64/BOARD/` namespace. Both currently supported
+board profiles reject `64` before starting work: J36 is ARMv7-only, and the
+Alcatel ARM64 boot port has not been implemented. GNU Make does not accept a
+custom `--architecture` option directly.
+Both normal board targets build native host tools automatically. Alcatel also
+prepares or validates its matching static BusyBox. The macOS runner starts the
+installed Multipass service and selected VM when needed. It uses the native sudo prompt only for starting the system service;
+there is no separate manual startup step. See
+[automatic Multipass startup](device/common/MULTIPASS.md).
 The current head of the existing J36 `linux-6.12.y` branch is selected on the
 first fetch or explicit refresh. Each build records the resolved commit;
 no complete kernel tree is bundled in this ZIP.
 
 | Target | Output |
 | --- | --- |
-| `make j36-ultra` / plain `make` | `build/package/j36-ultra/` |
-| `make alcatel-pixi7` / `make alcatel-9006w` | `build/package/alcatel-pixi7/` |
-| `make tools-qualcomm` | `build/package/tools/` |
+| `make j36-ultra` / plain `make` | `build/package/arm/j36-ultra/` |
+| `make alcatel-pixi7` / `make alcatel-9006w` | `build/package/arm/alcatel-pixi7/` |
+| automatic native `flash` tool | `build/package/tools/` |
 
 The J36 release retains its LK, Mali/Lima runtime, apps filesystem and signed
 update stages. Its existing ARMhf build sysroot and matching private update key
 remain required. See [BUILD_BOTH.md](BUILD_BOTH.md) and the
 [J36 documentation](device/j36-ultra/README.md).
+
+J36 apps images now shrink to their staged content plus bounded headroom, while
+the physical partition remains 1,200 MiB. The signed updater supports both
+legacy full-size and compact packages. Existing verifiers need the migration
+described in [APPS_PACKAGING.md](device/j36-ultra/APPS_PACKAGING.md).
+Current Ladybird requires a separate ARM32 engine port; Firefox remains the
+working J36 browser. The [source audit](device/j36-ultra/LADYBIRD_COMPATIBILITY.md)
+records the blocker rather than claiming an unbuildable replacement.
 
 The Alcatel target now compiles an upstream ARM32 kernel, new board DT/QCDT,
 HX8279A DRM panel driver, upstream Goodix/storage/USB/modem transport drivers,
@@ -40,11 +59,29 @@ kernel handler is registered before requesting software EDL. The old vendor
 3.10 kernel and stock binary are not normal-target fallbacks.
 
 Keep the existing `firmware/alcatel-9006w/` capture, or select it with
-`ALCATEL_INPUT_DIR`. The accepted programmer is included at
-`device/alcatel-9006w/firehose/prog_firehose.mbn`. The build generates
-`rawprogram0.xml` for the actual image and measured boot partition; it needs no
-`patch0.xml`. The Go `qdl` tool and `mvii-flash -backend qdl` retain all earlier
-Sahara/Firehose and direct-read fixes.
+`ALCATEL_INPUT_DIR`. Both board packages now contain `boot.img`,
+`mixos-apps.img`, `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus
+board-specific loader/update assets. Configs, standalone runtime executables
+and detailed build reports go under `build/reports/arm/BOARD/`.
+
+Alcatel's real apps filesystem contains its compiled dashboard, target helper,
+BusyBox and utilities. Boot validates and mounts the matching filesystem
+read-only, retaining the embedded dashboard and independent USB console as a
+fallback. This does not yet port the J36 browser/media/game runtime to Alcatel.
+
+Use the unified host tool after building:
+
+```sh
+./flash j36-ultra apps
+./flash j36-ultra diamond
+./flash alcatel-pixi7 apps
+./flash alcatel-pixi7 diamond
+```
+
+Run the pair for your board, confirm each write, then manually power the device
+on. `diamond` selects `boot.img`. The tool handles loaders and partition geometry;
+it never automatically resets or reboots. `--dry-run` validates local files
+without USB access. See [FLASHING.md](FLASHING.md).
 
 Building never flashes. The new Alcatel mainline port still needs a physical
 boot/display/touch/EDL test. Panel rail handoff and charging policy have explicit
@@ -72,7 +109,7 @@ rustup in the Linux build environment, using the minimal profile.
 make kernel       # ARMv7 Linux zImage, board DTB and kernel configuration
 make              # default: the J36 Ultra release with Mali graphics
 make j36-ultra     # kernel + LK + boot image + eMMC apps + signed USB update
-make tools        # build the Go host tools, including the Qualcomm qdl command
+make tools        # optional explicit rebuild of the unified native flash tool
 make firmware     # compile the local MVIIFlash source
 make lk           # compile the Microsoft MVII LK port with Rust and faceted diamond splash
 LK_HEADLESS=1 make lk # optional UART-only diagnostic loader
@@ -82,13 +119,16 @@ J36 release images are published under `build/package/`:
 
 | File | Purpose |
 | --- | --- |
-| `j36-ultra/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
-| `j36-ultra/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
-| `j36-ultra/mixos-apps.img` | Internal apps runtime for the stock 1,200 MiB ANDROID partition |
-| `j36-ultra/MVIIFlash.bin` | SRAM payload used by the serial flasher |
-| `j36-ultra/update.ctw` | Signed J36 pendrive update containing the boot and apps images |
+| `arm/j36-ultra/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
+| `arm/j36-ultra/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
+| `arm/j36-ultra/mixos-apps.img` | Internal apps runtime for the stock 1,200 MiB ANDROID partition |
+| `arm/j36-ultra/release.json` | Portable board, image, loader and partition manifest |
+| `arm/j36-ultra/firmware-version.txt` | Firmware version |
+| `arm/j36-ultra/SHA256SUMS` | Checksums of the release files |
+| `arm/j36-ultra/MVIIFlash.bin` | SRAM payload used by the serial flasher |
+| `arm/j36-ultra/update.ctw` | Signed J36 pendrive update containing the boot and apps images |
 
-Published components and `SHA256SUMS` are in `build/package/j36-ultra/`. The Linux builder retains intermediate artifacts in its board work directory; optional host LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing the images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
+Published components and `SHA256SUMS` are in `build/package/arm/j36-ultra/`; detailed reports such as `apps-image.json` are in `build/reports/arm/j36-ultra/`. The Linux builder retains intermediate artifacts in its board work directory; optional host LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing the images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
 
 The apps image contains networking, Lima, graphics libraries and packaged applications. A removable microSD supplies the public library. Insert an ext4 card or initialize an unsupported card on the handheld. After two confirmations, MixOS overwrites the entire card, removes every partition and creates one ext4 filesystem across the card. MixOS stores the PC-readable VIRTUA share inside ext4 for transfer to macOS and Windows.
 
@@ -99,32 +139,30 @@ the game exits.
 
 ## Internal apps installation
 
-For a first installation, flash both `j36-ultra/boot.img` and `j36-ultra/mixos-apps.img`. The dashboard is embedded in the boot ramdisk. For dashboard-only changes, flash just `boot.img`. The installed apps must support the same runtime layout and kernel modules. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run the following from the repository root after `make tools`.
+For a first installation, flash both `arm/j36-ultra/boot.img` and `arm/j36-ultra/mixos-apps.img`. The dashboard is embedded in the boot ramdisk. For dashboard-only changes, flash just `boot.img`. The installed apps must support the same runtime layout and kernel modules. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run:
 
 ```sh
-build/package/tools/mvii-flash -backend mtk-serial -device auto \
-  -image build/package/j36-ultra/mixos-apps.img \
-  -mtk-feed-payload build/package/j36-ultra/MVIIFlash.bin -mtk-feed-part user \
-  -mtk-feed-reuse=false -raw-length minimal -mtk-feed-reboot=false
+./flash j36-ultra apps
 ```
 
-The flasher verifies the live MBR and Android slot in EBR1 before writing. For an interrupted apps write, add `-mtk-feed-resume` to compare ranges and verify repaired ranges. The complete apps filesystem occupies the 1,200 MiB slot at `0x05000000`. The matching boot firmware loads apps from eMMC even with the card removed. An ext4 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
+The tool validates the package and live partition layout, confirms the write,
+and handles the payload and interrupted ranges internally. It does not reboot.
+The apps image fits within the unchanged stock slot; its length follows the
+staged content. The matching boot firmware loads apps from eMMC even with the card removed. An ext4 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
 
 Linux uses compressed RAM first, then a private swapfile on the verified userdata filesystem. It leaves 256 MiB free at allocation and caps disk swap at 3 GiB. The physical stock layout generally permits substantially less. The normal release brings both CPU clusters online after power telemetry is ready. `mixos-debug status` reports the kernel’s present and online CPU lists.
 
 ### Flash a dashboard update
 
-With the v1 apps runtime installed and the handheld in download mode, use the BOOTIMG slot for dashboard changes.
+With compatible apps installed and the handheld in download mode:
 
 ```sh
-build/package/tools/mvii-flash -backend mtk-serial -device auto \
-  -image build/package/j36-ultra/boot.img \
-  -mtk-feed-payload build/package/j36-ultra/MVIIFlash.bin -mtk-feed-part user \
-  -mtk-feed-reuse=false -raw-offset 0x1f40000 -raw-length minimal \
-  -mtk-feed-reboot=true -yes
+./flash j36-ultra diamond
 ```
 
-If the flash payload is already running from the preceding flash step, use `-mtk-feed-reuse`.
+The tool selects `boot.img`, handles a resident payload automatically, and
+leaves the device in download mode. Manually power it on after the intended
+writes finish. No raw offset, payload, reuse or reboot switches are needed.
 
 ## USB connection to macOS or Windows
 
@@ -138,14 +176,13 @@ A USB wake after shutdown or a crash opens the charging screen in LK. Restart bo
 
 ## Install on the J36 Ultra
 
-1. Run `make` or `make j36-ultra` for the accelerated release,
-   then run `make tools` to build the host flasher.
+1. Run `make` or `make j36-ultra` for the accelerated release and native host flasher.
 2. Install the matching BOOTIMG and apps image on eMMC. The [board flashing guide](device/j36-ultra/README.md#flash-the-j36-ultra) covers the stock BOOTIMG slot and loader.
 3. Boot the handheld. Insert a microSD for games, media and downloads.
 
 ## Pendrive updates and recovery
 
-After installing firmware with the update verifier once, copy `build/package/j36-ultra/update.ctw` to the root of a USB storage volume and plug it into OTG. On the Dashboard, press **A** to restart and install. Keep the drive attached and power stable through the second restart. The release directory also contains the matching raw `boot.img` and `mixos-apps.img`.
+After installing firmware with the matching update verifier, copy `build/package/arm/j36-ultra/update.ctw` to the root of a USB storage volume and plug it into OTG. An original/r9 verifier needs one full-size migration package built with `J36_APPS_IMAGE_MODE=legacy make j36-ultra` before it can accept compact CTW02 updates; see [the migration steps](device/j36-ultra/APPS_PACKAGING.md). On the Dashboard, press **A** to restart and install. Keep the drive attached and power stable through the second restart. The release directory also contains the matching raw `boot.img` and `mixos-apps.img`.
 
 Hold **both volume buttons during power-on** to open recovery, including when the internal apps filesystem is damaged. Use D-pad Up/Down and A to choose Pendrive Update, Restore Settings, Factory Reset Device or Restart. The two reset operations ask for confirmation separately from installation. Recovery resides in BOOTIMG. An interrupted BOOTIMG write may require the existing serial flasher.
 

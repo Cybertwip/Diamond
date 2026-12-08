@@ -1,0 +1,764 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"powerengine/deployment/internal/qdl"
+)
+
+const alcatelProgrammerSHA256 = "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4"
+const boardMetadataLimit = 4 * 1024 * 1024
+const boardGPTLimit = 8 * 1024 * 1024
+
+type boardOptions struct {
+	board, action, device, packageDir string
+	dryRun, help                      bool
+}
+
+type boardMTKDevice struct{ ID, Description string }
+
+type boardImageRecord struct {
+	Filename          string `json:"filename"`
+	SHA256            string `json:"sha256"`
+	SizeBytes         uint64 `json:"size_bytes"`
+	Partition         string `json:"partition"`
+	StartSector       uint64 `json:"start_sector"`
+	PartitionSectors  uint64 `json:"partition_sectors"`
+	SectorSize        uint64 `json:"sector_size"`
+	PhysicalPartition uint32 `json:"physical_partition"`
+}
+type boardGPTRecord struct {
+	StartSector uint64 `json:"start_sector"`
+	NumSectors  uint64 `json:"num_sectors"`
+	SHA256      string `json:"sha256"`
+}
+type boardRelease struct {
+	KernelOnly   *bool  `json:"kernel_only"`
+	Schema       string `json:"schema"`
+	Board        string `json:"board"`
+	Architecture int    `json:"architecture"`
+	KernelArch   string `json:"kernel_arch"`
+	Kernel       struct {
+		URL     string `json:"url"`
+		Branch  string `json:"branch"`
+		Commit  string `json:"commit"`
+		Version string `json:"version"`
+	} `json:"kernel"`
+	Images map[string]boardImageRecord `json:"images"`
+	Loader struct {
+		Filename string `json:"filename"`
+		SHA256   string `json:"sha256"`
+		Kind     string `json:"kind"`
+		ReadMode string `json:"read_mode,omitempty"`
+	} `json:"loader"`
+	Layout struct {
+		DiskGUID    string         `json:"disk_guid"`
+		DiskSectors uint64         `json:"disk_sectors"`
+		Primary     boardGPTRecord `json:"gpt_primary"`
+		Backup      boardGPTRecord `json:"gpt_backup"`
+	} `json:"layout"`
+}
+
+type boardFlashPlan struct {
+	options                                     boardOptions
+	root, directory, image, payload, programmer string
+	imageInfo                                   os.FileInfo
+	imageHash                                   string
+	bytes, capacity                             uint64
+	files                                       map[string]string
+	release                                     boardRelease
+	selected                                    boardImageRecord
+	qualcomm                                    *qdl.Plan
+}
+
+type boardServices struct {
+	listMTK  func() ([]boardMTKDevice, error)
+	writeMTK func(config, string, os.FileInfo) error
+	listQDL  func(context.Context) ([]qdl.DeviceInfo, error)
+	writeQDL func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error
+}
+
+func defaultBoardServices() boardServices {
+	return boardServices{listBoardMTKDevices, feedPayloadMTKSerial, qdl.ListDevices, executeBoardQualcomm}
+}
+
+func printBoardHelp(out io.Writer) {
+	fmt.Fprintln(out, `Diamond flash
+Usage:
+  flash j36-ultra diamond [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra apps    [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps [--device ID] [--package DIR] [--dry-run]
+  flash list [j36-ultra|alcatel-pixi7]
+
+Images come from build/package/arm/<board>. Each write checks its package and
+asks for confirmation. No automatic reboot is performed; power the device on
+manually after the required writes finish. --dry-run never opens USB.
+Both board profiles currently use ARM32 packages.
+On macOS, connect only one J36; its native USB path uses unique-device selection.`)
+}
+
+func canonicalBoard(value string) string {
+	if value == "alcatel-9006w" {
+		return "alcatel-pixi7"
+	}
+	return value
+}
+
+func parseBoardOptions(args []string) (boardOptions, error) {
+	o := boardOptions{device: "auto"}
+	var positional []string
+	seen := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--help" || a == "-h" {
+			o.help = true
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			name, value, hasValue := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+			if seen[name] {
+				return o, fmt.Errorf("duplicate option --%s", name)
+			}
+			seen[name] = true
+			switch name {
+			case "dry-run":
+				if hasValue {
+					return o, errors.New("--dry-run does not take a value")
+				}
+				o.dryRun = true
+			case "device", "package":
+				if !hasValue {
+					i++
+					if i == len(args) {
+						return o, fmt.Errorf("--%s needs a value", name)
+					}
+					value = args[i]
+				}
+				if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "--") {
+					return o, fmt.Errorf("--%s needs a value", name)
+				}
+				if name == "device" {
+					o.device = value
+				} else {
+					o.packageDir = value
+				}
+			default:
+				return o, fmt.Errorf("unsupported option %q; use flash --help", a)
+			}
+		} else {
+			positional = append(positional, a)
+		}
+	}
+	if o.help || len(args) == 0 {
+		o.help = true
+		return o, nil
+	}
+	if len(positional) > 0 && positional[0] == "list" {
+		if len(positional) > 2 || len(seen) != 0 {
+			return o, errors.New("usage: flash list [j36-ultra|alcatel-pixi7]")
+		}
+		o.action = "list"
+		if len(positional) == 2 {
+			o.board = canonicalBoard(positional[1])
+		}
+	} else {
+		if len(positional) != 2 {
+			return o, errors.New("usage: flash <board> diamond|apps [--device ID] [--package DIR] [--dry-run]")
+		}
+		o.board, o.action = canonicalBoard(positional[0]), positional[1]
+	}
+	if o.board != "j36-ultra" && o.board != "alcatel-pixi7" && !(o.action == "list" && o.board == "") {
+		return o, fmt.Errorf("unsupported board %q; use j36-ultra or alcatel-pixi7", o.board)
+	}
+	if o.action != "list" && o.action != "diamond" && o.action != "apps" {
+		return o, fmt.Errorf("unsupported action %q; use diamond or apps", o.action)
+	}
+	if runtime.GOOS == "darwin" && o.board == "j36-ultra" && o.device != "auto" {
+		return o, errors.New("J36 on macOS uses unique USB selection; connect only one J36 and omit --device")
+	}
+	return o, nil
+}
+
+func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
+	if len(args) > 0 && strings.HasPrefix(args[0], "_capture-") {
+		return runBoardCapture(args, in, out, stderr)
+	}
+	o, err := parseBoardOptions(args)
+	if err != nil {
+		return err
+	}
+	if o.help {
+		printBoardHelp(out)
+		return nil
+	}
+	ctx := context.Background()
+	if o.board != "j36-ultra" || o.action == "list" {
+		var cancel context.CancelFunc
+		ctx, cancel = signal.NotifyContext(ctx, os.Interrupt)
+		defer cancel()
+	}
+	if o.action == "list" {
+		return listBoardDevices(ctx, o.board, out, defaultBoardServices())
+	}
+	root, err := findBoardRoot()
+	if err != nil && o.packageDir == "" {
+		return err
+	}
+	return executeBoardCommand(ctx, root, o, in, out, defaultBoardServices())
+}
+
+func findBoardRoot() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = real
+	}
+	cwd, _ := os.Getwd()
+	// A copied launcher never selects a different checkout merely because
+	// the caller happened to stand in that checkout's directory.
+	for _, start := range []string{filepath.Dir(executable), cwd} {
+		for dir := start; dir != ""; dir = filepath.Dir(dir) {
+			if regularBoardMarker(filepath.Join(dir, "device/common/build.py")) && regularBoardMarker(filepath.Join(dir, "tools/go.mod")) {
+				return dir, nil
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+	}
+	return "", errors.New("cannot find the Diamond checkout; run its ./flash launcher or keep flash in build/package/tools")
+}
+func regularBoardMarker(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func listBoardDevices(ctx context.Context, board string, out io.Writer, svc boardServices) error {
+	if board == "" || board == "j36-ultra" {
+		devices, err := svc.listMTK()
+		if err != nil {
+			return err
+		}
+		if len(devices) == 0 {
+			fmt.Fprintln(out, "J36 download mode: no matching device")
+		}
+		for _, d := range devices {
+			fmt.Fprintf(out, "j36-ultra  %s  %s\n", d.ID, d.Description)
+		}
+	}
+	if board == "" || board == "alcatel-pixi7" {
+		devices, err := svc.listQDL(ctx)
+		if err != nil {
+			return err
+		}
+		if len(devices) == 0 {
+			fmt.Fprintln(out, "Qualcomm EDL: no matching device")
+		}
+		for _, d := range devices {
+			fmt.Fprintf(out, "Qualcomm EDL  %s  USB %04x:%04x serial=%q\n", d.ID, d.VendorID, d.ProductID, d.Serial)
+		}
+	}
+	return nil
+}
+
+func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io.Reader, out io.Writer, svc boardServices) error {
+	plan, err := prepareBoardFlash(root, o)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nSHA-256: %s\nAutomatic reboot: disabled\n", o.board, plan.image, plan.bytes, plan.imageHash)
+	if o.dryRun {
+		fmt.Fprintln(out, "Dry run passed. No device was opened or modified.")
+		return nil
+	}
+	var selected string
+	var qdev qdl.DeviceInfo
+	var mdev boardMTKDevice
+	if o.board == "alcatel-pixi7" {
+		devices, err := svc.listQDL(ctx)
+		if err != nil {
+			return err
+		}
+		qdev, err = qdl.SelectDevice(devices, o.device)
+		if err != nil {
+			return fmt.Errorf("%w; enter EDL and run flash list alcatel-pixi7", err)
+		}
+		selected = qdev.ID
+	} else {
+		devices, err := svc.listMTK()
+		if err != nil {
+			return err
+		}
+		mdev, err = selectBoardMTK(devices, o.device)
+		if err != nil {
+			return err
+		}
+		selected = mdev.ID
+	}
+	fmt.Fprintf(out, "Device: %s\nType FLASH to write %s on %s: ", selected, o.action, o.board)
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if strings.TrimSpace(line) != "FLASH" {
+		return errors.New("confirmation did not match; no device was opened")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := plan.revalidate(); err != nil {
+		return fmt.Errorf("package changed after preflight: %w", err)
+	}
+	snapshot, cleanup, err := plan.snapshot()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	plan = snapshot
+	if o.board == "alcatel-pixi7" {
+		if err := svc.writeQDL(ctx, plan, qdev, out); err != nil {
+			return err
+		}
+	} else {
+		current, err := svc.listMTK()
+		if err != nil {
+			return err
+		}
+		again, err := selectBoardMTK(current, mdev.ID)
+		if err != nil {
+			return err
+		}
+		if again != mdev {
+			return errors.New("selected J36 USB identity changed; reconnect and confirm again")
+		}
+		cfg := plan.mtkConfig(mdev.ID)
+		if err := svc.writeMTK(cfg, plan.image, plan.imageInfo); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(out, "Flash and readback verification completed. No reboot was requested. Power the device on manually after all desired writes.")
+	return nil
+}
+
+func selectBoardMTK(devices []boardMTKDevice, selector string) (boardMTKDevice, error) {
+	var matches []boardMTKDevice
+	for _, d := range devices {
+		if selector == "auto" || selector == "" || selector == d.ID {
+			matches = append(matches, d)
+		}
+	}
+	if len(matches) == 0 {
+		return boardMTKDevice{}, errors.New("no matching J36 download interface; power off/reconnect in download mode and run flash list j36-ultra")
+	}
+	if len(matches) > 1 {
+		return boardMTKDevice{}, errors.New("multiple J36 download interfaces; disconnect the others or select one with --device on Linux")
+	}
+	return matches[0], nil
+}
+
+func (p *boardFlashPlan) mtkConfig(device string) config {
+	offset := j36UltraScatterBootImageOffset
+	if p.options.action == "apps" {
+		offset = j36AppsStart
+	}
+	return config{root: p.directory, target: "arm", image: p.image, backend: "mtk-serial", device: device,
+		rawOffset: fmt.Sprintf("0x%x", offset), rawLength: "minimal", mtkFeedPart: "user", mtkFeedPayload: p.payload,
+		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
+}
+
+func listBoardMTKDevices() ([]boardMTKDevice, error) {
+	if devices, supported, err := listBoardMTKUSBDevices(); supported || err != nil {
+		return devices, err
+	}
+	if runtime.GOOS != "linux" {
+		return nil, errors.New("J36 native USB access requires a libusb-enabled macOS build or Linux tty USB support")
+	}
+	return listLinuxBoardMTKDevices("/sys/class/tty", "/dev")
+}
+func listLinuxBoardMTKDevices(sysRoot, devRoot string) ([]boardMTKDevice, error) {
+	entries, err := os.ReadDir(sysRoot)
+	if err != nil {
+		return nil, err
+	}
+	var result []boardMTKDevice
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "ttyACM") && !strings.HasPrefix(name, "ttyUSB") {
+			continue
+		}
+		path, err := filepath.EvalSymlinks(filepath.Join(sysRoot, name, "device"))
+		if err != nil {
+			continue
+		}
+		for dir := path; dir != "/" && dir != "."; dir = filepath.Dir(dir) {
+			vendor, err := os.ReadFile(filepath.Join(dir, "idVendor"))
+			if err != nil {
+				continue
+			}
+			product, _ := os.ReadFile(filepath.Join(dir, "idProduct"))
+			vid, pid := strings.TrimSpace(string(vendor)), strings.TrimSpace(string(product))
+			if strings.EqualFold(vid, "0e8d") && !strings.EqualFold(pid, "4d56") {
+				result = append(result, boardMTKDevice{filepath.Join(devRoot, name), fmt.Sprintf("USB %s:%s", vid, pid)})
+			}
+			break
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	return result, nil
+}
+
+func readBoardFile(path string, max int64) ([]byte, os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > max {
+		return nil, nil, fmt.Errorf("expected bounded regular file: %s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(data)) != info.Size() {
+		return nil, nil, fmt.Errorf("file changed while reading: %s", path)
+	}
+	return data, info, nil
+}
+func validBoardSHA(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32 && s == strings.ToLower(s)
+}
+func hashBoardFile(path string, max uint64) (string, os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || uint64(info.Size()) > max {
+		return "", nil, fmt.Errorf("expected nonempty regular file within %d bytes: %s", max, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if !os.SameFile(info, actual) {
+		return "", nil, fmt.Errorf("file changed while opening: %s", path)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if n != info.Size() {
+		return "", nil, fmt.Errorf("file changed while hashing: %s", path)
+	}
+	return hex.EncodeToString(h.Sum(nil)), info, nil
+}
+func readBoardInventory(dir string) (map[string]string, error) {
+	data, _, err := readBoardFile(filepath.Join(dir, "SHA256SUMS"), boardMetadataLimit)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		sum, name, ok := strings.Cut(line, "  ")
+		if !ok || !validBoardSHA(sum) || name == "" || filepath.IsAbs(name) || filepath.Clean(name) != name || strings.Contains(name, "\\") || strings.HasPrefix(name, "../") || name == ".." || strings.ContainsAny(name, "\r\n\x00") {
+			return nil, errors.New("invalid package SHA256SUMS entry")
+		}
+		if _, exists := result[name]; exists {
+			return nil, fmt.Errorf("duplicate checksum entry: %s", name)
+		}
+		result[name] = sum
+	}
+	return result, nil
+}
+func (p *boardFlashPlan) requireFile(inventory map[string]string, name string, max uint64) (string, os.FileInfo, error) {
+	expected, ok := inventory[name]
+	if !ok {
+		return "", nil, fmt.Errorf("package has no checksum for %s; rebuild with make %s", name, p.options.board)
+	}
+	if filepath.Base(name) != name {
+		return "", nil, errors.New("board package inputs must be flat files")
+	}
+	path := filepath.Join(p.directory, name)
+	digest, info, err := hashBoardFile(path, max)
+	if err != nil {
+		return "", nil, err
+	}
+	if digest != expected {
+		return "", nil, fmt.Errorf("package checksum mismatch: %s", name)
+	}
+	p.files[path] = digest
+	return path, info, nil
+}
+func (p *boardFlashPlan) revalidate() error {
+	for path, expected := range p.files {
+		digest, _, err := hashBoardFile(path, 2*1024*1024*1024)
+		if err != nil {
+			return err
+		}
+		if digest != expected {
+			return fmt.Errorf("%s changed", filepath.Base(path))
+		}
+	}
+	if p.qualcomm != nil {
+		return p.qualcomm.Validate()
+	}
+	return nil
+}
+func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
+	dir := o.packageDir
+	if dir == "" {
+		dir = filepath.Join(root, "build/package/arm", o.board)
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("package is unavailable; run make %s: %w", o.board, err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("--package must be a directory")
+	}
+	inventory, err := readBoardInventory(dir)
+	if err != nil {
+		return nil, err
+	}
+	p := &boardFlashPlan{options: o, root: root, directory: dir, files: map[string]string{}}
+	invHash, _, err := hashBoardFile(filepath.Join(dir, "SHA256SUMS"), boardMetadataLimit)
+	if err != nil {
+		return nil, err
+	}
+	p.files[filepath.Join(dir, "SHA256SUMS")] = invHash
+	receipt, _, err := p.requireFile(inventory, "release.json", boardMetadataLimit)
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := readBoardFile(receipt, boardMetadataLimit)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &p.release); err != nil {
+		return nil, fmt.Errorf("invalid release manifest: %w", err)
+	}
+	if err := validateBoardRelease(p.release, o.board); err != nil {
+		return nil, err
+	}
+	p.selected = p.release.Images[o.action]
+	p.capacity = p.selected.PartitionSectors * 512
+	p.image, p.imageInfo, err = p.requireFile(inventory, p.selected.Filename, p.capacity)
+	if err != nil {
+		return nil, err
+	}
+	p.bytes = uint64(p.imageInfo.Size())
+	p.imageHash = p.files[p.image]
+	if p.bytes != p.selected.SizeBytes || p.imageHash != p.selected.SHA256 {
+		return nil, errors.New("selected image does not match release.json")
+	}
+	if o.action == "apps" {
+		if err := p.validateApps(); err != nil {
+			return nil, err
+		}
+	} else if err := validateBoardBoot(p.image, p.bytes, o.board); err != nil {
+		return nil, err
+	}
+	loader, _, err := p.requireFile(inventory, p.release.Loader.Filename, 16*1024*1024)
+	if err != nil {
+		return nil, err
+	}
+	if p.files[loader] != p.release.Loader.SHA256 {
+		return nil, errors.New("loader does not match release.json")
+	}
+	if o.board == "j36-ultra" {
+		p.payload = loader
+		cfg := p.mtkConfig("auto")
+		if _, err := loadMTKFeedPayload(cfg); err != nil {
+			return nil, fmt.Errorf("package payload: %w", err)
+		}
+		if err := validateJ36StockScatterFeedTarget(cfg, p.image, p.selected.StartSector*512, p.bytes); err != nil {
+			return nil, err
+		}
+	} else {
+		p.programmer = loader
+		if err := qdl.ValidateProgrammer(loader); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+func validateBoardRelease(r boardRelease, board string) error {
+	if r.Schema != "diamond.flash-package.v1" || r.Board != board || r.Architecture != 32 || r.KernelArch != "arm" || r.KernelOnly == nil || *r.KernelOnly {
+		return errors.New("release.json is not an ARM32 package for the selected board; rebuild the board target")
+	}
+	commit, err := hex.DecodeString(r.Kernel.Commit)
+	if err != nil || len(commit) != 20 || r.Kernel.URL == "" || r.Kernel.Branch == "" || r.Kernel.Version == "" {
+		return errors.New("release kernel provenance is incomplete")
+	}
+	if len(r.Images) != 2 {
+		return errors.New("release must contain diamond and apps image records")
+	}
+	for _, action := range []string{"diamond", "apps"} {
+		image, ok := r.Images[action]
+		if !ok {
+			return fmt.Errorf("release has no %s image record", action)
+		}
+		name := "boot.img"
+		if action == "apps" {
+			name = "mixos-apps.img"
+		}
+		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.SizeBytes > image.PartitionSectors*512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
+			return errors.New("invalid release image name, hash or partition bounds")
+		}
+		if action == "apps" && (image.SizeBytes%(1024*1024) != 0 || image.SizeBytes > 2*1024*1024*1024) {
+			return errors.New("apps image must be whole MiB and at most 2 GiB")
+		}
+		if action == "diamond" && image.SizeBytes > 256*1024*1024 {
+			return errors.New("boot image exceeds supported capacity")
+		}
+		if board == "j36-ultra" {
+			offset, capacity, partition := j36UltraScatterBootImageOffset, j36UltraScatterBootImageSize, "BOOTIMG"
+			if action == "apps" {
+				offset, capacity, partition = j36AppsStart, j36AppsSize, "ANDROID"
+			}
+			if image.StartSector != offset/512 || image.PartitionSectors != capacity/512 || image.Partition != partition {
+				return errors.New("release does not match the verified J36 partition layout")
+			}
+		} else {
+			partition := "boot"
+			if action == "apps" {
+				partition = "system"
+			}
+			if image.Partition != partition || image.StartSector+image.PartitionSectors > r.Layout.DiskSectors {
+				return errors.New("Alcatel release partition is invalid or outside its captured disk")
+			}
+		}
+	}
+	if !validBoardSHA(r.Loader.SHA256) {
+		return errors.New("loader hash is missing")
+	}
+	if board == "j36-ultra" {
+		if r.Loader.Filename != "MVIIFlash.bin" || r.Loader.Kind != "mvii-feed" {
+			return errors.New("J36 release requires its MVII feed loader")
+		}
+	} else {
+		if r.Loader.Filename != "prog_firehose.mbn" || r.Loader.Kind != "firehose" || r.Loader.SHA256 != alcatelProgrammerSHA256 {
+			return errors.New("Alcatel release requires its matching recorded OEM programmer")
+		}
+		if r.Loader.ReadMode != "direct" && r.Loader.ReadMode != "standard" {
+			return errors.New("Alcatel release must record standard or direct read framing")
+		}
+		if r.Layout.DiskSectors < 34 || r.Layout.DiskGUID == "" {
+			return errors.New("Alcatel captured disk identity is missing")
+		}
+		for _, g := range []boardGPTRecord{r.Layout.Primary, r.Layout.Backup} {
+			if g.NumSectors == 0 || g.NumSectors > boardGPTLimit/512 || !validBoardSHA(g.SHA256) || g.StartSector > r.Layout.DiskSectors || g.NumSectors > r.Layout.DiskSectors-g.StartSector {
+				return errors.New("invalid captured GPT range or hash")
+			}
+		}
+		if r.Layout.Primary.StartSector != 0 || r.Layout.Primary.NumSectors < 2 || r.Layout.Backup.StartSector+r.Layout.Backup.NumSectors != r.Layout.DiskSectors {
+			return errors.New("captured GPT pair does not cover the disk headers")
+		}
+		a, b := r.Images["diamond"], r.Images["apps"]
+		if a.StartSector < b.StartSector+b.PartitionSectors && b.StartSector < a.StartSector+a.PartitionSectors {
+			return errors.New("Alcatel boot and apps partitions overlap")
+		}
+	}
+	return nil
+}
+
+func validateBoardBoot(path string, size uint64, board string) error {
+	if size%512 != 0 {
+		return errors.New("boot image must be sector aligned")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	header := make([]byte, 48)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return err
+	}
+	if string(header[:8]) != "ANDROID!" {
+		return errors.New("expected an Android-format Diamond boot.img")
+	}
+	page := uint64(binary.LittleEndian.Uint32(header[36:40]))
+	if page < 2048 || page > 16384 || page&(page-1) != 0 || (board == "j36-ultra" && page != 2048) {
+		return errors.New("unexpected boot image page size")
+	}
+	total := page
+	for _, offset := range []int{8, 16, 24, 40} {
+		n := uint64(binary.LittleEndian.Uint32(header[offset : offset+4]))
+		if (offset == 8 || offset == 16) && n == 0 {
+			return errors.New("boot image is missing its kernel or ramdisk")
+		}
+		total += alignUp(n, page)
+	}
+	if total != size {
+		return fmt.Errorf("boot header describes %d bytes but image has %d", total, size)
+	}
+	return nil
+}
+func (p *boardFlashPlan) validateApps() error {
+	if p.bytes%(1024*1024) != 0 {
+		return errors.New("apps image must have whole-MiB geometry")
+	}
+	if err := validateMTKFeedImageForTarget(p.image); err != nil {
+		return err
+	}
+	f, err := os.Open(p.image)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sb := make([]byte, 1024)
+	if _, err = f.ReadAt(sb, 1024); err != nil {
+		return err
+	}
+	shift := binary.LittleEndian.Uint32(sb[24:28])
+	if shift > 6 {
+		return errors.New("unsupported ext4 block size")
+	}
+	blocks := uint64(binary.LittleEndian.Uint32(sb[4:8]))
+	blocks |= uint64(binary.LittleEndian.Uint32(sb[336:340])) << 32
+	if blocks == 0 || blocks > p.bytes/(1024<<shift) || blocks*(1024<<shift) != p.bytes {
+		return errors.New("apps filesystem size differs from its image")
+	}
+	return nil
+}
+
+// This decoder is shared by the private read-only capture adapter. It does
+// not accept expressions, signed values or a user-selected storage geometry.
+func parseBoardUint(value, name string) (uint64, error) {
+	n, err := strconv.ParseUint(value, 0, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s", name)
+	}
+	return n, nil
+}

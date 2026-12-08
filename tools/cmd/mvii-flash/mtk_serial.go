@@ -98,6 +98,7 @@ type mtkSerialClient struct {
 	isBROM           bool
 	feedPayloadReady bool
 	feedPayloadHello mtkFeedHello
+	feedNoReset      bool
 	feedQuiet        bool
 	flashInfo        mtkLegacyFlashInfo
 	preloaderEMI     *mtkPreloaderEMI
@@ -107,6 +108,17 @@ type mtkSerialClient struct {
 type mtkSerialConnectOptions struct {
 	recoverFeedPayload bool
 	reuseFeedPayload   bool
+	noReset            bool
+}
+
+// A normal board flash may reuse a resident payload but never resets one to
+// obtain a fresh session. Keep that rule independent of reconnect attempts.
+func normalizeMTKSerialConnectOptions(options mtkSerialConnectOptions) mtkSerialConnectOptions {
+	if options.noReset {
+		options.reuseFeedPayload = true
+		options.recoverFeedPayload = false
+	}
+	return options
 }
 
 type mtkTargetConfig struct {
@@ -711,6 +723,7 @@ func connectMTKSerial(device string) (*mtkSerialClient, error) {
 }
 
 func connectMTKSerialWithOptions(device string, options mtkSerialConnectOptions) (*mtkSerialClient, error) {
+	options = normalizeMTKSerialConnectOptions(options)
 	// Prefer the libusb raw-bulk transport on macOS: the kernel CDC-ACM tty
 	// driver destabilises the MT6592 BROM (re-enumeration / "device not
 	// configured" right after the handshake). Set MVII_MTK_TTY=1 to force the
@@ -737,6 +750,7 @@ func connectMTKSerialWithOptions(device string, options mtkSerialConnectOptions)
 			client := &mtkSerialClient{
 				port:           port,
 				device:         candidate,
+				feedNoReset:    options.noReset,
 				commandTimeout: envDuration("MVII_MTK_SERIAL_TIMEOUT", mtkSerialCommandTimeout),
 				writeTimeout:   envDuration("MVII_MTK_SERIAL_WRITE_TIMEOUT", envDuration("MVII_MTK_USB_WRITE_TIMEOUT", mtkSerialWriteTimeout)),
 			}
@@ -937,6 +951,9 @@ func (c *mtkSerialClient) probeMT6592() error {
 		if err == nil {
 			return nil
 		}
+		if c.feedNoReset && isDeviceGoneError(err) {
+			return fmt.Errorf("selected MediaTek device disconnected during identity probe; rerun flash after reconnecting: %w", err)
+		}
 		if !isDeviceGoneError(err) || attempt >= maxReconnect {
 			return err
 		}
@@ -956,6 +973,20 @@ func (c *mtkSerialClient) probeMT6592Once() error {
 	if hwCode != mtkHWCodeMT6592 {
 		return fmt.Errorf("connected MediaTek target is 0x%04x, expected MT6592/J36 Ultra (0x%04x)", hwCode, mtkHWCodeMT6592)
 	}
+	// A preloader needs an explicit power cycle for the normal board workflow.
+	// Identify it before watchdog/register writes; do not alter it on refusal.
+	var blver byte
+	var isBROM bool
+	if c.feedNoReset {
+		blver, isBROM, err = c.getBLVersion()
+		if err != nil {
+			return err
+		}
+		c.blVersion, c.isBROM = blver, isBROM
+		if !isBROM {
+			return c.requireBROMForMTKFeed()
+		}
+	}
 	// Disabling the watchdog must succeed before anything else: on the J36 Ultra
 	// the BROM watchdog fires every few seconds and resets the SoC, which
 	// re-enumerates USB mid-session (the "device not configured" drops and the
@@ -970,9 +1001,11 @@ func (c *mtkSerialClient) probeMT6592Once() error {
 		return err
 	}
 	fmt.Printf("Target config: 0x%08x (SBC=%t SLA=%t DAA=%t)\n", target.Raw, target.SBC, target.SLA, target.DAA)
-	blver, isBROM, err := c.getBLVersion()
-	if err != nil {
-		return err
+	if !c.feedNoReset {
+		blver, isBROM, err = c.getBLVersion()
+		if err != nil {
+			return err
+		}
 	}
 	mode := "preloader"
 	if isBROM {
@@ -1111,6 +1144,9 @@ func mt6592DownloadRequestLatched(usbdl, resetControl uint32) bool {
 }
 
 func (c *mtkSerialClient) resetPreloaderToBROM() error {
+	if c.feedNoReset {
+		return errors.New("automatic device reset is disabled; power the board fully off and reconnect in BROM download mode")
+	}
 	if c.isBROM {
 		return nil
 	}

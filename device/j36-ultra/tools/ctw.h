@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-/* Signed trailer for a Linux ROMFS with a fixed, board-specific file layout.
+/* Signed trailer for a Linux ROMFS with a board-specific file layout.
  * authenticate() validates the manifest before using any image size or offset.
+ * CTW01 keeps the original full-size apps image; CTW02 permits compact images.
  * The update process keeps its USB fd open and revalidates each write buffer. */
 #include "update-key.h"
 #include <stdint.h>
 #include <sys/ioctl.h>
 
 #define CTW_CHUNK (1024u * 1024u)
-#define APPS_BYTES (1200u * CTW_CHUNK)
+#define APPS_BYTES (1200u * CTW_CHUNK) /* Physical partition capacity, not payload size. */
 #define BOOT_LIMIT (9u * CTW_CHUNK)
 #define MANIFEST_BASE 69u
 
@@ -18,7 +19,7 @@ extern int crypto_hash_sha256_final(void *, unsigned char *);
 
 struct update {
     int fd;
-    uint32_t bytes, boot, manifest_size;
+    uint32_t bytes, apps, boot, manifest_size;
     unsigned char manifest[MANIFEST_BASE + 1209 * 32], sig[64];
 };
 
@@ -39,22 +40,29 @@ static int exact_io(int fd, unsigned char *b, size_t n, off_t at, int write_data
 static int authenticate(struct update *u) {
     unsigned char head[16];
     struct stat st;
+    u->apps = u->boot = 0;
     if (fstat(u->fd,&st) || !S_ISREG(st.st_mode) ||
         exact_io(u->fd,head,sizeof head,0,0) || memcmp(head,"-rom1fs-",8)) return -1;
     u->bytes = ctw_u32(head+8);
-    if (u->bytes < APPS_BYTES || u->bytes > APPS_BYTES + BOOT_LIMIT + 1024 ||
-        st.st_size < u->bytes + MANIFEST_BASE + 64 ||
-        st.st_size > (off_t)(u->bytes + sizeof u->manifest + 64)) return -1;
+    /* Only bounded envelope lengths are used before signature verification.
+     * The signed apps/boot sizes below determine all payload offsets. */
+    if (u->bytes < 128u || u->bytes > APPS_BYTES + BOOT_LIMIT + 1024u ||
+        st.st_size < (off_t)u->bytes + (off_t)MANIFEST_BASE + 64 ||
+        st.st_size > (off_t)u->bytes + (off_t)sizeof u->manifest + 64) return -1;
     u->manifest_size = st.st_size - u->bytes - 64;
     unsigned char *m = u->manifest;
     if (exact_io(u->fd,m,u->manifest_size,u->bytes,0) ||
         exact_io(u->fd,u->sig,64,st.st_size-64,0) ||
         crypto_sign_ed25519_verify_detached(u->sig,m,u->manifest_size,release_key)) return -1;
-    u->boot = ctw_u32(m+16);
-    if (memcmp(m,"J36CTW01",8) || ctw_u32(m+8)!=u->bytes ||
-        ctw_u32(m+12)!=APPS_BYTES || !u->boot || u->boot>BOOT_LIMIT || u->boot%512 ||
-        u->bytes!=((128+APPS_BYTES+u->boot+1023)&~1023u) ||
-        u->manifest_size!=MANIFEST_BASE+32*(1200+(u->boot+CTW_CHUNK-1)/CTW_CHUNK)) return -1;
+    uint32_t apps = ctw_u32(m+12), boot = ctw_u32(m+16);
+    int legacy = !memcmp(m,"J36CTW01",8);
+    if ((!legacy && memcmp(m,"J36CTW02",8)) || ctw_u32(m+8)!=u->bytes ||
+        !apps || apps>APPS_BYTES || apps%CTW_CHUNK || (legacy && apps!=APPS_BYTES) ||
+        !boot || boot>BOOT_LIMIT || boot%512 ||
+        u->bytes!=((128u+apps+boot+1023u)&~1023u) ||
+        u->manifest_size!=MANIFEST_BASE+32u*(apps/CTW_CHUNK+(boot+CTW_CHUNK-1)/CTW_CHUNK)) return -1;
+    u->apps = apps;
+    u->boot = boot;
     return 0;
 }
 
@@ -75,9 +83,9 @@ static int verify_rom(const struct update *u, unsigned char *buf) {
 }
 
 static int transfer_slot(const struct update *u, unsigned char *buf, int target, int boot, int readback) {
-    uint32_t size=boot ? u->boot : APPS_BYTES;
-    uint32_t start=boot ? 128u+APPS_BYTES : 96u;
-    const unsigned char *expected=u->manifest+MANIFEST_BASE+(boot ? 1200u*32 : 0);
+    uint32_t size=boot ? u->boot : u->apps;
+    uint32_t start=boot ? 128u+u->apps : 96u;
+    const unsigned char *expected=u->manifest+MANIFEST_BASE+(boot ? (u->apps/CTW_CHUNK)*32u : 0);
     unsigned char hash[32];
     for (uint32_t pos=0; pos<size; expected+=32) {
         uint32_t n=size-pos;

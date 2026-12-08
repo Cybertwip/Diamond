@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Read the 9006W GPT pair and stock boot through Diamond's native Go qdl."""
+"""Read the 9006W GPT pair and stock boot through Diamond's unified flash tool."""
 from __future__ import annotations
 
 import argparse
@@ -20,30 +20,30 @@ REPO = HERE.parents[1]
 EXPECTED_PROGRAMMER_SHA256 = "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4"
 
 
-def capture_device(qdl: Path, programmer: Path, device: str, output: Path,
+def capture_device(flash: Path, programmer: Path, device: str, output: Path,
                    already_firehose: bool = False, *, run=None,
                    expected_programmer_sha256: str = EXPECTED_PROGRAMMER_SHA256,
-                   debug: bool = False, read_mode: str = "standard") -> dict:
+                   read_mode: str = "direct") -> dict:
     """Perform five bounded reads and publish capture.json only after validation.
 
-    run is injectable for the simulated-qdl tests. All production invocations
+    run is injectable for the simulated-transport tests. All production invocations
     go through subprocess.run with an argument list and no shell.
     """
     if read_mode not in ("standard", "direct"):
         raise ValueError("read mode must be standard or direct")
     device = device.strip()
     if not device or device == "auto":
-        raise ValueError("--device requires the explicit USB ID shown by qdl list; for example usb:020:009:0")
-    qdl, programmer = qdl.resolve(strict=True), programmer.resolve(strict=True)
-    if not qdl.is_file() or not os.access(qdl, os.X_OK):
-        raise ValueError(f"qdl is not executable: {qdl}; build it with make tools-qualcomm")
+        raise ValueError("--device requires the explicit USB ID shown by ./flash list alcatel-pixi7; for example usb:020:009:0")
+    flash, programmer = flash.resolve(strict=True), programmer.resolve(strict=True)
+    if not flash.is_file() or not os.access(flash, os.X_OK):
+        raise ValueError(f"flash is not executable: {flash}; make alcatel-prepare builds the host tool automatically")
     if not programmer.is_file() or file_sha256(programmer) != expected_programmer_sha256:
         raise ValueError("programmer does not match the verified Pixi2-7TMO loader included for this capture profile")
     output = output.resolve()
     filenames = ["gpt_header.bin", "gpt_main0.bin", "gpt_backup_header.bin",
                  "gpt_backup0.bin", "stock-boot.img", "capture.json"]
     destinations = [output / name for name in filenames]
-    check_output_paths(destinations, [qdl, programmer])
+    check_output_paths(destinations, [flash, programmer])
     for path in destinations:
         if path.exists() or path.is_symlink() or Path(str(path) + ".partial").exists():
             raise ValueError(f"capture output already exists and was preserved: {path}; select a new --output directory")
@@ -56,23 +56,21 @@ def capture_device(qdl: Path, programmer: Path, device: str, output: Path,
         if start < 0 or count <= 0 or count * SECTOR_SIZE > max_bytes:
             raise ValueError("capture read range exceeds its validated limit")
         destination = output / name
-        command = [str(qdl), "read", "-device", device, "-storage", "emmc",
-                   "-read-mode", read_mode,
-                   "-physical-partition", "0", "-sector-size", str(SECTOR_SIZE),
-                   "-start-sector", str(start), "-num-sectors", str(count),
-                   "-max-payload", "8192", "-timeout", "30s", "-wait", "5s",
-                   "-output", str(destination)]
-        if first_read and not already_firehose:
-            command.extend(["-programmer", str(programmer)])
-        else:
-            command.append("-firehose")
-        if debug:
-            command.append("-debug")
+        # This private interface can only read the fixed 9006W profile. The
+        # binary pins the same OEM programmer and fixes eMMC/LUN0/512-byte
+        # sectors; it accepts no programmer override, erase, patch or reset.
+        command = [str(flash), "_capture-read", "--device", device,
+                   "--start-sector", str(start), "--num-sectors", str(count),
+                   "--output", str(destination)]
+        if not first_read or already_firehose:
+            command.append("--resident")
+        if read_mode == "direct":
+            command.append("--direct")
         print("+ " + shlex.join(command), flush=True)
         runner(command, check=True)
         first_read = False
         if not destination.is_file() or destination.is_symlink() or destination.stat().st_size != count * SECTOR_SIZE:
-            raise ValueError(f"qdl did not produce a complete read: {destination}")
+            raise ValueError(f"flash did not produce a complete read: {destination}")
         return destination, {"filename": name, "start_sector": start,
                              "num_sectors": count, "sha256": file_sha256(destination)}
 
@@ -113,7 +111,7 @@ def capture_device(qdl: Path, programmer: Path, device: str, output: Path,
         "schema": SCHEMA, "source": "qdl-gpt",
         "captured_utc": datetime.now(timezone.utc).isoformat(),
         "device_id": device,
-        "device": {"selector": device, "storage": "emmc",
+        "device": {"selector": device, "storage": "emmc", "read_mode": read_mode,
                    "programmer_filename": programmer.name,
                    "programmer_sha256": expected_programmer_sha256,
                    "programmer_uploaded": not already_firehose},
@@ -136,24 +134,24 @@ def capture_device(qdl: Path, programmer: Path, device: str, output: Path,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", required=True, help="Explicit USB ID from qdl list (not auto)")
-    parser.add_argument("--qdl", type=Path, default=REPO / "build/package/tools/qdl")
+    parser.add_argument("--device", required=True, help="Explicit USB ID from ./flash list alcatel-pixi7 (not auto)")
+    parser.add_argument("--flash", type=Path, default=REPO / "build/package/tools/flash")
+    parser.add_argument("--qdl", dest="flash", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--programmer", type=Path, default=HERE / "firehose/prog_firehose.mbn")
     parser.add_argument("--output", type=Path, default=REPO / "firmware/alcatel-9006w")
-    parser.add_argument("--firehose", action="store_true", help="Use the programmer already running after an earlier successful qdl read")
-    parser.add_argument("--debug", action="store_true", help="Show qdl Sahara status and exact Firehose TX/RX XML on every read")
-    parser.add_argument("--read-mode", choices=("standard", "direct"), default="standard",
+    parser.add_argument("--firehose", action="store_true", help="Continue a previously started capture session without uploading the programmer again")
+    parser.add_argument("--read-mode", choices=("standard", "direct"), default="direct",
                         help="Firehose read framing: standard waits for an initial ACK; direct receives raw data first")
     args = parser.parse_args()
     try:
-        capture = capture_device(args.qdl, args.programmer, args.device, args.output, args.firehose,
-                                 debug=args.debug, read_mode=args.read_mode)
+        capture = capture_device(args.flash, args.programmer, args.device, args.output, args.firehose,
+                                 read_mode=args.read_mode)
         print(f"Captured and validated both GPTs and stock boot in {args.output}")
         print(f"boot: sector {capture['boot']['start_sector']}, {capture['boot']['partition_size_bytes']} bytes")
-        print("No flash writes were requested. Firehose remains running; subsequent qdl operations can use -firehose.")
+        print("No storage writes or reboot were requested. The capture session remains running.")
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"device capture failed: {exc}\nExisting dumps were preserved. If USB re-enumerated, run qdl list and use its new ID.\n")
+        parser.exit(1, f"device capture failed: {exc}\nExisting dumps were preserved. If USB re-enumerated, run ./flash list alcatel-pixi7 and use its new ID.\n")
 
 
 if __name__ == "__main__":

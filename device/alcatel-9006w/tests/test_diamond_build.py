@@ -126,6 +126,7 @@ class BuildBoundaryTests(unittest.TestCase):
             builder.mac_build(args, capture, stock)
         command = list(map(str, run.call_args.args[0]))
         self.assertEqual(command[:3], [sys.executable, str(self.repo / "device/common/build.py"), "alcatel-pixi7"])
+        self.assertEqual(command[command.index("--architecture") + 1], "32")
         self.assertIn(str(args.capture), command)
         self.assertIn(str(args.output), command)
         self.assertIn("shared-test", command)
@@ -141,6 +142,40 @@ class BuildBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Linux-only"):
                 builder.mac_build(args, capture, stock)
         run.assert_not_called()
+
+    def test_arm64_is_rejected_before_capture_or_build_side_effects(self):
+        for arguments, environment in ((["--architecture", "64"], {}),
+                                       ([], {"DIAMOND_ARCHITECTURE": "64", "ARCHITECTURE": "32"}),
+                                       ([], {"ARCHITECTURE": "64"})):
+            with self.subTest(arguments=arguments, environment=environment), \
+                    mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch.object(builder, "checked_inputs") as checked, \
+                    mock.patch.object(builder, "linux_build") as build, \
+                    contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as result:
+                    builder.main(arguments)
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn("supports --architecture 32 only", error.getvalue())
+                checked.assert_not_called()
+                build.assert_not_called()
+        self.assertFalse((self.repo / "build").exists())
+
+    def test_default_and_explicit_arm32_use_arm_package_namespace(self):
+        cases = (([], {}),
+                 (["--architecture", "32"], {"DIAMOND_ARCHITECTURE": "64", "ARCHITECTURE": "64"}),
+                 ([], {"DIAMOND_ARCHITECTURE": "32", "ARCHITECTURE": "64"}))
+        for arguments, environment in cases:
+            with self.subTest(arguments=arguments, environment=environment), \
+                    mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch.object(builder.platform, "system", return_value="Linux"), \
+                    mock.patch.object(builder, "linux_build") as build:
+                self.assertEqual(builder.main(["--input-dir", str(self.inputs), *arguments]), 0)
+                args, stock = build.call_args.args
+                self.assertEqual(args.architecture, 32)
+                self.assertEqual(args.kernel_arch, "arm")
+                self.assertEqual(args.output, self.repo / "build/package/arm/alcatel-pixi7/boot.img")
+                self.assertEqual(stock, self.stock)
+        self.assertFalse((self.repo / "build").exists())
 
 
 class ExportTests(unittest.TestCase):

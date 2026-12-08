@@ -1,10 +1,62 @@
-# Follow-up r9: shared pipeline for both boards
+# Follow-up r11: one flash tool and matching image packages
 
-The cumulative r9 source ZIP contains both board targets and all earlier host
+The single cumulative `Diamond_Dual_Board_r11.zip` contains both board targets
+and all earlier source changes. [BUILD_BOTH.md](BUILD_BOTH.md) gives numbered
+build commands; [FLASHING.md](FLASHING.md) gives the four-step installation guide.
+
+Both normal Make targets prepare native host tools automatically. Alcatel also
+prepares or validates its static BusyBox. The shared upstream kernel pipeline,
+architecture selection and automatic Multipass startup are retained.
+
+`./flash j36-ultra diamond|apps` and `./flash alcatel-pixi7 diamond|apps`
+replace the previous normal qdl/mvii-flash recipes. Image, loader, layout,
+resident-session handling and no-reset behavior are internal. The only optional
+controls are device selection, package selection and a USB-free dry run. Each
+write asks for confirmation and never automatically resets or reboots.
+
+Both release directories now have the same core layout: `boot.img`,
+`mixos-apps.img`, `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus
+necessary board loader/update assets. Detailed build evidence lives separately
+under `build/reports/arm/BOARD/`. J36's intermediate `sd-root` symlinks no longer
+enter the release inventory check, fixing the attached final packaging error.
+Published packages still reject links and special files. Dead Make jobserver
+FDs are not forwarded into child builds.
+
+Alcatel's new apps image contains its compiled dashboard/helper/BusyBox payload
+and is bound to the actual captured system partition. Its boot verifies a
+matching UUID, release and file manifest before a read-only mount; embedded UI
+and USB remain available on failure. Installing apps replaces stock Android
+system. This change does not add the J36 browser/media/game runtime or functional
+telephony services. See `VALIDATION.md` for measured results and physical-test
+limits.
+
+## Historical revisions
+
+Everything below describes earlier revisions. Old package paths and low-level
+flash commands are preserved for investigation, not current installation.
+
+# Follow-up r10: architecture paths, automatic VM startup and compact apps
+
+The cumulative r10 source ZIP contains both board targets and all earlier host
 protocol fixes. Read [BUILD_BOTH.md](BUILD_BOTH.md) for the current numbered
 commands. `make j36-ultra` and `make alcatel-pixi7` share host/VM orchestration,
 upstream kernel selection and verified publication, with separate outputs in
-`build/package/j36-ultra/` and `build/package/alcatel-pixi7/`.
+`build/package/arm/j36-ultra/` and `build/package/arm/alcatel-pixi7/`.
+
+Use `ARCHITECTURE=32|64` with Make or `--architecture 32|64` with the shared
+runner. The current full board profiles reject 64 before building: J36 is ARMv7
+hardware and the Alcatel ARM64 boot/runtime port is unfinished. Native host tools
+remain in `build/package/tools/`. On macOS, a target needing Multipass now starts
+the installed service and selected VM as needed, with native sudo prompts only
+for service startup. The build itself runs as the normal user.
+
+J36 apps images now contain a compact ext4 filesystem with recorded geometry.
+Signed compact CTW02 updates require the new verifier; an existing r9/original
+verifier needs one `J36_APPS_IMAGE_MODE=legacy` CTW01 migration build first.
+See [APPS_PACKAGING.md](device/j36-ultra/APPS_PACKAGING.md). Firefox remains:
+current Ladybird cannot build unchanged for ARM32. The source-level evidence
+and the unfinished browser-port work are recorded in
+[LADYBIRD_COMPATIBILITY.md](device/j36-ultra/LADYBIRD_COMPATIBILITY.md).
 
 Both normal targets consume the moving J36 `linux-6.12.y` branch. The Alcatel
 profile builds a new ARM32 mainline DT and drivers, configfs USB console and
@@ -15,7 +67,7 @@ new upstream-kernel port is untested; see [VALIDATION.md](VALIDATION.md).
 ## Historical revisions
 
 The remaining material records the earlier bring-up. Old target behavior,
-image hashes and flash sector counts do not describe r9.
+image hashes and flash sector counts do not describe r10.
 
 # Follow-up r8: source-built kernel and Diamond startup
 

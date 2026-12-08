@@ -1,5 +1,22 @@
 # J36 Ultra — MT6592
 
+The cumulative r11 build uses the shared board pipeline, automatic Multipass
+startup, native host-tool preparation and architecture-qualified outputs.
+Run `make j36-ultra ARCHITECTURE=32 -j16`; the clean flash package is published
+under `build/package/arm/j36-ultra/`, with detailed evidence under
+`build/reports/arm/j36-ultra/`. Use `./flash j36-ultra apps` and
+`./flash j36-ultra diamond` from the repository root. The unified tool selects
+the package's loader and partition bounds and never requests an automatic
+reset or reboot. Plain `make` is the same J36 release with Mali/Lima enabled.
+
+This ARMv7 board cannot execute an ARM64 kernel. The common architecture
+interface accepts `ARCHITECTURE=32|64`, or `--architecture 32|64` through
+`build-device.sh`; an unsupported 64-bit board profile fails before VM startup
+or publication. See [BUILD_BOTH.md](../../BUILD_BOTH.md) for the common commands,
+[APPS_PACKAGING.md](APPS_PACKAGING.md) for compact images and updater migration,
+and [LADYBIRD_COMPATIBILITY.md](LADYBIRD_COMPATIBILITY.md) for the current browser
+porting blocker.
+
 ## Boot architecture
 
 1. The MT6592 preloader starts the source-built Microsoft MVII LK port. It initializes the board,
@@ -72,7 +89,7 @@ LK_DISPLAY_TEST=1 make lk
 LK_PANEL=nv3051f make lk
 ```
 
-The release loader is `build/package/j36-ultra/mixos-lk.img`. Optional diagnostic loaders, including `mixos-lk-headless.img`, are in `build/stage/j36-ultra/diagnostics/`. The display-only test produces
+The release loader is `build/package/arm/j36-ultra/mixos-lk.img`. Optional diagnostic loaders, including `mixos-lk-headless.img`, are in `build/stage/j36-ultra/diagnostics/`. The display-only test produces
 `mixos-lk-display-test.img`; the legacy alternate produces
 `mixos-lk-nv3051f.img` and `mixos-lk-nv3051f-display-test.img`.
 The power test produces `mixos-lk-power-test.img`. It stays in LK with the
@@ -88,8 +105,10 @@ After confirming the LK slot and preserving a recovery image, observe whether
 the indicator stays green with the cable removed. Restore the release LK after
 the test. If the test also loses power, compare with the original LK and boot
 image and check the battery supply under load before altering the preloader.
-For a black LCD, use the display-only image in the installation procedure below
-and observe whether a steady white screen appears. The display test uses the
+For developer investigation of a black LCD, the display-only image can establish
+whether a steady white screen appears once installed through an independently
+verified LK recovery workflow. It is not a normal `flash ... diamond` input.
+The display test uses the
 original Microsoft MVIILoaderLK 128 KiB memory window and cache-disable entry
 sequence. It disables OVL memory layers and paints a white ROI background,
 with RDMA direct-link scanout to isolate the panel and display path from DRAM.
@@ -104,11 +123,11 @@ board-reference watchdog initialization and clear the BROM download flag at LK
 entry using the Microsoft reset sequence, preserving unrelated reset-control
 bits and checking the download bits after the write. A return to BROM before LK entry
 cannot be corrected by these routines.
-The bundled MVIIFlash payload clears and reads back both download-request
-registers before a normal post-flash watchdog reset. A failed verification
-reports an error and cancels the reset. When updating from an older payload,
-start the first transfer with `-mtk-feed-reuse=false` so the corrected payload
-is loaded. Later transfers in the same session may reuse it.
+Historical payload code includes post-transfer watchdog handling. The r11
+`flash` interface disables that path on successful transfers, retries and
+cancellation. A matching resident feed session is reused automatically after
+a fresh HELLO exchange; a fresh BROM session loads the package's payload.
+Preloader mode requiring a reset is refused with manual-entry guidance.
 The preloader header is the MTK `LK` format and entry is `0x81e00000`, taken from
 the original MVII LK source. The loader currently uses the reference BOOTIMG
 USER address `0x01f40000`, with a 9 MiB limit. A white screen has been observed
@@ -127,81 +146,32 @@ even if the LCD cannot start. Display initialization errors and RDMA frame timeo
 loader attempts to boot Linux anyway. A frame timeout does not establish that
 scanout is working.
 
-Before installing the replacement, independently verify the live UBOOT and
-BOOTIMG locations against the original firmware/partition map and back up the
-entire original UBOOT partition. The current scanner's `scatter-fallback`
-entries are reference offsets, so they do not establish the live named layout.
-For the board with the previously reported reference layout, these commands
-are read-only probes:
+### Historical bootloader bring-up notes
 
-```sh
-build/package/tools/mvii-flash read -root tools -device auto -partitions
-build/package/tools/mvii-flash read -root tools -device auto -reuse \
-    -address 0x1d40000 -length 0x200
-```
+The source-built LK belongs to UBOOT, separately from the kernel container in
+BOOTIMG. Its installation requires independent verification of the live UBOOT
+boundary, original preloader entry and complete original UBOOT/BOOTIMG backups.
+The historical reader's `scatter-fallback` values were reference offsets, not
+proof of a live named partition map. Reference geometry must never substitute
+for the actual board's original firmware and measured layout.
 
-Confirm the header, payload length, actual partition boundaries and original
-preloader load address before writing LK. After independent verification, read
-back and save the full UBOOT and BOOTIMG slots. A failed BOOTIMG transfer can
-leave a valid header with incomplete contents. The new LK will reject that
-image. Use the BOOTIMG-only flashing instructions below to recover it and
-compare the image readback before replacing LK. Keep both original backups.
-The source-built loader is installed in UBOOT separately from the kernel
-container in BOOTIMG.
+The minimal r11 flasher exposes only the board's Diamond boot image and apps
+image. It does not install LK, write the preloader, accept arbitrary raw writes
+or expose the old reader/reset commands. The former raw-offset examples and
+manual reuse/reboot options have been retired from this guide. Preserve the
+existing compatible bootloader when using the normal commands below.
 
-Once the live partition map and preloader entry have been independently
-confirmed, install the graphical MVII port. The headless image is available for isolating
-the kernel handoff if display bring-up fails.
-For the reference UBOOT layout, the following example backs up the slot,
-stages the loader and checks every byte of the written image:
+A failed BOOTIMG transfer can leave a header with incomplete contents; LK
+rejects such an image. Rerun the same `flash j36-ultra diamond` command in
+manual BROM/download mode. The tool automatically compares and verifies image
+ranges, so no resume or reuse option is needed. Wait for complete verified
+success before powering on.
 
-```sh
-UBOOT_OFFSET=0x1d40000 # Set only after confirming the live UBOOT address.
-UBOOT_SIZE=0x200000  # Set to the verified live partition size.
-IMAGE=build/package/j36-ultra/mixos-lk.img
-build/package/tools/mvii-flash read -root tools -device auto \
-    -address "$UBOOT_OFFSET" -length "$UBOOT_SIZE" -output original-uboot.img
-# Verify the backup and BOOTIMG before continuing. Reconnect in download mode.
-build/package/tools/mvii-flash -backend mtk-serial -device auto \
-    -image "$IMAGE" -mtk-feed-payload build/package/j36-ultra/MVIIFlash.bin \
-    -mtk-feed-part user -mtk-feed-reuse -raw-offset "$UBOOT_OFFSET" \
-    -raw-length minimal -mtk-feed-reboot=false
-build/package/tools/mvii-flash read -root tools -device auto -reuse \
-    -address "$UBOOT_OFFSET" -length "$(wc -c < "$IMAGE" | tr -d '[:space:]')" \
-    -output lk-readback.img
-cmp "$IMAGE" lk-readback.img
-```
-
-Power-cycle the board after both LK and BOOTIMG compare successfully. Insert
-prepared external media for the dashboard. The optional headless loader reports
-handoff via UART. MixOS LK images require an explicit UBOOT offset and default
-to staging without rebooting. They do not write the legacy MVII diagnostic
-boot-status sector.
-
-For emergency recovery only, `LK_STOCK_RECOVERY=1 make lk` packages the local
-original firmware backup into `mixos-lk-stock-recovery.img`. See
-[firmware provenance](../../MVII/lk/stock/README.md). Its installation uses the
-same independently verified UBOOT slot and byte-for-byte readback procedure.
-
-### Resume an interrupted raw read
-
-If a long USB read disconnects, the flasher retains received sectors in a
-range-specific `.partial` file. Repeat the exact address, length and output
-with `-resume` after reconnecting the same unchanged device in download mode.
-For example, for the previously reported boot image length:
-
-```sh
-build/package/tools/mvii-flash read -root tools -device auto \
-    -address 0x1f40000 -length 0x7fc800 -output boot-readback.img
-# Following an interrupted read with a partial file:
-build/package/tools/mvii-flash read -root tools -device auto \
-    -address 0x1f40000 -length 0x7fc800 -output boot-readback.img -resume
-cmp boot-readback.img build/package/j36-ultra/boot.img
-```
-
-The resume operation checks samples from both ends of the saved prefix. It
-requires the same unchanged device; it does not establish that every prior
-sector is still current. Only a complete read replaces the requested output.
+For developer recovery, `LK_STOCK_RECOVERY=1 make lk` still packages the local
+original firmware backup as `mixos-lk-stock-recovery.img`; see
+[firmware provenance](../../MVII/lk/stock/README.md). Diagnostic and original
+bootloader artifacts require a separate board-verified recovery procedure.
+They are not substitutes for the manifest-selected release `boot.img`.
 
 ## Networking build dependencies
 
@@ -230,17 +200,43 @@ build dependencies and the small runtime ELF closure. Its root filesystem is
 never copied to the media image. Kernel-only builds do not require
 these Mesa dependencies.
 
-The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes the LK, boot and apps images, flasher payload and signed update in `build/package/j36-ultra/`. The J36 has two four-core clusters. Release firmware starts both clusters in sequence once PMIC telemetry permits. `J36_APP_SMP=mp0` selects a four-core diagnostic build. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
+The release always includes the Lima runtime, with framebuffer fallback during GPU startup or recoverable rendering errors. The prior Mali build was confirmed on hardware. Previously built diagnostic images are archived outside the release package. The complete build publishes the LK, boot and apps images, flasher payload and signed update in `build/package/arm/j36-ultra/`. The J36 has two four-core clusters. Release firmware starts both clusters in sequence once PMIC telemetry permits. `J36_APP_SMP=mp0` selects a four-core diagnostic build. The input driver exposes a debounced EV_SW headphone insertion switch when `j36,headphone-detect-pad` is provided on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. The pad must already be configured as an input. No GPIO is assigned until the wiring or ACCDET registers are verified.
 
 ## Deployment
 
-Run the following from the repository root. Use `make` or `make j36-ultra` for the accelerated release. Use the boot and apps images from the same build for initial installation. For a dashboard-only change, flash `boot.img` over the existing compatible apps runtime.
+Run the following from the repository root. Use `make` or `make j36-ultra` for
+the accelerated release. Normal builds compile the native host tools as part
+of the command; a separate `make tools` step is unnecessary. macOS starts the
+required Multipass service and VM automatically and may prompt for sudo when
+the service needs starting. Use the boot and apps images from the same release
+for installation.
 
 ```sh
-make             # or: make j36-ultra
-make tools
-(cd build/package/j36-ultra && shasum -a 256 -c SHA256SUMS)
+make j36-ultra ARCHITECTURE=32 -j16
+(cd build/package/arm/j36-ultra && shasum -a 256 -c SHA256SUMS)
 ```
+
+Both boards use the same primary package filenames. The J36 directory contains:
+
+| File | Purpose |
+| --- | --- |
+| `boot.img` | Compiled kernel/DT and embedded Diamond bootstrap; selected by `flash j36-ultra diamond`. |
+| `mixos-apps.img` | Compact ext4 apps runtime; selected by `flash j36-ultra apps`. |
+| `firmware-version.txt` | Release version identification. |
+| `release.json` | Portable board, kernel, image, loader and partition binding. |
+| `SHA256SUMS` | Checksums for the complete clean package. |
+| `MVIIFlash.bin` | Board feed payload selected automatically by `flash`. |
+| `mixos-lk.img` | Source-built LK artifact for separately validated bootloader bring-up. |
+| `update.ctw` | Signed release update for the existing device updater. |
+
+The kernel, DT and driver reports, image receipts, source identity, dashboard
+intermediates and other build evidence are in `build/reports/arm/j36-ultra/`.
+Reports have their own checksums and `release-binding.json`; the portable
+flash package does not depend on paths into these reports or the VM stage.
+Publication replaces the package/reports pair only after complete validation,
+and retains the previous pair under the board stage's `previous-releases/`.
+The equivalent Alcatel target follows the same layout and automatically
+prepares its matching BusyBox as part of `make alcatel-pixi7`.
 
 ### SD library and PC transfer mode
 
@@ -386,157 +382,74 @@ cmp examples/usb-debug/expected-result.txt result.txt
 The demo writes its result after X11 displays the message. The bridge checks each file's length and CRC32. A successful upload replaces the destination atomically. `status` reports LK load time, Linux time to the first Dashboard frame, and the settings volume. The boot packer measures the ramdisk against the remaining bytes in the 9 MiB BOOTIMG slot and reports the selected compression.
 
 If startup repeatedly loses power, disconnect OTG accessories and use a charged,
-fitted battery. Recover only the BOOTIMG slot using the procedure below and
-the rebuilt `boot.img` or a verified backup of a previously working BOOTIMG.
-The LK and removable-media contents can be preserved. For further isolation,
-`boot-novbus.img` disables OTG power sourcing, Wi-Fi and GPU initialization.
-Use microSD for that diagnostic. Battery-free operation is unverified; do not
-remove the battery to test a boot-looping device.
+fitted battery. The normal `flash j36-ultra diamond` action rewrites and verifies
+only the release BOOTIMG; LK and removable-media contents are preserved. The
+historical `boot-novbus.img` diagnostic disables OTG power sourcing, Wi-Fi and
+GPU initialization and is a developer artifact outside the normal release
+selection. Battery-free operation is unverified; do not remove the battery to
+test a boot-looping device.
 
 ### CPU diagnostics
 
 For the reported scheduler stack corruption, `boot-1cpu.img` and `boot-4cpu.img`
-provide the same kernel with `maxcpus=1` and `maxcpus=4` respectively. Install
-either in BOOTIMG using the procedure below to isolate SMP and second-cluster
-bring-up. Stack protection remains enabled. The root cause is unconfirmed.
+provide the same kernel with `maxcpus=1` and `maxcpus=4` respectively to isolate
+SMP and second-cluster bring-up. These historical developer artifacts are
+outside the manifest-selected release; the minimal flasher does not accept
+an arbitrary image override. Stack protection remains enabled. The root cause
+is unconfirmed.
 
 ### Flash the J36 Ultra
 
-The handheld requires the compatible MT6592 preloader and the MixOS MVII LK
-port described above. Flash
-`boot.img`, which includes Linux, the board DTB and the Rust bootstrap, to
-**BOOTIMG only** on the internal eMMC. Its stock USER offset is `0x1f40000`
-and capacity is `0x900000` (9 MiB). The standalone `zImage` is not an LK boot
-image. Keep the bundled `build/package/j36-ultra/MVIIFlash.bin` for flashing and recovery.
+The handheld must already have its compatible MT6592 preloader and the MixOS
+MVII LK port described above. `diamond` selects this release's Android/MTK
+`boot.img` for BOOTIMG; `apps` selects `mixos-apps.img` for ANDROID. The tool
+checks the MT6592 identity and supported board bounds, and checks the live
+MBR/EBR apps-slot mapping before an apps write. The standalone `zImage` and
+`mixos-lk.img` are not inputs to these normal actions.
 
-1. Charge the handheld, power it off, remove the dashboard media and
-   connect it to the host with a data-capable USB cable in MTK BROM/preloader
-   download mode. On macOS, the flasher uses libusb directly and discovers the
-   device even when no `/dev/cu.usbmodem*` node exists. Disconnect other MediaTek
-   devices. On Linux, identify the port with `ls /dev/ttyACM*` and substitute
-   the actual path for `PORT` below.
+1. Build the release with `make j36-ultra ARCHITECTURE=32 -j16`. Keep its
+   `release.json`, checksums and loader beside the images. The root launcher
+   builds the native tool if it is missing.
 
-2. Read the partition map and back up the original BOOTIMG:
-
-   ```sh
-   PORT=auto  # macOS; on Linux set the actual /dev/ttyACM* path
-   build/package/tools/mvii-flash read -root tools -device "$PORT" -partitions
-   build/package/tools/mvii-flash read -root tools -device "$PORT" -reuse \
-       -part BOOTIMG -output j36-original-bootimg.bin
-   ```
-
-   The reader checks the disk header, verifies the observed USER capacity
-   (0xe9000000 bytes on the tested board), and probes the legacy PMT at capacity
-   minus 1 MiB (0xe8f00000 on that board), three nearby candidate locations,
-   and the legacy MBR at 0x380000 if needed. A single CMD17 response with
-   R1 `OUT_OF_RANGE` (bit 31, e.g. `0x80000900`) is expected when confirming
-   the capacity boundary. There is no exhaustive disk scan. An unsupported
-   or missing PMT is reported explicitly and reference offsets are marked
-   `scatter-fallback`. The command also prints the boot image header at
-   the discovered or reference BOOTIMG offset.
-
-   To inspect the expected BOOTIMG header directly without scanning the map:
+2. Connect one J36 in its verified manual BROM/download mode. An already
+   running matching feed session is detected automatically. On macOS the
+   backend uses libusb and does not need a serial device node; on Linux it
+   selects the unique matching MediaTek serial interface. Run:
 
    ```sh
-   build/package/tools/mvii-flash read -root tools -device "$PORT" -reuse \
-       -address 0x1f40000 -length 0x800
+   ./flash list j36-ultra
+   ./flash j36-ultra apps
+   ./flash j36-ultra diamond
    ```
 
-   A valid Android boot header begins with `ANDROID!`. The raw read and named
-   partition backup use bounded 64 KiB transfers.
+3. Check the selected device, image and size displayed by each command, then
+   enter `FLASH` at its normal confirmation prompt. The tool supplies the
+   package's payload, checked partition offset and minimal image length.
+   It compares the target ranges, skips matching data, writes changed ranges
+   and verifies them by readback. There are no user-supplied raw offsets,
+   payload arrays, reuse/resume flags or reboot options.
 
-   Verify that BOOTIMG is at `0x1f40000` with size `0x900000` and that the
-   backup is 9 MiB. If the map reports `scatter-fallback`, independently
-   confirm the original device's partition layout before proceeding. Stop if
-   the mapping differs or the backup fails. Keep the backup somewhere safe.
-   If the resident payload is lost, reconnect in download mode and retry the
-   read without `-reuse`. On Linux, update `PORT` if its serial path changes.
+4. After both commands report verified success, turn the device off and on
+   manually. The tool never requests a reset or reboot after completion,
+   retries or cancellation. If a connection is interrupted, keep the image
+   unbooted, reconnect the same device in its verified download mode and rerun
+   the same command. The confirmation and package checks are repeated.
 
-3. Flash the new boot image using the stock BOOTIMG offset:
+If the device presents preloader mode that would require a reset to enter
+BROM, the command stops with manual-entry instructions. It does not silently
+change to a different loader or reset another USB device. Disconnect other
+MediaTek devices when automatic selection reports an ambiguous match.
 
-   ```sh
-   build/package/tools/mvii-flash -backend mtk-serial -device "$PORT" \
-       -image build/package/j36-ultra/boot.img \
-       -mtk-feed-payload build/package/j36-ultra/MVIIFlash.bin \
-       -mtk-feed-part user -mtk-feed-reuse \
-       -raw-offset 0x1f40000 -raw-length minimal \
-       -mtk-feed-reboot=false
-   ```
+For a local package check without opening USB, run:
 
-   Check the printed destination and transfer length before accepting the
-   flasher's confirmation prompt. The length is the image size rounded up to
-   512 bytes and must fit inside BOOTIMG. Do not use the full boot-chain bundle
-   or flash the preloader, LK or other partitions. Keep the cable connected
-   until the tool reports success.
+```sh
+./flash j36-ultra apps --dry-run
+./flash j36-ultra diamond --dry-run
+```
 
-   Connect the J36 Ultra directly to the host if a USB hub causes repeated
-   preloader detection or transport errors. The flasher writes bounded 512 KiB
-   transactions over one resident payload. After a USB drop, it first tries
-   to re-establish the feed protocol with a fresh HELLO response, then falls
-   back to a clean payload if necessary and retries the current transaction.
-   If retries are exhausted, the error reports the completed byte count.
-
-   Do not boot a partially flashed image. Re-enter download mode and repeat
-   the command above with the additional `-mtk-feed-resume` flag. This compares
-   every range with the original image, skips ranges whose actual eMMC bytes
-   already match, rewrites mismatches and reads back the newly written ranges.
-   The flag requires a raw BOOTIMG write with `-mtk-feed-reboot=false`.
-   It does not depend on the acknowledged byte count from an earlier run.
-
-   If the log repeatedly reports `MTK mode: preloader, BL version: 0x01`,
-   the target has yet to enter BROM. The flasher waits 1.2 seconds after the
-   watchdog reset, then polls for USB re-enumeration for up to two minutes.
-   Transient preloader connections are released without repeating the reset
-   or disabling their watchdog. The recovery log prints USBDL and RESET_CTL
-   register readbacks before reset and if the preloader returns, when readable.
-   If recovery fails, disconnect USB and fully power off the
-   board, then reconnect in BROM download mode. On macOS, use the following
-   command to check recovery before starting another flash:
-
-   ```sh
-   build/package/tools/mvii-flash -device auto -mtk-reset-to-brom
-   ```
-
-   This recovery command performs no eMMC writes. Wait for confirmation
-   that the target is in BROM mode (BL `0xfe`), then rerun step 3. If the
-   target still enters preloader, use the device's documented BROM entry
-   procedure or explicitly select the legacy MediaTek Download Agent (DA).
-   The DA can communicate with a stock preloader without resetting to BROM.
-   Supply a compatible MT6592 loader and, if required for DRAM initialization,
-   the original preloader from your exact board using `-preloader`.
-
-   ```sh
-   DA=/path/to/MTK_AllInOne_DA_mt6590.bin
-   build/package/tools/mvii-flash -backend mtk-serial -device auto \
-       -image build/package/j36-ultra/boot.img \
-       -da-loader "$DA" \
-       -raw-offset 0x1f40000 -raw-length minimal
-   ```
-
-   On Linux, replace `auto` with the detected VCOM device. The DA path
-   checks the stock BOOTIMG slot bounds, probes the eMMC before writing,
-   and reads back the complete transfer for SHA256 verification. It leaves
-   the board in download mode. DA compatibility and DRAM initialization
-   must be confirmed on the physical device; if either fails, stop and
-   retain the original board firmware. A successful DA readback can be
-   used in place of the separate native-feed readback in step 4.
-
-4. Read back and compare the flashed image before booting:
-
-   ```sh
-   IMAGE=build/package/j36-ultra/boot.img
-   LENGTH=$(wc -c < "$IMAGE" | tr -d '[:space:]')
-   build/package/tools/mvii-flash read -root tools -device "$PORT" -reuse \
-       -address 0x1f40000 -length "$LENGTH" -output j36-bootimg-readback.bin
-   cmp "$IMAGE" j36-bootimg-readback.bin
-   ```
-
-   If necessary, reconnect in download mode (update `PORT` on Linux) before reading.
-   A successful `cmp` produces no output. After verification, power off the
-   device, disconnect the host, insert the prepared microSD card or connect the USB pendrive
-   through OTG and power on. If recovery is required, reconnect in download mode and use
-   the same BOOTIMG-only flash command with `-image j36-original-bootimg.bin`
-   after verifying the original backup and partition mapping.
+See [FLASHING.md](../../FLASHING.md) for the small shared interface and the
+Alcatel Qualcomm equivalent. The former standalone `mvii-flash` and `qdl`
+command recipes are not part of the r11 workflow.
 
 ### Runtime notes
 
@@ -553,11 +466,16 @@ system privileges.
 ## Build and validation
 
 ```sh
-make kernel
-make
-make j36-ultra
-(cd build/package/j36-ultra && shasum -a 256 -c SHA256SUMS)
+make j36-ultra ARCHITECTURE=32 -j16
+(cd build/package/arm/j36-ultra && shasum -a 256 -c SHA256SUMS)
+(cd build/reports/arm/j36-ultra && shasum -a 256 -c SHA256SUMS)
 ```
+
+`make kernel` is an optional kernel-only development build. It publishes
+compiled evidence in the reports directory and a nonflashable release manifest
+with no boot/apps images in the package directory. The preceding complete
+release remains archived under `previous-releases/`; rebuild the normal target
+before using its normal flash commands.
 
 The Linux builder retains the existing MT6592 patches and compiles its J36
 modules. Media packaging verifies ARM ELF headers, absence of a dynamic

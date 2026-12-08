@@ -11,7 +11,7 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 exec >>/run/diagnostics/boot.log 2>&1
 
 echo 'Diamond / MixOS - Alcatel Qualcomm bring-up'
-echo 'Booted RAM runtime. Internal filesystems remain unmounted.'
+echo 'Booted RAM runtime. Only a configured Diamond apps filesystem may be mounted read-only.'
 
 # The supplied 9006W stock kernel has CONFIG_DEVTMPFS=n. Its command line
 # names ttyHSL0, but CONFIG_SERIAL_MSM_HSL and CONFIG_VT are also disabled.
@@ -120,6 +120,14 @@ case "$mixos_usb_console" in
         fi
         ;;
 esac
+
+# The independently supervised USB console is already running while the
+# bounded apps discovery checks its exact partition/UUID/content contract.
+# Missing, old or damaged apps leave the embedded Diamond recovery UI intact.
+if [ -f /etc/mixos-apps.conf ] && [ -f /sbin/mixos-apps-mount ]; then
+    /bin/sh /sbin/mixos-apps-mount >>/run/diagnostics/apps.log 2>&1 ||
+        echo 'Apps mount did not complete; the existing RAM runtime remains available. See /run/diagnostics/apps.log.'
+fi
 
 # The desktop runs beside the console, so a display/input error never removes
 # the working shell or the explicit mixos-target edl recovery command.

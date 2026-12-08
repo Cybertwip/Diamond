@@ -62,7 +62,7 @@ required_tools=(git python3 make gcc bc bison flex dtc fdtget readelf rsync gzip
 dependency_packages=(bc bison build-essential ccache device-tree-compiler flex
                      gcc-arm-linux-gnueabihf git gzip libelf-dev libssl-dev python3 rsync)
 if [[ "${1:-}" != --kernel-only ]]; then
-    required_tools+=(arm-linux-gnueabihf-g++ modinfo mke2fs e2fsck mkfs.fat zstd cmake cpio xz lz4)
+    required_tools+=(arm-linux-gnueabihf-g++ modinfo mke2fs e2fsck resize2fs mkfs.fat zstd cmake cpio xz lz4)
     dependency_packages+=(g++-arm-linux-gnueabihf kmod e2fsprogs dosfstools zstd cmake cpio xz-utils lz4)
 fi
 missing_tools=()

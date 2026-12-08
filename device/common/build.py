@@ -13,6 +13,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -20,12 +21,15 @@ import tempfile
 import uuid
 
 import kernel_source
+import multipass_host
+import host_tools
+import release_package
 
 REPO = Path(__file__).resolve().parents[2]
 BOARDS = ("j36-ultra", "alcatel-pixi7")
 DEFAULT_MAX_JOBS = 8
 J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kernel.config")
-J36_RELEASE_FILES = ("boot.img", "mixos-apps.img", "initramfs-j36-ultra.cpio.compressed",
+J36_RELEASE_FILES = ("boot.img", "mixos-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
                      "debug-hello", "firmware-version.txt")
 VM_ROOT = "/home/ubuntu/diamond-work"
 VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v2"
@@ -39,6 +43,7 @@ VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl
 def run(command, **kwargs):
     command = list(map(str, command))
     print("+ " + shlex.join(command), flush=True)
+    kwargs["env"] = host_tools.child_environment(kwargs.get("env"))
     return subprocess.run(command, check=True, **kwargs)
 
 
@@ -87,9 +92,38 @@ def default_jobs(board):
     return jobs
 
 
+def kernel_architecture(architecture):
+    return {32: "arm", 64: "arm64"}[architecture]
+
+
+def validate_board_architecture(board, architecture):
+    if board == "kernel-refresh" or architecture == 32:
+        return
+    if board == "j36-ultra":
+        raise ValueError("J36 Ultra's MediaTek MT6592 uses ARMv7 Cortex-A7 cores and cannot execute an ARM64 kernel; use --architecture 32. No build was started.")
+    raise ValueError("Alcatel Pixi 7 / 9006W currently has only an ARM32 kernel, boot layout, device-tree and runtime profile. Its ARM64 port is not implemented or validated; use --architecture 32. No build was started.")
+
+
+def validate_output_architecture(path, kernel_arch):
+    """Keep architecture-labelled package/report paths consistent with the build."""
+    # Check both the user's spelling and symlink-resolved path. Unlabelled
+    # custom output directories remain valid and carry the architecture receipt.
+    for candidate in (path.expanduser().absolute(), path.expanduser().resolve()):
+        parts = candidate.parts
+        for index, part in enumerate(parts[:-1]):
+            if part in ("package", "reports") and parts[index + 1] in ("arm", "arm64"):
+                if parts[index + 1] != kernel_arch:
+                    raise ValueError(f"output namespace {candidate} declares {parts[index + 1]}, but this build targets {kernel_arch}")
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=(*BOARDS, "alcatel-9006w", "kernel-refresh"))
+    parser.add_argument("--architecture", choices=("32", "64"),
+                        default=os.environ.get("DIAMOND_ARCHITECTURE") or os.environ.get("ARCHITECTURE") or "32",
+                        help="Target kernel bits; both current board profiles require 32")
+    parser.add_argument("--check-architecture", action="store_true",
+                        help="Validate the board architecture without building or creating directories")
     parser.add_argument("--kernel-only", action="store_true")
     parser.add_argument("--mali", action="store_true", help="J36 release mode (also the default)")
     parser.add_argument("--host", choices=("auto", "linux", "mac"), default="auto")
@@ -98,6 +132,7 @@ def parse_args(argv=None):
     parser.add_argument("--work-root", type=Path)
     parser.add_argument("--stage", type=Path, help="Override this board's work directory")
     parser.add_argument("--package-dir", type=Path)
+    parser.add_argument("--reports-dir", type=Path, help="Separate directory for build reports and kernel evidence")
     parser.add_argument("--output", type=Path, help="Alcatel boot image output path")
     parser.add_argument("--kernel-url")
     parser.add_argument("--kernel-branch")
@@ -117,6 +152,16 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.target == "alcatel-9006w":
         args.target = "alcatel-pixi7"
+    if args.architecture not in ("32", "64"):
+        parser.error("DIAMOND_ARCHITECTURE / ARCHITECTURE must be 32 or 64")
+    args.architecture = int(args.architecture)
+    args.kernel_arch = kernel_architecture(args.architecture)
+    try:
+        validate_board_architecture(args.target, args.architecture)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.target == "j36-ultra" and os.environ.get("J36_APPS_IMAGE_MODE", "compact") not in ("compact", "legacy"):
+        parser.error("J36_APPS_IMAGE_MODE must be compact or legacy")
     if args.panel not in ("preferred", "hx8279a", "txd-boe"):
         parser.error("ALCATEL_PANEL must be preferred, hx8279a or txd-boe")
     if args.jobs is None:
@@ -142,30 +187,54 @@ def parse_args(argv=None):
     if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,62}", args.vm):
         parser.error("invalid Multipass instance name")
     args.work_root = (args.work_root or Path(os.environ.get("DIAMOND_WORK_ROOT", REPO / "build/stage/diamond"))).expanduser().resolve()
-    legacy_work = os.environ.get("J36_WORK_DIR") if args.target == "j36-ultra" else None
-    board_work = REPO / "build/stage/j36-ultra" if args.target == "j36-ultra" else args.work_root / "boards" / args.target
+    legacy_work = os.environ.get("J36_WORK_DIR") if args.target == "j36-ultra" and args.architecture == 32 else None
+    if args.architecture == 32 or args.target == "kernel-refresh":
+        board_work = REPO / "build/stage/j36-ultra" if args.target == "j36-ultra" else args.work_root / "boards" / args.target
+    else:
+        # Reserved for an explicitly implemented future board port. ARM64 may
+        # not reuse an ARM32 kernel output or the established J36 ARMhf sysroot.
+        board_work = args.work_root / "boards" / args.kernel_arch / args.target
     args.stage = (args.stage or (Path(legacy_work) if legacy_work else board_work)).expanduser().resolve()
     package_env = os.environ.get("J36_PACKAGE_DIR" if args.target == "j36-ultra" else "ALCATEL_PACKAGE_DIR")
-    args.package_dir = (args.package_dir or (args.output.parent if args.output else None)
-                        or (Path(package_env) if package_env else REPO / "build/package" / args.target)).expanduser().resolve()
+    package_dir = (args.package_dir or (args.output.parent if args.output else None)
+                   or (Path(package_env) if package_env else REPO / "build/package" / args.kernel_arch / args.target))
+    try:
+        validate_output_architecture(package_dir, args.kernel_arch)
+        if args.output:
+            validate_output_architecture(args.output.parent, args.kernel_arch)
+            if args.package_dir and args.package_dir.expanduser().resolve() != args.output.parent.expanduser().resolve():
+                raise ValueError("--package-dir and --output must select the same package directory")
+    except ValueError as exc:
+        parser.error(str(exc))
+    args.package_dir = package_dir.expanduser().resolve()
+    reports_dir = args.reports_dir or REPO / "build/reports" / args.kernel_arch / args.target
+    try:
+        validate_output_architecture(reports_dir, args.kernel_arch)
+    except ValueError as exc:
+        parser.error(str(exc))
+    args.reports_dir = reports_dir.expanduser().resolve()
     args.output_name = args.output.name if args.output else "boot.img"
     if args.output_name in (".", "..", "SHA256SUMS", "kernel-source.json"):
         parser.error("boot output filename conflicts with package metadata")
     args.input_dir = (args.input_dir or Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w"))).expanduser().resolve()
     args.capture = (args.capture or args.input_dir / "capture.json").expanduser().resolve()
-    args.busybox = (args.busybox or Path(os.environ.get("ALCATEL_BUSYBOX", args.input_dir / "busybox"))).expanduser().resolve()
+    args.busybox_explicit = args.busybox is not None or bool(os.environ.get("ALCATEL_BUSYBOX"))
+    args.busybox = (args.busybox or Path(os.environ.get("ALCATEL_BUSYBOX") or args.input_dir / "busybox")).expanduser().absolute()
     args.cache = Path(os.environ.get("DIAMOND_KERNEL_CACHE", args.work_root / "kernel-cache")).expanduser().resolve()
     if args.host == "auto":
         args.host = {"Linux": "linux", "Darwin": "mac"}.get(platform.system())
         if args.host is None:
             parser.error("build on Linux or macOS with Multipass")
-    for destination in (args.stage, args.package_dir):
+    for destination in (args.stage, args.package_dir, args.reports_dir):
         for protected in (REPO / "device", REPO / "MVII", REPO / "apps", REPO / "tools", args.input_dir, args.capture.parent):
             protected = protected.resolve()
             if destination == protected or destination in protected.parents or protected in destination.parents:
                 parser.error(f"build destination overlaps source or captured inputs: {destination}")
     if args.stage == args.package_dir or args.stage in args.package_dir.parents or args.package_dir in args.stage.parents:
         parser.error("board stage and published package must be separate directories")
+    for other in (args.stage, args.package_dir):
+        if args.reports_dir == other or args.reports_dir in other.parents or other in args.reports_dir.parents:
+            parser.error("build reports, board stage and published package must be separate directories")
     return args
 
 
@@ -203,11 +272,61 @@ def verify_checksums(directory, complete=True, required=()):
         raise ValueError("package checksum inventory is incomplete")
 
 
+def j36_artifact_file(directory, name):
+    """Only these flat build products cross from staging into a package."""
+    if Path(name).name != name or name in (".", ".."):
+        raise ValueError("J36 artifact name must be a flat filename")
+    path = directory / name
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"J36 artifact is not a regular file: {path}")
+    return path
+
+
+def verify_j36_artifacts(directory, kernel_only=False):
+    # artifacts/ is a work directory, not a release: sd-root legitimately
+    # contains runtime symlinks such as mixshutdown. Never walk or export that
+    # tree. Validate only the fixed leaf-file contract; final packages still
+    # use verify_checksums() and reject all links/special files recursively.
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"J36 artifacts are not a regular directory: {directory}")
+    names = J36_KERNEL_FILES + (() if kernel_only else J36_RELEASE_FILES)
+    for name in names:
+        j36_artifact_file(directory, name)
+    if kernel_only:
+        return names
+    inventory = j36_artifact_file(directory, "SHA256SUMS")
+    if inventory.stat().st_size > 65536:
+        raise ValueError("J36 artifact checksum inventory is too large")
+    allowed = set(names) | {"kernel-source.json"}
+    required = set(names) - {"debug-hello"}
+    seen = set()
+    for line in inventory.read_text().splitlines():
+        if "  " not in line:
+            raise ValueError("malformed J36 artifact checksum inventory")
+        digest, name = line.split("  ", 1)
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or name not in allowed or name in seen:
+            raise ValueError("unexpected or duplicate J36 artifact checksum entry")
+        if sha256(j36_artifact_file(directory, name)) != digest:
+            raise ValueError(f"J36 artifact checksum mismatch: {name}")
+        seen.add(name)
+    if not required.issubset(seen):
+        raise ValueError("J36 artifact checksum inventory is incomplete")
+    return names
+
+
 def attach_source_receipt(directory, report, args):
     receipt = dict(report, board=args.target, kernel_only=args.kernel_only,
+                   architecture=args.architecture, kernel_arch=args.kernel_arch,
                    build_pipeline="device/common/build.py", hardware_boot_tested=False)
     kernel_source._atomic_json(directory / "kernel-source.json", receipt)
     write_checksums(directory)
+
+
+def validate_source_receipt(args, report):
+    if report.get("board") != args.target or report.get("branch") != args.kernel_branch or report.get("url") != args.kernel_url:
+        raise ValueError("VM source receipt differs from requested board or source selection")
+    if type(report.get("architecture")) is not int or report["architecture"] != args.architecture or report.get("kernel_arch") != args.kernel_arch:
+        raise ValueError("VM source receipt differs from the requested target architecture")
 
 
 def validate_alcatel_package(args, directory, source_report):
@@ -235,6 +354,12 @@ def validate_alcatel_package(args, directory, source_report):
         raise ValueError("Alcatel boot package does not contain the requested source-built Diamond runtime")
     if metadata.get("sha256") != sha256(image):
         raise ValueError("Alcatel boot image differs from its metadata")
+    release_package.alcatel_details(args, directory)
+    apps = release_package.json_file(directory / "apps-build.json")
+    runtime_config = release_package.file_record(directory, "apps-runtime.conf")
+    if (metadata.get("runtime", {}).get("apps_mount_config_sha256") != runtime_config["sha256"]
+            or apps.get("runtime_config_sha256") != runtime_config["sha256"]):
+        raise ValueError("Alcatel boot/apps pair does not share its generated runtime mount configuration")
 
 
 def publish(staged, destination, work):
@@ -265,10 +390,19 @@ def publish(staged, destination, work):
         print(f"Previous package preserved in {previous}", flush=True)
 
 
+def publish_release(args, staged):
+    verify_checksums(staged)
+    with tempfile.TemporaryDirectory(prefix="release-layout-", dir=args.stage) as temporary:
+        temporary = Path(temporary)
+        package, reports = temporary / "package", temporary / "reports"
+        release_package.split(args, staged, package, reports, package_files(staged), write_checksums, verify_checksums)
+        release_package.publish_pair(package, reports, args.package_dir, args.reports_dir, args.stage, verify_checksums)
+
+
 def prepare_j36_host(args):
     run([sys.executable, REPO / "device/j36-ultra/generate-localized-font.py"], cwd=REPO)
     environment = dict(os.environ, LK_HEADLESS="0", LK_DISPLAY_TEST="0",
-                       LK_STOCK_RECOVERY="0", LK_PANEL="jd9365")
+                       LK_STOCK_RECOVERY="0", LK_PANEL="jd9365", CARGO_BUILD_JOBS=str(args.jobs))
     run(["bash", REPO / "MVII/lk/build.sh", args.stage / "release-lk"], env=environment, cwd=REPO)
     return sha256(args.stage / "release-lk/mixos-lk.img")
 
@@ -276,10 +410,11 @@ def prepare_j36_host(args):
 def j36_package(args, artifacts, destination):
     # The legacy worker hashes its kernel and image products, but debug-hello
     # is built separately. The common pipeline hashes that file in the export.
-    verify_checksums(artifacts, complete=False,
-                     required=(*J36_KERNEL_FILES, *[name for name in J36_RELEASE_FILES if name != "debug-hello"]))
+    verify_j36_artifacts(artifacts)
     run([sys.executable, REPO / "device/j36-ultra/build-update.py", destination, artifacts,
          args.stage / "release-lk/mixos-lk.img", REPO / "tools/boot/MVIIFlash.bin"], cwd=REPO)
+    for name in (*J36_KERNEL_FILES, "initramfs-j36-ultra.cpio.compressed"):
+        shutil.copy2(artifacts / name, destination / name)
     tools = destination / "tools"
     tools.mkdir()
     for name in ("mixos-debug", "mixos-media"):
@@ -298,7 +433,8 @@ def linux_build(args, destination, loader_id=None):
                                    args.kernel_branch, update=args.update_kernel)
     environment = dict(os.environ, DIAMOND_KERNEL_SOURCE=report["source_directory"],
                        DIAMOND_KERNEL_URL=report["url"], DIAMOND_KERNEL_BRANCH=report["branch"],
-                       DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1")
+                       DIAMOND_ARCHITECTURE=str(args.architecture), ARCHITECTURE=str(args.architecture),
+                       DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", CARGO_BUILD_JOBS=str(args.jobs))
     if args.target == "j36-ultra":
         environment.update(J36_WORK_DIR=str(args.stage), J36_JOBS=str(args.jobs),
                            J36_APP_SMP=os.environ.get("J36_APP_SMP", "staged"))
@@ -308,16 +444,14 @@ def linux_build(args, destination, loader_id=None):
              "--kernel-only" if args.kernel_only else "--mali"], env=environment, cwd=REPO)
         artifacts = args.stage / "artifacts"
         if args.worker or args.kernel_only:
-            names = J36_KERNEL_FILES + (() if args.kernel_only else J36_RELEASE_FILES)
-            if not args.kernel_only:
-                verify_checksums(artifacts, complete=False,
-                                 required=[name for name in names if name != "debug-hello"])
+            names = verify_j36_artifacts(artifacts, kernel_only=args.kernel_only)
             for name in names:
                 shutil.copy2(artifacts / name, destination / name)
         else:
             j36_package(args, artifacts, destination)
     else:
         command = [sys.executable, REPO / "device/alcatel-9006w/build-diamond.py", "--host", "linux",
+                   "--architecture", str(args.architecture),
                    "--kernel-source", report["source_directory"], "--input-dir", args.input_dir,
                    "--capture", args.capture, "--busybox", args.busybox,
                    "--stage", args.stage / "runtime", "--output", destination / args.output_name,
@@ -333,7 +467,7 @@ def linux_build(args, destination, loader_id=None):
     attach_source_receipt(destination, report, args)
 
 
-def capture_files(args):
+def capture_files(args, include_busybox=True):
     spec = importlib.util.spec_from_file_location("diamond_capture_gpt", REPO / "device/alcatel-9006w/gpt.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -346,11 +480,27 @@ def capture_files(args):
             if Path(name).name != name:
                 raise ValueError("capture filenames must be flat for VM transfer")
             files[name] = args.capture.parent / name
-    if not args.kernel_only:
+    if not args.kernel_only and include_busybox:
         if not args.busybox.is_file():
-            raise ValueError("matching BusyBox is missing; run make alcatel-busybox")
+            raise ValueError("matching BusyBox is missing after runtime preparation; rerun make alcatel-pixi7")
         files["busybox"] = args.busybox
     return files
+
+
+def prepare_alcatel_runtime(args):
+    if args.kernel_only:
+        return
+    # load_capture has already validated this filename and the stock image's
+    # complete hash. Select its actual file, including a custom capture path.
+    capture = json.loads(args.capture.read_text())
+    stock = args.capture.parent / capture["boot"]["filename"]
+    command = [sys.executable, REPO / "device/alcatel-9006w/prepare-busybox.py",
+               "--arch", args.kernel_arch, "--stock-boot", stock, "--output", args.busybox]
+    if args.busybox_explicit:
+        # An explicit local runtime is validated without replacing it or its
+        # provenance. Default preparation uses the pinned, idempotent download.
+        command.append("--check-existing")
+    run(command, cwd=REPO)
 
 
 def source_archive(path, args):
@@ -392,19 +542,23 @@ def safe_extract(archive, destination):
 
 def vm_worker_command(args, remote, loader_id=None):
     command = ["multipass", "exec", args.vm, "--", "env"]
-    for name in ("SOURCE_DATE_EPOCH", "J36_APP_SMP", "J36_FORCE_DTB", "J36_ARM_SYSROOT"):
+    for name in ("SOURCE_DATE_EPOCH", "J36_APP_SMP", "J36_FORCE_DTB", "J36_ARM_SYSROOT",
+                 "J36_APPS_IMAGE_MODE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
     if loader_id:
         command.append("J36_LK_ID=" + loader_id)
     command += ["python3", remote + "/Diamond/device/common/build.py", args.target,
+                "--architecture", str(args.architecture),
                 "--host", "linux", "--worker", "--work-root", VM_ROOT,
                 "--package-dir", remote + "/export", "--jobs", str(args.jobs),
                 "--kernel-url", args.kernel_url, "--kernel-branch", args.kernel_branch]
-    if args.target == "j36-ultra":
+    if args.target == "j36-ultra" and args.architecture == 32:
         # Keep the established ARMhf sysroot, Mesa and app caches in the
         # existing J36 VM. Only upstream kernel objects are shared with Alcatel.
         command += ["--stage", "/home/ubuntu/j36-ultra-work"]
+    elif args.target in BOARDS and args.architecture == 64:
+        command += ["--stage", VM_ROOT + "/boards/arm64/" + args.target]
     if args.update_kernel:
         command.append("--update-kernel")
     if args.kernel_only:
@@ -422,15 +576,12 @@ def vm_worker_command(args, remote, loader_id=None):
 def mac_build(args, destination, loader_id=None):
     if platform.machine() not in ("x86_64", "arm64", "aarch64"):
         raise ValueError("unsupported macOS host architecture for Multipass")
-    if not shutil.which("multipass"):
-        raise ValueError("macOS builds require Multipass; both boards use the same Linux VM")
     if args.kernel_work:
         raise ValueError("--kernel-work is a Linux-only path; the Mac pipeline isolates board outputs in the VM")
-    info = subprocess.run(["multipass", "info", args.vm], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if info.returncode:
-        run(["multipass", "launch", "24.04", "--name", args.vm, "--cpus", str(min(8, args.jobs)),
-             "--memory", "8G", "--disk", "40G"])
-    run(["multipass", "start", args.vm])
+    # Both boards and kernel-refresh share the lifecycle lock. A daemon/RPC
+    # failure is not evidence that a VM is missing, and never triggers launch.
+    with kernel_source._lock(args.work_root / "multipass-lifecycle.lock"):
+        multipass_host.ensure_vm(args.vm, args.jobs)
     token = uuid.uuid4().hex
     remote = VM_ROOT + "/runs/" + token
     remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
@@ -459,8 +610,7 @@ def mac_build(args, destination, loader_id=None):
         safe_extract(local / "output.tar.gz", imported)
         verify_checksums(imported)
         report = json.loads((imported / "kernel-source.json").read_text())
-        if report.get("board") != args.target or report.get("branch") != args.kernel_branch or report.get("url") != args.kernel_url:
-            raise ValueError("VM source receipt differs from requested board or source selection")
+        validate_source_receipt(args, report)
         if args.target == "alcatel-pixi7":
             validate_alcatel_package(args, imported, report)
         if args.target == "j36-ultra" and not args.kernel_only:
@@ -473,6 +623,10 @@ def mac_build(args, destination, loader_id=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.check_architecture:
+        print("Shared upstream source selection is architecture-independent." if args.target == "kernel-refresh" else
+              f"{args.target}: ARM{args.architecture} profile ({args.kernel_arch}).")
+        return 0
     try:
         args.stage.mkdir(parents=True, exist_ok=True)
         if args.target == "kernel-refresh":
@@ -484,6 +638,11 @@ def main(argv=None):
             return 0
         with kernel_source._lock(args.stage / "build.lock"):
             if args.target == "alcatel-pixi7":
+                capture_files(args, include_busybox=False)
+            if not args.worker:
+                host_tools.prepare(REPO, args.go)
+            if args.target == "alcatel-pixi7":
+                prepare_alcatel_runtime(args)
                 capture_files(args)
             loader_id = None
             if args.target == "j36-ultra" and not args.kernel_only and not args.worker:
@@ -494,12 +653,18 @@ def main(argv=None):
                     mac_build(args, destination, loader_id)
                 else:
                     linux_build(args, destination, loader_id)
-                publish(destination, args.package_dir, args.stage)
+                if args.worker:
+                    publish(destination, args.package_dir, args.stage)
+                else:
+                    publish_release(args, destination)
         print("Compiled package only; no flash command was run.", flush=True)
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print(f"Diamond {args.target} build failed: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("Build interrupted; existing packages and reusable build state were preserved.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

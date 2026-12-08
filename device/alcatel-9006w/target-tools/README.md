@@ -92,10 +92,10 @@ not tested. From this directory:
 ```sh
 go test ./...
 go vet ./...
-mkdir -p ../../../build/package/alcatel-pixi7
+mkdir -p ../../../build/package/arm/alcatel-pixi7
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
   go build -trimpath -buildvcs=false -ldflags='-s -w' \
-  -o ../../../build/package/alcatel-pixi7/mixos-target .
+  -o ../../../build/package/arm/alcatel-pixi7/mixos-target .
 ```
 
 Package this executable as `/sbin/mixos-target` in the ARM32 initramfs. No host
@@ -114,7 +114,7 @@ environment with PySerial:
 
 ```sh
 python3 device/alcatel-9006w/install-target-helper.py \
-  --helper build/package/alcatel-pixi7/mixos-target --dry-run
+  --helper build/package/arm/alcatel-pixi7/mixos-target --dry-run
 ```
 
 Close Miniterm or any other program holding the tablet's serial port, then run:
@@ -122,7 +122,7 @@ Close Miniterm or any other program holding the tablet's serial port, then run:
 ```sh
 python3 device/alcatel-9006w/install-target-helper.py \
   --port /dev/cu.usbmodem14301 \
-  --helper build/package/alcatel-pixi7/mixos-target
+  --helper build/package/arm/alcatel-pixi7/mixos-target
 ```
 
 Use the actual serial port if its name has changed. Dry-run validates the local

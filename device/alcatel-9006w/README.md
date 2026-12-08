@@ -1,12 +1,12 @@
-# Alcatel 9006W / Pixi 7: shared upstream build
+# Alcatel 9006W / Pixi 7: r11 shared build and flash
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
-DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages a
-boot-only update. The actual tablet is Qualcomm MSM8916, not MediaTek.
+DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
+`boot.img` and a separate `mixos-apps.img`. The actual tablet is Qualcomm MSM8916.
 
 Start with [the numbered build guide](../../BUILD_BOTH.md). The single cumulative
-source ZIP contains both board targets and the earlier Go qdl fixes. There is
+source ZIP contains both board targets and the unified Go `flash` tool. There is
 no complete kernel checkout or prebuilt kernel in it. The normal target consumes
 the moving `linux-6.12.y` branch already used by the J36 pipeline. Refresh it
 once before rebuilding both boards:
@@ -14,20 +14,30 @@ once before rebuilding both boards:
 ```sh
 make kernel-refresh
 make j36-ultra -j16
-make alcatel-pixi7 -j16
+make alcatel-pixi7 ARCHITECTURE=32 -j16
 ```
 
-The default packages are `build/package/j36-ultra/` and
-`build/package/alcatel-pixi7/`. Host tools remain in `build/package/tools/`.
+The default packages are `build/package/arm/j36-ultra/` and
+`build/package/arm/alcatel-pixi7/`. Detailed evidence is published separately in
+`build/reports/arm/j36-ultra/` and `build/reports/arm/alcatel-pixi7/`.
+Host tools remain in `build/package/tools/`; use the repository's `./flash`
+launcher. Normal board builds prepare the native host tools automatically,
+and the Alcatel build prepares or validates its matching BusyBox automatically.
 `make alcatel-9006w` is an alias; plain `make` remains the J36 release with
 Mali/Lima enabled. The board kernels, drivers, boot layouts and flash protocols
 remain separate even though orchestration and upstream revision are shared.
+The architecture interface accepts `ARCHITECTURE=32|64` (or
+`./build-device.sh alcatel-pixi7 --architecture 32`), but this implemented Alcatel
+profile is ARM32. Selecting 64 stops with an unsupported-profile error before
+starting a VM or publishing an ARM32 image in an ARM64 directory.
 
 ## Host and VM behavior
 
 Linux builds locally. On macOS, the shared runner uses Multipass with Ubuntu
 24.04, default VM `darkos-r36`; `DIAMOND_VM` selects another shared builder.
-It preserves J36's established `/home/ubuntu/j36-ultra-work` and uses a separate
+The runner starts the Multipass service and VM when they are needed. macOS may
+ask for the sudo password when its service needs starting. It preserves J36's
+established `/home/ubuntu/j36-ultra-work` and uses a separate
 Alcatel stage, with a shared Git object cache. Each board gets its own worktree
 for the resolved commit. A refresh preserves modified older worktrees rather
 than resetting them. Managed Alcatel overlay files and J36 patches refuse
@@ -35,10 +45,10 @@ unknown conflicting changes.
 
 Transfers use unique run directories. Board locks cover compilation and
 publication. The package is copied back only after complete checksum and
-source/capture/image validation. A completed new package replaces the entire
-board output directory, while the preceding package is retained under that
-board's `previous-packages` stage. This avoids mixing a new kernel with an old
-boot image after a kernel-only build.
+source/capture/image validation. The clean package and its reports are published
+as a matching pair. A completed new release replaces both output directories,
+while the preceding pair is retained under the board stage's
+`previous-releases/`. A failed publication restores the preceding pair.
 
 The Mac VM flow is covered by mocked command/transfer tests. Actual compilation
 for this revision was performed on Linux; a real Mac VM run was not performed
@@ -51,7 +61,7 @@ original capture directory. The normal target requires:
 
 - `capture.json` and its referenced primary/backup GPT dumps.
 - The complete matching `stock-boot.img` partition backup.
-- A matching static ARM BusyBox. `make alcatel-busybox` prepares or checks it.
+- A matching static ARM BusyBox, prepared or checked by `make alcatel-pixi7`.
 
 The builder rechecks GPT CRCs, file hashes and capacity. Stock supplies load
 addresses, QCDT selectors, wiring, panel data and memory reservations. It does
@@ -61,20 +71,19 @@ DT. Build failure never falls back to a stock or vendor kernel.
 For a first capture only, from a fresh EDL session:
 
 ```sh
-make tools-qualcomm
-build/package/tools/qdl list
-printf 'Paste the current usb:... ID from the list: '
-read -r ALCATEL_DEVICE
-make alcatel-prepare ALCATEL_DEVICE="$ALCATEL_DEVICE" \
-  ALCATEL_CAPTURE_ARGS='--debug --read-mode direct'
-make alcatel-busybox
+./flash list alcatel-pixi7
+make alcatel-prepare ALCATEL_DEVICE=usb:BUS:ADDR:IFACE
+make alcatel-pixi7 ARCHITECTURE=32 -j16
 ```
 
+Replace the placeholder with the current USB ID printed by `flash list`.
+The launcher and capture target build missing native tools. Capture is read-only;
+it reads both GPTs and stock boot, and never writes storage or reboots the tablet.
 Existing captures are preserved. The programmer previously accepted by this
 unit is `firehose/prog_firehose.mbn`; its SHA-256 is recorded in the included
-provenance. The direct-read option handles the observed programmer's raw-first
-stream and still requires the final Firehose response. Do not use `-firehose`
-for a fresh ROM/Sahara session merely because USB 9008 is visible.
+provenance. Capture defaults to the observed programmer's raw-first read framing
+and still requires the final Firehose response. `make alcatel-busybox` remains
+available as a maintenance target; it is no longer a separate required build step.
 
 ## Build stages and board profile
 
@@ -103,7 +112,8 @@ recognized alongside Goodix touch. Brightness uses the unique upstream PWM
 backlight, with the observed legacy LED path retained for diagnostic builds.
 
 Init mounts proc/sys/RAM filesystems, creates device nodes, starts the configfs
-ACM console and independently supervises the Diamond UI. A display failure
+ACM console, verifies the apps filesystem and independently supervises the
+Diamond UI. A display failure
 therefore does not intentionally remove the shell. The mainline console
 adapter selects the unique Qualcomm ChipIdea UDC and shares the existing
 interactive tty handling. The vendor `ttyHSL0` boot argument is mapped to the
@@ -111,32 +121,90 @@ built mainline `ttyMSM0` console unless an explicit command line is supplied.
 
 ## Products
 
-All normal products are under `build/package/alcatel-pixi7/`:
+The clean flash package is `build/package/arm/alcatel-pixi7/`. Both boards share
+the same five primary filenames, with the necessary loader added for this board:
 
 | File | Purpose |
 | --- | --- |
-| `boot.img` | Source-built kernel, new QCDT and Diamond/USB-shell initramfs. |
-| `rawprogram0.xml` | Boot-only plan derived from this image and the verified GPT. No patch XML is needed. |
-| `boot.img.json`, `rawprogram0.xml.json` | Image hashes, load layout, runtime and measured write geometry. |
-| `dashboard`, `dashboard.json` | Static ARM executable and source/toolchain receipt. |
-| `mixos-target` | Status, console probe and explicit guarded software EDL helper. |
-| `kernel.config` | Actual resolved mainline configuration. |
-| `kernel-build-manifest.json` | Source, overlay, driver object/link, memory and product evidence. |
-| `kernel-config-report.json`, `kernel-dt-report.json` | Required options and captured/new-DT mappings. |
-| `driver-config-report.json` | Configuration/driver checks used by the boot packer. |
-| `kernel-source.json`, `diamond-build.json`, `SHA256SUMS` | Shared-source selection, build summary and complete checksums. |
+| `boot.img` | Source-built kernel, new QCDT, USB shell and embedded fallback Diamond dashboard. |
+| `mixos-apps.img` | Compact ext4 filesystem with the compiled Alcatel dashboard, target helper and static BusyBox utilities. |
+| `firmware-version.txt` | Board and compiled kernel release identification. |
+| `release.json` | Portable release identity, image hashes, captured boot/system bounds, programmer identity and GPT binding. |
+| `SHA256SUMS` | Checksums for the complete portable package. |
+| `prog_firehose.mbn` | Matching OEM programmer used by the Qualcomm backend. |
+
+`build/reports/arm/alcatel-pixi7/` contains the detailed build inputs and evidence:
+kernel configuration/manifests, DT and driver reports, dashboard and helper
+receipts, `boot.img.json`, `apps-build.json`, `apps-image.json`,
+`apps-runtime.conf`, generated rawprogram provenance and shared-source records.
+Its own `SHA256SUMS` and `release-binding.json` bind the reports to the clean
+package. The flash tool uses the portable package without requiring paths into
+the build stage or these reports.
 
 Full-package kernel manifests are build evidence; their relative intermediate
 paths refer to the kernel stage. `make alcatel-kernel` instead exports a
-self-contained kernel product manifest and every file it references. It does
-not produce `boot.img` and preserves the previous complete board package.
+self-contained kernel product manifest and every file it references into the
+reports output. A kernel-only release has no boot/apps images; the preceding
+complete release is retained in `previous-releases/`.
 
 `make alcatel-diagnostic` retains the explicit captured-stock USB diagnostic
-path under `build/package/alcatel-pixi7/diagnostic/`. The lower-level
+path under `build/reports/arm/alcatel-pixi7/diagnostic/`. The lower-level
 `build-alcatel-9006w.sh` still accepts explicit binary/ramdisk inputs; reports
 distinguish those origins from the normal source build. The old `kernel/` and
 `linux/` vendor profiles are historical development references, not normal
 build inputs.
+
+## Read-only apps runtime
+
+The generated boot image pins the captured `system` partition's start and size,
+the new filesystem UUID, the apps release identifier and the manifest hash.
+At boot, the mount helper finds a unique non-removable eMMC partition named
+`system` through sysfs, checks its geometry and block-device identity, and reads
+that node's filesystem UUID. It mounts ext4 at `/run/mixos-apps` with
+`ro,noload,nodev,nosuid`, verifies the release metadata and every listed apps
+file, then binds the verified `/opt/mixos` tree read-only over the embedded UI.
+It rejects links, special files, missing/extra files and existing conflicting
+mounts. It neither repairs nor formats a filesystem.
+
+The USB console starts before this check. Missing, old or damaged apps leave
+the embedded ramdisk dashboard and `/sbin/mixos-target` available; details are
+logged to `/run/diagnostics/apps.log`. Apps discovery waits at most five seconds
+for the measured device. Hash checking follows discovery while USB remains
+independent. This apps image contains the implemented Alcatel programs, without
+the J36 browser, media or game ports.
+
+## Flash with the unified tool
+
+**`flash alcatel-pixi7 apps` overwrites the captured stock Android `system`
+partition. The project capture supplies stock boot and GPT backups, not a
+stock system backup. Restoring stock boot alone does not restore Android after
+writing the Diamond apps image.** Preserve the original system image or a
+verified complete stock recovery package before choosing that installation.
+
+Enter EDL with the tablet's working `mixos-target edl` command, or its existing
+hardware EDL method if the shell is unavailable. Connect one tablet, then run:
+
+```sh
+./flash list alcatel-pixi7
+./flash alcatel-pixi7 apps
+./flash alcatel-pixi7 diamond
+```
+
+Each write identifies the selected image/device, checks the release and asks for
+the normal `FLASH` confirmation. The tool handles Sahara versus an already
+running Firehose session, validates both live GPT copies against the capture,
+writes only the selected named partition and checks the complete written range
+by readback. It takes the image, programmer and geometry from this package.
+No programmer, XML, raw offset, reuse or reboot arguments are needed.
+
+Wait for verified success for both images from the same release, then turn the
+tablet off and on manually. The tool never requests a reset or reboot, including
+after success or cancellation. If a transfer is interrupted, keep the device in
+download mode and rerun the same command before booting.
+`./flash alcatel-pixi7 diamond --dry-run` validates the local package and
+describes its operation without accessing USB.
+The old standalone `qdl` and `mvii-flash` commands are retired from the normal
+interface. No fastboot path is assumed.
 
 ## EDL and present hardware limits
 
@@ -157,10 +225,10 @@ concrete first-boot limits, not successful hardware claims.
 The Alcatel runtime provides Diamond navigation, display/touch handling,
 brightness, RAM settings, orientation, device status and an EDL action. It does
 not include a complete radio manager, operational calls/SMS/data, Wi-Fi/audio
-services, or the J36 apps filesystem. See [mainline/README.md](mainline/README.md)
+services, or the J36 browser/media/game ports. See [mainline/README.md](mainline/README.md)
 and [TELEPHONY.md](TELEPHONY.md).
 
-For EDL installation, use the new generated XML and commands in
-[BUILD_BOTH.md](../../BUILD_BOTH.md). Keep the original stock backup and the
-working hardware EDL route for failures before the shell starts. No fastboot
-path is assumed. Older image hashes and sector counts do not carry forward.
+Use the matching package and the numbered commands in
+[BUILD_BOTH.md](../../BUILD_BOTH.md). Keep the original stock backups and the
+working hardware EDL route for failures before the shell starts. Older image
+hashes and sector counts do not carry forward to a newly compiled image.

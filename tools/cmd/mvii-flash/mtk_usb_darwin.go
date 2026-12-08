@@ -80,6 +80,12 @@ const usbReadChunk = 16384
 // openMTKUSBPort finds a unique MediaTek (VID 0x0e8d) device, claims its bulk
 // data interface (detaching the kernel CDC driver) and returns a transport.
 func openMTKUSBPort() (*mtkUSBPort, error) {
+	return openMTKUSBPortSelected("")
+}
+
+// A normal board flash pins the descriptor identity shown before confirmation.
+// A replacement or renumbered device requires a new invocation/confirmation.
+func openMTKUSBPortSelected(selected string) (*mtkUSBPort, error) {
 	if err := libusbInit(); err != nil {
 		return nil, err
 	}
@@ -126,6 +132,10 @@ func openMTKUSBPort() (*mtkUSBPort, error) {
 		target = dev
 	}
 	if target != nil {
+		observed := fmt.Sprintf("usb:%03d:%03d", uint8(C.libusb_get_bus_number(target)), uint8(C.libusb_get_device_address(target)))
+		if selected != "" && observed != selected {
+			return nil, fmt.Errorf("selected MediaTek device %s is no longer present (found %s); rerun flash to select and confirm the current device", selected, observed)
+		}
 		port, err := openMTKUSBDevice(target)
 		var desc C.struct_libusb_device_descriptor
 		if C.libusb_get_device_descriptor(target, &desc) == 0 {
@@ -138,11 +148,36 @@ func openMTKUSBPort() (*mtkUSBPort, error) {
 		return port, err
 	}
 	if sawConsole {
-		return nil, errors.New("the only MediaTek device here is the MVII debug console (0x0e8d:0x4d56), which is not a BROM — " +
-			"the board is booted and serving the console, so either attach to it with -dbg, or send it `flag brom` " +
-			"(./flash -target=arm -flag brom) to reset it into download mode")
+		return nil, errors.New("the only MediaTek interface is the running MVII debug console (0x0e8d:0x4d56); " +
+			"use the device's verified manual BROM entry procedure, reconnect, then run ./flash list j36-ultra")
 	}
 	return nil, errMTKUSBNotFound
+}
+
+// Listing reads cached USB descriptors only; it does not open, claim, reset or
+// change the configuration of any device.
+func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
+	if err := libusbInit(); err != nil {
+		return nil, true, err
+	}
+	var list **C.libusb_device
+	n := C.libusb_get_device_list(libusbCtx, &list)
+	if n < 0 {
+		return nil, true, fmt.Errorf("libusb_get_device_list: %s", libusbErrName(C.int(n)))
+	}
+	defer C.libusb_free_device_list(list, 1)
+	var found []boardMTKDevice
+	for _, dev := range unsafe.Slice(list, int(n)) {
+		var desc C.struct_libusb_device_descriptor
+		if C.libusb_get_device_descriptor(dev, &desc) != 0 || uint16(desc.idVendor) != mtkUSBVendorID || uint16(desc.idProduct) == mviiDebugConsolePID {
+			continue
+		}
+		found = append(found, boardMTKDevice{
+			ID:          fmt.Sprintf("usb:%03d:%03d", uint8(C.libusb_get_bus_number(dev)), uint8(C.libusb_get_device_address(dev))),
+			Description: fmt.Sprintf("MediaTek USB %04x:%04x", uint16(desc.idVendor), uint16(desc.idProduct)),
+		})
+	}
+	return found, true, nil
 }
 
 // openMVIIDebugPort finds the MVII live debug console specifically, by VID:PID.
@@ -593,6 +628,14 @@ func mtkUSBDeviceLabel(device string) string {
 }
 
 func connectMTKUSB(device string, options mtkSerialConnectOptions) (*mtkSerialClient, error) {
+	options = normalizeMTKSerialConnectOptions(options)
+	selected := ""
+	if options.noReset {
+		if !strings.HasPrefix(device, "usb:") {
+			return nil, errors.New("a descriptor-selected MediaTek USB identity is required for a normal board flash")
+		}
+		selected = device
+	}
 	timeout := envDuration("MVII_MTK_SERIAL_HANDSHAKE_TIMEOUT", mtkSerialHandshakeTimeout)
 	deadline := time.Now().Add(timeout)
 	commandTimeout := envDuration("MVII_MTK_SERIAL_TIMEOUT", mtkSerialCommandTimeout)
@@ -602,7 +645,7 @@ func connectMTKUSB(device string, options mtkSerialConnectOptions) (*mtkSerialCl
 	var lastErr error
 	lastReport := time.Time{}
 	for time.Now().Before(deadline) {
-		port, err := openMTKUSBPort()
+		port, err := openMTKUSBPortSelected(selected)
 		if err != nil {
 			if isMTKUSBAccessError(err) {
 				return nil, fmt.Errorf("%w", err)
@@ -621,6 +664,7 @@ func connectMTKUSB(device string, options mtkSerialConnectOptions) (*mtkSerialCl
 		client := &mtkSerialClient{
 			port:           port,
 			device:         mtkUSBDeviceLabel(device),
+			feedNoReset:    options.noReset,
 			commandTimeout: commandTimeout,
 			writeTimeout:   writeTimeout,
 		}
@@ -633,6 +677,9 @@ func connectMTKUSB(device string, options mtkSerialConnectOptions) (*mtkSerialCl
 		if err := client.handshake(handshakeDeadline); err != nil {
 			if isDeviceGoneError(err) {
 				_ = port.Close()
+				if options.noReset {
+					return nil, fmt.Errorf("selected MediaTek device disconnected during handshake; rerun flash after reconnecting: %w", err)
+				}
 				lastErr = err
 				time.Sleep(mtkUSBDiscoveryPoll)
 				continue

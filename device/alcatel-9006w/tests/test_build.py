@@ -51,7 +51,7 @@ def arm_stock():
     return bytes(data)
 
 
-def capture_inputs(directory):
+def capture_inputs(directory, arch="arm64"):
     """A complete, CRC-valid synthetic disk capture; no real hardware offsets."""
     entries = bytearray(128 * 128)
     entries[:16] = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7").bytes_le
@@ -73,7 +73,7 @@ def capture_inputs(directory):
     primary[450] = 0xee
     primary[510:512] = b"\x55\xaa"
     backup = entries + header(4095, 1, 4063)
-    boot = stock().ljust(32768, b"\0")
+    boot = (arm_stock() if arch == "arm" else stock()).ljust(32768, b"\0")
     records = {}
     for name, data, start, count in (("gpt_main0.bin", primary, 0, 34),
                                      ("gpt_backup0.bin", backup, 4063, 33),
@@ -93,7 +93,7 @@ def capture_inputs(directory):
                        "partition_array_crc32": array_crc},
                "boot": boot_record}
     (directory / "capture.json").write_text(json.dumps(capture))
-    (directory / "busybox").write_bytes(busybox())
+    (directory / "busybox").write_bytes(busybox(arch))
     return capture
 
 
@@ -208,18 +208,22 @@ class BuildDiscoveryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_plain_invocation_builds_from_default_capture_and_busybox(self):
-        directory = self.path / "firmware/alcatel-9006w"
-        directory.mkdir(parents=True)
-        capture_inputs(directory)
-        with mock.patch.object(builder, "REPO", self.path), mock.patch.object(sys, "argv", ["build.py"]), \
-                mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(io.StringIO()):
-            result = builder.main()
-        self.assertEqual(result, 0)
-        output = self.path / "build/package/alcatel-pixi7/boot.img"
-        report = json.loads(output.with_suffix(".img.json").read_text())
-        self.assertEqual(report["inputs"]["partition_capacity_source"], "validated-gpt-capture")
-        self.assertEqual(report["partition_size"], 32768)
-        self.assertEqual(parse_stock(output.read_bytes())["kernel_arch"], "arm64")
+        for arch in ("arm", "arm64"):
+            with self.subTest(arch=arch):
+                root = self.path / arch
+                directory = root / "firmware/alcatel-9006w"
+                directory.mkdir(parents=True)
+                capture_inputs(directory, arch)
+                with mock.patch.object(builder, "REPO", root), mock.patch.object(sys, "argv", ["build.py"]), \
+                        mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(io.StringIO()):
+                    result = builder.main()
+                self.assertEqual(result, 0)
+                output = root / "build/package" / arch / "alcatel-pixi7/boot.img"
+                report = json.loads(output.with_suffix(".img.json").read_text())
+                self.assertEqual(report["inputs"]["partition_capacity_source"], "validated-gpt-capture")
+                self.assertEqual(report["partition_size"], 32768)
+                self.assertEqual(parse_stock(output.read_bytes())["kernel_arch"], arch)
+                self.assertEqual(sorted((root / "build/package").iterdir()), [output.parents[1]])
 
     def test_changed_captured_boot_is_rejected_before_build_output(self):
         capture_inputs(self.inputs)

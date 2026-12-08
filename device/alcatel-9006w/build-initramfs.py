@@ -21,6 +21,16 @@ APPLETS = ("sh", "mount", "umount", "cat", "ls", "uname", "sleep", "modprobe",
 # provenance of existing local downloads. These additional links are useful
 # at the USB shell; runtime scripts also invoke them through BusyBox directly.
 CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail")
+APPS_APPLETS = ("awk", "blkid", "cat", "cmp", "find", "grep", "mkdir", "mktemp",
+                "mount", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
+                "stat", "test", "umount")
+
+
+def require_apps_applets(binary: bytes) -> None:
+    """Offline applet-name check; it does not execute a target binary."""
+    missing = [name for name in APPS_APPLETS if b"\0" + name.encode() + b"\0" not in binary]
+    if missing:
+        raise ValueError("BusyBox lacks required apps mount applet names: " + ", ".join(missing))
 
 
 def require_static_arm(data: bytes, label: str = "BusyBox") -> str:
@@ -68,7 +78,8 @@ def cpio_entry(stream, name: str, content: bytes, mode: int, inode: int,
 def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                     target_helper: Path | None = None,
                     dashboard: Path | None = None,
-                    usb_stack: str = "android") -> list[tuple[str, bytes, int]]:
+                    usb_stack: str = "android",
+                    apps_config: Path | None = None) -> list[tuple[str, bytes, int]]:
     if usb_stack not in ("android", "configfs"):
         raise ValueError("unknown USB gadget stack")
     binary = busybox.read_bytes()
@@ -109,6 +120,15 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["sbin/mixos-diamond-session"] = (HERE / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755
         for license_file in FONT_LICENSES:
             entries["usr/share/licenses/diamond/" + license_file.name] = license_file.read_bytes(), stat.S_IFREG | 0o644
+    if apps_config is not None:
+        if dashboard is None or usb_stack != "configfs" or arch != "arm":
+            raise ValueError("An apps filesystem requires the mainline ARM32 Diamond runtime")
+        require_apps_applets(binary)
+        from apps import validate_config
+        config_data = apps_config.read_bytes()
+        validate_config(config_data)
+        entries["etc/mixos-apps.conf"] = config_data, stat.S_IFREG | 0o644
+        entries["sbin/mixos-apps-mount"] = (HERE / "runtime/apps-mount.sh").read_bytes(), stat.S_IFREG | 0o755
     for applet in APPLETS + CONSOLE_APPLETS:
         entries[f"bin/{applet}"] = b"busybox", stat.S_IFLNK | 0o777
     for source, dest in ((modules, "lib/modules"), (firmware, "lib/firmware")):
@@ -143,18 +163,20 @@ def main() -> int:
     p.add_argument("--firmware", type=Path, help="Verified device firmware files; upstream donor blobs are never auto-installed")
     p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 mixos-target helper matching BusyBox and the actual kernel")
     p.add_argument("--dashboard", type=Path, help="Static ARM32 Diamond dashboard built with the alcatel-9006w feature")
+    p.add_argument("--apps-config", type=Path, help="Validated read-only apps filesystem contract from this board build")
     p.add_argument("--usb-stack", choices=("android", "configfs"), default="android",
                    help="Gadget API selected by the verified kernel build profile")
     p.add_argument("--output", required=True, type=Path)
     args = p.parse_args()
     try:
         check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
-                           args.target_helper, args.dashboard, HERE / "runtime/init", HERE / "runtime/usb-console.sh",
-                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
+                           args.target_helper, args.dashboard, args.apps_config, HERE / "runtime/init", HERE / "runtime/usb-console.sh",
+                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh",
+                           HERE / "runtime/apps-mount.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
-        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack)
+        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config)
         buf = io.BytesIO()
         for inode, (name, data, mode) in enumerate(entries, 1):
             cpio_entry(buf, name, data, mode, inode)

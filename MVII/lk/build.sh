@@ -2,7 +2,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-default_out="$root/build/package/j36-ultra"
+default_out="$root/build/package/arm/j36-ultra"
 if [[ "${LK_STOCK_RECOVERY:-0}" == 1 || "${LK_HEADLESS:-0}" == 1 || "${LK_DISPLAY_TEST:-0}" == 1 || "${LK_PANEL:-jd9365}" != jd9365 ]]; then
     default_out="$root/build/stage/j36-ultra/diagnostics"
 fi

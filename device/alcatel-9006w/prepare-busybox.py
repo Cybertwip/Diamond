@@ -208,8 +208,19 @@ def main() -> int:
     parser.add_argument("--stock-boot", type=Path, default=input_dir / "stock-boot.img")
     parser.add_argument("--source", type=Path, help="Existing static ARM/ARM64 BusyBox; avoids network")
     parser.add_argument("--output", type=Path, default=output)
+    parser.add_argument("--check-existing", action="store_true",
+                        help="Validate an explicitly selected existing runtime without downloading or changing it")
     args = parser.parse_args()
     try:
+        if args.check_existing:
+            if args.source is not None:
+                raise ValueError("--check-existing does not accept --source")
+            if args.output.is_symlink():
+                raise ValueError(f"existing BusyBox symlink was preserved: {args.output}")
+            arch = select_architecture(args.arch, args.stock_boot)
+            metadata = validate_binary(read_bounded(args.output, MAX_BINARY_BYTES), arch)
+            print(f"Validated existing {args.output}: BusyBox {metadata['version']} {metadata['arch']}, SHA-256 {metadata['sha256']}")
+            return 0
         metadata = prepare(args.arch, args.stock_boot, args.source, args.output)
         print(f"Prepared {args.output}: BusyBox {metadata['version']} {metadata['arch']}, SHA-256 {metadata['sha256']}")
         print(f"Provenance: {args.output}.provenance.json")
