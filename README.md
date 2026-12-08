@@ -1,4 +1,31 @@
-# MixOS — J36 Ultra
+# MixOS — J36 Ultra and Qualcomm bring-up
+
+## Qualcomm / Alcatel 9006W source adaptation
+
+This revision adds a native Go Qualcomm Sahara/Firehose engine to `mvii-flash`,
+a standalone Go `qdl` command, and an isolated Alcatel 9006W board target. The
+optional GUI has separate MediaTek and Qualcomm EDL tabs. The default `make`
+target below remains the existing J36 Ultra build.
+
+```sh
+# macOS host dependencies; Linux: Go, a C compiler, pkg-config, libusb development files
+brew install go libusb pkg-config
+make tools-qualcomm
+build/package/tools/mvii-flash -backend qdl -list
+build/package/tools/mvii-flash -backend qdl \
+  -programmer /path/to/matching/prog_firehose.mbn \
+  -rawprogram /path/to/verified/rawprogram.xml -dry-run
+```
+
+See [Qualcomm adaptation and usage](QUALCOMM_ADAPTATION.md) and the
+[Alcatel board guide](device/alcatel-9006w/README.md). The supplied Android device
+tree contains conflicting Idol 3 metadata and no kernel, device-specific signed
+programmer, or verified sector map. The Alcatel target therefore uses an actual
+stock boot header and a captured partition map instead of copying J36 addresses.
+It is a source bring-up target; a working Alcatel MixOS gaming image has not been
+established. Protocol tests and local builds do not certify physical flashing.
+
+## Existing J36 Ultra target
 
 MixOS is a compact Linux-based gaming operating system for the MediaTek MT6592
 J36 Ultra (ARMv7). Linux supplies the board drivers. A small, static Rust init
@@ -16,7 +43,7 @@ rustup in the Linux build environment, using the minimal profile.
 make kernel       # ARMv7 Linux zImage, board DTB and kernel configuration
 make              # kernel + LK + boot image + eMMC apps + signed USB update
 make mali         # compatibility alias for the same accelerated release
-make tools        # build the five migrated Go host tools
+make tools        # build the Go host tools, including the Qualcomm qdl command
 make firmware     # compile the local MVIIFlash source
 make lk           # compile the Microsoft MVII LK port with Rust and faceted diamond splash
 LK_HEADLESS=1 make lk # optional UART-only diagnostic loader

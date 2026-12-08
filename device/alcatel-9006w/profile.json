@@ -1,0 +1,59 @@
+{
+  "schema": "diamond.device-profile.v1",
+  "id": "alcatel-9006w",
+  "name": "Alcatel 9006W (source adaptation; hardware unverified)",
+  "status": "bring-up",
+  "upstream": {
+    "repository": "https://github.com/pixi7-lineage/android_device_alcatel_9006W",
+    "branch": "cm-13.0",
+    "commit": "39d036f2db2686803bc8a8aaa5ab842ece0e8514",
+    "snapshot": "upstream/"
+  },
+  "source_declared": {
+    "platform": "msm8916",
+    "architecture": "arm64",
+    "cpu": "cortex-a53",
+    "kernel_source_path": "kernel/alcatel/msm8916",
+    "kernel_defconfig": "cyanogenmod_9006W_defconfig",
+    "kernel_image": "Image",
+    "boot_image_format": "qualcomm-legacy-android-separate-dt",
+    "dtbtool_version": 2,
+    "kernel_base": "0x80000000",
+    "ramdisk_offset": "0x01000000",
+    "tags_offset": "0x00000100",
+    "page_size": 2048,
+    "boot_device": "7824900.sdhci",
+    "storage": "emmc",
+    "partition_names": ["boot", "recovery", "system", "userdata", "cache", "persist", "tctpersist", "modem", "modemst1", "modemst2", "config"]
+  },
+  "legacy_partition_sizes_unverified": {
+    "boot": 33554432,
+    "recovery": 33554432,
+    "system": 2874146816,
+    "userdata": 12176530432,
+    "cache": 268435456,
+    "persist": 33554432
+  },
+  "edl": {
+    "common_usb_vendor_id": "05c6",
+    "common_usb_product_id": "9008",
+    "detection": "Common EDL identity example only; actual detection validates supported USB interfaces and does not identify this board by a fixed PID.",
+    "protocol": "sahara-firehose",
+    "programmer": null,
+    "partition_offsets": null,
+    "rawprogram": null
+  },
+  "identity_conflicts": [
+    "README describes an Idol 3/MSM8939 instead of a confirmed 9006W.",
+    "init/init_9006W.cpp and init.tct.variant.sh retain Idol 3/6045 model detection.",
+    "Partition capacities and display/touchscreen/WLAN calibration may belong to the donor device."
+  ],
+  "required_external_inputs": [
+    "Exact device kernel source/working defconfig for kernel rebuilds, or extracted stock kernel for diagnostic bring-up",
+    "Verified stock boot image from this device",
+    "Matching QCDT image or matching board DTBs with their real selection IDs",
+    "ARM32 or ARM64 ramdisk/root filesystem matching the actual device kernel",
+    "OEM-signed Firehose programmer accepted by this device",
+    "Actual device partition geometry or OEM rawprogram XML"
+  ]
+}

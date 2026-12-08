@@ -110,6 +110,21 @@ for it, and neither should receive MixOS bug reports.
 
 ### Vendor sources
 
+The native Go Qualcomm protocol and USB transport in `tools/internal/qdl/`
+are adapted from Qualcomm Download (`qualcomm/qdl`), revision
+`0dfd7f490581d9b9a1e794dd53c9e8dc55b4a731`, under BSD-3-Clause. The upstream
+copyright notices and complete license are retained in
+`tools/internal/qdl/LICENSE.qdl`. The new shared Qualcomm command line and
+standalone `qdl` entry point are BSD-3-Clause; see
+`tools/internal/qdlcli/LICENSE`. Existing MVII tool files retain their own terms.
+
+The Alcatel Android device-tree snapshot under `device/alcatel-9006w/upstream/`
+retains its original file-level licenses and notices. Its source commit, imported
+file hashes, and the boundaries between imported material and new board tooling
+are recorded in that target's provenance and license files. The Android HAL and
+firmware files are source/reference inputs, not replacements for a missing
+device-specific Linux kernel. They are not relicensed by the MixOS dual grant.
+
 `device/j36-ultra/mvii-board/` holds verbatim MediaTek/MVII board headers and driver
 sources, redistributed unmodified so the device tree generator can be seen to parse
 real vendor source. They are inputs, not MixOS work, and they carry whatever terms

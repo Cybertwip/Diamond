@@ -1,0 +1,12 @@
+{
+  "schema": "diamond.kernel-driver-map.v1",
+  "selection": "preserve the exact device vendor defconfig; candidates below are diagnostics, not forced selections",
+  "storage": {"source": "upstream/board/kernel.mk", "candidates": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_MSM"]},
+  "serial": {"source": "upstream/board/kernel.mk", "candidates": ["CONFIG_SERIAL_MSM", "CONFIG_SERIAL_MSM_HSL", "CONFIG_SERIAL_MSM_HS"]},
+  "display": {"source": "upstream/board/qcom-display.mk", "candidates": ["CONFIG_FB_MSM_MDSS", "CONFIG_DRM_MSM"]},
+  "usb": {"source": "upstream/rootdir/etc/fstab.qcom", "candidates": ["CONFIG_USB_MSM_OTG", "CONFIG_USB_CHIPIDEA", "CONFIG_USB_DWC3"]},
+  "power": {"source": "upstream/board/qcom-platform.mk", "candidates": ["CONFIG_SPMI_MSM_PMIC_ARB", "CONFIG_QPNP_POWER_ON", "CONFIG_QCOM_SPMI_PMIC"]},
+  "touch": {"source": "upstream/product/touchscreen.mk; unverified donor firmware", "candidates": ["CONFIG_TOUCHSCREEN_FT5X06", "CONFIG_TOUCHSCREEN_EDT_FT5X06"]},
+  "wifi": {"source": "upstream/board/qcom-wlan.mk; calibration unverified", "candidates": ["CONFIG_PRIMA_WLAN", "CONFIG_WCNSS_CORE", "CONFIG_WCN36XX"]},
+  "audio": {"source": "upstream/board/qcom-audio.mk", "candidates": ["CONFIG_SND_SOC_MSM8916", "CONFIG_SND_SOC_MSM8X16", "CONFIG_SND_SOC_QCOM"]}
+}

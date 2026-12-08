@@ -9,12 +9,10 @@
 // package rather than in a tool of its own -- a flasher that agrees with the
 // command line only most of the time is worse than no flasher at all.
 //
-// It deliberately ignores os.Args, and it offers exactly one thing to choose: the
-// scatter file. Everything else a flash needs -- which payload, which offsets,
-// which transport -- is either in the scatter or discovered, so there is nothing
-// left for the window to ask about and it does not ask. Putting the board into
-// BROM/preloader download mode is the operator's business and happens before any
-// of this is any use, which is why there is no button for it either.
+// It deliberately ignores os.Args. The MediaTek tab selects a scatter file;
+// the Qualcomm tab selects an OEM programmer and rawprogram/patch XML files.
+// Both tabs use the same implementations as their CLI backends and share one
+// busy state, so a second operation cannot interfere with a running flash.
 //
 // The flashing code reports through fmt.Printf, so this file borrows os.Stdout
 // for the duration of a run and turns what comes out of it into the log pane.
@@ -479,7 +477,7 @@ func runFlashGUI() int {
 	// The window's own theme. gui_theme.go says why it is not the stock one.
 	application.Settings().SetTheme(guiTheme{})
 
-	window := application.NewWindow("MVII Flash — J36 Ultra")
+	window := application.NewWindow("MVII Flash — MediaTek / Qualcomm")
 
 	log := &guiLog{}
 	busy := false
@@ -502,8 +500,9 @@ func runFlashGUI() int {
 	scatterEntry.SetPlaceHolder("the scatter from a built ARM package — " + guiScatterRelease)
 
 	var (
-		browseButton *widget.Button
-		flashButton  *widget.Button
+		browseButton    *widget.Button
+		flashButton     *widget.Button
+		setQualcommBusy func(bool)
 	)
 
 	// Check whatever path is in the entry and say whether it can be flashed.
@@ -562,6 +561,9 @@ func runFlashGUI() int {
 
 	setBusy := func(value bool) {
 		busy = value
+		if setQualcommBusy != nil {
+			setQualcommBusy(value)
+		}
 		if value {
 			flashButton.Disable()
 			browseButton.Disable()
@@ -578,6 +580,9 @@ func runFlashGUI() int {
 	// There is no second code path in here and no operation of the window's own:
 	// this is that flag with a key on it.
 	start := func(scatter string) {
+		if busy {
+			return
+		}
 		setBusy(true)
 		status.set(guiLevelBusy, "Flashing…")
 		log.printf("")
@@ -627,6 +632,9 @@ func runFlashGUI() int {
 	// It is the only thing in here that interrupts, and it is here because the next
 	// thing that happens is an irreversible write to the bootloader slot.
 	armFlash := func() {
+		if busy {
+			return
+		}
 		path := strings.TrimSpace(scatterEntry.Text)
 		if path == "" {
 			status.set(guiLevelWarn, "Choose a scatter first")
@@ -684,22 +692,25 @@ func runFlashGUI() int {
 		window.Clipboard().SetContent(log.text())
 	})
 
-	// Two controls and a log, in the order they are used: which package, the key
-	// that writes it, and what came back. There is nothing else -- no partition
-	// list, no read-backs, no reset-to-BROM button. Getting the board into BROM
-	// mode is the operator's job and happens before this window is any use, and
-	// everything the tool has to say once the key is down, it says in the log.
+	// Both backend panels share one log and one status line. Tab switching does
+	// not change ownership of a running job or enable the other backend's keys.
 	panel := container.NewVBox(
-		container.NewBorder(nil, nil,
-			container.NewVBox(guiHeading("MVII Flash"), guiCaption(guiTransportLine())),
-			container.NewCenter(status.widget)),
-		widget.NewSeparator(),
+		guiCaption(guiTransportLine()),
 		container.NewBorder(nil, nil, nil, browseButton, scatterEntry),
 		container.NewStack(guiKeyHeight(46), flashButton),
 	)
+	qualcommPanel, qualcommBusy := newGUIQualcommTab(window, log, status, setBusy, func() bool { return busy })
+	setQualcommBusy = qualcommBusy
+	tabs := container.NewAppTabs(
+		container.NewTabItem("MediaTek", panel),
+		container.NewTabItem("Qualcomm EDL", qualcommPanel),
+	)
+	header := container.NewBorder(nil, nil,
+		container.NewVBox(guiHeading("MVII Flash"), guiCaption("MediaTek BROM / Qualcomm Sahara and Firehose")),
+		container.NewCenter(status.widget))
 
 	window.SetContent(container.NewPadded(container.NewBorder(
-		container.NewVBox(panel, widget.NewSeparator()),
+		container.NewVBox(header, widget.NewSeparator(), tabs, widget.NewSeparator()),
 		nil, nil, nil,
 		newGUISurface(logList),
 	)))
@@ -734,8 +745,8 @@ func runFlashGUI() int {
 			window.Close()
 			return
 		}
-		dialog.ShowConfirm("Quit while flashing?",
-			"A write is in progress. Quitting now can leave the bootloader slot half-written and the board unbootable.",
+		dialog.ShowConfirm("Quit during an operation?",
+			"An operation is in progress. If it is writing storage, quitting can leave the device incomplete. The Qualcomm tab can cancel at a transfer boundary.",
 			func(confirmed bool) {
 				if confirmed {
 					close(stopRefresh)
@@ -748,9 +759,10 @@ func runFlashGUI() int {
 	// pasted log from the window and one from ./flash start the same way.
 	log.printf("MVII Flash — J36 Ultra (MT6592) — %s", guiTransportLine())
 	log.printf("FLASH runs ./flash -mtk-flash-scatter; put the board in BROM/preloader download mode first.")
+	log.printf("Qualcomm EDL uses the Go qdl backend. Select its tab for an OEM programmer and rawprogram/patch XML.")
 	refresh(true)
 
-	window.Resize(fyne.NewSize(760, 620))
+	window.Resize(fyne.NewSize(960, 800))
 	window.ShowAndRun()
 	return 0
 }

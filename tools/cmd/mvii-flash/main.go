@@ -120,6 +120,9 @@ func main() {
 
 func run() error {
 	orig := os.Args
+	if handled, err := routeQualcomm(orig[1:]); handled || err != nil {
+		return err
+	}
 
 	// Handle `flash run ...` on the original args (supports file anywhere in the subcommand line).
 	if len(orig) > 1 && orig[1] == "run" {
@@ -145,15 +148,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if cfg.target != "arm" {
-		return fmt.Errorf("./flash currently supports only -target=arm for the J36 Ultra / MT6592 port")
-	}
-
 	if cfg.installMTKDeps {
 		return mtkclientRemovedError("-install-mtk-deps")
 	}
 	if cfg.listOnly {
 		return listBackends(cfg)
+	}
+	if cfg.target == "alcatel-9006w" {
+		return flashAlcatelFastboot(cfg)
+	}
+	if err := guardAutoQualcomm(cfg); err != nil {
+		return err
 	}
 	// The live console is checked before every serial path below because it needs
 	// no -device at all: it finds its own USB device by VID:PID, and the board it
@@ -497,9 +502,9 @@ func parseFlags() (config, error) {
 	}
 	cfg.partitionExplicit = hasFlag(os.Args[1:], "partition")
 	flag.StringVar(&cfg.root, "root", cfg.root, "MVII ARM package root; defaults to the directory containing ./flash")
-	flag.StringVar(&cfg.target, "target", cfg.target, "flash target; only arm/J36 Ultra is currently supported")
+	flag.StringVar(&cfg.target, "target", cfg.target, "flash target: arm/J36 Ultra, or alcatel-9006w (Qualcomm)")
 	flag.StringVar(&cfg.image, "image", cfg.image, "image to flash (positional arg also accepted)")
-	flag.StringVar(&cfg.backend, "backend", cfg.backend, "flashing backend: auto, fastboot, raw-block, or mtk-serial")
+	flag.StringVar(&cfg.backend, "backend", cfg.backend, "flashing backend: auto, fastboot, raw-block, mtk-serial, or qdl (Qualcomm; -backend qdl -h)")
 	flag.StringVar(&cfg.device, "device", cfg.device, "serial VCOM for MTK feed (macOS libusb: auto), or block device")
 	flag.StringVar(&cfg.serial, "serial", cfg.serial, "fastboot serial when multiple devices")
 	flag.StringVar(&cfg.tool, "tool", cfg.tool, "fastboot binary name/path")
@@ -553,7 +558,7 @@ func parseFlags() (config, error) {
 	flag.BoolVar(&cfg.yes, "yes", false, "skip interactive confirmation")
 	flag.BoolVar(&cfg.prepare, "prepare", cfg.prepare, "auto-run sibling ./prepare when default image missing")
 	flag.BoolVar(&cfg.reboot, "reboot", false, "reboot after fastboot flash")
-	flag.BoolVar(&cfg.listOnly, "list", false, "list backends and fastboot devices")
+	flag.BoolVar(&cfg.listOnly, "list", false, "list backends, fastboot devices and Qualcomm EDL interfaces")
 	flag.Parse()
 
 	// Remember whether the user explicitly passed -mtk-feed-reboot so the feed
@@ -1287,8 +1292,10 @@ func normalizeTarget(target string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(target)) {
 	case "", "arm", "armv7", "j36", "j36-ultra", "mediatek-j36-ultra", "mt6592":
 		return "arm", nil
+	case "9006w", "alcatel-9006w":
+		return "alcatel-9006w", nil
 	default:
-		return "", fmt.Errorf("unknown -target %q; ./flash currently supports only arm/J36 Ultra", target)
+		return "", fmt.Errorf("unknown -target %q; expected arm/J36 Ultra or alcatel-9006w", target)
 	}
 }
 
@@ -1369,7 +1376,7 @@ func chooseBackend(cfg config) (string, error) {
 }
 
 func listBackends(cfg config) error {
-	fmt.Println("MVII ARM flash helper")
+	fmt.Println("MVII MediaTek / Qualcomm flash helper")
 	fmt.Println()
 	if tool, err := resolveFastboot(cfg); err == nil {
 		fmt.Printf("fastboot: %s\n", tool.name)
@@ -1388,6 +1395,7 @@ func listBackends(cfg config) error {
 	}
 
 	fmt.Println("mtkclient: removed from this package")
+	listQualcommDevices()
 	fmt.Println("raw-block: available with -backend=raw-block -device /dev/diskN")
 	fmt.Println("mtk-serial (native feed): primary path for J36 Ultra")
 	fmt.Println("  ./flash lk-or-img.bin -device /dev/cu.usbmodemXXXX   # feed via auto MVIIFlash payload")
@@ -1410,7 +1418,7 @@ func flashWithFastboot(cfg config, image string) error {
 		return err
 	}
 	if len(devices) == 0 {
-		return errors.New("no fastboot device detected; boot the J36 Ultra into fastboot or use -backend=raw-block -device /dev/diskN")
+		return errors.New("no fastboot device detected; enter the target's fastboot mode and check the USB connection")
 	}
 	if len(devices) > 1 && cfg.serial == "" {
 		return fmt.Errorf("multiple fastboot devices detected (%s); pass -serial", strings.Join(devices, ", "))
@@ -2735,12 +2743,16 @@ func confirmFlash(cfg config, destination, image, partition string) error {
 	if cfg.yes {
 		return nil
 	}
-	fmt.Print("Type exactly 'FLASH J36 ULTRA' to continue: ")
+	confirmation := "FLASH J36 ULTRA"
+	if cfg.target == "alcatel-9006w" {
+		confirmation = "FLASH ALCATEL 9006W"
+	}
+	fmt.Printf("Type exactly '%s' to continue: ", confirmation)
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(line) != "FLASH J36 ULTRA" {
+	if strings.TrimSpace(line) != confirmation {
 		return errors.New("confirmation did not match; leaving the device untouched")
 	}
 	return nil

@@ -1,0 +1,7 @@
+# Qualcomm EDL access for a locally logged-in user. This grants access only;
+# mvii-flash additionally checks interface class/subclass/protocol and endpoints.
+# Install into /etc/udev/rules.d, reload udev rules, then reconnect the device.
+SUBSYSTEM=="usb", ATTR{idVendor}=="05c6", ATTR{idProduct}=="9008", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05c6", ATTR{idProduct}=="900e", TAG+="uaccess"
+# Devices with other EDL PIDs require a matching local rule or root access.
+# A broad VID-only world-writable rule is intentionally not used.

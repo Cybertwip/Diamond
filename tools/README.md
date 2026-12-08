@@ -5,7 +5,8 @@ Moved from Power Engine's `Source/Deployment` Go module. Build with
 
 | Tool | Role |
 | --- | --- |
-| mvii-flash | MTK/fastboot/raw-block host flashing utility for J36 bring-up |
+| mvii-flash | MTK, Qualcomm EDL, fastboot and raw-block host flashing utility |
+| qdl | Native Go Qualcomm Sahara / Firehose flasher sharing mvii-flash's engine |
 | mvii-boot | Existing MVII PC/PXE boot service |
 | mvii-usb | Existing MVII USB image preparation utility |
 | netloader | MVII network loader |
@@ -31,5 +32,19 @@ final output is replaced only on completion. See the
 [J36 Ultra guide](../device/j36-ultra/README.md) for the Rust LK installation
 and readback procedure.
 
-The CLI is built by default; the optional Fyne GUI is available using the
-existing build tag documented in its source.
+The CLI is built by default. `make tools` enables Qualcomm USB automatically when
+`pkg-config` can find libusb; `make tools-qualcomm` explicitly requires it and
+fails if the dependency is missing. Builds without libusb can still perform
+offline Qualcomm preflight and protocol tests, and report that USB is unavailable
+when discovery/flashing is requested.
+
+The optional Fyne GUI has MediaTek and Qualcomm tabs:
+
+```sh
+make tools-gui
+build/package/tools/mvii-flash-gui
+```
+
+See [Qualcomm usage and feature coverage](../QUALCOMM_ADAPTATION.md),
+[port notes](internal/qdl/PORTING.md), and
+[Alcatel board preparation](../device/alcatel-9006w/README.md).

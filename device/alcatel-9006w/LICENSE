@@ -1,0 +1,12 @@
+The new adaptation code and documentation in this directory, except upstream/,
+are offered under MPL-2.0 OR GPL-2.0-or-later, matching the original Diamond/MixOS
+work. See ../j36-ultra/LICENSE.MPL-2.0 and ../j36-ultra/LICENSE.GPL-2 for the full
+license texts.
+
+upstream/ is an unchanged snapshot of pixi7-lineage/android_device_alcatel_9006W
+at 39d036f2db2686803bc8a8aaa5ab842ece0e8514. Its existing per-file copyright and
+license notices are retained. It includes CyanogenMod Apache-2.0 build files,
+Linux Foundation notices, Android integration sources, and reference binary
+firmware/calibration files. The adaptation does not relicense those files or
+assert a blanket license for blobs without an accompanying grant. They remain
+reference inputs and are not automatically installed in the diagnostic image.

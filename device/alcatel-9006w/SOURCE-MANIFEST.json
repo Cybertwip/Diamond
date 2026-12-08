@@ -1,0 +1,1187 @@
+{
+  "repository": "https://github.com/pixi7-lineage/android_device_alcatel_9006W",
+  "branch": "cm-13.0",
+  "commit": "39d036f2db2686803bc8a8aaa5ab842ece0e8514",
+  "files": [
+    {
+      "path": "upstream/Android.mk",
+      "size_bytes": 4618,
+      "sha256": "a11a87f0882112784a2673a2301cff32db8a41927983a3da6462dd92cd8f1815"
+    },
+    {
+      "path": "upstream/AndroidProducts.mk",
+      "size_bytes": 644,
+      "sha256": "04458706a6ee4c7fa90faee96799557911b0669417c5155393e7d76bb51fe2c7"
+    },
+    {
+      "path": "upstream/BoardConfig.mk",
+      "size_bytes": 812,
+      "sha256": "e8d618caaf5d1c82f9ca772ec45e7d50a96417836691a0cb187d813adef16854"
+    },
+    {
+      "path": "upstream/README.md",
+      "size_bytes": 775,
+      "sha256": "dc062aee376e4adc0362b852de50d8c3e7e367b9167c58daed822cd7827a4ec4"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_Bluetooth_cal.acdb",
+      "size_bytes": 29073,
+      "sha256": "4c91eb8c8d5d2276dc80f189c541446f8756a483479f9b806bb7c8d688cf4170"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_General_cal.acdb",
+      "size_bytes": 12959,
+      "sha256": "91944eb9c8d598909df1cebf0ec7d9766cce3129e2998c6fab008369ad587cc2"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_Global_cal.acdb",
+      "size_bytes": 2402,
+      "sha256": "2944d57b8ae654eb67e7a2cae1217357063be22d87e36024a945f9c39bda88cb"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_Handset_cal.acdb",
+      "size_bytes": 214730,
+      "sha256": "b3f207bba09af7d494de58a8401692e1c73bbe6c76f99a3efedacf1a034031d7"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_Hdmi_cal.acdb",
+      "size_bytes": 1323,
+      "sha256": "e8f9c4d876b5c98659b1ee4bbbc9a7bbdaac7e8f01c94f927ede128558abb92a"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_Headset_cal.acdb",
+      "size_bytes": 79430,
+      "sha256": "862c4c0db2fd567699af1998e8649095bc61a171a0042e30041ff79408faa6b1"
+    },
+    {
+      "path": "upstream/audio/acdb/MTP_Speaker_cal.acdb",
+      "size_bytes": 192256,
+      "sha256": "691e9f51a311284a91617401506130a523fd048721bca73c81061d7ee9699b89"
+    },
+    {
+      "path": "upstream/audio/audio_effects.conf",
+      "size_bytes": 7414,
+      "sha256": "60f18401fdb61ad442963c84c2e85d80fa12b5d00b365226383bd8b351cb7be6"
+    },
+    {
+      "path": "upstream/audio/audio_policy.conf",
+      "size_bytes": 5181,
+      "sha256": "c6ba220f4deffad2ff8245137f97f8d1842dad26a43ff68dba9d1cbbe6dd67a5"
+    },
+    {
+      "path": "upstream/audio/mixer_paths_mtp.xml",
+      "size_bytes": 32557,
+      "sha256": "241f95e85d7a692512cc29e6159c5d4b9f45f9a23ce57ed94f5d029f8c02d000"
+    },
+    {
+      "path": "upstream/audio/tfa9897/AAC/seltech_bottom.cnt",
+      "size_bytes": 4597,
+      "sha256": "0120246f03d5861e148049feabce4a4c3d153bb0c1f1b7be4c77e37f72ea1112"
+    },
+    {
+      "path": "upstream/audio/tfa9897/AAC/seltech_stereo.cnt",
+      "size_bytes": 11142,
+      "sha256": "63e4f6b07648be547ef27033f0b0153555e2d368f009b12fe3a51e8c0422edd0"
+    },
+    {
+      "path": "upstream/audio/tfa9897/AAC/seltech_top.cnt",
+      "size_bytes": 4585,
+      "sha256": "304b42657aa8afc289195f27b702bb04ee9140682b61a3e79af663d2514963e9"
+    },
+    {
+      "path": "upstream/audio/tfa9897/LC/seltech_bottom.cnt",
+      "size_bytes": 4602,
+      "sha256": "ddb67fc3d1442efe9fa2b147e6dc0fedc0973e8f6fff4139961ada09e5c83586"
+    },
+    {
+      "path": "upstream/audio/tfa9897/LC/seltech_stereo.cnt",
+      "size_bytes": 11151,
+      "sha256": "0c155874c598ed8b722149cf773b71d00a04c7e6db7e6989fbbef3447f24cb60"
+    },
+    {
+      "path": "upstream/audio/tfa9897/LC/seltech_top.cnt",
+      "size_bytes": 4589,
+      "sha256": "c164c5c1951304314b44086f52793cb62fa072ab379b072fb3cb77bfd58c47bf"
+    },
+    {
+      "path": "upstream/audio/tfa9897/seltech_bottom.cnt",
+      "size_bytes": 4602,
+      "sha256": "ddb67fc3d1442efe9fa2b147e6dc0fedc0973e8f6fff4139961ada09e5c83586"
+    },
+    {
+      "path": "upstream/audio/tfa9897/seltech_bottom.ini",
+      "size_bytes": 430,
+      "sha256": "2465c8d1accad3f24f8a481522216ef6bc9a8e3235672d0233feba74bc480c90"
+    },
+    {
+      "path": "upstream/audio/tfa9897/seltech_stereo.cnt",
+      "size_bytes": 11151,
+      "sha256": "0c155874c598ed8b722149cf773b71d00a04c7e6db7e6989fbbef3447f24cb60"
+    },
+    {
+      "path": "upstream/audio/tfa9897/seltech_stereo.ini",
+      "size_bytes": 649,
+      "sha256": "bff968bf9268367f3bf03dff60bba8c41e7febe516e96cbc3f7141cd57da38a3"
+    },
+    {
+      "path": "upstream/audio/tfa9897/seltech_top.cnt",
+      "size_bytes": 4589,
+      "sha256": "c164c5c1951304314b44086f52793cb62fa072ab379b072fb3cb77bfd58c47bf"
+    },
+    {
+      "path": "upstream/audio/tfa9897/seltech_top.ini",
+      "size_bytes": 427,
+      "sha256": "598426ac851b1e79be9dae06d624fd89302d361be00ee60787c2a3d260d3e2d1"
+    },
+    {
+      "path": "upstream/bluetooth/bdroid_buildcfg.h",
+      "size_bytes": 808,
+      "sha256": "d384c174d90b171ade20433bc6d2831ca573c2b83bb8196a45f67d4628701704"
+    },
+    {
+      "path": "upstream/board/ant.mk",
+      "size_bytes": 46,
+      "sha256": "0ede27c76a035cc93522145433b0a860a53e5738f05a001251b140662cf76493"
+    },
+    {
+      "path": "upstream/board/bluetooth.mk",
+      "size_bytes": 90,
+      "sha256": "f69e9e0c7ab9f83c5cd56676c5ba00665c76f26a39fceaeda8ade9a8557eec39"
+    },
+    {
+      "path": "upstream/board/bootloader.mk",
+      "size_bytes": 70,
+      "sha256": "93ed4b7f398a70e1b60fda42d92a2e8138d582301ef8a973ef01957121bc70cb"
+    },
+    {
+      "path": "upstream/board/charger.mk",
+      "size_bytes": 51,
+      "sha256": "2f7b6c2d19f2f6244c558ed4550151c29f6e7486785644040eafa13843436ef1"
+    },
+    {
+      "path": "upstream/board/dexopt.mk",
+      "size_bytes": 197,
+      "sha256": "888a3b2a491461886d15a4a9bc52177ea0089b432082e3a2ed290ac2a77221bb"
+    },
+    {
+      "path": "upstream/board/display.mk",
+      "size_bytes": 55,
+      "sha256": "33b1825c9a3ac8589e9fd40b6064a88c4514f5ffae3b77af411c445d3945259d"
+    },
+    {
+      "path": "upstream/board/filesystem.mk",
+      "size_bytes": 404,
+      "sha256": "8eb9e7eb19f7aef6694e9ce59eb0fac67cc326c841bebcebe08f7b217b605c5d"
+    },
+    {
+      "path": "upstream/board/hardware.mk",
+      "size_bytes": 122,
+      "sha256": "e207fbfce08f176e2aacc7d3e43a2f13a4cc4e2bdc4c2c555114c6007b4c4d72"
+    },
+    {
+      "path": "upstream/board/kernel.mk",
+      "size_bytes": 704,
+      "sha256": "dc845605f6d1ec026756b866bcff72b830dadb81a09ea5814cde9f14a9dff0dc"
+    },
+    {
+      "path": "upstream/board/lights.mk",
+      "size_bytes": 42,
+      "sha256": "77ab761a253b51bd81e35b18b15b943540614123bf3b1cf452aa2bf08d950c8b"
+    },
+    {
+      "path": "upstream/board/malloc.mk",
+      "size_bytes": 33,
+      "sha256": "eb22fd05ccc585b906d2f5b608fa29c38588b63c34e33ca8db40cb6a2f3847f7"
+    },
+    {
+      "path": "upstream/board/qcom-audio.mk",
+      "size_bytes": 148,
+      "sha256": "f4b0c51a8b434e1df708a1cbb63003fc1e10175e3c8512db543381676bfaa521"
+    },
+    {
+      "path": "upstream/board/qcom-bluetooth.mk",
+      "size_bytes": 93,
+      "sha256": "d9a1c0f530f1bf17cdf7e463c2a53bab5aacb5c60afbe232f248dbdea95caae6"
+    },
+    {
+      "path": "upstream/board/qcom-cne.mk",
+      "size_bytes": 65,
+      "sha256": "20228f2617a58e37b016acda9a942e8ca6d86da39b49b1e459d0e0836815f101"
+    },
+    {
+      "path": "upstream/board/qcom-crypto.mk",
+      "size_bytes": 73,
+      "sha256": "c320d293806f7081ffb9c01afa99db06da2a12db422147a8f80d445e505ab596"
+    },
+    {
+      "path": "upstream/board/qcom-display.mk",
+      "size_bytes": 325,
+      "sha256": "ef4c11b30b8b146fd508431aa67f7b3b60059037cc2850b9c357a1ade7cc3559"
+    },
+    {
+      "path": "upstream/board/qcom-fm.mk",
+      "size_bytes": 78,
+      "sha256": "dc0307c0ee234eeaf26dd73f59cdc9010cdc3d5f9cbc7c5c89ae91a6e77e96a2"
+    },
+    {
+      "path": "upstream/board/qcom-gps.mk",
+      "size_bytes": 61,
+      "sha256": "7d978c64a7923de9e69a8c7f5c0effa80fd392f90ef214be169f3d7f1494fd2f"
+    },
+    {
+      "path": "upstream/board/qcom-platform.mk",
+      "size_bytes": 815,
+      "sha256": "3093808c895fc9c5b362f476c3fd9693e4a8eecfdf38f4e24b0dee5f444bd296"
+    },
+    {
+      "path": "upstream/board/qcom-sepolicy.mk",
+      "size_bytes": 93,
+      "sha256": "f4a9535da56ff131320aa11cbe7e58fc1257b7f40e6dfe30b082c9f24d478d26"
+    },
+    {
+      "path": "upstream/board/qcom-wlan.mk",
+      "size_bytes": 406,
+      "sha256": "f97e688b43b8d40ece8562ad42bc736a437a1dc887b4be09fc8fcbf75af70804"
+    },
+    {
+      "path": "upstream/board/recovery.mk",
+      "size_bytes": 80,
+      "sha256": "ca571c8450efacde8672f78bfcc26b346a53d58cfcb3dc34ed1bd8d9e0d5e55b"
+    },
+    {
+      "path": "upstream/board/sensors.mk",
+      "size_bytes": 39,
+      "sha256": "1177b0156d510c8c43d70d6463e37cd71d63ae7d8a619ffcf27d16c07b9f8e52"
+    },
+    {
+      "path": "upstream/board/sepolicy.mk",
+      "size_bytes": 63,
+      "sha256": "14e340754f648f7e251b47f2dc3d2ac54b1bfa7e2acea77190ab83f365877a22"
+    },
+    {
+      "path": "upstream/board/twrp-recovery.mk",
+      "size_bytes": 437,
+      "sha256": "3624525ba600c146cfd34b6e706387e7d477ddb6ffc8382fff86b96bbc831267"
+    },
+    {
+      "path": "upstream/configs/data/dsi_config.xml",
+      "size_bytes": 21453,
+      "sha256": "fa5e16086d02f94669f8e979c9bbe08e70b78a1181737a3500f5ce78afbd4d38"
+    },
+    {
+      "path": "upstream/configs/data/netmgr_config.xml",
+      "size_bytes": 56583,
+      "sha256": "321c38fa79ac3c1ee6213b3cf6c42d8248034c3525508a425fd84ac121aa176c"
+    },
+    {
+      "path": "upstream/configs/data/qmi_config.xml",
+      "size_bytes": 14047,
+      "sha256": "c995ebc66dabe7759775943be5b5b1fb45cd6c61968a9367183a2d2d403fc702"
+    },
+    {
+      "path": "upstream/configs/libnfc-brcm-20795a10.conf",
+      "size_bytes": 1785,
+      "sha256": "4200d565110a729c90740e262fd14c8925c89019ed8cf05551eb7cda64c239b7"
+    },
+    {
+      "path": "upstream/configs/libnfc-brcm-20795a20.conf",
+      "size_bytes": 1619,
+      "sha256": "7a365eadc73739238b7163ffea95413ce1a4c02b67f0ce0a55106259451ff08d"
+    },
+    {
+      "path": "upstream/configs/libnfc-brcm.conf",
+      "size_bytes": 4607,
+      "sha256": "1d289d9ad1be7306db377f909821f6bf9b02d645bfc505e0d026d1d85b0c3be0"
+    },
+    {
+      "path": "upstream/configs/media_codecs.xml",
+      "size_bytes": 16235,
+      "sha256": "5d85949043192138e5a21d8d094d1d06357fb983166b695a61ab7565e6c7a566"
+    },
+    {
+      "path": "upstream/configs/media_codecs_performance.xml",
+      "size_bytes": 7117,
+      "sha256": "e9e31e75324b0ebad9bb1880cdc5160f9dff214f75e3d1cee421683113403c70"
+    },
+    {
+      "path": "upstream/configs/media_profiles.xml",
+      "size_bytes": 26718,
+      "sha256": "05c9fdb906bafc1cce78f8e786be5b94c28dc8b3346841f0b6eece351173bbc8"
+    },
+    {
+      "path": "upstream/configs/msm_irqbalance.conf",
+      "size_bytes": 47,
+      "sha256": "161d9593eda2d4d10fb6e99a4be8aba821bcf228a9ce237a9f66fe9077684020"
+    },
+    {
+      "path": "upstream/configs/nfcee_access.xml",
+      "size_bytes": 3020,
+      "sha256": "4374d21a0ee2689dca28906472c07cf831087f83c15fb50612c15cd45219c45f"
+    },
+    {
+      "path": "upstream/configs/sec_config",
+      "size_bytes": 6461,
+      "sha256": "177c481f49a62baa0b7251142ffb91504304c1c2c5f7202d44118c4dedd368df"
+    },
+    {
+      "path": "upstream/configs/thermal-engine.conf",
+      "size_bytes": 4284,
+      "sha256": "d173d4808743b53b01d91a387873f6f2a66a63de6df40ca1e00eadf5282f2e66"
+    },
+    {
+      "path": "upstream/device.mk",
+      "size_bytes": 795,
+      "sha256": "2fa29f9aa6dda05c6bc13f1cd272b49f4b9ef4a5074452ebb4c2c0ff73634e31"
+    },
+    {
+      "path": "upstream/display/Android.mk",
+      "size_bytes": 273,
+      "sha256": "e7304ebb83b87dd0eb6219ba8658227043b5e60cd06688b5c2c7e2af08900924"
+    },
+    {
+      "path": "upstream/display/pp_calib_data_r63315_1080p_videomode_panel.xml",
+      "size_bytes": 113476,
+      "sha256": "9c38de9ff40b9407b81979f6c1d9902e27a4dc27ac84e6f6448633cc85b80efb"
+    },
+    {
+      "path": "upstream/extract-files.sh",
+      "size_bytes": 1426,
+      "sha256": "642d2355ec18a3c749d780ada4f566d5b7ec70767bda09f60738f101a25e79ce"
+    },
+    {
+      "path": "upstream/full_9006W.mk",
+      "size_bytes": 1009,
+      "sha256": "f66f35b3e208178a8068a2f9812e52e7e4096f01848d34071f8568ff50866620"
+    },
+    {
+      "path": "upstream/gps/Android.mk",
+      "size_bytes": 678,
+      "sha256": "2e75de574680de2e2d3df2b883cbd5a5e5472a20911bef54273ec86c64dcd427"
+    },
+    {
+      "path": "upstream/gps/core/Android.mk",
+      "size_bytes": 1096,
+      "sha256": "048fb8af61e08ce4228600c9706d5287d4e5941bcf43aa365716d87186d2b5e4"
+    },
+    {
+      "path": "upstream/gps/core/ContextBase.cpp",
+      "size_bytes": 4370,
+      "sha256": "ead89cb8c86a3d7596f768e88995c14376d1eeff638f11f267e2a325c95671fd"
+    },
+    {
+      "path": "upstream/gps/core/ContextBase.h",
+      "size_bytes": 3186,
+      "sha256": "3a2ebdfd0e4593b64ab63a9c97dbc5d631c859372c0817e582b61200b87a7011"
+    },
+    {
+      "path": "upstream/gps/core/LBSProxyBase.h",
+      "size_bytes": 2701,
+      "sha256": "66786df1861ee5326036473b2d0e056c65fc8c06023a23256175626088131114"
+    },
+    {
+      "path": "upstream/gps/core/LocAdapterBase.cpp",
+      "size_bytes": 4514,
+      "sha256": "0804bdb9365c22b7595dc4db361826a833a9aa772e0c6f7741495b062b00a10e"
+    },
+    {
+      "path": "upstream/gps/core/LocAdapterBase.h",
+      "size_bytes": 4886,
+      "sha256": "c7b37b90c185ce30fdb67c229877a6762f17444e775b85c869bc9ef65490ddc6"
+    },
+    {
+      "path": "upstream/gps/core/LocAdapterProxyBase.h",
+      "size_bytes": 2878,
+      "sha256": "038847b97a77b6b51fdb766b70ba570d6e1b6eaa2ff2c099c4e5381fb64ffe4e"
+    },
+    {
+      "path": "upstream/gps/core/LocApiBase.cpp",
+      "size_bytes": 18262,
+      "sha256": "5050703f8b6bbce8f86d6968149c280e0efde5fc74772bae0a3d3a61965bd0ff"
+    },
+    {
+      "path": "upstream/gps/core/LocApiBase.h",
+      "size_bytes": 10338,
+      "sha256": "0f9af6edf9d0b4b79a1ba13a813c2f8bd5fc19583665d5c28fa8b1095cd7e3d6"
+    },
+    {
+      "path": "upstream/gps/core/LocDualContext.cpp",
+      "size_bytes": 5746,
+      "sha256": "e794aa1e331e4ff52239b1ab064550003e573e4f133b9988b0d95da449690660"
+    },
+    {
+      "path": "upstream/gps/core/LocDualContext.h",
+      "size_bytes": 3324,
+      "sha256": "b5514b44410ca49d3a53134d0a8c7ffbfb3a1052281673135fd91db99a58db82"
+    },
+    {
+      "path": "upstream/gps/core/UlpProxyBase.h",
+      "size_bytes": 3442,
+      "sha256": "ddbbdc7ba48e915774e044319e2776fbbb80812ad8fea00c19be6fd1595e4f7e"
+    },
+    {
+      "path": "upstream/gps/core/gps_extended.h",
+      "size_bytes": 3552,
+      "sha256": "e4834fdd73aa8fa87c2d2fc3e8749a9061d82813713b5406568c73fda3717029"
+    },
+    {
+      "path": "upstream/gps/core/gps_extended_c.h",
+      "size_bytes": 18006,
+      "sha256": "fb8d20352865c19be9f6800aa5c927d8035fa13f071136c79500ca81db211496"
+    },
+    {
+      "path": "upstream/gps/core/loc_core_log.cpp",
+      "size_bytes": 8586,
+      "sha256": "f89f710afca29772814905f909b12e89722cca3e89e22f3dca03f5f48fe46bfd"
+    },
+    {
+      "path": "upstream/gps/core/loc_core_log.h",
+      "size_bytes": 2544,
+      "sha256": "4cef2278cd0e29e29dcd56edc07b63ccb23f46bd95a33861af0a6b82df4f2d44"
+    },
+    {
+      "path": "upstream/gps/flp.conf",
+      "size_bytes": 1826,
+      "sha256": "1d3182339c96b24f2c931ce6e58abb47b5f7d28d0f80e03e103f0e095f784065"
+    },
+    {
+      "path": "upstream/gps/gps.conf",
+      "size_bytes": 3242,
+      "sha256": "3c4aaba35f4f72a47a2c6c39183f040a185cfa4eed36a0ca5c789e3698f8d1df"
+    },
+    {
+      "path": "upstream/gps/izat.conf",
+      "size_bytes": 5320,
+      "sha256": "ec7c14440e0315f80b5c3eaa50386104fde97fd5da1c4346979c1e4323234e54"
+    },
+    {
+      "path": "upstream/gps/loc_api/Android.mk",
+      "size_bytes": 678,
+      "sha256": "2e75de574680de2e2d3df2b883cbd5a5e5472a20911bef54273ec86c64dcd427"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/Android.mk",
+      "size_bytes": 2004,
+      "sha256": "2e8a29fdfd4c111e286d0e71d1b9d7fbab029a65f2e97bf9c11717ef7eb70711"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/LocEngAdapter.cpp",
+      "size_bytes": 19456,
+      "sha256": "9ba476873bc19d466c0a2efbc32c3b70d2500362c5cff9966e86bdd765c63f57"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/LocEngAdapter.h",
+      "size_bytes": 13476,
+      "sha256": "0715c6d1bba74ac86007bcd59f3f60105fa548bcc6f6389f1c314ebfef7b5001"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/Makefile.am",
+      "size_bytes": 2474,
+      "sha256": "92250c0dfd7283ccecbebce20023b8dc3c60b6bd1ea9fdf9e4dcc9fb92bfc29f"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/gps.c",
+      "size_bytes": 2692,
+      "sha256": "71673f4c17d922b97c187e8a06f720a7c06559596af7f7f759df4b460ba4a5ae"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc.cpp",
+      "size_bytes": 29389,
+      "sha256": "174a484db64514f826b4d983a1480c847eb06c127dbeb4b2c85b94a35e839a0f"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc.h",
+      "size_bytes": 2579,
+      "sha256": "ec99a447fbffca9d3218155bed989cb3feab5ea691c932fbd71e2319c6be2a7a"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng.cpp",
+      "size_bytes": 99839,
+      "sha256": "8999c1aa6b3b788fbcf25c2e124550d4c7312c24044be31b5ce10273365eeb73"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng.h",
+      "size_bytes": 10868,
+      "sha256": "52c9d81fba679c9be80672b8b60433d6253c96e53ba25e02a33932d7c8c0bd96"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_agps.cpp",
+      "size_bytes": 33001,
+      "sha256": "f347955375e8e387179fee34ab7d8e88947ef948afe7d87e3ae8075314334c55"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_agps.h",
+      "size_bytes": 14731,
+      "sha256": "d7d9d1d1a3e1127f2640be3c1007720d52bee2c092539a21702cf583e5e50a0c"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn.cpp",
+      "size_bytes": 9699,
+      "sha256": "0da374f5f5a7fb46ba0010c4ae99744b2e10cddbbc6406626a1c030f3cda6591"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn.h",
+      "size_bytes": 2733,
+      "sha256": "90d2007a9d6449790695725592b969ecb5d417f0ac31df31d068da5feb951dc5"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_glue_msg.c",
+      "size_bytes": 6255,
+      "sha256": "b156df8ba3304e372e5f7feffa2985b6291f1a92e781156b2530c1c26e7b3f1a"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_glue_msg.h",
+      "size_bytes": 2264,
+      "sha256": "645ed87d5f9cc723504dc0d66d10c90764391d76a0e3711409c6bf3164eb6d94"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_glue_pipe.c",
+      "size_bytes": 5930,
+      "sha256": "433fc211d5ffc524d03fe5630b20a9b49160f4d8de393682428d6b2edaa4a39e"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_glue_pipe.h",
+      "size_bytes": 2215,
+      "sha256": "bffd7b7137b2eb7cabf86afc79a8b1ae576012161171f2e8626250a14d396c5b"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_handler.cpp",
+      "size_bytes": 8508,
+      "sha256": "21d24349902900b563467ed0f6a608e2656b97c6f4e9cc6a33ada775cc56b940"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_handler.h",
+      "size_bytes": 3379,
+      "sha256": "9695b584816455e5cbb4a78aa18a8170967ebfcfa13e33c6f315229086ea13f5"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_thread_helper.c",
+      "size_bytes": 11097,
+      "sha256": "690f9d59ce2c89c7bb6ee1eb2bf9f3d16bb21d474318fc802a83475a22299d5e"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_dmn_conn_thread_helper.h",
+      "size_bytes": 3299,
+      "sha256": "1d38ef7447ce91a98b6171bcc65bc2a007459461196d5c065f3cc9dd8fdc793b"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_log.cpp",
+      "size_bytes": 1699,
+      "sha256": "412cd3a16b1696a1fe1ae32d1430816faf97457dee272f410ca9f1012c6c0f82"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_log.h",
+      "size_bytes": 1761,
+      "sha256": "be74f627757437a516e84c5066cf0e3a390ab8dea4cf9a1a0a020c5a99f2e33c"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_msg.h",
+      "size_bytes": 8760,
+      "sha256": "32a21b85fca0f9a609452b7967c3ddb39541d6de3fdb1112f38f8c106199f024"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_ni.cpp",
+      "size_bytes": 14982,
+      "sha256": "2d5322b61699be8dce5440845fd3c00821717cc4494c1894549214696c088ffc"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_ni.h",
+      "size_bytes": 2649,
+      "sha256": "4d34d48f3d7fddbd7290b41ecc2dfca71abdcd6a948535f01d52302e771c0cee"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_nmea.cpp",
+      "size_bytes": 27286,
+      "sha256": "c844d6940f2ef533cb2763c028ad5786ef3b6aff44e0dfbe549658fe66b95939"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_nmea.h",
+      "size_bytes": 2216,
+      "sha256": "bd152931585e761564fd6f0dd113d7208d0eda2f531e7ac592f9eef77353a8da"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_xtra.cpp",
+      "size_bytes": 6237,
+      "sha256": "1670a4ca5682ef89870774bc6bbb1151030d21207da984c4254d2225682ebf8d"
+    },
+    {
+      "path": "upstream/gps/loc_api/libloc_api_50001/loc_eng_xtra.h",
+      "size_bytes": 2082,
+      "sha256": "e2e12c47155163df095a28ba1fd6fe807915385c58f35d378fa0acc077d6104a"
+    },
+    {
+      "path": "upstream/gps/lowi.conf",
+      "size_bytes": 1678,
+      "sha256": "07f5f10c77d987b8f855477a196f3f11a824d98f089e2d0b23863c26922054e8"
+    },
+    {
+      "path": "upstream/gps/sap.conf",
+      "size_bytes": 1788,
+      "sha256": "7291932603b8f139dc5df8069496cd8c93bb558c25a4c9ceea0e540251424e74"
+    },
+    {
+      "path": "upstream/gps/utils/Android.mk",
+      "size_bytes": 1403,
+      "sha256": "e647fc82b2338d2de4bb6e647bb980ce7000dcb5a9e1b1786de089990f123a60"
+    },
+    {
+      "path": "upstream/gps/utils/LocHeap.cpp",
+      "size_bytes": 11431,
+      "sha256": "773fa4cc4bf8c73399ff83a4acbccb39d3348dcb3bca8daae883aa9f5e045e1c"
+    },
+    {
+      "path": "upstream/gps/utils/LocHeap.h",
+      "size_bytes": 4130,
+      "sha256": "c567355b25abd93e4a8c5dbc4db8b5ffc5eae2bb49fa1b1cbe984c9660f35660"
+    },
+    {
+      "path": "upstream/gps/utils/LocSharedLock.h",
+      "size_bytes": 2968,
+      "sha256": "312f295ee1b5c403d12a277f164ec3af9d021c02dd032c16adb2b742496a05f5"
+    },
+    {
+      "path": "upstream/gps/utils/LocThread.cpp",
+      "size_bytes": 8671,
+      "sha256": "835b79cdfb21d30d1a657ba779b0a838ed72d9375bead8bddbcf20a2c2207464"
+    },
+    {
+      "path": "upstream/gps/utils/LocThread.h",
+      "size_bytes": 3807,
+      "sha256": "eb5461e158f8109d13b9480d2d9971c5e90b308c000039da39f6da34075f0b63"
+    },
+    {
+      "path": "upstream/gps/utils/LocTimer.cpp",
+      "size_bytes": 27616,
+      "sha256": "ce26a1543860163bd01fbd4da7bd584596a933f4d16b29e582b6fe347c01422b"
+    },
+    {
+      "path": "upstream/gps/utils/LocTimer.h",
+      "size_bytes": 3167,
+      "sha256": "5e5ea99b8d76be4fb95e9994691a6921b27611f2f43dd705d5681e4458cc67dd"
+    },
+    {
+      "path": "upstream/gps/utils/Makefile.am",
+      "size_bytes": 1426,
+      "sha256": "2628fc57e7f8ef0d35591b1653c5d90f8e8f38428761a41b008a38d3ae9ed4b1"
+    },
+    {
+      "path": "upstream/gps/utils/MsgTask.cpp",
+      "size_bytes": 3358,
+      "sha256": "a7013f9b581144372854db54c054df2e500160a9f0a61749b5db42a5c1413f8b"
+    },
+    {
+      "path": "upstream/gps/utils/MsgTask.h",
+      "size_bytes": 2701,
+      "sha256": "2a4ea880a7b419381278da29010abbb694ebdbc9014b8c9064c77a109f9e1849"
+    },
+    {
+      "path": "upstream/gps/utils/linked_list.c",
+      "size_bytes": 9171,
+      "sha256": "fec3467c89f3229e28effaa3bb3ccd2f62f74b3bcca53bb20e9e5a2c9fb99c84"
+    },
+    {
+      "path": "upstream/gps/utils/linked_list.h",
+      "size_bytes": 6881,
+      "sha256": "64e0c4bee8c46588aef11c3d5f4752a5d6f927eb671ef5f288b7b6155d04afc5"
+    },
+    {
+      "path": "upstream/gps/utils/loc_cfg.cpp",
+      "size_bytes": 13502,
+      "sha256": "cb575ef8cf3cbe8702347fd9cbc25788daa0e0ca70b27e8cc974254eb6d31e08"
+    },
+    {
+      "path": "upstream/gps/utils/loc_cfg.h",
+      "size_bytes": 3815,
+      "sha256": "7946d6fff030b9993cc3af5e6f9e01e43b92561336346ea9a9851b3c5116be15"
+    },
+    {
+      "path": "upstream/gps/utils/loc_log.cpp",
+      "size_bytes": 6845,
+      "sha256": "304a39e4d7fbcbdd4d0aab17b290a55b2117e3e806a0a0ab04c8d99ea5e4bf79"
+    },
+    {
+      "path": "upstream/gps/utils/loc_log.h",
+      "size_bytes": 2571,
+      "sha256": "82c4a9f469a85924e01fa734309d62ba606339f7981ccef3b402aa022e5960b4"
+    },
+    {
+      "path": "upstream/gps/utils/loc_misc_utils.cpp",
+      "size_bytes": 4463,
+      "sha256": "fb300af313423a3f381db84f8022715d340b8426b0e4bfbd6930b7c42b7a9adc"
+    },
+    {
+      "path": "upstream/gps/utils/loc_misc_utils.h",
+      "size_bytes": 4013,
+      "sha256": "c2ca95e38e39c2fc860e340398e7eb98b9a3384920d2c491591e593301fd3060"
+    },
+    {
+      "path": "upstream/gps/utils/loc_target.cpp",
+      "size_bytes": 8762,
+      "sha256": "512c537512d3b8d0f8775758a5b7069a02a2e008abefd6b1823d0991bc05bc6f"
+    },
+    {
+      "path": "upstream/gps/utils/loc_target.h",
+      "size_bytes": 3145,
+      "sha256": "25e120e40f18f8efd66f08f58af8d732c4a6082dc3f2adf526b6099510a27510"
+    },
+    {
+      "path": "upstream/gps/utils/loc_timer.h",
+      "size_bytes": 3105,
+      "sha256": "97a5d0cce550f487d96f63ab87ee238a29c45c1bc1d99984e8cf7709d4c76f14"
+    },
+    {
+      "path": "upstream/gps/utils/log_util.h",
+      "size_bytes": 7161,
+      "sha256": "f5343084cfe131529ff8ca6f45937cf8317fe31c2e9059edc90c754823666690"
+    },
+    {
+      "path": "upstream/gps/utils/msg_q.c",
+      "size_bytes": 10144,
+      "sha256": "97c95a0652ac451151150fd4817c06d42a8895b98586c5a1cfa4870b9052465a"
+    },
+    {
+      "path": "upstream/gps/utils/msg_q.h",
+      "size_bytes": 6298,
+      "sha256": "dce48e339000118734d9141ee34640b31ca4000f1590f8c5240313667af13ccf"
+    },
+    {
+      "path": "upstream/gps/utils/platform_lib_abstractions/elapsed_millis_since_boot.cpp",
+      "size_bytes": 1931,
+      "sha256": "a9846d4a27535216d49ade3bc61dc2cce7fea778e07e9fdad2625275f76de31e"
+    },
+    {
+      "path": "upstream/gps/utils/platform_lib_abstractions/platform_lib_includes.h",
+      "size_bytes": 1732,
+      "sha256": "0b8693dc20ca1550fbbee81d97ebbacea4df3be4f6e58f12a395758474f07f83"
+    },
+    {
+      "path": "upstream/gps/utils/platform_lib_abstractions/platform_lib_macros.h",
+      "size_bytes": 3431,
+      "sha256": "9f40825efc09900d5e5c731c7395ed875ae12a34d4db9ed346796a93b5045146"
+    },
+    {
+      "path": "upstream/gps/utils/platform_lib_abstractions/platform_lib_time.h",
+      "size_bytes": 1725,
+      "sha256": "0b6a89ef25c72412ffae4d425608a02e0171e58b59c43785319fb8488f87ba0e"
+    },
+    {
+      "path": "upstream/gps/xtwifi.conf",
+      "size_bytes": 3312,
+      "sha256": "6e815e75183cfda196bb9825ca5a696c1650b08995340e72144aa5aa93b0c401"
+    },
+    {
+      "path": "upstream/include/camera/CameraParametersExtra.h",
+      "size_bytes": 1468,
+      "sha256": "9c4c3cebf85fd191176850d20374d297f34d5e52884400fb821c55dfe0c62131"
+    },
+    {
+      "path": "upstream/init/Android.mk",
+      "size_bytes": 807,
+      "sha256": "745030515b8d8c3620ce89989b99ec109e139e33c624eafd9a6bddae826b15bd"
+    },
+    {
+      "path": "upstream/init/init_9006W.cpp",
+      "size_bytes": 6356,
+      "sha256": "ac7184151f90b8a6ab6939effbf742006cd63a71f5b491bad0cffad7a36f3c45"
+    },
+    {
+      "path": "upstream/keylayout/ft5x06_ts.kl",
+      "size_bytes": 17,
+      "sha256": "e14c72de62be09ad77c151a23e9ab76d10378061c8529b180c54972b1951c1a6"
+    },
+    {
+      "path": "upstream/lineage.mk",
+      "size_bytes": 854,
+      "sha256": "6caa8defd8b0a944756540864d137ab1467b208a9daaa5a48c909128c6bdd894"
+    },
+    {
+      "path": "upstream/overlay/frameworks/base/core/res/res/values/config.xml",
+      "size_bytes": 13722,
+      "sha256": "a1e8a484899e0e28a683df333f6fe6ae8f4dbfcb86afa3202251a266bb15b6a3"
+    },
+    {
+      "path": "upstream/overlay/frameworks/base/core/res/res/xml/power_profile.xml",
+      "size_bytes": 3068,
+      "sha256": "19fc31522c5bdd31fab05b0ea60726179a61d3c004374adad4c1a9bdb4478c80"
+    },
+    {
+      "path": "upstream/overlay/frameworks/base/packages/SystemUI/res/values/config.xml",
+      "size_bytes": 1130,
+      "sha256": "41076edb94595f204eeb9103504797d16bb24f835b3406614153e6d37165df1f"
+    },
+    {
+      "path": "upstream/overlay/packages/apps/Snap/res/values/config.xml",
+      "size_bytes": 932,
+      "sha256": "1e0448c667e1f80605dd49711bea4f478853cfd627b04e5e830557ade1c169b6"
+    },
+    {
+      "path": "upstream/overlay/packages/services/Telecomm/res/values/config.xml",
+      "size_bytes": 1136,
+      "sha256": "e7534597998ce80c61ad21601cd089384647b07142e482ea8f0430b4ff1df50e"
+    },
+    {
+      "path": "upstream/overlay/packages/services/Telephony/res/values/config.xml",
+      "size_bytes": 1105,
+      "sha256": "130be1101e7c2d91754d3596be320c13086a91f17cd7d5e953588dcbfa44af82"
+    },
+    {
+      "path": "upstream/product/android.mk",
+      "size_bytes": 123,
+      "sha256": "96f51252d772a1cd6be9b9993e093c09305c4c26030603747aaff874a622599d"
+    },
+    {
+      "path": "upstream/product/ant.mk",
+      "size_bytes": 264,
+      "sha256": "599a1180ed2541594048252181a2a06675f87e78a65551023fb5bde5cbc16fb4"
+    },
+    {
+      "path": "upstream/product/audio.mk",
+      "size_bytes": 251,
+      "sha256": "2b5f6457f8d3a85a08a484a1b6bd7a067fc032a3ee7d57cb003cdfb05a97188b"
+    },
+    {
+      "path": "upstream/product/browser.mk",
+      "size_bytes": 42,
+      "sha256": "40a48de9d36e871a5acd1d947090d53f0bff6182ee235229becd46df03c33707"
+    },
+    {
+      "path": "upstream/product/charger.mk",
+      "size_bytes": 55,
+      "sha256": "98433b2327109178f6f8030765b121a127883959267a7ca363e21934efff9cd5"
+    },
+    {
+      "path": "upstream/product/display.mk",
+      "size_bytes": 501,
+      "sha256": "7f32536ac6a9955c0d64e69a6bb98ec19c3631ed1b0fc2830bbd579b9fe9eb14"
+    },
+    {
+      "path": "upstream/product/init.mk",
+      "size_bytes": 120,
+      "sha256": "bf6c73472ea6d41e3b700a11243c4c8624100bbd1489c71f385ee289deb9e267"
+    },
+    {
+      "path": "upstream/product/keylayouts.mk",
+      "size_bytes": 111,
+      "sha256": "b38ebd40497d79b55948f1232f4fa08760655746c3e8776388bf0611261d79bb"
+    },
+    {
+      "path": "upstream/product/lights.mk",
+      "size_bytes": 50,
+      "sha256": "1614a203857c311fd8b00d220a1582240a20112ac9f3c00e9eb7ea7f812d6e49"
+    },
+    {
+      "path": "upstream/product/media.mk",
+      "size_bytes": 770,
+      "sha256": "fbdd6dc6c5dea0e6c1e33f7d922b0139e3567da5f3584da2584cd50fc204902d"
+    },
+    {
+      "path": "upstream/product/model.mk",
+      "size_bytes": 60,
+      "sha256": "dc134e894fec386fb650555da21117ad4136077e0830c137b40ed465707ab61b"
+    },
+    {
+      "path": "upstream/product/nfc.mk",
+      "size_bytes": 719,
+      "sha256": "26237219718e95d15a32c21b372509eaf2d4bfdfd28a4aedec8cc296ca406f15"
+    },
+    {
+      "path": "upstream/product/partitions.mk",
+      "size_bytes": 111,
+      "sha256": "f96ca764ad1c74cfa7a51d37869f54e18f0a5889dbc06eb1294b9e3265492d8a"
+    },
+    {
+      "path": "upstream/product/perf.mk",
+      "size_bytes": 155,
+      "sha256": "f35f4ad4162d5bd8d351cc89a63513054bffa0bed159016e32d9fc9a591246de"
+    },
+    {
+      "path": "upstream/product/qcom-audio.mk",
+      "size_bytes": 2746,
+      "sha256": "d5bf35be80e82b0126823c057357ade665a1514761e0342bdd9eed23db766980"
+    },
+    {
+      "path": "upstream/product/qcom-bluetooth.mk",
+      "size_bytes": 411,
+      "sha256": "9cf28c667b9bf40fb242734031752af1ebe095ffd29bfa32777b1773ff163dca"
+    },
+    {
+      "path": "upstream/product/qcom-camera.mk",
+      "size_bytes": 505,
+      "sha256": "ef40eb3d25c9b68867e9fa5c5b14e365b047041978457418abfaed5a88870b25"
+    },
+    {
+      "path": "upstream/product/qcom-cne.mk",
+      "size_bytes": 240,
+      "sha256": "bca304fd053ab3468790b4b24a80359d842d75d0ed426d050b4a4db20fa08ed2"
+    },
+    {
+      "path": "upstream/product/qcom-display.mk",
+      "size_bytes": 571,
+      "sha256": "31df111c14f24087dd13cf58b7c6be3213160f5c59dd32b09c37a91f334051aa"
+    },
+    {
+      "path": "upstream/product/qcom-fm.mk",
+      "size_bytes": 54,
+      "sha256": "025dc6cba57762c843e82228e8efc4d677397fd6d1b8dd92a299871a166b9a55"
+    },
+    {
+      "path": "upstream/product/qcom-gps.mk",
+      "size_bytes": 712,
+      "sha256": "0ee4aa6881aaccd8abd73c4ce89cd3acc77c0323649c71cca936bb111c3c1e76"
+    },
+    {
+      "path": "upstream/product/qcom-keystore.mk",
+      "size_bytes": 54,
+      "sha256": "e4670f6141f93396bbd2ce1317e241e357ccfb13a6dd0f18d50842cdf1c7c05c"
+    },
+    {
+      "path": "upstream/product/qcom-media.mk",
+      "size_bytes": 476,
+      "sha256": "6abec0191d00304f632f75a2179f66ac1eb8f37be432b8c08a2dad5903963709"
+    },
+    {
+      "path": "upstream/product/qcom-perf.mk",
+      "size_bytes": 392,
+      "sha256": "bba48f135c31b16f580fb1c25bd589c44aa44eb293b1cfed093be51ccdd238c5"
+    },
+    {
+      "path": "upstream/product/qcom-radio.mk",
+      "size_bytes": 1762,
+      "sha256": "d9b3a38c9cbcd59e18482de909b07f75047fc7a1d36bc2449024b031c3b2875f"
+    },
+    {
+      "path": "upstream/product/qcom-thermal.mk",
+      "size_bytes": 111,
+      "sha256": "d8caa41b6f54a6360e54e97b688e6015b71736b2bbb388d58f598bcc17b19485"
+    },
+    {
+      "path": "upstream/product/qcom-wlan.mk",
+      "size_bytes": 1300,
+      "sha256": "6f5324889f13b3600c2d8d8dc65c0322b9421e2d10c79f4a60d478a76000a992"
+    },
+    {
+      "path": "upstream/product/recovery.mk",
+      "size_bytes": 66,
+      "sha256": "cba81082cd715579523dc935a56bca89c41b228e473f1b6f8dd8b3cdb37f331e"
+    },
+    {
+      "path": "upstream/product/sensors.mk",
+      "size_bytes": 1019,
+      "sha256": "0c10cf9791decf0988173b36672ed8695ea651acdea8c0c0a13e6251bd642dae"
+    },
+    {
+      "path": "upstream/product/touchscreen.mk",
+      "size_bytes": 298,
+      "sha256": "73312b0b0cf4507e9d0d2035e09b6b14bc83b32109378e02d05f01fa905fa208"
+    },
+    {
+      "path": "upstream/product/usb.mk",
+      "size_bytes": 453,
+      "sha256": "19edb1e9315f3f03660efbc2de86f613ef82765050b5c5852279f2900f4e6147"
+    },
+    {
+      "path": "upstream/proprietary-files.txt",
+      "size_bytes": 27808,
+      "sha256": "a275d66a0f37894d8c6178afb39686eef56a632b0adf7aed9d24e65dc0cae73e"
+    },
+    {
+      "path": "upstream/recovery/root/etc/firmware/ft_fw.bin",
+      "size_bytes": 52866,
+      "sha256": "6db953898bd7c7f289ddc16e94073e8bb546d83036d6d61c9150b23acd8f4117"
+    },
+    {
+      "path": "upstream/recovery/root/etc/twrp.fstab",
+      "size_bytes": 726,
+      "sha256": "eb27859f1f03b8bfcd7645a694f8157f3865e7b739ae6dbce88bc57d0228e75a"
+    },
+    {
+      "path": "upstream/rootdir/Android.mk",
+      "size_bytes": 1902,
+      "sha256": "1a553ddb0b435ca159febdb8ed914e5d0eb1107891f853bb0e93fbcbabfed48f"
+    },
+    {
+      "path": "upstream/rootdir/etc/fstab.qcom",
+      "size_bytes": 1784,
+      "sha256": "652a222a973fa684a058aedb150248c1c2c96ab19480b5e071485b52c14949a5"
+    },
+    {
+      "path": "upstream/rootdir/etc/init.qcom.bt.sh",
+      "size_bytes": 9809,
+      "sha256": "2f86973c8c75f4e4824d4e5f5fbe0143c8029190068a958b288d0044a4d85f59"
+    },
+    {
+      "path": "upstream/rootdir/etc/init.qcom.power.rc",
+      "size_bytes": 4389,
+      "sha256": "81650d912b52c438f6ff32220b920a8a67dfa1a6fb98cdcf1615bca442b66650"
+    },
+    {
+      "path": "upstream/rootdir/etc/init.qcom.rc",
+      "size_bytes": 19858,
+      "sha256": "b19e061b32a50c7299a0a4975bfd1630c2b5d0ad7e8c1b9aab28c088b7ce94da"
+    },
+    {
+      "path": "upstream/rootdir/etc/init.qcom.usb.rc",
+      "size_bytes": 72866,
+      "sha256": "807cafd0264e621048b6ae2fb7d08778711edff6a5491231aaa1e293f56286f3"
+    },
+    {
+      "path": "upstream/rootdir/etc/init.tct.variant.sh",
+      "size_bytes": 1722,
+      "sha256": "904b01a857d01cfa9d44256bfa154d692f13f045f035cc70b7d947b26fe1b1b8"
+    },
+    {
+      "path": "upstream/rootdir/etc/ueventd.qcom.rc",
+      "size_bytes": 12219,
+      "sha256": "b62603a69e2796211fcc88206a0c1f409cec981f8d6cdae1364a50ba2db75656"
+    },
+    {
+      "path": "upstream/sensors/calmodule.cfg",
+      "size_bytes": 46,
+      "sha256": "b8135d381418e3c8d704217ede3645dbf1c508a9bd96c304da61449206bd7bb1"
+    },
+    {
+      "path": "upstream/sensors/hals.conf",
+      "size_bytes": 18,
+      "sha256": "32ba4b6f23856ce63cc606e4cd8e5e7caa08d0f87fdc51c86fc3f89297a41ac5"
+    },
+    {
+      "path": "upstream/sepolicy/bluetooth_loader.te",
+      "size_bytes": 1277,
+      "sha256": "53dab42d4acb9445e88c3410e1b69c38bedd7c8030fa2ece77d79502d5e84f9a"
+    },
+    {
+      "path": "upstream/sepolicy/device.te",
+      "size_bytes": 36,
+      "sha256": "6ba312e82a8acef0310c693126539acc966b39138e5290ef4c9d6ad7dd83e923"
+    },
+    {
+      "path": "upstream/sepolicy/file.te",
+      "size_bytes": 34,
+      "sha256": "d455b00b87e1f63e3a675b9fd3ba4e3a466b6ef02e0cf16607b02fc8155114b8"
+    },
+    {
+      "path": "upstream/sepolicy/file_contexts",
+      "size_bytes": 617,
+      "sha256": "b165c5bd7dd603ef6c9e1dcf06d4631740a8fe5425d70e54d92e994b4bcceb43"
+    },
+    {
+      "path": "upstream/sepolicy/healthd.te",
+      "size_bytes": 50,
+      "sha256": "03056a6701af63d2b7294a345a2db5afbd19f5ad7c82dbbddda47c816bc46c26"
+    },
+    {
+      "path": "upstream/sepolicy/mediaserver.te",
+      "size_bytes": 64,
+      "sha256": "f769a9dd6250fea82da2414959c4186634153ee4e3280d7a9a745e06b92159cb"
+    },
+    {
+      "path": "upstream/sepolicy/netd.te",
+      "size_bytes": 118,
+      "sha256": "b39bfc55e0631b73e4658b89673f74ccbaacb1201677d1b806fbf30b5cb2a290"
+    },
+    {
+      "path": "upstream/sepolicy/power_engine.te",
+      "size_bytes": 247,
+      "sha256": "9b28a2cca0d38e52aa76a1a75b71b9ca00f8e5a2d2d121fcfc5ba0ae361f7b3d"
+    },
+    {
+      "path": "upstream/sepolicy/property.te",
+      "size_bytes": 49,
+      "sha256": "ef6cc131f9d07179831918ff99e64337747b769553e3c05078d34fc6de412e19"
+    },
+    {
+      "path": "upstream/sepolicy/property_contexts",
+      "size_bytes": 207,
+      "sha256": "0c0f7329743266282c9020f0016377aa2f01c4ffa701d66d073cdf994fcdf58f"
+    },
+    {
+      "path": "upstream/sepolicy/qti_init_shell.te",
+      "size_bytes": 182,
+      "sha256": "2d6a974c67ad1f929ca70d39cb346fa0571bd5b0d4636ab9a42a8a0ae0a75255"
+    },
+    {
+      "path": "upstream/sepolicy/rmt_storage.te",
+      "size_bytes": 70,
+      "sha256": "7a54c944cdc53d4b9f2f2154edf95a019506359062f83b1cec3665dbfca08969"
+    },
+    {
+      "path": "upstream/sepolicy/system_server.te",
+      "size_bytes": 122,
+      "sha256": "d320bcbb95fd89598b0d63c666d9265ec396e1b190066bfe21cefba1f3144b33"
+    },
+    {
+      "path": "upstream/sepolicy/vold.te",
+      "size_bytes": 106,
+      "sha256": "2564f2886e8560fa77cbe6d9d549972242bd3606072f6969decd979b35375188"
+    },
+    {
+      "path": "upstream/sepolicy/wcnss_service.te",
+      "size_bytes": 114,
+      "sha256": "a95c2fd748fbbb602c142082479cd5b37d979f659ac4274da09da97b0eef2a55"
+    },
+    {
+      "path": "upstream/setup-makefiles.sh",
+      "size_bytes": 1576,
+      "sha256": "824e9323ac0e02542759173946b1cd1af58032181f855518b1ed80dc292b79b8"
+    },
+    {
+      "path": "upstream/system.prop",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "upstream/touch/ft_fw.bin",
+      "size_bytes": 52866,
+      "sha256": "6db953898bd7c7f289ddc16e94073e8bb546d83036d6d61c9150b23acd8f4117"
+    },
+    {
+      "path": "upstream/wcnss/WCNSS_cfg.dat",
+      "size_bytes": 11514,
+      "sha256": "66d8aa043111f6bdce04cfb5c8d09d43f65f853506f996da357d89122e0ac1ae"
+    },
+    {
+      "path": "upstream/wcnss/WCNSS_qcom_cfg.ini",
+      "size_bytes": 8028,
+      "sha256": "7ab26b9adc43c002e1f42fc540bde4d6107817f90279c8d7750d66ff25044755"
+    },
+    {
+      "path": "upstream/wcnss/WCNSS_qcom_wlan_nv.bin",
+      "size_bytes": 29816,
+      "sha256": "88e46cabb951d8271d6a243d2a7f31c69a81b0dcd68640e26529c2b3f3885f3c"
+    },
+    {
+      "path": "upstream/wcnss/hostapd.accept",
+      "size_bytes": 220,
+      "sha256": "63d49422267c52cf7cb18fb00840d7f8509888f4e4ab567163720ab3a61a97ae"
+    },
+    {
+      "path": "upstream/wcnss/hostapd.conf",
+      "size_bytes": 43110,
+      "sha256": "092d56cbe9eb87610431816f4a6bac8671187b535c8c00d5e951fede7a70a1b3"
+    },
+    {
+      "path": "upstream/wcnss/hostapd.deny",
+      "size_bytes": 90,
+      "sha256": "0b26120447d75d91e82442f111dda1d5c3943f6cee6dae8a1aa438f4bd99f769"
+    },
+    {
+      "path": "upstream/wcnss/p2p_supplicant_overlay.conf",
+      "size_bytes": 23,
+      "sha256": "621564704ba0c12412bd7741335194cea342cd2b5cb7f658591d01b18f66d765"
+    },
+    {
+      "path": "upstream/wcnss/wpa_supplicant_overlay.conf",
+      "size_bytes": 38,
+      "sha256": "62c02542b2827db26908dc5149221ece9becdd5134b997c920b2bd05dc675c39"
+    },
+    {
+      "path": "upstream/wcnss_alcatel/Android.mk",
+      "size_bytes": 909,
+      "sha256": "f9b1002a76c2aa1457f95328c5f8f94603bc20cab58b230a0db0c2162953275a"
+    },
+    {
+      "path": "upstream/wcnss_alcatel/wcnss_qmi_client.c",
+      "size_bytes": 1571,
+      "sha256": "c97d7014b9f20838443450b574e512ca2a9566688818187c0128bfbde61d13c3"
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# Separate Qualcomm diagnostic init. It contains no J36 register/storage logic.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+
+echo 'Diamond / MixOS - Alcatel Qualcomm bring-up'
+echo 'Booted diagnostic initramfs. Internal filesystems remain unmounted.'
+uname -a
+echo 'Kernel input devices:'
+cat /proc/bus/input/devices 2>/dev/null || true
+echo 'Kernel framebuffers:'
+cat /proc/fb 2>/dev/null || true
+echo 'Kernel block devices:'
+cat /proc/partitions 2>/dev/null || true
+
+# Optional module list is explicit; the board defconfig supplies its real drivers.
+mixos_root=
+mixos_modules=
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        mixos.root=*) mixos_root=${arg#mixos.root=} ;;
+        mixos.modules=*) mixos_modules=${arg#mixos.modules=} ;;
+    esac
+done
+if [ -n "$mixos_modules" ]; then
+    oldifs=$IFS
+    IFS=,
+    for module in $mixos_modules; do
+        case "$module" in
+            ''|*[!a-zA-Z0-9_-]*) echo "Ignoring invalid module name: $module" ;;
+            *) modprobe "$module" || echo "Module failed: $module" ;;
+        esac
+    done
+    IFS=$oldifs
+fi
+
+# Hand off only when the caller named an external/prepared root explicitly.
+# Filesystem UUID/PARTUUID support depends on the supplied BusyBox build.
+if [ -n "$mixos_root" ]; then
+    case "$mixos_root" in
+        /dev/*|UUID=*|PARTUUID=*)
+            if mount -o ro "$mixos_root" /newroot; then
+                if [ -x /newroot/sbin/init ]; then
+                    echo "Starting supplied root filesystem: $mixos_root"
+                    mount --move /dev /newroot/dev 2>/dev/null || true
+                    mount --move /proc /newroot/proc 2>/dev/null || true
+                    mount --move /sys /newroot/sys 2>/dev/null || true
+                    exec switch_root /newroot /sbin/init
+                fi
+                echo 'Root filesystem has no executable /sbin/init.'
+                umount /newroot 2>/dev/null || true
+            else
+                echo "Could not mount requested root: $mixos_root"
+            fi
+            ;;
+        *) echo 'mixos.root must identify an explicit /dev path, UUID or PARTUUID.' ;;
+    esac
+fi
+
+echo 'Diagnostic shell on the kernel console. No partition writes have been requested.'
+while true; do
+    setsid sh </dev/console >/dev/console 2>&1
+    sleep 1
+done

@@ -1,0 +1,22 @@
+{
+  "prepared_date": "2026-12-07",
+  "sources": {
+    "diamond": {
+      "repository": "https://github.com/Cybertwip/Diamond",
+      "revision": "9b9acdfdc8cd9075d6c49e324506450102600cd8"
+    },
+    "alcatel_device_tree": {
+      "repository": "https://github.com/pixi7-lineage/android_device_alcatel_9006W",
+      "branch": "cm-13.0",
+      "revision": "39d036f2db2686803bc8a8aaa5ab842ece0e8514"
+    },
+    "qdl_reference": {
+      "repository": "https://github.com/qualcomm/qdl",
+      "revision": "0dfd7f490581d9b9a1e794dd53c9e8dc55b4a731"
+    }
+  },
+  "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
+  "hardware_validation": false,
+  "alcatel_status": "source bring-up target; exact device kernel/stock boot/accepted OEM programmer required",
+  "imported_device_tree_files": 236
+}
