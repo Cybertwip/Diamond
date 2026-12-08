@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// Linux evdev adapter: Goodix Type A/Type B multitouch, legacy ABS touch and
+// keyboard/board keys. Input ranges are queried; panel dimensions are not
+// assumed to equal the controller's raw coordinate range.
+
+use super::fbdev::Rotation;
+use std::{fs::{self, File, OpenOptions}, io::{self, Read},
+    os::{fd::AsRawFd, raw::{c_int, c_long, c_ulong}, unix::fs::OpenOptionsExt},
+    path::PathBuf, time::{Duration, Instant}};
+
+extern "C" { fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int; }
+
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+const SYN_REPORT: u16 = 0;
+const SYN_MT_REPORT: u16 = 2;
+const SYN_DROPPED: u16 = 3;
+const BTN_TOUCH: u16 = 330;
+const ABS_X: u16 = 0;
+const ABS_Y: u16 = 1;
+const ABS_MT_SLOT: u16 = 47;
+const ABS_MT_POSITION_X: u16 = 53;
+const ABS_MT_POSITION_Y: u16 = 54;
+const ABS_MT_TRACKING_ID: u16 = 57;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Axis { pub minimum: i32, pub maximum: i32 }
+
+impl Axis {
+    fn scale(self, value: i32, length: usize) -> usize {
+        let value = i64::from(value.clamp(self.minimum, self.maximum)) - i64::from(self.minimum);
+        let extent = i64::from(self.maximum) - i64::from(self.minimum);
+        ((value * (length.saturating_sub(1)) as i64 + extent / 2) / extent) as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol { Slots(usize), TypeA, Single }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch { Down(i32, i32), Move(i32, i32), Up(i32, i32), Cancel }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event { Touch(Touch), Key(u16) }
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Contact { active: bool, id: i32, x: Option<i32>, y: Option<i32> }
+
+#[derive(Clone, Copy, Debug)]
+struct RawEvent { kind: u16, code: u16, value: i32 }
+
+fn decode_event(bytes: &[u8], word_bytes: usize) -> Option<RawEvent> {
+    let at = word_bytes.checked_mul(2)?;
+    if !matches!(word_bytes, 4 | 8) || bytes.len() != at + 8 { return None; }
+    Some(RawEvent { kind: u16::from_ne_bytes(bytes[at..at+2].try_into().ok()?),
+        code: u16::from_ne_bytes(bytes[at+2..at+4].try_into().ok()?),
+        value: i32::from_ne_bytes(bytes[at+4..at+8].try_into().ok()?) })
+}
+
+pub struct Decoder {
+    protocol: Protocol,
+    x: Axis,
+    y: Axis,
+    width: usize,
+    height: usize,
+    rotation: Rotation,
+    slots: Vec<Contact>,
+    slot: usize,
+    current: Contact,
+    frame: Vec<Contact>,
+    pointer: Option<(i32, i32)>,
+    pointer_id: Option<i32>,
+    button: bool,
+    button_seen: bool,
+    button_supported: bool,
+    dropping: bool,
+    suppress: bool,
+    needs_resync: bool,
+}
+
+impl Decoder {
+    pub fn new(protocol: Protocol, x: Axis, y: Axis, width: usize, height: usize,
+               rotation: Rotation) -> io::Result<Self> {
+        if x.maximum <= x.minimum || y.maximum <= y.minimum || width == 0 || height == 0
+            || matches!(protocol, Protocol::Slots(n) if n == 0 || n > 32) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid touch ranges or slot count"));
+        }
+        Ok(Self { protocol, x, y, width, height, rotation,
+            slots: vec![Contact::default(); match protocol { Protocol::Slots(n) => n, _ => 0 }],
+            slot: 0, current: Contact::default(), frame: Vec::new(), pointer: None, pointer_id: None,
+            button: false, button_seen: false, button_supported: protocol == Protocol::Single,
+            dropping: false, suppress: false, needs_resync: false })
+    }
+
+    fn set_rotation(&mut self, rotation: Rotation) {
+        self.rotation = rotation;
+        self.pointer = None;
+        self.pointer_id = None;
+        self.suppress = true;
+    }
+
+    fn finish_frame(&mut self) -> Option<Touch> {
+        let contacts: Vec<Contact> = match self.protocol {
+            Protocol::Slots(_) => self.slots.iter().copied().filter(|c| c.active).collect(),
+            Protocol::TypeA => {
+                if self.current.active && self.current.x.is_some() && self.current.y.is_some() {
+                    self.frame.push(self.current);
+                }
+                self.current = Contact::default();
+                let result = std::mem::take(&mut self.frame);
+                if self.button_seen && !self.button { Vec::new() } else { result }
+            }
+            Protocol::Single => if self.button { vec![self.current] } else { Vec::new() },
+        };
+        if contacts.len() > 1 {
+            self.suppress = true;
+            self.pointer_id = None;
+            return self.pointer.take().map(|_| Touch::Cancel);
+        }
+        if self.suppress {
+            if contacts.is_empty() { self.suppress = false; }
+            self.pointer_id = None;
+            return self.pointer.take().map(|_| Touch::Cancel);
+        }
+        let identity = contacts.first().map(|contact| contact.id);
+        if self.pointer.is_some() && identity.is_some() && self.pointer_id != identity {
+            self.pointer = None;
+            self.pointer_id = None;
+            self.suppress = true;
+            return Some(Touch::Cancel);
+        }
+        let point = contacts.first().and_then(|contact| Some((contact.x?, contact.y?)))
+            .map(|(x,y)| {
+                let (x,y) = self.rotation.from_physical(self.x.scale(x, self.width),
+                    self.y.scale(y, self.height), self.width, self.height);
+                (x as i32, y as i32)
+            });
+        match (self.pointer, point) {
+            (None, Some((x,y))) => { self.pointer = point; self.pointer_id = identity; Some(Touch::Down(x,y)) }
+            (Some(old), Some((x,y))) if old != (x,y) => { self.pointer = point; Some(Touch::Move(x,y)) }
+            (Some((x,y)), None) => { self.pointer = None; self.pointer_id = None; Some(Touch::Up(x,y)) }
+            _ => None,
+        }
+    }
+
+    fn feed(&mut self, event: RawEvent) -> Option<Touch> {
+        if event.kind == EV_SYN && event.code == SYN_DROPPED {
+            self.dropping = true;
+            self.suppress = true;
+            self.current = Contact::default();
+            self.frame.clear();
+            self.pointer = None;
+            self.pointer_id = None;
+            return Some(Touch::Cancel);
+        }
+        if self.dropping {
+            if event.kind == EV_SYN && event.code == SYN_REPORT {
+                self.dropping = false;
+                self.needs_resync = true;
+            }
+            return None;
+        }
+        if event.kind == EV_KEY && event.code == BTN_TOUCH {
+            self.button = event.value != 0;
+            self.button_seen = true;
+            self.button_supported = true;
+        }
+        if event.kind == EV_ABS {
+            if let Protocol::Slots(_) = self.protocol {
+                if event.code == ABS_MT_SLOT {
+                    self.slot = usize::try_from(event.value).unwrap_or(usize::MAX);
+                } else if let Some(contact) = self.slots.get_mut(self.slot) {
+                    match event.code {
+                        ABS_MT_TRACKING_ID => {
+                            // evdev suppresses unchanged ABS values even across
+                            // tracking IDs. Preserve each slot's coordinate
+                            // cache so a stationary axis need not be repeated.
+                            contact.active = event.value >= 0;
+                            contact.id = event.value;
+                        }
+                        ABS_MT_POSITION_X => contact.x = Some(event.value),
+                        ABS_MT_POSITION_Y => contact.y = Some(event.value),
+                        _ => {},
+                    }
+                }
+            } else {
+                match event.code {
+                    ABS_MT_TRACKING_ID if self.protocol == Protocol::TypeA => {
+                        self.current.id = event.value; self.current.active = event.value >= 0;
+                    }
+                    ABS_MT_POSITION_X if self.protocol == Protocol::TypeA => {
+                        self.current.x = Some(event.value); self.current.active = true;
+                    }
+                    ABS_MT_POSITION_Y if self.protocol == Protocol::TypeA => {
+                        self.current.y = Some(event.value); self.current.active = true;
+                    }
+                    ABS_X if self.protocol == Protocol::Single => self.current.x = Some(event.value),
+                    ABS_Y if self.protocol == Protocol::Single => self.current.y = Some(event.value),
+                    _ => {},
+                }
+            }
+        }
+        if event.kind == EV_SYN && event.code == SYN_MT_REPORT && self.protocol == Protocol::TypeA {
+            if self.current.active && self.current.x.is_some() && self.current.y.is_some() {
+                if self.frame.len() < 33 { self.frame.push(self.current); }
+            }
+            self.current = Contact::default();
+        }
+        if event.kind == EV_SYN && event.code == SYN_REPORT { return self.finish_frame(); }
+        None
+    }
+
+    fn batch(&mut self, bytes: &[u8], word_bytes: usize) -> (Vec<Event>, bool) {
+        let mut result = Vec::new();
+        for record in bytes.chunks_exact(word_bytes * 2 + 8) {
+            if let Some(raw) = decode_event(record, word_bytes) {
+                let was_dropping = self.dropping;
+                if let Some(event) = self.feed(raw) { result.push(Event::Touch(event)); }
+                // The actual Goodix device also advertises the tablet's
+                // capacitive Menu/Back/Home keys, separately from MT contacts.
+                if !was_dropping && raw.kind == EV_KEY && raw.value == 1
+                    && matches!(raw.code, 139 | 158 | 172) { result.push(Event::Key(raw.code)); }
+                if self.needs_resync {
+                    // The ioctl state can be newer than any later record in
+                    // this buffer. Those records must not replay as new taps.
+                    return (result, true);
+                }
+            }
+        }
+        (result, false)
+    }
+
+    fn resync(&mut self, file: &File, after_drop: bool) {
+        self.needs_resync = false;
+        if let Protocol::Slots(count) = self.protocol {
+            let query = |code: u16| -> io::Result<Vec<i32>> {
+                let mut values = vec![0i32; count + 1];
+                values[0] = i32::from(code);
+                let request = 0x8000_450au64 | ((values.len() * 4) as u64) << 16;
+                if unsafe { ioctl(file.as_raw_fd(), request as c_ulong, values.as_mut_ptr()) } < 0 {
+                    Err(io::Error::last_os_error())
+                } else { Ok(values) }
+            };
+            if let (Ok(ids), Ok(xs), Ok(ys)) = (query(ABS_MT_TRACKING_ID), query(ABS_MT_POSITION_X), query(ABS_MT_POSITION_Y)) {
+                for (index, contact) in self.slots.iter_mut().enumerate() {
+                    let id = ids[index + 1];
+                    *contact = Contact { active: id >= 0, id, x: Some(xs[index+1]), y: Some(ys[index+1]) };
+                }
+                let mut values = [0i32; 6];
+                if unsafe { ioctl(file.as_raw_fd(), 0x8018_456f as c_ulong, values.as_mut_ptr()) } >= 0
+                    && values[0] >= 0 && (values[0] as usize) < count { self.slot = values[0] as usize; }
+                // A held finger after a dropped frame must be released before
+                // it can activate any UI control, including EDL confirmation.
+                self.suppress = after_drop || self.slots.iter().any(|c| c.active);
+            } else {
+                eprintln!("Diamond: touch resync failed; waiting for tracked contacts to release: {}", io::Error::last_os_error());
+            }
+        } else if self.button_supported {
+            let mut held = [0u8; 96];
+            if unsafe { ioctl(file.as_raw_fd(), 0x8060_4518 as c_ulong, held.as_mut_ptr()) } >= 0 {
+                self.button = held[BTN_TOUCH as usize / 8] & (1 << (BTN_TOUCH % 8)) != 0;
+                self.button_seen = true;
+                self.suppress = after_drop || self.button;
+            }
+        }
+    }
+}
+
+fn axis(file: &File, code: u16) -> io::Result<Axis> {
+    let mut values = [0i32; 6];
+    let request = 0x8018_4500 as c_ulong | (0x40 + c_ulong::from(code));
+    if unsafe { ioctl(file.as_raw_fd(), request, values.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if values[2] <= values[1] { return Err(io::Error::new(io::ErrorKind::InvalidData, "empty evdev axis range")); }
+    Ok(Axis { minimum: values[1], maximum: values[2] })
+}
+
+fn test_bit(bytes: &[u8], code: usize) -> bool {
+    bytes.get(code / 8).map(|b| b & (1 << (code % 8)) != 0).unwrap_or(false)
+}
+
+fn is_key_device(name: &str) -> bool {
+    // The vendor PON device is qpnp_pon. Mainline's PM8916 power-key
+    // driver exposes Power and RESIN (volume-down) as separate inputs.
+    matches!(name, "gpio-keys" | "qpnp_pon" | "pm8941_pwrkey" | "pm8941_resin")
+        || name.to_ascii_lowercase().contains("keyboard")
+}
+
+struct Device {
+    file: File,
+    path: PathBuf,
+    touch: Option<Decoder>,
+    resync_pending: bool,
+}
+
+pub struct Input {
+    devices: Vec<Device>,
+    next_scan: Instant,
+    width: usize,
+    height: usize,
+    rotation: Rotation,
+    pub description: String,
+}
+
+impl Input {
+    pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
+        Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
+            description: "Waiting for Goodix evdev".into() }
+    }
+
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        self.rotation = rotation;
+        for device in &mut self.devices {
+            if let Some(touch) = &mut device.touch { touch.set_rotation(rotation); }
+        }
+    }
+
+    fn scan(&mut self) {
+        self.next_scan = Instant::now() + Duration::from_secs(2);
+        let Ok(entries) = fs::read_dir("/dev/input") else { return; };
+        let mut paths: Vec<_> = entries.take(128).filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().strip_prefix("event")
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+            .map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if self.devices.iter().any(|d| d.path == path) { continue; }
+            let sys_name = PathBuf::from("/sys/class/input").join(path.file_name().unwrap()).join("device/name");
+            let name = fs::read_to_string(sys_name).unwrap_or_default().trim().to_owned();
+            let is_touch = name.to_ascii_lowercase().contains("goodix");
+            let is_keys = is_key_device(&name);
+            if !is_touch && !is_keys { continue; }
+            let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) else { continue; };
+            let touch = if is_touch {
+                let mut bits = [0u8; 16];
+                if unsafe { ioctl(file.as_raw_fd(), 0x8010_4523 as c_ulong, bits.as_mut_ptr()) } < 0 { continue; }
+                let mt = test_bit(&bits, ABS_MT_POSITION_X as usize) && test_bit(&bits, ABS_MT_POSITION_Y as usize);
+                let (xcode, ycode, protocol) = if mt {
+                    let protocol = if test_bit(&bits, ABS_MT_SLOT as usize) {
+                        let mut values = [0i32; 6];
+                        if unsafe { ioctl(file.as_raw_fd(), 0x8018_456f as c_ulong, values.as_mut_ptr()) } < 0
+                            || values[1] != 0 || !(0..32).contains(&values[2]) { continue; }
+                        Protocol::Slots(values[2] as usize + 1)
+                    } else { Protocol::TypeA };
+                    (ABS_MT_POSITION_X, ABS_MT_POSITION_Y, protocol)
+                } else if test_bit(&bits, ABS_X as usize) && test_bit(&bits, ABS_Y as usize) {
+                    (ABS_X, ABS_Y, Protocol::Single)
+                } else { continue; };
+                let (Ok(x), Ok(y)) = (axis(&file, xcode), axis(&file, ycode)) else { continue; };
+                match Decoder::new(protocol, x, y, self.width, self.height, self.rotation) {
+                    Ok(mut decoder) => {
+                        let mut keys = [0u8; 96];
+                        if unsafe { ioctl(file.as_raw_fd(), 0x8060_4521 as c_ulong, keys.as_mut_ptr()) } >= 0 {
+                            decoder.button_supported = test_bit(&keys, BTN_TOUCH as usize);
+                        }
+                        if protocol == Protocol::Single && !decoder.button_supported { continue; }
+                        decoder.suppress = true;
+                        decoder.resync(&file, false);
+                        self.description = format!("{}: {} {:?}; X {}..{}, Y {}..{}", path.display(), name,
+                            protocol, x.minimum, x.maximum, y.minimum, y.maximum);
+                        eprintln!("Diamond: {}", self.description);
+                        Some(decoder)
+                    }
+                    Err(_) => continue,
+                }
+            } else { None };
+            self.devices.push(Device { file, path, touch, resync_pending: false });
+        }
+    }
+
+    pub fn poll(&mut self) -> Vec<Event> {
+        if Instant::now() >= self.next_scan { self.scan(); }
+        let mut result = Vec::new();
+        let word_bytes = std::mem::size_of::<c_long>();
+        let event_bytes = word_bytes * 2 + 8;
+        let mut bytes = vec![0u8; event_bytes * 64];
+        self.devices.retain_mut(|device| {
+            for _ in 0..4 {
+                match device.file.read(&mut bytes) {
+                    Ok(0) => { result.push(Event::Touch(Touch::Cancel)); return false; }
+                    Ok(count) => {
+                        if count % event_bytes != 0 {
+                            eprintln!("Diamond: malformed evdev event boundary at {}", device.path.display());
+                            result.push(Event::Touch(Touch::Cancel)); return false;
+                        }
+                        if device.resync_pending {
+                            // Drain the pre-query queue without interpretation.
+                            // Work remains bounded per poll even if input floods.
+                            continue;
+                        }
+                        if let Some(touch) = &mut device.touch {
+                            let (events, resync) = touch.batch(&bytes[..count], word_bytes);
+                            result.extend(events);
+                            device.resync_pending = resync;
+                            continue;
+                        }
+                        for record in bytes[..count].chunks_exact(event_bytes) {
+                            let Some(raw) = decode_event(record, word_bytes) else { continue; };
+                            if raw.kind == EV_KEY && raw.value == 1
+                                && matches!(raw.code, 1 | 28 | 103 | 105 | 106 | 108 | 114 | 115 | 116 | 139 | 158 | 172) {
+                                result.push(Event::Key(raw.code));
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        if device.resync_pending {
+                            if let Some(touch) = &mut device.touch { touch.resync(&device.file, true); }
+                            device.resync_pending = false;
+                        }
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        eprintln!("Diamond: input {} disconnected: {}", device.path.display(), error);
+                        result.push(Event::Touch(Touch::Cancel)); return false;
+                    }
+                }
+            }
+            true
+        });
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vendor_and_mainline_pmic_inputs_are_keys_without_accepting_other_inputs() {
+        // These are the input names emitted by qpnp-power-on and the
+        // upstream pm8941-pwrkey driver, not platform-device names.
+        for name in ["qpnp_pon", "pm8941_pwrkey", "pm8941_resin", "gpio-keys", "USB Keyboard"] {
+            assert!(is_key_device(name), "key input was skipped: {name}");
+        }
+        for name in ["Goodix Capacitive TouchScreen", "pm8941-pwrkey", "Qualcomm modem", ""] {
+            assert!(!is_key_device(name), "unrelated input was accepted: {name}");
+        }
+    }
+
+    fn decoder(protocol: Protocol) -> Decoder {
+        Decoder::new(protocol, Axis { minimum: 20, maximum: 620 },
+            Axis { minimum: -10, maximum: 1014 }, 600, 1024, Rotation::R0).unwrap()
+    }
+    fn event(d: &mut Decoder, kind: u16, code: u16, value: i32) -> Option<Touch> {
+        d.feed(RawEvent { kind, code, value })
+    }
+    #[test]
+    fn arm32_and_host64_input_event_layouts_decode_identically() {
+        for word in [4, 8] {
+            let mut record = vec![0; word * 2 + 8];
+            let at = word * 2;
+            record[at..at+2].copy_from_slice(&3u16.to_ne_bytes());
+            record[at+2..at+4].copy_from_slice(&53u16.to_ne_bytes());
+            record[at+4..].copy_from_slice(&(-123i32).to_ne_bytes());
+            let parsed = decode_event(&record, word).unwrap();
+            assert_eq!((parsed.kind, parsed.code, parsed.value), (3, 53, -123));
+        }
+    }
+    #[test]
+    fn slots_commit_only_at_syn_and_map_queried_minimum_maximum() {
+        let mut d = decoder(Protocol::Slots(5));
+        event(&mut d, EV_ABS, ABS_MT_SLOT, 2);
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, 37);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 620);
+        assert_eq!(event(&mut d, EV_ABS, ABS_MT_POSITION_Y, -10), None);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(599, 0)));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Up(599, 0)));
+    }
+    #[test]
+    fn reused_slot_keeps_unchanged_axes_between_tracking_ids() {
+        let mut d = decoder(Protocol::Slots(1));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, 1);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 20);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 1014);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(0, 1023)));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Up(0, 1023)));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, 2);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 620);
+        // No repeated Y event: input core still has the same slot Y value.
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(599, 1023)));
+    }
+    #[test]
+    fn contact_identity_switch_without_release_frame_cancels_gesture() {
+        let mut d = decoder(Protocol::Slots(1));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, 1);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 20);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 0);
+        event(&mut d, EV_SYN, SYN_REPORT, 0);
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, 2);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Cancel));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), None);
+    }
+    #[test]
+    fn type_a_empty_contact_frame_releases_touch() {
+        let mut d = decoder(Protocol::TypeA);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 20);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 1014);
+        event(&mut d, EV_SYN, SYN_MT_REPORT, 0);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(0, 1023)));
+        event(&mut d, EV_SYN, SYN_MT_REPORT, 0);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Up(0, 1023)));
+    }
+    #[test]
+    fn multiple_fingers_cancel_and_cannot_become_a_tap() {
+        let mut d = decoder(Protocol::Slots(2));
+        for (slot, x) in [(0,20),(1,620)] {
+            event(&mut d, EV_ABS, ABS_MT_SLOT, slot);
+            event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, slot + 1);
+            event(&mut d, EV_ABS, ABS_MT_POSITION_X, x);
+            event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 0);
+        }
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), None);
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), None);
+        event(&mut d, EV_ABS, ABS_MT_SLOT, 0);
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), None);
+        assert!(!d.suppress);
+    }
+    #[test]
+    fn dropped_frames_cancel_and_discard_through_sync_boundary() {
+        let mut d = decoder(Protocol::TypeA);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 20);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 0);
+        event(&mut d, EV_SYN, SYN_REPORT, 0);
+        assert_eq!(event(&mut d, EV_SYN, SYN_DROPPED, 0), Some(Touch::Cancel));
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 620);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 1014);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), None);
+        assert!(d.needs_resync);
+        assert!(d.pointer.is_none());
+    }
+    #[test]
+    fn records_after_recovery_sync_are_discarded_before_query_not_replayed_as_taps() {
+        let mut d = decoder(Protocol::Slots(1));
+        let mut bytes = Vec::new();
+        for (kind,code,value) in [(EV_SYN,SYN_DROPPED,0i32),(EV_SYN,SYN_REPORT,0),
+            (EV_ABS,ABS_MT_TRACKING_ID,42),(EV_ABS,ABS_MT_POSITION_X,20),
+            (EV_ABS,ABS_MT_POSITION_Y,0),(EV_SYN,SYN_REPORT,0),
+            (EV_ABS,ABS_MT_TRACKING_ID,-1),(EV_SYN,SYN_REPORT,0)] {
+            bytes.extend_from_slice(&[0u8;8]);
+            bytes.extend_from_slice(&kind.to_ne_bytes());
+            bytes.extend_from_slice(&code.to_ne_bytes());
+            bytes.extend_from_slice(&value.to_ne_bytes());
+        }
+        let (events,resync)=d.batch(&bytes,4);
+        assert!(resync);
+        assert_eq!(events,vec![Event::Touch(Touch::Cancel)]);
+        assert!(d.pointer.is_none());
+        assert!(!d.slots[0].active);
+    }
+    #[test]
+    fn malformed_ranges_and_slot_counts_are_rejected() {
+        assert!(Decoder::new(Protocol::Slots(33), Axis {minimum:0,maximum:1},
+            Axis {minimum:0,maximum:1}, 600, 1024, Rotation::R0).is_err());
+        assert!(Decoder::new(Protocol::Single, Axis {minimum:1,maximum:1},
+            Axis {minimum:0,maximum:1}, 600, 1024, Rotation::R0).is_err());
+    }
+}

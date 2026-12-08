@@ -1,4 +1,179 @@
-# Validation of the Qualcomm / Alcatel source adaptation
+# Diamond shared pipeline r9 validation
+
+Prepared on 8 December 2026. The current deliverable is the single cumulative
+`Diamond_Dual_Board_r9.zip`. It contains the project source, board adaptations,
+OEM programmer and numbered [build instructions](BUILD_BOTH.md). It contains
+no kernel checkout, kernel source snapshot, prebuilt replacement kernel, private
+device capture or signing key. The binary hashes below identify actual validation
+builds; those build products are not extra downloads required by this release.
+
+## Current r9 results
+
+Both normal board targets now use `build-device.sh` and
+`device/common/build.py`, the same moving upstream source cache, separate board
+worktrees, common host/VM orchestration, and checked package publication.
+`make j36-ultra` publishes to `build/package/j36-ultra/`;
+`make alcatel-pixi7` publishes to `build/package/alcatel-pixi7/`.
+The MediaTek MT6592 and Qualcomm MSM8916 profiles remain board-specific.
+
+| Check | Observed result |
+| --- | --- |
+| Shared upstream | Both actual builds used `linux-6.12.y`, Linux `6.12.121`, commit `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` from the official stable Git repository. This is a resolved branch head, not a hard-coded build pin. |
+| Actual J36 kernel build | PASS, exit 0 through `build-device.sh j36-ultra --kernel-only --host linux --jobs 8`. Built the ARMv7 kernel, MT6592 DT, all six external board modules, and built-in PMIC/input checks. Published a verified kernel-only package. |
+| Actual full Alcatel build | PASS, exit 0 through `build-device.sh alcatel-pixi7 --host linux --jobs 8`. Compiled the upstream ARM32 kernel, new mainline DT/QCDT, static Diamond dashboard, EDL helper, initramfs, boot image and capture-bound boot-only XML, then published the complete package. |
+| Alcatel driver evidence | All 175 requested configuration settings resolve. Seventeen representative ARM driver objects and their named entry points are present in final `vmlinux`, including the EDL path. |
+| Alcatel DT | Fresh 53,248-byte QCDTv3 differs from the captured vendor DT. Its four board selection tuples exactly match the actual captured table. Captured panel commands, timing and wiring are translated to the current bindings. The old vendor DT and 3.10 configuration are not injected into the mainline kernel. |
+| ARM32 memory bounds | The linked kernel's Image+BSS span is 8,481,696 bytes, physical `0x80008000` through `0x8081eba0`, below the captured ramdisk address `0x81000000`. Source build and final packer check this evidence and the complete new ramdisk interval. This does not establish bootloader relocation or decompressor workspace behavior. |
+| Common pipeline tests | 26 tests passed, including source-cache ownership, moving revision selection, both board routes, VM argument/transfer plans, job counts and package publication. |
+| Mainline-specific tests | 27 tests passed, including all five optional checks using the actual capture and compiled DT. No optional tests were skipped in this final gate. |
+| Alcatel regression tests | 216 tests passed, including capture integrity, kernel/boot provenance, memory bounds, USB PTY supervision, configfs ownership, runtime packaging and environment-selected BusyBox preparation. |
+| Go regression gate | Four tested packages passed: protocol core, shared CLI, MVII routing and target helper. The standalone `qdl` command also compiled. |
+| Diamond UI | 39 tests passed natively and the same 39 passed as actual static ARMv7 code under QEMU. The final release binary was rebuilt by the full pipeline. These tests do not emulate the physical panel or touch controller. |
+| Independent binary audit | 218 checks passed using separate boot/newc/ELF/XML parsing and package hashing. Verified exact compiled kernel/DT, configuration, 54 initramfs entries, executables, runtime scripts, source receipts and unchanged original captures. |
+| Offline flash plans | Current Go `qdl` and `mvii-flash -backend qdl` dry runs returned identical one-operation boot plans: LUN 0, start 400480, 11,284 sectors of 512 bytes. No USB device was opened or storage modified. |
+| Package inventories | Both actually produced packages have complete SHA256SUMS inventories; a second review independently verified them and their common source revision. |
+| Full J36 signed release | Not executed here. The existing pipeline, VM work directory, ARMhf application/sysroot inputs and private signing key behavior are preserved. The user must retain those local prerequisites for `make j36-ultra`. |
+| Intel macOS VM | Command construction, transfers and publication are covered by tests. A physical Mac/Multipass build was not executed here; actual compilation was on Linux x86_64. |
+| Physical tablet | The new r9 mainline boot, visible Diamond UI, touchscreen and software EDL roundtrip have not been tested on the tablet. The earlier user-confirmed r6 stock-kernel USB shell remains the hardware baseline. |
+
+### Exact validation build products
+
+| Product | Size | SHA-256 |
+| --- | ---: | --- |
+| J36 zImage | 7,954,944 bytes | `6fe0a464f705e8799e0406acb65a4c186eb93285709413e0cac73859ab976f33` |
+| Alcatel zImage | 3,805,800 bytes | `d2545a321da5bc591858ab048f1b1508681f4b82451eefedb4469cfd0878cc8e` |
+| Alcatel QCDT | 53,248 bytes | `605c764dfdad30315bffda1491dda3816b0aa58c1de5eb011242fdb4afee5a35` |
+| Alcatel boot.img | 5,777,408 bytes | `613b8c7b05cfb6256c47f0e1a840cf5509b9232991e06df19abfc2c692b2474d` |
+| Diamond dashboard | 1,690,700 bytes | `3d6cb403381591760f596c22d09561c82dd637bc21c32e7339820664ac4a42cc` |
+| mixos-target | 1,769,656 bytes | `f33306c4bb7b9ff5bdc467914e1cc0b65d90e480aa6b9883382e42e778a3de10` |
+
+A subsequent branch refresh or compiler/build timestamp can change these
+hashes and image sizes. Use each newly generated image's own XML and checksum
+inventory. The normal build downloads the selected source and records the
+resolved commit plus board changes; it does not use these hashes as a kernel pin.
+
+### Runtime wiring and remaining hardware work
+
+The Alcatel initramfs starts the actual Diamond framebuffer/evdev dashboard
+and an independent configfs ACM USB root shell. The dashboard recognizes
+Goodix touch and the upstream PMIC key names, uses the mainline PWM backlight,
+and exposes an explicit EDL action. `mixos-target edl` requires the registered
+mainline readiness ABI before issuing its reboot request. Its kernel handler
+uses the evidenced MSM8916 SCM command and warm reset sequence.
+
+The panel's complete power/bias GPIO sequence is not established by the
+available capture; this port depends on bootloader-enabled panel rails.
+Goodix VDDIO wiring is also unspecified. Charger/BMS drivers compile, but their
+board nodes remain disabled pending battery and charging-policy validation.
+The modem transport drivers compile; modem firmware and radio userspace are
+not included. Calls, SMS, cellular data, Wi-Fi, Bluetooth, camera and board
+audio are not represented as operational. The Alcatel runtime provides the
+Diamond home UI, settings and console, not the J36 application filesystem.
+
+These boundaries are recorded in the generated reports and in
+`device/alcatel-9006w/mainline/README.md` and `TELEPHONY.md`. Compilation does
+not flash a device. The numbered guide includes the optional first hardware
+test and the capture-derived boot-only installation commands.
+
+## Historical r8 validation
+
+Everything below is retained as a release-time record. Its vendor-kernel
+profile, image hashes, separate-archive references and target descriptions
+do not describe r9 and are not prerequisites for the single r9 ZIP.
+
+### Diamond 9006W r8 validation
+
+Prepared on 8 December 2026. This section records the completed source-kernel,
+Diamond UI and boot-package work. The earlier reports below are historical;
+their diagnostic default-target descriptions and image hashes do not describe r8.
+
+## Completed r8 checks
+
+| Check | Observed result |
+| --- | --- |
+| Real `make alcatel-pixi7 -j16` on Linux x86_64 | PASS, exit 0. Compiled source kernel, DT and modules; built static ARM dashboard and helper; packaged 81 initramfs entries and generated boot-only XML. |
+| Source-built kernel | ARM32 Linux `3.10.49-diamond-9006w-r8+`, zImage 8,453,112 bytes. Its hash differs from the captured stock kernel. |
+| Driver compilation and linkage | 21 representative board-driver ARM objects checked; each named entry point and address is present in the final vmlinux. |
+| Configuration | All 95 requested settings resolve, including all 66 settings from the three original runtime/board/modem fragments. Final embedded IKCONFIG equals the resolved configuration. There are 42 recorded changes from captured stock. |
+| Modules | 14 regular module files from this build match the manifest and packaged initramfs byte for byte. No wholesale module autoload is configured. |
+| Board tree | Recompiled 168,372-byte DTB payload and 172,032-byte QCDTv3 are byte-for-byte identical to the captured tree. All four selection tuples, panel/touch descriptions and battery property bytes match. |
+| Source/bootstrap | Fresh fetch/checkout of the pinned kernel and real validation of the pinned GCC archive/tree; four patches apply to the pristine checkout and accept an idempotent repeat. |
+| UI compilation | Static ARM32 musl dashboard built by Rust 1.85.1 with feature `alcatel-9006w`; no dynamic interpreter. Shared Diamond renderer/assets with Alcatel fbdev/evdev startup. |
+| UI tests/execution | 36 host tests and 36 actual ARMv7 musl tests under QEMU passed. Five previews were rendered by the final ARM release binary and inspected. |
+| Regression gate | `make test-qualcomm` PASS: all four Go packages and 188 Python tests. Includes complete VM export inventory, input protection, source-product binding, module/driver receipts and supervisor startup/rotation tests. |
+| Shell syntax | Both build wrappers and init/USB/Diamond supervisors pass their shell syntax checks. |
+| Independent binary audit | 170 checks passed using separate boot/GPT/newc/ELF parsers. Original captures remain unchanged; exact packaged executables/scripts/modules/licenses and metadata were verified. |
+| Write plan | Go `qdl` and `mvii-flash -backend qdl` dry runs agree on one boot-only program operation. No USB access or flashing performed. |
+| Package inventory | Every file in the actual full-build output is covered exactly once by SHA256SUMS; metadata matches the selected capture and source-built Diamond runtime. |
+| Physical tablet | r8 hardware boot, panel, touch and software EDL roundtrip remain untested. The user-confirmed r6 stock-kernel USB root shell is the earlier baseline. |
+| Intel macOS VM | Transfer/build/export command plan covered by tests; no real Multipass build was executed on a Mac here. Actual compilation was performed on Linux. |
+
+The 36 + 36 UI logic tests ran before three presentation-only text corrections.
+The final release executable and all five previews were rebuilt after those
+corrections. The receipt states that boundary; no physical framebuffer or touch
+controller was emulated by the preview mode.
+
+## Exact delivered image
+
+| Property | Value |
+| --- | --- |
+| Boot image | 10,631,168 bytes |
+| Image SHA-256 | `538eb2a8bbd3db47963252bacb08ad0a8645e27c40aee14e54f8d83761f81b03` |
+| Source kernel SHA-256 | `63a335dfb17b616e8ec73057256d1f41e76cdfa749e4b4fc947a41232cd352b6` |
+| Compiled QCDT SHA-256 | `d01ab95d753d7893e2ab85b8ab10602e660d73b164364d4b08f1cafb09934a97` |
+| Dashboard SHA-256 | `350a2d2ad36df57d3ba09ac26cad70cb6d7c6ebcf43fa55edab5eb1d2dfcedf7` |
+| Helper SHA-256 | `a50a5e835dbb670dbb1490a242e38cb36d46d6fbfa8d9b5bfb6397cc8251aca1` |
+| Write geometry | eMMC LUN 0; 512-byte sectors; start 400480; 20,764 sectors; last 421243 inclusive |
+| Measured boot capacity | 65,536 sectors / 33,554,432 bytes |
+
+The source kernel is related vendor source at
+`9f357467cef16b34bae36692f20cc6d51d555a67`, with four recorded patches.
+It is not represented as the exact `gae251e7` source of stock. The missing
+battery includes are reconstructed from measured data rather than invented.
+The kernel build report records source, toolchain, configuration, patch,
+compiled object and linked-symbol hashes. The complete corresponding kernel
+source snapshot is supplied separately as `Diamond_9006W_Kernel_Source_r8.tar.gz`.
+
+Successive recompiles can produce different hashes: the compiled PFT driver
+embeds C `__DATE__` and `__TIME__` strings. The source/settings are recorded,
+but byte-identical regeneration is not promised. A locally built image must
+use its own adjacent XML and checksum inventory.
+
+## Runtime integration and limits
+
+The ramdisk contains the exact Alcatel `/init`, BusyBox, independent USB
+console and Diamond supervisors, `/opt/mixos/bin/dashboard`,
+`/sbin/mixos-target`, matching modules and font license notices. No J36 PID1
+is packaged. The UI maps the actual fbdev geometry/stride/bitfields, commits
+through the driver and reads Goodix evdev ranges. It preserves RAM preferences
+across dashboard restarts and exposes an explicit confirmed EDL action.
+
+A successful framebuffer ioctl and `/run/mixos-ui-ready` marker are software
+observations; they do not establish a visible physical screen. The tablet
+still needs the source-kernel boot, display and touch test described in
+[DIAMOND_R8.md](device/alcatel-9006w/DIAMOND_R8.md).
+
+The source Image is 21,227,124 bytes and its text-through-BSS span is 24,598,152.
+The stock Image is 17,964,436 bytes. Stock header load addresses are retained;
+the known-working stock Image already exceeds the nominal header gap to the
+ramdisk. Therefore that header gap alone does not establish LK's relocation
+or placement. The report preserves this unresolved hardware boundary rather
+than claiming a source build proves bootloader acceptance.
+
+Kernel WLAN/audio/modem interfaces are compiled. Matching firmware, userspace
+radio/audio/network services and application runtimes are not supplied by that
+fact. Diamond reports missing game/browser/media runtimes. Settings are in RAM,
+and internal Android filesystems are not automatically mounted or formatted.
+Calls, SMS, cellular data, audio playback and Wi-Fi connections have not been
+validated or advertised as working.
+
+The boot bundle includes the machine-readable build, UI, driver, DT, binary
+verification and checksum reports. Exact source implementations are under
+`device/alcatel-9006w/kernel/`, `diamond-ui/` and `runtime/` in the source ZIP.
+
+## Historical validation through r7
+
+### Validation of the Qualcomm / Alcatel source adaptation
 
 Updated for the 8 December 2026 r7 handoff. This report describes checks actually
 run on this source. The archive is a source deliverable; generated test fixtures,

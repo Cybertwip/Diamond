@@ -117,6 +117,27 @@ class USBConsoleTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("setsid") and shutil.which("stty"),
                          "host setsid and stty are required for the PTY session test")
     def test_persistent_rdwr_tty_serves_commands_and_restarts_with_controlling_tty(self):
+        self.assert_persistent_tty_session([])
+
+    @unittest.skipUnless(shutil.which("setsid") and shutil.which("stty"),
+                         "host setsid and stty are required for the PTY session test")
+    def test_mainline_serve_only_shares_the_working_interactive_tty_supervisor(self):
+        compatible = self.root / "sys/firmware/devicetree/base/compatible"
+        compatible.parent.mkdir(parents=True)
+        compatible.write_bytes(b"alcatel,pixi7\0qcom,msm8916\0")
+        shutil.rmtree(self.gadget)
+        self.assert_persistent_tty_session(["--serve-only"])
+        self.assertFalse(self.gadget.exists())
+
+    def test_serve_only_without_live_msm8916_identity_makes_no_usb_changes(self):
+        before = self.snapshot()
+        result = self.run_helper("--serve-only")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("live device-tree token qcom,msm8916", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(list(self.device.iterdir()), [])
+
+    def assert_persistent_tty_session(self, arguments):
         """Use native utilities as a stand-in, not an emulation of stock USB.
 
         The stty shim rejects baud requests and -F, modelling the concrete
@@ -124,7 +145,7 @@ class USBConsoleTests(unittest.TestCase):
         sharing, controlling-terminal attachment, command I/O and restart.
         """
         calls = self.root / "tty-calls.jsonl"
-        commands = {name: shutil.which(name) for name in ("stty", "setsid", "sh", "cat", "mkdir")}
+        commands = {name: shutil.which(name) for name in ("stty", "setsid", "sh", "cat", "mkdir", "tr", "grep")}
         self.busybox.write_text(f"""#!{sys.executable}
 import fcntl, json, os, sys, time
 applet, arguments = sys.argv[1], sys.argv[2:]
@@ -156,7 +177,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         os.close(slave)
         # A process group allows cleanup without making the supervisor a
         # session leader that would acquire the PTY before setsid -c does.
-        process = subprocess.Popen(["sh", str(SCRIPT)], env=self.env,
+        process = subprocess.Popen(["sh", str(SCRIPT), *arguments], env=self.env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, preexec_fn=os.setpgrp)
         pending = bytearray()
@@ -185,7 +206,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
             return result
 
         try:
-            read_until(b"Diamond 9006W USB diagnostic console (r7)")
+            read_until(b"Diamond 9006W USB diagnostic console (r8)")
             read_until(b"diamond-9006w# ")
             self.assertNotIn(b"BULK_BOOT_LOG", transcript)
             # Construct markers in the shell and require entire output lines:
@@ -194,7 +215,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
             read_until(b"\r\n__COMMAND_OK__\r\n")
             read_until(b"\r\n__CTTY_OK__\r\n")
             os.write(master, b"exit\n")
-            read_until(b"Diamond 9006W USB diagnostic console (r7)")
+            read_until(b"Diamond 9006W USB diagnostic console (r8)")
             read_until(b"diamond-9006w# ")
             os.write(master, b"printf '\\n__RESTART_%s__\\n' OK\n")
             read_until(b"\r\n__RESTART_OK__\r\n")

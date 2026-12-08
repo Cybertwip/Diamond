@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 import hashlib
+import contextlib
+import io
 import importlib.util
 import json
 import os
@@ -33,6 +35,20 @@ def binary(arch="arm", interp=False):
 
 
 class BusyBoxPreparationTests(unittest.TestCase):
+    def test_cli_defaults_follow_selected_capture_directory_and_busybox_override(self):
+        metadata = {"version": "fixture", "arch": "arm", "sha256": "a" * 64}
+        for override in (None, "/separate/runtime/busybox"):
+            environment = {"ALCATEL_INPUT_DIR": "/existing capture/9006w"}
+            if override:
+                environment["ALCATEL_BUSYBOX"] = override
+            with self.subTest(override=override), patch.dict(os.environ, environment, clear=True), \
+                    patch.object(sys, "argv", ["prepare-busybox.py"]), \
+                    patch.object(helper, "prepare", return_value=metadata) as prepare, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(helper.main(), 0)
+                prepare.assert_called_once_with(None, Path("/existing capture/9006w/stock-boot.img"), None,
+                                                Path(override or "/existing capture/9006w/busybox"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name)

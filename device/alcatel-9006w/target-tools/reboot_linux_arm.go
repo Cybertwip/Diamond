@@ -14,9 +14,10 @@ import (
 
 const targetCanReboot = true
 
-// The 9006W stock kernel has CONFIG_MSM_DLOAD_MODE=y. The related Qualcomm
-// msm-poweroff driver handles RESTART2's "edl" argument through its normal
-// restart path; no physical registers or device blocks are accessed here.
+// The inspected 9006W stock kernel has CONFIG_MSM_DLOAD_MODE=y. Its vendor
+// restart path handles RESTART2("edl"); mainline requires the separately
+// registered Diamond EDL handler checked by identifyEDLHandler first. No
+// physical registers or device blocks are accessed by this userspace helper.
 // See README.md for the pinned source and the limits of this evidence.
 // Never call this from startup, a watchdog, status, help, or an automatic retry.
 func rebootEDL() error {

@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Validate source-built kernel products before using them in a boot image."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+
+SCHEMA = "diamond.alcatel9006w.kernel-build.v1"
+
+
+def load_products(manifest: Path) -> tuple[dict, dict]:
+    manifest = manifest.resolve(strict=True)
+    if not manifest.is_file() or manifest.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError("kernel build manifest is not a bounded regular file")
+    report = json.loads(manifest.read_text())
+    if not isinstance(report, dict) or report.get("schema") != SCHEMA or report.get("arch") != "arm":
+        raise ValueError("kernel build manifest must describe a source-built ARM32 9006W kernel")
+    if report.get("profile") not in (None, "msm8916-mainline"):
+        raise ValueError("kernel build manifest has an unsupported board profile")
+    if report.get("profile") == "msm8916-mainline" and "config_report" not in report:
+        raise ValueError("mainline kernel products require their resolved configuration report")
+    source = report.get("source")
+    if not isinstance(source, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(source.get("commit", ""))):
+        raise ValueError("kernel build manifest has no resolved source revision")
+    base = manifest.parent
+
+    def resolve(relative: str) -> Path:
+        if not isinstance(relative, str) or not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+            raise ValueError("kernel product paths must be relative to their build manifest")
+        path = (base / relative).resolve(strict=True)
+        if not path.is_relative_to(base):
+            raise ValueError("kernel product resolves outside its build directory")
+        return path
+
+    def file_record(record: dict, label: str) -> Path:
+        if not isinstance(record, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("sha256", ""))):
+            raise ValueError(f"kernel product {label} has no SHA-256")
+        path = resolve(record.get("path"))
+        if not path.is_file() or path.stat().st_size > 256 * 1024 * 1024:
+            raise ValueError(f"kernel product {label} is not a bounded regular file")
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != record["sha256"]:
+            raise ValueError(f"kernel product {label} SHA-256 mismatch")
+        return path
+
+    products = {name: file_record(report.get(name), name) for name in ("kernel", "dt_image", "config")}
+    for name in ("config_report", "dt_report", "vmlinux"):
+        if name in report:
+            products[name] = file_record(report[name], name)
+    products["modules"] = None
+    module_record = report.get("modules")
+    if module_record is not None:
+        if not isinstance(module_record, dict) or not isinstance(module_record.get("files"), list):
+            raise ValueError("kernel modules require a complete hashed inventory")
+        directory = resolve(module_record.get("path"))
+        if not directory.is_dir() or len(module_record["files"]) > 4096:
+            raise ValueError("invalid kernel modules directory or inventory")
+        expected = set()
+        for item in module_record["files"]:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                raise ValueError("invalid kernel module inventory entry")
+            name = item["path"]
+            if Path(name).is_absolute() or ".." in Path(name).parts or name in expected:
+                raise ValueError("invalid or duplicate kernel module inventory path")
+            record = {"path": str(directory.relative_to(base) / name), "sha256": item.get("sha256")}
+            file_record(record, "module " + name)
+            expected.add(name)
+        actual = set()
+        for path in directory.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("staged kernel modules must not contain symlinks")
+            if path.is_file():
+                actual.add(path.relative_to(directory).as_posix())
+            elif not path.is_dir():
+                raise ValueError("staged kernel modules must contain only regular files and directories")
+        if actual != expected:
+            raise ValueError("kernel module files differ from the build inventory")
+        products["modules"] = directory
+    drivers = report.get("compiled_drivers")
+    if not isinstance(drivers, list) or not 1 <= len(drivers) <= 1024:
+        raise ValueError("kernel build manifest lacks compiled driver evidence")
+    config = dict(re.findall(r"^(CONFIG_[A-Za-z0-9_]+)=(.+)$", products["config"].read_text(), re.MULTILINE))
+    objects = set()
+    for driver in drivers:
+        if (not isinstance(driver, dict) or not isinstance(driver.get("name"), str)
+                or not driver["name"] or driver.get("status") != "compiled"
+                or not re.fullmatch(r"CONFIG_[A-Za-z0-9_]+", str(driver.get("config_symbol", "")))
+                or driver.get("config_value") not in ("y", "m")
+                or config.get(driver["config_symbol"]) != driver["config_value"]):
+            raise ValueError("compiled driver evidence does not match the resolved kernel configuration")
+        path = file_record(driver.get("object"), "driver " + driver["name"])
+        if path in objects:
+            raise ValueError("compiled driver evidence repeats an object")
+        objects.add(path)
+    return products, report

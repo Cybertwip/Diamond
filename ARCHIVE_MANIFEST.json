@@ -2,13 +2,21 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-08",
-  "revision": "qualcomm-9006w-follow-up-r7",
-  "note": "Hashes cover every packaged source/firmware file except this manifest. Host binaries, build products, local device captures, test fixtures and Git internals are excluded. The signed programmer is intentionally included; downloaded BusyBox is not.",
+  "revision": "diamond-shared-pipeline-r9",
+  "delivery": "one complete cumulative ZIP; earlier update archives are not required",
+  "build_guide": "BUILD_BOTH.md",
+  "upstream_kernel_selection": "moving linux-6.12.y; make kernel-refresh once, then build both boards",
+  "resolved_validation_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+  "upstream_source_snapshot_bundled": false,
+  "generated_replacement_kernel_bundled": false,
+  "local_capture_bundled": false,
+  "private_signing_key_bundled": false,
+  "note": "Hashes cover every packaged source/reference/firmware file except this manifest. Build products, downloaded toolchains, local device captures, Python caches and Git internals are excluded. Baseline vendor/reference assets and the unmodified OEM programmer are retained. Kernel source is fetched by the shared build pipeline.",
   "files": [
     {
       "path": ".gitignore",
-      "size_bytes": 1254,
-      "sha256": "87780760a4a31fe64d9c9a42795656dc4737b80811f1c868ac8438ed9df80f84",
+      "size_bytes": 1262,
+      "sha256": "cea097e7e29f15546d373a4a6d077992aff01ac3a4d81fc548a05c0237544336",
       "mode": "0o644",
       "type": "file"
     },
@@ -20,16 +28,23 @@
       "type": "file"
     },
     {
+      "path": "BUILD_BOTH.md",
+      "size_bytes": 12769,
+      "sha256": "12648fd00e0a7adae2cca74b7b00fecfa59107dc848555414b5bc904042fa532",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "FOLLOW_UP.md",
-      "size_bytes": 15494,
-      "sha256": "982b54015f08211a03c538eadd43e666f41766f0c0b0e0f2d8da999e1850b704",
+      "size_bytes": 17920,
+      "sha256": "a322570f05a99cdc0dcef769a9dd7ba3ff841d1e95fcda4a284f2121946e5d28",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "LICENSES.md",
-      "size_bytes": 7971,
-      "sha256": "db4486dc081c29424a0a4b37938937f08c279e82cca2ee071ea77517a532582e",
+      "size_bytes": 8530,
+      "sha256": "807a89037afa87370c4e8823f59d97ba8133222522dcfa53d38bcec7df298a4e",
       "mode": "0o644",
       "type": "file"
     },
@@ -266,8 +281,8 @@
     },
     {
       "path": "MVII/lk/build.sh",
-      "size_bytes": 4106,
-      "sha256": "5c9b30ab2b2d9f5c8c5738905cc7142737fa5b12b085d17457fc61b053e10cc6",
+      "size_bytes": 4109,
+      "sha256": "5ee2830d20a40a31fd96a0eafa3abd11cb2d961a13dabf6fd173c2dac1cc6b95",
       "mode": "0o644",
       "type": "file"
     },
@@ -371,22 +386,22 @@
     },
     {
       "path": "Makefile",
-      "size_bytes": 2403,
-      "sha256": "1fe52594f67df7d9f0c928adce131b1bebbf497e5b9c62d8073b4ae88f6f8ef0",
+      "size_bytes": 3008,
+      "sha256": "78b76bef1ca2ffce3f726b48a60256c338fd72c36d8b64d29e22bcf73211729c",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "QUALCOMM_ADAPTATION.md",
-      "size_bytes": 12030,
-      "sha256": "2d4433623a92f0cd6917175382d9d41296eabee71955c75f00c267652d576747",
+      "size_bytes": 12771,
+      "sha256": "0b11e1b5d88edfbfccb1773249371b27a10bb769a63dedee2006f3af3bdff7ca",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "README.md",
-      "size_bytes": 13352,
-      "sha256": "2dc0c7e30e1acf45fd98eee37f52979717d8d5ead3b8aa2dbfa71eaf13f9f080",
+      "size_bytes": 13680,
+      "sha256": "0027363085dab275bc8ee1807488b95a95fff097625902bcac6d3636237bfd7c",
       "mode": "0o644",
       "type": "file"
     },
@@ -399,15 +414,15 @@
     },
     {
       "path": "SOURCE_REVISIONS.json",
-      "size_bytes": 3032,
-      "sha256": "6b77e876d1e90ad451d9b7ba7651753bd02ee3e6564cbf64c73b76e84b7d41f9",
+      "size_bytes": 8922,
+      "sha256": "0ef47574ca2fd071a3814ce6215bde337beba279f3041eca24b9c9df10fcaeae",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "VALIDATION.md",
-      "size_bytes": 23672,
-      "sha256": "1e48188bf21bfb8f9fee4ce5cbcc3f89b6c8545b36ffc047e860ca0119130d8b",
+      "size_bytes": 38152,
+      "sha256": "6d18e741f93490b427181dd7a3b7eb77ddab00729e69d1045cd36e8456272e46",
       "mode": "0o644",
       "type": "file"
     },
@@ -1574,6 +1589,20 @@
       "type": "file"
     },
     {
+      "path": "build-alcatel-diamond.sh",
+      "size_bytes": 221,
+      "sha256": "eea3acfe08591c985d91369baa7e3353e7dad0dae2755931a77a43cccf7f132c",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "build-device.sh",
+      "size_bytes": 238,
+      "sha256": "72a30ee063aa51f1a8b90f53c2bf4a73c378b67b5bfc7d8e78192e2d6ef07b81",
+      "mode": "0o755",
+      "type": "file"
+    },
+    {
       "path": "build-j36-ultra-dtb.sh",
       "size_bytes": 5887,
       "sha256": "970560dae3a2d71420a388d64d0d4fe4ff2e321ef4a532b966bdd7232198dd3b",
@@ -1582,15 +1611,22 @@
     },
     {
       "path": "build-j36-ultra.sh",
-      "size_bytes": 3336,
-      "sha256": "e1ae7182f023eb3b89a571055e08985c2ac8e65c71f7fe28b504d38bdc568196",
+      "size_bytes": 217,
+      "sha256": "aa34b0b0e73160547a47e479bec8ed0de24fb38aeac949b92d7c90ff1e2e0fa8",
       "mode": "0o755",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/BRINGUP.md",
-      "size_bytes": 12313,
-      "sha256": "bd4eb6c4d6717624c923ff4f18dd6b04f285d63455e548415447609da6d7239b",
+      "size_bytes": 12708,
+      "sha256": "87df9244acb69366925034a248e92194c5d6961b873f1130c6e381fe7536e166",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/DIAMOND_R8.md",
+      "size_bytes": 11725,
+      "sha256": "1d85d5c80d48c391e14f5a8d9dbff06458b8c2e4167141401b900d23966461c3",
       "mode": "0o644",
       "type": "file"
     },
@@ -1603,8 +1639,8 @@
     },
     {
       "path": "device/alcatel-9006w/README.md",
-      "size_bytes": 20714,
-      "sha256": "f5edec27be047f024b06c52c60b372f6e8fb4a405f4b956efb181787b9450e40",
+      "size_bytes": 8771,
+      "sha256": "89cc2e1a2541fe8bbe0ec77962701517594b0eac951fab3fb20b00547a97bf5c",
       "mode": "0o644",
       "type": "file"
     },
@@ -1617,29 +1653,50 @@
     },
     {
       "path": "device/alcatel-9006w/TELEPHONY.md",
-      "size_bytes": 9127,
-      "sha256": "6c55a09e2c00fec95129677d62f74fbd7e3eac0ad371d6ee777c959c1989d6a5",
+      "size_bytes": 3843,
+      "sha256": "2053c74eca15086c097c05bab21513949b69b0adda1331a1a1a75ba0dfcc99fd",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/TELEPHONY_VENDOR_R8.md",
+      "size_bytes": 9742,
+      "sha256": "9d608be1529496b180ec5c17ec2b93cd1deca151b7953ccc1630d59ac2ac24dd",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/boot_image.py",
-      "size_bytes": 9548,
-      "sha256": "51bb5dbd700c887e589f7585e46c871f394ef44638ffcfd03acd49065516b195",
+      "size_bytes": 9887,
+      "sha256": "d838b5d7eeda273298e07a4397b6a25d9d39a0405c861b4393c0690cf0e78db6",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/build-diamond-ui.py",
+      "size_bytes": 16542,
+      "sha256": "58090c2a024a649ee9f1ed15e58e65e54341adee607ad54c2163c7d1595ac4e1",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/build-diamond.py",
+      "size_bytes": 17978,
+      "sha256": "138e249d10b7e6a6ac1146b0099c7645246e33e0bbd8073c315f86f42b46181e",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/build-initramfs.py",
-      "size_bytes": 7606,
-      "sha256": "02c356a616b57934ac1090a4c4054a8e957516bd1c45a4ac9ac482a3e0a0076f",
+      "size_bytes": 9883,
+      "sha256": "ba4ce69ffa14751d3ac3a04777558341f33077a52332e5a6e5ae1b0d07c7c64a",
       "mode": "0o755",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/build.py",
-      "size_bytes": 30092,
-      "sha256": "6390e42d57b4e8da5f09295ff979a5b0df851d6a9845fb6cf63a14ff3ecb8cba",
+      "size_bytes": 39723,
+      "sha256": "463d4d6ef53448e8cfcec054802f1fe3e3b9c8b40ada6deefd37bbabfc426b77",
       "mode": "0o755",
       "type": "file"
     },
@@ -1662,6 +1719,34 @@
       "size_bytes": 3674,
       "sha256": "6f36cfef6a09592c9e448e79b4dfc8a54b1ae0c60da0df994af5a92b77e43a69",
       "mode": "0o755",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/README.md",
+      "size_bytes": 7567,
+      "sha256": "0febdc3235e8a3d22386201a0d8d3219254636c9ca62f4b814b5a4d7c94199cb",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
+      "size_bytes": 14858,
+      "sha256": "cb02944bb70a6f392b882b583734ae650337a7fbf4e53bb358267b10a7a46146",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/input.rs",
+      "size_bytes": 26553,
+      "sha256": "abfc59541a98022aaf8373b70668b1e31a4a62899a7a47e93f3678bc79644834",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/ui.rs",
+      "size_bytes": 35818,
+      "sha256": "a56dd0e286d5ceeae4205d73da0ea20b0f5e819b2f8ef6b3c55ceeba22fff009",
+      "mode": "0o644",
       "type": "file"
     },
     {
@@ -1709,7 +1794,7 @@
     {
       "path": "device/alcatel-9006w/generate-gpt-rawprogram.py",
       "size_bytes": 6338,
-      "sha256": "f63b8e344e4bbcbc8783eb9dbb85a13f38fcee0158274041eead98743e47dce6",
+      "sha256": "212355e1e2f3244af5d49396ca08ffafdc3bf9684331cc36854d702d16669a9d",
       "mode": "0o644",
       "type": "file"
     },
@@ -1735,9 +1820,93 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/kernel/README.md",
+      "size_bytes": 9395,
+      "sha256": "36e46d4f31f0c532c30462d3f5959c58d7f0e6611f73a6f031d97aeb63a36aad",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/build.py",
+      "size_bytes": 22930,
+      "sha256": "255e1fcf225c8dc3ac5b58cbc2eb830da03bbdf70c67ef8c5e80ab87f2b9a834",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/config/9006w.config",
+      "size_bytes": 1621,
+      "sha256": "2bfc2eb6dadcfde5ca67c672c9437de00f60e63e35e75ee467d8a2783bd9965d",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/config/stock-captured.config",
+      "size_bytes": 102217,
+      "sha256": "dc210488c0ce0ca8d7c3f7187ced73daeba5795baf0fa17b0bed106d756136db",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/device_tree.py",
+      "size_bytes": 10971,
+      "sha256": "40fba8d8d477c4c473e7f8ed4d6ea07712dfb4320ffbf7116cbddba3d4e6f65f",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/manifest.json",
+      "size_bytes": 4583,
+      "sha256": "5a9ccf63cd08ed4494d159362689e6c4e12ea759b62e4a2d00452a9d0b2279d3",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/patches/0001-python3-gcc-wrapper.patch",
+      "size_bytes": 1458,
+      "sha256": "4ff04d6a311e78ede5c50353f5d2884dd9fc2fce23a187b414f0768d4586abc3",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/patches/0002-board-build-fixes.patch",
+      "size_bytes": 4472,
+      "sha256": "0dc260f8af4bd0b7910de1fed34001c34fe513eac32a0d258266c74f6fb30af6",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/patches/0003-enable-pixi-goodix-build.patch",
+      "size_bytes": 529,
+      "sha256": "16525d5af6772f781f8f3dd77a11f1948be827acd068dd74f58e72f7bf555a4d",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/patches/0004-restore-infrared-header.patch",
+      "size_bytes": 2569,
+      "sha256": "5b978f85ddbd4db401041672bcde9a2497e3f8c9382180f5dd111fc2f005d123",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel/prepare.py",
+      "size_bytes": 7341,
+      "sha256": "08e98024f84055ef8ed1002744cf862d5e26e9a8aa44d4b531d05895f4f4018b",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/kernel_config.py",
       "size_bytes": 8354,
       "sha256": "b60408531666cb511e1304f15a908fe181d3c41d00024dd410b9a1c3f28f4ca0",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/kernel_products.py",
+      "size_bytes": 5627,
+      "sha256": "8f5d60675ec73511873d576d54131cd8dcf1f892ea66270d12a124138b6c5f5a",
       "mode": "0o644",
       "type": "file"
     },
@@ -1777,9 +1946,72 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/mainline/README.md",
+      "size_bytes": 9059,
+      "sha256": "2835bc9e8bd81f7b1fb1fe7f2d7e37081c62cb1ad84dfe8392b6424455d6c03b",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/build.py",
+      "size_bytes": 24965,
+      "sha256": "47ee9f839c315243d2eb2076fee6c6b3b773f19e93ebcd501070a6650bc4b5ef",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/captured.py",
+      "size_bytes": 15139,
+      "sha256": "fb057e726c036a4784ed467ff8cc60096dd4a3d2c6217c225573cdc4df0c5fc6",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/edl.patch",
+      "size_bytes": 10114,
+      "sha256": "91eba4ad63c20bec8abd8499f49355c4495598f7ea79416a78b4d070e371aa51",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/msm8916-alcatel-pixi7.dts",
+      "size_bytes": 4101,
+      "sha256": "ad3e00af13abec2bfbc582d5ec0ade16fe2901e6a6a6140e633c3684e49dbf04",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/panel-diamond-hx8279a.c",
+      "size_bytes": 6084,
+      "sha256": "e83168e856e91e3c12c74d62dfeef6c1fda46c3e33d8122f1e6ef3fedd43ae10",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/pixi7.config",
+      "size_bytes": 4229,
+      "sha256": "630c23ea510a5ef096ee1773ea8c8ca6a3a36701b35def2405eb0b874fe11ce9",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/qcom-msm8916-alcatel-pixi7.dts",
+      "size_bytes": 208,
+      "sha256": "5de75b30aea7003d1b94a127955cd703287482346797bda847f357c3182d8c0e",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_captured.py",
+      "size_bytes": 10738,
+      "sha256": "3dcd5a333b32850b796530651d14285a8a318e934c85a4dd60105e0ff6787f18",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/prepare-busybox.py",
-      "size_bytes": 10271,
-      "sha256": "cf02911de5214dd103c81dc4902f64c470b7eecc06c7682a2c972908d241b85c",
+      "size_bytes": 10493,
+      "sha256": "264893c6fb1647818ad1c79125341d0ee84a0d3927ef7ac88118bc8e74e033e2",
       "mode": "0o644",
       "type": "file"
     },
@@ -1798,16 +2030,30 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/runtime/diamond-session.sh",
+      "size_bytes": 3577,
+      "sha256": "1fb721afd161a19b7f7568de205dd0713209e03b7bdf4558cc221e51eb67e24c",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/runtime/init",
-      "size_bytes": 4914,
-      "sha256": "87e7be22ef9f63f29331633d14e019931e1c1c152050f55b0eb6c6b9a1ef5f66",
+      "size_bytes": 5972,
+      "sha256": "8e656f0ec92738dfd131d194890d9e6747e0eb7e33eebabad57495575d56d899",
+      "mode": "0o755",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/runtime/usb-console-mainline.sh",
+      "size_bytes": 8313,
+      "sha256": "9bd09bd1c7fe4016a9d935d39e9fb8ff0c5ef76d563b246378d9ef20424f1b08",
       "mode": "0o755",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/runtime/usb-console.sh",
-      "size_bytes": 6612,
-      "sha256": "2900f02dacf00286f903455d5cbcbae7ab6b80d8cf9291945cb8a91d810b94a7",
+      "size_bytes": 7526,
+      "sha256": "725ea97474bdeacfde827bb3308443dd8e6c7cdbd22b86967496ca44e5e8d939",
       "mode": "0o644",
       "type": "file"
     },
@@ -1820,8 +2066,22 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/README.md",
-      "size_bytes": 8905,
-      "sha256": "a2998dbf739ec63ca60bfe4580f80cfbe61ff6c2b4bf131e3bc40ee748b709a3",
+      "size_bytes": 10807,
+      "sha256": "cc183c9e5e0463b2843ecbda8a696bf62e68dba9dc63fd6f831e9d40a0dc8455",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/edl_readiness.go",
+      "size_bytes": 1822,
+      "sha256": "cb122a315e78c939e1be25d5ea3ccca9ae8bfd2c98dd50c6bb0136d942e78537",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/edl_readiness_test.go",
+      "size_bytes": 4605,
+      "sha256": "a18161442f90a7dff8e23e97021e0f20ff38a7d69eb0954bde771bdcbb390bda",
       "mode": "0o644",
       "type": "file"
     },
@@ -1834,36 +2094,36 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/main.go",
-      "size_bytes": 2774,
-      "sha256": "45a79f40b9fdb27d8cc9862f1bb55e42330a4cde229bf50c0bdc8cd9cf4b4a8f",
+      "size_bytes": 3031,
+      "sha256": "6e849ebd385c33bb812e4c428dfe5c53ff881748ecb0c7813907b22eed568005",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/target-tools/main_test.go",
-      "size_bytes": 7173,
-      "sha256": "c01ab7cb360f1ca7c57918fd75af9d7604d3f506761f4cf5af89cbf9fa6c42fe",
+      "size_bytes": 7331,
+      "sha256": "5ef4c2a402aa8bb3c71b019b2c88e60f2a2816278263a5b54516c1efe11439e9",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/target-tools/probe.go",
-      "size_bytes": 8891,
-      "sha256": "01e9d2b3957a9b03119ef4ebdf6c61c3aac074291c2d0bc6a037070022ac5b7e",
+      "size_bytes": 9137,
+      "sha256": "84f5d1ff458cd653f7cf47fb0d4ecb38f7420aada839c2b29447e1870d7d5384",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/target-tools/probe_test.go",
-      "size_bytes": 7152,
-      "sha256": "07e70e007afaba7512264ddf6abbd8d84b20321d111b9308c74aeade8616e12d",
+      "size_bytes": 7227,
+      "sha256": "b037e6d19aa439db6988ac626feb6d3d2f7f771ef18c1f2daad5aa99803b4f80",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/target-tools/reboot_linux_arm.go",
-      "size_bytes": 1406,
-      "sha256": "d9c815a7a8eaacf38c674170ca2e940323f15963d186d77303f5250f934b44f0",
+      "size_bytes": 1481,
+      "sha256": "94f2a49a4939188c73ac3c2012ecb1c85d6be5ae6fedd57d285f279f88d08cb2",
       "mode": "0o644",
       "type": "file"
     },
@@ -1876,15 +2136,22 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_adaptation.py",
-      "size_bytes": 15330,
-      "sha256": "0343af7961ff698b78746dd3f939abc6eaed155cf82b0f956d962e0c66f7723e",
+      "size_bytes": 16154,
+      "sha256": "cf757298ceeea1081f9a8dea3c91fe6d0b44f3b81e69670999000cd6669c47ac",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/tests/test_build.py",
       "size_bytes": 19043,
-      "sha256": "440e88d8ed589d1b92c87a4efb55b3ded8ec80dbcee0a6e12a011cd4caf86df1",
+      "sha256": "9a4ed293d3f78f8741849a4c5e303cafa6b062ce0bb2c9723b626faef4fc56e5",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_build_diamond_ui.py",
+      "size_bytes": 9700,
+      "sha256": "7aadb23a4ea11145c55ef69da2302a0f0884749323fff1e089681704cb64eb25",
       "mode": "0o644",
       "type": "file"
     },
@@ -1896,9 +2163,23 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/tests/test_diamond_build.py",
+      "size_bytes": 10769,
+      "sha256": "d0cffc75fbc5bbb5505b8d1cf434b36bfefdf5ad0e2ecc96f3e2e4bb2989e76c",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_diamond_session.py",
+      "size_bytes": 10842,
+      "sha256": "834caf8d4404ea0ce13c6f3607ee31b91d68e71f11233392bdf424785e26f7dd",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/tests/test_driver_config.py",
       "size_bytes": 7284,
-      "sha256": "d47e464616d1ca2ec42e948a8b3416da0dea0fd040299fae5bc38ebf8921a7a0",
+      "sha256": "5eed643f7f9403c6518be0f313dc994897f93eba5b3e9dbaa3d1d6e3d3c3aaf3",
       "mode": "0o644",
       "type": "file"
     },
@@ -1924,23 +2205,58 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/tests/test_kernel_products.py",
+      "size_bytes": 8679,
+      "sha256": "f995b415265af7b7389c80e34c65b58a1eee124eac185a1d12d2e3e6c0e351de",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_kernel_source.py",
+      "size_bytes": 9974,
+      "sha256": "a3d745840f033f18e70aca65c52b46d61a4a612f57b944afc54cbb54bf0872b6",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_mainline_integration.py",
+      "size_bytes": 5988,
+      "sha256": "14a119b3e02ee42e746aa7f74c2893251f5671a62df47b95687ff48deeb759f9",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/tests/test_prepare_busybox.py",
-      "size_bytes": 6849,
-      "sha256": "b6c62d247852090fe370db0f76ce4c10702779d125d198195aed01fa1f245990",
+      "size_bytes": 7848,
+      "sha256": "6ac1c92cfae6d28ecdd891d2e5a14d3ebcaad00d7c4ec9f05238593bcc9dc694",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/tests/test_runtime_console.py",
-      "size_bytes": 11564,
-      "sha256": "5d1aadfe9cb5ee6cbc0d605ca86cdda6be11b0a4275df25f0894e95f1a1fe049",
+      "size_bytes": 12670,
+      "sha256": "589a3b95bbe41e18719e8e0dba02a8d6e7bd447129bb58f88c67add03f511454",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_runtime_console_mainline.py",
+      "size_bytes": 13717,
+      "sha256": "5c20a13addf21e02b5e8b81c877e1967f0da1e808daca453bd3479e997336b42",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/tests/test_runtime_packaging.py",
-      "size_bytes": 6908,
-      "sha256": "9c95ba6f5182d25c0d1733432e475dc9cacd4f670399e0ce4710c4555a2b9097",
+      "size_bytes": 9764,
+      "sha256": "ee2e77770631cb059ee70fe6818e58e036cb5403849a774583c55d9058ced66d",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_source_kernel_binding.py",
+      "size_bytes": 5412,
+      "sha256": "81331691e7e16359ee4e867d11779d44d0fe4375a9e63d9056c345f45468126e",
       "mode": "0o644",
       "type": "file"
     },
@@ -3597,6 +3913,20 @@
       "type": "file"
     },
     {
+      "path": "device/common/build.py",
+      "size_bytes": 26757,
+      "sha256": "5086e6b1fc04d26ff35644b4232036848a6587be7016debaf096a7a2b9338390",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/common/kernel_source.py",
+      "size_bytes": 11452,
+      "sha256": "9c63ddc95ddbad7b68a6dfeb87c6c16bb0fa75681a400585e89a0af358c13efb",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/j36-ultra/LICENSE",
       "size_bytes": 8290,
       "sha256": "e00ebb77495f6675637ff43c8c9e36a8ece73cf7bd06d7442eefbc5bfe30205d",
@@ -3619,8 +3949,8 @@
     },
     {
       "path": "device/j36-ultra/README.md",
-      "size_bytes": 40172,
-      "sha256": "05dc61b69963bd0e5af68e2f84ae76303c237aaadb88bbcb942332580eb682ce",
+      "size_bytes": 40186,
+      "sha256": "71ee8b0c1f5a0aed41bd58bcda45c12e4d6dfcbe0663c7fcc33056768dc92df3",
       "mode": "0o644",
       "type": "file"
     },
@@ -3773,8 +4103,8 @@
     },
     {
       "path": "device/j36-ultra/build-in-vm.sh",
-      "size_bytes": 89127,
-      "sha256": "da01b5d5160ef54b2b2de9a179247fc2fcb8b74f074a77e6b9e861e5bf153dc0",
+      "size_bytes": 90419,
+      "sha256": "4615d902522334e976ed26ee72fa68bc651f440510d8aebb508b8d612ddc5c20",
       "mode": "0o755",
       "type": "file"
     },
@@ -4214,15 +4544,15 @@
     },
     {
       "path": "device/j36-ultra/rust/Cargo.toml",
-      "size_bytes": 410,
-      "sha256": "efc5bbb893786a6375e2bb50b5a4fc6f0ad7125058a1c6a636a5376e4a516bc0",
+      "size_bytes": 608,
+      "sha256": "c478b518a798d5e71322b29fe3e7f028f124cd9e926bcb16d48b95a1abf2351e",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/j36-ultra/rust/src/bin/dashboard.rs",
-      "size_bytes": 208050,
-      "sha256": "c8a64bee6106235d470141e337b8f1a6b783c734a693e5d2f2fea4249811d759",
+      "size_bytes": 208564,
+      "sha256": "472db5f0a9aa8a23c778340bb147a92a8a12c3610898dd46d64088e8eb5696e0",
       "mode": "0o644",
       "type": "file"
     },
@@ -6303,6 +6633,34 @@
       "size_bytes": 8915,
       "sha256": "b65ad3ca4e1839d46b8e90befc59a98281a98ed5dbfcddc3537f9c01b95bdea6",
       "mode": "0o755",
+      "type": "file"
+    },
+    {
+      "path": "tests/test_common_build.py",
+      "size_bytes": 19301,
+      "sha256": "a528f9d275d0d0159dcb833aedf45008407b41cd4115ba0f945958c697659adb",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "tests/test_j36_kernel_forwarding.py",
+      "size_bytes": 2342,
+      "sha256": "2c134d562d13e5e5dcf50a8aa65775c6b3abf79113bfc3f0e982d212f890daa0",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "tests/test_j36_worker_guards.py",
+      "size_bytes": 3799,
+      "sha256": "c0966757b95efec461e1ca23af940db4ecd14c957be9561ff94ab714626e4528",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "tests/test_kernel_source.py",
+      "size_bytes": 8518,
+      "sha256": "231fbef9020eba8a72d182fc53b50254ebe3c7df7b9e561821b7bfb3aae4b49b",
+      "mode": "0o644",
       "type": "file"
     },
     {

@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Compile the 9006W kernel/drivers and Diamond UI, then package a boot-only update.
+
+This is the Alcatel board hook of the shared J36-derived build pipeline. The
+normal target compiles the selected upstream kernel, its board drivers and the
+Diamond UI. Captured stock data supplies bootloader layout and board selection,
+never a replacement kernel. macOS delegates to the shared Linux VM runner.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from build import default_jobs
+from gpt import load_capture
+from safe_output import check_output_paths, write_atomic
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+GO_VERSION = "1.25.5"
+GO_ARCHIVES = {
+    "x86_64": ("amd64", "9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b"),
+    "aarch64": ("arm64", "b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9"),
+}
+PACKAGE_FILES = {"dashboard", "dashboard.json", "mixos-target", "driver-config-report.json",
+                 "kernel-build-manifest.json", "kernel.config", "diamond-build.json",
+                 "kernel-config-report.json", "kernel-dt-report.json",
+                 "rawprogram0.xml", "rawprogram0.xml.json"}
+
+
+def run(command, **kwargs):
+    print("+ " + " ".join(map(str, command)), flush=True)
+    return subprocess.run(list(map(str, command)), check=True, **kwargs)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+def prepare_go(requested, stage, ui_builder):
+    executable = shutil.which(requested) if requested else None
+    if executable:
+        try:
+            result = subprocess.run([executable, "version"], capture_output=True, text=True,
+                                    stdin=subprocess.DEVNULL, timeout=10, check=True)
+            version = re.search(r"\bgo(\d+)\.(\d+)(?:\.|\s)", result.stdout)
+            if version and tuple(map(int, version.groups())) >= (1, 23):
+                return str(Path(executable).resolve())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if requested not in (None, "go"):
+        raise ValueError(f"requested Go compiler is unavailable or older than 1.23: {requested}")
+    if platform.system() != "Linux" or platform.machine() not in GO_ARCHIVES:
+        raise ValueError("install Go 1.23+ or pass --go /path/to/go")
+    architecture, digest = GO_ARCHIVES[platform.machine()]
+    filename = f"go{GO_VERSION}.linux-{architecture}.tar.gz"
+    record = {"filename": filename, "sha256": digest, "url": "https://go.dev/dl/" + filename}
+    destination = stage / "go-toolchain"
+    marker = destination / "diamond-toolchain.json"
+    if destination.exists():
+        if not marker.is_file() or json.loads(marker.read_text()) != record:
+            raise ValueError(f"unrecognized Go toolchain directory preserved: {destination}")
+        return str(destination / "bin/go")
+    archive = ui_builder.download_component(record, stage / "host-toolchain-downloads")
+    with tempfile.TemporaryDirectory(prefix="go-install-", dir=stage) as temporary:
+        unpack = Path(temporary)
+        with tarfile.open(archive, "r:gz") as source:
+            members = source.getmembers()
+            if len(members) > 100000 or sum(max(0, m.size) for m in members) > 1024**3:
+                raise ValueError("Go archive exceeds extraction bounds")
+            for item in members:
+                name = PurePosixPath(item.name)
+                if (name.is_absolute() or ".." in name.parts or not name.parts or name.parts[0] != "go"
+                        or not (item.isdir() or item.isfile())):
+                    raise ValueError("unsupported path or link in Go archive")
+            source.extractall(unpack, members=members)
+        (unpack / "go/diamond-toolchain.json").write_text(json.dumps(record, indent=2) + "\n")
+        os.replace(unpack / "go", destination)
+    return str(destination / "bin/go")
+
+
+def checked_inputs(args):
+    args.input_dir = args.input_dir.expanduser().resolve()
+    args.stage = args.stage.expanduser().resolve()
+    args.output = args.output.expanduser().resolve()
+    if args.output.name in PACKAGE_FILES | {"SHA256SUMS"} or args.output.name + ".json" in PACKAGE_FILES:
+        raise ValueError("boot output name conflicts with another required package file")
+    args.capture = (args.capture or args.input_dir / "capture.json").expanduser().resolve(strict=True)
+    capture = load_capture(args.capture)
+    stock = args.capture.parent / capture["boot"]["filename"]
+    args.busybox = (args.busybox or args.input_dir / "busybox").expanduser().resolve()
+    if not args.kernel_only and not args.busybox.is_file():
+        raise ValueError("matching static BusyBox is missing; run make alcatel-busybox first")
+    protected = [HERE, REPO / "device/j36-ultra/rust", REPO / "device/j36-ultra/assets", args.capture.parent]
+    if args.stage == REPO.resolve() or args.stage in REPO.resolve().parents:
+        raise ValueError("build stage must not be the repository root or one of its ancestors")
+    for root in protected:
+        if args.stage == root.resolve() or root.resolve() in args.stage.parents:
+            raise ValueError(f"build stage must not be inside sources or captures: {args.stage}")
+        if args.output == root.resolve() or root.resolve() in args.output.parents:
+            raise ValueError("boot output must not be inside sources or captured inputs")
+    if args.stage in args.capture.parents:
+        raise ValueError("build stage must not contain the captured inputs")
+    check_output_paths([args.output, args.output.with_suffix(args.output.suffix + ".json")],
+                       protected + [args.capture, stock, args.busybox])
+    return capture, stock
+
+
+def linux_build(args, stock):
+    args.stage.mkdir(parents=True, exist_ok=True)
+    source = args.kernel_source or (Path(os.environ["DIAMOND_KERNEL_SOURCE"])
+                                   if os.environ.get("DIAMOND_KERNEL_SOURCE") else None)
+    cross = args.cross_compile or os.environ.get("CROSS_COMPILE", "arm-linux-gnueabihf-")
+    if source is None:
+        common = module("diamond_kernel_source", "../common/kernel_source.py")
+        values = common.prepare(
+            Path(os.environ.get("DIAMOND_KERNEL_CACHE", REPO / "build/cache/kernel")),
+            args.stage / "kernel-sources",
+            os.environ.get("DIAMOND_KERNEL_URL", common.DEFAULT_URL),
+            os.environ.get("DIAMOND_KERNEL_BRANCH", common.DEFAULT_BRANCH),
+            os.environ.get("DIAMOND_UPDATE_KERNEL", "0").lower() in ("1", "yes", "true"))
+        source = Path(values["source_directory"])
+        write_atomic(args.stage / "kernel-source.json", (json.dumps(values, indent=2) + "\n").encode())
+    source = source.expanduser().resolve(strict=True)
+    kernel_work = (args.kernel_work or args.stage / "kernel-products").expanduser().resolve()
+    run([sys.executable, HERE / "mainline/build.py", "--source", source, "--cross-compile", cross,
+         "--output-dir", kernel_work, "--stock-boot", stock, "--jobs", str(args.jobs),
+         "--panel", getattr(args, "panel", "preferred")])
+    kernel_manifest = kernel_work / "manifest.json"
+    if args.kernel_only:
+        export_kernel_products(kernel_manifest, args.output.parent,
+                               [stock, args.capture, args.busybox, HERE, source])
+        print(f"Compiled kernel and driver products: {args.output.parent}", flush=True)
+        return
+
+    ui_builder = module("alcatel_ui_builder", "build-diamond-ui.py")
+    dashboard = args.stage / "runtime/dashboard"
+    ui_report = ui_builder.build_ui(dashboard, args.stage / "ui-build", cargo=args.cargo,
+                                   rustc=args.rustc, prepare_toolchain=not bool(args.cargo or args.rustc))
+    go = prepare_go(args.go, args.stage, ui_builder)
+    run([sys.executable, HERE / "build.py", "--kernel-build-manifest", kernel_manifest,
+         "--input-dir", args.input_dir, "--capture", args.capture, "--busybox", args.busybox,
+         "--runtime", "diamond", "--dashboard", dashboard, "--with-target-tools", "--go", go,
+         "--stage", args.stage / "image", "--output", args.output])
+
+    package = args.output.parent
+    exports = {
+        "dashboard": dashboard,
+        "dashboard.json": dashboard.with_suffix(dashboard.suffix + ".json"),
+        "mixos-target": args.stage / "image/mixos-target",
+        "driver-config-report.json": args.stage / "image/driver-config-report.json",
+        "kernel-build-manifest.json": kernel_manifest,
+    }
+    from kernel_products import load_products
+    products, kernel_report = load_products(kernel_manifest)
+    exports["kernel.config"] = products["config"]
+    exports["kernel-config-report.json"] = products["config_report"]
+    exports["kernel-dt-report.json"] = products["dt_report"]
+    check_output_paths([package / name for name in exports],
+                       [stock, args.capture, args.busybox, HERE, REPO / "device/j36-ultra/rust"])
+    for name, source_file in exports.items():
+        destination = package / name
+        write_atomic(destination, source_file.read_bytes())
+        destination.chmod(0o755 if name in ("dashboard", "mixos-target") else 0o644)
+    xml = package / "rawprogram0.xml"
+    run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
+         "--image", args.output, "--output", xml])
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r9",
+              "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
+              "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
+              "kernel_manifest_sha256": sha256(kernel_manifest), "dashboard": ui_report,
+              "boot_image": {"filename": args.output.name, "sha256": sha256(args.output),
+                             "size_bytes": args.output.stat().st_size},
+              "runtime": "diamond", "hardware_boot_tested": False,
+              "telephony_userspace_included": False, "flashed": False}
+    write_atomic(package / "diamond-build.json", (json.dumps(report, indent=2) + "\n").encode())
+    names = [args.output.name, args.output.name + ".json", "rawprogram0.xml", "rawprogram0.xml.json",
+             "diamond-build.json", *exports]
+    sums = "".join(f"{sha256(package/name)}  {name}\n" for name in sorted(set(names)))
+    write_atomic(package / "SHA256SUMS", sums.encode())
+    print(f"Diamond boot package: {package}\nKernel/drivers and dashboard were compiled. No device was flashed.", flush=True)
+
+
+def export_kernel_products(manifest, package, protected):
+    """Export a self-contained, hash-checked set without copying a build tree."""
+    from kernel_products import load_products
+    products, report = load_products(manifest)
+    files = {}
+    for name in ("kernel", "dt_image", "config", "config_report", "dt_report", "vmlinux"):
+        if name in report:
+            files[report[name]["path"]] = products[name]
+    for driver in report["compiled_drivers"]:
+        name = driver["object"]["path"]
+        files[name] = manifest.parent / name
+    if report.get("modules"):
+        directory = report["modules"]["path"]
+        for item in report["modules"]["files"]:
+            name = str(PurePosixPath(directory) / item["path"])
+            files[name] = manifest.parent / name
+    files["kernel-build-manifest.json"] = manifest
+    check_output_paths([package / name for name in files] + [package / "SHA256SUMS"], protected)
+    for name, source_file in files.items():
+        write_atomic(package / name, source_file.read_bytes())
+    load_products(package / "kernel-build-manifest.json")
+    sums = "".join(f"{sha256(package/name)}  {name}\n" for name in sorted(files))
+    write_atomic(package / "SHA256SUMS", sums.encode())
+
+
+def safe_extract_export(archive, destination):
+    with tarfile.open(archive, "r:gz") as source:
+        members = source.getmembers()
+        if len(members) > 10000 or sum(max(0, m.size) for m in members) > 512 * 1024 * 1024:
+            raise ValueError("VM export exceeds package bounds")
+        names = set()
+        for item in members:
+            name = PurePosixPath(item.name)
+            if name.is_absolute() or ".." in name.parts or not (item.isfile() or item.isdir()):
+                raise ValueError("VM export contains an unsupported path or file type")
+            if name in names:
+                raise ValueError("VM export contains duplicate paths")
+            names.add(name)
+        source.extractall(destination, members=members)
+
+
+def validate_export(directory, capture):
+    required = PACKAGE_FILES | {"boot.img", "boot.img.json"}
+    paths = list(directory.iterdir())
+    if any(not path.is_file() or path.is_symlink() for path in paths):
+        raise ValueError("VM package must contain only flat regular files")
+    actual = {path.name for path in paths}
+    if actual != required | {"SHA256SUMS"}:
+        raise ValueError("VM package file inventory differs from the required boot package")
+    listed = set()
+    for line in (directory / "SHA256SUMS").read_text().splitlines():
+        if "  " not in line:
+            raise ValueError("invalid VM checksum inventory line")
+        digest, name = line.split("  ", 1)
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or name not in required or name in listed:
+            raise ValueError("invalid, unexpected or duplicate VM checksum inventory entry")
+        if sha256(directory / name) != digest:
+            raise ValueError("VM export checksum mismatch")
+        listed.add(name)
+    if listed != required:
+        raise ValueError("VM checksum inventory is incomplete")
+    metadata = json.loads((directory / "boot.img.json").read_text())
+    if metadata["inputs"]["stock_boot_sha256"] != capture["boot"]["sha256"] or sha256(directory / "boot.img") != metadata["sha256"]:
+        raise ValueError("VM boot package does not match its metadata and captured stock input")
+    if metadata["inputs"]["kernel_origin"] != "source-built" or metadata["runtime"]["kind"] != "diamond":
+        raise ValueError("VM package is not the requested source-built Diamond runtime")
+
+
+def mac_build(args, capture, stock):
+    """Keep the old entry point, with all VM work owned by the shared runner."""
+    if args.kernel_source:
+        raise ValueError("a custom local kernel checkout is Linux-only; use DIAMOND_KERNEL_URL/DIAMOND_KERNEL_BRANCH for the shared VM source selection")
+    command = [sys.executable, REPO / "device/common/build.py", "alcatel-pixi7",
+               "--input-dir", args.input_dir, "--capture", args.capture,
+               "--stage", args.stage, "--output", args.output, "--jobs", str(args.jobs),
+               "--vm", args.vm, "--panel", getattr(args, "panel", "preferred")]
+    if not args.kernel_only:
+        command += ["--busybox", args.busybox]
+    else:
+        command += ["--kernel-only"]
+    for option, value in (("--cross-compile", args.cross_compile), ("--kernel-work", args.kernel_work),
+                          ("--cargo", args.cargo), ("--rustc", args.rustc), ("--go", args.go)):
+        if value:
+            command += [option, value]
+    run(command)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--input-dir", type=Path, default=Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w")))
+    p.add_argument("--capture", type=Path)
+    p.add_argument("--busybox", type=Path, default=Path(os.environ["ALCATEL_BUSYBOX"]) if os.environ.get("ALCATEL_BUSYBOX") else None)
+    p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w-diamond")
+    p.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-pixi7/boot.img")
+    p.add_argument("--jobs", type=int, default=default_jobs())
+    p.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"),
+                   default=os.environ.get("ALCATEL_PANEL", "preferred"),
+                   help="Explicit captured panel variant; default follows the captured preferred phandle")
+    p.add_argument("--kernel-source", type=Path)
+    p.add_argument("--cross-compile")
+    p.add_argument("--kernel-work", type=Path)
+    p.add_argument("--kernel-only", action="store_true")
+    p.add_argument("--cargo")
+    p.add_argument("--rustc")
+    p.add_argument("--go", default=os.environ.get("GO", "go"))
+    p.add_argument("--vm", default=os.environ.get("DIAMOND_VM") or os.environ.get("ALCATEL_VM") or os.environ.get("J36_VM", "darkos-r36"))
+    p.add_argument("--host", choices=("auto", "linux", "mac"), default="auto", help="Shared runner worker selection")
+    args = p.parse_args(argv)
+    if args.jobs < 1:
+        p.error("--jobs must be positive")
+    try:
+        capture, stock = checked_inputs(args)
+        if args.host == "linux" and platform.system() != "Linux":
+            raise ValueError("the Linux board hook must run inside the shared Linux builder")
+        if platform.system() == "Linux":
+            linux_build(args, stock)
+        elif platform.system() == "Darwin":
+            mac_build(args, capture, stock)
+        else:
+            raise ValueError("build on Linux or Intel macOS with Multipass")
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        p.exit(1, f"Diamond 9006W build failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

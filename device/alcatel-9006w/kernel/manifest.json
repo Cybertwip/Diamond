@@ -1,0 +1,98 @@
+{
+  "schema": "diamond.alcatel9006w.kernel-sources.v1",
+  "source": {
+    "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916.git",
+    "commit": "9f357467cef16b34bae36692f20cc6d51d555a67",
+    "kernel_version": "3.10.49",
+    "board": "pixi2_7_tmo",
+    "relationship_to_stock": "Related vendor source with the observed board; not the exact gae251e7 stock revision."
+  },
+  "toolchain": {
+    "url": "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8",
+    "commit": "26e93f6af47f7bd3a9beb5c102a5f45e19bfa38a",
+    "archive_url": "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/+archive/26e93f6af47f7bd3a9beb5c102a5f45e19bfa38a.tar.gz",
+    "archive_sha256": "737f05345ba92c8db3cafe3e81f820b8448e414e712dbfc84d5d3453ed05bcb6",
+    "archive_bytes": 29505791,
+    "gcc_sha256": "e10a2d065a8b2c06508f49962735e8e69d9f19c0a5b8c34d846f6f722f88226a",
+    "host": "linux/x86_64",
+    "target": "arm-eabi",
+    "version": "GCC 4.8"
+  },
+  "patches": [
+    {
+      "path": "patches/0001-python3-gcc-wrapper.patch",
+      "sha256": "4ff04d6a311e78ede5c50353f5d2884dd9fc2fce23a187b414f0768d4586abc3",
+      "files": [
+        {
+          "path": "scripts/gcc-wrapper.py",
+          "before_sha256": "7e9044b4c8b7856c8abf44c5c87d8346b32a2f4be04318d3b0e8c40f83009a3e",
+          "after_sha256": "fef1a17fabd70eb47efd3c666609c43f2306854cddbc4c9952687fc3feff0b01"
+        }
+      ]
+    },
+    {
+      "path": "patches/0002-board-build-fixes.patch",
+      "sha256": "0dc260f8af4bd0b7910de1fed34001c34fe513eac32a0d258266c74f6fb30af6",
+      "files": [
+        {
+          "path": "sound/soc/codecs/wcd-mbhc-v2.c",
+          "before_sha256": "7bc020be6cf08979590b757a5de8da58f4b5c12a970f7339d0980e46d766de9f",
+          "after_sha256": "a72ae26b08e8418783c080b4d5d48bfe088bfda0c972a6f6d072849cc05fa128"
+        },
+        {
+          "path": "sound/soc/msm/msm8x16.c",
+          "before_sha256": "82160b8f85e92b188df96a58e766d3cbf8e4fd1ee209d26df4c479b7dc0555ad",
+          "after_sha256": "b509e408eeacceec644191420b818d76b1ed7d7a6908e78b7fbf6907861c88f9"
+        },
+        {
+          "path": "drivers/media/platform/msm/camera_v2/sensor/imx214_idol347_otp.h",
+          "before_sha256": "58a811974e34a87420466d262356ee08e3c3a4fee9142025d2d8e077bc2188f8",
+          "after_sha256": "1d264ab2eb7617364a1507d35b463fafa6233b43002da471830983e39edb8237"
+        },
+        {
+          "path": "drivers/media/platform/msm/camera_v2/sensor/s5k3m2_idol347_otp.h",
+          "before_sha256": "7e5c279a4f430b43b7d213a05918024894ce5de103942b90aed28228560a4e4c",
+          "after_sha256": "d8370b0ee361b74eb30d4e8df0cbfcd86e6be53913859de2ad8e971f75767131"
+        },
+        {
+          "path": "sound/soc/msm/Makefile",
+          "before_sha256": "924821af480fd21f0c443171d26044157cefa340b75cbb16f4099c887f405267",
+          "after_sha256": "5dad816ef3385eb15c669218e991d8128058f14bd2902857adc20fdc82954776"
+        }
+      ]
+    },
+    {
+      "path": "patches/0003-enable-pixi-goodix-build.patch",
+      "sha256": "16525d5af6772f781f8f3dd77a11f1948be827acd068dd74f58e72f7bf555a4d",
+      "files": [
+        {
+          "path": "drivers/input/touchscreen/Makefile",
+          "before_sha256": "53956289aa8e6d497c02d871a0552d068c201de020b042d11f7c534d446aed4e",
+          "after_sha256": "352f2f3c3f65872e17aa190fbfdbe49ed7851dd060f26ea96db064ca87bc5335"
+        }
+      ]
+    },
+    {
+      "path": "patches/0004-restore-infrared-header.patch",
+      "sha256": "5b978f85ddbd4db401041672bcde9a2497e3f8c9382180f5dd111fc2f005d123",
+      "files": [
+        {
+          "path": "drivers/spi/peelir.h",
+          "before_sha256": null,
+          "after_sha256": "72757878d20874356f024a1def6b843ea9b981a0d678141f114b6a0c11229ae4"
+        }
+      ]
+    }
+  ],
+  "external_source_files": [
+    {
+      "path": "drivers/spi/peelir.h",
+      "url": "https://raw.githubusercontent.com/TeamRegular/android_kernel_alcatel_msm8916-stock/26d2b57cdfeda7a3ba63c9c44cb4b99c0fe22d4a/drivers/spi/peelir.h",
+      "repository": "https://github.com/TeamRegular/android_kernel_alcatel_msm8916-stock.git",
+      "commit": "26d2b57cdfeda7a3ba63c9c44cb4b99c0fe22d4a",
+      "sha256": "72757878d20874356f024a1def6b843ea9b981a0d678141f114b6a0c11229ae4",
+      "reason": "Missing include restored from the paired stock driver; companion driver matches the pinned Pixi source after CRLF/final-newline normalization.",
+      "license_notice": "Original Peel Technologies copyright retained; distributed within the GPL-2.0 kernel source."
+    }
+  ]
+}

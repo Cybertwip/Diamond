@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Build a 9006W diagnostic boot image from captured stock or vendor kernel inputs."""
+"""Package a 9006W Diamond or diagnostic boot image with validated kernel inputs."""
 from __future__ import annotations
 
 import argparse
@@ -17,6 +17,7 @@ from pathlib import Path
 
 from boot_image import build_image, kernel_architecture, parse_stock
 from kernel_config import extract_kernel_config
+from kernel_products import load_products
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
@@ -85,6 +86,19 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
     """Resolve only board-specific locations; never reuse the J36 kernel/output."""
     args.input_dir = args.input_dir.expanduser().resolve()
     args.stage = args.stage.expanduser().resolve()
+    if args.kernel_build_manifest:
+        if args.kernel_source or args.kernel_image or args.dt_image:
+            raise ValueError("--kernel-build-manifest supplies kernel and DT; do not combine it with separate kernel/DT inputs")
+        products, args.kernel_build_report = load_products(args.kernel_build_manifest)
+        args.kernel_image = products["kernel"]
+        args.dt_image = products["dt_image"]
+        args.source_config = products["config"]
+        args.modules_directory = products["modules"]
+        args.mainline_config_report = (products["config_report"]
+                                      if args.kernel_build_report.get("profile") == "msm8916-mainline" else None)
+        if args.arch not in (None, "arm"):
+            raise ValueError("source-built 9006W kernel manifest requires ARM32")
+        args.arch = "arm"
     if args.kernel_source and args.kernel_image:
         raise ValueError("select one of --kernel-source/ALCATEL_KERNEL_SOURCE or --kernel-image/ALCATEL_KERNEL_IMAGE")
     if args.ramdisk and args.busybox:
@@ -114,6 +128,20 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
         if capture is not None and (hashlib.sha256(stock).hexdigest() != capture["boot"]["sha256"] or
                                     len(stock) != capture["boot"]["partition_size_bytes"]):
             raise ValueError("selected stock boot image does not match the verified capture")
+        if (args.kernel_build_manifest and
+                args.kernel_build_report.get("stock_boot_sha256") != hashlib.sha256(stock).hexdigest()):
+            raise ValueError("source-built kernel products were prepared from a different stock boot; rebuild for this capture")
+        if getattr(args, "mainline_config_report", None):
+            memory = args.kernel_build_report.get("kernel_memory")
+            fields = ("memory_size_bytes", "physical_start", "physical_end", "ramdisk_address")
+            if (not isinstance(memory, dict) or memory.get("source") != "vmlinux-symbols" or
+                    any(type(memory.get(key)) is not int for key in fields) or
+                    memory["memory_size_bytes"] <= 0 or
+                    memory["physical_start"] != meta["kernel_address"] or
+                    memory["physical_end"] != meta["kernel_address"] + memory["memory_size_bytes"] or
+                    memory["ramdisk_address"] != meta["ramdisk_address"]):
+                raise ValueError("mainline kernel memory-span evidence does not match the captured boot layout")
+            args.kernel_memory_size = memory["memory_size_bytes"]
         if args.arch and args.arch != meta["kernel_arch"]:
             raise ValueError(f"--arch {args.arch} differs from stock kernel architecture {meta['kernel_arch']}")
         args.arch = meta["kernel_arch"]
@@ -147,6 +175,15 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
             missing.append("The exact device's stock-boot.img, needed for its load addresses and device tree layout.")
         if args.ramdisk is None and args.busybox is None:
             missing.append("A static ARM/ARM64 BusyBox as INPUT_DIR/busybox (matching the stock kernel), or explicit --ramdisk PATH. Staged ramdisks are not auto-reused.")
+        if args.runtime == "diamond":
+            if args.ramdisk is not None:
+                missing.append("Diamond runtime is assembled from BusyBox and --dashboard; do not pass an unrelated --ramdisk.")
+            if args.dashboard is None:
+                missing.append("A compiled --dashboard PATH; make alcatel-pixi7 builds the source kernel, drivers and Diamond UI.")
+            if args.target_helper is None and not args.with_target_tools:
+                missing.append("Diamond requires --with-target-tools or a matching --target-helper for status and EDL.")
+        elif args.dashboard is not None:
+            missing.append("Select --runtime diamond to package --dashboard.")
         if args.partition_size is None:
             missing.append("capture.json with measured boot capacity, or --partition-size VERIFIED_BYTES.")
         if meta and meta["dt_size"] and not args.reuse_stock_kernel and not args.dt_image:
@@ -194,6 +231,15 @@ def config_values(text: str) -> dict[str, str]:
     return values
 
 
+def mainline_command_line(stock_command_line: str) -> str:
+    """Map the captured vendor UART name to the built upstream driver."""
+    result, replacements = re.subn(r"(?<!\S)console=ttyHSL0(?:,[^\s]*)?(?=\s|$)",
+                                   "console=ttyMSM0,115200n8", stock_command_line)
+    if not replacements and not re.search(r"(?<!\S)console=", result):
+        result = (result.rstrip() + " console=ttyMSM0,115200n8").lstrip()
+    return result
+
+
 def merge_config(config: Path, fragment: Path) -> dict[str, str]:
     desired = config_values(fragment.read_text())
     old = config.read_text().splitlines()
@@ -221,7 +267,12 @@ def validate_config(actual: dict[str, str], desired: dict[str, str]) -> None:
 
 
 def write_driver_report(stage: Path, kernel: Path, origin: str, config: Path | None = None,
-                        modules: Path | None = None, *, observed_config: Path | None = None) -> dict:
+                        modules: Path | None = None, *, observed_config: Path | None = None,
+                        mainline_config_report: Path | None = None) -> dict:
+    if mainline_config_report is not None:
+        if config is None or observed_config is not None or origin != "source-built":
+            raise ValueError("mainline driver reports require verified source-built kernel products")
+        return write_mainline_driver_report(stage, kernel, config, modules, mainline_config_report)
     if config is not None and observed_config is not None:
         raise ValueError("select resolved source configuration or observed embedded configuration")
     evidence = config or observed_config
@@ -266,6 +317,55 @@ def write_driver_report(stage: Path, kernel: Path, origin: str, config: Path | N
               "telephony": {**mapping["telephony"], "kernel_configuration_available": actual is not None,
                             "kernel_configuration_validated": config is not None},
               "note": note}
+    write_atomic(stage / "driver-config-report.json", (json.dumps(report, indent=2) + "\n").encode())
+    return report
+
+
+def write_mainline_driver_report(stage: Path, kernel: Path, config: Path,
+                                modules: Path | None, config_report: Path) -> dict:
+    """Use the current kernel's symbols; vendor 3.10 symbols are incompatible."""
+    check_output_paths([stage / "driver-config-report.json"], [kernel, config, config_report])
+    evidence = json.loads(config_report.read_text())
+    required = evidence.get("required")
+    if (not isinstance(required, dict) or not required or
+            any(not re.fullmatch(r"CONFIG_[A-Za-z0-9_]+", str(key)) or
+                not isinstance(value, str) for key, value in required.items())):
+        raise ValueError("mainline config report has no complete requested symbol inventory")
+    actual = config_values(config.read_text())
+    validate_config(actual, required)
+    # These are essential to the packaged ARM32 RAM runtime and USB shell,
+    # independently of optional feature declarations in a build receipt.
+    critical = ("CONFIG_ARM", "CONFIG_BLK_DEV_INITRD", "CONFIG_RD_GZIP",
+                "CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_BINFMT_ELF",
+                "CONFIG_USB_GADGET", "CONFIG_USB_CONFIGFS", "CONFIG_USB_CONFIGFS_ACM",
+                "CONFIG_USB_CHIPIDEA", "CONFIG_USB_CHIPIDEA_UDC")
+    validate_config(actual, {key: "y" for key in critical})
+    feature_records = evidence.get("features")
+    if not isinstance(feature_records, dict) or not feature_records:
+        raise ValueError("mainline config report has no driver feature inventory")
+    features = {}
+    for name, feature in feature_records.items():
+        if not isinstance(feature, dict) or not isinstance(feature.get("symbols"), (dict, list)):
+            raise ValueError("invalid mainline driver feature inventory")
+        symbols = feature["symbols"]
+        if any(not re.fullmatch(r"CONFIG_[A-Za-z0-9_]+", str(key)) for key in symbols):
+            raise ValueError("invalid mainline feature configuration symbol")
+        features[name] = {**feature, "symbols": {key: actual.get(key, "unset") for key in symbols}}
+    telephony = evidence.get("telephony", {})
+    if not isinstance(telephony, dict):
+        raise ValueError("invalid mainline telephony feature report")
+    report = {"schema": "diamond.kernel-driver-report.v3", "kernel_origin": "source-built",
+              "profile": "msm8916-mainline", "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
+              "configuration_available": True, "configuration_source": "resolved-source",
+              "configuration_validated": True, "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
+              "profile_source": "device/alcatel-9006w/mainline",
+              "config_report_sha256": hashlib.sha256(config_report.read_bytes()).hexdigest(),
+              "fragments_applied": [{"profile": "msm8916-mainline", "requested": required}],
+              "features": features, "modules_directory": str(modules) if modules else None,
+              "diagnostic_runtime": {key: actual.get(key, "unset") for key in critical},
+              "telephony": {**telephony, "kernel_configuration_available": True,
+                            "kernel_configuration_validated": True, "userspace_stack_included": False},
+              "note": "Compiled upstream-kernel board profile checked. Hardware operation remains untested."}
     write_atomic(stage / "driver-config-report.json", (json.dumps(report, indent=2) + "\n").encode())
     return report
 
@@ -370,6 +470,7 @@ def main() -> int:
     group = p.add_mutually_exclusive_group()
     group.add_argument("--kernel-source", type=Path, default=env_path("ALCATEL_KERNEL_SOURCE"), help="Exact device vendor kernel checkout; default reuses captured stock kernel")
     group.add_argument("--kernel-image", type=Path, default=env_path("ALCATEL_KERNEL_IMAGE"), help="Previously built ARM zImage or uncompressed ARM64 Image, optionally with appended DTB")
+    group.add_argument("--kernel-build-manifest", type=Path, default=env_path("ALCATEL_KERNEL_BUILD_MANIFEST"), help="Hashed source-built kernel/DT/config/modules products from kernel/build.py")
     p.add_argument("--kernel-only", action="store_true")
     p.add_argument("--input-dir", type=Path, default=env_path("ALCATEL_INPUT_DIR") or REPO / "firmware/alcatel-9006w",
                    help="Capture/stock/BusyBox directory (default: firmware/alcatel-9006w)")
@@ -385,13 +486,15 @@ def main() -> int:
     p.add_argument("--stock-boot", type=Path, default=env_path("ALCATEL_STOCK_BOOT"), help="Exact stock backup; discovered from capture.json or INPUT_DIR/stock-boot.img")
     p.add_argument("--ramdisk", type=Path, default=env_path("ALCATEL_RAMDISK"), help="Explicit prepared diagnostic ramdisk; stale staged images are never auto-reused")
     p.add_argument("--busybox", type=Path, default=env_path("ALCATEL_BUSYBOX"), help="Build the diagnostic ramdisk from a matching static BusyBox (default INPUT_DIR/busybox)")
+    p.add_argument("--runtime", choices=("diagnostic", "diamond"), default="diagnostic", help="Select the packaged userspace; make alcatel-pixi7 selects diamond")
+    p.add_argument("--dashboard", type=Path, default=env_path("ALCATEL_DASHBOARD"), help="Static ARM32 Diamond dashboard compiled with the alcatel-9006w feature")
     p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
     p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static mixos-target instead of cross-building; must match the kernel architecture")
     p.add_argument("--go", default=os.environ.get("GO", "go"), help="Go compiler for --with-target-tools; no module downloads are needed")
     p.add_argument("--dt-image", type=Path, default=env_path("ALCATEL_DT_IMAGE"), help="Matching QCDT or raw .dtb; captured stock QCDT is reused with its stock kernel")
     p.add_argument("--partition-size", type=lambda x: int(x, 0), default=os.environ.get("ALCATEL_PARTITION_SIZE"), help="Verified boot partition byte capacity; defaults to validated capture.json")
     p.add_argument("--cmdline", help="Complete cmdline override; default preserves stock command line")
-    p.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-9006w/boot.img")
+    p.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-pixi7/boot.img")
     p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w")
     args = p.parse_args()
     if args.jobs < 1:
@@ -403,7 +506,8 @@ def main() -> int:
         stage = args.stage
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
         inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
-                                    args.kernel_source, args.target_helper, HERE, HERE / "runtime/init",
+                                    args.kernel_source, args.kernel_build_manifest, getattr(args, "source_config", None),
+                                    args.target_helper, args.dashboard, HERE, HERE / "runtime/init",
                                     HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture,
                                     args.capture.parent if args.capture else None) if path is not None]
         package_outputs = [] if args.kernel_only else [args.output, metadata_path]
@@ -413,7 +517,7 @@ def main() -> int:
                 package_outputs.append(stage / "mixos-target")
         preflight_build_outputs(stage, inputs, bool(args.kernel_source),
                                 package_outputs)
-        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper):
+        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard):
             if not args.kernel_only and path is not None and not path.is_file():
                 raise ValueError(f"input is not a regular file: {path}")
         stage.mkdir(parents=True, exist_ok=True)
@@ -424,22 +528,27 @@ def main() -> int:
             print(f"Reusing actual stock {stock_meta['kernel_arch']} kernel and {stock_meta['dt_layout']} device-tree layout.")
         else:
             kernel = build_kernel(args, stage) if args.kernel_source else args.kernel_image.resolve(strict=True)
-        origin = "captured-stock" if args.reuse_stock_kernel else "vendor-source" if args.kernel_source else "prebuilt"
+        origin = "source-built" if args.kernel_build_manifest else "captured-stock" if args.reuse_stock_kernel else "vendor-source" if args.kernel_source else "prebuilt"
         modules = getattr(args, "modules_directory", None)
         report_outputs = [stage / "driver-config-report.json"]
         if not args.kernel_only:
             report_outputs += [args.output, metadata_path]
         check_output_paths(report_outputs, inputs + [kernel])
         observed_config = None
-        if not args.kernel_source:
+        if not args.kernel_source and not args.kernel_build_manifest:
             extracted = extract_kernel_config(kernel.read_bytes())
             if extracted is not None:
                 observed_config = stage / "observed-kernel.config"
                 check_output_paths([observed_config], inputs + [kernel])
                 write_atomic(observed_config, extracted.encode("utf-8"))
         driver_report = write_driver_report(stage, kernel, origin,
-                                            stage / "kernel.config" if args.kernel_source else None, modules,
-                                            observed_config=observed_config)
+                                            args.source_config if args.kernel_build_manifest else stage / "kernel.config" if args.kernel_source else None, modules,
+                                            observed_config=observed_config,
+                                            mainline_config_report=getattr(args, "mainline_config_report", None))
+        if args.kernel_build_manifest:
+            driver_report["source_build"] = args.kernel_build_report
+            driver_report["source_build_manifest_sha256"] = hashlib.sha256(args.kernel_build_manifest.read_bytes()).hexdigest()
+            write_atomic(stage / "driver-config-report.json", (json.dumps(driver_report, indent=2) + "\n").encode())
         print(f"Driver report: {stage / 'driver-config-report.json'} ({origin}; telephony userspace not included).")
         if args.kernel_only:
             print(f"Kernel ready: {kernel}")
@@ -449,20 +558,31 @@ def main() -> int:
                 args.target_helper = build_target_helper(args, inputs + [kernel])
             args.ramdisk = stage / "initramfs.cpio.gz"
             check_output_paths([args.output, metadata_path, args.ramdisk], inputs + [kernel] +
-                               ([args.target_helper] if args.target_helper else []))
+                               ([args.target_helper] if args.target_helper else []) + ([args.dashboard] if args.dashboard else []))
             runtime_command = [sys.executable, str(HERE / "build-initramfs.py"), "--busybox", str(args.busybox),
                                "--arch", args.arch, "--output", str(args.ramdisk)]
+            if getattr(args, "mainline_config_report", None):
+                runtime_command += ["--usb-stack", "configfs"]
             if modules:
                 runtime_command += ["--modules", str(modules)]
             if args.target_helper:
                 runtime_command += ["--target-helper", str(args.target_helper)]
+            if args.dashboard:
+                runtime_command += ["--dashboard", str(args.dashboard)]
             run(runtime_command)
         check_output_paths([args.output, metadata_path], inputs + [kernel, args.ramdisk] + ([args.dt_image] if args.dt_image else []))
+        command_line = args.cmdline
+        if command_line is None and getattr(args, "mainline_config_report", None):
+            command_line = mainline_command_line(stock_meta["cmdline"])
         image, meta = build_image(stock, kernel.read_bytes(), args.ramdisk.read_bytes(),
-                                 args.dt_image.read_bytes() if args.dt_image else b"", args.partition_size, args.cmdline)
+                                 args.dt_image.read_bytes() if args.dt_image else b"", args.partition_size, command_line,
+                                 kernel_memory_size=getattr(args, "kernel_memory_size", None))
         meta["inputs"] = {"kernel": str(kernel), "ramdisk": str(args.ramdisk), "dt_image": str(args.dt_image),
                           "stock_boot": str(args.stock_boot), "stock_boot_sha256": hashlib.sha256(stock).hexdigest(),
-                          "kernel_origin": "captured-stock" if args.reuse_stock_kernel else "vendor-source" if args.kernel_source else "prebuilt",
+                          "kernel_origin": origin,
+                          "kernel_build_manifest_sha256": hashlib.sha256(args.kernel_build_manifest.read_bytes()).hexdigest()
+                              if args.kernel_build_manifest else None,
+                          "kernel_memory": args.kernel_build_report.get("kernel_memory") if args.kernel_build_manifest else None,
                           "capture": str(args.capture) if capture else None,
                           "partition_capacity_source": "validated-gpt-capture" if capture else "explicit-partition-size"}
         meta["drivers"] = {"report": str(stage / "driver-config-report.json"),
@@ -471,12 +591,17 @@ def main() -> int:
                            "configuration_validated": driver_report["configuration_validated"],
                            "modules_packaged": bool(modules and args.busybox),
                            "telephony_userspace_included": False}
-        meta["runtime"] = {"kind": "usb-diagnostic" if args.busybox else "explicit-ramdisk",
+        meta["runtime"] = {"kind": "diamond" if args.dashboard else "usb-diagnostic" if args.busybox else "explicit-ramdisk",
+                           "usb_stack": "configfs" if getattr(args, "mainline_config_report", None) else "android",
                            "usb_console_included": True if args.busybox else None,
                            "target_helper_included": bool(args.target_helper) if args.busybox else None,
                            "target_helper_sha256": hashlib.sha256(args.target_helper.read_bytes()).hexdigest()
                                if args.busybox and args.target_helper else None,
-                           "diamond_ui_included": False if args.busybox else None, "hardware_boot_tested": False,
+                           "diamond_ui_included": bool(args.dashboard) if args.busybox else None,
+                           "dashboard_sha256": hashlib.sha256(args.dashboard.read_bytes()).hexdigest() if args.dashboard else None,
+                           "dashboard_path": "/opt/mixos/bin/dashboard" if args.dashboard else None,
+                           "settings_storage": "ram" if args.dashboard else None,
+                           "hardware_boot_tested": False,
                            "usb_console_hardware_tested": False, "edl_restart_hardware_tested": False}
         write_atomic(args.output, image)
         write_atomic(metadata_path, (json.dumps(meta, indent=2) + "\n").encode())

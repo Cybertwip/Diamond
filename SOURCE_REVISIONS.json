@@ -1,5 +1,5 @@
 {
-  "prepared_date": "2026-12-07",
+  "prepared_date": "2026-12-08",
   "sources": {
     "diamond": {
       "repository": "https://github.com/Cybertwip/Diamond",
@@ -22,18 +22,56 @@
       "sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
       "binary_modified": false
     },
-    "alcatel_kernel_profile": {
+    "diamond_arm_userspace": {
+      "compiler": "Rust 1.85.1",
+      "target": "armv7-unknown-linux-musleabihf",
+      "feature": "alcatel-9006w",
+      "toolchain_pins": "device/alcatel-9006w/build-diamond-ui.py"
+    },
+    "historical_r8_alcatel_kernel_profile": {
       "repository": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916",
       "revision": "9f357467cef16b34bae36692f20cc6d51d555a67",
       "defconfig": "arch/arm/configs/lineage_9006w_defconfig",
       "defconfig_sha256": "77959059b221cf380941d86c6bb454c70d47899bd71bc0d46024c0db136fc9d2",
       "kernel_source_included": false,
-      "validation": "real Kconfig resolution; no complete kernel cross-compile or hardware validation"
+      "validation": "complete source cross-compile; 21 driver objects and entry points verified in vmlinux; exact captured QCDTv3 equality; hardware boot untested",
+      "corresponding_source_archive": "Diamond_9006W_Kernel_Source_r8.tar.gz",
+      "build_configuration": "captured ARM32 Pixi2_7_TMO IKCONFIG plus linux fragments and kernel/config/9006w.config",
+      "patch_manifest": "device/alcatel-9006w/kernel/manifest.json",
+      "current_default": false,
+      "separate_archive_required_by_r9": false
+    },
+    "historical_r8_alcatel_kernel_gcc": {
+      "repository": "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8",
+      "revision": "26e93f6af47f7bd3a9beb5c102a5f45e19bfa38a",
+      "host": "linux/x86_64",
+      "version": "GCC 4.8",
+      "archive_sha256": "737f05345ba92c8db3cafe3e81f820b8448e414e712dbfc84d5d3453ed05bcb6"
+    },
+    "shared_upstream_kernel": {
+      "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+      "branch": "linux-6.12.y",
+      "selection": "moving-branch",
+      "refresh_command": "make kernel-refresh",
+      "resolved_validation_revision": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+      "resolved_validation_version": "6.12.121",
+      "revision_is_build_pin": false,
+      "source_snapshot_included": false,
+      "build_runner": "device/common/build.py",
+      "source_selector": "device/common/kernel_source.py",
+      "profiles": {
+        "j36-ultra": "MediaTek MT6592 ARMv7; existing J36 patches/modules/Mali pipeline",
+        "alcatel-pixi7": "Qualcomm MSM8916 ARM32; device/alcatel-9006w/mainline"
+      },
+      "package_directories": {
+        "j36-ultra": "build/package/j36-ultra",
+        "alcatel-pixi7": "build/package/alcatel-pixi7"
+      }
     }
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "source bring-up target; signed programmer candidate included; exact stock boot/GPT and programmer acceptance on the physical unit required",
+  "alcatel_status": "r9 mainline kernel and board drivers compiled through shared J36 pipeline; complete Diamond boot package built and checked; physical mainline boot/display/touch/software EDL untested",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -43,15 +81,16 @@
     "bulk_in": "0x81",
     "bulk_out": "0x01",
     "serial_present": false,
-    "sahara_firehose_transfer_tested": false
+    "sahara_firehose_transfer_tested": true
   },
   "user_reported_protocol_test": {
     "host": "macOS",
     "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
-    "result": "Sahara upload routine returned without error; Firehose configure timed out before the requested storage read",
-    "fixed_source_hardware_retest": "pending"
+    "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
+    "fixed_source_hardware_retest": "actual captured inputs and working r6 stock-kernel USB shell are confirmed; r9 mainline hardware tests pending"
   },
-  "follow_up_validation": {
+  "revision": "diamond-shared-pipeline-r9",
+  "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
       "powerengine/deployment/cmd/mvii-flash": 78,
@@ -66,5 +105,95 @@
     "headless_gui_routing": "pass",
     "actual_busybox_download_and_initramfs": "pass; no target execution",
     "real_device_status": "user-reported Sahara routine completion followed by Firehose configure timeout; corrected source has not been hardware-retested"
+  },
+  "observed_device_evidence": {
+    "soc_id": 206,
+    "cpu_hardware": "Qualcomm Technologies, Inc MSM8916",
+    "stock_kernel_release": "3.10.49-gae251e7",
+    "kernel_arch": "arm",
+    "product": "pixi2_7_tmo",
+    "r6_modified_boot_accepted": true,
+    "r6_usb_root_shell_confirmed": true,
+    "r8_hardware_boot_tested": false,
+    "r9_mainline_hardware_boot_tested": false
+  },
+  "r8_validation": {
+    "full_make_target": "alcatel-pixi7 -j16",
+    "full_make_result": "pass",
+    "source_kernel_compiled": true,
+    "compiled_linked_driver_objects": 21,
+    "modules": 14,
+    "requested_kernel_options_resolved": 95,
+    "root_fragment_options_resolved": 66,
+    "python_tests_passed": 188,
+    "go_packages_passed": 4,
+    "ui_host_tests_passed": 36,
+    "ui_arm_qemu_tests_passed": 36,
+    "independent_binary_checks_passed": 170,
+    "ui_arm_release_previews": 5,
+    "boot_sha256": "538eb2a8bbd3db47963252bacb08ad0a8645e27c40aee14e54f8d83761f81b03",
+    "r8_hardware_boot_tested": false,
+    "mac_vm_executed": false
+  },
+  "delivery": {
+    "archive": "Diamond_Dual_Board_r9.zip",
+    "cumulative": true,
+    "earlier_archives_required": false,
+    "numbered_guide": "BUILD_BOTH.md",
+    "kernel_source_snapshot_included": false,
+    "prebuilt_replacement_kernel_included": false,
+    "private_captures_included": false,
+    "private_signing_keys_included": false
+  },
+  "r9_validation": {
+    "build_host": "Linux x86_64",
+    "j36_shared_kernel_build": "pass; actual kernel, DT, six external board modules and built-in PMIC/input verification",
+    "j36_full_signed_userspace_release": "not run; requires existing ARMhf sysroot/application inputs and matching private signing key",
+    "alcatel_shared_full_build": "pass; kernel, new DT/QCDT, dashboard, EDL helper, initramfs, boot image, boot-only XML and checked publication",
+    "kernel_upstream_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "alcatel_profile": "msm8916-mainline",
+    "alcatel_kernel_arch": "arm",
+    "alcatel_kernel_release": "6.12.121-diamond-pixi7+",
+    "alcatel_requested_config_settings": 175,
+    "alcatel_compiled_linked_driver_objects": 17,
+    "common_pipeline_tests_passed": 26,
+    "mainline_tests_passed": 27,
+    "mainline_tests_skipped": 0,
+    "alcatel_tests_passed": 216,
+    "go_tested_packages_passed": 4,
+    "ui_host_tests_passed": 39,
+    "ui_arm_qemu_tests_passed": 39,
+    "independent_binary_checks_passed": 218,
+    "j36_kernel_sha256": "6fe0a464f705e8799e0406acb65a4c186eb93285709413e0cac73859ab976f33",
+    "alcatel_kernel_sha256": "d2545a321da5bc591858ab048f1b1508681f4b82451eefedb4469cfd0878cc8e",
+    "alcatel_dt_sha256": "605c764dfdad30315bffda1491dda3816b0aa58c1de5eb011242fdb4afee5a35",
+    "boot_bytes": 5777408,
+    "boot_sha256": "613b8c7b05cfb6256c47f0e1a840cf5509b9232991e06df19abfc2c692b2474d",
+    "boot_only_plan": {
+      "SECTOR_SIZE_IN_BYTES": "512",
+      "file_sector_offset": "0",
+      "filename": "boot.img",
+      "label": "boot",
+      "num_partition_sectors": "11284",
+      "physical_partition_number": "0",
+      "start_sector": "400480",
+      "sparse": "false"
+    },
+    "kernel_memory": {
+      "end_symbol": 3229739936,
+      "memory_size_bytes": 8481696,
+      "physical_end": 2155998112,
+      "physical_start": 2147516416,
+      "ramdisk_address": 2164260864,
+      "source": "vmlinux-symbols",
+      "text_symbol": 3221258240
+    },
+    "qdl_and_mvii_dry_runs": "pass; identical one-operation boot plan, no USB access or storage writes",
+    "package_hash_inventories": "pass; independently checked",
+    "mac_vm_executed": false,
+    "hardware_boot_tested": false,
+    "software_edl_roundtrip_tested": false,
+    "flashed": false,
+    "details": "VALIDATION.md"
   }
 }

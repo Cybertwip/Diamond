@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Prepare a static BusyBox for the Alcatel diagnostic ramdisk, without executing it.
 
-By default the architecture is read from firmware/alcatel-9006w/stock-boot.img.
+By default the architecture is read from ALCATEL_INPUT_DIR/stock-boot.img,
+using firmware/alcatel-9006w when that environment variable is unset.
 ARM32 uses a pinned official BusyBox download. For ARM64, or a newer local build,
 pass --source /path/to/static/busybox. Existing different outputs are preserved.
 """
@@ -201,10 +202,12 @@ def prepare(arch: str | None, stock: Path, source: Path | None, output: Path) ->
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    input_dir = Path(os.environ.get("ALCATEL_INPUT_DIR", FIRMWARE)).expanduser()
+    output = Path(os.environ.get("ALCATEL_BUSYBOX", input_dir / "busybox")).expanduser()
     parser.add_argument("--arch", choices=("arm", "arm64"), help="Actual kernel architecture; checked against stock boot when present")
-    parser.add_argument("--stock-boot", type=Path, default=FIRMWARE / "stock-boot.img")
+    parser.add_argument("--stock-boot", type=Path, default=input_dir / "stock-boot.img")
     parser.add_argument("--source", type=Path, help="Existing static ARM/ARM64 BusyBox; avoids network")
-    parser.add_argument("--output", type=Path, default=FIRMWARE / "busybox")
+    parser.add_argument("--output", type=Path, default=output)
     args = parser.parse_args()
     try:
         metadata = prepare(args.arch, args.stock_boot, args.source, args.output)

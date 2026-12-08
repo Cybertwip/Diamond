@@ -107,6 +107,19 @@ class BootImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlap"):
             build_image(stock(), big, b"ramdisk", qcdt(), 8192)
 
+    def test_arm32_vmlinux_footprint_catches_overlap_hidden_by_compression(self):
+        arm = bytearray(128)
+        struct.pack_into("<III", arm, 36, 0x016F2818, 0, len(arm))
+        template = bytearray(stock())
+        template[2048:2176] = arm
+        # The small zImage fits, but its measured decompressed/BSS extent does not.
+        build_image(template, arm, b"ramdisk", qcdt(), 8192, kernel_memory_size=4096)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            build_image(template, arm, b"ramdisk", qcdt(), 8192, kernel_memory_size=0x4000000)
+        for invalid in (True, 0, 64, -1, 0x100000000):
+            with self.subTest(size=invalid), self.assertRaisesRegex(ValueError, "memory size"):
+                build_image(template, arm, b"ramdisk", qcdt(), 8192, kernel_memory_size=invalid)
+
     def test_qcdt_boundaries_and_dtb_magic(self):
         for offset, value in ((8, 9999), (28, 1000), (32, 99999), (64, 0)):
             invalid = bytearray(qcdt())

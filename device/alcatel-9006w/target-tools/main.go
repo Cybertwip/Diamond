@@ -24,6 +24,8 @@ status      Read kernel, USB, framebuffer, input, backlight, power and RTC
 edl         Sync filesystems and request the kernel's "edl" restart command.
             Requires ARM32 Linux, root, and a confirmed MSM8916 identity
             from the device tree or legacy SoC ID plus CPU hardware name.
+            Mainline also requires the registered Diamond EDL handler;
+            the inspected 3.10.49-gae251e7 stock kernel remains supported.
             Run this on the tablet, not on the computer running qdl.
 reboot-edl  Compatibility alias for edl.
 
@@ -60,7 +62,11 @@ func run(args []string, output io.Writer, deps dependencies) error {
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(output, "MSM8916 identity: %s\nSyncing filesystems and requesting the kernel's edl restart. USB will disconnect if the kernel accepts it.\n", evidence); err != nil {
+		handler, err := identifyEDLHandler(deps.files)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(output, "MSM8916 identity: %s\nEDL handler: %s\nSyncing filesystems and requesting the kernel's edl restart. USB will disconnect if the kernel accepts it.\n", evidence, handler); err != nil {
 			return err
 		}
 		if err := deps.reboot(); err != nil {

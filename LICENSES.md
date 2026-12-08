@@ -76,12 +76,20 @@ MPL, not to anything else.
 
 Distributing a device that runs this kernel is distributing GPL-2.0 software, and
 the recipients are owed the corresponding source: this repository, plus the upstream
-Linux tree and version that `device/j36-ultra/build-in-vm.sh` names.
+Linux tree and exact revision recorded in each generated `kernel-source.json`.
+The shared source selection is implemented in `device/common/kernel_source.py`.
+
+The Alcatel mainline panel driver, board DT and kernel patch under
+`device/alcatel-9006w/mainline/` retain their file-level GPL-2.0-only notices.
+They are Linux kernel work, outside the MixOS dual grant. The cumulative source
+ZIP includes these adaptations and the build scripts; the upstream kernel tree
+is fetched by the build and is not bundled as a snapshot.
 
 #### Rust runtime and build components
 
-The new J36 images include the MixOS Rust init and dashboard, linked against
-Rust's standard library and musl. Those upstream components retain their own
+The J36 images include the MixOS Rust init and dashboard. The Alcatel r9
+image includes the same Diamond dashboard with a separate board backend. These
+Rust executables link against Rust's standard library and musl. Those upstream components retain their own
 licenses (Rust standard library MIT/Apache-2.0, musl MIT). The Linux build host
 may be Ubuntu or another distribution; its packages are not included in the
 J36 boot or USB images. The optional Mali image includes Mesa Lima, EGL, GLES2, GBM and the required

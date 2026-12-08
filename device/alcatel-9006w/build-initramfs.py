@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Build a deterministic ARM/ARM64 diagnostic initramfs from a static BusyBox."""
+"""Build a deterministic ARM/ARM64 initramfs with an optional Diamond dashboard."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from pathlib import Path
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
+FONT_LICENSES = [HERE.parent / "j36-ultra/assets/ui" / name for name in ("LICENSE_DEJAVU", "LICENSE_UNIFONT")]
 APPLETS = ("sh", "mount", "umount", "cat", "ls", "uname", "sleep", "modprobe",
            "setsid", "switch_root", "dmesg", "readlink", "mkdir", "poweroff", "reboot")
 # Keep the original APPLETS list stable: prepare-busybox.py records it in the
@@ -65,7 +66,11 @@ def cpio_entry(stream, name: str, content: bytes, mode: int, inode: int,
 
 
 def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
-                    target_helper: Path | None = None) -> list[tuple[str, bytes, int]]:
+                    target_helper: Path | None = None,
+                    dashboard: Path | None = None,
+                    usb_stack: str = "android") -> list[tuple[str, bytes, int]]:
+    if usb_stack not in ("android", "configfs"):
+        raise ValueError("unknown USB gadget stack")
     binary = busybox.read_bytes()
     arch = require_static_arm(binary)
     helper_binary = None
@@ -83,8 +88,27 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
     entries["bin/busybox"] = binary, stat.S_IFREG | 0o755
     entries["init"] = (HERE / "runtime/init").read_bytes(), stat.S_IFREG | 0o755
     entries["sbin/mixos-usb-console"] = (HERE / "runtime/usb-console.sh").read_bytes(), stat.S_IFREG | 0o755
+    if usb_stack == "configfs":
+        entries["etc"] = b"", stat.S_IFDIR | 0o755
+        entries["etc/mixos-usb-stack"] = b"configfs\n", stat.S_IFREG | 0o644
+        entries["sbin/mixos-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
     if helper_binary is not None:
         entries["sbin/mixos-target"] = helper_binary, stat.S_IFREG | 0o755
+    if dashboard is not None:
+        dashboard_binary = dashboard.read_bytes()
+        if require_static_arm(dashboard_binary, "Diamond dashboard") != arch:
+            raise ValueError("Diamond dashboard architecture differs from BusyBox/kernel architecture")
+        if arch != "arm":
+            raise ValueError("The Alcatel Diamond dashboard build currently requires ARM32")
+        if helper_binary is None:
+            raise ValueError("Diamond runtime requires the matching mixos-target helper")
+        for directory in ("opt", "opt/mixos", "opt/mixos/bin", "storage", "usr", "usr/share",
+                          "usr/share/licenses", "usr/share/licenses/diamond"):
+            entries[directory] = b"", stat.S_IFDIR | 0o755
+        entries["opt/mixos/bin/dashboard"] = dashboard_binary, stat.S_IFREG | 0o755
+        entries["sbin/mixos-diamond-session"] = (HERE / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755
+        for license_file in FONT_LICENSES:
+            entries["usr/share/licenses/diamond/" + license_file.name] = license_file.read_bytes(), stat.S_IFREG | 0o644
     for applet in APPLETS + CONSOLE_APPLETS:
         entries[f"bin/{applet}"] = b"busybox", stat.S_IFLNK | 0o777
     for source, dest in ((modules, "lib/modules"), (firmware, "lib/firmware")):
@@ -118,15 +142,19 @@ def main() -> int:
     p.add_argument("--modules", type=Path, help="Contents of matching kernel lib/modules (version directories)")
     p.add_argument("--firmware", type=Path, help="Verified device firmware files; upstream donor blobs are never auto-installed")
     p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 mixos-target helper matching BusyBox and the actual kernel")
+    p.add_argument("--dashboard", type=Path, help="Static ARM32 Diamond dashboard built with the alcatel-9006w feature")
+    p.add_argument("--usb-stack", choices=("android", "configfs"), default="android",
+                   help="Gadget API selected by the verified kernel build profile")
     p.add_argument("--output", required=True, type=Path)
     args = p.parse_args()
     try:
         check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
-                           args.target_helper, HERE / "runtime/init", HERE / "runtime/usb-console.sh") if path is not None])
+                           args.target_helper, args.dashboard, HERE / "runtime/init", HERE / "runtime/usb-console.sh",
+                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
-        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper)
+        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack)
         buf = io.BytesIO()
         for inode, (name, data, mode) in enumerate(entries, 1):
             cpio_entry(buf, name, data, mode, inode)
@@ -137,7 +165,8 @@ def main() -> int:
         with gzip.GzipFile(filename="", mode="wb", fileobj=compressed, mtime=0) as zipped:
             zipped.write(buf.getvalue())
         write_atomic(args.output, compressed.getvalue())
-        print(f"Created {args.output}: {arch} diagnostic init, {len(entries)} entries")
+        kind = "Diamond UI with USB console" if args.dashboard else "diagnostic init"
+        print(f"Created {args.output}: {arch} {kind}, {len(entries)} entries")
         return 0
     except (OSError, ValueError) as exc:
         p.exit(1, f"initramfs build failed: {exc}\n")

@@ -1,0 +1,146 @@
+# Diamond UI on the Alcatel 9006W
+
+This directory contains the Alcatel entry point and Linux device adapters for
+Diamond's existing Rust dashboard. The `alcatel-9006w` Cargo feature builds the
+same `dashboard` executable from `device/j36-ultra/rust`, reusing its original
+CPU renderer, atlas typography, shaded home objects, animated carousel and
+menu-card drawing code. It does not run the J36 main function or initialize its
+Mali/Lima worker, MediaTek power controls, storage formatting, USB mode switching,
+audio services, Wi-Fi scripts or application-volume assumptions.
+
+## What this build does
+
+- Opens the kernel's fb0 interface, queries the actual visible/virtual geometry,
+  offsets, row stride and color bitfields, then displays Diamond's home screen.
+- Discovers the Goodix evdev device by its name and capabilities. It queries
+  the controller's axis ranges and supports Type A, Type B and legacy single
+  touch. Swipe left/right to select a home tile; tap the selected tile or Open.
+- Provides touch-operated display settings: brightness through the unique mainline
+  PWM backlight (or the observed legacy `lcd-backlight` LED), light/dark theme and rotation. Rotation applies
+  to rendered pixels and touch coordinates together.
+- Shows live kernel, framebuffer, touch, USB, backlight and battery information.
+  A reported battery percentage is shown as reported by the driver; the UI
+  does not calibrate or reinterpret the fuel gauge.
+- Lists the files already exposed at `/storage/Device`. The UI does not mount,
+  format, erase or repair Android or external storage.
+- Offers **Enter EDL**, followed by a separate confirmation screen. Only that
+  confirmation executes `/sbin/mixos-target edl`. The helper owns the validated
+  identity and kernel-readiness checks, filesystem sync and `RESTART2("edl")` request.
+
+The Games, Media, Firefox and Xbox tiles retain the original Diamond artwork.
+They state that their application runtimes are not installed in this boot
+image. This dashboard build does not supply an emulator, browser, media player,
+network connection, Android RIL or telephony application. It does not claim
+GPU acceleration. These limits are visible in the corresponding screens.
+
+Theme and orientation are saved under `/run/mixos-userdata/mixos` for the
+current boot only. The USB shell remains managed by the independent init/console
+supervisor. The UI does not change USB gadget settings.
+
+## Build and launch
+
+The board build wrapper prepares the pinned toolchain and produces a validated
+static ARM32 executable:
+
+```sh
+python3 device/alcatel-9006w/build-diamond-ui.py --prepare-toolchain \
+  --output build/package/alcatel-pixi7/dashboard
+```
+
+The underlying Cargo command is:
+
+```sh
+cargo build --release --target armv7-unknown-linux-musleabihf \
+  --features alcatel-9006w --bin dashboard
+```
+
+The ARMv7 musl build uses the bundled Rust linker with
+`-C link-self-contained=yes -C target-feature=+crt-static`. It does not need an
+Android linker, shared libc, GPU library or runtime font directory. Retain the
+font license files from `device/j36-ultra/assets/ui` with distributed packages.
+
+Init launches:
+
+```sh
+/opt/mixos/bin/dashboard
+```
+
+An explicit rotation overrides the current boot's saved orientation:
+
+```sh
+/opt/mixos/bin/dashboard --rotation 90
+```
+
+Supported values are `0`, `90`, `180` and `270`; default orientation is zero.
+The framebuffer's visible dimensions come from ioctl results. There is no
+hardcoded assumption that the displayed image is 600x1024, that a line is
+2400 bytes, or that a 32-bit mode uses one particular RGBA ordering.
+
+The first successful framebuffer commit writes `/run/mixos-ui-ready` with
+`fbdev-commit-completed`. That marker means the driver's commit call returned;
+it does not establish that the panel has been visually verified or that touch
+has been tested on the physical tablet. Fatal display errors return to the
+supervisor and are logged to stderr; the USB console remains independent.
+
+## Offline previews
+
+The exact renderer can produce a PPM image without opening any hardware,
+reading sysfs, mounting filesystems or starting target services:
+
+```sh
+dashboard --render-preview home.ppm --width 600 --height 1024
+dashboard --render-preview settings.ppm --preview-page settings
+dashboard --render-preview edl.ppm --preview-page edl
+dashboard --render-preview landscape.ppm --width 1024 --height 600
+```
+
+`--preview-page` accepts `home`, `settings`, `device` and `edl`.
+`--preview-select 0..5` selects one of the six original home objects. Preview
+screens identify themselves as previews and use no invented hardware readings.
+
+Running the actual ARM executable under user-mode QEMU checks its static ABI
+and rendering path. It does not test the tablet's fbdev/evdev implementation:
+
+```sh
+qemu-arm-static -cpu cortex-a7 dashboard --render-preview home-arm.ppm
+```
+
+## Device adapter details
+
+`fbdev.rs` uses the native Linux `fb_var_screeninfo` and `fb_fix_screeninfo`
+layouts. It accepts bounded, packed truecolor modes with 16, 24 or 32 bits per
+pixel and validates channel overlap, bit widths, stride, offsets and mapping
+bounds before writing. RGB channels are converted to the reported bitfields;
+reported alpha bits are set opaque. Padding and pixels outside the selected
+viewport are preserved. The adapter maps fb0, requests `FB_BLANK_UNBLANK`, issues
+a memory barrier after copying pixels, and calls `FBIOPAN_DISPLAY` with the
+existing mode and viewport. It does not write display registers or physical
+memory. The legacy MDSS implementation waits for its queued pan commit; mainline uses MSM DRM fbdev emulation. Hardware display validation remains necessary.
+
+`input.rs` decodes the native evdev record size (16 bytes on ARM32, 24 bytes on
+a 64-bit test host). Touch changes become UI events only at `SYN_REPORT`.
+Type B coordinate values are cached per slot because Linux can omit unchanged
+coordinates across tracking IDs. Resynchronization queries current tracking
+IDs and coordinates. Multi-finger gestures, contact handoffs and `SYN_DROPPED`
+cancel an in-progress tap; a held contact must be released before it can
+activate another control. A swipe or a drag that leaves and returns to the
+same button does not confirm EDL.
+
+Framebuffer tests cover ABI sizes, the observed padded stride, RGBA conversion,
+RGB565, nonzero scanout offsets, invalid layouts and rotation inverses. Input
+tests cover ARM32/64 record decoding, Type A/Type B contacts, coordinate reuse,
+multi-touch cancellation and dropped frames. UI tests cover preview bounds,
+swipes and the separate EDL tap. These tests do not substitute for a hardware
+boot, panel check and touch test.
+
+## Primary source references
+
+- [Linux framebuffer ABI in the pinned board kernel](https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/include/uapi/linux/fb.h).
+- [Linux input ABI in the pinned board kernel](https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/include/uapi/linux/input.h).
+- [Related MSM MDSS framebuffer implementation](https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/video/msm/mdss/mdss_fb.c).
+- [Linux multi-touch protocol](https://www.kernel.org/doc/html/latest/input/multi-touch-protocol.html).
+
+The related source explains the interface behavior; it is not represented as
+the exact source revision of the user's stock `3.10.49-gae251e7` binary.
+
+SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later.

@@ -126,7 +126,7 @@ class DriverProfileTests(unittest.TestCase):
             self.assertTrue(report["configuration_validated"])
             self.assertEqual(report["features"]["modem_boot"]["symbols"]["CONFIG_MSM_PIL_MSS_QDSP6V5"], "y")
             self.assertFalse(report["telephony"]["userspace_stack_included"])
-            metadata = json.loads((root / "build/package/alcatel-9006w/boot.img.json").read_text())
+            metadata = json.loads((root / "build/package/alcatel-pixi7/boot.img.json").read_text())
             self.assertTrue(metadata["drivers"]["modules_packaged"])
 
 

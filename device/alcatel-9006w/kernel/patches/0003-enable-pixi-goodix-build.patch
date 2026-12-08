@@ -1,0 +1,12 @@
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index ba675340..1679f404 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -85,6 +85,7 @@ obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_I2C_RMI4)		+= synaptics_i2c_rmi4.o
+ ifdef CONFIG_TCT_8X16_COMMON 
+ obj-$(CONFIG_TCT_8X16_ALTO45_LATAM_B28)	+= tp_tct/
+ obj-$(CONFIG_TCT_8X16_ALTO45_LATAM_B28)		+= gt9xx_v2/
++obj-$(CONFIG_TCT_8X16_PIXI2_7_TMO)		+= gt9xx/
+ else
+ obj-$(CONFIG_TOUCHSCREEN_GT9XX)		+= gt9xx/
+ endif

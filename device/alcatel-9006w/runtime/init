@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# Separate Qualcomm diagnostic init. It contains no J36 register/storage logic.
+# Qualcomm init for Diamond and the independent USB console. It contains no
+# J36 register/storage logic.
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -10,7 +11,7 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 exec >>/run/diagnostics/boot.log 2>&1
 
 echo 'Diamond / MixOS - Alcatel Qualcomm bring-up'
-echo 'Booted diagnostic initramfs. Internal filesystems remain unmounted.'
+echo 'Booted RAM runtime. Internal filesystems remain unmounted.'
 
 # The supplied 9006W stock kernel has CONFIG_DEVTMPFS=n. Its command line
 # names ttyHSL0, but CONFIG_SERIAL_MSM_HSL and CONFIG_VT are also disabled.
@@ -58,11 +59,15 @@ cat /proc/partitions 2>/dev/null || true
 mixos_root=
 mixos_modules=
 mixos_usb_console=on
+mixos_ui=on
+mixos_rotation=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         mixos.root=*) mixos_root=${arg#mixos.root=} ;;
         mixos.modules=*) mixos_modules=${arg#mixos.modules=} ;;
         mixos.usb_console=*) mixos_usb_console=${arg#mixos.usb_console=} ;;
+        mixos.ui=*) mixos_ui=${arg#mixos.ui=} ;;
+        mixos.rotation=*) mixos_rotation=${arg#mixos.rotation=} ;;
     esac
 done
 if [ -n "$mixos_modules" ]; then
@@ -103,11 +108,30 @@ fi
 case "$mixos_usb_console" in
     off|0|disabled) echo 'USB diagnostic console disabled by the explicit kernel command line.' ;;
     *)
-        if [ -f /sbin/mixos-usb-console ]; then
-            /bin/sh /sbin/mixos-usb-console &
+        mixos_usb_helper=/sbin/mixos-usb-console
+        if [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ]; then
+            mixos_usb_helper=/sbin/mixos-usb-console-mainline
+        fi
+        if [ -f "$mixos_usb_helper" ]; then
+            /bin/sh "$mixos_usb_helper" &
             echo "USB diagnostic console supervisor started (PID $!)."
         else
             echo 'USB diagnostic console helper is missing from this ramdisk.'
+        fi
+        ;;
+esac
+
+# The desktop runs beside the console, so a display/input error never removes
+# the working shell or the explicit mixos-target edl recovery command.
+case "$mixos_ui" in
+    off|0|disabled) echo 'Diamond UI disabled by the explicit kernel command line.' ;;
+    *)
+        if [ -x /opt/mixos/bin/dashboard ] && [ -f /sbin/mixos-diamond-session ]; then
+            DIAMOND_ROTATION="$mixos_rotation" /bin/sh /sbin/mixos-diamond-session \
+                >>/run/diagnostics/diamond.log 2>&1 &
+            echo "Diamond dashboard supervisor started (PID $!). Log: /run/diagnostics/diamond.log"
+        else
+            echo 'Diagnostic-only ramdisk: no Diamond dashboard was packaged.'
         fi
         ;;
 esac

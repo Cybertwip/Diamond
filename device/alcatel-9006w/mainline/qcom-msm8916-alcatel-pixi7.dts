@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* ARM32 boot firmware on an ARMv8-capable MSM8916, as on upstream Samsung boards. */
+#include "arm64/qcom/msm8916-alcatel-pixi7.dts"
+#include "qcom-msm8916-smp.dtsi"

@@ -1,4 +1,12 @@
-# 9006W diagnostic boot and r7 helper notes
+# 9006W diagnostic recovery notes
+
+For the current source-built Diamond UI image, use [DIAMOND_R8.md](DIAMOND_R8.md).
+The notes below preserve the r5–r7 diagnostic investigation and the working
+USB-shell recovery route. The explicit current target for this older runtime
+is `make alcatel-diagnostic`; normal `make alcatel-pixi7` now builds the kernel,
+drivers and Diamond UI.
+
+## Historical diagnostic boot and r7 helper notes
 
 This is a stock-kernel diagnostic runtime for establishing usable hardware
 observations before the Diamond UI and radio userspace are ported. It is not a
@@ -46,7 +54,7 @@ the supplied stock kernel byte for byte.
 For an existing valid capture and BusyBox:
 
 ```sh
-make alcatel-pixi7 -j16
+make alcatel-diagnostic -j16
 make alcatel-rawprogram
 ```
 
@@ -64,7 +72,7 @@ The USB shell does not depend on the Go helper successfully starting.
 The output boot image includes `/init`, a verified static BusyBox,
 `/sbin/mixos-usb-console`, and `/sbin/mixos-target`. The rawprogram describes only
 the existing boot partition and needs no patch XML. Nothing flashes during
-`make alcatel-pixi7` or `make alcatel-rawprogram`.
+`make alcatel-diagnostic` or `make alcatel-rawprogram`.
 
 ## Verified boot and remaining test boundary
 

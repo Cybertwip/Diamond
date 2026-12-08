@@ -1,0 +1,140 @@
+# 9006W upstream kernel profile
+
+This profile consumes the same moving upstream kernel branch as the J36 Ultra
+pipeline. It builds an ARM32 MSM8916 kernel, a new mainline device tree, the
+9006W panel driver and upstream board drivers. It does not import the stock
+kernel binary, a frozen kernel tree, the downstream 3.10 configuration, or the
+old MDSS device tree into a new kernel.
+
+The shared source helper resolves the selected branch for each build. The
+manifest records the resulting Git commit, release, configuration, modified
+board sources, compiler, compiled objects and final-link evidence. Recording a
+resolved commit is build provenance; it does not change the moving branch into
+a bundled kernel snapshot.
+
+Board overlays have a managed SHA-256 receipt in their kernel worktree. A later
+build updates only missing files, identical files, or files matching the last
+managed version. A user edit to an overlay causes the build to stop with its
+path before changing source files. Kconfig/Makefile additions preserve the
+surrounding source. The build manifest also records a hash of the tracked Git
+diff, so a resolved upstream commit is not misrepresented as an untouched tree.
+
+## Inputs and generated data
+
+`build.py` accepts `--source`, `--cross-compile`, `--output-dir`, `--stock-boot`
+and `--jobs`. Its `manifest.json` uses
+`diamond.alcatel9006w.kernel-build.v1` with `profile: msm8916-mainline`, so the
+normal boot-image packager consumes its products. `--panel preferred` is the
+default. `--panel hx8279a` or `--panel txd-boe` selects another captured variant
+explicitly.
+
+The captured ARM32 stock boot supplies board selection IDs, memory reservations,
+panel commands, panel timing, reset delays and a check of the wiring. It does
+not supply a runtime kernel or the downstream configuration. The build fails
+when the captured board disagrees with the supported 9006W wiring. The new DTB
+is wrapped in a freshly generated QCDTv3 using the measured stock selectors.
+
+The generated panel header contains only the selected panel's captured DCS
+writes. MDSS packet type 0x05 is translated to a DCS write with one command byte;
+the vendor's zero padding is omitted. Packet type 0x15 keeps its command and
+parameter bytes. Wait times are preserved. Other packet types are rejected.
+
+The stock preferred-panel phandle selects the short HX8279A initialization
+sequence. The stock DT also contains a TXD/BOE variant. The bootloader can make a
+different live choice; a static stock boot dump does not prove that live choice.
+The selected variant and this uncertainty are recorded in `dt-report.json`.
+
+## Hardware mapping and present limits
+
+| Function | Mainline implementation | Validation boundary |
+| --- | --- | --- |
+| ARM32 CPU/SMP | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM | Upstream architecture support; this board's new kernel needs a physical boot test. |
+| Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation | Commands/timing/reset come from the captured device; display output is not hardware verified. |
+| Backlight | PM8916 LPG/PWM, MPP4, `pwm-backlight` | Exposed through `/sys/class/backlight/backlight`; brightness operation needs hardware validation. |
+| Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | Captured wiring is checked. No VDDIO regulator reference was provided by the vendor DT. |
+| eMMC/SD | Upstream MSM SDHCI, PM8916 supplies | Board DT and driver compilation do not prove live storage I/O. |
+| USB console | ChipIdea UDC, captured USB PHY values, configfs ACM | Requires the mainline configfs runtime; the old Android gadget sysfs interface is unavailable. |
+| Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Kernel transport only; firmware and userspace services are separate. |
+| Charging/battery | Upstream PM8916 LBC and BMS drivers compile | Their nodes remain disabled until a matching battery identity and mainline charging policy are established. |
+
+Panel GPIO119 (power), GPIO113 (positive bias) and GPIO114 (negative bias) are
+present in the capture. The available vendor driver sources do not establish
+their on/off transition sequence. The port leaves those pins untouched and
+depends on the bootloader leaving the external rails powered. It does not
+invent a sequence or claim a complete cold-power/suspend/resume panel port.
+
+The mode is 600×1024, four-lane RGB888, 60 Hz, with captured horizontal totals of
+760 pixels and vertical totals of 1056 lines. The derived pixel clock is
+48,153,600 Hz (DRM represents it as 48,154 kHz). Physical panel dimensions are
+not guessed.
+
+Upstream modem loading requests `mba.mbn`, `modem.mdt` and the matching split
+`modem.bXX` files under `/lib/firmware`. The OEM firmware, modem partition
+backing service, QMI control stack and voice/SMS/data integration are not
+provided merely by compiling these kernel drivers. Audio routing, Wi-Fi,
+Bluetooth and camera board bring-up are not claimed by this profile.
+
+## Explicit EDL restart
+
+`edl.patch` adds the board-specific `CONFIG_POWER_RESET_MSM_EDL` path. It uses
+the vendor MSM8916 SCM BOOT service 0x10 with arguments `(1, 0)` for the exact
+`edl` restart command. The generic crash-dump download-mode interface uses
+different arguments and is not substituted for this operation.
+
+The prepare notifier selects a warm reset before the PM8916 power-key notifier
+programs the PMIC. The final SCM request runs in the restart handler, after
+`qcom_scm_shutdown()` would otherwise clear download mode, immediately before
+PS_HOLD deassertion. No guessed emergency-download IMEM address is written.
+The captured 9006W DT does not contain that optional vendor resource.
+
+The driver publishes `/sys/kernel/diamond_edl/ready` with the token
+`msm8916-scm-edl-v1` only when SCM availability, the bound PM8916 warm-reset
+provider and the restart handlers are established. The target command checks
+this token. It means the software path registered, not that an EDL roundtrip
+has been observed on this tablet. Failed explicit EDL arming stops the restart
+chain instead of silently converting the request to ordinary reboot.
+
+## Verification
+
+The build fails if requested configuration options do not resolve, if the
+embedded IKCONFIG differs from the build configuration, if required drivers
+have no ARM32 object and final-link function, or if the new DT selectors differ
+from the capture. `kernel_products.load_products()` verifies the resulting
+manifest and file hashes before the boot-image packager accepts them.
+
+The builder also reads `_text` and `_end` from the built `vmlinux`, including
+the BSS region in the kernel's memory footprint. It binds that size to the
+captured physical kernel address and rejects a span that reaches into the
+captured ramdisk start. The `kernel_memory` manifest record supplies that
+footprint to the final packager, which checks it against the actual new ramdisk
+interval. This check does not establish bootloader relocation behavior or
+validate the decompressor's additional workspace.
+
+The command decoder and capture-to-mainline translation have focused tests:
+
+```sh
+ALCATEL_TEST_STOCK_BOOT="$PWD/firmware/alcatel-9006w/stock-boot.img" \
+python3 device/alcatel-9006w/mainline/test_captured.py -v
+```
+
+Set `ALCATEL_TEST_MAINLINE_DTB` to the build's `board.dtb` to add the compiled-DT
+wrapping check. No tests communicate with a tablet or flash storage.
+
+## Source references
+
+The upstream equivalents used for this port can be inspected in the moving
+stable branch:
+
+- [ARM32 MSM8916 wrapper](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm/boot/dts/qcom/qcom-msm8916-samsung-grandmax.dts?h=linux-6.12.y)
+- [ARM32 MSM8916 SMP setup](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm/boot/dts/qcom/qcom-msm8916-smp.dtsi?h=linux-6.12.y)
+- [MSM8916 SoC DT](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916.dtsi?h=linux-6.12.y)
+- [PM8916 supply connections](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916-pm8916.dtsi?h=linux-6.12.y)
+- [Goodix GT9xx binding](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/Documentation/devicetree/bindings/input/touchscreen/goodix.yaml?h=linux-6.12.y)
+- [ChipIdea MSM glue](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/usb/chipidea/ci_hdrc_msm.c?h=linux-6.12.y)
+- [Q6V5 modem remoteproc](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/remoteproc/qcom_q6v5_mss.c?h=linux-6.12.y)
+- [Vendor Pixi2_7_TMO board reference](https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/tree/9f357467cef16b34bae36692f20cc6d51d555a67/arch/arm/boot/dts/pixi2_7_tmo)
+
+The panel data used in a build is identified by the stock boot SHA-256 and the
+captured command-property SHA-256 values in that build's report. The vendor
+reference is evidence for bindings and wiring; it is not the kernel source
+selection for this pipeline.

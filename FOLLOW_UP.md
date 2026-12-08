@@ -1,4 +1,50 @@
-# Follow-up r7: return to EDL from the working tablet shell
+# Follow-up r9: shared pipeline for both boards
+
+The cumulative r9 source ZIP contains both board targets and all earlier host
+protocol fixes. Read [BUILD_BOTH.md](BUILD_BOTH.md) for the current numbered
+commands. `make j36-ultra` and `make alcatel-pixi7` share host/VM orchestration,
+upstream kernel selection and verified publication, with separate outputs in
+`build/package/j36-ultra/` and `build/package/alcatel-pixi7/`.
+
+Both normal targets consume the moving J36 `linux-6.12.y` branch. The Alcatel
+profile builds a new ARM32 mainline DT and drivers, configfs USB console and
+Diamond UI. No vendor kernel snapshot is included or silently reused. Local
+captures remain required for measured board/layout data. Hardware boot of this
+new upstream-kernel port is untested; see [VALIDATION.md](VALIDATION.md).
+
+## Historical revisions
+
+The remaining material records the earlier bring-up. Old target behavior,
+image hashes and flash sector counts do not describe r9.
+
+# Follow-up r8: source-built kernel and Diamond startup
+
+`make alcatel-pixi7` / `make alcatel-9006w` now enter the full source build:
+pinned ARM32 kernel and board drivers, regenerated Pixi QCDT, static Rust
+Diamond dashboard, independent USB shell, and software EDL helper. The command
+also creates boot-only `rawprogram0.xml` and a complete hash/provenance package.
+On Intel macOS it uses an isolated Multipass Ubuntu builder. First-build
+compiler/source downloads are explicit; capture files are preserved.
+
+Read [DIAMOND_R8.md](device/alcatel-9006w/DIAMOND_R8.md) for current build,
+installation and boot-check commands. `make alcatel-diagnostic` keeps the older
+captured-stock diagnostic build available by explicit choice. The low-level
+`build-alcatel-9006w.sh` is still a packaging/diagnostic interface; the new
+normal entry is `build-alcatel-diamond.sh`.
+
+The Diamond UI runs from the boot ramdisk with RAM settings. Kernel drivers
+are compiled; application runtimes, radio management, Wi-Fi connection and
+full audio services remain separate unfinished work. The exact r8 validation
+results and hardware boundary are in [VALIDATION.md](VALIDATION.md).
+
+## Historical r7 and earlier notes
+
+The following sections preserve the earlier investigation. Their descriptions
+of the default Make target apply to those revisions; use the r8 guide above
+for the current full source build. Prior boot-image hashes and sector counts
+must not be reused for r8.
+
+## Follow-up r7: return to EDL from the working tablet shell
 
 The new user log confirms a working r6 root shell and execution of the static
 `mixos-target status` helper on ARM32 Linux 3.10.49-gae251e7. A subsequent

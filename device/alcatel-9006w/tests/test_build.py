@@ -215,7 +215,7 @@ class BuildDiscoveryTests(unittest.TestCase):
                 mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(io.StringIO()):
             result = builder.main()
         self.assertEqual(result, 0)
-        output = self.path / "build/package/alcatel-9006w/boot.img"
+        output = self.path / "build/package/alcatel-pixi7/boot.img"
         report = json.loads(output.with_suffix(".img.json").read_text())
         self.assertEqual(report["inputs"]["partition_capacity_source"], "validated-gpt-capture")
         self.assertEqual(report["partition_size"], 32768)

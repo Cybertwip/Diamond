@@ -115,7 +115,7 @@ def parse_stock(data: bytes) -> dict:
 
 
 def build_image(stock: bytes, kernel: bytes, ramdisk: bytes, dt: bytes, partition_size: int,
-                cmdline: str | None = None) -> tuple[bytes, dict]:
+                cmdline: str | None = None, *, kernel_memory_size: int | None = None) -> tuple[bytes, dict]:
     meta = parse_stock(stock)
     if not kernel or not ramdisk:
         raise ValueError("kernel and ramdisk must not be empty")
@@ -142,7 +142,11 @@ def build_image(stock: bytes, kernel: bytes, ramdisk: bytes, dt: bytes, partitio
             dt = b""
         if meta["appended_dtb"] and not has_appended_fdt(kernel):
             raise ValueError("stock kernel contains an appended DTB; supply matching --dt-image or a kernel with its DTB")
-    kernel_memory_size = max(len(kernel), struct.unpack_from("<Q", kernel, 16)[0]) if arch == "arm64" else len(kernel)
+    if kernel_memory_size is not None:
+        if arch != "arm" or type(kernel_memory_size) is not int or not len(kernel) <= kernel_memory_size <= 0xFFFFFFFF:
+            raise ValueError("ARM32 kernel memory size must cover the compressed image and fit the physical address space")
+    else:
+        kernel_memory_size = max(len(kernel), struct.unpack_from("<Q", kernel, 16)[0]) if arch == "arm64" else len(kernel)
     kernel_end = meta["kernel_address"] + kernel_memory_size
     ramdisk_end = meta["ramdisk_address"] + len(ramdisk)
     if max(kernel_end, ramdisk_end) > 0x100000000:

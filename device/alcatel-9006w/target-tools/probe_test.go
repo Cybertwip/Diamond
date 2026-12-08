@@ -139,7 +139,10 @@ func TestOutputFailureStopsStatusAndPreventsReboot(t *testing.T) {
 	if err := run([]string{"status"}, failingWriter{failure}, dependencies{files: files}); !errors.Is(err, failure) || len(files.opened) != 0 {
 		t.Fatalf("status continued after output failure: %v %v", err, files.opened)
 	}
-	files.FS = fstest.MapFS{"proc/device-tree/compatible": {Data: []byte("qcom,msm8916\x00")}}
+	files.FS = fstest.MapFS{
+		"proc/device-tree/compatible": {Data: []byte("qcom,msm8916\x00")},
+		edlReadyPath:                  {Data: []byte(edlReadyABI + "\n")},
+	}
 	err := run([]string{"reboot-edl"}, failingWriter{failure}, dependencies{
 		files: files, rebootSupported: true, identity: func() (int, int) { return 0, 0 },
 		reboot: func() error { t.Fatal("reboot requested after output failure"); return nil },

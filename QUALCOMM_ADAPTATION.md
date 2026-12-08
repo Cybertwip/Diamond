@@ -1,11 +1,23 @@
 # Qualcomm / Alcatel 9006W adaptation
 
-This source package adds Qualcomm EDL flashing to Diamond and a separate
-Alcatel board-preparation path. It includes a signed Firehose candidate whose
-hardware ID and signing-root hash match a published 9006W-2ATBUS1 report.
-The signature and its signed segment hashes were verified; acceptance on the
-user's unit remains a physical check. A boot-tested Alcatel gaming OS image is
-not included. `make` and `make j36-ultra` build the original J36 Mali release.
+The current r9 source package includes Qualcomm EDL flashing, the OEM programmer,
+both board ports and the common J36 build pipeline. Follow the numbered
+[BUILD_BOTH.md](BUILD_BOTH.md) guide for the single cumulative ZIP.
+`make j36-ultra` and `make alcatel-pixi7` use the moving `linux-6.12.y` source
+cache and publish to `build/package/j36-ultra/` and
+`build/package/alcatel-pixi7/`. Plain `make` retains J36 with Mali/Lima enabled.
+
+Both source kernels and the complete Alcatel package were compiled and checked;
+see [VALIDATION.md](VALIDATION.md). The new Alcatel mainline kernel has not yet
+been booted on the physical tablet. Its normal build uses
+`device/alcatel-9006w/mainline/`, while the older pinned 3.10 tools remain as
+historical/explicit diagnostic support. No kernel source snapshot is bundled.
+
+The included signed Firehose programmer completed Sahara upload and Firehose
+configuration on this user's unit; the actual GPT and stock boot capture were
+subsequently validated. Its signed segments and public provenance are recorded
+beside the binary. This observation does not establish compatibility with other
+models merely carrying the Pixi name.
 
 ## Source revisions
 
@@ -34,7 +46,7 @@ Only the USB transport uses a small cgo/libusb binding.
 | Preflight | XML parsing, all referenced files and ranges, overflow checks, unsupported-operation rejection, plan integrity and changed-file checks |
 | CLI | `mvii-flash -backend qdl`, `mvii-flash qdl`, and the standalone Go `qdl` command share one engine |
 | GUI | Qualcomm tab with programmer/XML pickers, device selection, offline validation, confirmation, cancellation and logs |
-| Board support | Pinned MSM8916 board/modem driver profiles, captured-stock or source-kernel build, stock-header boot packer, diagnostic initramfs, read-only EDL GPT/boot capture, ADB geometry capture and rawprogram generators |
+| Board support | Shared upstream source build with MT6592 and MSM8916 profiles, a fresh mainline Pixi DT and panel/USB/input/modem transport drivers, capture-bound boot packer and XML, Diamond runtime, explicit diagnostic profile, and read-only EDL GPT/boot capture |
 
 This is a port of qdl's ordinary single-programmer block-storage flashing path.
 It does not provide full upstream command compatibility. See

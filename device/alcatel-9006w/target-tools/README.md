@@ -1,4 +1,4 @@
-# Alcatel target helper (r7)
+# Alcatel target helper
 
 `mixos-target` is a small static **ARM32 Linux** binary for the 9006W initramfs.
 It is run inside the tablet's diagnostic shell. The computer continues to use
@@ -53,6 +53,22 @@ Readable conflicting device-tree or SoC identity is rejected. Generic `Qualcomm`
 identify the SoC; they do not attest the exact tablet model or prove that a
 restart will reach EDL. There is no override flag and no automatic restart.
 
+Kernel support is checked separately from SoC identity. Mainline kernels must
+expose `/sys/kernel/diamond_edl/ready` with the exact value
+`msm8916-scm-edl-v1`. The board's kernel port creates that read-only attribute
+only after its EDL restart handler has registered and its SCM dependency is
+available. A missing, unreadable, or unexpected readiness value prevents the
+restart request. `status` reports this check without performing a restart.
+
+The specifically inspected vendor kernel `3.10.49-gae251e7`, as reported by
+`/proc/sys/kernel/osrelease`, remains supported without the new attribute.
+Other kernel releases, including other `3.10.49` builds, require the readiness
+interface. This preserves the existing stock diagnostic command while avoiding
+an ordinary reboot on an unmodified mainline kernel that ignores `edl`.
+Readiness establishes the registered software path; it does not establish a
+successful physical EDL roundtrip. A present but invalid readiness attribute
+does not fall back to the stock-kernel exception.
+
 The actual stock configuration has `CONFIG_PROC_DEVICETREE` and
 `CONFIG_IKCONFIG_PROC` disabled. Its missing `/proc/device-tree` and
 `/proc/config.gz` exports are therefore expected; the helper does not require
@@ -76,10 +92,10 @@ not tested. From this directory:
 ```sh
 go test ./...
 go vet ./...
-mkdir -p ../../../build/package/alcatel-9006w
+mkdir -p ../../../build/package/alcatel-pixi7
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
   go build -trimpath -buildvcs=false -ldflags='-s -w' \
-  -o ../../../build/package/alcatel-9006w/mixos-target .
+  -o ../../../build/package/alcatel-pixi7/mixos-target .
 ```
 
 Package this executable as `/sbin/mixos-target` in the ARM32 initramfs. No host
@@ -98,7 +114,7 @@ environment with PySerial:
 
 ```sh
 python3 device/alcatel-9006w/install-target-helper.py \
-  --helper build/package/alcatel-9006w/mixos-target --dry-run
+  --helper build/package/alcatel-pixi7/mixos-target --dry-run
 ```
 
 Close Miniterm or any other program holding the tablet's serial port, then run:
@@ -106,7 +122,7 @@ Close Miniterm or any other program holding the tablet's serial port, then run:
 ```sh
 python3 device/alcatel-9006w/install-target-helper.py \
   --port /dev/cu.usbmodem14301 \
-  --helper build/package/alcatel-9006w/mixos-target
+  --helper build/package/alcatel-pixi7/mixos-target
 ```
 
 Use the actual serial port if its name has changed. Dry-run validates the local
@@ -127,8 +143,11 @@ with the updated source packages the new helper for subsequent boots.
 
 The user's inspected stock kernel is ARM32 `3.10.49-gae251e7`, with
 `CONFIG_MSM_DLOAD_MODE=y` and `CONFIG_POWER_RESET_MSM=y`. Its binary contains
-the `edl` command and emergency-download messages, and its device tree contains
-the emergency-download region.
+the `edl` command and emergency-download messages. The inspected device tree
+does **not** declare a `qcom,msm-imem-emergency_download_mode` region. It contains
+the restart-reason region and a second restart-controller resource at
+`0x0193d100`, corresponding to the related driver's TCSR boot-mode fallback.
+Do not infer an emergency-download IMEM address from other Qualcomm boards.
 
 The user's r6 serial transcript demonstrates an interactive USB shell, successful
 `uname -a`, and execution of `/sbin/mixos-target status` on that kernel. The live
@@ -150,6 +169,15 @@ provides the documented behavior:
 That source is related to, and is not claimed to be the exact source of, the
 supplied stock binary. Unit tests and cross-compilation do not establish a
 successful EDL roundtrip on physical hardware.
+
+The mainline port uses the vendor SCM emergency-download request (BOOT service,
+command `0x10`, arguments `1, 0`) and a PMIC warm reset. It arms SCM at the final
+restart stage because upstream `qcom_scm_shutdown()` clears download state
+during device shutdown. It makes no guessed IMEM writes and does not substitute
+the upstream crash-dump download-mode setting for emergency download. If an
+explicit EDL request cannot be armed, its restart handler stops the reset chain;
+it does not deliberately fall back to a normal reboot. The mainline hardware
+roundtrip still requires validation on this tablet.
 
 SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later. This helper is new project
 code using the documented Linux ABI; it contains no copied kernel driver code.

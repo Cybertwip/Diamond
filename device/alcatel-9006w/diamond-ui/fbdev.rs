@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// Qualcomm/Linux fbdev scanout for Diamond's canonical RGB CPU renderer.
+// No physical addresses, display registers, or J36 device APIs are accessed.
+
+use std::{
+    ffi::c_void,
+    fs::{File, OpenOptions},
+    io,
+    os::{fd::AsRawFd, raw::{c_int, c_ulong}, unix::fs::FileTypeExt},
+    ptr::NonNull,
+    sync::atomic::{fence, Ordering},
+};
+
+const FBIOGET_VSCREENINFO: c_ulong = 0x4600;
+const FBIOGET_FSCREENINFO: c_ulong = 0x4602;
+const FBIOPAN_DISPLAY: c_ulong = 0x4606;
+const FBIOBLANK: c_ulong = 0x4611;
+const MAX_MAPPING: usize = 128 * 1024 * 1024;
+
+extern "C" {
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    // musl uses a 64-bit off_t on ARM32; the standalone build uses musl.
+    fn mmap(address: *mut c_void, length: usize, prot: c_int, flags: c_int,
+            fd: c_int, offset: i64) -> *mut c_void;
+    fn munmap(address: *mut c_void, length: usize) -> c_int;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bitfield {
+    pub offset: u32,
+    pub length: u32,
+    pub msb_right: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VarInfo {
+    pub xres: u32,
+    pub yres: u32,
+    pub xres_virtual: u32,
+    pub yres_virtual: u32,
+    pub xoffset: u32,
+    pub yoffset: u32,
+    pub bits_per_pixel: u32,
+    pub grayscale: u32,
+    pub red: Bitfield,
+    pub green: Bitfield,
+    pub blue: Bitfield,
+    pub transp: Bitfield,
+    pub nonstd: u32,
+    pub activate: u32,
+    pub height: u32,
+    pub width: u32,
+    pub accel_flags: u32,
+    pub pixclock: u32,
+    pub left_margin: u32,
+    pub right_margin: u32,
+    pub upper_margin: u32,
+    pub lower_margin: u32,
+    pub hsync_len: u32,
+    pub vsync_len: u32,
+    pub sync: u32,
+    pub vmode: u32,
+    pub rotate: u32,
+    pub colorspace: u32,
+    pub reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FixInfo {
+    pub id: [u8; 16],
+    pub smem_start: usize,
+    pub smem_len: u32,
+    pub kind: u32,
+    pub type_aux: u32,
+    pub visual: u32,
+    pub xpanstep: u16,
+    pub ypanstep: u16,
+    pub ywrapstep: u16,
+    pub line_length: u32,
+    pub mmio_start: usize,
+    pub mmio_len: u32,
+    pub accel: u32,
+    pub capabilities: u16,
+    pub reserved: [u16; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation { R0, R90, R180, R270 }
+
+impl Rotation {
+    pub fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "0" => Ok(Self::R0), "90" => Ok(Self::R90),
+            "180" => Ok(Self::R180), "270" => Ok(Self::R270),
+            _ => Err(invalid("rotation must be 0, 90, 180, or 270")),
+        }
+    }
+    pub fn degrees(self) -> u16 {
+        match self { Self::R0 => 0, Self::R90 => 90, Self::R180 => 180, Self::R270 => 270 }
+    }
+    pub fn logical_size(self, width: usize, height: usize) -> (usize, usize) {
+        match self { Self::R0 | Self::R180 => (width, height), _ => (height, width) }
+    }
+    pub fn to_physical(self, x: usize, y: usize, width: usize, height: usize) -> (usize, usize) {
+        match self {
+            Self::R0 => (x, y), Self::R90 => (width - 1 - y, x),
+            Self::R180 => (width - 1 - x, height - 1 - y),
+            Self::R270 => (y, height - 1 - x),
+        }
+    }
+    pub fn from_physical(self, x: usize, y: usize, width: usize, height: usize) -> (usize, usize) {
+        match self {
+            Self::R0 => (x, y), Self::R90 => (y, width - 1 - x),
+            Self::R180 => (width - 1 - x, height - 1 - y),
+            Self::R270 => (height - 1 - y, x),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Layout {
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub bytes_per_pixel: usize,
+    pub xoffset: usize,
+    pub yoffset: usize,
+    pub mapped_len: usize,
+    pub red: Bitfield,
+    pub green: Bitfield,
+    pub blue: Bitfield,
+    pub alpha: Bitfield,
+}
+
+fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
+
+fn mask(field: Bitfield, bpp: u32, required: bool) -> io::Result<u32> {
+    if field.length == 0 {
+        return if required { Err(invalid("framebuffer RGB channel is empty")) } else { Ok(0) };
+    }
+    if field.msb_right != 0 || field.length > 16 || field.offset >= bpp
+        || field.length > bpp - field.offset {
+        return Err(invalid("unsupported framebuffer channel bitfield"));
+    }
+    Ok(((1u32 << field.length) - 1) << field.offset)
+}
+
+impl Layout {
+    pub fn validate(var: &VarInfo, fix: &FixInfo) -> io::Result<Self> {
+        if !(160..=4096).contains(&var.xres) || !(160..=4096).contains(&var.yres)
+            || fix.kind != 0 || fix.visual != 2 || var.grayscale != 0 || var.nonstd != 0
+            || !matches!(var.bits_per_pixel, 16 | 24 | 32) || var.vmode & 256 != 0 {
+            return Err(invalid("expected a bounded packed truecolor fbdev mode without wrap/nonstandard formats"));
+        }
+        let right = var.xoffset.checked_add(var.xres).ok_or_else(|| invalid("framebuffer x overflow"))?;
+        let bottom = var.yoffset.checked_add(var.yres).ok_or_else(|| invalid("framebuffer y overflow"))?;
+        if right > var.xres_virtual || bottom > var.yres_virtual {
+            return Err(invalid("visible framebuffer extends outside virtual geometry"));
+        }
+        let bytes_per_pixel = var.bits_per_pixel as usize / 8;
+        let stride = fix.line_length as usize;
+        let row_extent = (right as usize).checked_mul(bytes_per_pixel)
+            .ok_or_else(|| invalid("framebuffer visible row overflow"))?;
+        if stride < row_extent || stride > 256 * 1024 {
+            return Err(invalid("framebuffer stride does not contain its visible row"));
+        }
+        let mapped_len = stride.checked_mul(bottom as usize).ok_or_else(|| invalid("framebuffer mapping overflow"))?;
+        if mapped_len == 0 || mapped_len > fix.smem_len as usize || mapped_len > MAX_MAPPING {
+            return Err(invalid("visible framebuffer exceeds advertised video memory"));
+        }
+        let fields = [(var.red, true), (var.green, true), (var.blue, true), (var.transp, false)];
+        let mut used = 0;
+        for (field, required) in fields {
+            let bits = mask(field, var.bits_per_pixel, required)?;
+            if used & bits != 0 { return Err(invalid("overlapping framebuffer color channels")); }
+            used |= bits;
+        }
+        Ok(Self { width: var.xres as usize, height: var.yres as usize, stride, bytes_per_pixel,
+            xoffset: var.xoffset as usize, yoffset: var.yoffset as usize, mapped_len,
+            red: var.red, green: var.green, blue: var.blue, alpha: var.transp })
+    }
+
+    fn pack(&self, rgb: u32) -> u32 {
+        let channel = |value: u32, field: Bitfield| {
+            if field.length == 0 { return 0; }
+            let maximum = (1u32 << field.length) - 1;
+            ((value * maximum + 127) / 255) << field.offset
+        };
+        channel((rgb >> 16) & 255, self.red) | channel((rgb >> 8) & 255, self.green)
+            | channel(rgb & 255, self.blue) | channel(255, self.alpha)
+    }
+
+    pub fn copy_rgb(&self, target: &mut [u8], source: &[u8], rotation: Rotation) -> io::Result<()> {
+        let (width, height) = rotation.logical_size(self.width, self.height);
+        if target.len() < self.mapped_len || source.len() != width * height * 4 {
+            return Err(invalid("renderer buffer length differs from validated framebuffer geometry"));
+        }
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y * width + x) * 4;
+                let rgb = u32::from_le_bytes(source[at..at + 4].try_into().unwrap());
+                let (px, py) = rotation.to_physical(x, y, self.width, self.height);
+                let destination = (py + self.yoffset) * self.stride
+                    + (px + self.xoffset) * self.bytes_per_pixel;
+                target[destination..destination + self.bytes_per_pixel]
+                    .copy_from_slice(&self.pack(rgb).to_le_bytes()[..self.bytes_per_pixel]);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Framebuffer {
+    file: File,
+    mapped: NonNull<u8>,
+    pub layout: Layout,
+    var: VarInfo,
+    pub path: &'static str,
+    pub id: String,
+    pub rotation: Rotation,
+}
+
+impl Framebuffer {
+    pub fn open(rotation: Rotation) -> io::Result<Self> {
+        let mut opened = None;
+        for path in ["/dev/fb0", "/dev/graphics/fb0"] {
+            match OpenOptions::new().read(true).write(true).open(path) {
+                Ok(file) => { opened = Some((path, file)); break; }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let (path, file) = opened.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no fb0 device node"))?;
+        if !file.metadata()?.file_type().is_char_device() { return Err(invalid("fb0 is not a character device")); }
+        let mut var = VarInfo::default();
+        let mut fix = FixInfo::default();
+        if unsafe { ioctl(file.as_raw_fd(), FBIOGET_VSCREENINFO, &mut var) } < 0
+            || unsafe { ioctl(file.as_raw_fd(), FBIOGET_FSCREENINFO, &mut fix) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let layout = Layout::validate(&var, &fix)?;
+        // MSM MDSS may allocate ION backing in mmap even when smem_start is 0.
+        // Only advertised lengths and geometry determine this mapping.
+        let address = unsafe { mmap(std::ptr::null_mut(), layout.mapped_len, 2, 1, file.as_raw_fd(), 0) };
+        if address as isize == -1 { return Err(io::Error::last_os_error()); }
+        let mapped = match NonNull::new(address.cast()) {
+            Some(value) => value,
+            None => { unsafe { munmap(address, layout.mapped_len); } return Err(invalid("zero framebuffer mapping")); }
+        };
+        let mut framebuffer = Self { file, mapped, layout, var, path,
+            id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation };
+        framebuffer.unblank()?;
+        // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
+        // the current scanout; FBIOPAN_DISPLAY in this MDSS driver waits for its
+        // queued display commit to finish.
+        framebuffer.var.activate = 0;
+        Ok(framebuffer)
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.rotation.logical_size(self.layout.width, self.layout.height)
+    }
+
+    pub fn file_clone(&self) -> io::Result<File> { self.file.try_clone() }
+
+    pub fn unblank(&mut self) -> io::Result<()> {
+        if unsafe { ioctl(self.file.as_raw_fd(), FBIOBLANK, 0 as c_ulong) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
+        let target = unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.layout.mapped_len) };
+        self.layout.copy_rgb(target, pixels, self.rotation)?;
+        fence(Ordering::SeqCst);
+        if unsafe { ioctl(self.file.as_raw_fd(), FBIOPAN_DISPLAY, &mut self.var) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Framebuffer {
+    fn drop(&mut self) { unsafe { munmap(self.mapped.as_ptr().cast(), self.layout.mapped_len); } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (VarInfo, FixInfo) {
+        (VarInfo { xres: 600, yres: 1024, xres_virtual: 600, yres_virtual: 2048,
+            bits_per_pixel: 32, red: Bitfield { offset: 0, length: 8, msb_right: 0 },
+            green: Bitfield { offset: 8, length: 8, msb_right: 0 },
+            blue: Bitfield { offset: 16, length: 8, msb_right: 0 },
+            transp: Bitfield { offset: 24, length: 8, msb_right: 0 }, ..VarInfo::default() },
+         FixInfo { line_length: 2432, smem_len: 2432 * 2048, visual: 2, ..FixInfo::default() })
+    }
+
+    #[test]
+    fn linux_framebuffer_struct_layouts_match_native_abi() {
+        assert_eq!(std::mem::size_of::<VarInfo>(), 160);
+        assert_eq!(std::mem::size_of::<FixInfo>(), if std::mem::size_of::<usize>() == 4 { 68 } else { 80 });
+    }
+
+    #[test]
+    fn measured_stride_rgba_and_nonzero_scanout_offsets_preserve_padding() {
+        let (mut var, fix) = fixture();
+        var.yoffset = 1024;
+        let layout = Layout::validate(&var, &fix).unwrap();
+        let mut target = vec![0xa5; layout.mapped_len];
+        let mut source = vec![0; 600 * 1024 * 4];
+        source[..4].copy_from_slice(&0x00123456u32.to_le_bytes());
+        layout.copy_rgb(&mut target, &source, Rotation::R0).unwrap();
+        assert_eq!(&target[2432 * 1024..2432 * 1024 + 4], &[0x12, 0x34, 0x56, 0xff]);
+        assert!(target[..2432 * 1024].iter().all(|&b| b == 0xa5));
+        assert!(target[2432 * 1024 + 2400..2432 * 1025].iter().all(|&b| b == 0xa5));
+    }
+
+    #[test]
+    fn rgb565_uses_the_reported_channel_widths() {
+        let (mut var, mut fix) = fixture();
+        var.bits_per_pixel = 16;
+        var.red = Bitfield { offset: 11, length: 5, msb_right: 0 };
+        var.green = Bitfield { offset: 5, length: 6, msb_right: 0 };
+        var.blue = Bitfield { offset: 0, length: 5, msb_right: 0 };
+        var.transp = Bitfield::default();
+        fix.line_length = 1200;
+        let layout = Layout::validate(&var, &fix).unwrap();
+        assert_eq!(layout.pack(0xff0000), 0xf800);
+        assert_eq!(layout.pack(0x00ff00), 0x07e0);
+        assert_eq!(layout.pack(0x0000ff), 0x001f);
+    }
+
+    #[test]
+    fn rejects_overlap_out_of_bounds_unknown_visual_and_short_rows() {
+        let (var, fix) = fixture();
+        let mut wrong = var; wrong.green.offset = 0;
+        assert!(Layout::validate(&wrong, &fix).is_err());
+        wrong = var; wrong.yoffset = 2048;
+        assert!(Layout::validate(&wrong, &fix).is_err());
+        let mut bad_fix = fix; bad_fix.visual = 4;
+        assert!(Layout::validate(&var, &bad_fix).is_err());
+        bad_fix = fix; bad_fix.line_length = 2399;
+        assert!(Layout::validate(&var, &bad_fix).is_err());
+        bad_fix = fix; bad_fix.smem_len = 100;
+        assert!(Layout::validate(&var, &bad_fix).is_err());
+        wrong = var; wrong.xoffset = 1 << 30; wrong.xres_virtual = u32::MAX;
+        assert!(Layout::validate(&wrong, &fix).is_err());
+    }
+
+    #[test]
+    fn display_and_touch_rotations_are_inverses_in_all_corners() {
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            let (width, height) = rotation.logical_size(600, 1024);
+            for (x, y) in [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1), (137, 315)] {
+                let (px, py) = rotation.to_physical(x, y, 600, 1024);
+                assert_eq!(rotation.from_physical(px, py, 600, 1024), (x, y));
+            }
+        }
+    }
+}

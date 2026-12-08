@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include "msm8916-pm8916.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/qcom,pmic-mpp.h>
+
+/*
+ * Alcatel 9006W / Pixi2_7_TMO, translated to upstream bindings.
+ * build.py verifies wiring and generates panel/memory/selector data from the
+ * actual captured stock boot image before compiling this file.
+ * GPIO119 (panel power), GPIO113/114 (bias) are deliberately not requested:
+ * their transition sequencing is absent from the available vendor sources.
+ * The first display port depends on the bootloader leaving these rails on.
+ */
+/ {
+	model = "Alcatel 9006W (Diamond Pixi7 mainline port)";
+	compatible = "alcatel,9006w", "qcom,msm8916";
+	chassis-type = "tablet";
+
+	aliases {
+		mmc0 = &sdhc_1;
+		mmc1 = &sdhc_2;
+		serial0 = &blsp_uart2;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		/* Vendor bl-pmic-pwm-frequency is a period in microseconds. */
+		pwms = <&pm8916_pwm 0 33000>;
+		brightness-levels = <0 8 16 24 32 48 64 80 96 128 160 192 224 255>;
+		default-brightness-level = <8>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_pwm_default>;
+	};
+};
+
+&blsp_uart2 {
+	status = "okay";
+};
+
+&blsp_i2c5 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	touchscreen@5d {
+		compatible = "goodix,gt967";
+		reg = <0x5d>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <117 IRQ_TYPE_EDGE_FALLING>;
+		irq-gpios = <&tlmm 117 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		AVDD28-supply = <&pm8916_l17>;
+		/* No VDDIO regulator reference exists in the captured Goodix node. */
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_default>;
+		touchscreen-size-x = <600>;
+		touchscreen-size-y = <1024>;
+	};
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "alcatel,9006w-hx8279a";
+		reg = <0>;
+		vdd-supply = <&pm8916_l17>;
+		vddio-supply = <&pm8916_l6>;
+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+		backlight = <&backlight>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_default>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+	/* Captured vendor board explicitly selects the DSI PHY LDO mode. */
+	qcom,dsi-phy-regulator-ldo-mode;
+};
+
+&pm8916_rpm_regulators {
+	pm8916_l17: l17 {
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+	};
+};
+
+&pm8916_mpps {
+	panel_pwm_default: panel-pwm-state {
+		pins = "mpp4";
+		function = "digital";
+		output-low;
+		power-source = <PM8916_MPP_VPH>;
+		qcom,dtest = <1>;
+	};
+};
+
+&pm8916_pwm {
+	status = "okay";
+};
+
+&pm8916_resin {
+	status = "okay";
+	linux,code = <KEY_VOLUMEDOWN>;
+};
+
+&sdhc_1 {
+	status = "okay";
+};
+
+&sdhc_2 {
+	status = "okay";
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sdc2_default &sdcard_detect_default>;
+	pinctrl-1 = <&sdc2_sleep &sdcard_detect_default>;
+	cd-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+};
+
+&usb {
+	status = "okay";
+	dr_mode = "peripheral";
+};
+
+&pm8916_usbin {
+	status = "okay";
+};
+
+&usb_hs_phy {
+	extcon = <&pm8916_usbin>;
+	/* Generated from captured qcom,hsusb-otg-phy-init-seq. */
+	qcom,init-seq = /bits/ 8 <0x0 0x44>, <0x1 0x62>, <0x2 0x24>, <0x3 0x13>;
+};
+
+/* The mainline modem transport needs matching OEM firmware and userspace. */
+&mpss {
+	status = "okay";
+};
+
+&mba_mem {
+	status = "okay";
+};
+
+&mpss_mem {
+	status = "okay";
+};
+
+&bam_dmux {
+	status = "okay";
+};
+
+&bam_dmux_dma {
+	status = "okay";
+};
+
+&tlmm {
+	touch_default: touch-default-state {
+		interrupt-pins {
+			pins = "gpio117";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	panel_reset_default: panel-reset-default-state {
+		pins = "gpio25";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	sdcard_detect_default: sdcard-detect-default-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
+
+#include "msm8916-alcatel-pixi7-captured.dtsi"

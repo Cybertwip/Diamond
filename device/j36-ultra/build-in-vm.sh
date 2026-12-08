@@ -20,9 +20,11 @@ WORK="${J36_WORK_DIR:-$HOME/j36-ultra-work}"
 # outside it. They used to be rsynced into the VM from a PowerEngine tree on the
 # host, which made a MixOS build depend on a sibling repository being present.
 DRIVERS="${J36_DRIVERS_DIR:-$ROOT/device/j36-ultra/mvii-board}"
-KERNEL_URL="${J36_KERNEL_URL:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
-KERNEL_BRANCH="${J36_KERNEL_BRANCH:-linux-6.12.y}"
-KERNEL_SRC="$WORK/linux"
+# Both boards resolve source through device/common/kernel_source.py. Its moving
+# stable-branch defaults apply unless the shared or legacy override is explicit.
+KERNEL_URL="${DIAMOND_KERNEL_URL:-${J36_KERNEL_URL:-}}"
+KERNEL_BRANCH="${DIAMOND_KERNEL_BRANCH:-${J36_KERNEL_BRANCH:-}}"
+KERNEL_SRC="${DIAMOND_KERNEL_SOURCE:-}"
 KERNEL_OUT="$WORK/kernel-build"
 MODULE_SRC="$WORK/module-src"
 DTB_OUT="$WORK/dtb"
@@ -55,13 +57,28 @@ JOBS="${J36_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 mkdir -p "$WORK" "$ARTIFACTS"
 
-if [[ ! -f "$WORK/.deps-installed" ]] || ! command -v modinfo >/dev/null || ! command -v mke2fs >/dev/null || ! command -v mkfs.fat >/dev/null || ! command -v zstd >/dev/null || ! command -v cmake >/dev/null || ! command -v arm-linux-gnueabihf-g++ >/dev/null; then
-    log "Installing the one-time ARMv7 kernel build dependencies"
-    sudo apt-get update
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        bc bison build-essential ccache cpio device-tree-compiler \
-        flex cmake gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf git gzip libelf-dev libssl-dev \
-        python3 rsync xz-utils zstd lz4 kmod e2fsprogs dosfstools
+required_tools=(git python3 make gcc bc bison flex dtc fdtget readelf rsync gzip
+                arm-linux-gnueabihf-gcc arm-linux-gnueabihf-ld arm-linux-gnueabihf-objcopy)
+dependency_packages=(bc bison build-essential ccache device-tree-compiler flex
+                     gcc-arm-linux-gnueabihf git gzip libelf-dev libssl-dev python3 rsync)
+if [[ "${1:-}" != --kernel-only ]]; then
+    required_tools+=(arm-linux-gnueabihf-g++ modinfo mke2fs e2fsck mkfs.fat zstd cmake cpio xz lz4)
+    dependency_packages+=(g++-arm-linux-gnueabihf kmod e2fsprogs dosfstools zstd cmake cpio xz-utils lz4)
+fi
+missing_tools=()
+for tool in "${required_tools[@]}"; do
+    command -v "$tool" >/dev/null || missing_tools+=("$tool")
+done
+if (( ${#missing_tools[@]} )); then
+    command -v apt-get >/dev/null || die "Missing build tools: ${missing_tools[*]}. Install them before rebuilding."
+    privilege=()
+    if (( EUID != 0 )); then
+        command -v sudo >/dev/null || die "Missing build tools: ${missing_tools[*]}; sudo is unavailable. Install the matching dependencies, then retry."
+        privilege=(sudo)
+    fi
+    log "Installing missing ARMv7 build tools: ${missing_tools[*]}"
+    "${privilege[@]}" apt-get update
+    "${privilege[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${dependency_packages[@]}"
     touch "$WORK/.deps-installed"
 fi
 
@@ -83,13 +100,27 @@ log "Regenerating the J36 DTB from the vendored MVII board sources"
 J36_DRIVERS_DIR="$DRIVERS" J36_DTB_OUT_DIR="$DTB_OUT" \
     "$ROOT/build-j36-ultra-dtb.sh"
 
-if [[ ! -d "$KERNEL_SRC/.git" ]]; then
-    log "Cloning Linux $KERNEL_BRANCH once; later runs reuse this checkout"
-    git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_URL" "$KERNEL_SRC"
-elif [[ "${J36_UPDATE_KERNEL:-0}" == 1 ]]; then
-    log "Updating the persistent Linux checkout"
-    git -C "$KERNEL_SRC" fetch --depth=1 origin "$KERNEL_BRANCH"
-    git -C "$KERNEL_SRC" reset --hard FETCH_HEAD
+if [[ -n "$KERNEL_SRC" ]]; then
+    [[ -f "$KERNEL_SRC/Makefile" ]] \
+        || die "resolved kernel source has no Makefile: $KERNEL_SRC"
+    [[ "$(git -C "$KERNEL_SRC" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] \
+        || die "resolved kernel source must be an upstream Git worktree: $KERNEL_SRC"
+    KERNEL_BRANCH="${KERNEL_BRANCH:-the selected upstream revision}"
+    log "Using the shared pipeline's resolved J36 kernel tree: $KERNEL_SRC"
+else
+    log "Resolving the shared Linux branch in an isolated J36 kernel tree"
+    kernel_source_args=(--cache "${DIAMOND_KERNEL_CACHE:-$HOME/diamond-work/kernel-cache}"
+                        --work-source "$WORK/kernel-sources")
+    [[ -z "$KERNEL_URL" ]] || kernel_source_args+=(--url "$KERNEL_URL")
+    [[ -z "$KERNEL_BRANCH" ]] || kernel_source_args+=(--branch "$KERNEL_BRANCH")
+    if [[ "${DIAMOND_UPDATE_KERNEL:-${J36_UPDATE_KERNEL:-0}}" == 1 ]]; then
+        kernel_source_args+=(--update)
+    fi
+    python3 "$ROOT/device/common/kernel_source.py" "${kernel_source_args[@]}" \
+        > "$WORK/kernel-source.json.new"
+    mv "$WORK/kernel-source.json.new" "$WORK/kernel-source.json"
+    KERNEL_SRC="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_directory"])' "$WORK/kernel-source.json")"
+    KERNEL_BRANCH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$WORK/kernel-source.json")"
 fi
 
 # ── The four changes this build makes to the kernel itself ────────────────────
@@ -156,18 +187,13 @@ fi
 # does anything without the other, so they move together.
 #
 # Applied idempotently rather than from a stamp file, because this checkout
-# persists across runs and a stamp can outlive the tree it describes -- a
-# J36_UPDATE_KERNEL reset above throws the patch away and would leave the stamp
+# persists across runs and a stamp can outlive the tree it describes --
+# selecting another upstream revision creates a fresh tree but could leave a stamp
 # claiming otherwise.  `apply --reverse --check' succeeds only when the change is
 # already present, so the tree is asked instead of a bookkeeping file.
 #
-# The same persistence is why there is a revert-and-retry below.  A patch that is
-# EDITED during bring-up -- 0003 has now been rewritten twice -- leaves a tree
-# holding the previous version, which the new one neither reverse-applies to nor
-# applies over, and the build would stop dead on a checkout the developer has no
-# reason to suspect.  So the files the patch touches are checked back out and it
-# is tried once more. Keep the files touched by these patches disjoint so
-# restoring one patch's files cannot undo another's.
+# A conflict can also contain developer changes. Preserve the tree and stop;
+# refreshing a patch or selecting a new board source container is explicit.
 apply_kernel_patch() {
     local patch="$ROOT/device/j36-ultra/linux/$1" what="$2"
     [[ -f "$patch" ]] || die "missing kernel patch: $patch"
@@ -178,14 +204,7 @@ apply_kernel_patch() {
     fi
 
     if ! git -C "$KERNEL_SRC" apply --check "$patch" 2>/dev/null; then
-        local files=()
-        mapfile -t files < <(sed -n 's|^+++ b/||p' "$patch")
-        [[ ${#files[@]} -gt 0 ]] || die "$1 has no +++ b/ lines: it is not a patch"
-        log "Restoring ${files[*]} to make room for a revised $what patch"
-        git -C "$KERNEL_SRC" checkout -- "${files[@]}" 2>/dev/null \
-            || die "cannot restore ${files[*]} in $KERNEL_SRC"
-        git -C "$KERNEL_SRC" apply --check "$patch" 2>/dev/null \
-            || die "$1 neither applies to nor is applied in $KERNEL_SRC; refresh it against $KERNEL_BRANCH"
+        die "$1 neither applies to nor is applied in $KERNEL_SRC; existing changes were preserved. Refresh the patch against $KERNEL_BRANCH or select a new board work directory."
     fi
 
     log "Applying the $what patch"
@@ -1058,6 +1077,10 @@ config_y BACKLIGHT_CLASS_DEVICE
 config_y WIRELESS
 config_m CFG80211
 config_m RFKILL
+# multi_v7_defconfig enables this core independently of the WLAN driver menu;
+# hiding that menu alone leaves its inherited =m selected. The board's CONSYS
+# driver needs cfg80211, not the softmac core.
+config_n MAC80211
 # The regulatory domain this driver uses is a custom one compiled into the
 # module -- 2.4 GHz at 20 dBm, the intersection of every domain it hands the
 # firmware itself -- so no regulatory.db is loaded and none needs signing. This

@@ -202,9 +202,9 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 
 func printStatus(output io.Writer, files fs.FS) error {
 	p := statusPrinter{out: output, files: files}
-	p.printf("Diamond Alcatel 9006W target status v2 (r7; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
+	p.printf("Diamond Alcatel 9006W target status v3 (r9; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
 	p.printf("Read-only procfs/sysfs snapshot; device nodes are not opened.\n")
-	p.section("Kernel and device tree", "proc/version", "proc/uptime", "proc/cmdline", "proc/meminfo",
+	p.section("Kernel and device tree", "proc/version", kernelReleasePath, "proc/uptime", "proc/cmdline", "proc/meminfo",
 		"sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible",
 		"proc/device-tree/model", "proc/device-tree/compatible")
 	p.section("Legacy SoC identity", "sys/devices/soc0/soc_id", "sys/bus/soc/devices/soc0/soc_id", "proc/cpuinfo")
@@ -214,6 +214,14 @@ func printStatus(output io.Writer, files fs.FS) error {
 			p.printf("  EDL identity check: %s\n", strconv.QuoteToASCII(err.Error()))
 		} else {
 			p.printf("  EDL identity check: %s\n", evidence)
+		}
+	}
+	if p.err == nil {
+		handler, err := identifyEDLHandler(files)
+		if err != nil {
+			p.printf("  EDL kernel handler: %s\n", strconv.QuoteToASCII(err.Error()))
+		} else {
+			p.printf("  EDL kernel handler: %s\n", handler)
 		}
 	}
 	p.section("Legacy Android USB gadget", "sys/class/android_usb/android0/state",

@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2021"
 license = "MPL-2.0 OR GPL-2.0-or-later"
 
+[features]
+default = []
+# Reuses Diamond's renderer and home artwork with an isolated Qualcomm board
+# entry point. J36 hardware/service initialization is not run in this build.
+alcatel-9006w = []
+
 [profile.release]
 opt-level = 3
 lto = true

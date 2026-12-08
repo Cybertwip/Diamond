@@ -95,6 +95,17 @@ class RuntimePackagingTests(unittest.TestCase):
         self.assertEqual(self.helper.stat().st_mode & 0o777, 0o644)
         self.assertEqual(entries["dev/console"][1], stat.S_IFCHR | 0o600)
 
+    def test_mainline_profile_packages_configfs_adapter_and_explicit_dispatch(self):
+        result = subprocess.run(self.command() + ["--usb-stack", "configfs"], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = unpack_newc(gzip.decompress(self.output.read_bytes()))
+        self.assertEqual(entries["etc/mixos-usb-stack"][0], b"configfs\n")
+        self.assertEqual(entries["sbin/mixos-usb-console-mainline"],
+                         ((ROOT / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755))
+        self.assertIn("sbin/mixos-usb-console", entries)
+        self.assertIn(b"/etc/mixos-usb-stack", entries["init"][0])
+        self.assertIn(b"mixos_usb_helper=/sbin/mixos-usb-console-mainline", entries["init"][0])
+
     def test_wrong_helper_architecture_fails_without_output(self):
         self.helper.write_bytes(elf("arm64"))
         result = subprocess.run(self.command(), text=True, capture_output=True)
@@ -135,6 +146,38 @@ class RuntimePackagingTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("aliases an input", result.stderr)
                 self.assertEqual(self.helper.read_bytes(), original)
+
+    def test_diamond_archive_contains_real_dashboard_supervisor_and_font_notices(self):
+        dashboard = self.path / "dashboard"
+        dashboard.write_bytes(elf() + b"compiled-dashboard-marker")
+        result = subprocess.run(self.command() + ["--dashboard", str(dashboard)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = unpack_newc(gzip.decompress(self.output.read_bytes()))
+        self.assertEqual(entries["opt/mixos/bin/dashboard"], (dashboard.read_bytes(), stat.S_IFREG | 0o755))
+        self.assertEqual(entries["sbin/mixos-diamond-session"], ((ROOT / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755))
+        self.assertIn(b"/sbin/mixos-diamond-session", entries["init"][0])
+        self.assertIn("sbin/mixos-usb-console", entries)
+        self.assertIn("usr/share/licenses/diamond/LICENSE_DEJAVU", entries)
+        self.assertIn("usr/share/licenses/diamond/LICENSE_UNIFONT", entries)
+        self.assertNotIn("sbin/mixos-j36-init", entries)
+
+    def test_diamond_requires_matching_static_arm_and_recovery_helper(self):
+        dashboard = self.path / "dashboard"
+        for binary in (elf("arm64"), elf(interp=True)):
+            dashboard.write_bytes(binary)
+            with self.assertRaises(ValueError):
+                packager.archive_entries(self.busybox, None, None, self.helper, dashboard)
+        dashboard.write_bytes(elf())
+        with self.assertRaisesRegex(ValueError, "requires the matching mixos-target helper"):
+            packager.archive_entries(self.busybox, None, None, None, dashboard)
+
+    def test_diamond_output_alias_does_not_overwrite_the_executable(self):
+        dashboard = self.path / "dashboard"
+        original = elf() + b"dashboard-input"
+        dashboard.write_bytes(original)
+        result = subprocess.run(self.command(output=dashboard) + ["--dashboard", str(dashboard)], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(dashboard.read_bytes(), original)
 
 
 if __name__ == "__main__":

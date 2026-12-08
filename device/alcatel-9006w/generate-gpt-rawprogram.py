@@ -15,7 +15,7 @@ from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-DEFAULT_IMAGE = REPO / "build/package/alcatel-9006w/boot.img"
+DEFAULT_IMAGE = REPO / "build/package/alcatel-pixi7/boot.img"
 
 
 def make_rawprogram(capture_path: Path, image: Path, output: Path,
@@ -87,7 +87,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", type=Path, default=REPO / "firmware/alcatel-9006w/capture.json")
     parser.add_argument("--image", type=Path, default=DEFAULT_IMAGE)
-    parser.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-9006w/rawprogram0.xml")
+    parser.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-pixi7/rawprogram0.xml")
     args = parser.parse_args()
     try:
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")

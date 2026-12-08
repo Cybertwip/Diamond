@@ -145,7 +145,10 @@ func TestExplicitRebootCallsInjectedFunctionOnceAndPreservesError(t *testing.T) 
 	for _, source := range []string{"sys/firmware/devicetree/base/compatible", "proc/device-tree/compatible"} {
 		for _, command := range []string{"edl", "reboot-edl"} {
 			t.Run(command+"/"+source, func(t *testing.T) {
-				files := fstest.MapFS{source: {Data: []byte("qcom,msm8916-mtp\x00qcom,msm8916\x00qcom,mtp\x00")}}
+				files := fstest.MapFS{
+					source:            {Data: []byte("qcom,msm8916-mtp\x00qcom,msm8916\x00qcom,mtp\x00")},
+					kernelReleasePath: {Data: []byte(stockEDLRelease + "\n")},
+				}
 				failure := errors.New("kernel denied restart")
 				called := 0
 				var output bytes.Buffer
@@ -170,6 +173,7 @@ func TestBothEDLCommandsUseLegacyKernelIdentity(t *testing.T) {
 			files := fstest.MapFS{
 				"sys/devices/soc0/soc_id": {Data: []byte("206\n")},
 				"proc/cpuinfo":            {Data: []byte("Processor\t: ARMv7 Processor rev 0 (v7l)\nHardware\t: Qualcomm Technologies, Inc MSM8916\nRevision\t: 0000\n")},
+				kernelReleasePath:         {Data: []byte(stockEDLRelease + "\n")},
 			}
 			failure := errors.New("injected restart failure")
 			called := 0

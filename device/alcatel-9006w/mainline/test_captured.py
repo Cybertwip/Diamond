@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Protocol translation checks; optional integration against a real capture."""
+from __future__ import annotations
+
+import os
+import importlib.util
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from captured import dcs_commands, generate, qcdt_image, stock_tree
+
+build_spec = importlib.util.spec_from_file_location("diamond_mainline_build", Path(__file__).with_name("build.py"))
+kernel_build = importlib.util.module_from_spec(build_spec)
+build_spec.loader.exec_module(kernel_build)
+install_source = kernel_build.install_source
+kernel_memory_span = kernel_build.kernel_memory_span
+
+
+def packet(kind=0x15, last=1, channel=0, ack=0, delay=0, payload=b"\xb0\x03"):
+    return struct.pack(">5BH", kind, last, channel, ack, delay, len(payload)) + payload
+
+
+class Commands(unittest.TestCase):
+    def test_parameter_write_is_preserved(self):
+        self.assertEqual(dcs_commands(packet(delay=20)), [
+            {"packet_type": 0x15, "bytes": [0xb0, 3], "delay_ms": 20}])
+
+    def test_no_parameter_write_drops_only_padding(self):
+        self.assertEqual(dcs_commands(packet(kind=5, payload=b"\x11\0", delay=150)), [
+            {"packet_type": 5, "bytes": [0x11], "delay_ms": 150}])
+
+    def test_packet_boundaries_are_retained(self):
+        self.assertEqual(len(dcs_commands(packet() + packet(kind=5, payload=b"\x29\0"))), 2)
+
+    def test_unsupported_packet_types_are_rejected(self):
+        for kind in (0, 0x06, 0x29, 0x39):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                dcs_commands(packet(kind=kind))
+
+    def test_channel_or_readback_is_not_guessed(self):
+        for options in ({"channel": 1}, {"ack": 1}, {"last": 2}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                dcs_commands(packet(**options))
+
+    def test_truncation_is_rejected(self):
+        source = packet()
+        for length in range(len(source)):
+            with self.subTest(length=length), self.assertRaises(ValueError):
+                dcs_commands(source[:length])
+
+    def test_parameter_lengths_are_bounded(self):
+        for payload in (b"", b"\x11", b"\xb0\x03\x04"):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                dcs_commands(packet(payload=payload))
+
+    def test_nonzero_padding_is_rejected(self):
+        with self.assertRaises(ValueError):
+            dcs_commands(packet(kind=5, payload=b"\x11\x01"))
+
+
+class ManagedOverlay(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        for name in ("drivers/gpu/drm/panel/Kconfig", "drivers/gpu/drm/panel/Makefile", "arch/arm/boot/dts/qcom/Makefile"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# upstream content\n")
+
+    def test_idempotent_install(self):
+        first = install_source(self.root, "/* header1 */\n", "/* dt1 */\n")
+        receipt = (self.root / ".diamond-pixi7-managed.json").read_bytes()
+        self.assertEqual(first, install_source(self.root, "/* header1 */\n", "/* dt1 */\n"))
+        self.assertEqual(receipt, (self.root / ".diamond-pixi7-managed.json").read_bytes())
+
+    def test_managed_update_is_allowed(self):
+        install_source(self.root, "/* header1 */\n", "/* dt1 */\n")
+        install_source(self.root, "/* header2 */\n", "/* dt2 */\n")
+        self.assertEqual((self.root / "drivers/gpu/drm/panel/panel-diamond-hx8279a-data.h").read_text(), "/* header2 */\n")
+
+    def test_user_source_edit_is_preserved_before_any_write(self):
+        install_source(self.root, "/* header1 */\n", "/* dt1 */\n")
+        source = self.root / "drivers/gpu/drm/panel/panel-diamond-hx8279a.c"
+        source.write_text(source.read_text() + "/* user edit */\n")
+        receipt = (self.root / ".diamond-pixi7-managed.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "preserved user file"):
+            install_source(self.root, "/* header2 */\n", "/* dt2 */\n")
+        self.assertTrue(source.read_text().endswith("/* user edit */\n"))
+        self.assertEqual((self.root / "drivers/gpu/drm/panel/panel-diamond-hx8279a-data.h").read_text(), "/* header1 */\n")
+        self.assertEqual(receipt, (self.root / ".diamond-pixi7-managed.json").read_bytes())
+
+    def test_unowned_source_is_never_replaced(self):
+        source = self.root / "drivers/gpu/drm/panel/panel-diamond-hx8279a.c"
+        source.write_text("unowned source\n")
+        with self.assertRaisesRegex(ValueError, "preserved user file"):
+            install_source(self.root, "header\n", "dt\n")
+        self.assertEqual(source.read_text(), "unowned source\n")
+        self.assertFalse((self.root / "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dts").exists())
+
+    def test_upstream_additions_preserve_surrounding_edits(self):
+        install_source(self.root, "header\n", "dt\n")
+        config = self.root / "drivers/gpu/drm/panel/Kconfig"
+        config.write_text("# user comment\n" + config.read_text())
+        install_source(self.root, "header\n", "dt\n")
+        self.assertTrue(config.read_text().startswith("# user comment\n"))
+
+    def test_conflicting_integration_is_preserved(self):
+        config = self.root / "drivers/gpu/drm/panel/Kconfig"
+        config.write_text("config DRM_PANEL_DIAMOND_HX8279A\n\tbool \"User implementation\"\n")
+        with self.assertRaisesRegex(ValueError, "conflicting Diamond integration"):
+            install_source(self.root, "header\n", "dt\n")
+        self.assertIn("User implementation", config.read_text())
+        self.assertFalse((self.root / "drivers/gpu/drm/panel/panel-diamond-hx8279a.c").exists())
+
+
+class KernelMemory(unittest.TestCase):
+    def setUp(self):
+        self.symbols = {"_text": 0xc0008000, "_end": 0xc081eba0}
+        self.addresses = {"kernel_address": 0x80008000, "ramdisk_address": 0x81000000}
+
+    def test_memory_span_includes_end_of_bss(self):
+        report = kernel_memory_span(self.symbols, self.addresses)
+        self.assertEqual(report["memory_size_bytes"], 0x816ba0)
+        self.assertEqual(report["physical_end"], 0x8081eba0)
+        self.assertEqual(report["physical_start"], self.addresses["kernel_address"])
+        self.assertEqual(report["source"], "vmlinux-symbols")
+
+    def test_touching_ramdisk_boundary_is_allowed(self):
+        self.symbols["_end"] = self.symbols["_text"] + 0xff8000
+        self.assertEqual(kernel_memory_span(self.symbols, self.addresses)["physical_end"], 0x81000000)
+
+    def test_one_byte_ramdisk_overlap_is_rejected(self):
+        self.symbols["_end"] = self.symbols["_text"] + 0xff8001
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            kernel_memory_span(self.symbols, self.addresses)
+
+    def test_same_start_is_an_overlap(self):
+        self.addresses["ramdisk_address"] = self.addresses["kernel_address"]
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            kernel_memory_span(self.symbols, self.addresses)
+
+    def test_lower_ramdisk_start_requires_final_packager_check(self):
+        self.addresses["ramdisk_address"] = 0x80000000
+        report = kernel_memory_span(self.symbols, self.addresses)
+        self.assertEqual(report["ramdisk_address"], 0x80000000)
+
+    def test_missing_or_invalid_addresses_are_rejected(self):
+        for name in ("_text", "_end", "kernel_address", "ramdisk_address"):
+            for value in (None, 0, -1, 0x100000000, True, "0xc0008000"):
+                with self.subTest(name=name, value=value), self.assertRaisesRegex(ValueError, "bounded ARM32 address"):
+                    symbols = dict(self.symbols)
+                    addresses = dict(self.addresses)
+                    (symbols if name.startswith("_") else addresses)[name] = value
+                    kernel_memory_span(symbols, addresses)
+
+    def test_empty_reversed_and_excessive_spans_are_rejected(self):
+        for delta in (0, -1, 256 * 1024 * 1024 + 1):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "span"):
+                kernel_memory_span({"_text": 0xc0008000, "_end": 0xc0008000 + delta}, self.addresses)
+
+    def test_physical_address_wrap_is_rejected(self):
+        self.addresses["kernel_address"] = 0xfff00000
+        with self.assertRaisesRegex(ValueError, "physical address space"):
+            kernel_memory_span(self.symbols, self.addresses)
+
+
+@unittest.skipUnless(os.environ.get("ALCATEL_TEST_STOCK_BOOT"), "set ALCATEL_TEST_STOCK_BOOT for captured-device checks")
+class RealCapture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stock = Path(os.environ["ALCATEL_TEST_STOCK_BOOT"]).read_bytes()
+
+    def test_preferred_panel_uses_captured_commands(self):
+        header, dtsi, report, _, entries = generate(self.stock)
+        self.assertEqual(report["panel_variant"], "hx8279a")
+        self.assertEqual(report["panel_command_counts"], {"on": 11, "off": 2})
+        self.assertEqual(report["panel_pixel_clock_hz"], 48153600)
+        self.assertEqual(len(entries), 4)
+        self.assertIn(".clock = 48154", header)
+        self.assertIn("0x5500000", dtsi)
+        self.assertEqual(report["unmanaged_panel_power_bias_pins"], [119, 113, 114])
+
+    def test_boe_is_a_separate_captured_sequence(self):
+        header, _, report, _, _ = generate(self.stock, "txd-boe")
+        self.assertEqual(report["panel_command_counts"]["on"], 211)
+        self.assertIn("TXD BOE", header)
+        self.assertFalse(report["live_bootloader_panel_selection_verified"])
+
+    def test_unknown_variant_is_rejected(self):
+        with self.assertRaises(ValueError):
+            generate(self.stock, "unrelated-panel")
+
+    def test_legacy_dtb_cannot_masquerade_as_mainline(self):
+        meta, _, entries = stock_tree(self.stock)
+        with self.assertRaises(ValueError):
+            qcdt_image(entries[0]["dtb"], meta["page_size"], entries)
+
+    @unittest.skipUnless(os.environ.get("ALCATEL_TEST_MAINLINE_DTB"), "set ALCATEL_TEST_MAINLINE_DTB for compiled-DT check")
+    def test_compiled_mainline_selectors_survive_wrapping(self):
+        meta, _, entries = stock_tree(self.stock)
+        blob = Path(os.environ["ALCATEL_TEST_MAINLINE_DTB"]).read_bytes()
+        image = qcdt_image(blob, meta["page_size"], entries)
+        self.assertEqual(image[:12], b"QCDT" + struct.pack("<II", 3, 4))
+        selectors = [struct.unpack_from("<10I", image, 12 + index * 40)[:8] for index in range(4)]
+        self.assertEqual(selectors, sorted(entry["ids"] for entry in entries))
+
+
+if __name__ == "__main__":
+    unittest.main()

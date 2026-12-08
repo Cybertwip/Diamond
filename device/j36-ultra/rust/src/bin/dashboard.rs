@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-#![deny(warnings)]
+#![cfg_attr(not(feature = "alcatel-9006w"), deny(warnings))]
+// The Qualcomm entry point reuses rendering primitives and artwork from this
+// file, while the J36-only service implementations remain unreachable.
+#![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
 #[path = "../wifi.rs"]
 mod wifi;
 #[cfg(target_os="linux")]
@@ -2226,6 +2229,16 @@ impl PairPrompt {
 #[path = "../media_stream.rs"]
 mod media_stream;
 
+#[cfg(feature = "alcatel-9006w")]
+#[path = "../../../../alcatel-9006w/diamond-ui/ui.rs"]
+mod alcatel_dashboard;
+
+#[cfg(feature = "alcatel-9006w")]
+fn main() -> io::Result<()> {
+    alcatel_dashboard::run()
+}
+
+#[cfg(not(feature = "alcatel-9006w"))]
 fn main() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--run-library-game")) {

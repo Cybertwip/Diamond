@@ -24,10 +24,11 @@ fail() { log "$*"; return 1; }
 case "${1:-}" in
     '') ;;
     --configure-only) mode=configure ;;
-    *) printf 'Usage: %s [--configure-only]\n' "$0" >&2; exit 2 ;;
+    --serve-only) mode=serve-only ;;
+    *) printf 'Usage: %s [--configure-only|--serve-only]\n' "$0" >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
-    printf 'Usage: %s [--configure-only]\n' "$0" >&2
+    printf 'Usage: %s [--configure-only|--serve-only]\n' "$0" >&2
     exit 2
 fi
 case "${MIXOS_USB_CONSOLE:-on}" in
@@ -116,7 +117,20 @@ ensure_tty_node() {
     [ -c "$TTY" ]
 }
 
-configure || exit 1
+if [ "$mode" = serve-only ]; then
+    # The mainline adapter has already bound its configfs ACM function. This
+    # explicit entry point shares only tty setup/supervision, never Android
+    # USB configuration. Keep it restricted to the live MSM8916 device tree;
+    # it is not a way to override the target helper's independent EDL checks.
+    compatible="$SYSFS/firmware/devicetree/base/compatible"
+    if [ ! -f "$compatible" ] ||
+       ! "$BUSYBOX" tr '\000' '\n' <"$compatible" | "$BUSYBOX" grep -qx 'qcom,msm8916'; then
+        fail 'Mainline console requires the live device-tree token qcom,msm8916.'
+        exit 1
+    fi
+else
+    configure || exit 1
+fi
 if [ "$mode" = configure ]; then exit 0; fi
 
 attempt=0
@@ -148,11 +162,15 @@ serve_tty() {
             return 1
         fi
         (
-            printf '\nDiamond 9006W USB diagnostic console (r7)\n'
+            printf '\nDiamond 9006W USB diagnostic console (r8)\n'
             printf 'Starting BusyBox shell. Internal filesystems remain unmounted.\n'
             printf 'Logs: /run/diagnostics/boot.log and /run/diagnostics/dmesg.log\n'
             printf 'Status: /sbin/mixos-target status\n'
             printf 'Return to Qualcomm EDL: /sbin/mixos-target edl\n\n'
+            if [ -x /opt/mixos/bin/dashboard ]; then
+                printf 'Diamond UI log: /run/diagnostics/diamond.log\n'
+                printf 'UI commit marker: /run/mixos-ui-ready\n\n'
+            fi
             # Attach the known tty directly. cttyhack searches the kernel's
             # active console and may select an unrelated UART or virtual tty.
             # Keep the first output small; request bulk logs from the shell.

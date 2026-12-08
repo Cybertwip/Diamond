@@ -1,0 +1,112 @@
+diff --git a/drivers/media/platform/msm/camera_v2/sensor/imx214_idol347_otp.h b/drivers/media/platform/msm/camera_v2/sensor/imx214_idol347_otp.h
+index 744042f9..696b5daf 100644
+--- a/drivers/media/platform/msm/camera_v2/sensor/imx214_idol347_otp.h
++++ b/drivers/media/platform/msm/camera_v2/sensor/imx214_idol347_otp.h
+@@ -102,7 +102,7 @@ static int32_t imx214_update_awb_gain(struct msm_sensor_ctrl_t * s_ctrl,uint32_t
+ 
+ #define IMX214_ADDR(x) IMX214OTP_BASE_ADDR + x
+ 
+-static uint32_t imx214_get_otp_af(struct msm_sensor_ctrl_t* s_ctrl)
++static __maybe_unused uint32_t imx214_get_otp_af(struct msm_sensor_ctrl_t* s_ctrl)
+ {
+ 
+     int8_t j = 0;
+@@ -187,7 +187,7 @@ static uint32_t imx214_get_otp_af(struct msm_sensor_ctrl_t* s_ctrl)
+     return af_otp;
+ }
+ 
+-static uint32_t imx214_temperature(struct msm_sensor_ctrl_t* s_ctrl, uint32_t * params)
++static __maybe_unused uint32_t imx214_temperature(struct msm_sensor_ctrl_t* s_ctrl, uint32_t * params)
+ {
+ #define FLAG_SET_TEMPERATURE    (0x01)
+ #define FLAG_ENABLE_TEMPERATURE (0x02)
+@@ -209,7 +209,7 @@ static uint32_t imx214_temperature(struct msm_sensor_ctrl_t* s_ctrl, uint32_t *
+     return ret;
+ }
+ //wenyuan.li@tcl 20150228 bug936683 get framelength from kernel+
+-static uint32_t imx214_framelength(struct msm_sensor_ctrl_t* s_ctrl, uint32_t * params)
++static __maybe_unused uint32_t imx214_framelength(struct msm_sensor_ctrl_t* s_ctrl, uint32_t * params)
+ {
+     int32_t ret = 0;
+         uint8_t framelength_hi,framelength_low;
+diff --git a/drivers/media/platform/msm/camera_v2/sensor/s5k3m2_idol347_otp.h b/drivers/media/platform/msm/camera_v2/sensor/s5k3m2_idol347_otp.h
+index a4a61316..1cb77d22 100644
+--- a/drivers/media/platform/msm/camera_v2/sensor/s5k3m2_idol347_otp.h
++++ b/drivers/media/platform/msm/camera_v2/sensor/s5k3m2_idol347_otp.h
+@@ -232,7 +232,7 @@ static int s5k3m2_update_otp(struct msm_sensor_ctrl_t * s_ctrl)
+ 
+ }
+ 
+-static uint32_t s5k3m2_get_otp_af(struct msm_sensor_ctrl_t* s_ctrl)
++static __maybe_unused uint32_t s5k3m2_get_otp_af(struct msm_sensor_ctrl_t* s_ctrl)
+ {
+     uint32_t af_otp = 0;
+     uint8_t value1, value2;
+@@ -262,7 +262,7 @@ static uint32_t s5k3m2_get_otp_af(struct msm_sensor_ctrl_t* s_ctrl)
+     return af_otp;
+ }
+ 
+-static uint32_t s5k3m2_temperature(struct msm_sensor_ctrl_t* s_ctrl, uint32_t * params)
++static __maybe_unused uint32_t s5k3m2_temperature(struct msm_sensor_ctrl_t* s_ctrl, uint32_t * params)
+ {
+ #define FLAG_SET_TEMPERATURE    (0x01)
+ #define FLAG_ENABLE_TEMPERATURE (0x02)
+diff --git a/sound/soc/codecs/wcd-mbhc-v2.c b/sound/soc/codecs/wcd-mbhc-v2.c
+index 5c19d3e8..94c404cf 100644
+--- a/sound/soc/codecs/wcd-mbhc-v2.c
++++ b/sound/soc/codecs/wcd-mbhc-v2.c
+@@ -1492,9 +1492,11 @@ static int wcd_mbhc_get_button_mask(struct wcd_mbhc *mbhc)
+ 	case 6:
+ 		mask = SND_JACK_BTN_6;
+ 		break;
++#if defined(CONFIG_TCT_8X16_IDOL3) || defined(CONFIG_TCT_8X16_IDOL347)
+ 	case 7:
+ 		mask = SND_JACK_BTN_7;
+ 		break;
++#endif
+ 	default:
+ 		break;
+ 	}
+diff --git a/sound/soc/msm/Makefile b/sound/soc/msm/Makefile
+index cf9a591e..607c45a9 100644
+--- a/sound/soc/msm/Makefile
++++ b/sound/soc/msm/Makefile
+@@ -86,7 +86,7 @@ ifdef CONFIG_TCT_8X16_IDOL347
+ snd-soc-msm8x16-objs := msm8x16_idol347.o msm8939-slimbus.o msm-audio-pinctrl.o
+ obj-$(CONFIG_SND_SOC_MSM8X16) += snd-soc-msm8x16.o
+ else
+-snd-soc-msm8x16-objs := msm8x16.o msm8939-slimbus.o
++snd-soc-msm8x16-objs := msm8x16.o msm8939-slimbus.o msm-audio-pinctrl.o
+ obj-$(CONFIG_SND_SOC_MSM8X16) += snd-soc-msm8x16.o
+ endif
+ endif
+diff --git a/sound/soc/msm/msm8x16.c b/sound/soc/msm/msm8x16.c
+index 55427e3c..79d06aee 100644
+--- a/sound/soc/msm/msm8x16.c
++++ b/sound/soc/msm/msm8x16.c
+@@ -101,7 +101,9 @@ static int msm8x16_enable_extcodec_ext_clk(struct snd_soc_codec *codec,
+ 
+ static int conf_int_codec_mux(struct msm8916_asoc_mach_data *pdata);
+ 
++#ifdef CONFIG_SND_QUAT_MI2S
+ static int conf_int_codec_mux_quat(struct msm8916_asoc_mach_data *pdata);
++#endif
+ 
+ static void *def_tasha_mbhc_cal(void);
+ /*
+@@ -1998,6 +2000,7 @@ static struct snd_soc_ops msm_pri_auxpcm_be_ops = {
+ 
+ static struct snd_soc_dai_link msm8x16_9326_dai[] = {
+ 	/* Backend DAI Links */
++#ifdef CONFIG_SND_QUAT_MI2S
+ 	{
+ 		.name = LPASS_BE_QUAT_MI2S_RX,
+ 		.stream_name = "Quaternary MI2S Playback",
+@@ -2025,6 +2028,7 @@ static struct snd_soc_dai_link msm8x16_9326_dai[] = {
+ 		.ops = &msm8x16_quat_mi2s_be_ops,
+ 		.ignore_suspend = 1,
+ 	},
++#endif
+ 	{
+ 		.name = LPASS_BE_PRI_MI2S_RX,
+ 		.stream_name = "Primary MI2S Playback",

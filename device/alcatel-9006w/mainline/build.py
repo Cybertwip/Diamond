@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Build the 9006W upstream ARM32 profile from the shared moving kernel checkout."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+from captured import generate, qcdt_image, sha
+
+HERE = Path(__file__).resolve().parent
+BOARD = HERE.parent
+sys.path.insert(0, str(BOARD))
+from boot_image import kernel_architecture
+from kernel_config import extract_kernel_config
+
+PANEL_KCONFIG = """\n# Diamond 9006W mainline panel begin
+config DRM_PANEL_DIAMOND_HX8279A
+	tristate "Alcatel 9006W HX8279A panel"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	help
+	  Build the 9006W panel port using commands and timings generated from
+	  this device's captured stock boot. External bias rails remain under
+	  bootloader control until their sequencing has been established.
+# Diamond 9006W mainline panel end
+"""
+
+DRIVERS = [
+    ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
+    ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
+    ("GT967 touchscreen", "CONFIG_TOUCHSCREEN_GOODIX", "drivers/input/touchscreen/goodix.o"),
+    ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
+    ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
+    ("USB PHY", "CONFIG_PHY_QCOM_USB_HS", "drivers/phy/qualcomm/phy-qcom-usb-hs.o"),
+    ("USB ACM console", "CONFIG_USB_F_ACM", "drivers/usb/gadget/function/f_acm.o"),
+    ("PM8916 PWM", "CONFIG_LEDS_QCOM_LPG", "drivers/leds/rgb/leds-qcom-lpg.o"),
+    ("PM8916 voltage monitor", "CONFIG_BATTERY_PM8916_BMS_VM", "drivers/power/supply/pm8916_bms_vm.o"),
+    ("PM8916 charger", "CONFIG_CHARGER_PM8916_LBC", "drivers/power/supply/pm8916_lbc.o"),
+    ("Qualcomm modem remoteproc", "CONFIG_QCOM_Q6V5_MSS", "drivers/remoteproc/qcom_q6v5_mss.o"),
+    ("Qualcomm shared-memory transport", "CONFIG_RPMSG_QCOM_SMD", "drivers/rpmsg/qcom_smd.o"),
+    ("Qualcomm modem data transport", "CONFIG_QCOM_BAM_DMUX", "drivers/net/wwan/qcom_bam_dmux.o"),
+    ("QRTR modem control transport", "CONFIG_QRTR_SMD", "net/qrtr/smd.o"),
+    ("Qualcomm SoC identity", "CONFIG_QCOM_SOCINFO", "drivers/soc/qcom/socinfo.o"),
+    ("9006W explicit EDL restart", "CONFIG_POWER_RESET_MSM_EDL", "drivers/power/reset/msm-poweroff.o"),
+    ("Qualcomm secure-monitor EDL call", "CONFIG_QCOM_SCM", "drivers/firmware/qcom/qcom_scm.o"),
+]
+
+FEATURES = {
+    "display": {"symbols": ["CONFIG_DRM_MSM", "CONFIG_DRM_MSM_MDP5", "CONFIG_DRM_MSM_DSI", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "CONFIG_DRM_FBDEV_EMULATION"],
+                "note": "DRM/KMS with fbdev emulation; captured panel commands; external power/bias rails depend on bootloader state; hardware not tested."},
+    "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
+              "note": "Upstream GT967 driver and captured GPIO117/12/I2C5 wiring; calibration and hardware input untested."},
+    "storage": {"symbols": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_BLOCK", "CONFIG_EXT4_FS"],
+                "note": "Upstream SDHCI with captured/reference-design PM8916 supplies; does not alter partition layout."},
+    "usb_console": {"symbols": ["CONFIG_USB_CHIPIDEA_MSM", "CONFIG_PHY_QCOM_USB_HS", "CONFIG_USB_CONFIGFS_ACM"],
+                    "note": "Upstream ChipIdea UDC and configfs ACM; legacy android_usb sysfs is not used."},
+    "power": {"symbols": ["CONFIG_REGULATOR_QCOM_SMD_RPM", "CONFIG_BATTERY_PM8916_BMS_VM", "CONFIG_CHARGER_PM8916_LBC"],
+              "note": "Regulators and PMIC drivers compile; charging/BMS nodes stay disabled until battery identity and policy are established."},
+    "modem": {"symbols": ["CONFIG_QCOM_Q6V5_MSS", "CONFIG_RPMSG_QCOM_SMD", "CONFIG_QCOM_BAM_DMUX", "CONFIG_QRTR_SMD", "CONFIG_QCOM_RMTFS_MEM"],
+              "note": "Kernel transport only. Requires matching firmware and remote filesystem/control/telephony userspace; no verified calls, SMS or data."},
+    "edl_restart": {"symbols": ["CONFIG_POWER_RESET_MSM_EDL", "CONFIG_QCOM_SCM", "CONFIG_INPUT_PM8941_PWRKEY"],
+                    "note": "Explicit edl request uses the observed MSM8916 SCM(1,0) call after shutdown plus PM8916 warm reset. Readiness is software registration only; no verified hardware roundtrip."},
+}
+
+
+def atomic(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".diamond-tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
+def write_json(path: Path, value):
+    atomic(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode())
+
+
+def file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def settings(value: str) -> dict:
+    result = {}
+    for line in value.splitlines():
+        if line.startswith("CONFIG_") and "=" in line:
+            key, setting = line.split("=", 1)
+            result[key] = setting
+        elif re.fullmatch(r"# CONFIG_[A-Za-z0-9_]+ is not set", line):
+            result[line.split()[1]] = "n"
+    return result
+
+
+def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_only=False) -> list[dict]:
+    """Update only absent, identical, or previously managed overlay content.
+
+    All destinations are checked before any write. Managed Kconfig/Makefile
+    additions preserve surrounding content; differing unowned board sources
+    are never replaced. The receipt is written last.
+    """
+    receipt_path = source / ".diamond-pixi7-managed.json"
+    previous = {}
+    if receipt_path.exists() or receipt_path.is_symlink():
+        if receipt_path.is_symlink() or not receipt_path.is_file() or receipt_path.stat().st_size > 2 * 1024 * 1024:
+            raise ValueError("invalid managed overlay receipt")
+        receipt = json.loads(receipt_path.read_text())
+        if not isinstance(receipt, dict) or receipt.get("schema") != "diamond.pixi7-source-overlay.v1" or not isinstance(receipt.get("files"), dict):
+            raise ValueError("invalid managed overlay receipt schema")
+        previous = receipt["files"]
+
+    def read_existing(relative):
+        path = source / relative
+        for parent in path.parents:
+            if parent == source:
+                break
+            if parent.is_symlink():
+                raise ValueError(f"overlay destination traverses a symlink: {relative}")
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"overlay destination is not a regular file: {relative}")
+        if path.exists() and path.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError(f"overlay destination exceeds its size bound: {relative}")
+        return path.read_bytes() if path.exists() else None
+
+    files = {
+        "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dts": (HERE / "qcom-msm8916-alcatel-pixi7.dts").read_bytes(),
+        "arch/arm64/boot/dts/qcom/msm8916-alcatel-pixi7.dts": (HERE / "msm8916-alcatel-pixi7.dts").read_bytes(),
+        "arch/arm64/boot/dts/qcom/msm8916-alcatel-pixi7-captured.dtsi": captured_dtsi.encode(),
+        "drivers/gpu/drm/panel/panel-diamond-hx8279a.c": (HERE / "panel-diamond-hx8279a.c").read_bytes(),
+        "drivers/gpu/drm/panel/panel-diamond-hx8279a-data.h": header.encode(),
+    }
+    before = {}
+    new_receipt = {}
+    for relative, payload in files.items():
+        old = read_existing(relative)
+        before[relative] = old
+        record = previous.get(relative, {})
+        if not isinstance(record, dict):
+            raise ValueError(f"invalid managed overlay record: {relative}")
+        if old is not None and old != payload and record.get("sha256") != sha(old):
+            raise ValueError(f"kernel overlay differs from its last managed content; preserved user file: {relative}")
+        new_receipt[relative] = {"sha256": sha(payload), "kind": "overlay"}
+    additions = {
+        "drivers/gpu/drm/panel/Kconfig": PANEL_KCONFIG,
+        "drivers/gpu/drm/panel/Makefile": "\n# Diamond 9006W panel\nobj-$(CONFIG_DRM_PANEL_DIAMOND_HX8279A) += panel-diamond-hx8279a.o\n",
+        "arch/arm/boot/dts/qcom/Makefile": "\n# Diamond 9006W ARM32 board\ndtb-$(CONFIG_ARCH_QCOM) += qcom-msm8916-alcatel-pixi7.dtb\n",
+    }
+    for relative, addition in additions.items():
+        old_bytes = read_existing(relative)
+        if old_bytes is None:
+            raise ValueError(f"kernel source is missing {relative}")
+        before[relative] = old_bytes
+        old = old_bytes.decode()
+        if old.count(addition) > 1:
+            raise ValueError(f"duplicate Diamond integration in {relative}")
+        if addition in old:
+            updated = old
+        else:
+            conflicting = ("CONFIG_DRM_PANEL_DIAMOND_HX8279A" in old or "qcom-msm8916-alcatel-pixi7.dtb" in old
+                           or "config DRM_PANEL_DIAMOND_HX8279A" in old)
+            record = previous.get(relative, {})
+            if not isinstance(record, dict):
+                raise ValueError(f"invalid managed integration record: {relative}")
+            old_addition = record.get("addition")
+            if conflicting:
+                if (not isinstance(old_addition, str) or not old_addition or not old.endswith(old_addition)
+                        or record.get("sha256") != sha(old_bytes)):
+                    raise ValueError(f"conflicting Diamond integration was preserved in {relative}")
+                updated = old[:-len(old_addition)] + addition
+            else:
+                updated = old + addition
+        files[relative] = updated.encode()
+        new_receipt[relative] = {"sha256": sha(files[relative]), "kind": "addition", "addition": addition}
+    records = [{"path": name, "sha256": sha(data)} for name, data in sorted(files.items())]
+    if preflight_only:
+        return records
+    # Catch an external edit between our preflight and publication as well.
+    for relative, old in before.items():
+        if read_existing(relative) != old:
+            raise ValueError(f"kernel source changed during overlay preparation: {relative}")
+    for relative, payload in files.items():
+        if before[relative] != payload:
+            atomic(source / relative, payload)
+    receipt = {"schema": "diamond.pixi7-source-overlay.v1", "files": new_receipt}
+    payload = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    if not receipt_path.exists() or receipt_path.read_bytes() != payload:
+        atomic(receipt_path, payload)
+    return records
+
+
+def install_edl_patch(source: Path) -> dict:
+    patch = HERE / "edl.patch"
+    command = ["git", "-C", str(source), "apply"]
+    reversed_check = subprocess.run(command + ["--reverse", "--check", str(patch)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if reversed_check.returncode:
+        check = subprocess.run(command + ["--check", str(patch)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if check.returncode:
+            raise ValueError("EDL source patch does not match this moving kernel revision: " + check.stderr.decode(errors="replace"))
+        subprocess.run(command + [str(patch)], check=True)
+    paths = re.findall(r"^\+\+\+ b/(.+)$", patch.read_text(), re.M)
+    return {"path": "mainline/edl.patch", "sha256": file_hash(patch),
+            "files": [{"path": path, "sha256": file_hash(source / path)} for path in paths]}
+
+
+def elf_arm(path: Path):
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if len(header) < 20 or header[:6] != b"\x7fELF\x01\x01" or struct.unpack_from("<H", header, 18)[0] != 40:
+        raise ValueError(f"not an ARM32 little-endian ELF: {path}")
+
+
+def symbols(prefix: str, path: Path, *, include_nontext=False) -> dict[str, int]:
+    output = subprocess.check_output([prefix + "nm", "--defined-only", str(path)], text=True)
+    result = {}
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and (include_nontext or fields[1] in ("T", "t")):
+            result[fields[2]] = int(fields[0], 16)
+    return result
+
+
+def kernel_memory_span(defined_symbols: dict, metadata: dict) -> dict:
+    """Bound the linked Image+BSS against the captured ARM32 load addresses.
+
+    This deliberately does not certify the bootloader's relocation behavior
+    or the zImage decompressor's additional workspace. The final packager
+    must also check the actual new ramdisk's complete physical interval.
+    """
+    text_address = defined_symbols.get("_text")
+    end_address = defined_symbols.get("_end")
+    physical_start = metadata.get("kernel_address")
+    ramdisk_address = metadata.get("ramdisk_address")
+    for name, value in (("_text", text_address), ("_end", end_address),
+                        ("kernel_address", physical_start), ("ramdisk_address", ramdisk_address)):
+        if type(value) is not int or not 0 < value <= 0xffffffff:
+            raise ValueError(f"missing or invalid bounded ARM32 address: {name}")
+    memory_size = end_address - text_address
+    if not 0 < memory_size <= 256 * 1024 * 1024:
+        raise ValueError("linked ARM32 kernel Image+BSS span is empty, reversed or exceeds 256 MiB")
+    physical_end = physical_start + memory_size
+    if physical_end > 0x100000000:
+        raise ValueError("linked kernel Image+BSS wraps the ARM32 physical address space")
+    if physical_start <= ramdisk_address < physical_end:
+        raise ValueError("linked kernel Image+BSS overlaps the captured ramdisk start")
+    return {"text_symbol": text_address, "end_symbol": end_address,
+            "memory_size_bytes": memory_size, "physical_start": physical_start,
+            "physical_end": physical_end, "ramdisk_address": ramdisk_address,
+            "source": "vmlinux-symbols"}
+
+
+def compile_kernel(args):
+    source = args.source.resolve(strict=True)
+    output = args.output_dir.resolve()
+    stock_path = args.stock_boot.resolve(strict=True)
+    if output == source or output.is_relative_to(source) or source.is_relative_to(output):
+        raise ValueError("kernel products and kernel checkout must be separate directories")
+    if stock_path.is_relative_to(output) or stock_path.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("stock boot must be a bounded input outside the kernel output directory")
+    if args.jobs < 1 or args.jobs > 128:
+        raise ValueError("--jobs must be between 1 and 128")
+    commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("could not record the resolved kernel source revision")
+    makefile = (source / "Makefile").read_text()
+    major = int(re.search(r"^VERSION = (\d+)$", makefile, re.M).group(1))
+    minor = int(re.search(r"^PATCHLEVEL = (\d+)$", makefile, re.M).group(1))
+    if (major, minor) < (6, 12):
+        raise ValueError("mainline profile requires Linux 6.12 or later; legacy kernels are not accepted")
+    compiler = shutil.which(args.cross_compile + "gcc")
+    if not compiler:
+        raise ValueError("ARM32 cross compiler not found: " + args.cross_compile + "gcc")
+    located_compiler = Path(compiler).absolute()
+    prefix = str(located_compiler)[:-3]
+    compiler = located_compiler.resolve()
+    target = subprocess.check_output([str(compiler), "-dumpmachine"], text=True).strip()
+    if not target.startswith("arm") or target.startswith("aarch64"):
+        raise ValueError("cross compiler must target ARM32")
+    stock = stock_path.read_bytes()
+    header, captured_dtsi, capture_report, metadata, entries = generate(stock, args.panel)
+    output.mkdir(parents=True, exist_ok=True)
+    # An old successful manifest must not survive a failed rebuild.
+    (output / "manifest.json").unlink(missing_ok=True)
+    # Preflight every overlay before applying even a separate source patch.
+    install_source(source, header, captured_dtsi, preflight_only=True)
+    edl_patch = install_edl_patch(source)
+    installed = install_source(source, header, captured_dtsi)
+    atomic(output / "generated" / "panel-diamond-hx8279a-data.h", header.encode())
+    atomic(output / "generated" / "msm8916-alcatel-pixi7-captured.dtsi", captured_dtsi.encode())
+    requested = settings((HERE / "pixi7.config").read_text())
+    environment = dict(os.environ, LC_ALL="C", KBUILD_BUILD_USER="diamond", KBUILD_BUILD_HOST="builder",
+                       KBUILD_BUILD_VERSION="1", KCONFIG_ALLCONFIG=str(HERE / "pixi7.config"))
+    environment.pop("KCONFIG_CONFIG", None)
+    make = ["make", "-C", str(source), f"O={output}", "ARCH=arm", f"CROSS_COMPILE={prefix}"]
+    log_path = output / "build.log"
+    with log_path.open("wb") as log:
+        def stage(name, targets):
+            print(f"[mainline-kernel] {name}; log: {log_path}", file=sys.stderr, flush=True)
+            result = subprocess.run(make + targets, env=environment, stdout=log, stderr=subprocess.STDOUT)
+            log.flush()
+            if result.returncode:
+                with log_path.open("rb") as errors:
+                    errors.seek(max(0, log_path.stat().st_size - 12000))
+                    print(errors.read().decode(errors="replace"), file=sys.stderr)
+                raise ValueError(f"{name} failed with status {result.returncode}; see {log_path}")
+        fingerprint = sha((json.dumps([installed, edl_patch], sort_keys=True) + commit + (HERE / "pixi7.config").read_text()).encode())
+        fingerprint_path = output / "configuration-input.sha256"
+        if (not (output / ".config").exists() or not fingerprint_path.exists()
+                or fingerprint_path.read_text().strip() != fingerprint):
+            stage("resolve explicit upstream ARM32 profile", ["allnoconfig"])
+        else:
+            stage("refresh upstream configuration", ["olddefconfig"])
+        actual = settings((output / ".config").read_text())
+        mismatch = {key: {"requested": value, "actual": actual.get(key, "n")}
+                    for key, value in requested.items() if actual.get(key, "n") != value}
+        if mismatch:
+            write_json(output / "config-mismatch.json", mismatch)
+            raise ValueError("required upstream options did not resolve: " + json.dumps(mismatch, sort_keys=True))
+        atomic(fingerprint_path, (fingerprint + "\n").encode())
+        stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", "zImage", "qcom/qcom-msm8916-alcatel-pixi7.dtb", "modules"])
+    image = output / "arch/arm/boot/zImage"
+    if kernel_architecture(image.read_bytes()) != "arm":
+        raise ValueError("compiled kernel is not an ARM32 zImage")
+    if extract_kernel_config(image.read_bytes()) != (output / ".config").read_text():
+        raise ValueError("compiled IKCONFIG differs from the resolved upstream configuration")
+    dtb_path = output / "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dtb"
+    dtb = dtb_path.read_bytes()
+    dt_image = qcdt_image(dtb, metadata["page_size"], entries)
+    atomic(output / "zImage", image.read_bytes())
+    atomic(output / "dt.img", dt_image)
+    atomic(output / "kernel.config", (output / ".config").read_bytes())
+    atomic(output / "board.dtb", dtb)
+    elf_arm(output / "vmlinux")
+    final_symbols = symbols(prefix, output / "vmlinux", include_nontext=True)
+    kernel_memory = kernel_memory_span(final_symbols, metadata)
+    for name in ("qcom_scm_msm8916_edl", "qcom_scm_msm8916_edl_available", "msm_edl_prepare"):
+        if name not in final_symbols:
+            raise ValueError("explicit EDL implementation did not survive the final link: " + name)
+
+    def product(relative):
+        path = output / relative
+        return {"path": relative, "sha256": file_hash(path), "bytes": path.stat().st_size}
+
+    compiled = []
+    for name, config, relative in DRIVERS:
+        path = output / relative
+        if actual.get(config) != "y" or not path.is_file():
+            raise ValueError(f"required driver was not built in: {name}: {config}, {relative}")
+        elf_arm(path)
+        object_symbols = symbols(prefix, path)
+        linked = sorted(set(object_symbols) & set(final_symbols))
+        linked = [value for value in linked if not value.startswith(("__", "$"))]
+        if not linked:
+            raise ValueError(f"driver object has no function surviving the final link: {name}")
+        proof = next((value for value in linked if value.endswith(("_probe", "_init"))), linked[0])
+        compiled.append({"name": name, "config_symbol": config, "config_value": "y", "status": "compiled",
+                         "object": product(relative), "linked_symbol": proof,
+                         "linked_address": final_symbols[proof]})
+    release = (output / "include/config/kernel.release").read_text().strip()
+    modules = output / "modules"
+    if modules.exists():
+        shutil.rmtree(modules)
+    module_files = []
+    order = output / "modules.order"
+    if order.exists():
+        for name in order.read_text().splitlines():
+            path = output / name
+            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(output):
+                raise ValueError("unexpected built module path")
+            relative = Path("lib/modules") / release / "kernel" / name
+            atomic(modules / relative, path.read_bytes())
+            module_files.append({"path": relative.as_posix(), "sha256": file_hash(modules / relative)})
+    config_report = {
+        "profile": "msm8916-mainline", "required": {key: value for key, value in requested.items() if value in ("y", "m")},
+        "requested_options": requested, "all_requested_options_resolved": True,
+        "features": FEATURES,
+        "telephony": {"kernel_transport_compiled": True, "firmware_included_by_kernel_build": False,
+                      "userspace_included_by_kernel_build": False, "calls_sms_data_verified": False},
+        "legacy_vendor_config_used": False,
+    }
+    capture_report.update({"compiled_dtb_sha256": sha(dtb), "compiled_dtb_bytes": len(dtb),
+                           "compiled_qcdt_sha256": sha(dt_image), "selection_ids_match_stock": True,
+                           "old_vendor_dt_reused": False})
+    write_json(output / "config-report.json", config_report)
+    write_json(output / "dt-report.json", capture_report)
+    source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()
+    tracked_diff = subprocess.check_output(["git", "-C", str(source), "diff", "--binary", "HEAD"])
+    report = {
+        "schema": "diamond.alcatel9006w.kernel-build.v1", "profile": "msm8916-mainline", "arch": "arm",
+        "kernel_release": release, "source": {"commit": commit, "url": source_url,
+                                              "policy": "moving upstream branch resolved by the shared J36 pipeline",
+                                              "board_source_files": installed, "patches": [edl_patch],
+                                              "tracked_diff_sha256": sha(tracked_diff)},
+        "kernel": product("zImage"), "dt_image": product("dt.img"), "config": product("kernel.config"),
+        "vmlinux": product("vmlinux"), "config_report": product("config-report.json"), "dt_report": product("dt-report.json"),
+        "modules": {"path": "modules", "files": module_files} if module_files else None,
+        "stock_boot_sha256": sha(stock), "compiled_drivers": compiled,
+        "kernel_memory": kernel_memory,
+        "toolchain": {"compiler_version": subprocess.check_output([str(compiler), "--version"], text=True).splitlines()[0],
+                      "target": target, "gcc_sha256": file_hash(compiler)},
+        "hardware_validation": "Build/link/DT checks only; mainline hardware boot, display, input, modem and charging are not verified.",
+    }
+    write_json(output / "manifest.json", report)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--cross-compile", required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--stock-boot", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
+    parser.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"), default="preferred")
+    args = parser.parse_args()
+    try:
+        report = compile_kernel(args)
+    except (OSError, ValueError, KeyError, AttributeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"mainline kernel build failed: {error}\n")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
