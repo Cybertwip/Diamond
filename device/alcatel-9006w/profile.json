@@ -24,7 +24,19 @@
     "page_size": 2048,
     "boot_device": "7824900.sdhci",
     "storage": "emmc",
-    "partition_names": ["boot", "recovery", "system", "userdata", "cache", "persist", "tctpersist", "modem", "modemst1", "modemst2", "config"]
+    "partition_names": [
+      "boot",
+      "recovery",
+      "system",
+      "userdata",
+      "cache",
+      "persist",
+      "tctpersist",
+      "modem",
+      "modemst1",
+      "modemst2",
+      "config"
+    ]
   },
   "legacy_partition_sizes_unverified": {
     "boot": 33554432,
@@ -39,7 +51,13 @@
     "common_usb_product_id": "9008",
     "detection": "Common EDL identity example only; actual detection validates supported USB interfaces and does not identify this board by a fixed PID.",
     "protocol": "sahara-firehose",
-    "programmer": null,
+    "programmer": {
+      "path": "firehose/prog_firehose.mbn",
+      "sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+      "hw_id": "007050E100420015",
+      "root_certificate_sha256": "56b7ce50c89798f11269c4c036176acb33e49eb64abb9a168eba81d19c0572b7",
+      "status": "signed candidate matching public 9006W-2ATBUS1 evidence; not yet accepted on the user device"
+    },
     "partition_offsets": null,
     "rawprogram": null
   },
@@ -53,7 +71,7 @@
     "Verified stock boot image from this device",
     "Matching QCDT image or matching board DTBs with their real selection IDs",
     "ARM32 or ARM64 ramdisk/root filesystem matching the actual device kernel",
-    "OEM-signed Firehose programmer accepted by this device",
+    "Successful device authentication and read-only initialization with the bundled Firehose candidate, or another verified OEM programmer",
     "Actual device partition geometry or OEM rawprogram XML"
   ]
 }

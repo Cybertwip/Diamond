@@ -21,6 +21,9 @@ wget-log*
 # things that can still be produced by hand outside it.
 /build/
 
+# Local Qualcomm captures contain the owner's exact GPT, boot image and identity.
+/firmware/alcatel-9006w/
+
 # Finder metadata.  It appears in any directory that has been opened, holds icon
 # positions and nothing else, and there is no way to stop it being written.
 .DS_Store

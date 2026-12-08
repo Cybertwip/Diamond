@@ -2,12 +2,13 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-07",
-  "note": "Checksums cover all packaged files except ARCHIVE_MANIFEST.json itself. Build products, Git internals and temporary files are excluded.",
+  "revision": "qualcomm-9006w-follow-up-r4",
+  "note": "Hashes cover every packaged source/firmware file except this manifest. Host binaries, build products, local device captures, test fixtures and Git internals are excluded. The signed programmer is intentionally included; downloaded BusyBox is not.",
   "files": [
     {
       "path": ".gitignore",
-      "size_bytes": 1146,
-      "sha256": "589e2e036eb3e85196ab4326d94f6941d40592997c656c3c02b96141300b0859",
+      "size_bytes": 1254,
+      "sha256": "87780760a4a31fe64d9c9a42795656dc4737b80811f1c868ac8438ed9df80f84",
       "mode": "0o644",
       "type": "file"
     },
@@ -19,9 +20,16 @@
       "type": "file"
     },
     {
+      "path": "FOLLOW_UP.md",
+      "size_bytes": 7027,
+      "sha256": "ca3118127d0e421df8f91ad28f799961b0e442981a7cfec4282c5ce7d9896811",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "LICENSES.md",
-      "size_bytes": 7537,
-      "sha256": "5490d450822c22f046383a12e1473af9bd40774853aae4f9899548223c15e8b3",
+      "size_bytes": 7971,
+      "sha256": "db4486dc081c29424a0a4b37938937f08c279e82cca2ee071ea77517a532582e",
       "mode": "0o644",
       "type": "file"
     },
@@ -363,22 +371,22 @@
     },
     {
       "path": "Makefile",
-      "size_bytes": 1847,
-      "sha256": "16e2fef2d9c8e51599e8a3b3502489e0907d380220907531d9bfeaedec1bd035",
+      "size_bytes": 2314,
+      "sha256": "16f0708706de3df84e2e82cfc5935883f0f4fe79914268de3112faf4f7196deb",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "QUALCOMM_ADAPTATION.md",
-      "size_bytes": 9992,
-      "sha256": "cb5b0db87b8b420073f73e11fbf78c27ca5ee599cbe0dd408070ce43e8924c9e",
+      "size_bytes": 12030,
+      "sha256": "2d4433623a92f0cd6917175382d9d41296eabee71955c75f00c267652d576747",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "README.md",
-      "size_bytes": 11921,
-      "sha256": "0536c751895bb7086c237102822964bc2bb57fb53da04c4be4cb5eb7f30e16f4",
+      "size_bytes": 13352,
+      "sha256": "2dc0c7e30e1acf45fd98eee37f52979717d8d5ead3b8aa2dbfa71eaf13f9f080",
       "mode": "0o644",
       "type": "file"
     },
@@ -391,15 +399,15 @@
     },
     {
       "path": "SOURCE_REVISIONS.json",
-      "size_bytes": 837,
-      "sha256": "bfd1c3760fc2bd9bd3096620605fb47ea415d81d77de0fcd80fe8464a63345ee",
+      "size_bytes": 3032,
+      "sha256": "6b77e876d1e90ad451d9b7ba7651753bd02ee3e6564cbf64c73b76e84b7d41f9",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "VALIDATION.md",
-      "size_bytes": 6184,
-      "sha256": "717b4c50527844d19f7bfbe5c549bc20a4310607337dedd785b48f7aa181bfa1",
+      "size_bytes": 13224,
+      "sha256": "54a21e585598078e2c36616264ecb9682572d79408a2f333ca2516cc595ad48b",
       "mode": "0o644",
       "type": "file"
     },
@@ -1560,8 +1568,8 @@
     },
     {
       "path": "build-alcatel-9006w.sh",
-      "size_bytes": 224,
-      "sha256": "7395b194a045d8c92a68cad0a315a7b9ede2a76e1b4884b7c9646b3051c62d76",
+      "size_bytes": 390,
+      "sha256": "4c3cc3f87082894524e41b571bff02525e29b35c201382900f260b72eaefbc9f",
       "mode": "0o755",
       "type": "file"
     },
@@ -1588,8 +1596,8 @@
     },
     {
       "path": "device/alcatel-9006w/README.md",
-      "size_bytes": 11981,
-      "sha256": "c1840b222be126c1b5d04184baa6f7acca0a00ddca5502182ee91fc86e715c6a",
+      "size_bytes": 18714,
+      "sha256": "ac96fb4de7773b7fb831aac015fc82f065f166082aab7ab8e93eb3d08dd445b9",
       "mode": "0o644",
       "type": "file"
     },
@@ -1597,6 +1605,13 @@
       "path": "device/alcatel-9006w/SOURCE-MANIFEST.json",
       "size_bytes": 41554,
       "sha256": "4441b3a739e91f19bbc5977d3f3bf06ead98e0465bb3f2cffaf3a30754788337",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/TELEPHONY.md",
+      "size_bytes": 9127,
+      "sha256": "6c55a09e2c00fec95129677d62f74fbd7e3eac0ad371d6ee777c959c1989d6a5",
       "mode": "0o644",
       "type": "file"
     },
@@ -1616,9 +1631,16 @@
     },
     {
       "path": "device/alcatel-9006w/build.py",
-      "size_bytes": 8134,
-      "sha256": "1d27a163717a4a098ed9b23999bfc1c5428c932f9e71ecc2409f893f5cc4f700",
+      "size_bytes": 24415,
+      "sha256": "19c8590e34de60be91393528667c9735d0315cf2cacd41167c88b7f11cca02f2",
       "mode": "0o755",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/capture-device.py",
+      "size_bytes": 9125,
+      "sha256": "c83c234766b96ed0c4ada739d63295a074c3645a694f72fe523963cb8914be60",
+      "mode": "0o644",
       "type": "file"
     },
     {
@@ -1629,6 +1651,55 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/firehose/README.md",
+      "size_bytes": 2734,
+      "sha256": "79be2d3c0a8caba9176d7f11e8ba03ff3782c75fb9edbba78fd044ac0a843c1b",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/firehose/SHA256SUMS",
+      "size_bytes": 84,
+      "sha256": "89bc6eea1152d6408eaf2372019aa29f5eb1391484cb264bad483dbb5b5257bf",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/firehose/VALIDATION.md",
+      "size_bytes": 4563,
+      "sha256": "198ad1e586db93fe59bc50ed3f3f9aa67c4bd886b9ff12f4763a00000c374bff",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/firehose/evidence.json",
+      "size_bytes": 4984,
+      "sha256": "936830dfede9329eb908a7d51fd99e340d29e5e405dd49f6f968e94dffe9d196",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/firehose/prog_firehose.mbn",
+      "size_bytes": 104004,
+      "sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/firehose/verify_loader.py",
+      "size_bytes": 8573,
+      "sha256": "6760358265167e519cfdd9f28f7562c86b6d7d0b888dc2974838d1854acd34eb",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/generate-gpt-rawprogram.py",
+      "size_bytes": 6338,
+      "sha256": "f63b8e344e4bbcbc8783eb9dbb85a13f38fcee0158274041eead98743e47dce6",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/generate-rawprogram.py",
       "size_bytes": 6647,
       "sha256": "c5e5b4f5489c5f27b3e34c82238a60fd9154eb5a6aa63df324f65dd17220dbf1",
@@ -1636,16 +1707,51 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/gpt.py",
+      "size_bytes": 13465,
+      "sha256": "5b172f0b99ade056ab1df4d7f495ee3ef27a96191f6a4e8a7ddae1911f5cd7d7",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/linux/KCONFIG-VALIDATION.json",
+      "size_bytes": 16087,
+      "sha256": "9c1b3c979be2f5c38e5ff48bcd0ff7b16dcd1de643f65e0f2d2505d24ae197a7",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/linux/driver-map.json",
-      "size_bytes": 1278,
-      "sha256": "b77b14d5fc134a984d0a457403b205df988e331b254a28454a279eff5b1f0ab6",
+      "size_bytes": 4224,
+      "sha256": "ba21e80bf08dfcbabafc0382b487fe67d21df2deecf226bd4c223c182aeb6689",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/linux/mixos.config",
-      "size_bytes": 465,
-      "sha256": "ab9b66898e1c175d972940bf9f148e46ec8a7e2e748c977a34ee36562a62d5d1",
+      "size_bytes": 540,
+      "sha256": "2924f7271804d4d685a425764a2f2b128baaafeadad419a1367a9fc9b86b00b2",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/linux/msm8916-drivers.config",
+      "size_bytes": 686,
+      "sha256": "68134240c71b6fdc6355b258d1b2daf261e828acd00a6be344d7aa8975ba735b",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/linux/msm8916-modem.config",
+      "size_bytes": 1341,
+      "sha256": "fd771f16afd9308a62838d15a49cc3eaf12fe30e9594397de2ff80462ee64abf",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/prepare-busybox.py",
+      "size_bytes": 10271,
+      "sha256": "cf02911de5214dd103c81dc4902f64c470b7eecc06c7682a2c972908d241b85c",
       "mode": "0o644",
       "type": "file"
     },
@@ -1658,8 +1764,8 @@
     },
     {
       "path": "device/alcatel-9006w/profile.json",
-      "size_bytes": 2375,
-      "sha256": "f660bf3cdcc0b25cd6fce302a163ec4ea9a87b28f29838eaf7afe78dd36a85d3",
+      "size_bytes": 2904,
+      "sha256": "e4f9e90fcd5e6eec64f0e09be743a230d826640805993742d925c29b02347316",
       "mode": "0o644",
       "type": "file"
     },
@@ -1681,6 +1787,34 @@
       "path": "device/alcatel-9006w/tests/test_adaptation.py",
       "size_bytes": 15330,
       "sha256": "0343af7961ff698b78746dd3f939abc6eaed155cf82b0f956d962e0c66f7723e",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_build.py",
+      "size_bytes": 15163,
+      "sha256": "d5446e3beab6a8a7288eea1cf3c18a1c434e1320c26811a265e52b44bd0adbe8",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_driver_config.py",
+      "size_bytes": 5830,
+      "sha256": "cc5d991950834485e22f45969ae5abb434f4e9b00678ceb249f326c6e71c7d5c",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_gpt_capture.py",
+      "size_bytes": 19401,
+      "sha256": "cd21aee6b999456b89680ae59aa085221d04222616df39766a7c3a1c4933523e",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_prepare_busybox.py",
+      "size_bytes": 6849,
+      "sha256": "b6c62d247852090fe370db0f76ce4c10702779d125d198195aed01fa1f245990",
       "mode": "0o644",
       "type": "file"
     },
@@ -3359,8 +3493,8 @@
     },
     {
       "path": "device/j36-ultra/README.md",
-      "size_bytes": 40176,
-      "sha256": "6dcb7c3b820e04210429f0186cfcbfc434dff9170b71daef9b3dd85c9c594026",
+      "size_bytes": 40172,
+      "sha256": "05dc61b69963bd0e5af68e2f84ae76303c237aaadb88bbcb942332580eb682ce",
       "mode": "0o644",
       "type": "file"
     },
@@ -6047,8 +6181,8 @@
     },
     {
       "path": "tools/README.md",
-      "size_bytes": 2331,
-      "sha256": "2da744fe3e622092988e29b6ef0f95eb73695086d6fe6f28ce1a8f446da57d79",
+      "size_bytes": 2800,
+      "sha256": "e6f4d637932efe0c33864a8dcc6a5608669ad7ae177fb8441f3bd407aaf04646",
       "mode": "0o644",
       "type": "file"
     },
@@ -6334,8 +6468,8 @@
     },
     {
       "path": "tools/internal/qdl/PORTING.md",
-      "size_bytes": 6063,
-      "sha256": "1754ba3b6abc2078dfdfd6476dad9a4ecd53c6d9b603e9082c6b0e9652cee83d",
+      "size_bytes": 8529,
+      "sha256": "71844fd1aa1a7db1691e4ccb79141c4160377ffc44280b1835ca679259570fb0",
       "mode": "0o644",
       "type": "file"
     },
@@ -6348,15 +6482,15 @@
     },
     {
       "path": "tools/internal/qdl/firehose.go",
-      "size_bytes": 14183,
-      "sha256": "35172c26fd45f104a4d627f0faf2ca4c5303d6c3353dc1dedd8438b48d3c1c33",
+      "size_bytes": 23190,
+      "sha256": "31bd805435262189f2d8e4a30cdbf4092f345de33bd362046e1023bba96bc117",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "tools/internal/qdl/io.go",
-      "size_bytes": 2798,
-      "sha256": "28ef4b85a3cb2b309e659211885da89d28e51e762af991304fc6924a4f7318c6",
+      "size_bytes": 2855,
+      "sha256": "28e76502684a39c22aea46c2ffd4a09006d2bc7d8de0b60d4de7dc0b8433d19e",
       "mode": "0o644",
       "type": "file"
     },
@@ -6376,15 +6510,15 @@
     },
     {
       "path": "tools/internal/qdl/protocol_test.go",
-      "size_bytes": 12378,
-      "sha256": "c54374be7641aef4d28a945a4a52e6c02d62176cf56ce72ecba7488b002df852",
+      "size_bytes": 27448,
+      "sha256": "ed7d5bbf84aa161df4de8b603a6f1b7ca26b212c08fe6afefcadf6c806ac2e06",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "tools/internal/qdl/sahara.go",
-      "size_bytes": 7008,
-      "sha256": "7894bbc638c335d58e974cb610a389914e17c1f548f22743f7beec7ca26f548d",
+      "size_bytes": 10229,
+      "sha256": "dbf2d8a62beb2d6214d550d0eeedf5ea991e5f655d2ae76e4cdb711bfaa1fa95",
       "mode": "0o644",
       "type": "file"
     },
@@ -6446,15 +6580,15 @@
     },
     {
       "path": "tools/internal/qdlcli/cli.go",
-      "size_bytes": 19900,
-      "sha256": "17d148b7fc681d37939b9ae9075e1ccdd841f5e27790d14eb30a72f92b6971b6",
+      "size_bytes": 20635,
+      "sha256": "553138cb178258281d9e1afae1c826a57fd28bc7a41b0264f2e86380d6f3b2e4",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "tools/internal/qdlcli/cli_test.go",
-      "size_bytes": 5444,
-      "sha256": "f1e701511c81d7f0f0fb72b232bcb289508a9f3b063b104b5ec8f89d5932e888",
+      "size_bytes": 6551,
+      "sha256": "2821fa67357a10409b3181de661b84b569c72da6e6dfa3a31d9a742aa238ffd4",
       "mode": "0o644",
       "type": "file"
     },

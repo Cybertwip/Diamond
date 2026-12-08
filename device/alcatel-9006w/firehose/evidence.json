@@ -1,0 +1,113 @@
+{
+  "source_repository": "https://github.com/programmer-collection/alcatel",
+  "source_commit": "16dec5ec2bac1900f4c410d2e7c72a2df8945759",
+  "source_file": "Pixi2-7TMO/PIXI2-7TMO_NPRG.bin",
+  "source_url": "https://github.com/programmer-collection/alcatel/blob/16dec5ec2bac1900f4c410d2e7c72a2df8945759/Pixi2-7TMO/PIXI2-7TMO_NPRG.bin",
+  "file_size": 104004,
+  "file_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+  "format": "ELF32 little-endian ARM EABI5",
+  "mbn_hash_header_offset": 4096,
+  "mbn_version": 3,
+  "sahara_image_id": 13,
+  "signed_region_size": 136,
+  "signature_offset": 4232,
+  "signature_size": 256,
+  "signed_identities": {
+    "SW_ID": "0000000000000003",
+    "HW_ID": "007050E100420015",
+    "OEM_ID": "0042",
+    "SW_SIZE": "00000088",
+    "MODEL_ID": "0015",
+    "SHA256": "0001",
+    "DEBUG": "0000000000000002"
+  },
+  "hw_id_canonical": "007050E100420015",
+  "hw_id_reversed_byte_display": "15004200E1507000",
+  "root_certificate_sha256": "56b7ce50c89798f11269c4c036176acb33e49eb64abb9a168eba81d19c0572b7",
+  "certificates": [
+    {
+      "index": 0,
+      "role": "attestation",
+      "file_offset": 4488,
+      "file_offset_hex": "0x1188",
+      "der_length": 1239,
+      "der_sha256": "f7cb5e5bc4a15b6fa68c0c71dd1eb2d523b75ace82c40699453a3dcca079b23d",
+      "subject": "OU=03 0000000000000002 DEBUG,OU=07 0001 SHA256,OU=06 0015 MODEL_ID,OU=05 00000088 SW_SIZE,OU=04 0042 OEM_ID,OU=02 007050E100420015 HW_ID,OU=01 0000000000000003 SW_ID,ST=California,O=TCL for pixi2_7 TMO,L=Shenzhen,CN=TCL for pixi2_7 TMO,C=US",
+      "issuer": "CN=TCL QCT Attestation CA,O=QUALCOMM,OU=TCL Communication Technology Holdings Ltd,L=Shenzhen,ST=CA,C=US",
+      "signature_hash": "sha256",
+      "not_before": "2015-02-03T08:26:09+00:00",
+      "not_after": "2035-01-29T08:26:09+00:00",
+      "signature_verified": true,
+      "verified_against_certificate_index": 1
+    },
+    {
+      "index": 1,
+      "role": "intermediate",
+      "file_offset": 5727,
+      "file_offset_hex": "0x165f",
+      "der_length": 1078,
+      "der_sha256": "1d0558fa984c50d521c3482fe35086b0b3542d6e0761a51458b6dcb40a57d119",
+      "subject": "CN=TCL QCT Attestation CA,O=QUALCOMM,OU=TCL Communication Technology Holdings Ltd,L=Shenzhen,ST=CA,C=US",
+      "issuer": "CN=TCL QCT Root CA 1,O=QUALCOMM,OU=TCL Communication Technology Holdings Ltd,OU=General Use Product Key (for TMO  only),L=Shenzhen,ST=CA,C=US",
+      "signature_hash": "sha256",
+      "not_before": "2015-02-03T06:56:37+00:00",
+      "not_after": "2035-01-29T06:56:37+00:00",
+      "signature_verified": true,
+      "verified_against_certificate_index": 2
+    },
+    {
+      "index": 2,
+      "role": "root",
+      "file_offset": 6805,
+      "file_offset_hex": "0x1a95",
+      "der_length": 1087,
+      "der_sha256": "56b7ce50c89798f11269c4c036176acb33e49eb64abb9a168eba81d19c0572b7",
+      "subject": "CN=TCL QCT Root CA 1,O=QUALCOMM,OU=TCL Communication Technology Holdings Ltd,OU=General Use Product Key (for TMO  only),L=Shenzhen,ST=CA,C=US",
+      "issuer": "CN=TCL QCT Root CA 1,O=QUALCOMM,OU=TCL Communication Technology Holdings Ltd,OU=General Use Product Key (for TMO  only),L=Shenzhen,ST=CA,C=US",
+      "signature_hash": "sha256",
+      "not_before": "2015-02-03T06:56:37+00:00",
+      "not_after": "2035-01-29T06:56:37+00:00",
+      "signature_verified": true,
+      "verified_against_certificate_index": 2
+    }
+  ],
+  "segment_hash_checks": [
+    {
+      "program_header_index": 0,
+      "file_offset": 0,
+      "file_length": 148,
+      "sha256": "a75eeb2546573ea5f7a43bb617676c020f493422ad485bcdf96f114c9218ae18",
+      "result": "passed"
+    },
+    {
+      "program_header_index": 1,
+      "kind": "hash-segment self-entry",
+      "result": "zero entry validated"
+    },
+    {
+      "program_header_index": 2,
+      "file_offset": 12288,
+      "file_length": 91716,
+      "sha256": "5260af9e96048f2918e404b5d82cf00d4f367c7817287ef01b175b26699e6fbe",
+      "result": "passed"
+    }
+  ],
+  "qualcomm_hash_segment_signature": {
+    "result": "passed",
+    "hash": "sha256",
+    "signed_digest": "8ce21050d10009276991f4784485020f9286cdd31beef9377bbd4c558e7a9b21"
+  },
+  "independent_device_log_url": "https://forum.gsmhosting.com/vbb/f826/report-bugs-issues-nck-box-dongle-premium-v2-here-1331248-print/index82.html",
+  "independent_log_model": "9006W-2ATBUS1",
+  "signature_specification_url": "https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/secure-boot-image-authentication_11.30.16.pdf",
+  "signature_specification_pages": [
+    11,
+    12,
+    13
+  ],
+  "hardware_execution_tested": false,
+  "measured_partition_geometry_available": false,
+  "compatibility_conclusion": "Cryptographically intact loader whose signed hardware identity and root certificate match the cited 9006W-2ATBUS1 report; not yet executed on the user's unit.",
+  "delivered_filename": "prog_firehose.mbn",
+  "binary_changes": "None; byte-identical filename alias of the upstream .bin"
+}

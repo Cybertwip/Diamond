@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Build an explicitly selected vendor ARM/ARM64 kernel and package 9006W boot."""
+"""Build a 9006W diagnostic boot image from captured stock or vendor kernel inputs."""
 from __future__ import annotations
 
 import argparse
@@ -8,14 +8,173 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
-from boot_image import build_image, parse_stock
+from boot_image import build_image, kernel_architecture, parse_stock
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+MODEL_DEFCONFIGS = ("lineage_9006w_defconfig", "cyanogenmod_9006W_defconfig")
+CONFIG_FRAGMENTS = ("mixos.config", "msm8916-drivers.config", "msm8916-modem.config")
+
+
+def env_path(name: str) -> Path | None:
+    value = os.environ.get(name)
+    return Path(value).expanduser() if value else None
+
+
+def default_jobs() -> int:
+    """Honor the outer make -jN without relying on its inherited jobserver FDs."""
+    try:
+        flags = shlex.split(os.environ.get("MAKEFLAGS", ""))
+    except ValueError:
+        flags = []
+    jobs = max(1, os.cpu_count() or 1)
+    for index, flag in enumerate(flags):
+        value = None
+        if re.fullmatch(r"-j[0-9]+", flag):
+            value = flag[2:]
+        elif flag.startswith("--jobs="):
+            value = flag.split("=", 1)[1]
+        elif flag in ("-j", "--jobs") and index + 1 < len(flags):
+            value = flags[index + 1]
+        if value and value.isdecimal() and int(value) > 0:
+            jobs = int(value)
+    return jobs
+
+
+def unique_file(candidates: list[Path], description: str, option: str) -> Path | None:
+    found = []
+    for path in candidates:
+        if path.is_file() and not any(os.path.samefile(path, other) for other in found):
+            found.append(path)
+    if len(found) > 1:
+        raise ValueError(f"multiple {description} candidates; select one with {option}:\n  " + "\n  ".join(map(str, found)))
+    return found[0] if found else None
+
+
+def select_defconfig(args) -> None:
+    source = args.kernel_source.resolve(strict=True)
+    if not (source / "Makefile").is_file():
+        raise ValueError(f"kernel source has no Makefile: {source}")
+    names = (args.defconfig,) if args.defconfig else MODEL_DEFCONFIGS
+    if any(not re.fullmatch(r"[A-Za-z0-9_+-]+", name) for name in names):
+        raise ValueError("--defconfig must be a single target name")
+    arches = (args.arch,) if args.arch else ("arm", "arm64")
+    matches = [(arch, name) for arch in arches for name in names
+               if (source / f"arch/{arch}/configs" / name).is_file()]
+    if len(matches) != 1:
+        detail = ", ".join(f"{arch}/{name}" for arch, name in matches) or "none"
+        raise ValueError(f"cannot select one 9006W kernel defconfig in {source} (found: {detail}); "
+                         "supply --arch arm|arm64 and --defconfig EXACT_DEVICE_DEFCONFIG")
+    args.arch, args.defconfig = matches[0]
+
+
+def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
+    """Resolve only board-specific locations; never reuse the J36 kernel/output."""
+    args.input_dir = args.input_dir.expanduser().resolve()
+    args.stage = args.stage.expanduser().resolve()
+    if args.kernel_source and args.kernel_image:
+        raise ValueError("select one of --kernel-source/ALCATEL_KERNEL_SOURCE or --kernel-image/ALCATEL_KERNEL_IMAGE")
+    if args.ramdisk and args.busybox:
+        raise ValueError("select --ramdisk/ALCATEL_RAMDISK or --busybox/ALCATEL_BUSYBOX, not both")
+    if args.capture is None and (args.input_dir / "capture.json").is_file():
+        args.capture = args.input_dir / "capture.json"
+    capture = None
+    if args.capture is not None:
+        # The capture validator rechecks both GPT CRCs/hashes and the complete
+        # stock boot partition before its measured capacity is trusted.
+        from gpt import load_capture
+        args.capture = args.capture.expanduser().resolve(strict=True)
+        capture = load_capture(args.capture)
+        captured_boot = args.capture.parent / capture["boot"]["filename"]
+        if args.stock_boot is None:
+            args.stock_boot = captured_boot
+        if args.partition_size is not None and args.partition_size != capture["boot"]["partition_size_bytes"]:
+            raise ValueError("--partition-size differs from the verified capture's boot partition capacity")
+        args.partition_size = capture["boot"]["partition_size_bytes"]
+    if args.stock_boot is None:
+        args.stock_boot = unique_file([args.input_dir / "stock-boot.img", args.input_dir / "boot.img"],
+                                      "stock boot image", "--stock-boot")
+    stock, meta = None, None
+    if args.stock_boot is not None:
+        stock = args.stock_boot.read_bytes()
+        meta = parse_stock(stock)
+        if capture is not None and (hashlib.sha256(stock).hexdigest() != capture["boot"]["sha256"] or
+                                    len(stock) != capture["boot"]["partition_size_bytes"]):
+            raise ValueError("selected stock boot image does not match the verified capture")
+        if args.arch and args.arch != meta["kernel_arch"]:
+            raise ValueError(f"--arch {args.arch} differs from stock kernel architecture {meta['kernel_arch']}")
+        args.arch = meta["kernel_arch"]
+    args.reuse_stock_kernel = not args.kernel_source and not args.kernel_image and stock is not None
+    if not args.kernel_source and not args.kernel_image and stock is None:
+        names = ("zImage-dtb", "zImage", "Image-dtb", "Image")
+        args.kernel_image = unique_file([directory / name for directory in (args.input_dir, args.stage / "stock")
+                                        for name in names], "prebuilt kernel", "--kernel-image")
+        candidate = REPO / "kernel/alcatel/msm8916"
+        if args.kernel_image is None and (candidate / "Makefile").is_file():
+            args.kernel_source = candidate
+    if args.kernel_source:
+        select_defconfig(args)
+    if args.kernel_image:
+        actual_arch = kernel_architecture(args.kernel_image.read_bytes())
+        if args.arch and args.arch != actual_arch:
+            raise ValueError(f"selected kernel architecture {actual_arch} differs from requested/stock {args.arch}")
+        args.arch = actual_arch
+    if args.ramdisk is None and args.busybox is None and (args.input_dir / "busybox").is_file():
+        # Rebuild on every invocation, including after stock architecture or
+        # runtime/init changes. A stale staged ramdisk has no architecture or
+        # source identity binding; it is accepted only via explicit --ramdisk.
+        args.busybox = args.input_dir / "busybox"
+    if args.dt_image is None and not args.reuse_stock_kernel and (args.input_dir / "dt.img").is_file():
+        args.dt_image = args.input_dir / "dt.img"
+    missing = []
+    if not (args.kernel_source or args.kernel_image or args.reuse_stock_kernel):
+        missing.append("A stock boot backup, a prebuilt device kernel, or the exact device kernel source.")
+    if not args.kernel_only:
+        if stock is None:
+            missing.append("The exact device's stock-boot.img, needed for its load addresses and device tree layout.")
+        if args.ramdisk is None and args.busybox is None:
+            missing.append("A static ARM/ARM64 BusyBox as INPUT_DIR/busybox (matching the stock kernel), or explicit --ramdisk PATH. Staged ramdisks are not auto-reused.")
+        if args.partition_size is None:
+            missing.append("capture.json with measured boot capacity, or --partition-size VERIFIED_BYTES.")
+        if meta and meta["dt_size"] and not args.reuse_stock_kernel and not args.dt_image:
+            missing.append("A matching --dt-image PATH for the selected replacement kernel's separate QCDT layout.")
+    if missing:
+        raise ValueError("9006W build inputs are incomplete:\n  - " + "\n  - ".join(missing) +
+                         f"\n\nInput directory: {args.input_dir}\n"
+                         "Capture the connected EDL device with `make alcatel-prepare ALCATEL_DEVICE=usb:BUS:ADDR:IFACE`.\n"
+                         "After capture, run `make alcatel-busybox` to prepare the matching static runtime, then `make alcatel-pixi7`.\n"
+                         "Use --input-dir PATH (or ALCATEL_INPUT_DIR) for another capture directory.\n"
+                         "The Android device-tree snapshot alone contains no usable boot kernel. "
+                         "See device/alcatel-9006w/README.md for manual/source build inputs.")
+    if args.partition_size is not None and args.partition_size <= 0:
+        raise ValueError("--partition-size must be a positive measured byte capacity")
+    return stock, meta, capture
+
+
+def stage_stock_kernel(stock: bytes, meta: dict, stage: Path, inputs: list[Path]) -> tuple[Path, Path | None]:
+    digest = hashlib.sha256(stock).hexdigest()
+    destination = stage / "stock" / digest
+    name = "Image" if meta["kernel_arch"] == "arm64" else "zImage"
+    if meta["appended_dtb"]:
+        name += "-dtb"
+    kernel = destination / name
+    outputs = {kernel: stock[meta["page_size"]:meta["page_size"] + meta["kernel_size"]]}
+    dt = None
+    if meta["dt_size"]:
+        dt = destination / "dt.img"
+        outputs[dt] = stock[meta["dt_offset"]:meta["dt_offset"] + meta["dt_size"]]
+    check_output_paths(list(outputs), inputs)
+    for path, content in outputs.items():
+        write_atomic(path, content)
+    return kernel, dt
 
 
 def config_values(text: str) -> dict[str, str]:
@@ -43,6 +202,70 @@ def merge_config(config: Path, fragment: Path) -> dict[str, str]:
     return desired
 
 
+def merge_device_config(config: Path) -> dict[str, str]:
+    desired = {}
+    for name in CONFIG_FRAGMENTS:
+        desired.update(merge_config(config, HERE / "linux" / name))
+    return desired
+
+
+def validate_config(actual: dict[str, str], desired: dict[str, str]) -> None:
+    rejected = [f"{key}={value} (got {actual.get(key, 'unset')})" for key, value in desired.items() if actual.get(key) != value]
+    if rejected:
+        raise ValueError("kernel cannot satisfy runtime/board/modem configuration:\n  " + "\n  ".join(rejected))
+
+
+def write_driver_report(stage: Path, kernel: Path, origin: str, config: Path | None = None,
+                        modules: Path | None = None) -> dict:
+    check_output_paths([stage / "driver-config-report.json"], [kernel] + ([config] if config else []))
+    mapping = json.loads((HERE / "linux/driver-map.json").read_text())
+    actual = config_values(config.read_text()) if config else None
+    fragments = []
+    required = {}
+    for name in CONFIG_FRAGMENTS:
+        path = HERE / "linux" / name
+        values = config_values(path.read_text())
+        required.update(values)
+        fragments.append({"filename": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "requested": values})
+    if actual is not None:
+        validate_config(actual, required)
+    features = {}
+    for name, feature in mapping["features"].items():
+        features[name] = {"kconfig": feature["kconfig"],
+                          "symbols": {symbol: actual.get(symbol, "unset") if actual is not None else None
+                                      for symbol in feature["symbols"]}}
+        if "note" in feature:
+            features[name]["note"] = feature["note"]
+    report = {"schema": "diamond.kernel-driver-report.v2", "kernel_origin": origin,
+              "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
+              "configuration_validated": actual is not None,
+              "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest() if config else None,
+              "profile_source": mapping["source"], "fragments_applied": fragments if actual is not None else [],
+              "features": features, "modules_directory": str(modules) if modules else None,
+              "telephony": {**mapping["telephony"], "kernel_configuration_validated": actual is not None},
+              "note": "Resolved source configuration checked; hardware operation remains untested." if actual is not None else
+                      "Existing compiled kernel and built-in drivers are preserved. Driver selections cannot be inferred without its actual kernel configuration; no fragments or new modem drivers were injected."}
+    write_atomic(stage / "driver-config-report.json", (json.dumps(report, indent=2) + "\n").encode())
+    return report
+
+
+def preflight_build_outputs(stage: Path, inputs: list[Path], source_build: bool,
+                            package_outputs: list[Path]) -> None:
+    outputs = [stage / "driver-config-report.json"] + package_outputs
+    if source_build:
+        build_directory = (stage / "kernel").resolve()
+        outputs += [build_directory, build_directory / ".config", stage / "kernel.config"]
+        # Make can replace arbitrary files under O=. A file-level alias check
+        # alone cannot protect an input backup or source checkout inside it.
+        for source in inputs:
+            resolved = source.resolve()
+            if resolved == build_directory or build_directory in resolved.parents:
+                raise ValueError(f"kernel build output directory contains or aliases an input backup: {source}")
+            if source.is_dir() and resolved in build_directory.parents:
+                raise ValueError(f"kernel build output directory is inside an input directory: {source}")
+    check_output_paths(outputs, inputs)
+
+
 def run(command: list[str]) -> None:
     print("+ " + " ".join(command), flush=True)
     subprocess.run(command, check=True)
@@ -54,89 +277,126 @@ def build_kernel(args, stage: Path) -> Path:
         raise ValueError(f"exact kernel source/defconfig not found: {source}/arch/{args.arch}/configs/{args.defconfig}")
     if "/" in args.defconfig or ".." in args.defconfig:
         raise ValueError("--defconfig must be a single target name")
+    compiler = args.cc or args.cross_compile + "gcc"
+    if not shutil.which(compiler):
+        raise ValueError(f"kernel compiler not found: {compiler}; supply --cross-compile /path/to/supported/toolchain/bin/PREFIX- "
+                         "or --cc PATH. Reusing a captured stock kernel does not need a cross compiler.")
+    if not shutil.which(args.make):
+        raise ValueError(f"kernel make executable not found: {args.make}; use --make PATH")
     out = stage / "kernel"
     out.mkdir(parents=True, exist_ok=True)
     command = [args.make, "-C", str(source), f"O={out}", f"ARCH={args.arch}", f"CROSS_COMPILE={args.cross_compile}"]
     if args.cc:
         command.append(f"CC={args.cc}")
     run(command + [args.defconfig])
-    desired = merge_config(out / ".config", HERE / "linux/mixos.config")
+    desired = merge_device_config(out / ".config")
     run(command + ["olddefconfig"])
     actual = config_values((out / ".config").read_text())
-    rejected = [f"{key}={value} (got {actual.get(key, 'unset')})" for key, value in desired.items() if actual.get(key) != value]
-    if rejected:
-        raise ValueError("kernel cannot satisfy runtime configuration:\n  " + "\n  ".join(rejected))
+    validate_config(actual, desired)
     expected_arch = "CONFIG_ARM64" if args.arch == "arm64" else "CONFIG_ARM"
     if actual.get(expected_arch) != "y":
         raise ValueError(f"vendor defconfig did not select {expected_arch}")
-    mapping = json.loads((HERE / "linux/driver-map.json").read_text())
-    report = {}
-    for feature, info in mapping.items():
-        if not isinstance(info, dict):
-            continue
-        report[feature] = {key: actual.get(key, "n/unavailable") for key in info["candidates"]}
-    (stage / "driver-config-report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print("Board driver selections are recorded in driver-config-report.json; source defconfig remains authoritative.")
     image_target = args.kernel_target or ("Image" if args.arch == "arm64" else "zImage")
     targets = [image_target, "modules"] + args.dtb_target
     for target in targets:
         if not re.fullmatch(r"[A-Za-z0-9_./+-]+", target) or target.startswith(("-", "/")) or ".." in target:
             raise ValueError(f"invalid kernel target: {target}")
     run(command + [f"-j{args.jobs}"] + targets)
-    run(command + ["modules_install", f"INSTALL_MOD_PATH={stage / 'modules'}", "INSTALL_MOD_STRIP=1"])
     image = out / f"arch/{args.arch}/boot" / image_target
     if not image.is_file():
         raise ValueError(f"kernel build did not produce {image}")
+    # Each successful build stages modules into a fresh directory. Reusing a
+    # previous lib/modules can silently package modules from a different build.
+    module_stage = Path(tempfile.mkdtemp(prefix="modules-", dir=stage))
+    run(command + ["modules_install", f"INSTALL_MOD_PATH={module_stage}", "INSTALL_MOD_STRIP=1"])
+    args.modules_directory = module_stage / "lib/modules"
+    if not args.modules_directory.is_dir():
+        args.modules_directory = None  # A kernel with no loadable modules.
     (stage / "kernel.config").write_bytes((out / ".config").read_bytes())
     return image
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    group = p.add_mutually_exclusive_group(required=True)
-    group.add_argument("--kernel-source", type=Path, help="Exact device vendor kernel checkout")
-    group.add_argument("--kernel-image", type=Path, help="Previously built ARM zImage or uncompressed ARM64 Image, optionally with appended DTB")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--kernel-source", type=Path, default=env_path("ALCATEL_KERNEL_SOURCE"), help="Exact device vendor kernel checkout; default reuses captured stock kernel")
+    group.add_argument("--kernel-image", type=Path, default=env_path("ALCATEL_KERNEL_IMAGE"), help="Previously built ARM zImage or uncompressed ARM64 Image, optionally with appended DTB")
     p.add_argument("--kernel-only", action="store_true")
-    p.add_argument("--arch", choices=("arm", "arm64"), help="Required for source builds; select from actual running kernel, not Android userspace ABI")
+    p.add_argument("--input-dir", type=Path, default=env_path("ALCATEL_INPUT_DIR") or REPO / "firmware/alcatel-9006w",
+                   help="Capture/stock/BusyBox directory (default: firmware/alcatel-9006w)")
+    p.add_argument("--capture", type=Path, default=env_path("ALCATEL_CAPTURE"), help="capture-device.py report; default INPUT_DIR/capture.json")
+    p.add_argument("--arch", choices=("arm", "arm64"), help="Defaults to inspected stock kernel or the unambiguous selected source defconfig")
     p.add_argument("--kernel-target", choices=("Image", "Image-dtb", "zImage", "zImage-dtb"), help="Exact vendor kernel image target")
-    p.add_argument("--defconfig", default="cyanogenmod_9006W_defconfig")
+    p.add_argument("--defconfig", help="Exact source defconfig; discovers lineage_9006w_defconfig or cyanogenmod_9006W_defconfig")
     p.add_argument("--cross-compile", default=os.environ.get("CROSS_COMPILE"))
     p.add_argument("--cc", help="Explicit compiler executable, e.g. clang for a compatible kernel")
     p.add_argument("--make", default="make")
-    p.add_argument("--jobs", type=int, default=max(1, os.cpu_count() or 1))
+    p.add_argument("--jobs", type=int, default=default_jobs())
     p.add_argument("--dtb-target", action="append", default=[], help="Exact kernel make target for the board DTB; repeatable")
-    p.add_argument("--stock-boot", type=Path)
-    p.add_argument("--ramdisk", type=Path)
-    p.add_argument("--dt-image", type=Path, help="Matching QCDT for separate-DT stock headers, or a raw .dtb for appended layout")
-    p.add_argument("--partition-size", type=lambda x: int(x, 0), help="Verified boot partition byte capacity")
+    p.add_argument("--stock-boot", type=Path, default=env_path("ALCATEL_STOCK_BOOT"), help="Exact stock backup; discovered from capture.json or INPUT_DIR/stock-boot.img")
+    p.add_argument("--ramdisk", type=Path, default=env_path("ALCATEL_RAMDISK"), help="Explicit prepared diagnostic ramdisk; stale staged images are never auto-reused")
+    p.add_argument("--busybox", type=Path, default=env_path("ALCATEL_BUSYBOX"), help="Build the diagnostic ramdisk from a matching static BusyBox (default INPUT_DIR/busybox)")
+    p.add_argument("--dt-image", type=Path, default=env_path("ALCATEL_DT_IMAGE"), help="Matching QCDT or raw .dtb; captured stock QCDT is reused with its stock kernel")
+    p.add_argument("--partition-size", type=lambda x: int(x, 0), default=os.environ.get("ALCATEL_PARTITION_SIZE"), help="Verified boot partition byte capacity; defaults to validated capture.json")
     p.add_argument("--cmdline", help="Complete cmdline override; default preserves stock command line")
     p.add_argument("--output", type=Path, default=REPO / "build/package/alcatel-9006w/boot.img")
     p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w")
     args = p.parse_args()
-    if args.kernel_source and not args.arch:
-        p.error("source builds require --arch arm|arm64, based on the actual device kernel")
-    if not args.cross_compile:
-        args.cross_compile = "aarch64-linux-gnu-" if args.arch == "arm64" else "arm-linux-gnueabi-"
     if args.jobs < 1:
         p.error("--jobs must be positive")
-    if not args.kernel_only and not all((args.stock_boot, args.ramdisk, args.partition_size)):
-        p.error("image build requires --stock-boot, --ramdisk and --partition-size (plus --dt-image for separate DT); use --kernel-only for kernel build")
     try:
-        stage = args.stage.resolve()
+        stock, stock_meta, capture = prepare_inputs(args)
+        if not args.cross_compile:
+            args.cross_compile = "aarch64-linux-gnu-" if args.arch == "arm64" else "arm-linux-gnueabi-"
+        stage = args.stage
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
-        inputs = [path for path in (args.stock_boot, args.ramdisk, args.dt_image, args.kernel_image, args.kernel_source) if path is not None]
-        if not args.kernel_only:
-            check_output_paths([args.output, metadata_path], inputs)
+        inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
+                                    args.kernel_source, args.capture, args.capture.parent if args.capture else None) if path is not None]
+        preflight_build_outputs(stage, inputs, bool(args.kernel_source),
+                                [] if args.kernel_only else [args.output, metadata_path])
+        for path in (args.ramdisk, args.busybox, args.dt_image):
+            if not args.kernel_only and path is not None and not path.is_file():
+                raise ValueError(f"input is not a regular file: {path}")
         stage.mkdir(parents=True, exist_ok=True)
-        kernel = build_kernel(args, stage) if args.kernel_source else args.kernel_image.resolve(strict=True)
+        if args.reuse_stock_kernel:
+            kernel, stock_dt = stage_stock_kernel(stock, stock_meta, stage, inputs)
+            if args.dt_image is None:
+                args.dt_image = stock_dt
+            print(f"Reusing actual stock {stock_meta['kernel_arch']} kernel and {stock_meta['dt_layout']} device-tree layout.")
+        else:
+            kernel = build_kernel(args, stage) if args.kernel_source else args.kernel_image.resolve(strict=True)
+        origin = "captured-stock" if args.reuse_stock_kernel else "vendor-source" if args.kernel_source else "prebuilt"
+        modules = getattr(args, "modules_directory", None)
+        report_outputs = [stage / "driver-config-report.json"]
+        if not args.kernel_only:
+            report_outputs += [args.output, metadata_path]
+        check_output_paths(report_outputs, inputs + [kernel])
+        driver_report = write_driver_report(stage, kernel, origin,
+                                            stage / "kernel.config" if args.kernel_source else None, modules)
+        print(f"Driver report: {stage / 'driver-config-report.json'} ({origin}; telephony userspace not included).")
         if args.kernel_only:
             print(f"Kernel ready: {kernel}")
             return 0
-        check_output_paths([args.output, metadata_path], inputs + [kernel])
-        image, meta = build_image(args.stock_boot.read_bytes(), kernel.read_bytes(), args.ramdisk.read_bytes(),
+        if args.busybox:
+            args.ramdisk = stage / "initramfs.cpio.gz"
+            check_output_paths([args.output, metadata_path, args.ramdisk], inputs + [kernel])
+            runtime_command = [sys.executable, str(HERE / "build-initramfs.py"), "--busybox", str(args.busybox),
+                               "--arch", args.arch, "--output", str(args.ramdisk)]
+            if modules:
+                runtime_command += ["--modules", str(modules)]
+            run(runtime_command)
+        check_output_paths([args.output, metadata_path], inputs + [kernel, args.ramdisk] + ([args.dt_image] if args.dt_image else []))
+        image, meta = build_image(stock, kernel.read_bytes(), args.ramdisk.read_bytes(),
                                  args.dt_image.read_bytes() if args.dt_image else b"", args.partition_size, args.cmdline)
         meta["inputs"] = {"kernel": str(kernel), "ramdisk": str(args.ramdisk), "dt_image": str(args.dt_image),
-                          "stock_boot_sha256": hashlib.sha256(args.stock_boot.read_bytes()).hexdigest()}
+                          "stock_boot": str(args.stock_boot), "stock_boot_sha256": hashlib.sha256(stock).hexdigest(),
+                          "kernel_origin": "captured-stock" if args.reuse_stock_kernel else "vendor-source" if args.kernel_source else "prebuilt",
+                          "capture": str(args.capture) if capture else None,
+                          "partition_capacity_source": "validated-gpt-capture" if capture else "explicit-partition-size"}
+        meta["drivers"] = {"report": str(stage / "driver-config-report.json"),
+                           "configuration_validated": driver_report["configuration_validated"],
+                           "modules_packaged": bool(modules and args.busybox),
+                           "telephony_userspace_included": False}
         write_atomic(args.output, image)
         write_atomic(metadata_path, (json.dumps(meta, indent=2) + "\n").encode())
         print(f"Created {args.output} ({len(image)} bytes). Hardware boot acceptance has not been tested.")

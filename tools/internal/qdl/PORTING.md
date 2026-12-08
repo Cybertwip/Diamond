@@ -28,12 +28,44 @@ Sahara reads request exactly the protocol packet bytes from `Transport`, so
 Firehose startup data coalesced into the same underlying USB transfer remains
 available to the next session. Firehose accepts fragmented XML documents and
 preserves raw binary data received together with a raw-mode ACK.
+Commands use the same self-closing XML elements as upstream qdl's libxml2
+serialization. Configure drains pending startup logs and uses bounded configure
+probes while the programmer starts. Only configure is retried; storage writes,
+reads and resets are never retried automatically. Duplicate identical configure
+replies are consumed before a storage command, while conflicting replies fail.
+Configure probes are retried only after silence. Any response bytes, startup
+logs or partial XML extend the wait for the same response to the overall
+deadline, avoiding duplicate commands during slow storage initialization.
+An ACK remains mandatory: a successful Sahara DONE exchange alone is not proof
+that the programmer entered Firehose. Debug output includes Sahara completion
+status and the exact transmitted/received Firehose XML. Startup errors identify
+Sahara packets, advertised signed-validation/VIP mode, or a timeout with the
+received byte count and last programmer logs.
+Unexpected Sahara END_OF_IMAGE packets report the image ID and the separate
+status code/reason, even before HELLO. Recognized fragmented packets are read
+only up to their bounded declared length; a missing body remains a protocol
+error and cannot trigger another configure probe. Receive timeouts identify
+the Sahara phase. These diagnostics do not automatically reset the target,
+switch protocols or accept an unsolicited successful END_OF_IMAGE as a handoff.
 For USB transfers, the optional `LastReadEndedTransfer` transport marker lets
 the read API remove an XML frame's trailing whitespace/NUL padding before the
 next raw frame. It does not trim the actual raw frame. A custom byte-stream
 transport without this marker must preserve an unambiguous XML/raw boundary;
 the core cannot infer whether a newline after XML belongs to arbitrary binary
 data and will preserve it.
+
+Read mode is explicit. The default `standard` expects an initial
+`ACK rawmode="true"`. `FirehoseOptions.ReadMode="direct"` (CLI
+`read -read-mode direct`) supports programmers observed to send raw sectors
+immediately without that opening ACK. Direct mode requires a clean control
+buffer before sending the command, consumes exactly the requested byte count
+without interpreting or trimming any disk bytes, then requires the final
+non-raw ACK. Neither mode reports successful completion before that final ACK.
+No read is automatically repeated. The board capture helper exposes the same
+choice through `--read-mode direct`; its generic default is also `standard`.
+The compatibility sequence was corroborated against the read-only
+`skipresponse` behavior in bkerler/edl's Firehose implementation; no Python code
+or GPL-licensed implementation was copied into this Go port.
 
 ## Deliberate limits relative to upstream
 
@@ -95,5 +127,7 @@ go vet ./internal/qdl
 The second command requires the libusb development headers and pkg-config.
 Tests cover Sahara 32/64-bit requests, fragmentation, short writes, startup-data
 handoff, authentication/range failures, ACK/NAK behavior, payload renegotiation,
+startup log draining, an ignored initial configure probe, duplicate configure
+responses, self-closing XML/attribute escaping and signed-validation detection,
 raw sector padding, read data coalesced with XML, sparse gaps/fills/checksums,
 malformed descriptors, file/plan changes, cancellation and bounded log floods.

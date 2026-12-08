@@ -36,13 +36,13 @@ func (s *stringsFlag) Set(value string) error {
 }
 
 type options struct {
-	command, programmer, device, serial, storage, backend, target, output string
-	xmls, includes                                                        stringsFlag
-	maxPayload                                                            int
-	timeout, wait                                                         time.Duration
-	yes, dryRun, skipReset, debug, list, json, firehose                   bool
-	startSector, numSectors, sectorSize                                   uint64
-	physicalPartition                                                     uint
+	command, programmer, device, serial, storage, backend, target, output, readMode string
+	xmls, includes                                                                  stringsFlag
+	maxPayload                                                                      int
+	timeout, wait                                                                   time.Duration
+	yes, dryRun, skipReset, debug, list, json, firehose                             bool
+	startSector, numSectors, sectorSize                                             uint64
+	physicalPartition                                                               uint
 }
 
 func newFlags(stderr io.Writer) (*flag.FlagSet, *options) {
@@ -68,6 +68,7 @@ func newFlags(stderr io.Writer) (*flag.FlagSet, *options) {
 	fs.BoolVar(&o.list, "list", false, "list matching EDL interfaces without claiming or flashing them")
 	fs.BoolVar(&o.json, "json", false, "JSON output for list or dry-run")
 	fs.BoolVar(&o.firehose, "firehose", false, "connect to an already running Firehose; skip Sahara upload")
+	fs.StringVar(&o.readMode, "read-mode", "standard", "read response: standard (initial ACK) or direct (raw bytes first; final ACK still required)")
 	fs.StringVar(&o.output, "output", "", "read: destination for the backup (must not already exist)")
 	fs.Uint64Var(&o.startSector, "start-sector", 0, "read: starting sector (hex or decimal)")
 	fs.Uint64Var(&o.numSectors, "num-sectors", 0, "read: number of sectors")
@@ -168,6 +169,18 @@ func parse(args []string, stderr io.Writer) (*options, error) {
 	o.storage = strings.ToLower(o.storage)
 	if !oneOf(o.storage, "emmc", "ufs") {
 		return nil, fmt.Errorf("unsupported storage %q; expected emmc or ufs", o.storage)
+	}
+	if !oneOf(o.readMode, "standard", "direct") {
+		return nil, errors.New("read-mode must be standard or direct")
+	}
+	var explicitReadMode bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "read-mode" {
+			explicitReadMode = true
+		}
+	})
+	if explicitReadMode && o.command != "read" {
+		return nil, errors.New("-read-mode requires the read subcommand")
 	}
 	if o.timeout <= 0 || o.wait < 0 {
 		return nil, errors.New("timeout must be positive and wait must be non-negative")
@@ -322,6 +335,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if o.json {
+		readMode := ""
+		if o.command == "read" {
+			readMode = o.readMode
+		}
 		return json.NewEncoder(stdout).Encode(struct {
 			Mode             string    `json:"mode"`
 			Storage          string    `json:"storage"`
@@ -332,7 +349,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			ReadCount        uint64    `json:"read_num_sectors,omitempty"`
 			SectorSize       uint64    `json:"sector_size"`
 			Physical         uint      `json:"physical_partition"`
-		}{"dry-run", o.storage, o.programmer, programmerHash, plan, o.startSector, o.numSectors, o.sectorSize, o.physicalPartition})
+			ReadMode         string    `json:"read_mode,omitempty"`
+		}{"dry-run", o.storage, o.programmer, programmerHash, plan, o.startSector, o.numSectors, o.sectorSize, o.physicalPartition, readMode})
 	}
 	if programmerHash != "" {
 		fmt.Fprintf(stdout, "Programmer: %s\nSHA256: %s\n", o.programmer, programmerHash)
@@ -398,7 +416,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	firehose := qdl.NewFirehose(transport, qdl.FirehoseOptions{
-		MemoryName: o.storage, MaxPayloadSize: o.maxPayload, Timeout: o.timeout, Logf: logf,
+		MemoryName: o.storage, MaxPayloadSize: o.maxPayload, ReadMode: o.readMode, Timeout: o.timeout, Logf: logf,
 		Progress: func(label string, done, total uint64) {
 			if done == total {
 				fmt.Fprintf(stdout, "Completed %s: %d bytes\n", label, total)

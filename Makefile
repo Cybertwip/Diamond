@@ -1,11 +1,12 @@
-.PHONY: all kernel dtb tools tools-qualcomm tools-gui test-qualcomm alcatel-9006w alcatel-kernel firmware-check firmware mali
+.DEFAULT_GOAL := j36-ultra
+.PHONY: all j36-ultra kernel dtb tools tools-qualcomm tools-gui test-qualcomm alcatel-9006w alcatel-pixi7 alcatel-kernel alcatel-prepare alcatel-busybox alcatel-rawprogram firmware-check firmware
 GO ?= go
+PYTHON ?= python3
 HOST_TOOL_TAGS ?= $(shell pkg-config --exists libusb-1.0 2>/dev/null && echo libusb)
 MVII_FLASH_DRIVERS ?= $(abspath MVII/flash)
-all:
-	bash build-j36-ultra.sh
-mali:
-	J36_JOBS="$(or $(J36_JOBS),$(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS))),$(shell sysctl -n hw.logicalcpu 2>/dev/null || nproc))" bash build-j36-ultra.sh --mali
+all: j36-ultra
+j36-ultra:
+	J36_JOBS="$(or $(J36_JOBS),$(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS))),$(shell sysctl -n hw.logicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4))" bash build-j36-ultra.sh --mali
 kernel:
 	bash build-j36-ultra.sh --kernel-only
 dtb:
@@ -26,8 +27,15 @@ test-qualcomm:
 	python3 -m unittest discover -s device/alcatel-9006w/tests -v
 alcatel-9006w:
 	bash build-alcatel-9006w.sh $(ALCATEL_ARGS)
+alcatel-pixi7: alcatel-9006w
 alcatel-kernel:
 	bash build-alcatel-9006w.sh --kernel-only $(ALCATEL_ARGS)
+alcatel-prepare:
+	$(PYTHON) device/alcatel-9006w/capture-device.py --device "$(ALCATEL_DEVICE)" $(ALCATEL_CAPTURE_ARGS)
+alcatel-busybox:
+	$(PYTHON) device/alcatel-9006w/prepare-busybox.py $(ALCATEL_BUSYBOX_ARGS)
+alcatel-rawprogram:
+	$(PYTHON) device/alcatel-9006w/generate-gpt-rawprogram.py $(ALCATEL_XML_ARGS)
 firmware-check:
 	cd tools && MVII_FLASH_DRIVERS="$(MVII_FLASH_DRIVERS)" go test -count=1 ./cmd/mvii-flash -run '^TestMTKFeedPayloadNeverMirrorsFlashToDRAM$$'
 

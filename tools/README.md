@@ -38,6 +38,13 @@ fails if the dependency is missing. Builds without libusb can still perform
 offline Qualcomm preflight and protocol tests, and report that USB is unavailable
 when discovery/flashing is requested.
 
+Qualcomm reads default to `read -read-mode standard`, which expects an opening
+raw-mode ACK. The Alcatel 9006W programmer observed in the user's trace sends
+sector data immediately; use `read -read-mode direct` for it. Direct mode reads
+the exact requested byte count without interpreting disk contents as XML and
+still requires the final ACK before publishing the backup. This option is
+shared by `qdl` and `mvii-flash -backend qdl`, and does not change programming.
+
 The optional Fyne GUI has MediaTek and Qualcomm tabs:
 
 ```sh

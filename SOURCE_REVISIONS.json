@@ -13,10 +13,58 @@
     "qdl_reference": {
       "repository": "https://github.com/qualcomm/qdl",
       "revision": "0dfd7f490581d9b9a1e794dd53c9e8dc55b4a731"
+    },
+    "alcatel_firehose": {
+      "repository": "https://github.com/programmer-collection/alcatel",
+      "revision": "16dec5ec2bac1900f4c410d2e7c72a2df8945759",
+      "source_path": "Pixi2-7TMO/PIXI2-7TMO_NPRG.bin",
+      "delivered_path": "device/alcatel-9006w/firehose/prog_firehose.mbn",
+      "sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+      "binary_modified": false
+    },
+    "alcatel_kernel_profile": {
+      "repository": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916",
+      "revision": "9f357467cef16b34bae36692f20cc6d51d555a67",
+      "defconfig": "arch/arm/configs/lineage_9006w_defconfig",
+      "defconfig_sha256": "77959059b221cf380941d86c6bb454c70d47899bd71bc0d46024c0db136fc9d2",
+      "kernel_source_included": false,
+      "validation": "real Kconfig resolution; no complete kernel cross-compile or hardware validation"
     }
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "source bring-up target; exact device kernel/stock boot/accepted OEM programmer required",
-  "imported_device_tree_files": 236
+  "alcatel_status": "source bring-up target; signed programmer candidate included; exact stock boot/GPT and programmer acceptance on the physical unit required",
+  "imported_device_tree_files": 236,
+  "user_reported_usb_enumeration": {
+    "host": "macOS",
+    "vendor_id": "05c6",
+    "product_id": "9008",
+    "interface": 0,
+    "bulk_in": "0x81",
+    "bulk_out": "0x01",
+    "serial_present": false,
+    "sahara_firehose_transfer_tested": false
+  },
+  "user_reported_protocol_test": {
+    "host": "macOS",
+    "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+    "result": "Sahara upload routine returned without error; Firehose configure timed out before the requested storage read",
+    "fixed_source_hardware_retest": "pending"
+  },
+  "follow_up_validation": {
+    "go_top_level_tests_passed": 111,
+    "go_packages": {
+      "powerengine/deployment/cmd/mvii-flash": 78,
+      "powerengine/deployment/internal/qdlcli": 7,
+      "powerengine/deployment/internal/qdl": 26
+    },
+    "go_race": "pass",
+    "python_tests_passed": 71,
+    "kernel_symbols_resolved": 66,
+    "usb_enabled_host_build": "pass",
+    "go_vet": "pass",
+    "headless_gui_routing": "pass",
+    "actual_busybox_download_and_initramfs": "pass; no target execution",
+    "real_device_status": "user-reported Sahara routine completion followed by Firehose configure timeout; corrected source has not been hardware-retested"
+  }
 }

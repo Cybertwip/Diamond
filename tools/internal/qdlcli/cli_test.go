@@ -36,6 +36,10 @@ func TestRejectConflictingOrUnsafeOptions(t *testing.T) {
 		{"-programmer", "loader"},
 		{"read", "-programmer", "loader", "-num-sectors", "18446744073709551615", "-output", "x"},
 		{"read", "-programmer", "loader", "-num-sectors", "1", "-sector-size", "123", "-output", "x"},
+		{"read", "-programmer", "loader", "-num-sectors", "1", "-output", "x", "-read-mode", "auto"},
+		{"-programmer", "loader", "-rawprogram", "raw.xml", "-read-mode", "direct"},
+		{"-programmer", "loader", "-rawprogram", "raw.xml", "-read-mode", "standard"},
+		{"list", "-read-mode", "direct"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -124,6 +128,27 @@ func TestReadRefusesToReplaceExistingBackup(t *testing.T) {
 	data, _ := os.ReadFile(output)
 	if string(data) != "precious backup" {
 		t.Fatal("existing backup changed")
+	}
+}
+
+func TestDirectReadDryRunReportsModeWithoutUSB(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "gpt.bin")
+	var out bytes.Buffer
+	err := Run(context.Background(), []string{"read", "-firehose", "-read-mode", "direct", "-num-sectors", "2", "-output", output, "-dry-run", "-json"}, strings.NewReader(""), &out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary struct {
+		ReadMode string `json:"read_mode"`
+		Count    uint64 `json:"read_num_sectors"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &summary); err != nil || summary.ReadMode != "direct" || summary.Count != 2 {
+		t.Fatalf("read mode lost: %s (%v)", out.String(), err)
+	}
+	for _, path := range []string{output, output + ".partial"} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("dry run touched output: %s", path)
+		}
 	}
 }
 

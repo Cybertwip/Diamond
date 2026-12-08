@@ -2,28 +2,52 @@
 
 ## Qualcomm / Alcatel 9006W source adaptation
 
+For the reported build error and Firehose timeout, start with
+[the follow-up commands and changes](FOLLOW_UP.md).
+
 This revision adds a native Go Qualcomm Sahara/Firehose engine to `mvii-flash`,
 a standalone Go `qdl` command, and an isolated Alcatel 9006W board target. The
-optional GUI has separate MediaTek and Qualcomm EDL tabs. The default `make`
-target below remains the existing J36 Ultra build.
+optional GUI has separate MediaTek and Qualcomm EDL tabs. `make` and
+`make j36-ultra` select the existing J36 Ultra release with Mali graphics.
 
 ```sh
 # macOS host dependencies; Linux: Go, a C compiler, pkg-config, libusb development files
 brew install go libusb pkg-config
 make tools-qualcomm
 build/package/tools/mvii-flash -backend qdl -list
-build/package/tools/mvii-flash -backend qdl \
-  -programmer /path/to/matching/prog_firehose.mbn \
-  -rawprogram /path/to/verified/rawprogram.xml -dry-run
+# Replace this example USB ID with the current value printed by -list.
+make alcatel-prepare ALCATEL_DEVICE=usb:020:009:0
+make alcatel-busybox
+make alcatel-pixi7 -j16       # same board as make alcatel-9006w
+make alcatel-rawprogram
 ```
 
+Preparation reads the device's GPTs and stock boot into
+`firmware/alcatel-9006w/`. It does not flash partitions. If Firehose is already
+running after a previous read, add `ALCATEL_CAPTURE_ARGS='--firehose --debug'`
+to the preparation command. The BusyBox step obtains a pinned official static
+ARM32 diagnostic binary; ARM64 needs an explicitly supplied matching binary.
+The board build produces `build/package/alcatel-9006w/boot.img` and the XML step
+produces `rawprogram0.xml` beside it. This boot-only update preserves the GPT and
+needs no `patch0.xml`.
+
 See [Qualcomm adaptation and usage](QUALCOMM_ADAPTATION.md) and the
-[Alcatel board guide](device/alcatel-9006w/README.md). The supplied Android device
-tree contains conflicting Idol 3 metadata and no kernel, device-specific signed
-programmer, or verified sector map. The Alcatel target therefore uses an actual
-stock boot header and a captured partition map instead of copying J36 addresses.
+[Alcatel board guide](device/alcatel-9006w/README.md). A signed Firehose candidate
+is included at `device/alcatel-9006w/firehose/prog_firehose.mbn`; its hardware ID
+and signing-root hash match a published 9006W-2ATBUS1 report, and its image
+signature has been verified. See its [validation report](device/alcatel-9006w/firehose/VALIDATION.md).
+The supplied Android device tree contains conflicting Idol 3 metadata and no
+actual stock boot image or verified sector map. The Alcatel target uses the
+device's captured stock kernel, boot header and partition table.
 It is a source bring-up target; a working Alcatel MixOS gaming image has not been
 established. Protocol tests and local builds do not certify physical flashing.
+
+The source build applies the pinned MSM8916 board and internal-modem driver
+profiles and records the resolved selections. Reusing a captured stock kernel
+preserves its compiled drivers; it does not inject new drivers into that binary.
+See the [telephony integration notes](device/alcatel-9006w/TELEPHONY.md) for the
+modem firmware, transport and userspace requirements. Calls, SMS and mobile data
+have not been demonstrated by this diagnostic image.
 
 ## Existing J36 Ultra target
 
@@ -41,8 +65,8 @@ rustup in the Linux build environment, using the minimal profile.
 
 ```sh
 make kernel       # ARMv7 Linux zImage, board DTB and kernel configuration
-make              # kernel + LK + boot image + eMMC apps + signed USB update
-make mali         # compatibility alias for the same accelerated release
+make              # default: the J36 Ultra release with Mali graphics
+make j36-ultra     # kernel + LK + boot image + eMMC apps + signed USB update
 make tools        # build the Go host tools, including the Qualcomm qdl command
 make firmware     # compile the local MVIIFlash source
 make lk           # compile the Microsoft MVII LK port with Rust and faceted diamond splash
@@ -109,7 +133,7 @@ A USB wake after shutdown or a crash opens the charging screen in LK. Restart bo
 
 ## Install on the J36 Ultra
 
-1. Run `make` (or its compatibility alias `make mali`) for the accelerated release,
+1. Run `make` or `make j36-ultra` for the accelerated release,
    then run `make tools` to build the host flasher.
 2. Install the matching BOOTIMG and apps image on eMMC. The [board flashing guide](device/j36-ultra/README.md#flash-the-j36-ultra) covers the stock BOOTIMG slot and loader.
 3. Boot the handheld. Insert a microSD for games, media and downloads.

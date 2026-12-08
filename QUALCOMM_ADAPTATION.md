@@ -1,9 +1,11 @@
 # Qualcomm / Alcatel 9006W adaptation
 
 This source package adds Qualcomm EDL flashing to Diamond and a separate
-Alcatel board-preparation path. It does not contain an OEM-signed Alcatel
-programmer or a boot-tested Alcatel gaming OS image. The original MediaTek
-J36 target remains available.
+Alcatel board-preparation path. It includes a signed Firehose candidate whose
+hardware ID and signing-root hash match a published 9006W-2ATBUS1 report.
+The signature and its signed segment hashes were verified; acceptance on the
+user's unit remains a physical check. A boot-tested Alcatel gaming OS image is
+not included. `make` and `make j36-ultra` build the original J36 Mali release.
 
 ## Source revisions
 
@@ -12,6 +14,7 @@ J36 target remains available.
 | Diamond baseline | https://github.com/Cybertwip/Diamond | `9b9acdfdc8cd9075d6c49e324506450102600cd8` |
 | Alcatel device tree | https://github.com/pixi7-lineage/android_device_alcatel_9006W | `39d036f2db2686803bc8a8aaa5ab842ece0e8514` (`cm-13.0`) |
 | Qualcomm qdl reference | https://github.com/qualcomm/qdl | `0dfd7f490581d9b9a1e794dd53c9e8dc55b4a731` |
+| Pixi2-7 TMO signed programmer | https://github.com/programmer-collection/alcatel | `16dec5ec2bac1900f4c410d2e7c72a2df8945759` |
 
 The requested SSH device-tree URL was cloned using its equivalent public HTTPS
 URL. The full imported device tree is under `device/alcatel-9006w/upstream/`.
@@ -31,7 +34,7 @@ Only the USB transport uses a small cgo/libusb binding.
 | Preflight | XML parsing, all referenced files and ranges, overflow checks, unsupported-operation rejection, plan integrity and changed-file checks |
 | CLI | `mvii-flash -backend qdl`, `mvii-flash qdl`, and the standalone Go `qdl` command share one engine |
 | GUI | Qualcomm tab with programmer/XML pickers, device selection, offline validation, confirmation, cancellation and logs |
-| Board support | Isolated source profile, Qualcomm driver configuration, vendor-kernel build entry point, stock-header boot packer, diagnostic initramfs, ADB layout capture and rawprogram generator |
+| Board support | Pinned MSM8916 board/modem driver profiles, captured-stock or source-kernel build, stock-header boot packer, diagnostic initramfs, read-only EDL GPT/boot capture, ADB geometry capture and rawprogram generators |
 
 This is a port of qdl's ordinary single-programmer block-storage flashing path.
 It does not provide full upstream command compatibility. See
@@ -131,8 +134,9 @@ payload.
 ## Validate and flash a package
 
 The programmer must match the exact device and its authentication policy. The
-provided Android device tree does not contain one. `MVIIFlash.bin` is a MediaTek
-payload and is not a Qualcomm programmer.
+included 9006W candidate is `device/alcatel-9006w/firehose/prog_firehose.mbn`;
+its original filename, signing identity and compatibility evidence are recorded
+beside it. `MVIIFlash.bin` remains a MediaTek payload.
 
 First validate the local inputs without opening USB:
 
@@ -193,8 +197,9 @@ printed. Reads leave the programmer running and do not reset the device.
 
 Follow `device/alcatel-9006w/README.md`. Its tools perform these steps:
 
-1. Capture model, kernel architecture, boot command line and by-name/sysfs
-   partition geometry with read-only ADB queries.
+1. Capture the device's primary/backup GPT and stock boot with the read-only
+   EDL preparation helper. When Android/recovery works, the read-only ADB helper
+   can also capture model, kernel architecture and by-name/sysfs geometry.
 2. Build the exact vendor kernel with the Qualcomm configuration fragment, or
    supply a matching existing kernel; use an actual stock boot image as the
    header/device-tree reference.
@@ -208,7 +213,7 @@ conversion of the J36 dashboard, its PMIC code, its gamepad, or its graphics sta
 Android audio/Wi-Fi/camera HAL configuration is retained as reference; those HALs
 are not Linux kernel drivers and cannot be dropped into the J36 kernel.
 
-The source tree's `msm8916`/arm64 build declarations conflict with leftover Idol 3
+The imported device tree's `msm8916`/arm64 build declarations conflict with leftover Idol 3
 identity/display data. Partition sizes in that source are retained as unverified
 reference values. The flash generator does not use them as physical offsets.
 The actual panel, touch, PMIC, regulator and Wi-Fi drivers must come from the
@@ -226,3 +231,27 @@ go test -tags gui,ci,libusb ./cmd/mvii-flash
 `VALIDATION.md` records the checks actually performed for this archive. The
 `ci` GUI build uses Fyne's headless test driver; it does not demonstrate that a
 native display or a physical device was exercised.
+
+## Follow-up build and Firehose compatibility changes
+
+`make j36-ultra` replaces the former `make mali` spelling and is the default
+release target. `make alcatel-pixi7` is an alias of `make alcatel-9006w`.
+The Alcatel builder now discovers a validated capture in
+`firmware/alcatel-9006w/`, extracts its actual stock kernel/DT, and derives the
+boot capacity from the measured GPT. It reports all missing inputs together
+instead of failing because a kernel argument was unconditionally required.
+
+The included programmer is at
+`device/alcatel-9006w/firehose/prog_firehose.mbn`. The user reported successful
+USB enumeration on macOS and a completed Sahara upload routine, followed by
+a Firehose configure timeout before any storage read. The follow-up Go changes
+use upstream-style self-closing XML commands, consume startup logs, retry only
+silent configure probes within one deadline, and expose exact TX/RX XML and
+Sahara completion status through `-debug`. Storage commands are not automatically
+retried. These changes passed simulated protocol tests; a successful hardware
+retest is still required to establish the cause and resolution of that timeout.
+
+The MSM8916 board/modem fragments were resolved with the actual pinned
+`lineage_9006w_defconfig` and kernel Kconfig tools. This checks valid selections,
+not a complete cross-compiled kernel or working cellular service. See
+`device/alcatel-9006w/TELEPHONY.md` and the generated driver configuration report.

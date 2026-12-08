@@ -28,19 +28,110 @@ alone does not establish kernel architecture; record `adb shell uname -m` and
 inspect the stock boot kernel.
 
 `profile.json` preserves that distinction. Its legacy partition sizes are never
-used as flash offsets or default capacities. This adaptation does not include an
-OEM Firehose programmer, kernel source, board DTBs, or complete Android
-proprietary HALs. The imported touchscreen and WLAN data remain reference files;
-they are not automatically installed onto a potentially different board.
+used as flash offsets or default capacities. A candidate signed programmer is
+included at `firehose/prog_firehose.mbn`; its certificate/HWID evidence and full
+signature verification are documented in that directory. The user's subsequent
+9006W trace completed Sahara and received a Firehose configure ACK for target
+8916/eMMC. A complete validated backup remains the next hardware check.
+Kernel source, board DTBs,
+and complete Android proprietary HALs are not bundled. The imported touchscreen
+and WLAN data remain reference files; they are not automatically installed onto
+a potentially different board.
+
+## Quick start: capture the stock kernel, then build
+
+The plain `make alcatel-9006w -j16` target now discovers this board's input
+directory. It reuses the device's actual stock kernel and device-tree payload,
+then builds the diagnostic ramdisk. It does not require a vendor kernel checkout
+or a cross compiler for this path. Run these steps from the repository root:
+
+```sh
+make tools-qualcomm
+build/package/tools/qdl list
+
+# Substitute the exact current ID printed by qdl list.
+make alcatel-prepare ALCATEL_DEVICE=CURRENT_USB_ID \
+  ALCATEL_CAPTURE_ARGS='--debug --read-mode direct'
+
+# Prepare BusyBox for the inspected stock kernel architecture.
+make alcatel-busybox
+make alcatel-pixi7 -j16
+```
+
+`alcatel-pixi7` is an alias for `alcatel-9006w`. The explicit BusyBox preparation
+step verifies the pinned official static ARMv7l download and records its
+provenance. It does not execute the downloaded ARM binary on the host. For an
+ARM64 stock kernel, supply a compatible local static binary with
+`python3 device/alcatel-9006w/prepare-busybox.py --source /path/static-busybox`;
+that local-input option is also available for ARM32. The normal image build does
+not initiate a network download.
+
+`alcatel-prepare` uploads the programmer into RAM and reads the actual primary
+GPT, backup GPT, and boot partition. It issues no storage writes. It stores
+`stock-boot.img`, `capture.json`, and both GPT backups under
+`firmware/alcatel-9006w/`. The capture validates GPT CRCs and matching geometry,
+then records hashes of the captured files. Keep that directory as your device
+backup. USB IDs can change after reconnecting; an empty USB serial is acceptable
+when the explicit bus/address/interface selector is used.
+
+The bundled programmer was observed to send read data without an initial XML
+ACK. Use `--read-mode direct` for that behavior; the helper forwards it to every
+read, preserves the exact requested bytes, and still requires a terminal ACK.
+For an already-running Firehose session, add `--firehose` to the capture
+arguments. For a fresh entry with `adb reboot edl`, omit `--firehose` so the
+programmer is uploaded first. Other programmers that send the opening ACK use
+the default `--read-mode standard`. See [the current retry instructions](../../FOLLOW_UP.md).
+
+The build validates the capture again, checks the stock boot hash, and uses the
+measured boot partition capacity. It never treats an image's byte length or the
+imported Android tree's donor partition sizes as measured capacity. It infers
+ARM32 versus ARM64 from the stock kernel and rejects a BusyBox of the other
+architecture. The output is `build/package/alcatel-9006w/boot.img` and its JSON
+report. A completed host build does not establish bootloader acceptance or
+working display/input drivers.
+
+The default input directory is deliberately limited to this board. Alternate
+locations and explicit inputs are supported:
+
+```sh
+make alcatel-9006w ALCATEL_INPUT_DIR=/path/to/9006w-capture -j16
+make alcatel-9006w ALCATEL_ARGS='--stock-boot /path/stock-boot.img --busybox /path/static-busybox --partition-size VERIFIED_BYTES'
+```
+
+`ALCATEL_INPUT_DIR`, `ALCATEL_CAPTURE`, `ALCATEL_STOCK_BOOT`,
+`ALCATEL_BUSYBOX`, `ALCATEL_RAMDISK`, `ALCATEL_KERNEL_SOURCE`,
+`ALCATEL_KERNEL_IMAGE`, `ALCATEL_DT_IMAGE`, and `ALCATEL_PARTITION_SIZE`
+are equivalent environment defaults for their matching options. An explicit
+option overrides its corresponding environment value. Use either a prebuilt
+`--ramdisk` or `--busybox`; the latter rebuilds the runtime on every invocation
+so changes to BusyBox or `runtime/init` are included. Existing staged ramdisks
+are accepted only when selected explicitly with `--ramdisk`, because they have
+no reliable binding to the currently captured kernel architecture.
+
+If no capture/stock kernel or runtime is available, the target reports the
+missing inputs and preparation command, then exits unsuccessfully without
+creating a boot image. The Android device-tree snapshot alone is insufficient
+to produce a device kernel.
 
 ## Driver and runtime integration
 
-`build.py` builds a caller-supplied vendor kernel with its exact device defconfig.
-`linux/mixos.config` requests initramfs, devtmpfs, ext4, eMMC block access, evdev,
-and console support, then checks the resulting configuration after `olddefconfig`.
-It preserves the vendor's Qualcomm display, PMIC, USB, input, audio, and WLAN
-driver choices. `driver-config-report.json` records known driver symbols selected
-by that build. No J36 GPIO, PMIC, MMC, display, or flash addresses are transplanted.
+`build.py` either preserves the captured stock kernel or builds a caller-supplied
+vendor kernel with its exact device defconfig. Source builds merge
+`linux/mixos.config`, `linux/msm8916-drivers.config` and
+`linux/msm8916-modem.config`, then verify every required symbol after
+`olddefconfig`. They include the downstream storage, USB, power, display/GPU,
+WLAN/audio and internal-modem interfaces described in [TELEPHONY.md](TELEPHONY.md).
+All 66 requested symbols were validated against the actual pinned kernel's
+Kconfig; `linux/KCONFIG-VALIDATION.json` records that evidence. The actual board
+device tree and vendor touchscreen selections remain authoritative.
+
+`driver-config-report.json` records resolved driver symbols for a source build
+and unknown selections for a stock/prebuilt kernel. Freshly installed modules
+from a source build are included in its BusyBox ramdisk; modules from an older
+build are not reused. Stock-kernel packaging retains compiled drivers without
+claiming to inject new ones. A compatible radio userspace stack and matching
+firmware are still needed for calls, SMS and mobile data. No J36 GPIO, PMIC,
+MMC, display, or flash addresses are transplanted.
 
 The separate `runtime/init` mounts virtual kernel filesystems, prints block,
 framebuffer, and input information, and opens a console shell. Internal storage
@@ -136,7 +227,31 @@ bash build-alcatel-9006w.sh \
 ```
 
 Select `--arch arm64` and a corresponding AArch64 compiler only if verified.
-The source tree's unverified default defconfig is `cyanogenmod_9006W_defconfig`.
+The imported Android tree declares `cyanogenmod_9006W_defconfig`, but the related
+[`pixi7-lineage/android_kernel_alcatel_msm8916` source at
+`9f357467cef16b34bae36692f20cc6d51d555a67`](https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/tree/9f357467cef16b34bae36692f20cc6d51d555a67)
+actually contains `arch/arm/configs/lineage_9006w_defconfig` with
+`CONFIG_ARM=y` and `CONFIG_ARCH_MSM8916=y`. The builder discovers that target
+when the checkout is placed at `kernel/alcatel/msm8916` or selected using
+`--kernel-source`. It considers only the known 9006W config names and requires
+explicit selection if they are ambiguous; it never selects the ARM64 Idol 3
+defconfig as a fallback. This source has not been compiled or boot-tested as
+part of this adaptation. Verify its board support before replacing a working
+stock kernel. A source checkout may be obtained separately:
+
+```sh
+git clone --branch cm-13.0 --depth 1 \
+  https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916.git \
+  kernel/alcatel/msm8916
+git -C kernel/alcatel/msm8916 rev-parse HEAD
+bash build-alcatel-9006w.sh \
+  --kernel-source kernel/alcatel/msm8916 \
+  --arch arm --defconfig lineage_9006w_defconfig \
+  --cross-compile /path/to/supported/toolchain/bin/arm-eabi- \
+  --kernel-only
+```
+
+The revision inspected above is recorded so later source changes can be checked.
 `--kernel-target zImage-dtb` or `Image-dtb` selects a vendor combined-image target;
 `--dtb-target EXACT_BOARD.dtb` adds a known make target. Do not build a donor
 board's DTB under the 9006W name. A separate QCDT must be built using the vendor's
@@ -221,8 +336,11 @@ build/package/tools/qdl read -programmer /path/accepted-OEM-programmer.mbn \
 ```
 
 Use the actual logical sector size and converted values from the probe/OEM map.
-No supplied repository contains the required signed programmer. None of these
-tools bypasses secure boot or OEM programmer authentication.
+The bundled programmer candidate and its validation evidence are under
+`device/alcatel-9006w/firehose/`. Confirm that the actual unit accepts it before
+relying on it for capture or flashing; public matching identifiers and a valid
+signature do not establish on-device acceptance. None of these tools bypasses
+secure boot or OEM programmer authentication.
 
 ## Validation performed
 
@@ -234,7 +352,10 @@ sh -n device/alcatel-9006w/runtime/init
 
 The tests cover legacy header layout and digest, ARM/ARM64 matching, appended
 DTB/QCDT bounds, load-range overlap, partition limits, unit conversion, geometry
-identity/overlap failures, static executable checks, and newc encoding. They are
+identity/overlap failures, static executable checks, and newc encoding. Build
+regressions also cover stock-kernel/QCDT discovery, ARM32/ARM64 BusyBox mismatch,
+rebuilding after BusyBox changes, explicit selection of staged ramdisks, missing
+input diagnostics, candidate ambiguity, and outer `make -jN` propagation. They are
 host-side protocol/format tests. An actual vendor kernel build and on-device
 boot, screen, input, charging, radio and storage operation remain untested.
 

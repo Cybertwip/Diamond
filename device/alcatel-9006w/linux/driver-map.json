@@ -1,12 +1,69 @@
 {
-  "schema": "diamond.kernel-driver-map.v1",
-  "selection": "preserve the exact device vendor defconfig; candidates below are diagnostics, not forced selections",
-  "storage": {"source": "upstream/board/kernel.mk", "candidates": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_MSM"]},
-  "serial": {"source": "upstream/board/kernel.mk", "candidates": ["CONFIG_SERIAL_MSM", "CONFIG_SERIAL_MSM_HSL", "CONFIG_SERIAL_MSM_HS"]},
-  "display": {"source": "upstream/board/qcom-display.mk", "candidates": ["CONFIG_FB_MSM_MDSS", "CONFIG_DRM_MSM"]},
-  "usb": {"source": "upstream/rootdir/etc/fstab.qcom", "candidates": ["CONFIG_USB_MSM_OTG", "CONFIG_USB_CHIPIDEA", "CONFIG_USB_DWC3"]},
-  "power": {"source": "upstream/board/qcom-platform.mk", "candidates": ["CONFIG_SPMI_MSM_PMIC_ARB", "CONFIG_QPNP_POWER_ON", "CONFIG_QCOM_SPMI_PMIC"]},
-  "touch": {"source": "upstream/product/touchscreen.mk; unverified donor firmware", "candidates": ["CONFIG_TOUCHSCREEN_FT5X06", "CONFIG_TOUCHSCREEN_EDT_FT5X06"]},
-  "wifi": {"source": "upstream/board/qcom-wlan.mk; calibration unverified", "candidates": ["CONFIG_PRIMA_WLAN", "CONFIG_WCNSS_CORE", "CONFIG_WCN36XX"]},
-  "audio": {"source": "upstream/board/qcom-audio.mk", "candidates": ["CONFIG_SND_SOC_MSM8916", "CONFIG_SND_SOC_MSM8X16", "CONFIG_SND_SOC_QCOM"]}
+  "schema": "diamond.kernel-driver-map.v2",
+  "source": {
+    "repository": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916",
+    "revision": "9f357467cef16b34bae36692f20cc6d51d555a67",
+    "defconfig": "arch/arm/configs/lineage_9006w_defconfig",
+    "architecture": "arm"
+  },
+  "selection": "Source builds merge and verify runtime, board and modem fragments. Stock/prebuilt kernels retain their compiled drivers; their configuration is not inferred from this map.",
+  "features": {
+    "storage": {
+      "kconfig": ["drivers/mmc/host/Kconfig"],
+      "symbols": ["CONFIG_MMC_SDHCI_MSM"]
+    },
+    "serial": {
+      "kconfig": ["drivers/tty/serial/Kconfig"],
+      "symbols": ["CONFIG_SERIAL_MSM_HS", "CONFIG_SERIAL_MSM_HSL", "CONFIG_SERIAL_MSM_HSL_CONSOLE"]
+    },
+    "display_gpu": {
+      "kconfig": ["drivers/video/msm/Kconfig", "drivers/gpu/msm/Kconfig"],
+      "symbols": ["CONFIG_FB_MSM_MDSS", "CONFIG_MSM_KGSL"],
+      "note": "The exact device tree, panel and compatible graphics userspace remain required."
+    },
+    "usb": {
+      "kconfig": ["drivers/usb/phy/Kconfig", "drivers/usb/gadget/Kconfig"],
+      "symbols": ["CONFIG_USB_MSM_OTG", "CONFIG_USB_CI13XXX_MSM"]
+    },
+    "power": {
+      "kconfig": ["drivers/spmi/Kconfig", "drivers/platform/msm/Kconfig", "drivers/power/Kconfig"],
+      "symbols": ["CONFIG_SPMI_MSM_PMIC_ARB", "CONFIG_QPNP_POWER_ON", "CONFIG_QPNP_LINEAR_CHARGER", "CONFIG_QPNP_VM_BMS"]
+    },
+    "touch": {
+      "kconfig": ["drivers/input/touchscreen/Kconfig", "drivers/input/touchscreen/synaptics_dsx/Kconfig"],
+      "symbols": ["CONFIG_TOUCHSCREEN_FT5X06", "CONFIG_TOUCHSCREEN_GT9XX", "CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_v21"],
+      "note": "Preserve the vendor choices; no panel controller, GPIO or donor firmware is invented."
+    },
+    "wifi": {
+      "kconfig": ["drivers/net/wireless/Kconfig", "drivers/staging/prima/Kconfig"],
+      "symbols": ["CONFIG_WCNSS_CORE", "CONFIG_WCNSS_CORE_PRONTO", "CONFIG_PRONTO_WLAN"],
+      "note": "Requires firmware and board-specific WLAN calibration from the exact device."
+    },
+    "audio": {
+      "kconfig": ["sound/soc/msm/Kconfig", "sound/soc/codecs/Kconfig", "drivers/soc/qcom/Kconfig"],
+      "symbols": ["CONFIG_SND_SOC_MSM8X16", "CONFIG_SND_SOC_MSM8X16_WCD", "CONFIG_MSM_QDSP6_APRV3", "CONFIG_MSM_ADSP_LOADER", "CONFIG_SND_SOC_MSM_QDSP6V2_INTF", "CONFIG_SND_SOC_QDSP6V2"],
+      "note": "DSP firmware, codec routes and matching audio userspace are separate requirements."
+    },
+    "modem_boot": {
+      "kconfig": ["drivers/base/Kconfig", "drivers/soc/qcom/Kconfig"],
+      "symbols": ["CONFIG_FW_LOADER", "CONFIG_MSM_SCM", "CONFIG_MSM_PIL", "CONFIG_MSM_SUBSYSTEM_RESTART", "CONFIG_MSM_SYSMON_COMM", "CONFIG_MSM_PIL_SSR_GENERIC", "CONFIG_MSM_PIL_MSS_QDSP6V5"],
+      "note": "Loads an authenticated, matching modem firmware image; it is not a radio userspace service."
+    },
+    "modem_control": {
+      "kconfig": ["drivers/hwspinlock/Kconfig", "drivers/soc/qcom/Kconfig", "net/ipc_router/Kconfig", "lib/Kconfig", "drivers/char/Kconfig", "drivers/tty/serial/Kconfig"],
+      "symbols": ["CONFIG_REMOTE_SPINLOCK_MSM", "CONFIG_MSM_SMEM", "CONFIG_MSM_SMD", "CONFIG_MSM_SMP2P", "CONFIG_IPC_ROUTER", "CONFIG_IPC_ROUTER_SECURITY", "CONFIG_MSM_IPC_ROUTER_SMD_XPRT", "CONFIG_QMI_ENCDEC", "CONFIG_MSM_QMI_INTERFACE", "CONFIG_MSM_SMD_PKT", "CONFIG_SERIAL_MSM_SMD"],
+      "note": "Downstream SMD/IPC Router ABI; upstream QRTR, MHI and USB QMI drivers are not substituted."
+    },
+    "mobile_data": {
+      "kconfig": ["drivers/platform/msm/Kconfig", "drivers/soc/qcom/Kconfig", "drivers/net/ethernet/msm/Kconfig", "net/rmnet_data/Kconfig", "net/sched/Kconfig"],
+      "symbols": ["CONFIG_SPS", "CONFIG_MSM_BAM_DMUX", "CONFIG_MSM_RMNET_BAM", "CONFIG_RMNET_DATA", "CONFIG_RMNET_DATA_FC", "CONFIG_NET_SCHED", "CONFIG_NET_SCH_HTB", "CONFIG_NET_SCH_PRIO", "CONFIG_NET_CLS_FW"],
+      "note": "Packet transport only; SIM registration, APN/QMI session management, routing and DNS still need userspace."
+    }
+  },
+  "telephony": {
+    "kernel_transport_profile": "msm8916-modem.config",
+    "userspace_stack_included": false,
+    "calls_sms_mobile_data_hardware_validated": false,
+    "guide": "../TELEPHONY.md"
+  }
 }

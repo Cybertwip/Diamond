@@ -220,7 +220,7 @@ require validation.
 
 ## Mali-450 build
 
-`make` and `make mali` build the same `mixos-apps.img` using Mesa 24.3.4
+`make` and `make j36-ultra` build the same `mixos-apps.img` using Mesa 24.3.4
 with only the Lima driver, EGL, GBM and GLES2. The build uses the existing
 ARMhf sysroot at `$J36_WORK_DIR/armhf-chroot` (or `J36_ARM_SYSROOT` in the
 Linux build environment). It requires ARMhf libdrm, expat, zlib and libc
@@ -234,10 +234,10 @@ The release always includes the Lima runtime, with framebuffer fallback during G
 
 ## Deployment
 
-Run the following from the repository root. Use `make` or its compatibility alias `make mali` for the accelerated release. Use the boot and apps images from the same build for initial installation. For a dashboard-only change, flash `boot.img` over the existing compatible apps runtime.
+Run the following from the repository root. Use `make` or `make j36-ultra` for the accelerated release. Use the boot and apps images from the same build for initial installation. For a dashboard-only change, flash `boot.img` over the existing compatible apps runtime.
 
 ```sh
-make             # or: make mali
+make             # or: make j36-ultra
 make tools
 (cd build/stage/j36-ultra/artifacts && shasum -a 256 -c SHA256SUMS)
 ```
@@ -555,7 +555,7 @@ system privileges.
 ```sh
 make kernel
 make
-make mali
+make j36-ultra
 (cd build/stage/j36-ultra/artifacts && shasum -a 256 -c SHA256SUMS)
 ```
 

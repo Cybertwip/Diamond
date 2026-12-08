@@ -4,9 +4,9 @@ MixOS is a compact Linux-based gaming OS assembled from open-source components. 
 component is provided under its own licence, and a finished card is an aggregate of
 all of them. This file says which is which.
 
-The non-commercial components that were once part of this distribution have been
-removed. Nothing MixOS builds or ships is restricted to non-commercial use, and the
-MixOS work itself is explicitly licensed for commercial use — see below.
+The MixOS source work is licensed for commercial use under the terms below.
+Separately identified vendor firmware retains its own terms and is outside that
+grant; see the vendor-source and firmware notices below.
 
 ---
 
@@ -124,6 +124,13 @@ file hashes, and the boundaries between imported material and new board tooling
 are recorded in that target's provenance and license files. The Android HAL and
 firmware files are source/reference inputs, not replacements for a missing
 device-specific Linux kernel. They are not relicensed by the MixOS dual grant.
+
+The signed TCL/Qualcomm Firehose binary in
+`device/alcatel-9006w/firehose/prog_firehose.mbn` is an unmodified public collection
+artifact. That collection supplies no license grant for the binary. Its original
+firmware terms apply; it is outside both the MixOS dual grant and qdl's BSD license.
+The adjacent README, validation report and evidence JSON record its pinned source,
+original filename, cryptographic identity, and limits of the compatibility checks.
 
 `device/j36-ultra/mvii-board/` holds verbatim MediaTek/MVII board headers and driver
 sources, redistributed unmodified so the device tree generator can be seen to parse

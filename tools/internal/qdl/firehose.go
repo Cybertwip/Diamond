@@ -26,9 +26,13 @@ import (
 type FirehoseOptions struct {
 	MemoryName     string
 	MaxPayloadSize int
-	Timeout        time.Duration
-	Logf           func(string, ...any)
-	Progress       func(label string, done, total uint64)
+	// ReadMode is "standard" (or empty) for an initial raw-mode ACK, or
+	// "direct" for legacy programmers that send sector bytes immediately.
+	// Both modes require a final non-raw ACK after the exact byte count.
+	ReadMode string
+	Timeout  time.Duration
+	Logf     func(string, ...any)
+	Progress func(label string, done, total uint64)
 }
 
 // Firehose is a sequential protocol session. It is not safe for concurrent use.
@@ -38,6 +42,7 @@ type Firehose struct {
 	payload    int
 	configured bool
 	logs       []string
+	documents  uint64
 }
 
 func NewFirehose(t Transport, opts FirehoseOptions) *Firehose {
@@ -81,8 +86,18 @@ func (f *Firehose) send(ctx context.Context, name string, attrs map[string]strin
 	if err := enc.Flush(); err != nil {
 		return err
 	}
+	// Qualcomm's older programmers implement a small XML command parser.
+	// Match upstream qdl's empty libxml2 command element exactly: <name/>.
+	// encoding/xml otherwise emits <name></name>; avoid depending on legacy
+	// parsers dispatching that alternative form. Escaping stays encoder-managed.
+	closing := []byte("></" + name + "></data>")
+	if !bytes.HasSuffix(buf.Bytes(), closing) {
+		return errors.New("internal Firehose XML envelope mismatch")
+	}
+	buf.Truncate(buf.Len() - len(closing))
+	buf.WriteString("/></data>\n")
 	if f.opts.Logf != nil {
-		f.opts.Logf("Firehose %s", name)
+		f.opts.Logf("Firehose TX %s", strings.ReplaceAll(strings.TrimSpace(buf.String()), "\n", ""))
 	}
 	return f.w.write(ctx, buf.Bytes())
 }
@@ -90,10 +105,21 @@ func (f *Firehose) send(ctx context.Context, name string, attrs map[string]strin
 func (f *Firehose) nextDocument(ctx context.Context) ([]byte, error) {
 	for {
 		f.w.pending = bytes.TrimLeft(f.w.pending, "\x00 \r\n\t")
+		if len(f.w.pending) >= 8 && f.w.pending[0] != '<' {
+			command := binary.LittleEndian.Uint32(f.w.pending)
+			length := binary.LittleEndian.Uint32(f.w.pending[4:])
+			if command >= 1 && command <= 0x16 && length >= 8 && length <= 4096 && length%4 == 0 {
+				return nil, f.unexpectedSahara(ctx, command, length)
+			}
+		}
 		if end := bytes.Index(f.w.pending, []byte("</data>")); end >= 0 {
 			end += len("</data>")
 			doc := append([]byte(nil), f.w.pending[:end]...)
 			f.w.pending = f.w.pending[end:]
+			f.documents++
+			if f.opts.Logf != nil {
+				f.opts.Logf("Firehose RX %s", strings.ReplaceAll(strings.TrimSpace(string(doc)), "\n", ""))
+			}
 			return doc, nil
 		}
 		if len(f.w.pending) > 1024*1024 {
@@ -103,6 +129,32 @@ func (f *Firehose) nextDocument(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// A Sahara reply is a protocol-state error, even if its body is fragmented or
+// never arrives. Do not wrap a body-read timeout: startup/configure deliberately
+// tolerate silence, but must never retry after recognizing a Sahara header.
+func (f *Firehose) unexpectedSahara(ctx context.Context, command, length uint32) error {
+	for len(f.w.pending) < int(length) {
+		if err := f.w.readMore(ctx); err != nil && len(f.w.pending) < int(length) {
+			return fmt.Errorf("target returned Sahara packet 0x%x (length %d) while awaiting Firehose; incomplete packet: received %d of %d bytes (%v); programmer startup is not confirmed", command, length, len(f.w.pending), length, err)
+		}
+	}
+	packet := f.w.pending[:length]
+	if f.opts.Logf != nil {
+		prefix := packet
+		if len(prefix) > 64 {
+			prefix = prefix[:64]
+		}
+		f.opts.Logf("Sahara RX while awaiting Firehose: command=0x%x length=%d packet-prefix=%x", command, length, prefix)
+	}
+	detail := ""
+	if command == saharaEndImage && length == 16 {
+		imageID := binary.LittleEndian.Uint32(packet[8:12])
+		status := binary.LittleEndian.Uint32(packet[12:16])
+		detail = fmt.Sprintf("; END_OF_IMAGE image=%d status=0x%02x (%s)", imageID, status, saharaStatus(status))
+	}
+	return fmt.Errorf("target returned Sahara packet 0x%x (length %d)%s while awaiting Firehose; programmer startup is not confirmed; restart the target into fresh EDL and use -programmer first", command, length, detail)
 }
 
 func (f *Firehose) parseDocument(doc []byte) (*firehoseResponse, error) {
@@ -132,6 +184,12 @@ func (f *Firehose) parseDocument(doc []byte) (*firehoseResponse, error) {
 			if len(f.logs) > 8 {
 				f.logs = f.logs[len(f.logs)-8:]
 			}
+			lower := strings.ToLower(message)
+			if strings.Contains(lower, "vip is enabled, receiving the signed table") || strings.Contains(lower, "validation is enabled.") ||
+				strings.Contains(lower, "expecting digital signature") ||
+				(strings.Contains(lower, "xml") && strings.Contains(lower, "not validated")) {
+				return nil, errors.New("programmer reports signed Firehose validation/VIP mode; this core port cannot provide its required signed digest table")
+			}
 		case "response":
 			if response != nil {
 				return nil, errors.New("multiple responses in one Firehose XML document")
@@ -151,6 +209,10 @@ func (f *Firehose) parseDocument(doc []byte) (*firehoseResponse, error) {
 }
 
 func (f *Firehose) receive(ctx context.Context) (*firehoseResponse, error) {
+	return f.receiveResponse(ctx, true)
+}
+
+func (f *Firehose) receiveResponse(ctx context.Context, drain bool) (*firehoseResponse, error) {
 	responseCtx, cancel := context.WithTimeout(ctx, f.w.duration())
 	defer cancel()
 	for messages := 0; messages < 10000; messages++ {
@@ -172,8 +234,8 @@ func (f *Firehose) receive(ctx context.Context) (*firehoseResponse, error) {
 			// transports we preserve the remainder verbatim.
 			f.w.pending = nil
 		}
-		if !r.rawmode {
-			if err := f.drainLogs(responseCtx); err != nil {
+		if !r.rawmode && drain {
+			if err := f.drainLogs(responseCtx, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -184,7 +246,7 @@ func (f *Firehose) receive(ctx context.Context) (*firehoseResponse, error) {
 
 // Some old programmers emit logs after ACK and block later OUT transfers until
 // the host consumes them. A short bounded drain preserves this upstream quirk.
-func (f *Firehose) drainLogs(ctx context.Context) error {
+func (f *Firehose) drainLogs(ctx context.Context, repeated *firehoseResponse) error {
 	drainCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	for messages := 0; messages < 10000; messages++ {
@@ -208,10 +270,76 @@ func (f *Firehose) drainLogs(ctx context.Context) error {
 			return err
 		}
 		if r != nil {
+			// A configure probe can race programmer startup. Identical replies
+			// for repeated configure commands are drained before any storage
+			// command. Conflicting or raw-mode responses remain fatal.
+			if repeated != nil && !r.rawmode && sameResponse(r, repeated) {
+				continue
+			}
 			return errors.New("unsolicited extra Firehose response after ACK")
 		}
 	}
 	return errors.New("Firehose trailing log limit exceeded")
+}
+
+func sameResponse(a, b *firehoseResponse) bool {
+	if a.ack != b.ack || a.rawmode != b.rawmode || len(a.attrs) != len(b.attrs) {
+		return false
+	}
+	for key, value := range a.attrs {
+		if b.attrs[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// Consume unsolicited startup logs before the first OUT command. A short quiet
+// interval is only a transport drain; it is never evidence that Firehose booted.
+func (f *Firehose) drainStartup(ctx context.Context) error {
+	drainCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	for messages := 0; messages < 10000; messages++ {
+		doc, err := f.nextDocument(drainCtx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		r, err := f.parseDocument(doc)
+		if err != nil {
+			return err
+		}
+		if r != nil && r.rawmode {
+			return errors.New("programmer is already in raw-transfer mode; cannot safely send configure")
+		}
+		if r != nil && f.opts.Logf != nil {
+			f.opts.Logf("Discarding unsolicited startup response; configure still requires its own ACK")
+		}
+	}
+	return errors.New("Firehose startup log limit exceeded")
+}
+
+func (f *Firehose) configureTimeout(err error, attempts int) error {
+	detail := "no bytes received; Sahara completion alone does not confirm Firehose startup"
+	if f.w.readBytes != 0 {
+		detail = fmt.Sprintf("received %d bytes and %d XML documents", f.w.readBytes, f.documents)
+	}
+	if len(f.logs) != 0 {
+		detail += "; last logs: " + strings.Join(f.logs, "; ")
+	}
+	if len(f.w.pending) != 0 {
+		prefix := f.w.pending
+		if len(prefix) > 48 {
+			prefix = prefix[:48]
+		}
+		detail += fmt.Sprintf("; incomplete response prefix=%x", prefix)
+	}
+	return fmt.Errorf("no Firehose configure ACK after %d bounded configure attempts (%s): %w", attempts, detail, err)
 }
 
 func (f *Firehose) requireACK(ctx context.Context, rawmode bool) error {
@@ -240,19 +368,87 @@ func (f *Firehose) Configure(ctx context.Context) error {
 	if requested < 512 || requested > 16*1024*1024 || requested%512 != 0 {
 		return errors.New("max payload must be a multiple of 512 between 512 bytes and 16 MiB")
 	}
-	for attempts := 0; attempts < 4; attempts++ {
-		if err := f.send(ctx, "configure", map[string]string{
-			"MemoryName": f.opts.MemoryName, "MaxPayloadSizeToTargetInBytes": strconv.Itoa(requested),
-			"Verbose": "0", "ZlpAwareHost": "1", "SkipStorageInit": "0",
-		}); err != nil {
-			return err
+	configureCtx, cancel := context.WithTimeout(ctx, f.w.duration())
+	defer cancel()
+	if err := f.drainStartup(configureCtx); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return f.configureTimeout(err, 0)
 		}
-		r, err := f.receive(ctx)
-		if err != nil {
-			return err
+		return fmt.Errorf("Firehose startup: %w", err)
+	}
+	f.configured = false
+	for negotiations := 0; negotiations < 4; negotiations++ {
+		var r *firehoseResponse
+		var err error
+		attempts := 0
+		for {
+			if err := configureCtx.Err(); err != nil {
+				return f.configureTimeout(err, attempts)
+			}
+			attempts++
+			probeStart := time.Now()
+			previousBytes, previousDocuments := f.w.readBytes, f.documents
+			if err := f.send(configureCtx, "configure", map[string]string{
+				"MemoryName": f.opts.MemoryName, "MaxPayloadSizeToTargetInBytes": strconv.Itoa(requested),
+				"Verbose": "0", "ZlpAwareHost": "1", "SkipStorageInit": "0",
+			}); err != nil {
+				return err
+			}
+			// Match qdl's bounded configure probes during the Sahara-to-
+			// Firehose handoff. No flash/read/reset command is retried here.
+			probeCtx, stopProbe := context.WithTimeout(configureCtx, 250*time.Millisecond)
+			r, err = f.receiveResponse(probeCtx, false)
+			stopProbe()
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if configureCtx.Err() != nil {
+				return f.configureTimeout(configureCtx.Err(), attempts)
+			}
+			if f.w.readBytes != previousBytes || f.documents != previousDocuments ||
+				len(bytes.Trim(f.w.pending, "\x00 \r\n\t")) != 0 {
+				// Storage initialization can produce logs or a fragmented ACK
+				// before completing. Once the programmer is answering, wait
+				// for this command under the overall deadline instead of
+				// queueing duplicate commands and late ACKs behind it.
+				if f.opts.Logf != nil {
+					f.opts.Logf("Firehose response is in progress; waiting for the same configure ACK without resending")
+				}
+				r, err = f.receiveResponse(configureCtx, false)
+				if err != nil {
+					if errors.Is(err, context.DeadlineExceeded) {
+						return f.configureTimeout(err, attempts)
+					}
+					return err
+				}
+				break
+			}
+			// A mock/stream may report an early timeout; avoid a busy loop.
+			if remaining := 250*time.Millisecond - time.Since(probeStart); remaining > 0 {
+				timer := time.NewTimer(remaining)
+				select {
+				case <-configureCtx.Done():
+					timer.Stop()
+					return f.configureTimeout(configureCtx.Err(), attempts)
+				case <-timer.C:
+				}
+			}
+			if f.opts.Logf != nil {
+				f.opts.Logf("No configure response yet; retrying the startup configure probe")
+			}
 		}
 		if r.rawmode {
 			return errors.New("configure unexpectedly entered raw mode")
+		}
+		var repeated *firehoseResponse
+		if attempts > 1 {
+			repeated = r
+		}
+		if err := f.drainLogs(configureCtx, repeated); err != nil {
+			return err
 		}
 		proposed := requested
 		if value, ok := r.attrs["MaxPayloadSizeToTargetInBytes"]; ok {
@@ -425,8 +621,10 @@ func (f *Firehose) program(ctx context.Context, op Operation, file *os.File) err
 	return f.requireACK(ctx, false)
 }
 
-// Read retrieves an explicit block range, preserving binary bytes coalesced
-// with the XML raw-mode ACK. It is useful for a user's own backup/verification.
+// Read retrieves an explicit block range. Standard mode expects the initial
+// raw-mode ACK; direct mode starts with opaque sector bytes immediately. Never
+// infer this mode from disk contents: a sector can contain valid-looking XML.
+// Both modes require a final ACK before reporting successful completion.
 func (f *Firehose) Read(ctx context.Context, physical uint32, startSector, numSectors, sectorSize uint64, out io.Writer) error {
 	if !f.configured {
 		return errors.New("Firehose is not configured")
@@ -438,14 +636,33 @@ func (f *Firehose) Read(ctx context.Context, physical uint32, startSector, numSe
 	if err != nil {
 		return err
 	}
+	switch f.opts.ReadMode {
+	case "", "standard":
+	case "direct":
+		// Configure may have left a fragmented trailing control document.
+		// Do not mistake it for sector data. Only known pre-command XML
+		// padding may be discarded; after send, every byte is disk data.
+		if len(bytes.Trim(f.w.pending, "\x00 \r\n\t")) != 0 {
+			return errors.New("direct read cannot start with an incomplete control response pending; reconnect and configure again")
+		}
+		f.w.pending = nil
+	default:
+		return fmt.Errorf("invalid read mode %q; expected standard or direct", f.opts.ReadMode)
+	}
 	op := Operation{SectorSize: sectorSize, PhysicalPartition: physical, StartSector: strconv.FormatUint(startSector, 10)}
 	a := opAttrs(op)
 	a["num_partition_sectors"] = strconv.FormatUint(numSectors, 10)
 	if err := f.send(ctx, "read", a); err != nil {
 		return err
 	}
-	if err := f.requireACK(ctx, true); err != nil {
-		return err
+	if f.opts.ReadMode == "direct" {
+		if f.opts.Logf != nil {
+			f.opts.Logf("Firehose direct read: receiving exactly %d raw bytes before the final ACK", total)
+		}
+	} else {
+		if err := f.requireACK(ctx, true); err != nil {
+			return err
+		}
 	}
 	for done := uint64(0); done < total; {
 		if len(f.w.pending) == 0 {
@@ -466,11 +683,17 @@ func (f *Firehose) Read(ctx context.Context, physical uint32, startSector, numSe
 		}
 		f.w.pending = f.w.pending[n:]
 		done += n
-		if f.opts.Progress != nil {
+		if f.opts.Progress != nil && done < total {
 			f.opts.Progress("read", done, total)
 		}
 	}
-	return f.requireACK(ctx, false)
+	if err := f.requireACK(ctx, false); err != nil {
+		return fmt.Errorf("read final acknowledgment after %d bytes: %w", total, err)
+	}
+	if f.opts.Progress != nil {
+		f.opts.Progress("read", total, total)
+	}
+	return nil
 }
 
 // Reset requests a target reboot and requires a positive response first.

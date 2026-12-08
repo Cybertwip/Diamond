@@ -5,6 +5,115 @@ run on this source. The archive is a source deliverable; generated test fixtures
 host binaries, downloaded toolchains, build directories and Git internals are
 excluded.
 
+## r4 direct-read compatibility update
+
+The user's next r3 run accepted the complete programmer through Sahara with
+END_OF_IMAGE status zero and DONE status zero. The running Firehose returned a
+configure ACK for target 8916/eMMC, advertising 8192 bytes to the target and 4096
+bytes from the target. This is positive user-reported programmer-startup and
+configure evidence. The subsequent read delivered binary bytes containing the
+GPT signature followed by a finished-sector log. r3 incorrectly parsed them as
+the expected opening XML ACK and retained a failed partial backup.
+
+r4 adds explicit `read -read-mode direct` to both Go CLI entry points and
+`--read-mode direct` to the capture helper. The generic default remains standard.
+Direct mode preserves exactly the requested number of opaque bytes, then
+requires a terminal ACK; a missing initial ACK never changes write behavior.
+Success progress is emitted only after the terminal ACK in both read modes.
+
+Checks run for r4:
+
+| Check | Result |
+| --- | --- |
+| Full Go suite, `go test -race -tags libusb -count=1 ./...` | PASS |
+| New direct-read protocol tests | PASS: leading zeros/whitespace, XML-like sector contents, fragmented reads, multiple 4096-byte target chunks, raw and terminal XML in one buffer, terminal NAK/missing ACK/truncation, and pending-control rejection before sending a read |
+| USB-enabled `make tools-qualcomm` and `go vet -tags libusb ./...` | PASS |
+| Independent review against the r3 archive | PASS |
+| CLI mode preflight and offline dry-run | PASS: direct mode is read-only, invalid modes are rejected, selected mode is reported, and dry-run creates no backup files |
+| Capture/GPT suite | PASS: 22 Python tests, including propagation of direct mode through all five capture reads and invalid-mode rejection before output creation |
+
+These tests use synthetic data and protocol transcripts. No complete physical
+GPT/boot backup or r4 hardware read has yet been observed; programmer startup
+and configure succeeded in the user's r3 trace. The source archive contains no
+fabricated real-device GPT/XML or recovered data from the displayed log.
+
+## r3 Sahara status diagnostic update
+
+The user subsequently ran the r2 binary on macOS: its `Firehose TX` trace was
+followed by `Sahara packet 0x4 (length 16)`. That is an END_OF_IMAGE reply,
+not its status code. r2 did not print the embedded image ID/status, so that trace
+does not prove that a programmer was authenticated, rejected, or running.
+
+r3 decodes those fields during an unexpected Sahara reply, retains statuses
+received before HELLO during upload, and names the phase of receive timeouts.
+It does not reset the target, switch protocols, or send DONE in response to an
+unsolicited packet. The instructions now begin with a fresh EDL session and
+`-programmer`; `-firehose` is reserved for an already successful session.
+
+Checks run for r3:
+
+| Check | Result |
+| --- | --- |
+| Full Go suite, `go test -race -tags libusb -count=1 ./...` | PASS |
+| `go vet -tags libusb ./...` | PASS |
+| USB-enabled `make tools-qualcomm`, followed by inspection of the rebuilt qdl diagnostic strings | PASS |
+| Four added protocol regression groups | PASS: early END_OF_IMAGE/status errors, all receive-timeout phases, complete fragmented END_OF_IMAGE replies before/after configure, and truncated replies that must not become silence/retries |
+| Independent source review against the r2 archive and pinned upstream status table | PASS |
+
+The diagnostics preserve numeric unknown statuses and distinguish status zero
+from a rejection. The incomplete-packet tests check that no configure is sent
+after a Sahara header and that no configure retry follows a partial reply.
+This is host-side validation. The r3 executable has not been run on the user's
+tablet, and no successful physical storage read is claimed.
+
+## r2 follow-up validation for the build and Firehose fixes
+
+The follow-up source has been rebuilt and checked after the reported macOS
+Firehose configure timeout. Results run for the r2 source:
+
+| Check | Result |
+| --- | --- |
+| Full Go suite, `-race -tags libusb -count=1` | PASS: 111 top-level tests (78 MVII, 26 qdl core, 7 qdl CLI) |
+| Board helper suite | PASS: 71 Python tests |
+| USB-enabled `make tools-qualcomm` | PASS |
+| `go vet -tags libusb ./...` | PASS |
+| Headless GUI/Qualcomm routing suite | PASS |
+| Actual pinned MSM8916 `defconfig` / merged fragments / `olddefconfig` | PASS: all 66 requested selections resolved; fragment hashes rechecked |
+| Signed programmer certificate chain, segment hashes and image signature | PASS; unmodified file at the requested `firehose/` path |
+| Actual official BusyBox download and diagnostic initramfs build | PASS; ARM binary was inspected, not executed |
+| Capture, boot packaging and XML generation with a synthetic device | PASS; both rebuilt Go CLI entry points accept the generated XML in offline dry-run |
+| Default, `j36-ultra`, and `alcatel-pixi7` Make dispatch | PASS; J36 default/explicit paths pass `J36_JOBS=16` for `-j16` |
+| Shell syntax, Python compilation and patch whitespace | PASS |
+
+New protocol regressions exercise self-closing XML/attribute escaping, startup
+logs that block outgoing configure, a silently discarded initial configure,
+delayed and fragmented ACKs without duplicate OUT commands, bounded retries,
+duplicate configure responses, returned Sahara packets and signed-validation
+startup messages. Storage commands are never automatically retried.
+
+The Python tests cover dynamic-length GPT acquisition (including 66-sector
+primary tables), both GPT CRCs and agreement, no-write capture behavior,
+stock/image provenance, no-argument builds, architecture changes, fresh module
+staging, runtime rebuilding, corrupted inputs, and preservation of backups when
+output/report/Kbuild paths overlap inputs.
+
+The synthetic boot/GPT/BusyBox fixtures are excluded from this ZIP. No generated
+XML is presented as a physical 9006W's partition layout.
+
+### Physical result reported by the user
+
+On macOS the earlier tools enumerated `05c6:9008`, interface 0, bulk endpoints
+`0x81` and `0x01`, with an empty serial. The programmer's whole-file hash matched.
+The Sahara upload routine returned without error, but Firehose configure timed
+out before any requested storage read. At the r2 handoff the corrected source
+had not been retested on that device. The later r2 Sahara reply is recorded in
+the r3 section above. Successful programmer execution remains unconfirmed.
+
+No full vendor kernel/modules cross-compilation, Alcatel boot, or working
+calls/SMS/mobile-data test is claimed. Source Kconfig resolution validates
+selection compatibility, not hardware operation. The remaining sections retain
+the original adaptation's baseline checks and limitations.
+
 ## Environment
 
 - Linux x86-64 build host.
@@ -75,14 +184,17 @@ qdl: initialize libusb: LIBUSB_ERROR_OTHER
 
 This is recorded as a **blocked live-enumeration check**, not a successful device
 detection. No connected Qualcomm target was enumerated, programmed, read back,
-reset or booted. USB descriptor matching and transfer behavior were tested with
+reset or booted in this build environment. The subsequent user-reported macOS
+enumeration and Firehose timeout are recorded in the follow-up results below. USB descriptor matching and transfer behavior were tested with
 host-side fixtures/transcripts. Native macOS/Windows USB execution and the native
 GUI display have not been exercised.
 
 ## Device build limitation
 
 The supplied Android device repository contains no actual vendor kernel source,
-stock boot image, verified 9006W device tree or accepted OEM Firehose programmer.
+stock boot image or verified 9006W device tree. The follow-up includes a signed
+programmer candidate with verified signing evidence; device acceptance through
+a successful Firehose configure/read remains unconfirmed.
 No real vendor kernel was compiled and no final Alcatel MixOS gaming image was
 built. The source includes executable build/packaging tools and a diagnostic
 runtime so the exact device components can be supplied without importing J36

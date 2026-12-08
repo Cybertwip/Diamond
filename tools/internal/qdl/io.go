@@ -18,6 +18,7 @@ type wire struct {
 	pending               []byte
 	timeout               time.Duration
 	lastReadEndedTransfer bool
+	readBytes             uint64
 }
 
 func (w *wire) duration() time.Duration {
@@ -46,6 +47,7 @@ func (w *wire) readMore(ctx context.Context) error {
 		return fmt.Errorf("invalid transport read length %d", n)
 	}
 	if n > 0 {
+		w.readBytes += uint64(n)
 		if len(w.pending)+n > maxWireBuffer {
 			return errors.New("protocol receive buffer exceeded 2 MiB")
 		}
