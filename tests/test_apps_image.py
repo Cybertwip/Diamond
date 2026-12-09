@@ -103,10 +103,17 @@ class AppsImageGuards(unittest.TestCase):
         (self.source / "outside").symlink_to(self.root)
         counts, _ = apps.inventory(self.source)
         self.assertEqual(counts["regular_files"], 2)
+        self.assertEqual(counts["unique_regular_files"], 1)
         self.assertEqual(counts["regular_file_bytes"], 24)
         self.assertEqual(counts["unique_regular_file_bytes"], 12)
         self.assertEqual(counts["directories"], 1)
         self.assertEqual(counts["symlinks"], 1)
+
+    def test_sixty_byte_symlink_targets_are_budgeted_as_blocks(self):
+        for length in (59, 60, 61):
+            (self.source / f"link-{length}").symlink_to("x" * length)
+        counts, _ = apps.inventory(self.source)
+        self.assertEqual(counts["symlink_block_budget_bytes"], 2 * apps.BLOCK_BYTES)
 
     def test_cli_mode_defaults_to_environment_and_explicit_flag_wins(self):
         for env_mode, flag, expected in (("legacy", [], "legacy"),
@@ -157,8 +164,15 @@ class AppsImageFilesystemTests(unittest.TestCase):
         self.assertEqual(r["image_bytes"] % apps.MIB, 0)
         self.assertEqual(r["filesystem"], apps.filesystem_info(self.compact))
         self.assertEqual(r["bytes_saved_against_full_slot"], apps.PARTITION_BYTES - r["image_bytes"])
-        self.assertGreaterEqual(r["added_after_minimum_bytes"], 32 * apps.MIB)
-        self.assertLess(r["added_after_minimum_bytes"], 33 * apps.MIB)
+        self.assertEqual(r["requested_extra_headroom_bytes"], 0)
+        self.assertGreaterEqual(r["added_after_minimum_bytes"], 0)
+        self.assertLess(r["added_after_minimum_bytes"], apps.MIB)
+        self.assertEqual(r["layout_policy"], "content-sized-readonly-v2")
+        self.assertLess(r["construction"]["initial_bytes"], 32 * apps.MIB)
+        self.assertEqual(r["initial_filesystem"]["filesystem_bytes"], r["construction"]["initial_bytes"])
+        self.assertFalse(r["filesystem"]["has_journal"])
+        self.assertEqual(r["filesystem"]["journal_inode"], 0)
+        self.assertLess(r["filesystem"]["total_inodes"], 1024)
         self.assertFalse(r["headroom_limited_by_partition_capacity"])
         self.assertEqual(r, json.loads((self.compact.parent / "apps-image.json").read_text()))
         with self.compact.open("rb") as stream:
@@ -172,6 +186,10 @@ class AppsImageFilesystemTests(unittest.TestCase):
         self.assertIsNone(r["resize2fs_minimum_bytes"])
         self.assertEqual(r["added_after_minimum_bytes"], 0)
         self.assertEqual(r["source_inventory"], self.compact_receipt["source_inventory"])
+        self.assertEqual(r["layout_policy"], "legacy-full-slot-v1")
+        self.assertIsNone(r["construction"])
+        self.assertEqual(r["initial_filesystem"]["filesystem_bytes"], apps.PARTITION_BYTES)
+        self.assertTrue(r["filesystem"]["has_journal"])
 
     def test_all_regular_file_bytes_survive_compaction_and_legacy_packaging(self):
         for image in (self.compact, self.legacy):
@@ -208,6 +226,49 @@ class AppsImageFilesystemTests(unittest.TestCase):
                 self.assertLess(receipt["added_after_minimum_bytes"], 256 * apps.MIB)
                 self.assertEqual(apps.filesystem_info(output), receipt["filesystem"])
 
+    def test_large_many_file_tree_has_content_sized_geometry_and_no_payload_loss(self):
+        # The user's J36 report has 2,270 files, 905 directories and 53 links.
+        # Reproduce that inode density with a 256 MiB non-sparse payload, while
+        # retaining the real 1,200 MiB partition ceiling. This is a filesystem
+        # regression fixture, not a claimed measurement of the user's apps.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            with (source / "large").open("wb") as stream:
+                for _ in range(256):
+                    stream.write(b"nonzero-fixture!" * (apps.MIB // 16))
+            for number in range(904):
+                (source / f"dir-{number}").mkdir()
+            for number in range(2269):
+                path = source / f"dir-{number % 904}" / f"file-{number}"
+                path.write_bytes(f"fixture file {number}\n".encode())
+            for number in range(53):
+                (source / f"link-{number}").symlink_to("large")
+            before = snapshot(source)
+            image = root / "output/mixos-apps.img"
+            receipt = apps.build(source, image)
+            inventory = receipt["source_inventory"]
+            self.assertEqual(inventory["regular_files"], 2270)
+            self.assertEqual(inventory["directories"], 905)
+            self.assertEqual(inventory["symlinks"], 53)
+            self.assertLess(receipt["construction"]["initial_bytes"], 320 * apps.MIB)
+            self.assertLess(receipt["image_bytes"], 300 * apps.MIB)
+            self.assertLess(receipt["filesystem"]["total_inodes"], 5000)
+            self.assertFalse(receipt["filesystem"]["has_journal"])
+            extracted = root / "extracted"
+            extracted.mkdir()
+            self.debugfs(image, f'rdump / "{extracted}"')
+            (extracted / "lost+found").rmdir()
+            after = snapshot(extracted)
+            self.assertEqual(set(before), set(after))
+            # debugfs faithfully restores modes/links/content; nanosecond
+            # host timestamps are not required for this payload comparison.
+            self.assertEqual({name: (item[0], item[2]) for name, item in before.items()},
+                             {name: (item[0], item[2]) for name, item in after.items()})
+            self.assertEqual(snapshot(source), before)
+            subprocess.run(["e2fsck", "-fn", str(image)], check=True, capture_output=True)
+
     def test_real_out_of_space_failure_preserves_prior_outputs_and_cleans_temp(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -229,6 +290,54 @@ class AppsImageFilesystemTests(unittest.TestCase):
             self.assertEqual(report.read_bytes(), b"previous report")
             self.assertFalse(list(root.glob(".apps-image-*")))
             self.assertEqual((source / "oversize").stat().st_size, 70 * apps.MIB)
+
+    def test_many_sixty_byte_links_fit_and_survive_ext4_population(self):
+        # Exactly 60 bytes is the ext4 fast-symlink boundary. Counting those
+        # links as inline used to underestimate the seed and fail at link 3811
+        # even though this 64 MiB partition had ample space for the payload.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            for number in range(4000):
+                (source / f"link-{number}").symlink_to("x" * 60)
+            before = snapshot(source)
+            image = root / "output/mixos-apps.img"
+            receipt = apps.build(source, image, partition_bytes=64 * apps.MIB)
+            self.assertEqual(receipt["source_inventory"]["symlinks"], 4000)
+            self.assertLess(receipt["image_bytes"], 64 * apps.MIB)
+            extracted = root / "extracted"
+            extracted.mkdir()
+            self.debugfs(image, f'rdump / "{extracted}"')
+            (extracted / "lost+found").rmdir()
+            after = snapshot(extracted)
+            self.assertEqual({name: (item[0], item[2]) for name, item in before.items()},
+                             {name: (item[0], item[2]) for name, item in after.items()})
+            self.assertEqual(snapshot(source), before)
+
+    def test_extended_attributes_are_budgeted_and_preserved(self):
+        # mke2fs copies these values even though all regular file lengths are
+        # zero. Their real blocks must be included in the construction budget.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            value = b"A" * 3000
+            for number in range(4000):
+                path = source / f"file-{number}"
+                path.touch()
+                os.setxattr(path, "user.review", value)
+            image = root / "output/mixos-apps.img"
+            receipt = apps.build(source, image, partition_bytes=64 * apps.MIB)
+            self.assertEqual(receipt["source_inventory"]["unique_regular_file_bytes"], 0)
+            self.assertEqual(receipt["source_inventory"]["extended_attribute_value_bytes"], 4000 * 3000)
+            self.assertEqual(receipt["source_inventory"]["xattr_block_budget_bytes"], 4000 * apps.BLOCK_BYTES)
+            self.assertLess(receipt["image_bytes"], 64 * apps.MIB)
+            for number in (0, 3811, 3999):
+                copied = root / f"attribute-{number}"
+                self.debugfs(image, f'ea_get -f "{copied}" /file-{number} user.review')
+                self.assertEqual(copied.read_bytes(), value)
+                self.assertEqual(os.getxattr(source / f"file-{number}", "user.review"), value)
 
     def test_concurrent_source_change_refuses_publication(self):
         with tempfile.TemporaryDirectory() as directory:

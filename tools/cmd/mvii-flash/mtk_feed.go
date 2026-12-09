@@ -2492,12 +2492,22 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 }
 
 // feedPayloadMTKSerialSegmented streams bounded START/DATA/FINISH transactions
-// over a resident payload. A failed transaction is retried on a fresh connection.
-// Only the final transaction carries the reboot/boot-status flags.
+// over a resident payload. Only legacy callers retry a failed transaction.
+// Explicit board reboot verifies the last range before its reboot-bearing FINISH.
+func validateMTKVerifiedRebootPolicy(cfg config, extraFlags uint32) error {
+	if cfg.mtkRebootAfterVerify && (!cfg.mtkFeedResume || !cfg.mtkFeedNoReset || !cfg.mtkNoWriteRetry || cfg.mtkFeedReboot || extraFlags != 0 || cfg.mtkBoardContext == nil) {
+		return errors.New("verified reboot requires the board readback, cancellation and single-attempt write policy")
+	}
+	return nil
+}
+
 func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, image string,
 	readSize, targetOffset, transferLength uint64, emmcPart byte, chunkSize int,
 	extraFlags uint32, sessionLimit uint64,
 	connect func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error)) error {
+	if err := validateMTKVerifiedRebootPolicy(cfg, extraFlags); err != nil {
+		return err
+	}
 
 	// A concurrent build may atomically publish a new image at the same path.
 	// Every transaction and retry in this flash must use the original inode.
@@ -2570,12 +2580,15 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 				if cfg.mtkFeedResume {
 					matched, sessErr = client.matchMTKFeedRange(&seq, source, readSize, targetOffset, session, emmcPart, chunkSize)
 				}
-				if sessErr == nil && matched {
+				if sessErr == nil && matched && !(final && cfg.mtkRebootAfterVerify) {
 					fmt.Printf("Session %d/%d: existing eMMC range verified, skipping write.\n", i+1, len(sessions))
 				} else if sessErr == nil {
+					if matched && final && cfg.mtkRebootAfterVerify {
+						fmt.Println("Final range already matches; completing a verified transaction for the requested normal reboot.")
+					}
 					sessErr = feedPayloadMTKSerialSession(client, &seq, cfg, source, readSize, targetOffset,
 						session, emmcPart, chunkSize, extraFlags, i+1, len(sessions), final)
-					if sessErr == nil && cfg.mtkFeedResume {
+					if sessErr == nil && cfg.mtkFeedResume && !(final && cfg.mtkRebootAfterVerify) {
 						matched, sessErr = client.matchMTKFeedRange(&seq, source, readSize, targetOffset, session, emmcPart, chunkSize)
 						if sessErr == nil && !matched {
 							sessErr = fmt.Errorf("session %d readback differs from image", i+1)
@@ -2608,6 +2621,10 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			}
 		}
 		if sessErr != nil {
+			var rebootErr *boardRebootUnconfirmedError
+			if errors.As(sessErr, &rebootErr) {
+				return sessErr
+			}
 			return fmt.Errorf("flash incomplete: %d/%d transactions acknowledged (0x%x bytes); failed at eMMC offset 0x%x: %w",
 				i, len(sessions), session.Start, targetOffset+session.Start, sessErr)
 		}
@@ -2668,6 +2685,10 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 
 	segTarget := targetOffset + session.Start
 	segLen := session.Length
+	verifiedReboot := final && cfg.mtkRebootAfterVerify
+	if err := validateMTKVerifiedRebootPolicy(cfg, extraFlags); err != nil {
+		return err
+	}
 
 	// Carry over only offset-independent extra flags on every session; per-flash
 	// completion flags (reboot, boot-status marker, BOOT1 enable) belong on the
@@ -2683,6 +2704,16 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 			}
 		}
 	}
+	if verifiedReboot {
+		// The existing payload supports normal boot through FINISH only. READ
+		// is allowed while START/DATA is active and leaves transaction state
+		// unchanged, so defer that FINISH until host readback succeeds. Its
+		// standalone REBOOT command returns to BROM and must not be used here.
+		flags = mtkFeedFlagRebootAfterFlash
+		if err := cfg.mtkBoardContext.Err(); err != nil {
+			return err
+		}
+	}
 
 	var streamHash [sha256.Size]byte // the payload validates length, not hash, per session
 	fmt.Printf("Session %d/%d: eMMC part 0x%x offset 0x%x, length 0x%x, chunk 0x%x, flags 0x%x\n",
@@ -2691,8 +2722,17 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 	seq := *nextSeq
 	start := buildMTKFeedStartPayload(segTarget, segLen, segLen, uint32(emmcPart),
 		mtkSerialBlockSize, uint32(chunkSize), flags, streamHash)
-	if err := client.writeMTKFeedFrame(mtkFeedFrameStart, seq, start); err != nil {
-		return fmt.Errorf("send feed START for session %d: %w", index, err)
+	var startErr error
+	if verifiedReboot {
+		// This one explicitly authorized START only arms normal boot; it cannot
+		// reset the board. Keep feedNoReset set for every automatic/recovery
+		// path. No FINISH is sent until this range and all prior ranges verify.
+		startErr = client.writeRaw(encodeMTKFeedFrame(mtkFeedFrameStart, seq, start))
+	} else {
+		startErr = client.writeMTKFeedFrame(mtkFeedFrameStart, seq, start)
+	}
+	if startErr != nil {
+		return fmt.Errorf("send feed START for session %d: %w", index, startErr)
 	}
 	if err := client.waitMTKFeedAck(seq, fmt.Sprintf("START session %d", index), false); err != nil {
 		return err
@@ -2703,12 +2743,31 @@ func feedPayloadMTKSerialSession(client *mtkSerialClient, nextSeq *uint32, cfg c
 	if err != nil {
 		return err
 	}
+	if verifiedReboot {
+		matched, err := client.matchMTKFeedRange(&seq, source, readSize, targetOffset, session, emmcPart, chunkSize)
+		if err != nil {
+			return fmt.Errorf("readback before requested reboot: %w; no reboot was requested", err)
+		}
+		if !matched {
+			return errors.New("final image readback differs; no reboot was requested")
+		}
+		if err := cfg.mtkBoardContext.Err(); err != nil {
+			return fmt.Errorf("readback verified; no reboot was requested: %w", err)
+		}
+		fmt.Println("All image ranges verified. Requesting normal reboot (--reboot)...")
+	}
 
 	finish := buildMTKFeedFinishPayload(segLen, streamHash)
 	if err := client.writeMTKFeedFrame(mtkFeedFrameFinish, seq, finish); err != nil {
+		if verifiedReboot {
+			return &boardRebootUnconfirmedError{err: err}
+		}
 		return fmt.Errorf("send feed FINISH for session %d: %w", index, err)
 	}
 	if err := client.waitMTKFeedAck(seq, fmt.Sprintf("FINISH session %d", index), true); err != nil {
+		if verifiedReboot {
+			return &boardRebootUnconfirmedError{err: err}
+		}
 		return err
 	}
 	*nextSeq = seq + 1

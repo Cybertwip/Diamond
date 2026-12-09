@@ -21,6 +21,7 @@ BOARD = HERE.parent
 sys.path.insert(0, str(BOARD))
 from boot_image import kernel_architecture
 from kernel_config import extract_kernel_config
+from kernel_products import validate_mainline_runtime
 
 PANEL_KCONFIG = """\n# Diamond 9006W mainline panel begin
 config DRM_PANEL_DIAMOND_HX8279A
@@ -55,6 +56,8 @@ DRIVERS = [
 ]
 
 FEATURES = {
+    "kernel_logging": {"symbols": ["CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE"],
+                       "note": "Kernel ring buffer and virtual console retained. The unverified physical MSM UART polling console and board UART2 activation are disabled; the configfs USB shell is independent."},
     "cpu_clock_provider": {"symbols": ["CONFIG_QCOM_A53PLL", "CONFIG_QCOM_CLK_APCS_MSM8916", "CONFIG_QCOM_APCS_IPC"],
                            "note": "The enabled A53 PLL supplies the APCS clock. Its omission can defer APCS mailbox/RPM supplier probing; compiling it does not establish hardware boot success."},
     "userspace_abi": {"symbols": ["CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"],
@@ -145,6 +148,27 @@ def validate_usb_phy_dtb(dtb: bytes) -> dict:
                        for address, value in zip(encoded[::2], encoded[1::2])],
             "power_on_order": "existing placement before POR reset retained",
             "hardware_verified": False}
+
+
+def validate_console_dtb(dtb: bytes) -> dict:
+    """Reject an inherited UART stdout selection before publishing this board."""
+    nodes = parse_fdt(dtb)
+    chosen = nodes.get("/chosen")
+    if chosen is None:
+        raise ValueError("compiled DT must retain /chosen for bootloader fixups")
+    if any(name in chosen for name in ("stdout-path", "linux,stdout-path")):
+        raise ValueError("compiled DT must not select an unverified UART stdout console")
+    if "serial0" in nodes.get("/aliases", {}):
+        raise ValueError("compiled DT must not restore the serial0 debug-console alias")
+    path = "/soc@0/serial@78b0000"
+    uart = nodes.get(path, {})
+    if (b"qcom,msm-uartdm" not in uart.get("compatible", b"").split(b"\0")
+            or uart.get("status") != b"disabled\0"):
+        raise ValueError("compiled DT must leave the unverified MSM8916 UART2 disabled")
+    return {"chosen_retained": True, "stdout_path": None, "serial0_alias": None,
+            "uart2_node": path, "uart2_status": "disabled",
+            "kernel_console": "tty0", "printk_ring_retained": True,
+            "usb_shell_independent": True, "physical_boot_verified": False}
 
 
 def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_only=False) -> list[dict]:
@@ -383,6 +407,7 @@ def compile_kernel(args):
             write_json(output / "config-mismatch.json", mismatch)
             raise ValueError("required upstream options did not resolve: " + json.dumps(mismatch, sort_keys=True))
         validate_userspace_abi(actual)
+        validate_mainline_runtime(actual)
         atomic(fingerprint_path, (fingerprint + "\n").encode())
         stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", "zImage", "qcom/qcom-msm8916-alcatel-pixi7.dtb", "modules"])
     image = output / "arch/arm/boot/zImage"
@@ -393,6 +418,7 @@ def compile_kernel(args):
     dtb_path = output / "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dtb"
     dtb = dtb_path.read_bytes()
     usb_phy = validate_usb_phy_dtb(dtb)
+    console_policy = validate_console_dtb(dtb)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
     atomic(output / "zImage", image.read_bytes())
     atomic(output / "dt.img", dt_image)
@@ -444,13 +470,15 @@ def compile_kernel(args):
         "requested_options": requested, "all_requested_options_resolved": True,
         "features": FEATURES,
         "userspace_abi": userspace_abi,
+        "console_policy": console_policy,
         "telephony": {"kernel_transport_compiled": True, "firmware_included_by_kernel_build": False,
                       "userspace_included_by_kernel_build": False, "calls_sms_data_verified": False},
         "legacy_vendor_config_used": False,
     }
     capture_report.update({"compiled_dtb_sha256": sha(dtb), "compiled_dtb_bytes": len(dtb),
                            "compiled_qcdt_sha256": sha(dt_image), "selection_ids_match_stock": True,
-                           "old_vendor_dt_reused": False, "usb_phy": usb_phy})
+                           "old_vendor_dt_reused": False, "usb_phy": usb_phy,
+                           "console_policy": console_policy})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)
     source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()

@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "User confirmed r12 still boots to black screen with no tablet USB despite the ABI fixes. r13 corrects compiled USB PHY encoding/iteration, builds the missing A53 PLL provider, and allows 60 seconds for the target USB controller to appear. Source build and paired package checks passed; physical r13 boot, USB and display remain unverified.",
+  "alcatel_status": "The user confirmed r13 still produced backlight with a black screen and no tablet USB on the OneTouch Pixi 7 4G / 9006W / MSM8916. The working stock-kernel BusyBox console remains the baseline. r14 removes the unverified physical UART console newly enabled by the mainline port while preserving printk, VT/framebuffer and USB console support. This removes a demonstrated blocking source-code path but is not a confirmed diagnosis of the hardware failure. Physical r14 boot remains untested.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -91,9 +91,9 @@
     "host": "macOS",
     "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
-    "fixed_source_hardware_retest": "Actual capture and r6 stock-kernel USB shell confirmed; user-reported r12 mainline boot has black screen/no tablet USB; r13 physical test pending."
+    "fixed_source_hardware_retest": "Actual capture and r6 stock-kernel BusyBox USB shell confirmed; user-reported r13 mainline boot has backlight, black screen and no tablet USB; r14 physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r13",
+  "revision": "diamond-shared-pipeline-r14",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -122,7 +122,11 @@
     "r9_mainline_hardware_boot_tested": false,
     "r12_mainline_hardware_boot_tested": true,
     "r12_mainline_boot_success_observed": false,
-    "r13_mainline_hardware_boot_tested": false
+    "r13_mainline_hardware_boot_tested": true,
+    "retail_device": "Alcatel OneTouch Pixi 7 4G",
+    "model": "9006W",
+    "r13_mainline_boot_success_observed": false,
+    "r14_mainline_hardware_boot_tested": false
   },
   "r8_validation": {
     "full_make_target": "alcatel-pixi7 -j16",
@@ -143,7 +147,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r13.zip",
+    "archive": "Diamond_Dual_Board_r14.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -240,13 +244,16 @@
     "default_mode": "compact",
     "legacy_mode": "J36_APPS_IMAGE_MODE=legacy",
     "physical_partition_capacity_bytes": 1258291200,
-    "image_algorithm": "populate ext4, check, shrink with resize2fs -M, add bounded 32 MiB headroom aligned to MiB, check again",
+    "image_algorithm": "Estimate content blocks and proportional inodes, create a compact read-only ext4 filesystem without a journal, populate and check, shrink with resize2fs -M and round to MiB with no default extra headroom, check again",
     "image_report": "build/reports/arm/j36-ultra/apps-image.json",
     "compact_update_format": "J36CTW02",
     "legacy_update_format": "J36CTW01",
     "old_verifier_migration": "install one legacy full-size signed update containing the new boot verifier before compact signed updates",
     "production_signing_key_changed": false,
-    "full_apps_image_measured": false
+    "full_apps_image_measured": false,
+    "default_extra_headroom_bytes": 0,
+    "compact_has_journal": false,
+    "legacy_full_slot_algorithm_unchanged": true
   },
   "browser_status": {
     "requested": "Ladybird",
@@ -329,6 +336,7 @@
     ],
     "optional_flags": [
       "--yes",
+      "--reboot",
       "--device",
       "--package",
       "--dry-run"
@@ -354,7 +362,12 @@
     "auto_selection_follows_pre_session_reenumeration": true,
     "explicit_selection_stays_pinned": true,
     "write_transaction_automatically_replayed": false,
-    "j36_live_partition_check": "MBR/EBR apps mapping before an apps write"
+    "j36_live_partition_check": "MBR/EBR apps mapping before an apps write",
+    "reboot_opt_in_flag": "--reboot",
+    "reboot_after_successful_image_readback_only": true,
+    "reboot_requested_on_error_or_cancel_before_final_request": false,
+    "reboot_ack_loss_automatically_retried": false,
+    "reboot_acknowledgment_proves_operating_system_boot": false
   },
   "release_layout": {
     "common_files": [
@@ -392,7 +405,11 @@
     "fallback": "embedded dashboard and independent USB console",
     "j36_browser_media_game_ports_included": false,
     "telephony_userspace_included": false,
-    "physical_mount_boot_tested": false
+    "physical_mount_boot_tested": false,
+    "same_compact_builder_as_j36": true,
+    "compact_has_journal": false,
+    "default_extra_headroom_bytes": 0,
+    "app_content_equal_to_j36": false
   },
   "r11_validation": {
     "build_host": "Linux x86_64",
@@ -686,6 +703,270 @@
     "native_macos_flash_execution_tested": false,
     "physical_flash_performed": false,
     "physical_boot_tested": false,
+    "details": "VALIDATION.md",
+    "subsequent_user_hardware_result": {
+      "reported_result": "Backlight on, black screen, no tablet USB or serial port after normal boot",
+      "device": "Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916",
+      "working_baseline": "Earlier captured-stock-kernel BusyBox USB shell",
+      "source": "User-provided Mac Terminal output and device clarification in this conversation"
+    }
+  },
+  "user_reported_j36_apps_image_before_r14": {
+    "schema": "diamond.j36.apps-image.v1",
+    "board": "j36-ultra",
+    "mode": "compact",
+    "partition_capacity_bytes": 1258291200,
+    "image_bytes": 1258291200,
+    "image_sha256": "78e33bb34ef418bb23c2cf1d3173fea7b07b453ebc685f9239a36cfa8c1fb69d",
+    "bytes_saved_against_full_slot": 0,
+    "resize2fs_minimum_bytes": 1258291200,
+    "requested_extra_headroom_bytes": 33554432,
+    "added_after_minimum_bytes": 0,
+    "headroom_limited_by_partition_capacity": true,
+    "filesystem": {
+      "label": "MIXOS_APPS",
+      "uuid": "8b4609e4-1f8d-4256-b157-63d91f321e49",
+      "block_bytes": 4096,
+      "total_blocks": 307200,
+      "free_blocks": 115305,
+      "filesystem_bytes": 1258291200,
+      "free_bytes": 472289280,
+      "used_bytes": 786001920,
+      "total_inodes": 76800,
+      "free_inodes": 73562
+    },
+    "initial_filesystem": {
+      "label": "MIXOS_APPS",
+      "uuid": "8b4609e4-1f8d-4256-b157-63d91f321e49",
+      "block_bytes": 4096,
+      "total_blocks": 307200,
+      "free_blocks": 115305,
+      "filesystem_bytes": 1258291200,
+      "free_bytes": 472289280,
+      "used_bytes": 786001920,
+      "total_inodes": 76800,
+      "free_inodes": 73562
+    },
+    "source_inventory": {
+      "regular_files": 2270,
+      "directories": 905,
+      "symlinks": 53,
+      "regular_file_bytes": 734693390,
+      "unique_regular_file_bytes": 734693390,
+      "metadata_sha256": "b5e01fa369463364da2b79a8ee5065f6ad490ce6151cf59545f6186dc0c78b02"
+    },
+    "source_metadata_unchanged": true,
+    "e2fsck": "passed",
+    "mke2fs_version": "mke2fs 1.47.0 (5-Feb-2023)\n\tUsing EXT2FS Library version 1.47.0",
+    "measurement_scope": "This actual staged tree and ext4 image; no browser size or performance comparison.",
+    "compatibility": "Compact signed updates require the new verifier; raw writes retain the stock partition geometry.",
+    "evidence_source": "user-pasted apps-image.json in this conversation"
+  },
+  "r14_validation": {
+    "build_host": "Linux x86_64",
+    "user_triggers": [
+      "r13 Alcatel still black with backlight and no tablet USB",
+      "Known working BusyBox baseline and exact OneTouch Pixi 7 4G model confirmed",
+      "User requested --reboot",
+      "User J36 report confirms compact mode with 1,258,291,200-byte image and 472,289,280 free bytes"
+    ],
+    "python_suites": {
+      "common": {
+        "tests": 117,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "status": "passed"
+      },
+      "alcatel": {
+        "tests": 258,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "status": "passed"
+      },
+      "mainline": {
+        "tests": 51,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "status": "passed"
+      }
+    },
+    "python_tests_passed": 426,
+    "go_suites": [
+      {
+        "name": "standard",
+        "passed_top_level": 157,
+        "passed_subtests": 225,
+        "exit_code": 0,
+        "no_test_packages": [
+          "powerengine/deployment/cmd/mvii-boot",
+          "powerengine/deployment/cmd/mvii-usb",
+          "powerengine/deployment/cmd/netloader",
+          "powerengine/deployment/cmd/qdl",
+          "powerengine/deployment/cmd/sender",
+          "powerengine/deployment/internal/mviinet"
+        ],
+        "skipped_tests": []
+      },
+      {
+        "name": "libusb",
+        "passed_top_level": 158,
+        "passed_subtests": 225,
+        "exit_code": 0,
+        "no_test_packages": [
+          "powerengine/deployment/cmd/mvii-boot",
+          "powerengine/deployment/cmd/mvii-usb",
+          "powerengine/deployment/cmd/netloader",
+          "powerengine/deployment/cmd/qdl",
+          "powerengine/deployment/cmd/sender",
+          "powerengine/deployment/internal/mviinet"
+        ],
+        "skipped_tests": []
+      },
+      {
+        "name": "flash-race",
+        "passed_top_level": 37,
+        "passed_subtests": 80,
+        "exit_code": 0,
+        "no_test_packages": [],
+        "skipped_tests": []
+      }
+    ],
+    "darwin_nocgo_cross_build": "passed; native macOS USB runtime not tested",
+    "normal_alcatel_shared_build": {
+      "passed": true,
+      "elapsed_seconds": 9.908,
+      "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+      "kernel_release": "6.12.121-diamond-pixi7+",
+      "source_cache_reused": true,
+      "normal_tools_and_busybox_preparation": true
+    },
+    "console_policy": {
+      "chosen_retained": true,
+      "stdout_path": null,
+      "serial0_alias": null,
+      "uart2_node": "/soc@0/serial@78b0000",
+      "uart2_status": "disabled",
+      "kernel_console": "tty0",
+      "printk_ring_retained": true,
+      "usb_shell_independent": true,
+      "physical_boot_verified": false,
+      "resolved_options": {
+        "CONFIG_PRINTK": "y",
+        "CONFIG_VT": "y",
+        "CONFIG_VT_CONSOLE": "y",
+        "CONFIG_FRAMEBUFFER_CONSOLE": "y",
+        "CONFIG_USB_CONFIGFS_ACM": "y",
+        "CONFIG_USB_CHIPIDEA_UDC": "y"
+      },
+      "CONFIG_SERIAL_MSM_CONSOLE": "n",
+      "uart_console_symbols_absent": [
+        "msm_console",
+        "msm_console_setup",
+        "msm_console_write",
+        "__msm_console_write",
+        "msm_serial_early_write",
+        "msm_serial_early_write_dm",
+        "msm_serial_early_console_setup",
+        "msm_serial_early_console_setup_dm"
+      ],
+      "retained_linked_symbols": [
+        "_printk",
+        "vprintk_emit",
+        "acm_bind",
+        "ci_udc_start"
+      ]
+    },
+    "boot": {
+      "size_bytes": 5781504,
+      "sha256": "79e1d7b32db80eefa36adb4c68b3ae2d219e6e8e6581dd964c33886e91d1a11f",
+      "header_matches_stock_and_r13": {
+        "page_size": 2048,
+        "kernel_address": 2147516416,
+        "ramdisk_address": 2164260864,
+        "tags_address": 2147483904,
+        "second_address": 2163212288,
+        "dt_version": 3,
+        "kernel_arch": "arm",
+        "dt_layout": "separate-qcdt"
+      },
+      "cmdline": "androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 androidboot.bootloader=L3B3I0I0BQ00 console=tty0",
+      "qcdt_sha256": "556bd8cccb2e8c6b9b25568dfad4ce2be4b15dbe5fa50a980f247dd1982ae1be",
+      "kernel_bytes": 3804728,
+      "kernel_sha256": "858fe46056bd910c782556c073087aa4d9920e0ce0b400e342752a0dab68af38",
+      "embedded_ikconfig_matches_exported_config": true
+    },
+    "apps": {
+      "size_bytes": 5242880,
+      "sha256": "db5974c89aab0c2392588024779da5db4715670d60a8808c7ac4c85aa8afe5df",
+      "prior_alcatel_image_bytes": 146800640,
+      "same_logical_payload_bytes": 4621300,
+      "unchanged_old_payload_repack_verified": true,
+      "layout_policy": "content-sized-readonly-v2",
+      "filesystem": {
+        "label": "MIXOS_APPS",
+        "uuid": "c2271ef4-27c0-4cf5-91eb-5a6c8631549a",
+        "block_bytes": 4096,
+        "total_blocks": 1280,
+        "free_blocks": 185,
+        "filesystem_bytes": 5242880,
+        "free_bytes": 757760,
+        "used_bytes": 4485120,
+        "total_inodes": 128,
+        "free_inodes": 100,
+        "has_journal": false,
+        "journal_inode": 0
+      },
+      "requested_extra_headroom_bytes": 0,
+      "resize2fs_minimum_bytes": 4509696,
+      "whole_mib_alignment_added_bytes": 733184,
+      "physical_partition_bytes": 2147483648,
+      "source_inventory": {
+        "regular_files": 11,
+        "unique_regular_files": 11,
+        "directories": 7,
+        "symlinks": 0,
+        "regular_file_bytes": 4621300,
+        "unique_regular_file_bytes": 4621300,
+        "regular_file_block_bytes": 4657152,
+        "directory_block_budget_bytes": 57344,
+        "symlink_block_budget_bytes": 0,
+        "xattr_block_budget_bytes": 0,
+        "extended_attribute_value_bytes": 0,
+        "metadata_sha256": "0b3c9ec5616c32b621f184f238337aea6417a4d0915178d1437cc9d50fa3887d"
+      },
+      "e2fsck": "passed",
+      "actual_arm_busybox_blkid": "passed under QEMU"
+    },
+    "busybox_sha256": "cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064",
+    "busybox_in_boot_and_apps_matches_working_baseline": true,
+    "all_apps_payload_hashes_and_manifest_verified": true,
+    "flash_reboot_semantics": {
+      "default": "disabled; original no-reset, indefinite waiting, --yes and no-write-replay behavior retained",
+      "qualcomm": "existing Firehose Reset after full image readback hash matches and context remains active",
+      "j36": "existing final START REBOOT_AFTER_FLASH flag; all earlier ranges verified; final DATA then full readback then FINISH normal boot",
+      "j36_matching_final_range": "rewritten and verified in one final completion transaction only with explicit --reboot",
+      "j36_unsupported_commands_used": false,
+      "payload_evidence": "Actual unchanged handle_start/handle_data/handle_read/handle_finish compiled and executed with stub I/O. READ accepted during active transaction, transaction globals preserved, normal boot triggered only by final FINISH. Automatic/BROM reset path not used.",
+      "failure_or_cancellation_before_verified_finish": "no reboot request; no automatic write replay",
+      "lost_reboot_ack": "verified-image/reboot-unconfirmed error; no replay"
+    },
+    "payload_source_and_binary_unchanged_from_r13": true,
+    "portable_flash_dry_runs_passed": 8,
+    "portable_flash_dry_run_combinations": "Alcatel diamond/apps x --yes absent/present x --reboot absent/present",
+    "preserved_capture_busybox_and_prior_packages": true,
+    "package_report_binding_and_checksums": "passed; exact six-file release",
+    "full_j36_signed_apps_release_rebuilt": false,
+    "new_full_j36_apps_image_size_measured": false,
+    "j36_synthetic_extent_fixture": "256 MiB non-sparse payload; 2,270 files, 905 directories and 53 symlinks; actual ext4 image under 300 MiB with all paths/modes/hashes/links preserved",
+    "additional_ext4_regressions": "4,000 sixty-byte symlinks; 4,000 files with 3,000-byte attributes; actual full-capacity failure preserves existing outputs; legacy full-slot geometry",
+    "native_macos_usb_runtime_tested": false,
+    "macos_multipass_executed": false,
+    "physical_device_flashed": false,
+    "physical_boot_tested": false,
+    "boot_failure_cause_confirmed": false,
     "details": "VALIDATION.md"
   }
 }

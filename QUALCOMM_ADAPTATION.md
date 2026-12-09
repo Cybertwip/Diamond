@@ -1,6 +1,6 @@
 # Qualcomm / Alcatel 9006W adaptation
 
-## Current r13 workflow
+## Current r14 workflow
 
 Use [BUILD_BOTH.md](BUILD_BOTH.md) for the single cumulative source archive and
 [FLASHING.md](FLASHING.md) for the normal flash commands. Both board builds
@@ -10,8 +10,8 @@ prepare the native `flash` tool automatically; Alcatel also prepares BusyBox.
 make j36-ultra -j16
 make alcatel-pixi7 -j16
 ./flash list
-./flash alcatel-pixi7 apps
-./flash alcatel-pixi7 diamond
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
 Each board now publishes `boot.img`, `mixos-apps.img`, `firmware-version.txt`,
@@ -22,9 +22,9 @@ loader/update files. Detailed configuration, XML and build reports live under
 `diamond` writes the boot image; `apps` writes the apps image to the captured
 system partition, replacing stock Android system. Alcatel checks both live GPT
 copies against the package capture and verifies readback. It uses the validated
-OEM programmer and recorded read framing internally. Each write is confirmed;
-no automatic reboot or reset is requested. Power the device on manually after
-all intended writes finish.
+OEM programmer and recorded read framing internally. `--yes` skips the prompt.
+`--reboot` on the final write requests normal boot after verified success. Omit
+it for manual power-on. A failed or canceled operation does not request a reset.
 
 The Alcatel apps filesystem contains the currently implemented compiled Diamond
 dashboard, target helper, BusyBox and utilities. Its matching boot image verifies
@@ -36,7 +36,7 @@ See [VALIDATION.md](VALIDATION.md) for actual build/test results and hardware li
 ## Historical protocol and low-level interface reference (through r10)
 
 The material below records the original port and developer interfaces. Its
-standalone qdl/mvii-flash recipes and flags are not the normal r13 user interface.
+standalone qdl/mvii-flash recipes and flags are not the normal r14 user interface.
 Use the compact `flash` commands above for current releases.
 
 

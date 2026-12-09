@@ -46,6 +46,29 @@ The selected variant and this uncertainty are recorded in `dt-report.json`.
 
 ## Hardware mapping and present limits
 
+### Console policy from the working stock-kernel baseline
+
+This board is the Alcatel OneTouch Pixi 7 4G / 9006W. Its earlier BusyBox USB
+shell worked with the captured stock kernel. That actual kernel disables both
+MSM and HSL debug-console drivers, even though its UART2 DT node says `ok` and
+the header contains `console=ttyHSL0`.
+
+The previous mainline port activated a different, synchronous MSM UART console.
+Its upstream write loop can wait indefinitely for TX readiness while holding
+the UART lock with interrupts disabled; clock-enabling errors are ignored by
+its setup helper. This is an unverified boot dependency. It has not been proven
+to be the cause of the user's black screen, and unwired pins alone do not prove
+that the UART cannot transmit.
+
+r14 disables `CONFIG_SERIAL_MSM_CONSOLE`, leaves UART2 disabled, and removes
+`stdout-path`, `linux,stdout-path` and the serial0 alias from this board overlay.
+Normal captured bootargs remove MSM/HSL and early-console selections and use
+`console=tty0` when no other console remains. `CONFIG_PRINTK`, virtual console
+and framebuffer console remain required. Product import independently rejects
+an old receipt that restores the hardware UART console. The USB shell still
+starts independently of the Diamond UI. No new panel GPIO, memory, CPU startup
+or firmware changes are inferred from the absence of USB.
+
 ### USB PHY initialization and clock suppliers
 
 r13 explicitly builds `CONFIG_QCOM_A53PLL=y`. The enabled APCS node declares

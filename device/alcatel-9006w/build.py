@@ -232,12 +232,22 @@ def config_values(text: str) -> dict[str, str]:
 
 
 def mainline_command_line(stock_command_line: str) -> str:
-    """Map the captured vendor UART name to the built upstream driver."""
-    result, replacements = re.subn(r"(?<!\S)console=ttyHSL0(?:,[^\s]*)?(?=\s|$)",
-                                   "console=ttyMSM0,115200n8", stock_command_line)
-    if not replacements and not re.search(r"(?<!\S)console=", result):
-        result = (result.rstrip() + " console=ttyMSM0,115200n8").lstrip()
-    return result
+    """Retain captured boot arguments without activating an unverified UART.
+
+    The working stock kernel compiled neither the MSM nor HSL console driver.
+    Translating its otherwise inert ttyHSL0 token into an active ttyMSM0 console
+    makes early printk depend on that UART. Select the virtual console instead;
+    the printk ring and separately configured USB shell do not require a UART.
+    Double-quoted argument values are kept together and retain their contents.
+    Explicit --cmdline inputs bypass this stock-to-mainline adaptation.
+    """
+    arguments = re.findall(r'(?:[^\s"]|"[^"]*"|")+', stock_command_line)
+    arguments = [argument for argument in arguments
+                 if not re.fullmatch(r"console=tty(?:HSL|MSM)[0-9]+(?:,[^\s]*)?", argument)
+                 and not re.fullmatch(r"early(?:printk|con)(?:=.*)?", argument)]
+    if not any(argument.startswith("console=") for argument in arguments):
+        arguments.append("console=tty0")
+    return " ".join(arguments)
 
 
 def merge_config(config: Path, fragment: Path) -> dict[str, str]:

@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Create a compact ext4 apps filesystem within the unchanged J36 ANDROID slot.
 
-Only a private temporary regular file is passed to e2fsprogs. The populated
-filesystem is checked, shrunk by resize2fs, and given 32 MiB of extra space by
-default. The runtime mounts this system image read-only; downloads and mutable
-application data live elsewhere. The headroom allows filesystem metadata and
-layout slack without padding every release to the full partition capacity.
+Only a private temporary regular file is passed to e2fsprogs. Compact images
+start at a content-derived size with a proportional inode budget and no journal,
+then are checked, shrunk by resize2fs and rounded to a whole MiB. Both board
+runtimes mount these apps read-only; mutable application data lives elsewhere.
+Legacy J36 migration images retain their original full-size filesystem policy.
 """
 import argparse
 import hashlib
@@ -24,7 +24,7 @@ import uuid
 MIB = 1 << 20
 BLOCK_BYTES = 4096
 PARTITION_BYTES = 1200 * MIB
-DEFAULT_HEADROOM_MIB = 32
+DEFAULT_HEADROOM_MIB = 0
 LABEL = b"MIXOS_APPS"
 
 
@@ -35,9 +35,14 @@ def inventory(source):
     deliberately excluded because e2fsprogs reads these files while populating.
     Filesystem usage is measured independently from the completed superblock.
     """
-    counts = {"regular_files": 0, "directories": 0, "symlinks": 0,
-              "regular_file_bytes": 0, "unique_regular_file_bytes": 0}
+    counts = {"regular_files": 0, "unique_regular_files": 0,
+              "directories": 0, "symlinks": 0,
+              "regular_file_bytes": 0, "unique_regular_file_bytes": 0,
+              "regular_file_block_bytes": 0, "directory_block_budget_bytes": 0,
+              "symlink_block_budget_bytes": 0, "xattr_block_budget_bytes": 0,
+              "extended_attribute_value_bytes": 0}
     unique = set()
+    attribute_inodes = set()
     records = []
     pending = [source]
     while pending:
@@ -46,19 +51,58 @@ def inventory(source):
         mode = info.st_mode
         record = [os.fsdecode(path.relative_to(source)), mode, info.st_size,
                   info.st_mtime_ns, info.st_dev, info.st_ino, info.st_nlink]
+        # mke2fs -d also copies extended attributes. Account for their storage
+        # rather than assuming empty regular files consume no data blocks.
+        # Small attributes may fit in the inode; reserving one external block
+        # is conservative and the final resize removes unused construction space.
+        attributes = []
+        attribute_bytes = 32  # external ext4 attribute-block header
+        attribute_values = 0
+        for name in sorted(os.listxattr(path, follow_symlinks=False)):
+            value = os.getxattr(path, name, follow_symlinks=False)
+            attributes.append([name, hashlib.sha256(value).hexdigest()])
+            attribute_bytes += ((16 + len(os.fsencode(name)) + 3) // 4 * 4
+                                + (len(value) + 3) // 4 * 4)
+            attribute_values += len(value)
+        record.append(attributes)
+        identity = (info.st_dev, info.st_ino)
+        if attributes and identity not in attribute_inodes:
+            counts["extended_attribute_value_bytes"] += attribute_values
+            counts["xattr_block_budget_bytes"] += (
+                attribute_bytes + BLOCK_BYTES - 1) // BLOCK_BYTES * BLOCK_BYTES
+            attribute_inodes.add(identity)
         if stat.S_ISDIR(mode):
             counts["directories"] += 1
-            pending.extend(sorted(path.iterdir(), reverse=True))
+            children = sorted(path.iterdir(), reverse=True)
+            pending.extend(children)
+            # ext4 directory entries contain an eight-byte header and a
+            # four-byte-aligned name. Include . and .. plus one index/slack
+            # block per directory; this is construction space, not final
+            # padding. Names are measured as filesystem bytes.
+            entries = 24 + sum((8 + len(os.fsencode(child.name)) + 3) // 4 * 4
+                               for child in children)
+            counts["directory_block_budget_bytes"] += (
+                (entries + BLOCK_BYTES - 1) // BLOCK_BYTES + 1) * BLOCK_BYTES
         elif stat.S_ISREG(mode):
             counts["regular_files"] += 1
             counts["regular_file_bytes"] += info.st_size
             identity = (info.st_dev, info.st_ino)
             if identity not in unique:
+                counts["unique_regular_files"] += 1
                 counts["unique_regular_file_bytes"] += info.st_size
+                counts["regular_file_block_bytes"] += (
+                    info.st_size + BLOCK_BYTES - 1) // BLOCK_BYTES * BLOCK_BYTES
                 unique.add(identity)
         elif stat.S_ISLNK(mode):
             counts["symlinks"] += 1
-            record.append(os.readlink(path))
+            target = os.readlink(path)
+            record.append(target)
+            length = len(os.fsencode(target))
+            # The inline inode area holds a terminating NUL too: a 60-byte
+            # target already needs a block with this ext4 creation policy.
+            if length >= 60:
+                counts["symlink_block_budget_bytes"] += (
+                    length + BLOCK_BYTES - 1) // BLOCK_BYTES * BLOCK_BYTES
         else:
             raise ValueError(f"Unsupported object in apps source: {path}")
         records.append(record)
@@ -66,6 +110,34 @@ def inventory(source):
         json.dumps(records, ensure_ascii=True, separators=(",", ":")).encode()
     ).hexdigest()
     return counts, unique
+
+
+def compact_construction(source, partition_bytes):
+    """Budget initial ext4 geometry from content, never from slot capacity.
+
+    resize2fs -M may retain a large minimum when the populated filesystem starts
+    at the full partition size, even when most blocks are free. A small initial
+    geometry also avoids partition-proportional inode tables. The allowance
+    below covers filesystem metadata while constructing the image; it is
+    removed by the later shrink. e2fsprogs remains authoritative for fit.
+    """
+    objects = source["unique_regular_files"] + source["directories"] + source["symlinks"]
+    # Reserved ext4 inodes and lost+found need space too. A small bounded extra
+    # budget tolerates metadata allocation without reserving tens of thousands
+    # of unused inodes for a read-only release.
+    inode_slack = min(256, max(16, (objects + 31) // 32))
+    inodes = max(128, (objects + 16 + inode_slack + 15) // 16 * 16)
+    content_blocks = sum(source[key] for key in (
+        "regular_file_block_bytes", "directory_block_budget_bytes",
+        "symlink_block_budget_bytes", "xattr_block_budget_bytes"))
+    allowance = max(8 * MIB, min(64 * MIB, content_blocks // 20))
+    requested = max(16 * MIB, content_blocks + inodes * 256 + allowance)
+    requested = (requested + MIB - 1) // MIB * MIB
+    return {"initial_bytes": min(requested, partition_bytes),
+            "requested_initial_bytes": requested, "requested_inodes": inodes,
+            "estimated_content_block_bytes": content_blocks,
+            "construction_allowance_bytes": allowance,
+            "limited_by_partition_capacity": requested > partition_bytes}
 
 
 def destination(path, source, source_inodes):
@@ -123,7 +195,8 @@ def filesystem_info(image, partition_bytes=None):
             "total_blocks": blocks, "free_blocks": free,
             "filesystem_bytes": size, "free_bytes": free * block_bytes,
             "used_bytes": (blocks - free) * block_bytes,
-            "total_inodes": word(0), "free_inodes": word(16)}
+            "total_inodes": word(0), "free_inodes": word(16),
+            "has_journal": bool(word(92) & 0x4), "journal_inode": word(224)}
 
 
 def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
@@ -145,6 +218,7 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
     if not source.is_dir():
         raise ValueError(f"Apps source is not a directory: {source}")
     before, source_inodes = inventory(source)
+    construction = compact_construction(before, partition_bytes) if mode == "compact" else None
     output = destination(output, source, source_inodes)
     report = destination(report or output.parent / "apps-image.json", source, source_inodes)
     if report == output or (report.exists() and output.exists() and os.path.samefile(report, output)):
@@ -162,11 +236,15 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
         temporary = Path(directory)
         image = temporary / "mixos-apps.img"
         with image.open("xb") as stream:
-            stream.truncate(partition_bytes)
-        # The starting capacity and filesystem options preserve the existing
-        # J36 image layout. mke2fs fails if the complete payload does not fit.
-        run([tools["mke2fs"], "-q", "-F", "-t", "ext4", "-b", BLOCK_BYTES,
-             "-m", "0", "-L", LABEL.decode(), "-d", source, image])
+            stream.truncate(construction["initial_bytes"] if construction else partition_bytes)
+        command = [tools["mke2fs"], "-q", "-F", "-t", "ext4", "-b", BLOCK_BYTES,
+                   "-m", "0", "-L", LABEL.decode()]
+        if construction:
+            # Both internal apps runtimes are read-only and updates replace the
+            # complete image. Keep journaling for legacy migration images only.
+            command += ["-O", "^has_journal", "-I", "256", "-N", construction["requested_inodes"]]
+        # No payload files are excluded. A fit error preserves the old outputs.
+        run([*command, "-d", source, image])
         run([tools["e2fsck"], "-fn", image])
         initial = filesystem_info(image, partition_bytes)
         minimum = None
@@ -186,6 +264,8 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             added_headroom = target - minimum
         run([tools["e2fsck"], "-fn", image])
         final = filesystem_info(image, partition_bytes)
+        if mode == "compact" and final["has_journal"]:
+            raise ValueError("Compact read-only apps filesystem unexpectedly has a journal")
         if final["filesystem_bytes"] % MIB:
             raise ValueError("Published apps image must be aligned to one MiB")
         if mode == "legacy" and final["filesystem_bytes"] != partition_bytes:
@@ -198,6 +278,8 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
         receipt = {
             "schema": "diamond.j36.apps-image.v1" if board == "j36-ultra" else "diamond.alcatel.apps-image.v1",
             "board": board, "mode": mode,
+            "layout_policy": "content-sized-readonly-v2" if construction else "legacy-full-slot-v1",
+            "construction": construction,
             "partition_capacity_bytes": partition_bytes,
             "image_bytes": final["filesystem_bytes"], "image_sha256": digest,
             "bytes_saved_against_full_slot": partition_bytes - final["filesystem_bytes"],
@@ -207,6 +289,13 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             "headroom_limited_by_partition_capacity": limited,
             "filesystem": final, "initial_filesystem": initial,
             "source_inventory": before,
+            "size_breakdown": {
+                "image_bytes": final["filesystem_bytes"],
+                "filesystem_used_bytes": final["used_bytes"],
+                "filesystem_free_bytes": final["free_bytes"],
+                "unique_source_file_bytes": before["unique_regular_file_bytes"],
+                "note": "Source bytes are logical file lengths; filesystem use includes metadata and may save sparse extents. No application content was removed.",
+            },
             "source_metadata_unchanged": True, "e2fsck": "passed",
             "mke2fs_version": version,
             "measurement_scope": "This actual staged tree and ext4 image; no browser size or performance comparison.",

@@ -1,4 +1,4 @@
-# Build both boards from the single r13 source ZIP
+# Build both boards from the single r14 source ZIP
 
 This cumulative ZIP contains the complete Diamond checkout with all earlier
 Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
@@ -6,12 +6,13 @@ runner. No earlier update ZIP is needed. It contains no kernel checkout or
 prebuilt replacement kernel. Keep your existing 9006W capture and J36 signing
 key: those are local inputs, not generic firmware supplied by this archive.
 
-For the reported Alcatel black-screen/no-USB boot, r13 keeps the ARM32 ABI fixes
-and corrects the missing A53 PLL provider and USB PHY initialization. Rebuild
-with `make alcatel-pixi7`, then install that build's matching apps and boot
-images. The new flash tool can wait indefinitely before device connection and
-accepts `--yes`. J36 and all earlier build/tool/package features remain included.
-The corrected Alcatel image still needs a physical boot test.
+The target is the Alcatel OneTouch Pixi 7 4G, model 9006W/MSM8916. Its earlier
+stock-kernel BusyBox USB shell worked; the r13 mainline test still showed a lit
+black screen and no tablet USB. r14 removes an unverified UART console enabled
+only by the new port, while retaining the ABI/PLL/PHY corrections and the same
+BusyBox runtime. Rebuild with `make alcatel-pixi7` and use the matching apps/boot
+pair. A successful physical boot remains unverified. The flash tool now accepts
+`--reboot` after verification, in addition to indefinite waiting and `--yes`.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -88,9 +89,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r13"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r13.zip" -d "$HOME/Projects/diamond-r13"
-cd "$HOME/Projects/diamond-r13/Diamond"
+mkdir -p "$HOME/Projects/diamond-r14"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r14.zip" -d "$HOME/Projects/diamond-r14"
+cd "$HOME/Projects/diamond-r14/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -178,7 +179,10 @@ The existing J36 stages compile its LK, upstream kernel, MT6592 patches and
 board modules, Rust init/dashboard, apps filesystem and signed update. The
 release includes Mali/Lima by default; `make mali` is no longer required.
 The apps image is compact by default and its actual size is recorded in
-`build/reports/arm/j36-ultra/apps-image.json`. An installed original/r9 signed-update verifier needs one
+`build/reports/arm/j36-ultra/apps-image.json`. r14 creates the filesystem from
+the staged content with proportional metadata, no journal for the read-only
+internal mount, and no default growth headroom. Existing app payloads are
+preserved. An installed original/r9 signed-update verifier needs one
 legacy migration package before accepting compact CTW02 updates:
 
 ```sh
@@ -311,20 +315,21 @@ two commands, waiting for success before starting the next:
 
 ```sh
 ./flash j36-ultra apps --yes
-./flash j36-ultra diamond --yes
+./flash j36-ultra diamond --yes --reboot
 ```
 
 ```sh
 ./flash alcatel-pixi7 apps --yes
-./flash alcatel-pixi7 diamond --yes
+./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
 `--yes` skips the `FLASH` prompt while keeping all package, board, live partition
 and readback checks. Without it, confirmation happens before device waiting.
 Image preparation also finishes before the short download window begins.
-Board loaders and resident-session reuse are internal. **No automatic reset or
-reboot is requested.** After all intended writes finish, disconnect and manually
-power the device on. `./flash list` is an immediate device listing.
+Board loaders and resident-session reuse are internal. `--reboot` requests a
+normal boot only after verification; place it on the last image write. Omit it
+to leave the device in download mode and power on manually. A failed or canceled
+operation does not request a reboot. `./flash list` is an immediate device listing.
 
 From a working Alcatel tablet shell, `mixos-target edl` requests software EDL
 through its supported kernel handler. A failed early boot still needs the
@@ -333,7 +338,7 @@ touch, charging and EDL behavior remain to be validated on the tablet.
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r13 workflow.
+`mvii-flash` flag recipes for the normal r14 workflow.
 
 ## Linux equivalent
 

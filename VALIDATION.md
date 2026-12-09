@@ -1,3 +1,167 @@
+# Diamond shared pipeline r14 validation
+
+This record describes the source and checks delivered in the one cumulative
+`Diamond_Dual_Board_r14.zip`. The numbered build and installation commands are
+in `BUILD_BOTH.md` and `FLASHING.md`. No source-kernel snapshot, replacement
+prebuilt kernel, local device capture or private signing key is bundled.
+
+## User evidence and the limit of this update
+
+The user confirmed the hardware as **Alcatel OneTouch Pixi 7 4G, model 9006W,
+Qualcomm MSM8916**. The earlier captured-stock-kernel BusyBox USB shell worked.
+The r13 mainline build still produced backlight with a black screen and no
+USB tablet device or serial port. A successful host write/readback and a
+successful source build do not establish that the tablet booted.
+
+The user also supplied a J36 `apps-image.json` with `mode: compact` but no size
+saving. Its exact measured values were:
+
+| Measurement from the user's J36 image | Bytes |
+| --- | ---: |
+| Physical apps slot and image size | 1,258,291,200 |
+| Regular file contents (unique file bytes) | 734,693,390 |
+| Used filesystem blocks | 786,001,920 |
+| Free filesystem blocks | 472,289,280 |
+| Minimum returned by the old shrink step | 1,258,291,200 |
+
+This confirms an ineffective shrink of that particular filesystem. It does
+not establish that the complete J36 payload could fit in the smaller Alcatel
+image. Their release names match, but their application contents differ:
+J36 includes its browser/media/game runtimes; Alcatel currently contains the
+compiled Diamond dashboard, target helper and BusyBox utilities. Full Alcatel
+application parity and the Ladybird port remain unfinished. This update does
+not delete J36 applications to obtain a smaller image.
+
+## Shared compact-image correction
+
+The old algorithm initialized a filesystem at full partition capacity before
+shrinking it. This left partition-sized metadata and a journal, and for the
+user's J36 tree the minimum remained the entire slot. Both internal apps mounts
+are read-only, and updates replace the image as a unit.
+
+The common builder now creates a content-sized filesystem with a proportional
+inode budget, no journal in compact mode, and zero default extra growth
+headroom. It checks the populated filesystem, shrinks it, rounds its final
+length to a whole MiB, and checks again. File data, permissions, hardlinks,
+symlinks and copied metadata are retained. Legacy full-size CTW01 migration
+images keep their existing construction path and journal. Physical partition
+offsets and capacities are unchanged. Signed compact packages still use CTW02.
+
+The complete new J36 apps image has not been built here: the user's application
+sysroot and matching private signing key are local to their build environment.
+The actual old J36 report is recorded above. Synthetic ext4 fixtures test the
+new sizing and preservation behavior; they are not a browser-size comparison
+or a measurement of the complete new J36 bundle.
+
+## Alcatel early-console correction
+
+The exact working stock kernel had `CONFIG_SERIAL_MSM` and
+`CONFIG_SERIAL_MSM_HSL` disabled; `CONFIG_SERIAL_MSM_HS` and
+`CONFIG_SERIAL_MSM_SMD` were enabled. Its UART2 device-tree node was `status =
+"ok"`. The audit does **not** treat the stock UART2 node as disabled.
+
+The mainline port enabled the MSM physical UART console, set `serial0` stdout,
+enabled UART2 at 0x078b0000, and converted the stock `ttyHSL0` command-line
+selection to active `ttyMSM0`. In the exact upstream source used for the build,
+`__msm_console_write` waits without a timeout for TX-ready while holding a UART
+spinlock with IRQs disabled. Console clock initialization also ignores its
+clock/OPP setup return values. This is a possible pre-USB/pre-init blocking path
+that the working stock-kernel baseline did not activate. It is not proof that
+this path caused the user's observed failure; an unconnected UART cable alone
+does not establish a faulty transmit path.
+
+r14 disables the physical MSM console and UART2 in the board defaults, removes
+the serial stdout aliases, and filters physical HSL/MSM console and early-console
+arguments from the normal captured command line. It adds `console=tty0` when
+needed. An explicit manual command line remains an explicit override. PRINTK,
+VT/framebuffer console, USB ACM and the USB controller remain compiled in.
+Normal builds continue through the shared moving `linux-6.12.y` source pipeline.
+No speculative panel GPIO, RAM placement, SMP/PSCI or CPU-idle change is included.
+The previous ARM32 ABI, A53 PLL and verified USB PHY corrections remain.
+
+## Explicit normal reboot after verification
+
+Both unified flash profiles accept `--reboot`; the default remains manual
+power-on. Use the option only on the final image write. Preparation and any
+confirmation happen before indefinite cancellable connection waiting.
+
+Qualcomm requests the existing Firehose reset only after layout validation,
+image write, full readback hash verification and a final cancellation check.
+For J36, the existing payload's final write-transaction reboot flag is used.
+All earlier ranges are verified, and the final data is read back and compared
+before FINISH triggers normal boot. A final already-matching range is written
+and verified once when this flag is requested because the unchanged payload
+does not support a zero-length final write. No payload command or security
+bypass was added. The historical standalone J36 reboot command returns to BROM
+and is not used for this normal-boot operation.
+
+Errors or cancellation before the final reboot request do not request a reboot.
+A missing reboot acknowledgment is reported as an unconfirmed reboot after an
+already verified image; the operation is not replayed. A protocol acknowledgment
+does not establish operating-system startup. `--yes` skips only the typing
+prompt, and `--dry-run --reboot` performs no device access.
+
+## Current r14 results
+
+| Check | Result and scope |
+| --- | --- |
+| Python integration suites | **426 passed, zero skipped or failed:** common 117, Alcatel 258, mainline 51. Uses real e2fsprogs, Ed25519 producer/reader fixtures, compiled DT/source checks, actual ARM BusyBox and QEMU where applicable. |
+| Go standard suite | **157 top-level tests and 225 subtests passed.** Six packages have no tests; no individual test was skipped. |
+| Go libusb suite | **158 top-level tests and 225 subtests passed.** |
+| Targeted Go race suite | **37 top-level tests and 80 subtests passed.** |
+| Native Linux tool and Darwin cross-build | Native libusb `flash` built through the normal shared build; Darwin amd64 CGO-disabled cross-build passed. Native macOS USB runtime was not executed. |
+| Existing J36 payload protocol | Actual unchanged START/DATA/READ/FINISH C handlers compiled and executed in a stub-I/O fixture; active-transaction READ preserves transaction state, normal boot follows the final FINISH. Source and payload binary match r13. |
+| Normal shared Alcatel build | Passed: native tools, validation of existing BusyBox, incremental source kernel/drivers/DT, compiled dashboard/helper, initramfs, compact apps and paired publication. Prior captures, BusyBox and published packages remained unchanged. |
+| Boot products | Actual embedded IKCONFIG equals exported configuration. All four QCDT selectors retain stock identities/load fields, omit physical UART stdout and disable UART2. Kernel console is `tty0`; PRINTK/VT/ACM/UDC remain. Prior PHY, PLL and ARM32 ABI checks pass. |
+| Apps content | All eleven files and every manifest-covered payload verified; boot/app BusyBox equals the protected working baseline. No journal; read-only filesystem check passed. |
+| Real Alcatel compaction comparison | Repacked the unchanged r13 tree from **140 MiB to 5 MiB**; every extracted path, mode and file hash preserved. Actual ARM BusyBox identifies it as ext4 under QEMU. |
+| Large and metadata-heavy ext4 fixtures | 256 MiB non-sparse payload with 2,270 files, 905 directories and 53 symlinks fits below 300 MiB. Additional 4,000-link and 4,000-xattr cases pass. Genuine capacity failures preserve prior outputs; legacy 1,200 MiB construction remains. These are synthetic fixtures, not a full J36 measurement. |
+| Portable flash dry runs | **Eight passed** from outside the checkout: both Alcatel actions, with/without `--yes`, with/without `--reboot`. No device was opened, waited for, or written. |
+| Independent package review | Exact six release files, complete checksums, report/release binding, filesystem UUID/release/manifest binding and before/after SHA-256 equality passed. |
+
+### Measured final Alcatel package
+
+| Product | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `boot.img` | 5,781,504 | `79e1d7b32db80eefa36adb4c68b3ae2d219e6e8e6581dd964c33886e91d1a11f` |
+| `mixos-apps.img` | 5,242,880 | `db5974c89aab0c2392588024779da5db4715670d60a8808c7ac4c85aa8afe5df` |
+| Source-built kernel zImage | 3,804,728 | `858fe46056bd910c782556c073087aa4d9920e0ce0b400e342752a0dab68af38` |
+
+These are validation-build identities, not promised hashes for a later build.
+The kernel source cache resolved to commit
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, version `6.12.121`, through the
+shared moving-branch selector. It is not a new hard-coded source pin.
+
+The final apps image has 128 inodes and no journal. Its shrink minimum is
+4,509,696 bytes; whole-MiB alignment adds 733,184 bytes. No extra headroom was
+requested. There are 4,621,300 logical source-file bytes and 4,485,120 used
+filesystem bytes; sparse/zero extents account for file lengths and occupied
+blocks being different measures. The captured physical system partition remains
+2,147,483,648 bytes. Boot embeds the newly generated UUID/release/manifest binding,
+so install the newly built boot/apps pair together.
+
+Both boot and apps contain the same 1,152,216-byte ARM BusyBox as the known
+working baseline, SHA-256
+`cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064`.
+
+### Remaining physical and feature limits
+
+No physical device was flashed or booted here. Actual Alcatel bootloader
+acceptance, panel output, USB enumeration and software EDL remain hardware-test
+questions. Removing the UART dependency is not a claim that the r13 black-screen
+cause is proven or fixed on the tablet. Native macOS USB and requested reboot
+behavior likewise need device testing. The complete J36 signed application
+release was not rebuilt here; its exact new apps size must be read from the
+user's build report. Ladybird replacement, full Alcatel browser/media/game
+parity and telephony userspace are not completed by this update.
+
+
+## Historical r13 validation
+
+The following record is preserved for comparison. Its physical-boot status was
+superseded by the user's failed r13 test above. Its no-reboot policy describes
+the r13 interface; r14 retains that default and adds the explicit option.
+
 # Diamond shared pipeline r13 validation
 
 Prepared on 8 December 2026. The single cumulative source deliverable is

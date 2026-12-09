@@ -24,7 +24,8 @@ class MainlineIntegrationTests(unittest.TestCase):
         names = ("ARM", "ARM_THUMB", "KUSER_HELPERS", "COMPAT_32BIT_TIME",
                  "BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "TMPFS", "BINFMT_ELF",
                  "USB_GADGET", "USB_CONFIGFS", "USB_CONFIGFS_ACM", "USB_CHIPIDEA",
-                 "USB_CHIPIDEA_UDC", "QCOM_A53PLL", "DRM_MSM", "QCOM_Q6V5_MSS")
+                 "USB_CHIPIDEA_UDC", "QCOM_A53PLL", "DRM_MSM", "QCOM_Q6V5_MSS",
+                 "PRINTK", "VT", "VT_CONSOLE", "FRAMEBUFFER_CONSOLE")
         self.values = {"CONFIG_" + name: "y" for name in names}
         self.config.write_text("".join(f"{key}={value}\n" for key, value in self.values.items()))
         self.profile = self.root / "config-report.json"
@@ -85,12 +86,38 @@ class MainlineIntegrationTests(unittest.TestCase):
             self.report()
         self.assertFalse((self.stage / "driver-config-report.json").exists())
 
-    def test_mainline_uart_mapping_preserves_unrelated_boot_arguments(self):
+    def test_mainline_default_console_does_not_activate_the_inert_stock_uart_token(self):
         self.assertEqual(builder.mainline_command_line("console=ttyHSL0,115200,n8 androidboot.hardware=qcom mixos.ui=off"),
-                         "console=ttyMSM0,115200n8 androidboot.hardware=qcom mixos.ui=off")
+                         "androidboot.hardware=qcom mixos.ui=off console=tty0")
         self.assertEqual(builder.mainline_command_line("console=tty0 quiet"), "console=tty0 quiet")
-        self.assertEqual(builder.mainline_command_line("quiet"), "quiet console=ttyMSM0,115200n8")
-        self.assertEqual(builder.mainline_command_line("console=ttyMSM0,115200n8"), "console=ttyMSM0,115200n8")
+        self.assertEqual(builder.mainline_command_line("quiet"), "quiet console=tty0")
+        self.assertEqual(builder.mainline_command_line("console=ttyMSM0,115200n8"), "console=tty0")
+
+    def test_mainline_console_adaptation_removes_early_uart_writers_and_preserves_values(self):
+        source = ('earlyprintk console=ttyHSL0,115200,n8 earlycon=msm_serial_dm,0x78b0000 '
+                  'androidboot.console=ttyHSL0 androidboot.hardware=qcom '
+                  'label="two  words" mixos.ui=off console=ttyMSM1,9600n8')
+        self.assertEqual(builder.mainline_command_line(source),
+                         'androidboot.console=ttyHSL0 androidboot.hardware=qcom '
+                         'label="two  words" mixos.ui=off console=tty0')
+        self.assertEqual(builder.mainline_command_line('earlyprintk=serial earlycon console=tty0'),
+                         'console=tty0')
+
+    def test_receipt_cannot_restore_the_hardware_uart_console(self):
+        self.config.write_text(self.config.read_text() + "CONFIG_SERIAL_MSM_CONSOLE=y\n")
+        with self.assertRaisesRegex(ValueError, "CONFIG_SERIAL_MSM_CONSOLE"):
+            self.report()
+        self.assertFalse((self.stage / "driver-config-report.json").exists())
+
+    def test_receipt_cannot_drop_the_kernel_log_ring_or_virtual_console(self):
+        for symbol in ("CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE"):
+            with self.subTest(symbol=symbol):
+                actual = {key: value for key, value in self.values.items() if key != symbol}
+                self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))
+                self.profile.write_text(json.dumps({**self.evidence, "required": actual}))
+                with self.assertRaisesRegex(ValueError, symbol):
+                    self.report()
+                self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_kernel_only_export_is_self_contained_without_build_tree_or_source(self):
         source = self.root / "products"

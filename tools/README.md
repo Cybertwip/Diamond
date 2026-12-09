@@ -13,6 +13,8 @@ make alcatel-pixi7 -j16
 ./flash alcatel-pixi7 diamond
 # Skip typing FLASH when desired:
 ./flash j36-ultra apps --yes
+# Reboot after the last image has passed readback:
+./flash j36-ultra diamond --yes --reboot
 ```
 
 Run the commands for the board being installed. Every write asks for one
@@ -21,16 +23,17 @@ and preparation finish, then connect the device when `Waiting for ...` appears.
 Write commands poll indefinitely until the selected download interface is ready;
 Ctrl+C cancels. Automatic selection follows USB address changes before a session
 starts. An explicit `--device` keeps waiting for that exact selector.
-No automatic reset or reboot is requested; manually power the
-device on when all writes have finished. See [FLASHING.md](../FLASHING.md) for
+Reboot is disabled by default; manually power the device on when all writes
+have finished, or add `--reboot` to the last image command. The explicit option
+requests normal boot only after successful readback of that image. See [FLASHING.md](../FLASHING.md) for
 the complete installation sequence and the system-partition replacement.
 
 ## Public interface
 
 ```text
 flash list [j36-ultra|alcatel-pixi7]
-flash j36-ultra diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]
-flash alcatel-pixi7 diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]
+flash j36-ultra diamond|apps [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+flash alcatel-pixi7 diamond|apps [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
 ```
 
 `diamond` is `boot.img`; `apps` is `mixos-apps.img`. The board release manifest
@@ -39,7 +42,8 @@ is `build/package/arm/BOARD/`. `--package` accepts a complete portable release
 directory without requiring its separate build reports.
 
 The frontend rejects raw offsets and the old backend/programmer/payload/reuse/
-reboot/debug switches. A dry-run performs no device enumeration or USB access.
+debug switches. A dry-run performs no device enumeration or USB access, including
+when `--reboot` is present.
 `list` returns immediately. `--yes` preserves package, partition and readback
 checks. Preparation seals an immutable image/loader copy before device selection,
 including the full MTK stream hash, so hashing cannot consume the download window.
@@ -47,13 +51,25 @@ Ambiguous device discovery stops before a write. macOS J36 supports one connecte
 matching device at a time; use automatic selection there.
 
 Alcatel verifies the captured primary and backup GPT against the attached device,
-programs only the selected boot or system image, and verifies readback. J36
-checks its stock partition layout and uses the existing feed transport, with
-no-reset enforced for startup, normal completion and cancellation. Polling retries
+programs only the selected boot or system image, and verifies readback. Its
+`--reboot` uses Firehose's existing power-reset request after the full image hash
+matches. J36 checks its stock apps partition layout before apps writes and uses
+the existing feed transport. Automatic startup/recovery resets remain disabled,
+and default completion leaves either board in download mode. Polling retries
 absence or a disconnect before connection; transport/protocol operations retain
 their timeouts. A failed storage transaction stops the command and is never
 automatically replayed. An explicit rerun verifies J36 ranges before skipping
 already matching data.
+
+For J36 `--reboot`, all earlier ranges must verify before the final transaction.
+The existing payload allows reading while a transaction is active, so the tool
+writes the final bounded range, verifies it by readback, then sends FINISH with
+the existing normal-boot flag armed. A final range which already matches is
+rewritten and verified for this explicit completion transaction. The separate
+payload REBOOT command returns to BROM and is not used. Payload sources and
+binaries are unchanged. A canceled or failed write/readback sends no reboot.
+If the final reboot acknowledgment is lost, the tool reports that the image is
+verified but reboot is unconfirmed; it does not repeat a write or reset.
 
 ## Native host build
 

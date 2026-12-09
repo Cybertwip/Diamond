@@ -3,16 +3,18 @@
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r13.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r14.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
-r13 adds indefinite, cancellable host device waiting and `--yes` to the compact
-flash interface. Confirmation and large-image preparation happen before waiting
-for the short J36 download window. Alcatel retains the r12 ARM32 ABI correction
-and now includes the missing A53 PLL provider, correctly encoded USB PHY tuning,
-a counted PHY initialization loop, and a longer bounded target-side USB startup
-wait. The user's r12 test still had no tablet USB; the new corrections need
-physical testing. See [VALIDATION.md](VALIDATION.md) for the actual evidence.
+r14 adds explicit `--reboot` after successful write/readback verification,
+while retaining indefinite host waiting and `--yes`. The default still leaves
+the device in download mode. For the Alcatel OneTouch Pixi 7 4G (9006W/MSM8916),
+the earlier working BusyBox USB shell is the comparison baseline. The r13 test
+still produced a lit black screen and no tablet USB. This revision removes the
+newly activated, unverified UART kernel console, whose synchronous write loop
+can block boot. Kernel logging, the framebuffer console and independent USB
+shell remain available. This removes a potential blocker; a successful physical
+boot is not established. See [VALIDATION.md](VALIDATION.md) for the evidence.
 
 ```sh
 make kernel-refresh       # fetch the current head of the shared linux-6.12.y branch
@@ -51,10 +53,16 @@ update stages. Its existing ARMhf build sysroot and matching private update key
 remain required. See [BUILD_BOTH.md](BUILD_BOTH.md) and the
 [J36 documentation](device/j36-ultra/README.md).
 
-J36 apps images now shrink to their staged content plus bounded headroom, while
-the physical partition remains 1,200 MiB. The signed updater supports both
+Both boards' compact apps images are sized from their staged content. Their
+physical partition layouts are unchanged; J36's apps slot remains 1,200 MiB.
+The signed updater supports both
 legacy full-size and compact packages. Existing verifiers need the migration
 described in [APPS_PACKAGING.md](device/j36-ultra/APPS_PACKAGING.md).
+The common layout does not imply identical app contents: J36 includes its
+existing browser/media/game runtimes, while Alcatel currently has the Diamond
+dashboard, target helper and BusyBox utilities. Compact images preserve that
+content, omit a journal for the read-only internal apps mount, and add no
+default growth headroom.
 Current Ladybird requires a separate ARM32 engine port; Firefox remains the
 working J36 browser. The [source audit](device/j36-ultra/LADYBIRD_COMPATIBILITY.md)
 records the blocker rather than claiming an unbuildable replacement.
@@ -81,17 +89,19 @@ Use the unified host tool after building:
 
 ```sh
 ./flash j36-ultra apps --yes
-./flash j36-ultra diamond --yes
+./flash j36-ultra diamond --yes --reboot
 ./flash alcatel-pixi7 apps --yes
-./flash alcatel-pixi7 diamond --yes
+./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
 Start the command and wait for `Waiting for ...`, then connect the board in
 download mode. It waits until the device can be opened; Ctrl+C cancels the wait.
 `--yes` skips typing `FLASH`.
-Omit it for a confirmation before waiting. Run the pair for your board, then
-manually power it on. `diamond` selects `boot.img`. The tool handles loaders and
-partition geometry and never automatically resets or reboots. `--dry-run`
+Omit it for a confirmation before waiting. Run the pair for your board, using
+`--reboot` only on the last write. It requests a normal boot after verified
+success. Omit `--reboot` to power on manually. `diamond` selects `boot.img`.
+The tool handles loaders and partition geometry; errors and cancellation do not
+request a reboot. `--dry-run`
 validates local files without USB access. See [FLASHING.md](FLASHING.md).
 
 Building never flashes. The new Alcatel mainline port still needs a physical
@@ -159,7 +169,8 @@ For a first installation, flash both `arm/j36-ultra/boot.img` and `arm/j36-ultra
 The tool validates the package and asks for confirmation before waiting. Once
 connected, it checks the live apps partition layout and handles the payload.
 An interrupted write stops; rerunning the same command compares existing ranges
-and writes the remaining differences. It does not reboot.
+and writes the remaining differences. It leaves the device in download mode
+unless `--reboot` was requested and verification succeeds.
 The apps image fits within the unchanged stock slot; its length follows the
 staged content. The matching boot firmware loads apps from eMMC even with the card removed. An ext4 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
 
@@ -174,9 +185,10 @@ Wait for `Waiting for ...`, then connect the handheld in download mode:
 ./flash j36-ultra diamond
 ```
 
-The tool selects `boot.img`, handles a resident payload automatically, and
-leaves the device in download mode. Manually power it on after the intended
-writes finish. No raw offset, payload, reuse or reboot switches are needed.
+The tool selects `boot.img` and handles a resident payload automatically. Add
+`--reboot` to request normal boot after verification, or manually power it on
+after the intended writes finish. No raw offset, payload or reuse switches are
+needed.
 
 ## USB connection to macOS or Windows
 

@@ -112,12 +112,12 @@ func (f *boardFixture) options(action string) boardOptions {
 }
 
 func TestBoardCLIOnlyKnownMinimalCommands(t *testing.T) {
-	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps", "--yes"}, {"j36-ultra", "apps", "--yes"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
+	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps", "--yes"}, {"j36-ultra", "apps", "--yes"}, {"j36-ultra", "diamond", "--reboot"}, {"alcatel-pixi7", "diamond", "--yes", "--reboot"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
 		if _, err := parseBoardOptions(args); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
-	for _, args := range [][]string{{"-backend", "qdl"}, {"qdl", "read"}, {"run", "payload.bin"}, {"j36-ultra", "diamond", "--raw-offset", "0"}, {"j36-ultra", "diamond", "--reboot"}, {"j36-ultra", "diamond", "--yes=false"}, {"j36-ultra", "diamond", "--yes", "--yes"}, {"j36-ultra", "diamond", "--debug"}, {"j36-ultra", "diamond", "--dry-run=false"}, {"j36-ultra", "apps", "--device", "auto", "--device", "other"}, {"other", "diamond"}, {"list", "--package", "."}} {
+	for _, args := range [][]string{{"-backend", "qdl"}, {"qdl", "read"}, {"run", "payload.bin"}, {"j36-ultra", "diamond", "--raw-offset", "0"}, {"j36-ultra", "diamond", "--reboot=false"}, {"j36-ultra", "diamond", "--reboot", "--reboot"}, {"list", "--reboot"}, {"j36-ultra", "diamond", "--yes=false"}, {"j36-ultra", "diamond", "--yes", "--yes"}, {"j36-ultra", "diamond", "--debug"}, {"j36-ultra", "diamond", "--dry-run=false"}, {"j36-ultra", "apps", "--device", "auto", "--device", "other"}, {"other", "diamond"}, {"list", "--package", "."}} {
 		if _, err := parseBoardOptions(args); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

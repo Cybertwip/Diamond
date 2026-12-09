@@ -129,6 +129,22 @@ class KernelProductsTests(unittest.TestCase):
                 modified["kernel"]["path"] = name
                 self.rejected(modified)
 
+    def test_old_mainline_receipt_cannot_restore_the_unverified_uart_console(self):
+        self.report["profile"] = "msm8916-mainline"
+        baseline = {key: "y" for key in products.MAINLINE_RUNTIME_REQUIRED}
+        baseline.update({"CONFIG_TOUCHSCREEN_GOODIX": "y", "CONFIG_RMNET_DATA": "m"})
+        for value in ("y", "m"):
+            with self.subTest(value=value):
+                actual = {**baseline, "CONFIG_SERIAL_MSM_CONSOLE": value}
+                data = "".join(f"{key}={setting}\n" for key, setting in actual.items()).encode()
+                self.report["config"] = self.record("kernel.config", data)
+                self.rejected(message="CONFIG_SERIAL_MSM_CONSOLE")
+        data = ("".join(f"{key}={setting}\n" for key, setting in baseline.items())
+                + "# CONFIG_SERIAL_MSM_CONSOLE is not set\n").encode()
+        self.report["config"] = self.record("kernel.config", data)
+        self.write()
+        products.load_products(self.manifest)
+
     def test_missing_nonregular_and_oversized_products_fail_before_loading(self):
         modified = copy.deepcopy(self.report)
         modified["kernel"]["path"] = "missing"

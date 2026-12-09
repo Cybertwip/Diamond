@@ -1,11 +1,36 @@
-# Alcatel 9006W / Pixi 7: r13 shared build and flash
+# Alcatel OneTouch Pixi 7 4G / 9006W: r14 shared build and flash
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
 DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
-`boot.img` and a separate `mixos-apps.img`. The actual tablet is Qualcomm MSM8916.
+`boot.img` and a separate `mixos-apps.img`. The actual tablet is the Alcatel
+OneTouch Pixi 7 4G, model 9006W, with Qualcomm MSM8916 (observed SoC ID 206).
 
-## r13 USB and clock correction
+## r14: retain the working BusyBox baseline without an unverified UART console
+
+The earlier stock-kernel BusyBox diagnostic image booted and exposed a working
+USB shell. The user reports that the new r13 mainline build still leaves the
+backlight on, the screen black and no tablet USB interface. The working BusyBox
+binary is retained; the current failure has not been traced to BusyBox.
+
+The actual captured stock kernel has both `CONFIG_SERIAL_MSM` and
+`CONFIG_SERIAL_MSM_HSL` disabled. The new port had activated an upstream UART
+kernel console through its config, device-tree stdout and rewritten bootargs.
+That console's transmit loop has no timeout and can block kernel logging with
+interrupts disabled if the UART is unavailable. This is a concrete potential
+blocker, not a confirmed device-side diagnosis.
+
+r14 disables that console, leaves UART2 inactive and clears both DT stdout
+properties. Normal bootargs select the virtual console instead of converting
+`ttyHSL0` to `ttyMSM0`. Kernel logs stay in the printk ring; the framebuffer
+console and independently started USB shell remain. The source builder and
+product importer enforce this policy. Shared source-kernel compilation remains
+the default, and no stock kernel is substituted.
+
+The new optional `--reboot` flag requests normal boot after readback verification.
+Use it on the final image command; without it, manual power-on remains the default.
+
+## Retained r13 USB and clock corrections
 
 The user confirmed that r12, with the corrected ARM32 ABI and the recorded
 6.12.121 source revision, still produced no tablet USB interface. The next audit
@@ -19,8 +44,8 @@ actual compiled DT and linked PLL object. The independent USB startup window
 is now 60 seconds, allowing dependent drivers to probe without racing the old
 ten-second deadline. Its elapsed wait is recorded in the RAM boot log.
 
-These are verified source/product corrections. The tablet's boot, display and
-USB operation still require physical testing. The host's indefinite download
+These are verified source/product corrections, but the user's r13 test still
+failed to produce display or USB. The host's indefinite download
 wait is separate from this bounded target-side USB discovery window.
 
 ## Runtime ABI retained from r12
@@ -153,8 +178,10 @@ ACM console, verifies the apps filesystem and independently supervises the
 Diamond UI. A display failure
 therefore does not intentionally remove the shell. The mainline console
 adapter selects the unique Qualcomm ChipIdea UDC and shares the existing
-interactive tty handling. The vendor `ttyHSL0` boot argument is mapped to the
-built mainline `ttyMSM0` console unless an explicit command line is supplied.
+interactive tty handling. The default mainline bootarg adaptation removes
+hardware MSM/HSL and early-console selection and chooses `console=tty0` if no
+other console was requested. Unrelated captured arguments remain. An explicit
+manual `--cmdline` override remains caller-controlled.
 
 ## Products
 
@@ -226,7 +253,7 @@ The list command only shows devices currently present:
 ```sh
 ./flash list alcatel-pixi7
 ./flash alcatel-pixi7 apps --yes
-./flash alcatel-pixi7 diamond --yes
+./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
 Run the `diamond` write only after the `apps` write reports verified success. `--yes` skips
@@ -238,9 +265,10 @@ writes only the selected named partition and checks the complete written range
 by readback. It takes the image, programmer and geometry from this package.
 No programmer, XML, raw offset, reuse or reboot arguments are needed.
 
-Wait for verified success for both images from the same release, then turn the
-tablet off and on manually. The tool never requests a reset or reboot, including
-after success or cancellation. If a transfer is interrupted, keep the device in
+Use `--reboot` on the final write to request normal boot after verification,
+or omit it and turn the tablet off and on manually after both images succeed.
+The tool does not request a reboot on failed verification or cancellation.
+If a transfer is interrupted, keep the device in
 download mode and rerun the same command before booting.
 `./flash alcatel-pixi7 diamond --dry-run` validates the local package and
 describes its operation without accessing USB.

@@ -203,7 +203,7 @@ def linux_build(args, stock):
     xml = package / "rawprogram0.xml"
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
          "--image", args.output, "--output", xml])
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r13",
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r14",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
               "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],

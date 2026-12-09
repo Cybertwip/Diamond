@@ -108,6 +108,10 @@ func waitAndWriteBoardQualcomm(ctx context.Context, plan *boardFlashPlan, out io
 			}
 			seen[device.ID] = device
 			err = svc.writeQDL(ctx, plan, device, out)
+			var rebootErr *boardRebootUnconfirmedError
+			if errors.As(err, &rebootErr) {
+				return err
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

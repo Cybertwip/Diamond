@@ -20,8 +20,8 @@ Building never flashes a device.
 For a host-tool update with already built packages, `make tools` rebuilds only
 the native tool. Both normal board targets also do this automatically.
 
-If r13 was extracted into a fresh checkout, use your existing complete J36
-release with `--package` instead of rebuilding its images:
+For a host-tool-only update from a fresh r14 checkout, use an existing complete
+J36 release with `--package`:
 
 ```sh
 make tools
@@ -31,11 +31,14 @@ make tools
 Wait for `Waiting for ...` before connecting the J36. After verified success,
 the matching boot write uses `diamond` with the same package directory. Omit
 `--package` when the images are already under this checkout's default directory.
+This reuses the existing image size. To obtain the r14 content-sized apps image,
+run the normal board build and flash its newly generated boot/apps pair.
 
-For the reported Alcatel black-screen/no-USB failure, rebuild from r13 before
-the next write. It includes the ARM32 ABI fixes, missing A53 PLL provider and
-corrected USB PHY initialization. Reuse the existing capture and install the
-new matching apps/boot pair. Successful flashing still needs a boot/display test.
+For the reported Alcatel black-screen/no-USB failure, rebuild from r14 before
+the next write. This removes the unverified UART console introduced by the
+mainline port, using the working stock-kernel BusyBox image as the comparison
+baseline. Reuse the existing capture and install the new matching apps/boot
+pair. The prior ABI/PLL/PHY fixes remain. Physical boot/display still need testing.
 
 Each board directory under `build/package/arm/` has `boot.img`, `mixos-apps.img`,
 `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus its necessary loader
@@ -100,14 +103,14 @@ For J36:
 
 ```sh
 ./flash j36-ultra apps --yes
-./flash j36-ultra diamond --yes
+./flash j36-ultra diamond --yes --reboot
 ```
 
 For Alcatel:
 
 ```sh
 ./flash alcatel-pixi7 apps --yes
-./flash alcatel-pixi7 diamond --yes
+./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
 Run the commands in order and proceed to the second only after the first
@@ -120,13 +123,15 @@ Alcatel compares
 both live GPT copies with the capture bound to the release before writing, then
 verifies image readback.
 
-**Neither command requests a reboot or reset.** Leave the device in download
-mode between writes. After both commands finish successfully, disconnect and
-manually power it on. Transient absence before a write session returns to waiting.
+**Use `--reboot` only on the final write in the pair.** It requests normal boot
+only after successful readback verification. Without it, the tool leaves the
+device in download mode and you power it on manually. Errors and cancellation
+do not request a reboot. A successful reboot request does not prove the new OS
+has booted. Transient absence before a write session returns to waiting.
 A failed write is reported without automatically replaying the write transaction;
 manually re-enter download mode and rerun the same command for its checks and
 readback/resume handling. There is no public raw-offset, backend, payload, reuse,
-erase, patch, reboot or debug option.
+erase, patch or debug option.
 
 For an Alcatel rebuild, install its matching boot/apps pair: the boot image pins
 the apps UUID, release identity and file manifest. A missing or mismatched apps
@@ -142,6 +147,7 @@ in `/run/diagnostics/apps.log`.
 | `--package DIR` | Use another complete release directory |
 | `--dry-run` | Validate and show the local write plan without USB access |
 | `--yes` | Skip typing `FLASH`; keep package, board, layout and readback validation |
+| `--reboot` | Request normal boot after successful verification; use on the final image write |
 | `--help` | Show the compact usage reference |
 
 For example:

@@ -20,7 +20,19 @@ import (
 type boardQualcommSession interface {
 	Read(context.Context, uint32, uint64, uint64, uint64, io.Writer) error
 	Execute(context.Context, *qdl.Plan) error
+	Reset(context.Context) error
 }
+
+// A failed reset acknowledgment must not turn a verified image into an
+// "incomplete flash" or trigger a reconnect/write retry. The target may already
+// be rebooting even when its final reply was lost.
+type boardRebootUnconfirmedError struct{ err error }
+
+func (e *boardRebootUnconfirmedError) Error() string {
+	return fmt.Sprintf("image readback verified; reboot was requested but not confirmed: %v", e.err)
+}
+func (e *boardRebootUnconfirmedError) Unwrap() error { return e.err }
+
 type boardPrefixedTransport struct {
 	qdl.Transport
 	prefix []byte
@@ -151,6 +163,15 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != p.imageHash {
 		return errors.New("image readback does not match; no reset was requested")
+	}
+	if p.options.reboot {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("image readback verified; no reset was requested: %w", err)
+		}
+		fmt.Fprintln(out, "Readback verified. Requesting normal reboot (--reboot)...")
+		if err := session.Reset(ctx); err != nil {
+			return &boardRebootUnconfirmedError{err: err}
+		}
 	}
 	return nil
 }

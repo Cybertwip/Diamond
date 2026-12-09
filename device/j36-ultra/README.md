@@ -1,6 +1,6 @@
 # J36 Ultra — MT6592
 
-The cumulative r13 build uses the shared board pipeline, automatic Multipass
+The cumulative r14 build uses the shared board pipeline, automatic Multipass
 startup, native host-tool preparation and architecture-qualified outputs.
 Run `make j36-ultra ARCHITECTURE=32 -j16`; the clean flash package is published
 under `build/package/arm/j36-ultra/`, with detailed evidence under
@@ -123,9 +123,11 @@ board-reference watchdog initialization and clear the BROM download flag at LK
 entry using the Microsoft reset sequence, preserving unrelated reset-control
 bits and checking the download bits after the write. A return to BROM before LK entry
 cannot be corrected by these routines.
-Historical payload code includes post-transfer watchdog handling. The r13
-`flash` interface disables that path on successful transfers, retries and
-cancellation. A matching resident feed session is reused automatically after
+The r14 `flash` interface leaves the device in download mode by default.
+Explicit `--reboot` uses the existing normal-boot completion only after all
+image ranges pass readback verification. Failed or canceled operations never
+request that completion, and automatic recovery resets remain disabled.
+A matching resident feed session is reused automatically after
 a fresh HELLO exchange; a fresh BROM session loads the package's payload.
 Preloader mode requiring a reset is refused with manual-entry guidance.
 The preloader header is the MTK `LK` format and entry is `0x81e00000`, taken from
@@ -155,10 +157,11 @@ The historical reader's `scatter-fallback` values were reference offsets, not
 proof of a live named partition map. Reference geometry must never substitute
 for the actual board's original firmware and measured layout.
 
-The minimal r13 flasher exposes only the board's Diamond boot image and apps
+The minimal r14 flasher exposes only the board's Diamond boot image and apps
 image. It does not install LK, write the preloader, accept arbitrary raw writes
 or expose the old reader/reset commands. The former raw-offset examples and
-manual reuse/reboot options have been retired from this guide. Preserve the
+manual reuse options have been retired from this guide. The sole public reboot
+option is `--reboot` after verified success. Preserve the
 existing compatible bootloader when using the normal commands below.
 
 A failed BOOTIMG transfer can leave a header with incomplete contents; LK
@@ -421,7 +424,7 @@ MBR/EBR apps-slot mapping before an apps write. The standalone `zImage` and
    ```sh
    ./flash list j36-ultra
    ./flash j36-ultra apps --yes
-   ./flash j36-ultra diamond --yes
+   ./flash j36-ultra diamond --yes --reboot
    ```
 
 3. Run the second write only after the first reports success. `--yes` skips
@@ -432,9 +435,10 @@ MBR/EBR apps-slot mapping before an apps write. The standalone `zImage` and
    and verifies them by readback. There are no user-supplied raw offsets,
    payload arrays, reuse/resume flags or reboot options.
 
-4. After both commands report verified success, turn the device off and on
-   manually. The tool never requests a reset or reboot after completion or
-   cancellation. A failed write is not automatically replayed. If a connection is interrupted, keep the image
+4. Use `--reboot` on the final image to request normal boot after verified
+   success. Omit it to turn the device off and on manually. Failed verification
+   and cancellation do not request a reboot. A failed write is not automatically
+   replayed. If a connection is interrupted, keep the image
    unbooted, reconnect the same device in its verified download mode and rerun
    the same command. Package and readback checks remain mandatory with `--yes`.
 
@@ -452,7 +456,7 @@ For a local package check without opening USB, run:
 
 See [FLASHING.md](../../FLASHING.md) for the small shared interface and the
 Alcatel Qualcomm equivalent. The former standalone `mvii-flash` and `qdl`
-command recipes are not part of the r13 workflow.
+command recipes are not part of the r14 workflow.
 
 ### Runtime notes
 

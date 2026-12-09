@@ -100,6 +100,9 @@ func (s *boardFakeSession) Execute(_ context.Context, p *qdl.Plan) error {
 	}
 	return nil
 }
+func (s *boardFakeSession) Reset(context.Context) error {
+	return errors.New("unexpected reset without a reboot-aware test session")
+}
 
 func TestBoardQualcommGeneratedPlanGPTAndReadback(t *testing.T) {
 	for _, action := range []string{"diamond", "apps"} {

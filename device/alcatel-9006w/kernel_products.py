@@ -22,7 +22,12 @@ MAINLINE_RUNTIME_REQUIRED = (
     "CONFIG_USB_GADGET", "CONFIG_USB_CONFIGFS", "CONFIG_USB_CONFIGFS_ACM",
     "CONFIG_USB_CHIPIDEA", "CONFIG_USB_CHIPIDEA_UDC",
     "CONFIG_QCOM_A53PLL",
+    "CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE",
 )
+
+# An old receipt must not silently restore the unverified UART polling console.
+# Disabled bools may be omitted from the parsed list of enabled .config values.
+MAINLINE_RUNTIME_DISABLED = ("CONFIG_SERIAL_MSM_CONSOLE",)
 
 
 def validate_mainline_runtime(config: dict[str, str]) -> None:
@@ -31,6 +36,11 @@ def validate_mainline_runtime(config: dict[str, str]) -> None:
     if missing:
         raise ValueError("mainline kernel lacks required runtime support: " + "; ".join(missing)
                          + "; rebuild with the current board profile")
+    enabled = [f"{name}={config[name]}" for name in MAINLINE_RUNTIME_DISABLED
+               if config.get(name, "n") != "n"]
+    if enabled:
+        raise ValueError("mainline kernel enables an unverified hardware UART console: "
+                         + "; ".join(enabled) + "; rebuild with the current board profile")
 
 
 def load_products(manifest: Path) -> tuple[dict, dict]:

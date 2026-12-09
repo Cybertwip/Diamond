@@ -22,11 +22,13 @@
 	aliases {
 		mmc0 = &sdhc_1;
 		mmc1 = &sdhc_2;
-		serial0 = &blsp_uart2;
+		/delete-property/ serial0;
 	};
 
 	chosen {
-		stdout-path = "serial0:115200n8";
+		/* Keep /chosen for bootloader fixups, without selecting a UART. */
+		/delete-property/ stdout-path;
+		/delete-property/ linux,stdout-path;
 	};
 
 	backlight: backlight {
@@ -41,7 +43,8 @@
 };
 
 &blsp_uart2 {
-	status = "okay";
+	/* Stock DT says ok, but its actual kernel did not bind this console. */
+	status = "disabled";
 };
 
 &blsp_i2c5 {

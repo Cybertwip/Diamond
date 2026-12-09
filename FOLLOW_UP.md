@@ -1,3 +1,50 @@
+# Follow-up r14: content-sized apps, optional reboot and boot-console correction
+
+The single cumulative `Diamond_Dual_Board_r14.zip` contains both board targets
+and all earlier changes. Use [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered
+rebuild commands and [FLASHING.md](FLASHING.md) for installation.
+
+The user's J36 report confirms that its previous image was already in compact
+mode, but remained at the entire 1,258,291,200-byte partition capacity. It held
+734,693,390 bytes of regular files and 472,289,280 bytes of free filesystem
+space. The previous algorithm created a full-slot filesystem before shrinking
+it; that layout could prevent effective compaction. The shared image builder
+now starts from the staged contents and allocates metadata for that tree.
+Compact internal apps images are read-only and do not need a journal. Legacy
+full-size signed-update migration remains available.
+
+Both boards retain the same release filenames and the same filesystem builder.
+Their app payloads are still different: J36 includes its existing application
+runtimes, while Alcatel contains the dashboard, target helper and BusyBox
+utilities. The smaller Alcatel image does not establish that the J36 applications
+have been ported or that Ladybird is included. No existing J36 application is
+removed by this size correction. See [VALIDATION.md](VALIDATION.md) for the
+measured image sizes and the limits of the J36 comparison.
+
+`./flash BOARD diamond|apps --yes --reboot` requests normal boot only after the
+image is written and its readback is verified. Use `--reboot` on the last image
+write; omit it to retain manual power-on. Indefinite cancellable device waiting,
+preparation before discovery, and all package/layout checks remain. Failure or
+cancellation before the final reboot request does not request a reboot. An
+unconfirmed reboot acknowledgment is reported without replaying the write.
+
+The Alcatel is the OneTouch Pixi 7 4G, model 9006W, with MSM8916. Its working
+stock-kernel BusyBox console remains the comparison baseline. The r13 mainline
+image still produced a lit black screen and no tablet USB. r14 removes the
+physical UART console newly enabled by the mainline port; the known-working
+stock kernel did not compile that console. The upstream UART console contains
+an unbounded transmit wait, making it an unnecessary early-boot dependency.
+This is a source-level correction, not a confirmed diagnosis of the physical
+failure. Kernel logging, framebuffer console and independent USB console support
+remain enabled, and the normal build still compiles the shared upstream kernel.
+Hardware boot, display and USB must be tested on the tablet.
+
+## Historical r13 changes
+
+The following record predates the user's failed r13 hardware test. Its compile
+and packaging results did not establish physical boot success. Its default
+no-reboot behavior is retained, with the explicit r14 option described above.
+
 # Follow-up r13: wait for download mode and correct USB initialization
 
 The single cumulative `Diamond_Dual_Board_r13.zip` contains both board targets

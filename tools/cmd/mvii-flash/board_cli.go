@@ -28,7 +28,7 @@ const boardGPTLimit = 8 * 1024 * 1024
 
 type boardOptions struct {
 	board, action, device, packageDir string
-	dryRun, help, yes                 bool
+	dryRun, help, yes, reboot         bool
 }
 
 type boardMTKDevice struct{ ID, Description string }
@@ -103,16 +103,17 @@ func defaultBoardServices() boardServices {
 func printBoardHelp(out io.Writer) {
 	fmt.Fprintln(out, `Diamond flash
 Usage:
-  flash j36-ultra diamond [--yes] [--device ID] [--package DIR] [--dry-run]
-  flash j36-ultra apps    [--yes] [--device ID] [--package DIR] [--dry-run]
-  flash alcatel-pixi7 diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra diamond [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra apps    [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
 Images come from build/package/arm/<board>. Each write checks its package,
 asks for confirmation before waiting, then waits until a device connects.
 Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
-connecting the powered-off J36 or entering Qualcomm EDL. No automatic reboot
-is performed; power the device on manually after the required writes finish.
+connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
+default. Use --reboot on the last image to request normal boot after successful
+readback verification; otherwise power the device on manually after all writes.
 --dry-run never opens USB; list returns immediately. A failed write is not retried.
 Both board profiles currently use ARM32 packages.
 On macOS, connect only one J36; its native USB path uses unique-device selection.`)
@@ -142,12 +143,14 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			}
 			seen[name] = true
 			switch name {
-			case "dry-run", "yes":
+			case "dry-run", "yes", "reboot":
 				if hasValue {
 					return o, fmt.Errorf("--%s does not take a value", name)
 				}
 				if name == "yes" {
 					o.yes = true
+				} else if name == "reboot" {
+					o.reboot = true
 				} else {
 					o.dryRun = true
 				}
@@ -188,7 +191,7 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 		}
 	} else {
 		if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]")
+			return o, errors.New("usage: flash <board> diamond|apps [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]")
 		}
 		o.board, o.action = canonicalBoard(positional[0]), positional[1]
 	}
@@ -289,7 +292,11 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: disabled\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash)
+	reboot := "disabled"
+	if o.reboot {
+		reboot = "enabled after successful readback (--reboot)"
+	}
+	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: %s\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash, reboot)
 	if o.dryRun {
 		fmt.Fprintln(out, "Dry run passed. No device was opened or modified.")
 		return nil
@@ -319,6 +326,7 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		}
 	} else {
 		cfg := plan.mtkConfig(o.device)
+		cfg.mtkBoardContext = ctx
 		// The backend hashes the complete padded image and loads its payload
 		// before calling this connector. Never enumerate/pin a transient J36
 		// before those potentially slow operations have finished.
@@ -329,7 +337,11 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 			return err
 		}
 	}
-	fmt.Fprintln(out, "Flash and readback verification completed. No reboot was requested. Power the device on manually after all desired writes.")
+	if o.reboot {
+		fmt.Fprintln(out, "Flash and readback verification completed. Reboot request acknowledged.")
+	} else {
+		fmt.Fprintln(out, "Flash and readback verification completed. No reboot was requested. Power the device on manually after all desired writes.")
+	}
 	return nil
 }
 
@@ -380,7 +392,8 @@ func (p *boardFlashPlan) mtkConfig(device string) config {
 	}
 	return config{root: p.directory, target: "arm", image: p.image, backend: "mtk-serial", device: device,
 		rawOffset: fmt.Sprintf("0x%x", offset), rawLength: "minimal", mtkFeedPart: "user", mtkFeedPayload: p.payload,
-		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkNoWriteRetry: true, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
+		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkNoWriteRetry: true,
+		mtkRebootAfterVerify: p.options.reboot, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
 }
 
 func listBoardMTKDevices() ([]boardMTKDevice, error) {
