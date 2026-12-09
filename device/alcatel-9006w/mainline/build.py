@@ -54,6 +54,8 @@ DRIVERS = [
 ]
 
 FEATURES = {
+    "userspace_abi": {"symbols": ["CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"],
+                      "note": "Thumb-2 dashboard and standard ARM helper ABI; legacy ARM time/futex syscalls required by BusyBox and the Go helper. Linked time32 handlers must not resolve to ENOSYS."},
     "display": {"symbols": ["CONFIG_DRM_MSM", "CONFIG_DRM_MSM_MDP5", "CONFIG_DRM_MSM_DSI", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "CONFIG_DRM_FBDEV_EMULATION"],
                 "note": "DRM/KMS with fbdev emulation; captured panel commands; external power/bias rails depend on bootloader state; hardware not tested."},
     "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
@@ -98,6 +100,27 @@ def settings(value: str) -> dict:
             result[key] = setting
         elif re.fullmatch(r"# CONFIG_[A-Za-z0-9_]+ is not set", line):
             result[line.split()[1]] = "n"
+    return result
+
+
+def validate_userspace_abi(config: dict, final_symbols: dict | None = None) -> dict:
+    """Reject kernels that compile drivers but cannot support the bundled ABI."""
+    required = FEATURES["userspace_abi"]["symbols"]
+    missing = [symbol for symbol in required if config.get(symbol) != "y"]
+    if missing:
+        raise ValueError("required ARM userspace ABI options are not built in: " + ", ".join(missing))
+    result = {"required_options": {symbol: "y" for symbol in required}}
+    if final_symbols is not None:
+        unavailable = final_symbols.get("sys_ni_syscall")
+        if not isinstance(unavailable, int) or unavailable <= 0:
+            raise ValueError("cannot validate ARM syscall handlers without sys_ni_syscall")
+        handlers = {}
+        for name in ("sys_futex_time32", "sys_nanosleep_time32", "sys_clock_gettime32"):
+            address = final_symbols.get(name)
+            if not isinstance(address, int) or address <= 0 or address == unavailable:
+                raise ValueError("required ARM userspace syscall is missing or resolves to ENOSYS: " + name)
+            handlers[name] = address
+        result["linked_time32_handlers"] = handlers
     return result
 
 
@@ -325,6 +348,7 @@ def compile_kernel(args):
         if mismatch:
             write_json(output / "config-mismatch.json", mismatch)
             raise ValueError("required upstream options did not resolve: " + json.dumps(mismatch, sort_keys=True))
+        validate_userspace_abi(actual)
         atomic(fingerprint_path, (fingerprint + "\n").encode())
         stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", "zImage", "qcom/qcom-msm8916-alcatel-pixi7.dtb", "modules"])
     image = output / "arch/arm/boot/zImage"
@@ -341,6 +365,7 @@ def compile_kernel(args):
     atomic(output / "board.dtb", dtb)
     elf_arm(output / "vmlinux")
     final_symbols = symbols(prefix, output / "vmlinux", include_nontext=True)
+    userspace_abi = validate_userspace_abi(actual, final_symbols)
     kernel_memory = kernel_memory_span(final_symbols, metadata)
     for name in ("qcom_scm_msm8916_edl", "qcom_scm_msm8916_edl_available", "msm_edl_prepare"):
         if name not in final_symbols:
@@ -383,6 +408,7 @@ def compile_kernel(args):
         "profile": "msm8916-mainline", "required": {key: value for key, value in requested.items() if value in ("y", "m")},
         "requested_options": requested, "all_requested_options_resolved": True,
         "features": FEATURES,
+        "userspace_abi": userspace_abi,
         "telephony": {"kernel_transport_compiled": True, "firmware_included_by_kernel_build": False,
                       "userspace_included_by_kernel_build": False, "calls_sms_data_verified": False},
         "legacy_vendor_config_used": False,

@@ -3,8 +3,17 @@
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r11.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r12.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
+
+r12 corrects two verified Alcatel ARM32 runtime incompatibilities found after
+the reported black-screen/no-USB boot: Thumb execution was disabled for the
+Thumb dashboard, and the legacy time/futex syscalls used by BusyBox and the Go
+helper were missing. The source profile now enables those interfaces and the
+ARM helper ABI; build, import and packaging checks reject incompatible kernels.
+The new boot/apps pair passed the actual shared build and package checks.
+Physical boot and display success still need testing. See
+[VALIDATION.md](VALIDATION.md) for the evidence and remaining panel uncertainty.
 
 ```sh
 make kernel-refresh       # fetch the current head of the shared linux-6.12.y branch

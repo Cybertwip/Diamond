@@ -1,9 +1,28 @@
-# Alcatel 9006W / Pixi 7: r11 shared build and flash
+# Alcatel 9006W / Pixi 7: r12 shared build and flash
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
 DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is Qualcomm MSM8916.
+
+## r12 correction for the reported black boot
+
+The actual r11 kernel disabled Thumb execution although the dashboard entry is
+Thumb-2, and omitted the legacy 32-bit time/futex syscalls called by BusyBox and
+`mixos-target`. r12 enables `ARM_THUMB`, `KUSER_HELPERS` and
+`COMPAT_32BIT_TIME`. It checks their resolved configuration and verifies that
+the linked futex, nanosleep and clock_gettime handlers are real implementations,
+not aliases of `sys_ni_syscall`. Import and boot packaging enforce the runtime
+configuration independently of a product manifest's declared requirements.
+
+The corrected kernel and matching boot/apps pair were built through the normal
+shared pipeline. Rebuild and install both images from the same package. This
+removes verified software blockers; it does not establish that the tablet now
+boots, that the USB console starts, or that the panel rails and live panel
+variant are correct. [The validation record](../../VALIDATION.md) separates the
+observed defects from those remaining hardware questions.
+
+## Shared build
 
 Start with [the numbered build guide](../../BUILD_BOTH.md). The single cumulative
 source ZIP contains both board targets and the unified Go `flash` tool. There is

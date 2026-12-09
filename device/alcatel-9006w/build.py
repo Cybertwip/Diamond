@@ -17,7 +17,7 @@ from pathlib import Path
 
 from boot_image import build_image, kernel_architecture, parse_stock
 from kernel_config import extract_kernel_config
-from kernel_products import load_products
+from kernel_products import MAINLINE_RUNTIME_REQUIRED, load_products, validate_mainline_runtime
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
@@ -335,11 +335,8 @@ def write_mainline_driver_report(stage: Path, kernel: Path, config: Path,
     validate_config(actual, required)
     # These are essential to the packaged ARM32 RAM runtime and USB shell,
     # independently of optional feature declarations in a build receipt.
-    critical = ("CONFIG_ARM", "CONFIG_BLK_DEV_INITRD", "CONFIG_RD_GZIP",
-                "CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_BINFMT_ELF",
-                "CONFIG_USB_GADGET", "CONFIG_USB_CONFIGFS", "CONFIG_USB_CONFIGFS_ACM",
-                "CONFIG_USB_CHIPIDEA", "CONFIG_USB_CHIPIDEA_UDC")
-    validate_config(actual, {key: "y" for key in critical})
+    critical = MAINLINE_RUNTIME_REQUIRED
+    validate_mainline_runtime(actual)
     feature_records = evidence.get("features")
     if not isinstance(feature_records, dict) or not feature_records:
         raise ValueError("mainline config report has no driver feature inventory")

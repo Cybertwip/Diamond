@@ -9,6 +9,26 @@ import re
 
 SCHEMA = "diamond.alcatel9006w.kernel-build.v1"
 
+# These requirements belong to the packaged runtime, not to an optional build
+# receipt. The ARM32 BusyBox and Go helper use the legacy time32/futex ABI, and
+# the dashboard contains Thumb code. Keep the ARM helper-page ABI available for
+# compatible ARM libraries too. Importing an older product must recheck these.
+MAINLINE_RUNTIME_REQUIRED = (
+    "CONFIG_ARM", "CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS",
+    "CONFIG_COMPAT_32BIT_TIME", "CONFIG_BLK_DEV_INITRD", "CONFIG_RD_GZIP",
+    "CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_BINFMT_ELF",
+    "CONFIG_USB_GADGET", "CONFIG_USB_CONFIGFS", "CONFIG_USB_CONFIGFS_ACM",
+    "CONFIG_USB_CHIPIDEA", "CONFIG_USB_CHIPIDEA_UDC",
+)
+
+
+def validate_mainline_runtime(config: dict[str, str]) -> None:
+    missing = [f"{name}=y (resolved {config.get(name, 'unset')})"
+               for name in MAINLINE_RUNTIME_REQUIRED if config.get(name) != "y"]
+    if missing:
+        raise ValueError("mainline kernel lacks required runtime support: " + "; ".join(missing)
+                         + "; rebuild with the current board profile")
+
 
 def load_products(manifest: Path) -> tuple[dict, dict]:
     manifest = manifest.resolve(strict=True)
@@ -85,6 +105,8 @@ def load_products(manifest: Path) -> tuple[dict, dict]:
     if not isinstance(drivers, list) or not 1 <= len(drivers) <= 1024:
         raise ValueError("kernel build manifest lacks compiled driver evidence")
     config = dict(re.findall(r"^(CONFIG_[A-Za-z0-9_]+)=(.+)$", products["config"].read_text(), re.MULTILINE))
+    if report.get("profile") == "msm8916-mainline":
+        validate_mainline_runtime(config)
     objects = set()
     for driver in drivers:
         if (not isinstance(driver, dict) or not isinstance(driver.get("name"), str)

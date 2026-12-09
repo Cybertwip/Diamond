@@ -21,7 +21,8 @@ class MainlineIntegrationTests(unittest.TestCase):
         self.image = self.root / "zImage"
         self.image.write_bytes(kernel())
         self.config = self.root / "kernel.config"
-        names = ("ARM", "BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "TMPFS", "BINFMT_ELF",
+        names = ("ARM", "ARM_THUMB", "KUSER_HELPERS", "COMPAT_32BIT_TIME",
+                 "BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "TMPFS", "BINFMT_ELF",
                  "USB_GADGET", "USB_CONFIGFS", "USB_CONFIGFS_ACM", "USB_CHIPIDEA",
                  "USB_CHIPIDEA_UDC", "DRM_MSM", "QCOM_Q6V5_MSS")
         self.values = {"CONFIG_" + name: "y" for name in names}
@@ -57,6 +58,18 @@ class MainlineIntegrationTests(unittest.TestCase):
         self.config.write_text(self.config.read_text().replace("CONFIG_USB_CONFIGFS_ACM=y", "# CONFIG_USB_CONFIGFS_ACM is not set"))
         with self.assertRaisesRegex(ValueError, "CONFIG_USB_CONFIGFS_ACM"):
             self.report()
+
+    def test_receipt_cannot_drop_the_arm_userspace_abi_requirements(self):
+        for symbol in ("CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"):
+            with self.subTest(symbol=symbol):
+                actual = dict(self.values)
+                actual.pop(symbol)
+                self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))
+                evidence = {**self.evidence, "required": actual}
+                self.profile.write_text(json.dumps(evidence))
+                with self.assertRaisesRegex(ValueError, symbol):
+                    self.report()
+                self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_mainline_report_cannot_describe_an_observed_stock_kernel(self):
         with self.assertRaisesRegex(ValueError, "source-built"):

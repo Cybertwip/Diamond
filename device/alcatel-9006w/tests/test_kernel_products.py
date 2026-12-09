@@ -93,6 +93,30 @@ class KernelProductsTests(unittest.TestCase):
         modified.pop("config_report")
         self.rejected(modified, "configuration report")
 
+    def test_mainline_runtime_abi_is_checked_without_receipt_requirements(self):
+        self.report["profile"] = "msm8916-mainline"
+        baseline = {key: "y" for key in products.MAINLINE_RUNTIME_REQUIRED}
+        baseline.update({"CONFIG_TOUCHSCREEN_GOODIX": "y", "CONFIG_RMNET_DATA": "m"})
+        # The receipt has no 'required' list. A valid hash is insufficient when
+        # the resolved configuration cannot run the bundled ARM32 userspace.
+        for symbol in ("CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"):
+            for value in (None, "n", "m"):
+                with self.subTest(symbol=symbol, value=value):
+                    actual = dict(baseline)
+                    if value is None:
+                        actual.pop(symbol, None)
+                    else:
+                        actual[symbol] = value
+                    data = "".join(f"{key}={setting}\n" for key, setting in actual.items()).encode()
+                    self.report["config"] = self.record("kernel.config", data)
+                    self.rejected(message=symbol)
+        data = "".join(f"{key}={value}\n" for key, value in baseline.items()).encode()
+        self.report["config"] = self.record("kernel.config", data)
+        self.write()
+        resolved, report = products.load_products(self.manifest)
+        self.assertEqual(resolved["config"], self.directory / "kernel.config")
+        self.assertEqual(report["profile"], "msm8916-mainline")
+
     def test_product_paths_reject_parent_absolute_and_symlink_escape(self):
         outside = self.directory.parent / "outside.bin"
         outside.write_bytes(b"synthetic kernel bytes")

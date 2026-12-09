@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "r11 normal shared pipeline rebuilt kernel/runtime, matching boot and compact apps images, then published clean portable package plus separate reports; physical boot/display/touch/EDL untested",
+  "alcatel_status": "r12 corrects verified ARM32 Thumb and legacy time/futex ABI defects in the source-built kernel; actual shared pipeline and paired image verification passed; corrected physical boot/USB/display untested",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "actual captured inputs and working r6 stock-kernel USB shell are confirmed; r9 mainline hardware tests pending"
   },
-  "revision": "diamond-shared-pipeline-r11",
+  "revision": "diamond-shared-pipeline-r12",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -140,7 +140,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r11.zip",
+    "archive": "Diamond_Dual_Board_r12.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -415,6 +415,92 @@
     ],
     "protected_capture_busybox_and_prior_package_unchanged": true,
     "full_j36_signed_apps_release_rebuilt": false,
+    "macos_multipass_executed": false,
+    "native_macos_flash_build_tested": false,
+    "physical_flash_performed": false,
+    "physical_boot_tested": false,
+    "details": "VALIDATION.md"
+  },
+  "r12_validation": {
+    "build_host": "Linux x86_64",
+    "trigger": "User reported r11 black screen and no tablet USB after manual power cycle; hardware EDL recovery to 05c6:9008 subsequently confirmed by user",
+    "verified_old_kernel_defects": {
+      "kernel_config_sha256": "59e21fb0115303c4cbc37ca49efe564a7f88cbf16af71fca48930b982554e7ce",
+      "thumb": "ARM_THUMB disabled although packaged dashboard ELF entry 0x1396f1 starts Thumb-2 instructions",
+      "legacy_time32": "COMPAT_32BIT_TIME disabled; futex/nanosleep/clock_gettime handlers all alias sys_ni_syscall at 0xc003f560",
+      "usb_effect": "BusyBox sleep calls fail on omitted legacy nanosleep ABI, potentially collapsing the UDC polling window; device-side cause not confirmed",
+      "kuser": "KUSER_HELPERS restored for standard ARM compatibility; not independently established as cause"
+    },
+    "required_runtime_options": {
+      "CONFIG_ARM_THUMB": "y",
+      "CONFIG_KUSER_HELPERS": "y",
+      "CONFIG_COMPAT_32BIT_TIME": "y"
+    },
+    "new_kernel_config_sha256": "30a63607476628f02a35436a4fc8c6d529bdf51d104d99bdcdf2f440d8e74145",
+    "linked_time32_handlers": {
+      "sys_futex_time32": "0xc00a0814",
+      "sys_nanosleep_time32": "0xc008ff30",
+      "sys_clock_gettime32": "0xc0099ce4"
+    },
+    "sys_ni_syscall": "0xc003fae8",
+    "enforcement": [
+      "resolved source kernel options before compilation",
+      "linked legacy syscall implementations distinct from sys_ni_syscall",
+      "mandatory runtime requirements on product import independently of receipt-declared options",
+      "mandatory runtime requirements during boot packaging"
+    ],
+    "python_tests_passed": {
+      "common": 113,
+      "alcatel": 249,
+      "mainline": 32
+    },
+    "python_tests_total_passed": 394,
+    "python_test_skips": 0,
+    "actual_arm_qemu_and_ext4_dependencies_used": true,
+    "alcatel_normal_shared_build": "pass; source kernel, native host tools, BusyBox validation, dashboard/helper, real apps filesystem, boot and paired publication",
+    "initial_abi_rebuild_seconds": 112.91,
+    "final_metadata_rebuild_seconds": 9.947,
+    "kernel_source_cache_reused": true,
+    "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_version": "6.12.121",
+    "kernel_sha256": "5a1b9df6ac72de59cbf1f353f51af3e0159d5a83813f5ff15423cbbb4a09656b",
+    "kernel_config_settings_verified": 178,
+    "compiled_driver_objects_verified": 17,
+    "images": {
+      "boot.img": {
+        "sha256": "09c9f0279e79ed98ddcd97f0acb03bf94d3505c47a9d2083f91e3c08620086c8",
+        "size_bytes": 5787648
+      },
+      "mixos-apps.img": {
+        "sha256": "2c6b8851d030f8b1648f285dc8a772caad886e08e0b9a4d73b8b3980905a28ae",
+        "size_bytes": 146800640
+      }
+    },
+    "kernel_memory": {
+      "end_symbol": 3229748192,
+      "memory_size_bytes": 8489952,
+      "physical_end": 2156006368,
+      "physical_start": 2147516416,
+      "ramdisk_address": 2164260864,
+      "source": "vmlinux-symbols",
+      "text_symbol": 3221258240
+    },
+    "boot_load_fields_match_capture": true,
+    "qcdt_unchanged_from_r11": true,
+    "compiled_cpu_method": "qcom,msm8916-smp",
+    "compiled_psci_status": "disabled",
+    "apps_binding": "actual filesystem UUID, release marker and all ten payload hashes verified against boot-pinned configuration",
+    "portable_flash_dry_runs": [
+      "alcatel-pixi7 diamond",
+      "alcatel-pixi7 apps"
+    ],
+    "normal_flash_auto_reboot": false,
+    "protected_capture_busybox_and_prior_packages_unchanged": true,
+    "panel_name_report_corrected": true,
+    "panel_gpio_sequence_changed": false,
+    "full_j36_signed_apps_release_rebuilt": false,
+    "go_protocol_sources_changed": false,
+    "go_protocol_tests_repeated": false,
     "macos_multipass_executed": false,
     "native_macos_flash_build_tested": false,
     "physical_flash_performed": false,

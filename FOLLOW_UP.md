@@ -1,3 +1,42 @@
+# Follow-up r12: correct the Alcatel ARM32 runtime ABI
+
+The single cumulative `Diamond_Dual_Board_r12.zip` contains both board targets,
+all earlier changes, the OEM programmer and the numbered build/flash guides.
+Use [BUILD_BOTH.md](BUILD_BOTH.md) and [FLASHING.md](FLASHING.md).
+
+The user reported a black screen and no tablet USB interface after flashing
+the r11 boot/apps pair and manually power-cycling. Hardware recovery then
+returned the tablet to Qualcomm `05c6:9008`, confirmed by `./flash list`.
+
+The audit found two verified kernel/runtime incompatibilities in the actual
+r11 products. `CONFIG_ARM_THUMB` was disabled although the compiled dashboard
+has a Thumb-2 entry. `CONFIG_COMPAT_32BIT_TIME` was also disabled, leaving the
+legacy futex, nanosleep and clock_gettime handlers used by BusyBox and the Go
+helper as `sys_ni_syscall` aliases. In particular, failed BusyBox sleeps can
+collapse the wait for the asynchronously probed USB controller. That is a
+plausible cause of missing USB, not a confirmed device-side diagnosis.
+
+r12 explicitly enables both options and the standard `CONFIG_KUSER_HELPERS`
+ABI. Build-time checks verify their resolved values and real linked syscall
+implementations. Product import and boot packaging independently reject an
+incompatible runtime configuration, including old receipts that omit the
+requirements. A separate reporting fix preserves the captured panel's name;
+the prior name error did not affect the generated panel commands.
+
+The corrected source kernel, dashboard/helper and matching boot/apps pair were
+built through the same shared pipeline. The normal targets still prepare tools
+and BusyBox, start Multipass when needed, and publish separate board packages.
+Rebuild Alcatel and install both newly paired images with the compact flash
+commands. No automatic reboot is added. Physical boot, USB and display still
+need testing; the live panel selection and panel power/bias handoff remain
+unverified. See [VALIDATION.md](VALIDATION.md) for exact results.
+
+## Historical r11 changes
+
+The following r11 record predates the user's black-screen report and the r12
+ABI correction. Its original successful compile/package results did not prove
+that the image could boot on the tablet.
+
 # Follow-up r11: one flash tool and matching image packages
 
 The single cumulative `Diamond_Dual_Board_r11.zip` contains both board targets

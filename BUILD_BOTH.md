@@ -1,10 +1,17 @@
-# Build both boards from the single r11 source ZIP
+# Build both boards from the single r12 source ZIP
 
 This cumulative ZIP contains the complete Diamond checkout with all earlier
 Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
 runner. No earlier update ZIP is needed. It contains no kernel checkout or
 prebuilt replacement kernel. Keep your existing 9006W capture and J36 signing
 key: those are local inputs, not generic firmware supplied by this archive.
+
+For the reported Alcatel black-screen/no-USB boot, r12 restores the ARM32
+userspace ABI needed by the packaged programs and checks the final linked
+syscalls. Rebuild with `make alcatel-pixi7`, then install that build's matching
+apps and boot images with the normal `flash` commands. EDL recovery was confirmed
+on the user's tablet; the corrected image still needs a physical boot test.
+J36 and all earlier build/tool/package features remain included.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -81,9 +88,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r11"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r11.zip" -d "$HOME/Projects/diamond-r11"
-cd "$HOME/Projects/diamond-r11/Diamond"
+mkdir -p "$HOME/Projects/diamond-r12"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r12.zip" -d "$HOME/Projects/diamond-r12"
+cd "$HOME/Projects/diamond-r12/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -321,7 +328,7 @@ touch, charging and EDL behavior remain to be validated on the tablet.
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r11 workflow.
+`mvii-flash` flag recipes for the normal r12 workflow.
 
 ## Linux equivalent
 

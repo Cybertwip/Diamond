@@ -17,6 +17,12 @@ static BusyBox. The host needs Go, pkg-config and libusb; on macOS, the normal
 build starts the installed Multipass service and selected VM as needed.
 Building never flashes a device.
 
+For the reported r11 Alcatel black-screen/no-USB failure, rebuild from r12 before
+the next write. The corrected ARM32 ABI is in the newly compiled kernel; another
+write of the old boot image cannot supply it. Reuse the existing capture and
+install the new matching apps/boot pair. The user has confirmed hardware EDL
+recovery; successful flashing will still need a separate boot/display test.
+
 Each board directory under `build/package/arm/` has `boot.img`, `mixos-apps.img`,
 `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus its necessary loader
 and, on J36, the existing LK and signed update. Detailed reports live under

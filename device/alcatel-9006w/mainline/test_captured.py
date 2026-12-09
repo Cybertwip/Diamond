@@ -61,6 +61,48 @@ class Commands(unittest.TestCase):
             dcs_commands(packet(kind=5, payload=b"\x11\x01"))
 
 
+class UserspaceABI(unittest.TestCase):
+    def setUp(self):
+        self.config = {symbol: "y" for symbol in (
+            "CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME")}
+        self.symbols = {"sys_ni_syscall": 0xc003f560,
+                        "sys_futex_time32": 0xc0080000,
+                        "sys_nanosleep_time32": 0xc0081000,
+                        "sys_clock_gettime32": 0xc0082000}
+
+    def test_explicit_profile_retains_bundled_userspace_abi(self):
+        config = kernel_build.settings(Path(__file__).with_name("pixi7.config").read_text())
+        self.assertEqual(kernel_build.validate_userspace_abi(config)["required_options"], self.config)
+
+    def test_required_options_cannot_be_missing_disabled_or_modules(self):
+        for symbol in self.config:
+            for value in (None, "n", "m"):
+                with self.subTest(symbol=symbol, value=value), self.assertRaisesRegex(ValueError, symbol):
+                    config = dict(self.config)
+                    config[symbol] = value
+                    kernel_build.validate_userspace_abi(config)
+
+    def test_time32_handlers_must_survive_the_final_link(self):
+        for name in self.symbols:
+            if name == "sys_ni_syscall":
+                continue
+            for value in (None, 0, self.symbols["sys_ni_syscall"]):
+                with self.subTest(name=name, value=value), self.assertRaisesRegex(ValueError, name):
+                    symbols = dict(self.symbols)
+                    symbols[name] = value
+                    kernel_build.validate_userspace_abi(self.config, symbols)
+
+    def test_implemented_time32_handlers_are_recorded(self):
+        report = kernel_build.validate_userspace_abi(self.config, self.symbols)
+        self.assertEqual(report["linked_time32_handlers"], {
+            name: address for name, address in self.symbols.items() if name != "sys_ni_syscall"})
+
+    def test_missing_syscall_fallback_cannot_pass_validation(self):
+        del self.symbols["sys_ni_syscall"]
+        with self.assertRaisesRegex(ValueError, "sys_ni_syscall"):
+            kernel_build.validate_userspace_abi(self.config, self.symbols)
+
+
 class ManagedOverlay(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -177,6 +219,8 @@ class RealCapture(unittest.TestCase):
     def test_preferred_panel_uses_captured_commands(self):
         header, dtsi, report, _, entries = generate(self.stock)
         self.assertEqual(report["panel_variant"], "hx8279a")
+        self.assertEqual(report["panel_name"], "HX8279A wsvga video mode dsi panel")
+        self.assertIn('#define DIAMOND_HX_PANEL_NAME "' + report["panel_name"] + '"', header)
         self.assertEqual(report["panel_command_counts"], {"on": 11, "off": 2})
         self.assertEqual(report["panel_pixel_clock_hz"], 48153600)
         self.assertEqual(len(entries), 4)
@@ -186,6 +230,8 @@ class RealCapture(unittest.TestCase):
 
     def test_boe_is_a_separate_captured_sequence(self):
         header, _, report, _, _ = generate(self.stock, "txd-boe")
+        self.assertEqual(report["panel_name"], "HX8279A TXD BOE wsvga video mode dsi panel")
+        self.assertIn('#define DIAMOND_HX_PANEL_NAME "' + report["panel_name"] + '"', header)
         self.assertEqual(report["panel_command_counts"]["on"], 211)
         self.assertIn("TXD BOE", header)
         self.assertFalse(report["live_bootloader_panel_selection_verified"])

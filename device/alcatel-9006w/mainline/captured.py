@@ -171,10 +171,10 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
     vend = vstart + dimensions["v-pulse-width"]
     vtotal = vend + dimensions["v-back-porch"]
     pixel_hz = htotal * vtotal * dimensions["panel-framerate"]
-    name = text(panel["qcom,mdss-dsi-panel-name"])
+    panel_name = text(panel["qcom,mdss-dsi-panel-name"])
     header = ["/* Generated from captured stock boot; do not hand-edit. */",
               f"/* Stock SHA256: {sha(stock)} */",
-              f"#define DIAMOND_HX_PANEL_NAME {json.dumps(name)}",
+              f"#define DIAMOND_HX_PANEL_NAME {json.dumps(panel_name)}",
               f"#define DIAMOND_HX_INIT_DELAY_US {scalar(panel, 'qcom,mdss-dsi-init-delay-us')}"]
     for state, records in commands.items():
         header.append(f"static const struct diamond_hx_command diamond_hx_{state}[] = {{")
@@ -216,7 +216,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         "panel_variant": panel_choice, "captured_preferred_panel_variant": preferred,
         "panel_variant_selection": "captured preferred phandle" if panel_choice == preferred else "explicit override",
         "live_bootloader_panel_selection_verified": False,
-        "panel_name": name, "panel_node": PANEL_PATHS[panel_choice], "panel_timings": dimensions,
+        "panel_name": panel_name, "panel_node": PANEL_PATHS[panel_choice], "panel_timings": dimensions,
         "panel_pixel_clock_hz": pixel_hz, "panel_clock_khz_rounded": (pixel_hz + 500) // 1000,
         "panel_command_counts": {key: len(value) for key, value in commands.items()},
         "panel_command_sha256": {state: sha(panel[f"qcom,mdss-dsi-{state}-command"]) for state in commands},

@@ -1,4 +1,148 @@
-# Diamond shared pipeline r11 validation
+# Diamond shared pipeline r12 validation
+
+Prepared on 8 December 2026. The single cumulative source deliverable is
+`Diamond_Dual_Board_r12.zip`. It contains both board targets, all prior source
+changes, the OEM programmer and the numbered [build](BUILD_BOTH.md) and
+[flash](FLASHING.md) guides. New compiled images, upstream kernel trees, private
+captures and signing keys are not bundled. Rebuild against the existing capture.
+
+## Why this revision is necessary
+
+The user reported a black screen and no tablet USB after installing the r11
+boot/apps pair and manually cycling power. Hardware recovery subsequently
+returned the same 9006W to Qualcomm `05c6:9008`, confirmed by `./flash list`.
+There was no target boot log, so the absence of USB did not locate the failure.
+
+Two actual r11 binary/configuration mismatches were then established:
+
+1. **The kernel disabled Thumb execution, but the dashboard starts in Thumb-2.**
+   The dashboard's ELF entry is `0x1396f1`; its first instructions at `0x1396f0`
+   are Thumb-2. With `CONFIG_ARM_THUMB=n`, the matching kernel source clears
+   `HWCAP_THUMB` and does not set Thumb state in `start_thread`. That is a direct
+   dashboard launch incompatibility, independent of the display wiring.
+2. **The kernel omitted legacy ARM time/futex syscalls used by the runtime.**
+   `CONFIG_COMPAT_32BIT_TIME=n` left `sys_futex_time32`, `sys_nanosleep_time32`
+   and `sys_clock_gettime32` at the same address as `sys_ni_syscall`, `0xc003f560`.
+   QEMU syscall traces of the exact BusyBox and Go helper confirmed use of these
+   interfaces. `CONFIG_FUTEX=y` alone does not provide ARM's legacy syscall 240.
+   BusyBox's failed `sleep` calls can collapse the USB controller's polling
+   delay; this is a plausible route to absent USB, not a confirmed device trace.
+
+The old configuration SHA-256 was
+`59e21fb0115303c4cbc37ca49efe564a7f88cbf16af71fca48930b982554e7ce`.
+The source evidence is in the resolved kernel's `arch/arm/kernel/setup.c`,
+`arch/arm/include/asm/processor.h`, `arch/arm/tools/syscall.tbl`, and the time/futex
+implementations; the compiled evidence is the actual dashboard and `System.map`.
+
+The explicit `allnoconfig` profile now enables:
+
+```text
+CONFIG_ARM_THUMB=y
+CONFIG_KUSER_HELPERS=y
+CONFIG_COMPAT_32BIT_TIME=y
+```
+
+`KUSER_HELPERS` restores the standard ARM helper ABI. No particular executed
+kuser call was established as a cause of this failure. BusyBox's observed
+startup path was ARM, so this record does not claim that PID 1 is Thumb.
+
+## Enforcement and actual compiled result
+
+The source builder validates the options before compilation, then rejects
+missing legacy syscall symbols or aliases of the unsupported-syscall handler.
+The product importer and boot packager independently require the runtime
+configuration even if an old receipt omits the options from its requirement
+list. New regression tests cover those omissions and handler aliasing.
+
+| Actual r12 symbol | Linked address | Result |
+| --- | --- | --- |
+| `sys_ni_syscall` | `0xc003fae8` | Unsupported-syscall reference |
+| `sys_futex_time32` | `0xc00a0814` | Real implementation |
+| `sys_nanosleep_time32` | `0xc008ff30` | Real implementation |
+| `sys_clock_gettime32` | `0xc0099ce4` | Real implementation |
+
+The published config SHA-256 is
+`30a63607476628f02a35436a4fc8c6d529bdf51d104d99bdcdf2f440d8e74145`.
+The ABI change was compiled through the normal shared runner in
+112.91 seconds, followed by a 9.947-second
+incremental publication with the final r12 metadata. The source/cache remained
+`linux-6.12.y`, commit `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, version `6.12.121`.
+This validates the recorded cached revision; it is not a fresh network check
+for the branch head. Normal user builds still resolve the shared moving branch,
+and `make kernel-refresh` explicitly advances it. No replacement kernel is
+embedded in the source archive.
+
+## Current r12 results
+
+| Check | Observed result |
+| --- | --- |
+| Shared Python integration | **113 tests passed**, zero skips, failures or errors. Real e2fsprogs, OpenSSL and libsodium were available. |
+| Alcatel Python regression | **249 tests passed**, zero skips, failures or errors, including actual ARM BusyBox under QEMU and real ext4 image cases. Block/mount behavior in runtime fixtures remains mocked. |
+| Mainline capture/ABI suite | **32 tests passed**, zero skips, failures or errors, using the actual captured stock boot and the new compiled DTB. |
+| Total Python regression | **394 tests passed**. Each complete test-output block was inspected. |
+| Normal Alcatel pipeline | Passed: native host tools, validated BusyBox, source kernel, dashboard/helper, real apps image, initramfs/boot and paired clean publication. |
+| Compiled kernel | All **178** requested configuration settings and **17** representative compiled/linked driver objects verified, plus the runtime ABI handlers above. |
+| Boot handoff | Page size, architecture, load addresses and QCDT selectors match stock. QCDT is byte-identical to r11. Effective CPU startup remains `qcom,msm8916-smp`, with PSCI disabled. |
+| Kernel/ramdisk bounds | Uncompressed kernel ends at `0x80820be0`; ramdisk begins at `0x81000000`, leaving 8,254,496 bytes between them. |
+| Boot/apps binding | Actual ramdisk configuration matches reports; actual ext4 UUID, release marker and all ten manifest payload hashes verified by read-only inspection. Embedded and apps dashboards match. |
+| Real package dry runs | Both minimal Alcatel actions passed from `/tmp` using the published package. No device was opened and automatic reboot was disabled. |
+| Published package | Exactly six files: boot.img, mixos-apps.img, firmware-version.txt, prog_firehose.mbn, release.json and SHA256SUMS. Reports remain separate. |
+| Preservation | The capture manifest, supplied BusyBox, and every prior r9/r11 published package/report file retained their SHA-256 hashes. |
+| Panel report | Fixed a local-name reuse that mislabeled the captured panel as `splash`; the previous generated command header was already correct. |
+| Unchanged protocol scope | Go protocol/frontend sources were not changed and their r11 suites were not repeated. The native libusb tool was rebuilt by the actual normal pipeline and exercised by both package dry runs. |
+| Physical/Mac limits | No physical flash, boot, display, USB-console or EDL-restart test was performed here. Mac Multipass startup/native libusb build and a new complete J36 signed apps release were not executed for r12. |
+
+The recorded Python commands are:
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s device/alcatel-9006w/tests -v
+```
+
+From `device/alcatel-9006w/mainline/`:
+
+```sh
+python3 -m unittest -v test_captured
+```
+
+The captured-input tests used `ALCATEL_TEST_STOCK_BOOT` and
+`ALCATEL_TEST_MAINLINE_DTB`. Runtime tests used `DIAMOND_TEST_ARM_BUSYBOX` and
+`QEMU_ARM`. Dependency-specific cases may skip on a host without those inputs;
+none skipped in this recorded gate.
+
+## Actual r12 validation products
+
+| Product | Bytes | SHA-256 |
+| --- | ---: | --- |
+| boot.img | 5,787,648 | `09c9f0279e79ed98ddcd97f0acb03bf94d3505c47a9d2083f91e3c08620086c8` |
+| mixos-apps.img | 146,800,640 | `2c6b8851d030f8b1648f285dc8a772caad886e08e0b9a4d73b8b3980905a28ae` |
+| source-built zImage | 3,810,560 | `5a1b9df6ac72de59cbf1f353f51af3e0159d5a83813f5ff15423cbbb4a09656b` |
+
+These measurements describe this validation build, not required hashes for a
+future build. Filesystem UUIDs and timestamps can change. Install the two images
+from the same newly generated release; the boot pins its apps identity.
+
+## What remains to establish on the tablet
+
+The verified ABI blockers are corrected. **A successful physical boot has not
+yet been established for r12.** The panel's live variant and power/bias GPIO
+sequencing remain unverified; the current port relies on bootloader rail
+handoff. The audit found no reason to change CPU startup, load addresses, panel
+variant or GPIO sequence speculatively. No such changes were made.
+
+J36 still uses its existing board profile and browser/runtime. Ladybird ARM32,
+Alcatel browser/media/game ports and functional telephony remain unfinished.
+Those are not claims made by this ABI correction. The numbered guides retain
+the shared pipeline, compact flash interface, automatic tool/BusyBox preparation
+and Multipass startup behavior.
+
+## Historical records
+
+The records below describe earlier builds. In particular, the successful r11
+compile/package checks preceded the user's failed hardware boot and did not
+catch the ABI mismatches corrected above.
+
+# Historical r11 validation
 
 Prepared on 8 December 2026. The deliverable is one cumulative
 `Diamond_Dual_Board_r11.zip`, containing the complete source checkout and

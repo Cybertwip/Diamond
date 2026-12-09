@@ -46,6 +46,22 @@ The selected variant and this uncertainty are recorded in `dt-report.json`.
 
 ## Hardware mapping and present limits
 
+### ARM32 runtime ABI
+
+The explicit profile is based on `allnoconfig`, so runtime compatibility must
+be selected as deliberately as board drivers. It requires `CONFIG_ARM_THUMB`,
+`CONFIG_KUSER_HELPERS` and `CONFIG_COMPAT_32BIT_TIME`. The packaged dashboard
+has a Thumb entry, and the packaged BusyBox/Go helper use legacy ARM futex,
+nanosleep and clock_gettime syscalls. The builder checks the options before
+compiling and checks the final `System.map` handlers against `sys_ni_syscall`.
+Product import and image assembly also reject missing runtime requirements.
+
+These checks were added in r12 after the previous built kernel exposed those
+incompatibilities. They establish compatibility of the compiled kernel's
+interfaces, not successful execution on this tablet.
+
+### Drivers and wiring
+
 | Function | Mainline implementation | Validation boundary |
 | --- | --- | --- |
 | ARM32 CPU/SMP | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM | Upstream architecture support; this board's new kernel needs a physical boot test. |
