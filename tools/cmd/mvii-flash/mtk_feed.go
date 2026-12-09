@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"debug/elf"
@@ -523,6 +524,13 @@ func startMTKFeedPayloadSession(cfg config, payload mtkFeedPayloadImage) (*mtkSe
 	if err != nil {
 		return nil, mtkFeedHello{}, func() {}, err
 	}
+	return startMTKFeedPayloadSessionWithClient(cfg, payload, client)
+}
+
+// The board CLI supplies an already connected, identity-checked client so its
+// cancellable wait can catch a transient download interface after preparation.
+func startMTKFeedPayloadSessionWithClient(cfg config, payload mtkFeedPayloadImage, client *mtkSerialClient) (*mtkSerialClient, mtkFeedHello, func(), error) {
+	var err error
 	closeOnError := true
 	defer func() {
 		if closeOnError {
@@ -559,7 +567,13 @@ func startMTKFeedPayloadSession(cfg config, payload mtkFeedPayloadImage) (*mtkSe
 	} else {
 		fmt.Println("Feed payload ready.")
 	}
-	stopInterruptReset := installMTKFeedInterruptReset(client)
+	stopInterruptReset := func() {}
+	if cfg.mtkSessionConnect == nil {
+		stopInterruptReset = installMTKFeedInterruptReset(client)
+	}
+	// Board connections use the CLI signal context and cancellable transports.
+	// Let errors unwind normally so the immutable snapshot and USB handle are
+	// released; the legacy interrupt handler calls os.Exit and skips defers.
 	closeOnError = false
 	return client, hello, stopInterruptReset, nil
 }
@@ -2241,6 +2255,10 @@ func confirmMTKFeedBundleFlash(cfg config, plans []mtkFeedWritePlan) error {
 }
 
 func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error {
+	connect := cfg.mtkSessionConnect
+	if connect == nil {
+		connect = startMTKFeedPayloadSession
+	}
 	if imageInfo.Size() < 0 {
 		return fmt.Errorf("image size is invalid: %d", imageInfo.Size())
 	}
@@ -2388,11 +2406,11 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 		}
 		if transferLength > sessionLimit || cfg.mtkFeedResume || isMixOSAppsImage(image) {
 			return feedPayloadMTKSerialSegmented(cfg, payload, image, readSize, targetOffset,
-				transferLength, emmcPart, chunkSize, cfg.mtkFeedExtraFlags, sessionLimit, startMTKFeedPayloadSession)
+				transferLength, emmcPart, chunkSize, cfg.mtkFeedExtraFlags, sessionLimit, connect)
 		}
 	}
 
-	client, hello, stopInterruptReset, err := startMTKFeedPayloadSession(cfg, payload)
+	client, hello, stopInterruptReset, err := connect(cfg, payload)
 	if err != nil {
 		return err
 	}
@@ -2542,8 +2560,8 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 
 	for i, session := range sessions {
 		final := i == len(sessions)-1
-		// Each session is an idempotent raw eMMC range write; retry on a
-		// transport drop with a fresh reconnect rather than failing the flash.
+		// Legacy callers may retry a transaction. A normal board write has one
+		// attempt: a disconnect or lost ACK can mean storage already changed.
 		var sessErr error
 		for attempt := 1; attempt <= mtkFeedSegmentAttempts; attempt++ {
 			sessErr = ensureSession()
@@ -2572,6 +2590,9 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 				break
 			}
 			closeSession()
+			if cfg.mtkNoWriteRetry {
+				break
+			}
 			// First try to recover the resident payload without a watchdog reset.
 			// Reuse requires a fresh, matching HELLO response, so a partial frame
 			// or an old DATA acknowledgement cannot be mistaken for recovery.
@@ -3751,7 +3772,10 @@ func (c *mtkSerialClient) probeMTKFeedPayloadQuick() (mtkFeedHello, bool, error)
 		frame, err := c.readMTKFeedFrame(timeoutUntil(deadline, 1*time.Second))
 		if err != nil {
 			lastErr = err
-			if isDeviceGoneError(err) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return mtkFeedHello{}, false, err
+			}
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				break
 			}
 			continue
@@ -3810,7 +3834,7 @@ func (c *mtkSerialClient) requestMTKFeedPayloadRebootWithReason(seq uint32, reas
 		frame, err := c.readMTKFeedFrame(timeoutUntil(deadline, 500*time.Millisecond))
 		if err != nil {
 			lastErr = err
-			if isDeviceGoneError(err) {
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				break
 			}
 			continue
@@ -3904,7 +3928,7 @@ func (c *mtkSerialClient) waitMTKFeedHello() (mtkFeedHello, error) {
 		frame, err := c.readMTKFeedFrame(timeoutUntil(deadline, 5*time.Second))
 		if err != nil {
 			lastErr = err
-			if isDeviceGoneError(err) {
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				break
 			}
 			continue
@@ -4318,7 +4342,7 @@ func (c *mtkSerialClient) waitMTKFeedAck(seq uint32, label string, final bool) e
 		frame, err := c.readMTKFeedFrame(timeoutUntil(deadline, 5*time.Second))
 		if err != nil {
 			lastErr = err
-			if isDeviceGoneError(err) {
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				break
 			}
 			continue
@@ -4374,7 +4398,7 @@ func (c *mtkSerialClient) waitMTKFeedReadDataAt(seq uint32, label string, wantOf
 		frame, err := c.readMTKFeedFrame(timeoutUntil(deadline, 5*time.Second))
 		if err != nil {
 			lastErr = err
-			if isDeviceGoneError(err) {
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				break
 			}
 			continue
@@ -4480,7 +4504,7 @@ func (c *mtkSerialClient) readMTKFeedFrame(timeout time.Duration) (mtkFeedFrame,
 			}
 		}
 		if err != nil {
-			if isDeviceGoneError(err) {
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return mtkFeedFrame{}, err
 			}
 			lastErr = err
@@ -4499,7 +4523,7 @@ func (c *mtkSerialClient) readMTKFeedFrame(timeout time.Duration) (mtkFeedFrame,
 				accum = append(accum, more...)
 			}
 			if rerr != nil {
-				if isDeviceGoneError(rerr) {
+				if isDeviceGoneError(rerr) || errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) {
 					return mtkFeedFrame{}, rerr
 				}
 				accum = accum[idx:]
@@ -4525,7 +4549,7 @@ func (c *mtkSerialClient) readMTKFeedFrame(timeout time.Duration) (mtkFeedFrame,
 				accum = append(accum, more...)
 			}
 			if rerr != nil {
-				if isDeviceGoneError(rerr) {
+				if isDeviceGoneError(rerr) || errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) {
 					return mtkFeedFrame{}, rerr
 				}
 				accum = accum[idx:]

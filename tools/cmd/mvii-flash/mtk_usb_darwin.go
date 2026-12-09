@@ -10,6 +10,7 @@ package main
 import "C"
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -63,6 +64,7 @@ func libusbErrName(rc C.int) string {
 }
 
 type mtkUSBPort struct {
+	ctx    context.Context // Optional board-operation cancellation; set before use.
 	handle *C.libusb_device_handle
 	iface  C.int
 	epIn   C.uchar
@@ -83,9 +85,28 @@ func openMTKUSBPort() (*mtkUSBPort, error) {
 	return openMTKUSBPortSelected("")
 }
 
-// A normal board flash pins the descriptor identity shown before confirmation.
-// A replacement or renumbered device requires a new invocation/confirmation.
+// One open attempt pins the descriptor selected by discovery. Auto selection
+// can discover a new bus address only before a connected write session starts.
 func openMTKUSBPortSelected(selected string) (*mtkUSBPort, error) {
+	return openMTKUSBPortIdentity(selected, "")
+}
+
+func openBoardMTKUSBPort(ctx context.Context, selected boardMTKDevice) (mtkPort, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
+	}
+	p, err := openMTKUSBPortIdentity(selected.ID, selected.Description)
+	if errors.Is(err, errMTKUSBNotFound) {
+		return nil, true, fmt.Errorf("%w: %v", errBoardConnectAgain, err)
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	p.ctx = ctx
+	return p, true, nil
+}
+
+func openMTKUSBPortIdentity(selected, description string) (*mtkUSBPort, error) {
 	if err := libusbInit(); err != nil {
 		return nil, err
 	}
@@ -134,7 +155,16 @@ func openMTKUSBPortSelected(selected string) (*mtkUSBPort, error) {
 	if target != nil {
 		observed := fmt.Sprintf("usb:%03d:%03d", uint8(C.libusb_get_bus_number(target)), uint8(C.libusb_get_device_address(target)))
 		if selected != "" && observed != selected {
-			return nil, fmt.Errorf("selected MediaTek device %s is no longer present (found %s); rerun flash to select and confirm the current device", selected, observed)
+			return nil, fmt.Errorf("%w: selected MediaTek device %s is no longer present (found %s)", errMTKUSBNotFound, selected, observed)
+		}
+		if description != "" {
+			var desc C.struct_libusb_device_descriptor
+			if rc := C.libusb_get_device_descriptor(target, &desc); rc != 0 {
+				return nil, mtkUSBOpenError("read selected MediaTek descriptor", rc)
+			}
+			if fmt.Sprintf("MediaTek USB %04x:%04x", uint16(desc.idVendor), uint16(desc.idProduct)) != description {
+				return nil, errors.New("selected J36 USB identity changed before opening")
+			}
 		}
 		port, err := openMTKUSBDevice(target)
 		var desc C.struct_libusb_device_descriptor
@@ -147,7 +177,7 @@ func openMTKUSBPortSelected(selected string) (*mtkUSBPort, error) {
 		}
 		return port, err
 	}
-	if sawConsole {
+	if sawConsole && selected == "" {
 		return nil, errors.New("the only MediaTek interface is the running MVII debug console (0x0e8d:0x4d56); " +
 			"use the device's verified manual BROM entry procedure, reconnect, then run ./flash list j36-ultra")
 	}
@@ -248,6 +278,9 @@ func openMTKUSBDevice(dev *C.libusb_device) (*mtkUSBPort, error) {
 	rcActive := C.libusb_get_active_config_descriptor(dev, &cfg)
 	if rcActive != 0 {
 		if rc := C.libusb_get_config_descriptor(dev, 0, &cfg); rc != 0 {
+			if rc == C.LIBUSB_ERROR_NO_DEVICE || rcActive == C.LIBUSB_ERROR_NO_DEVICE {
+				return nil, mtkUSBOpenError("read MediaTek USB configuration", C.LIBUSB_ERROR_NO_DEVICE)
+			}
 			return nil, fmt.Errorf("get config descriptor (active: %s, index 0: %s)",
 				libusbErrName(rcActive), libusbErrName(rc))
 		}
@@ -314,6 +347,9 @@ func openMTKUSBDevice(dev *C.libusb_device) (*mtkUSBPort, error) {
 }
 
 func mtkUSBOpenError(operation string, rc C.int) error {
+	if rc == C.LIBUSB_ERROR_NO_DEVICE {
+		return fmt.Errorf("%s: %s: %w", operation, libusbErrName(rc), errMTKUSBNotFound)
+	}
 	if rc == C.LIBUSB_ERROR_ACCESS || rc == C.LIBUSB_ERROR_BUSY {
 		return fmt.Errorf("%s: %s: %w (close other USB tools; sudo may be required for macOS driver capture)", operation, libusbErrName(rc), errMTKUSBAccess)
 	}
@@ -328,6 +364,14 @@ func isMTKUSBAccessError(err error) bool {
 }
 
 func (p *mtkUSBPort) bulk(ep C.uchar, buf []byte, timeoutMs C.uint) (int, error) {
+	if p.ctx != nil {
+		if err := p.ctx.Err(); err != nil {
+			return 0, err
+		}
+		if timeoutMs > 200 || timeoutMs == 0 {
+			timeoutMs = 200
+		}
+	}
 	var transferred C.int
 	var ptr *C.uchar
 	if len(buf) > 0 {

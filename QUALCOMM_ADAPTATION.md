@@ -1,6 +1,6 @@
 # Qualcomm / Alcatel 9006W adaptation
 
-## Current r12 workflow
+## Current r13 workflow
 
 Use [BUILD_BOTH.md](BUILD_BOTH.md) for the single cumulative source archive and
 [FLASHING.md](FLASHING.md) for the normal flash commands. Both board builds
@@ -36,7 +36,7 @@ See [VALIDATION.md](VALIDATION.md) for actual build/test results and hardware li
 ## Historical protocol and low-level interface reference (through r10)
 
 The material below records the original port and developer interfaces. Its
-standalone qdl/mvii-flash recipes and flags are not the normal r12 user interface.
+standalone qdl/mvii-flash recipes and flags are not the normal r13 user interface.
 Use the compact `flash` commands above for current releases.
 
 

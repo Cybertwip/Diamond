@@ -112,12 +112,12 @@ func (f *boardFixture) options(action string) boardOptions {
 }
 
 func TestBoardCLIOnlyKnownMinimalCommands(t *testing.T) {
-	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
+	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps", "--yes"}, {"j36-ultra", "apps", "--yes"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
 		if _, err := parseBoardOptions(args); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
-	for _, args := range [][]string{{"-backend", "qdl"}, {"qdl", "read"}, {"run", "payload.bin"}, {"j36-ultra", "diamond", "--raw-offset", "0"}, {"j36-ultra", "diamond", "--reboot"}, {"j36-ultra", "diamond", "--yes"}, {"j36-ultra", "diamond", "--debug"}, {"j36-ultra", "diamond", "--dry-run=false"}, {"j36-ultra", "apps", "--device", "auto", "--device", "other"}, {"other", "diamond"}, {"list", "--package", "."}} {
+	for _, args := range [][]string{{"-backend", "qdl"}, {"qdl", "read"}, {"run", "payload.bin"}, {"j36-ultra", "diamond", "--raw-offset", "0"}, {"j36-ultra", "diamond", "--reboot"}, {"j36-ultra", "diamond", "--yes=false"}, {"j36-ultra", "diamond", "--yes", "--yes"}, {"j36-ultra", "diamond", "--debug"}, {"j36-ultra", "diamond", "--dry-run=false"}, {"j36-ultra", "apps", "--device", "auto", "--device", "other"}, {"other", "diamond"}, {"list", "--package", "."}} {
 		if _, err := parseBoardOptions(args); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
@@ -266,7 +266,18 @@ func TestBoardConfirmationAndDeviceSelection(t *testing.T) {
 					devices[0].Description = "different device"
 				}
 				return devices, nil
+			}, connectMTK: func(ctx context.Context, cfg config, payload mtkFeedPayloadImage, device boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error) {
+				if caseName == "replace" {
+					return nil, mtkFeedHello{}, func() {}, errBoardConnectAgain
+				}
+				return &mtkSerialClient{}, mtkFeedHello{}, func() {}, nil
 			}, writeMTK: func(cfg config, image string, info os.FileInfo) error {
+				if cfg.mtkSessionConnect == nil || !cfg.mtkNoWriteRetry {
+					t.Fatal("missing deferred connection/write-once policy")
+				}
+				if _, _, _, err := cfg.mtkSessionConnect(cfg, mtkFeedPayloadImage{}); err != nil {
+					return err
+				}
 				writes++
 				if !cfg.mtkFeedNoReset || cfg.mtkFeedReboot || !cfg.mtkFeedRebootSet || !cfg.mtkFeedReuse || !cfg.mtkFeedResume || cfg.rawOffset != "0x1f40000" {
 					t.Fatalf("wrong policy: %+v", cfg)
@@ -282,6 +293,9 @@ func TestBoardConfirmationAndDeviceSelection(t *testing.T) {
 			}
 			var out bytes.Buffer
 			err := executeBoardCommand(context.Background(), f.root, f.options("diamond"), strings.NewReader(input), &out, svc)
+			if caseName == "cancel" && calls != 0 {
+				t.Fatal("enumerated before confirmation")
+			}
 			if caseName == "confirm" {
 				if err != nil || writes != 1 {
 					t.Fatal(err, writes)

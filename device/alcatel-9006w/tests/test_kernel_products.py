@@ -93,13 +93,15 @@ class KernelProductsTests(unittest.TestCase):
         modified.pop("config_report")
         self.rejected(modified, "configuration report")
 
-    def test_mainline_runtime_abi_is_checked_without_receipt_requirements(self):
+    def test_mainline_runtime_abi_and_clock_provider_are_checked_without_receipt_requirements(self):
         self.report["profile"] = "msm8916-mainline"
         baseline = {key: "y" for key in products.MAINLINE_RUNTIME_REQUIRED}
         baseline.update({"CONFIG_TOUCHSCREEN_GOODIX": "y", "CONFIG_RMNET_DATA": "m"})
         # The receipt has no 'required' list. A valid hash is insufficient when
-        # the resolved configuration cannot run the bundled ARM32 userspace.
-        for symbol in ("CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"):
+        # the resolved configuration cannot run the bundled ARM32 userspace or
+        # omits the PLL supplier declared by the APCS mailbox/clock node.
+        for symbol in ("CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME",
+                       "CONFIG_QCOM_A53PLL"):
             for value in (None, "n", "m"):
                 with self.subTest(symbol=symbol, value=value):
                     actual = dict(baseline)

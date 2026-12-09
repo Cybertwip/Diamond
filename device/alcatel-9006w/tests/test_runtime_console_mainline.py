@@ -29,6 +29,9 @@ class MainlineUSBConsoleTests(unittest.TestCase):
         self.runtime = self.root / "run"
         self.runtime.mkdir()
         self.calls = self.root / "calls.jsonl"
+        self.sleep_count = self.root / "sleep-count"
+        self.uptime = self.root / "uptime"
+        self.uptime.write_text("100.00 0.00\n")
         self.helper_calls = self.root / "helper-calls.txt"
         self.helper = self.root / "console"
         self.helper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$FAKE_HELPER_CALLS"\nexit 0\n')
@@ -74,7 +77,18 @@ if applet == 'mkdir':
     for path in arguments[1:]:
         mkdir(pathlib.Path(path))
     sys.exit(0)
-if applet in ('mdev', 'sleep'):
+if applet == 'sleep':
+    assert arguments == ['1'], arguments
+    counter = pathlib.Path(os.environ['FAKE_SLEEP_COUNT'])
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    pathlib.Path(os.environ['MIXOS_USB_UPTIME_PATH']).write_text(str(100 + count) + '.00 0.00\\n')
+    if count == int(os.environ.get('FAKE_UDC_AFTER_WAITS', '-1')):
+        root = pathlib.Path(os.environ['MIXOS_SYSFS_ROOT'])
+        target = root / 'devices/platform/soc/78d9000.usb/ci_hdrc.0/udc/ci_hdrc.0'
+        (root / 'class/udc/ci_hdrc.0').symlink_to(target)
+    sys.exit(0)
+if applet == 'mdev':
     sys.exit(0)
 if applet == 'mknod':
     # Record the kernel-provided major/minor, but never create a real node.
@@ -89,8 +103,10 @@ os.execv(commands[applet], [commands[applet], *arguments])
                     "MIXOS_SYSFS_ROOT": str(self.sysfs), "MIXOS_DEV_ROOT": str(self.device),
                     "MIXOS_RUN_ROOT": str(self.runtime), "MIXOS_BUSYBOX": str(self.busybox),
                     "MIXOS_USB_UDC_WAIT": "0", "MIXOS_USB_TTY_WAIT": "0",
+                    "MIXOS_USB_UPTIME_PATH": str(self.uptime),
                     "MIXOS_USB_CONSOLE": "on", "MIXOS_USB_CONSOLE_HELPER": str(self.helper),
-                    "FAKE_CALLS": str(self.calls), "FAKE_HELPER_CALLS": str(self.helper_calls)}
+                    "FAKE_CALLS": str(self.calls), "FAKE_HELPER_CALLS": str(self.helper_calls),
+                    "FAKE_SLEEP_COUNT": str(self.sleep_count)}
         self.add_udc("ci_hdrc.0")
 
     def tearDown(self):
@@ -174,8 +190,45 @@ os.execv(commands[applet], [commands[applet], *arguments])
         result = self.run_helper("--configure-only", MIXOS_USB_UDC_WAIT="2")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No Qualcomm ChipIdea UDC", result.stdout)
+        self.assertIn("2s elapsed (2 polling waits)", result.stdout)
         self.assertEqual(sum(call[0] == "sleep" for call in self.read_calls()), 2)
         self.assertFalse(self.configfs.exists())
+
+    def test_default_wait_allows_controller_after_initial_deferred_probe_window(self):
+        del self.env["MIXOS_USB_UDC_WAIT"]
+        (self.sysfs / "class/udc/ci_hdrc.0").unlink()
+        result = self.run_helper("--configure-only", FAKE_UDC_AFTER_WAITS="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sum(call[0] == "sleep" for call in self.read_calls()), 12)
+        self.assertEqual(result.stdout.count("Waiting up to 60s"), 1)
+        self.assertIn("Found Qualcomm ChipIdea UDC ci_hdrc.0 after 12s elapsed", result.stdout)
+        self.assertEqual((self.gadget / "UDC").read_text(), "ci_hdrc.0\n")
+
+    def test_default_wait_stops_at_sixty_without_touching_usb(self):
+        del self.env["MIXOS_USB_UDC_WAIT"]
+        (self.sysfs / "class/udc/ci_hdrc.0").unlink()
+        result = self.run_helper("--configure-only")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(sum(call[0] == "sleep" for call in self.read_calls()), 60)
+        self.assertEqual(result.stdout.count("Waiting up to 60s"), 1)
+        self.assertIn("60s elapsed (60 polling waits)", result.stdout)
+        self.assertFalse(self.configfs.exists())
+
+    def test_explicit_zero_wait_does_not_poll_for_a_late_controller(self):
+        (self.sysfs / "class/udc/ci_hdrc.0").unlink()
+        result = self.run_helper("--configure-only", MIXOS_USB_UDC_WAIT="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(call[0] == "sleep" for call in self.read_calls()))
+        self.assertNotIn("Waiting up to", result.stdout)
+        self.assertIn("0s elapsed (0 polling waits)", result.stdout)
+        self.assertFalse(self.configfs.exists())
+
+    def test_missing_uptime_does_not_prevent_usb_configuration(self):
+        self.uptime.unlink()
+        result = self.run_helper("--configure-only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("0 polling waits; elapsed time unavailable", result.stdout)
+        self.assertEqual((self.gadget / "UDC").read_text(), "ci_hdrc.0\n")
 
     def test_ambiguous_matching_controllers_are_not_selected(self):
         self.add_udc("ci_hdrc.1", parent="78d9000.second")

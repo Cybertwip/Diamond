@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -909,7 +910,7 @@ func (c *mtkSerialClient) handshake(deadline time.Time) error {
 			_ = c.port.DiscardInput(5 * time.Millisecond)
 		}
 		if err := c.port.WriteAll(start[index:index+1], 100*time.Millisecond); err != nil {
-			if isDeviceGoneError(err) {
+			if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
 			index = 0
@@ -917,7 +918,7 @@ func (c *mtkSerialClient) handshake(deadline time.Time) error {
 			continue
 		}
 		got, err := c.port.ReadExact(1, 20*time.Millisecond)
-		if isDeviceGoneError(err) {
+		if isDeviceGoneError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
 		if err == nil && len(got) == 1 && got[0] == expect[index] {
@@ -929,7 +930,7 @@ func (c *mtkSerialClient) handshake(deadline time.Time) error {
 			continue
 		}
 		index = 0
-		if now := time.Now(); now.Sub(lastDot) > time.Second {
+		if now := time.Now(); !c.feedQuiet && now.Sub(lastDot) > time.Second {
 			fmt.Print(".")
 			lastDot = now
 		}

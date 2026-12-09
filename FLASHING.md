@@ -17,11 +17,25 @@ static BusyBox. The host needs Go, pkg-config and libusb; on macOS, the normal
 build starts the installed Multipass service and selected VM as needed.
 Building never flashes a device.
 
-For the reported r11 Alcatel black-screen/no-USB failure, rebuild from r12 before
-the next write. The corrected ARM32 ABI is in the newly compiled kernel; another
-write of the old boot image cannot supply it. Reuse the existing capture and
-install the new matching apps/boot pair. The user has confirmed hardware EDL
-recovery; successful flashing will still need a separate boot/display test.
+For a host-tool update with already built packages, `make tools` rebuilds only
+the native tool. Both normal board targets also do this automatically.
+
+If r13 was extracted into a fresh checkout, use your existing complete J36
+release with `--package` instead of rebuilding its images:
+
+```sh
+make tools
+./flash j36-ultra apps --yes --package "$HOME/Projects/Diamond/build/package/arm/j36-ultra"
+```
+
+Wait for `Waiting for ...` before connecting the J36. After verified success,
+the matching boot write uses `diamond` with the same package directory. Omit
+`--package` when the images are already under this checkout's default directory.
+
+For the reported Alcatel black-screen/no-USB failure, rebuild from r13 before
+the next write. It includes the ARM32 ABI fixes, missing A53 PLL provider and
+corrected USB PHY initialization. Reuse the existing capture and install the
+new matching apps/boot pair. Successful flashing still needs a boot/display test.
 
 Each board directory under `build/package/arm/` has `boot.img`, `mixos-apps.img`,
 `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus its necessary loader
@@ -47,17 +61,24 @@ stock system backup. Retain a separate system backup if you need to restore
 Android. These commands do not write the GPT, recovery, userdata, modem or
 bootloader partitions.
 
-## 3. Connect the device in its download mode
+## 3. Start the command before connecting the device
 
 ```sh
 ./flash list
 ```
 
+`list` shows devices present now and returns immediately. A write command, in
+contrast, prepares its image and waits indefinitely for its download connection.
+Start the write command first, wait for its waiting-for-device message, then
+power off/reconnect the board in download mode. Ctrl+C cancels the wait. This
+avoids racing J36's short download window.
+
 For J36, use its existing MediaTek download connection. On macOS, connect one
-J36 at a time. The tool checks the live partition layout and uses the matching
+J36 at a time. Before an apps write, the tool checks the live partition layout.
+It uses the matching
 release payload. It probes for an already running payload and handles reuse
-internally. If the current preloader state needs a reset, it stops and asks for
-a manual power cycle instead of resetting the device itself.
+internally. If the current preloader state needs a reset, follow its manual
+power-cycle instructions; the tool does not reset the device itself.
 
 For Alcatel, use Qualcomm EDL, USB `05c6:9008`. A Diamond USB console or a black
 screen alone does not establish EDL. From a working supported tablet shell:
@@ -78,29 +99,34 @@ the package; no protocol flag is needed.
 For J36:
 
 ```sh
-./flash j36-ultra apps
-./flash j36-ultra diamond
+./flash j36-ultra apps --yes
+./flash j36-ultra diamond --yes
 ```
 
 For Alcatel:
 
 ```sh
-./flash alcatel-pixi7 apps
-./flash alcatel-pixi7 diamond
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes
 ```
 
-Each command shows its exact device, image, hash and destination and asks for
-one confirmation. It copies the confirmed image and loader to private temporary
-files so a concurrent build cannot change the bytes during the write. J36
-validates its live stock layout. Alcatel compares both live GPT copies with the
-capture bound to this release before writing, then verifies image readback.
+Run the commands in order and proceed to the second only after the first
+reports success. `--yes` skips typing `FLASH`; all other checks remain. Without
+`--yes`, the image confirmation happens before waiting for the device, so typing
+does not consume the connection window. Image hashing and immutable temporary
+copies are also prepared before connection. The tool identifies the selected
+device when it appears. J36 validates its live stock layout before apps writes.
+Alcatel compares
+both live GPT copies with the capture bound to the release before writing, then
+verifies image readback.
 
 **Neither command requests a reboot or reset.** Leave the device in download
 mode between writes. After both commands finish successfully, disconnect and
-manually power it on. If USB disappears or a session stops responding, manually
-re-enter download mode and rerun the command. Ctrl+C closes the connection
-without requesting a reboot. There is no public `--yes`, raw-offset, backend,
-payload, reuse, erase, patch, reboot or debug option.
+manually power it on. Transient absence before a write session returns to waiting.
+A failed write is reported without automatically replaying the write transaction;
+manually re-enter download mode and rerun the same command for its checks and
+readback/resume handling. There is no public raw-offset, backend, payload, reuse,
+erase, patch, reboot or debug option.
 
 For an Alcatel rebuild, install its matching boot/apps pair: the boot image pins
 the apps UUID, release identity and file manifest. A missing or mismatched apps
@@ -115,6 +141,7 @@ in `/run/diagnostics/apps.log`.
 | `--device ID` | Select a listed device when supported; macOS J36 requires one connected device and automatic selection |
 | `--package DIR` | Use another complete release directory |
 | `--dry-run` | Validate and show the local write plan without USB access |
+| `--yes` | Skip typing `FLASH`; keep package, board, layout and readback validation |
 | `--help` | Show the compact usage reference |
 
 For example:

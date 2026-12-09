@@ -46,6 +46,34 @@ The selected variant and this uncertainty are recorded in `dt-report.json`.
 
 ## Hardware mapping and present limits
 
+### USB PHY initialization and clock suppliers
+
+r13 explicitly builds `CONFIG_QCOM_A53PLL=y`. The enabled APCS node declares
+the A53 PLL as a clock supplier; APCS provides the mailbox used by the RPM
+transport, as well as its CPU clock child. A missing PLL initially defers
+supplier-linked probes and leaves the CPU clock child unresolved. The kernel's
+ten-second deferred-probe fallback may relax some inferred links, so this is
+not a claim that every consumer was permanently blocked on the user's tablet.
+
+The captured PHY tuning is encoded as one eight-byte DT array:
+
+```text
+00 44 01 62 02 24 03 13
+```
+
+The first byte of each pair is an offset from ULPI register 0x80; the resulting
+register/value pairs are 0x80/0x44, 0x81/0x62, 0x82/0x24 and 0x83/0x13.
+The old comma-separated expression applied `/bits/ 8` only to the first pair,
+producing 26 bytes. The source-owned `usb-phy-init-seq.patch` also replaces the
+upstream zero-address sentinel with a pair count, since offset zero is valid.
+It rejects odd-length data and retains the existing write/reset order.
+
+The build checks the actual compiled DT bytes, hashes the patch/resulting
+source, and verifies the PLL and PHY driver objects in the final link.
+Regression tests compile the production DTS expression and actual patched PHY
+functions, with hardware access stubbed. Physical tuning and USB operation are
+not established by those checks.
+
 ### ARM32 runtime ABI
 
 The explicit profile is based on `allnoconfig`, so runtime compatibility must
@@ -64,7 +92,7 @@ interfaces, not successful execution on this tablet.
 
 | Function | Mainline implementation | Validation boundary |
 | --- | --- | --- |
-| ARM32 CPU/SMP | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM | Upstream architecture support; this board's new kernel needs a physical boot test. |
+| ARM32 CPU/SMP and clock | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM and A53 PLL | Compiled provider/link checks; this board's new kernel needs a physical boot test. |
 | Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation | Commands/timing/reset come from the captured device; display output is not hardware verified. |
 | Backlight | PM8916 LPG/PWM, MPP4, `pwm-backlight` | Exposed through `/sys/class/backlight/backlight`; brightness operation needs hardware validation. |
 | Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | Captured wiring is checked. No VDDIO regulator reference was provided by the vendor DT. |

@@ -1,3 +1,35 @@
+# Follow-up r13: wait for download mode and correct USB initialization
+
+The single cumulative `Diamond_Dual_Board_r13.zip` contains both board targets
+and all earlier changes. [BUILD_BOTH.md](BUILD_BOTH.md) and
+[FLASHING.md](FLASHING.md) provide the current commands.
+
+The normal host write commands now prepare the image, then wait indefinitely
+for a usable download connection. `--yes` skips the `FLASH` prompt. Without it,
+confirmation happens before waiting, so neither typing nor large-image hashing
+consumes J36's short download window. Ctrl+C cancels waiting. The tool retains
+package/board/live-layout/readback checks and never requests an automatic reset
+or reboot. Device absence before a session is retried; a write transaction that
+may already have changed storage is not automatically replayed.
+
+The user also confirmed that r12 still left the Alcatel black with no tablet
+USB interface, despite the correct source revision and ARM32 ABI. r13 adds the
+missing A53 PLL provider and corrects two verified USB PHY defects: a mixed-width
+DT expression encoded 26 bytes instead of eight, and a zero-offset terminator
+skipped all four captured tuning writes. Both source and compiled-product
+checks cover these changes. The target's independent USB discovery window is
+now 60 seconds, with elapsed wait logging, allowing dependent driver probes to
+finish beyond the previous ten-second deadline.
+
+The earlier CPU/boot-header/decompression audit found no demonstrated reason
+to change load addresses, SMP method or PSCI. Panel power/bias and live panel
+selection remain hardware questions. No physical r13 boot success is claimed.
+
+## Historical r12 changes
+
+The following record describes the ABI correction that preceded the user's
+failed r12 hardware test. Those valid corrections remain included in r13.
+
 # Follow-up r12: correct the Alcatel ARM32 runtime ABI
 
 The single cumulative `Diamond_Dual_Board_r12.zip` contains both board targets,

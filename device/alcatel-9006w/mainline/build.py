@@ -14,7 +14,7 @@ import struct
 import subprocess
 import sys
 
-from captured import generate, qcdt_image, sha
+from captured import generate, parse_fdt, qcdt_image, sha
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
@@ -34,6 +34,7 @@ config DRM_PANEL_DIAMOND_HX8279A
 """
 
 DRIVERS = [
+    ("MSM8916 CPU PLL", "CONFIG_QCOM_A53PLL", "drivers/clk/qcom/a53-pll.o"),
     ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
     ("GT967 touchscreen", "CONFIG_TOUCHSCREEN_GOODIX", "drivers/input/touchscreen/goodix.o"),
@@ -54,6 +55,8 @@ DRIVERS = [
 ]
 
 FEATURES = {
+    "cpu_clock_provider": {"symbols": ["CONFIG_QCOM_A53PLL", "CONFIG_QCOM_CLK_APCS_MSM8916", "CONFIG_QCOM_APCS_IPC"],
+                           "note": "The enabled A53 PLL supplies the APCS clock. Its omission can defer APCS mailbox/RPM supplier probing; compiling it does not establish hardware boot success."},
     "userspace_abi": {"symbols": ["CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"],
                       "note": "Thumb-2 dashboard and standard ARM helper ABI; legacy ARM time/futex syscalls required by BusyBox and the Go helper. Linked time32 handlers must not resolve to ENOSYS."},
     "display": {"symbols": ["CONFIG_DRM_MSM", "CONFIG_DRM_MSM_MDP5", "CONFIG_DRM_MSM_DSI", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "CONFIG_DRM_FBDEV_EMULATION"],
@@ -122,6 +125,26 @@ def validate_userspace_abi(config: dict, final_symbols: dict | None = None) -> d
             handlers[name] = address
         result["linked_time32_handlers"] = handlers
     return result
+
+
+def validate_usb_phy_dtb(dtb: bytes) -> dict:
+    """Check the compiled byte encoding of this supported capture's PHY data."""
+    expected = bytes((0x00, 0x44, 0x01, 0x62, 0x02, 0x24, 0x03, 0x13))
+    matches = [(name, properties) for name, properties in parse_fdt(dtb).items()
+               if b"qcom,usb-hs-phy-msm8916" in properties.get("compatible", b"").split(b"\0")]
+    if len(matches) != 1:
+        raise ValueError("compiled DT must contain exactly one MSM8916 USB HS PHY")
+    name, properties = matches[0]
+    encoded = properties.get("qcom,init-seq")
+    if encoded != expected:
+        actual = encoded.hex() if encoded is not None else "missing"
+        raise ValueError("compiled USB PHY initialization differs from the captured eight-byte sequence: " + actual)
+    return {"node": name, "property": "qcom,init-seq", "encoded_hex": encoded.hex(),
+            "bytes": len(encoded), "driver_sequence": "counted; offset zero is valid",
+            "writes": [{"register": 0x80 + address, "value": value}
+                       for address, value in zip(encoded[::2], encoded[1::2])],
+            "power_on_order": "existing placement before POR reset retained",
+            "hardware_verified": False}
 
 
 def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_only=False) -> list[dict]:
@@ -220,19 +243,27 @@ def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_o
     return records
 
 
-def install_edl_patch(source: Path) -> dict:
-    patch = HERE / "edl.patch"
+def install_kernel_patch(source: Path, filename: str, description: str, *, preflight_only=False) -> dict | None:
+    patch = HERE / filename
     command = ["git", "-C", str(source), "apply"]
     reversed_check = subprocess.run(command + ["--reverse", "--check", str(patch)],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if reversed_check.returncode:
         check = subprocess.run(command + ["--check", str(patch)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if check.returncode:
-            raise ValueError("EDL source patch does not match this moving kernel revision: " + check.stderr.decode(errors="replace"))
+            raise ValueError(description + " source patch does not match this moving kernel revision: " + check.stderr.decode(errors="replace"))
+        if preflight_only:
+            return None
         subprocess.run(command + [str(patch)], check=True)
+    if preflight_only:
+        return None
     paths = re.findall(r"^\+\+\+ b/(.+)$", patch.read_text(), re.M)
-    return {"path": "mainline/edl.patch", "sha256": file_hash(patch),
+    return {"path": "mainline/" + filename, "sha256": file_hash(patch),
             "files": [{"path": path, "sha256": file_hash(source / path)} for path in paths]}
+
+
+def install_edl_patch(source: Path) -> dict:
+    return install_kernel_patch(source, "edl.patch", "EDL")
 
 
 def elf_arm(path: Path):
@@ -315,7 +346,10 @@ def compile_kernel(args):
     (output / "manifest.json").unlink(missing_ok=True)
     # Preflight every overlay before applying even a separate source patch.
     install_source(source, header, captured_dtsi, preflight_only=True)
-    edl_patch = install_edl_patch(source)
+    patch_inputs = (("edl.patch", "EDL"), ("usb-phy-init-seq.patch", "USB PHY initialization"))
+    for filename, description in patch_inputs:
+        install_kernel_patch(source, filename, description, preflight_only=True)
+    patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
     installed = install_source(source, header, captured_dtsi)
     atomic(output / "generated" / "panel-diamond-hx8279a-data.h", header.encode())
     atomic(output / "generated" / "msm8916-alcatel-pixi7-captured.dtsi", captured_dtsi.encode())
@@ -335,7 +369,7 @@ def compile_kernel(args):
                     errors.seek(max(0, log_path.stat().st_size - 12000))
                     print(errors.read().decode(errors="replace"), file=sys.stderr)
                 raise ValueError(f"{name} failed with status {result.returncode}; see {log_path}")
-        fingerprint = sha((json.dumps([installed, edl_patch], sort_keys=True) + commit + (HERE / "pixi7.config").read_text()).encode())
+        fingerprint = sha((json.dumps([installed, patches], sort_keys=True) + commit + (HERE / "pixi7.config").read_text()).encode())
         fingerprint_path = output / "configuration-input.sha256"
         if (not (output / ".config").exists() or not fingerprint_path.exists()
                 or fingerprint_path.read_text().strip() != fingerprint):
@@ -358,6 +392,7 @@ def compile_kernel(args):
         raise ValueError("compiled IKCONFIG differs from the resolved upstream configuration")
     dtb_path = output / "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dtb"
     dtb = dtb_path.read_bytes()
+    usb_phy = validate_usb_phy_dtb(dtb)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
     atomic(output / "zImage", image.read_bytes())
     atomic(output / "dt.img", dt_image)
@@ -415,7 +450,7 @@ def compile_kernel(args):
     }
     capture_report.update({"compiled_dtb_sha256": sha(dtb), "compiled_dtb_bytes": len(dtb),
                            "compiled_qcdt_sha256": sha(dt_image), "selection_ids_match_stock": True,
-                           "old_vendor_dt_reused": False})
+                           "old_vendor_dt_reused": False, "usb_phy": usb_phy})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)
     source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()
@@ -424,7 +459,7 @@ def compile_kernel(args):
         "schema": "diamond.alcatel9006w.kernel-build.v1", "profile": "msm8916-mainline", "arch": "arm",
         "kernel_release": release, "source": {"commit": commit, "url": source_url,
                                               "policy": "moving upstream branch resolved by the shared J36 pipeline",
-                                              "board_source_files": installed, "patches": [edl_patch],
+                                              "board_source_files": installed, "patches": patches,
                                               "tracked_diff_sha256": sha(tracked_diff)},
         "kernel": product("zImage"), "dt_image": product("dt.img"), "config": product("kernel.config"),
         "vmlinux": product("vmlinux"), "config_report": product("config-report.json"), "dt_report": product("dt-report.json"),

@@ -28,7 +28,7 @@ const boardGPTLimit = 8 * 1024 * 1024
 
 type boardOptions struct {
 	board, action, device, packageDir string
-	dryRun, help                      bool
+	dryRun, help, yes                 bool
 }
 
 type boardMTKDevice struct{ ID, Description string }
@@ -88,27 +88,32 @@ type boardFlashPlan struct {
 }
 
 type boardServices struct {
-	listMTK  func() ([]boardMTKDevice, error)
-	writeMTK func(config, string, os.FileInfo) error
-	listQDL  func(context.Context) ([]qdl.DeviceInfo, error)
-	writeQDL func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error
+	listMTK    func() ([]boardMTKDevice, error)
+	writeMTK   func(config, string, os.FileInfo) error
+	connectMTK func(context.Context, config, mtkFeedPayloadImage, boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error)
+	listQDL    func(context.Context) ([]qdl.DeviceInfo, error)
+	writeQDL   func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error
 }
 
 func defaultBoardServices() boardServices {
-	return boardServices{listBoardMTKDevices, feedPayloadMTKSerial, qdl.ListDevices, executeBoardQualcomm}
+	return boardServices{listMTK: listBoardMTKDevices, writeMTK: feedPayloadMTKSerial,
+		connectMTK: connectBoardMTKSession, listQDL: qdl.ListDevices, writeQDL: executeBoardQualcomm}
 }
 
 func printBoardHelp(out io.Writer) {
 	fmt.Fprintln(out, `Diamond flash
 Usage:
-  flash j36-ultra diamond [--device ID] [--package DIR] [--dry-run]
-  flash j36-ultra apps    [--device ID] [--package DIR] [--dry-run]
-  flash alcatel-pixi7 diamond|apps [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra diamond [--yes] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra apps    [--yes] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
-Images come from build/package/arm/<board>. Each write checks its package and
-asks for confirmation. No automatic reboot is performed; power the device on
-manually after the required writes finish. --dry-run never opens USB.
+Images come from build/package/arm/<board>. Each write checks its package,
+asks for confirmation before waiting, then waits until a device connects.
+Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
+connecting the powered-off J36 or entering Qualcomm EDL. No automatic reboot
+is performed; power the device on manually after the required writes finish.
+--dry-run never opens USB; list returns immediately. A failed write is not retried.
 Both board profiles currently use ARM32 packages.
 On macOS, connect only one J36; its native USB path uses unique-device selection.`)
 }
@@ -137,11 +142,15 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			}
 			seen[name] = true
 			switch name {
-			case "dry-run":
+			case "dry-run", "yes":
 				if hasValue {
-					return o, errors.New("--dry-run does not take a value")
+					return o, fmt.Errorf("--%s does not take a value", name)
 				}
-				o.dryRun = true
+				if name == "yes" {
+					o.yes = true
+				} else {
+					o.dryRun = true
+				}
 			case "device", "package":
 				if !hasValue {
 					i++
@@ -179,7 +188,7 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 		}
 	} else {
 		if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps [--device ID] [--package DIR] [--dry-run]")
+			return o, errors.New("usage: flash <board> diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]")
 		}
 		o.board, o.action = canonicalBoard(positional[0]), positional[1]
 	}
@@ -207,12 +216,8 @@ func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
 		printBoardHelp(out)
 		return nil
 	}
-	ctx := context.Background()
-	if o.board != "j36-ultra" || o.action == "list" {
-		var cancel context.CancelFunc
-		ctx, cancel = signal.NotifyContext(ctx, os.Interrupt)
-		defer cancel()
-	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
 	if o.action == "list" {
 		return listBoardDevices(ctx, o.board, out, defaultBoardServices())
 	}
@@ -284,46 +289,21 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nSHA-256: %s\nAutomatic reboot: disabled\n", o.board, plan.image, plan.bytes, plan.imageHash)
+	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: disabled\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash)
 	if o.dryRun {
 		fmt.Fprintln(out, "Dry run passed. No device was opened or modified.")
 		return nil
 	}
-	var selected string
-	var qdev qdl.DeviceInfo
-	var mdev boardMTKDevice
-	if o.board == "alcatel-pixi7" {
-		devices, err := svc.listQDL(ctx)
-		if err != nil {
+	if !o.yes {
+		fmt.Fprintf(out, "Type FLASH to write %s on %s (before connecting the device): ", o.action, o.board)
+		if err := confirmBoardWrite(ctx, in); err != nil {
 			return err
 		}
-		qdev, err = qdl.SelectDevice(devices, o.device)
-		if err != nil {
-			return fmt.Errorf("%w; enter EDL and run flash list alcatel-pixi7", err)
-		}
-		selected = qdev.ID
-	} else {
-		devices, err := svc.listMTK()
-		if err != nil {
-			return err
-		}
-		mdev, err = selectBoardMTK(devices, o.device)
-		if err != nil {
-			return err
-		}
-		selected = mdev.ID
-	}
-	fmt.Fprintf(out, "Device: %s\nType FLASH to write %s on %s: ", selected, o.action, o.board)
-	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return err
-	}
-	if strings.TrimSpace(line) != "FLASH" {
-		return errors.New("confirmation did not match; no device was opened")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	fmt.Fprintln(out, "Preparing verified image and loader; wait for the Waiting message before connecting.")
 	if err := plan.revalidate(); err != nil {
 		return fmt.Errorf("package changed after preflight: %w", err)
 	}
@@ -334,28 +314,47 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	defer cleanup()
 	plan = snapshot
 	if o.board == "alcatel-pixi7" {
-		if err := svc.writeQDL(ctx, plan, qdev, out); err != nil {
+		if err := waitAndWriteBoardQualcomm(ctx, plan, out, svc); err != nil {
 			return err
 		}
 	} else {
-		current, err := svc.listMTK()
-		if err != nil {
-			return err
+		cfg := plan.mtkConfig(o.device)
+		// The backend hashes the complete padded image and loads its payload
+		// before calling this connector. Never enumerate/pin a transient J36
+		// before those potentially slow operations have finished.
+		cfg.mtkSessionConnect = func(cfg config, payload mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error) {
+			return waitBoardMTKSession(ctx, cfg, payload, out, svc)
 		}
-		again, err := selectBoardMTK(current, mdev.ID)
-		if err != nil {
-			return err
-		}
-		if again != mdev {
-			return errors.New("selected J36 USB identity changed; reconnect and confirm again")
-		}
-		cfg := plan.mtkConfig(mdev.ID)
 		if err := svc.writeMTK(cfg, plan.image, plan.imageInfo); err != nil {
 			return err
 		}
 	}
 	fmt.Fprintln(out, "Flash and readback verification completed. No reboot was requested. Power the device on manually after all desired writes.")
 	return nil
+}
+
+func confirmBoardWrite(ctx context.Context, in io.Reader) error {
+	type result struct {
+		line string
+		err  error
+	}
+	read := make(chan result, 1)
+	go func() {
+		line, err := bufio.NewReader(in).ReadString('\n')
+		read <- result{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case r := <-read:
+		if r.err != nil && !errors.Is(r.err, io.EOF) {
+			return r.err
+		}
+		if strings.TrimSpace(r.line) != "FLASH" {
+			return errors.New("confirmation did not match; no device was opened")
+		}
+		return nil
+	}
 }
 
 func selectBoardMTK(devices []boardMTKDevice, selector string) (boardMTKDevice, error) {
@@ -366,7 +365,7 @@ func selectBoardMTK(devices []boardMTKDevice, selector string) (boardMTKDevice, 
 		}
 	}
 	if len(matches) == 0 {
-		return boardMTKDevice{}, errors.New("no matching J36 download interface; power off/reconnect in download mode and run flash list j36-ultra")
+		return boardMTKDevice{}, errBoardDeviceAbsent
 	}
 	if len(matches) > 1 {
 		return boardMTKDevice{}, errors.New("multiple J36 download interfaces; disconnect the others or select one with --device on Linux")
@@ -381,7 +380,7 @@ func (p *boardFlashPlan) mtkConfig(device string) config {
 	}
 	return config{root: p.directory, target: "arm", image: p.image, backend: "mtk-serial", device: device,
 		rawOffset: fmt.Sprintf("0x%x", offset), rawLength: "minimal", mtkFeedPart: "user", mtkFeedPayload: p.payload,
-		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
+		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkNoWriteRetry: true, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
 }
 
 func listBoardMTKDevices() ([]boardMTKDevice, error) {

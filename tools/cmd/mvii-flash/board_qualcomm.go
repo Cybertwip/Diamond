@@ -46,9 +46,13 @@ func (p *boardPrefixedTransport) LastReadEndedTransfer() bool { return p.ended }
 func executeBoardQualcomm(ctx context.Context, p *boardFlashPlan, device qdl.DeviceInfo, out io.Writer) error {
 	transport, err := qdl.OpenSelectedDevice(ctx, device)
 	if err != nil {
+		if errors.Is(err, qdl.ErrDeviceNotFound) {
+			return fmt.Errorf("%w: %v", errBoardConnectAgain, err)
+		}
 		return err
 	}
 	defer transport.Close()
+	fmt.Fprintf(out, "Device: %s\n", device.ID)
 	session, err := initializeBoardQualcomm(ctx, transport, p.programmer, p.release.Loader.ReadMode, out, 2*time.Second)
 	if err != nil {
 		return err

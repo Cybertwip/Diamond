@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"time"
 )
+
+func (p *mtkSerialPort) setContext(context.Context) {}
 
 // The field is never set -- openMTKSerialPort always fails here -- but the follow
 // loops in main.go and mtk_feed.go read straight from it, so the type has to carry

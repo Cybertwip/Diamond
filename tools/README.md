@@ -11,10 +11,17 @@ make alcatel-pixi7 -j16
 ./flash j36-ultra diamond
 ./flash alcatel-pixi7 apps
 ./flash alcatel-pixi7 diamond
+# Skip typing FLASH when desired:
+./flash j36-ultra apps --yes
 ```
 
 Run the commands for the board being installed. Every write asks for one
-confirmation. No automatic reset or reboot is requested; manually power the
+confirmation before waiting; `--yes` skips that prompt. Let image verification
+and preparation finish, then connect the device when `Waiting for ...` appears.
+Write commands poll indefinitely until the selected download interface is ready;
+Ctrl+C cancels. Automatic selection follows USB address changes before a session
+starts. An explicit `--device` keeps waiting for that exact selector.
+No automatic reset or reboot is requested; manually power the
 device on when all writes have finished. See [FLASHING.md](../FLASHING.md) for
 the complete installation sequence and the system-partition replacement.
 
@@ -22,8 +29,8 @@ the complete installation sequence and the system-partition replacement.
 
 ```text
 flash list [j36-ultra|alcatel-pixi7]
-flash j36-ultra diamond|apps [--device ID] [--package DIR] [--dry-run]
-flash alcatel-pixi7 diamond|apps [--device ID] [--package DIR] [--dry-run]
+flash j36-ultra diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]
+flash alcatel-pixi7 diamond|apps [--yes] [--device ID] [--package DIR] [--dry-run]
 ```
 
 `diamond` is `boot.img`; `apps` is `mixos-apps.img`. The board release manifest
@@ -33,13 +40,20 @@ directory without requiring its separate build reports.
 
 The frontend rejects raw offsets and the old backend/programmer/payload/reuse/
 reboot/debug switches. A dry-run performs no device enumeration or USB access.
+`list` returns immediately. `--yes` preserves package, partition and readback
+checks. Preparation seals an immutable image/loader copy before device selection,
+including the full MTK stream hash, so hashing cannot consume the download window.
 Ambiguous device discovery stops before a write. macOS J36 supports one connected
 matching device at a time; use automatic selection there.
 
 Alcatel verifies the captured primary and backup GPT against the attached device,
 programs only the selected boot or system image, and verifies readback. J36
 checks its stock partition layout and uses the existing feed transport, with
-no-reset enforced for startup, normal completion, retry and cancellation.
+no-reset enforced for startup, normal completion and cancellation. Polling retries
+absence or a disconnect before connection; transport/protocol operations retain
+their timeouts. A failed storage transaction stops the command and is never
+automatically replayed. An explicit rerun verifies J36 ranges before skipping
+already matching data.
 
 ## Native host build
 

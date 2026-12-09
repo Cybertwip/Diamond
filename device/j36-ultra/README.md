@@ -1,6 +1,6 @@
 # J36 Ultra — MT6592
 
-The cumulative r11 build uses the shared board pipeline, automatic Multipass
+The cumulative r13 build uses the shared board pipeline, automatic Multipass
 startup, native host-tool preparation and architecture-qualified outputs.
 Run `make j36-ultra ARCHITECTURE=32 -j16`; the clean flash package is published
 under `build/package/arm/j36-ultra/`, with detailed evidence under
@@ -123,7 +123,7 @@ board-reference watchdog initialization and clear the BROM download flag at LK
 entry using the Microsoft reset sequence, preserving unrelated reset-control
 bits and checking the download bits after the write. A return to BROM before LK entry
 cannot be corrected by these routines.
-Historical payload code includes post-transfer watchdog handling. The r11
+Historical payload code includes post-transfer watchdog handling. The r13
 `flash` interface disables that path on successful transfers, retries and
 cancellation. A matching resident feed session is reused automatically after
 a fresh HELLO exchange; a fresh BROM session loads the package's payload.
@@ -155,7 +155,7 @@ The historical reader's `scatter-fallback` values were reference offsets, not
 proof of a live named partition map. Reference geometry must never substitute
 for the actual board's original firmware and measured layout.
 
-The minimal r11 flasher exposes only the board's Diamond boot image and apps
+The minimal r13 flasher exposes only the board's Diamond boot image and apps
 image. It does not install LK, write the preloader, accept arbitrary raw writes
 or expose the old reader/reset commands. The former raw-offset examples and
 manual reuse/reboot options have been retired from this guide. Preserve the
@@ -411,29 +411,32 @@ MBR/EBR apps-slot mapping before an apps write. The standalone `zImage` and
    `release.json`, checksums and loader beside the images. The root launcher
    builds the native tool if it is missing.
 
-2. Connect one J36 in its verified manual BROM/download mode. An already
+2. Start the write command and wait for `Waiting for ...`, then connect one J36
+   in its verified manual BROM/download mode. The command waits indefinitely;
+   Ctrl+C cancels. An already
    running matching feed session is detected automatically. On macOS the
    backend uses libusb and does not need a serial device node; on Linux it
    selects the unique matching MediaTek serial interface. Run:
 
    ```sh
    ./flash list j36-ultra
-   ./flash j36-ultra apps
-   ./flash j36-ultra diamond
+   ./flash j36-ultra apps --yes
+   ./flash j36-ultra diamond --yes
    ```
 
-3. Check the selected device, image and size displayed by each command, then
-   enter `FLASH` at its normal confirmation prompt. The tool supplies the
+3. Run the second write only after the first reports success. `--yes` skips
+   the `FLASH` prompt; omit it for confirmation before device waiting. Image
+   hashing and copying finish before waiting as well. The tool supplies the
    package's payload, checked partition offset and minimal image length.
    It compares the target ranges, skips matching data, writes changed ranges
    and verifies them by readback. There are no user-supplied raw offsets,
    payload arrays, reuse/resume flags or reboot options.
 
 4. After both commands report verified success, turn the device off and on
-   manually. The tool never requests a reset or reboot after completion,
-   retries or cancellation. If a connection is interrupted, keep the image
+   manually. The tool never requests a reset or reboot after completion or
+   cancellation. A failed write is not automatically replayed. If a connection is interrupted, keep the image
    unbooted, reconnect the same device in its verified download mode and rerun
-   the same command. The confirmation and package checks are repeated.
+   the same command. Package and readback checks remain mandatory with `--yes`.
 
 If the device presents preloader mode that would require a reset to enter
 BROM, the command stops with manual-entry instructions. It does not silently
@@ -449,7 +452,7 @@ For a local package check without opening USB, run:
 
 See [FLASHING.md](../../FLASHING.md) for the small shared interface and the
 Alcatel Qualcomm equivalent. The former standalone `mvii-flash` and `qdl`
-command recipes are not part of the r11 workflow.
+command recipes are not part of the r13 workflow.
 
 ### Runtime notes
 

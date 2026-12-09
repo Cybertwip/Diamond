@@ -1,4 +1,181 @@
-# Diamond shared pipeline r12 validation
+# Diamond shared pipeline r13 validation
+
+Prepared on 8 December 2026. The single cumulative source deliverable is
+`Diamond_Dual_Board_r13.zip`. It includes both board targets and all earlier
+source changes, the unmodified OEM programmer, and the numbered
+[build](BUILD_BOTH.md) and [flash](FLASHING.md) guides. Upstream kernel trees,
+new compiled images, private captures and signing keys are not bundled.
+
+## J36 connection timing and the new `--yes` option
+
+The user's J36 appeared briefly as `usb:020:014` or `usb:020:015`, then had
+already left download mode by the time the `FLASH` prompt was answered. The
+old command also failed immediately when no device was present. Inspection
+found another delay: its backend hashed the complete apps image after device
+selection. The reported image was 1,258,291,200 bytes.
+
+The normal board commands now finish local package validation, any manual
+confirmation, immutable image copying, loader preparation and backend image
+hashing before polling for the download connection. `--yes` skips the prompt
+and retains the remaining checks. The output identifies board, source image,
+destination and hash. The user should wait for **`Waiting for ...`**, then
+connect the J36 in download mode.
+
+The discovery loop has no deadline and polls every 100 ms. Automatic selection
+can follow address changes when the device disappears before a session starts.
+An explicit selector remains pinned. Ambiguous devices, changed identity and
+permission failures still stop with an error. `flash list` returns immediately;
+`--dry-run` does not enumerate or open USB.
+
+The retry marker is limited to pre-session disappearance. Once loader startup
+or a storage transaction begins, a failure is reported instead of automatically
+replaying a possibly partial write. J36 verifies its live MBR/EBR apps mapping
+before apps writes. Alcatel checks both GPT copies against the release capture.
+Existing board bounds, package checks and readback verification remain active.
+No automatic reset or reboot is requested on success, cancellation or failure.
+
+Ctrl+C cancels the host wait and active protocol I/O. Real Linux PTY tests
+exposed an existing serial problem: `os.File.Read` could wait in Go's runtime
+poller despite a nonblocking file descriptor. The transport now uses `RawConn`
+callbacks for single nonblocking syscalls, allowing its timeout/context loop
+to run. Cancellation also propagates through frame, HELLO, ACK and readback
+loops. The board path uses normal error unwinding to close its transport and
+remove its private snapshot.
+
+## Alcatel: confirmed r12 failure and additional source defects
+
+The user confirmed that r12 still produced a black screen and no tablet USB
+after manual power-on. Their local reports identify revision r12, kernel
+`6.12.121` at `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, and all three required
+ARM32 ABI options with real legacy time/futex handlers. This is evidence that
+the r12 correction was present, not evidence of a stale build. No target boot
+log is available, so the exact point of failure remains unknown.
+
+### USB PHY encoding and iteration
+
+Two definite defects were found in the actual r12 source/products:
+
+1. The comma-separated DT expression applied `/bits/ 8` only to its first
+   pair. The compiled property contained 26 bytes instead of eight.
+2. The upstream PHY loop used a zero address as its terminator, but the first
+   captured tuning pair legitimately has offset zero. It skipped all four
+   tuning writes.
+
+The board now emits one eight-byte array, `0044016202240313`. The source patch
+iterates a recorded pair count, accepts valid offset/value zero, rejects odd
+byte counts, and preserves the existing write/reset order. The resulting
+captured register/value pairs are:
+
+| ULPI register | Value |
+| --- | --- |
+| `0x80` | `0x44` |
+| `0x81` | `0x62` |
+| `0x82` | `0x24` |
+| `0x83` | `0x13` |
+
+The builder checks the actual compiled DT bytes before publishing. Its managed
+source receipt records the patch hash and resulting upstream source hash.
+Regression tests compile the production DTS expression and actual patched PHY
+functions with stubbed hardware I/O, including empty/missing/odd data, zero
+offsets/values, access errors and reset ordering. Independent comparison of all
+four final QCDT entries found that this property is the only semantic DT change
+from r12.
+
+### Missing clock provider and target USB wait
+
+The enabled APCS node declares the A53 PLL as a clock supplier, but r12 omitted
+`CONFIG_QCOM_A53PLL`. APCS supplies the RPM mailbox and its CPU clock child.
+The missing provider can initially defer supplier-linked probes; the CPU clock
+child also directly needs it. The kernel's ten-second deferred-probe fallback
+may relax some inferred links, so this is not proof of a permanent RPM block
+on the user's tablet.
+
+r13 builds the PLL driver into the kernel and independently requires it during
+product import, even when an old receipt omits it. Its object and final-link
+init symbol were checked. The target runtime's background USB-controller wait
+also changes from ten to sixty seconds, with elapsed-time logging and tests
+for a controller appearing after twelve seconds. This bounded target startup
+wait is separate from the host flash tool's indefinite wait.
+
+The r12 Thumb/KUSER/time32 corrections remain enabled. The audit found no
+demonstrated reason to alter load addresses, ARM32 SMP startup, PSCI or panel
+GPIO sequencing. Boot fields/selectors still match stock, and actual kernel
+and decompression bounds fit below the ramdisk. Panel rail handoff and the
+live panel variant remain unverified. These source fixes do not establish a
+successful physical boot.
+
+## Current r13 results
+
+| Check | Observed result |
+| --- | --- |
+| Python suites | **411 passed**, zero skips/errors/failures: common 113, Alcatel 254, mainline 44. Actual ARM BusyBox/QEMU, e2fsprogs, captured stock boot, compiled DT, dtc and C compiler were used. Every test-output block was inspected. |
+| Full Go suite | **152 top-level tests + 196 subtests** passed without libusb; **153 + 196** passed with libusb. No test failures or skips; six packages have no test files. |
+| Go package counts | `cmd/mvii-flash`: 111 top-level tests; `internal/qdl`: 33 without libusb / 34 with it; `internal/qdlcli`: 8. |
+| Focused race gate | **32 top-level tests + 51 subtests** passed with `-race`, including polling, confirmation, partial-write no-replay/no-reset and real Linux PTY cases. |
+| Host compilation | Native Linux libusb flash built through the normal shared pipeline. Darwin amd64 CGO-disabled cross-build passed. A compile-only Linux overlay checked the edited Darwin libusb Go/Cgo source against Linux headers; neither check is native macOS USB validation. |
+| Normal Alcatel build | Passed: automatic native tools, BusyBox validation, source kernel, dashboard/helper, actual apps filesystem, boot/initramfs and paired publication. Kernel stage took 12.697 seconds; final incremental shared build took 12.287 seconds. |
+| Kernel | **179** requested config settings and **18** representative compiled/linked driver objects verified, including PHY and A53 PLL. Real time32 handlers remain distinct from `sys_ni_syscall`. |
+| Boot handoff | Stock page size, load addresses, architecture and selectors retained. Effective CPU method remains `qcom,msm8916-smp`; PSCI remains disabled. Kernel end `0x80820be0` remains below ramdisk `0x81000000`. |
+| Apps binding | Actual ext4 UUID, release marker and all ten payload hashes match the boot-pinned configuration. Embedded and apps dashboards match. |
+| Actual flash dry runs | All four passed from `/tmp`: Alcatel diamond/apps, each with and without `--yes`. Correct destinations, automatic reboot disabled and no device access. |
+| Release inventory | Exactly six files: boot.img, mixos-apps.img, firmware-version.txt, prog_firehose.mbn, release.json and SHA256SUMS. Reports remain separate. Package/report inventories were unchanged by verification. |
+| Input preservation | Capture manifest, supplied BusyBox and every protected prior r9/r11/r12 package/report file retained their SHA-256 hashes. |
+| Hardware limits | No physical flash, boot, display, USB-console or EDL-restart test here. Native macOS USB timing/Multipass and a new complete J36 signed apps release were not executed. |
+
+The validation used the existing shared Git cache at `linux-6.12.y`, commit
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, version `6.12.121`. It is not a fresh
+network claim about the branch head. The normal pipeline still resolves the
+selected moving branch; `make kernel-refresh` explicitly advances it. No
+replacement prebuilt kernel or kernel checkout is included in the source ZIP.
+
+The recorded test commands, from the checkout root, are:
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s device/alcatel-9006w/tests -v
+python3 -m unittest discover -s device/alcatel-9006w/mainline -v
+```
+
+From `tools/`:
+
+```sh
+go test -count=1 ./...
+go test -count=1 -tags libusb ./...
+go test -count=1 -race ./cmd/mvii-flash -run 'TestBoard|TestMTKFeedNoReset'
+```
+
+The captured-input tests used `ALCATEL_TEST_STOCK_BOOT`,
+`ALCATEL_TEST_MAINLINE_DTB`, `ALCATEL_TEST_KERNEL_SOURCE` and `ALCATEL_TEST_DTC`.
+ARM runtime tests used `DIAMOND_TEST_ARM_BUSYBOX` and `QEMU_ARM`. Tests may skip
+dependency-specific cases on other hosts; none skipped in this recorded gate.
+Device/mount operations in fixtures remain mocked, except the explicit real
+Linux PTY transport checks.
+
+## Actual r13 validation products
+
+| Product | Bytes | SHA-256 |
+| --- | ---: | --- |
+| boot.img | 5,787,648 | `93d1a9e541ba3493cfa0b626f2cd31233c506fc0da1a5042da030f2fbda5e35b` |
+| mixos-apps.img | 146,800,640 | `4c98f216128fd977854bc398950b7360515a25314a85b6f218234b5b518f5f8a` |
+| source-built zImage | 3,810,680 | `d0d1e485285d166034d8d4029365b53f6836983557aa7a6a49797609b4b61918` |
+
+These measurements describe this validation build, not mandatory hashes for
+future builds. Filesystem UUIDs/timestamps can change. Use the two Alcatel
+images from the same newly built release. Updating only the host flash tool
+does not require rebuilding existing J36 images.
+
+Physical r13 Alcatel boot remains to establish. J36 still uses its existing
+browser/runtime. Ladybird ARM32, Alcatel browser/media/game ports, radio
+services and complete panel/charging bring-up remain unfinished; this release
+does not claim those results.
+
+## Historical records
+
+The records below describe earlier validation builds. The user subsequently
+confirmed that r12 still failed to produce display or tablet USB; its valid
+ABI corrections are retained, but its build success was not hardware success.
+
+# Historical r12 validation
 
 Prepared on 8 December 2026. The single cumulative source deliverable is
 `Diamond_Dual_Board_r12.zip`. It contains both board targets, all prior source

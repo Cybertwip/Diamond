@@ -1,4 +1,4 @@
-# Build both boards from the single r12 source ZIP
+# Build both boards from the single r13 source ZIP
 
 This cumulative ZIP contains the complete Diamond checkout with all earlier
 Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
@@ -6,12 +6,12 @@ runner. No earlier update ZIP is needed. It contains no kernel checkout or
 prebuilt replacement kernel. Keep your existing 9006W capture and J36 signing
 key: those are local inputs, not generic firmware supplied by this archive.
 
-For the reported Alcatel black-screen/no-USB boot, r12 restores the ARM32
-userspace ABI needed by the packaged programs and checks the final linked
-syscalls. Rebuild with `make alcatel-pixi7`, then install that build's matching
-apps and boot images with the normal `flash` commands. EDL recovery was confirmed
-on the user's tablet; the corrected image still needs a physical boot test.
-J36 and all earlier build/tool/package features remain included.
+For the reported Alcatel black-screen/no-USB boot, r13 keeps the ARM32 ABI fixes
+and corrects the missing A53 PLL provider and USB PHY initialization. Rebuild
+with `make alcatel-pixi7`, then install that build's matching apps and boot
+images. The new flash tool can wait indefinitely before device connection and
+accepts `--yes`. J36 and all earlier build/tool/package features remain included.
+The corrected Alcatel image still needs a physical boot test.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -88,9 +88,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r12"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r12.zip" -d "$HOME/Projects/diamond-r12"
-cd "$HOME/Projects/diamond-r12/Diamond"
+mkdir -p "$HOME/Projects/diamond-r13"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r13.zip" -d "$HOME/Projects/diamond-r13"
+cd "$HOME/Projects/diamond-r13/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -304,22 +304,27 @@ The apps operation replaces the existing Android system partition. Alcatel's
 GPT/stock-boot capture does not back up stock system. Keep a separate system
 backup if Android restoration is required.
 
-With the relevant device in its download mode, use only its two commands:
+Start the command and wait for `Waiting for ...`, then connect the relevant
+board in download mode. The tool waits indefinitely for that connection;
+Ctrl+C cancels. Use only your board's
+two commands, waiting for success before starting the next:
 
 ```sh
-./flash j36-ultra apps
-./flash j36-ultra diamond
+./flash j36-ultra apps --yes
+./flash j36-ultra diamond --yes
 ```
 
 ```sh
-./flash alcatel-pixi7 apps
-./flash alcatel-pixi7 diamond
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes
 ```
 
-Each command confirms one image write. Board loaders, live partition checks,
-readback and resident-session reuse are handled internally. **No automatic
-reset or reboot is requested.** After all intended writes finish, disconnect
-and manually power the device on. `./flash list` lists matching devices.
+`--yes` skips the `FLASH` prompt while keeping all package, board, live partition
+and readback checks. Without it, confirmation happens before device waiting.
+Image preparation also finishes before the short download window begins.
+Board loaders and resident-session reuse are internal. **No automatic reset or
+reboot is requested.** After all intended writes finish, disconnect and manually
+power the device on. `./flash list` is an immediate device listing.
 
 From a working Alcatel tablet shell, `mixos-target edl` requests software EDL
 through its supported kernel handler. A failed early boot still needs the
@@ -328,7 +333,7 @@ touch, charging and EDL behavior remain to be validated on the tablet.
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r12 workflow.
+`mvii-flash` flag recipes for the normal r13 workflow.
 
 ## Linux equivalent
 

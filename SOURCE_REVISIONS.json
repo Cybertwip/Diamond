@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "r12 corrects verified ARM32 Thumb and legacy time/futex ABI defects in the source-built kernel; actual shared pipeline and paired image verification passed; corrected physical boot/USB/display untested",
+  "alcatel_status": "User confirmed r12 still boots to black screen with no tablet USB despite the ABI fixes. r13 corrects compiled USB PHY encoding/iteration, builds the missing A53 PLL provider, and allows 60 seconds for the target USB controller to appear. Source build and paired package checks passed; physical r13 boot, USB and display remain unverified.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -91,9 +91,9 @@
     "host": "macOS",
     "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
-    "fixed_source_hardware_retest": "actual captured inputs and working r6 stock-kernel USB shell are confirmed; r9 mainline hardware tests pending"
+    "fixed_source_hardware_retest": "Actual capture and r6 stock-kernel USB shell confirmed; user-reported r12 mainline boot has black screen/no tablet USB; r13 physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r12",
+  "revision": "diamond-shared-pipeline-r13",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -119,7 +119,10 @@
     "r6_modified_boot_accepted": true,
     "r6_usb_root_shell_confirmed": true,
     "r8_hardware_boot_tested": false,
-    "r9_mainline_hardware_boot_tested": false
+    "r9_mainline_hardware_boot_tested": false,
+    "r12_mainline_hardware_boot_tested": true,
+    "r12_mainline_boot_success_observed": false,
+    "r13_mainline_hardware_boot_tested": false
   },
   "r8_validation": {
     "full_make_target": "alcatel-pixi7 -j16",
@@ -140,7 +143,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r12.zip",
+    "archive": "Diamond_Dual_Board_r13.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -325,12 +328,13 @@
       "flash alcatel-pixi7 diamond|apps"
     ],
     "optional_flags": [
+      "--yes",
       "--device",
       "--package",
       "--dry-run"
     ],
     "automatic_reboot_or_reset": false,
-    "write_confirmation_required": true,
+    "write_confirmation_required": false,
     "dry_run_opens_devices": false,
     "package_manifest": "release.json",
     "portable_package_requires_separate_reports": false,
@@ -338,7 +342,19 @@
     "image_readback_verified": true,
     "confirmed_inputs": "private hash-verified temporary copy protects against concurrent rebuild",
     "normal_make_prepares_native_tools": true,
-    "normal_make_prepares_alcatel_busybox": true
+    "normal_make_prepares_alcatel_busybox": true,
+    "write_confirmation_default": true,
+    "skip_confirmation_flag": "--yes",
+    "confirmation_before_device_discovery": true,
+    "image_preparation_before_device_discovery": true,
+    "device_wait_timeout_seconds": null,
+    "device_poll_interval_ms": 100,
+    "device_wait_cancel": "Ctrl+C",
+    "list_waits": false,
+    "auto_selection_follows_pre_session_reenumeration": true,
+    "explicit_selection_stays_pinned": true,
+    "write_transaction_automatically_replayed": false,
+    "j36_live_partition_check": "MBR/EBR apps mapping before an apps write"
   },
   "release_layout": {
     "common_files": [
@@ -503,6 +519,171 @@
     "go_protocol_tests_repeated": false,
     "macos_multipass_executed": false,
     "native_macos_flash_build_tested": false,
+    "physical_flash_performed": false,
+    "physical_boot_tested": false,
+    "details": "VALIDATION.md",
+    "subsequent_user_hardware_result": {
+      "reported_result": "r12 still black and no tablet USB after normal boot; only Apple internal USB devices and Bluetooth serial ports",
+      "local_report_revision": "r12",
+      "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+      "kernel_version": "6.12.121",
+      "userspace_abi": {
+        "linked_time32_handlers": {
+          "sys_clock_gettime32": 3221853556,
+          "sys_futex_time32": 3221880896,
+          "sys_nanosleep_time32": 3221813304
+        },
+        "required_options": {
+          "CONFIG_ARM_THUMB": "y",
+          "CONFIG_COMPAT_32BIT_TIME": "y",
+          "CONFIG_KUSER_HELPERS": "y"
+        }
+      },
+      "source": "user-provided Mac Terminal output in this conversation"
+    }
+  },
+  "r13_validation": {
+    "build_host": "Linux x86_64",
+    "user_triggers": [
+      "J36 disappears during confirmation and large-image preparation; user requested indefinite polling and --yes",
+      "Confirmed r12 Alcatel build still has black screen and no tablet USB after manual power cycle"
+    ],
+    "flash": {
+      "poll_interval_ms": 100,
+      "poll_timeout_seconds": null,
+      "manual_confirmation_before_connection": true,
+      "yes_skips_only_confirmation": true,
+      "snapshot_payload_and_backend_hashing_before_discovery": true,
+      "auto_reenumeration_only_before_session": true,
+      "no_automatic_write_transaction_replay": true,
+      "no_automatic_reset_or_reboot": true,
+      "real_linux_pty_deadline_and_cancellation_tests": "pass",
+      "go_toolchain": "go version go1.25.5 linux/amd64",
+      "go_suites": [
+        {
+          "name": "standard",
+          "passed_top_level": 152,
+          "passed_subtests": 196,
+          "exit_code": 0,
+          "no_test_packages": [
+            "powerengine/deployment/cmd/mvii-boot",
+            "powerengine/deployment/cmd/mvii-usb",
+            "powerengine/deployment/cmd/netloader",
+            "powerengine/deployment/cmd/qdl",
+            "powerengine/deployment/cmd/sender",
+            "powerengine/deployment/internal/mviinet"
+          ],
+          "skipped_tests": []
+        },
+        {
+          "name": "libusb",
+          "passed_top_level": 153,
+          "passed_subtests": 196,
+          "exit_code": 0,
+          "no_test_packages": [
+            "powerengine/deployment/cmd/mvii-boot",
+            "powerengine/deployment/cmd/mvii-usb",
+            "powerengine/deployment/cmd/netloader",
+            "powerengine/deployment/cmd/qdl",
+            "powerengine/deployment/cmd/sender",
+            "powerengine/deployment/internal/mviinet"
+          ],
+          "skipped_tests": []
+        },
+        {
+          "name": "flash-race",
+          "passed_top_level": 32,
+          "passed_subtests": 51,
+          "exit_code": 0,
+          "no_test_packages": [],
+          "skipped_tests": []
+        }
+      ],
+      "native_linux_libusb_flash_build": "pass; built through normal shared pipeline",
+      "darwin_nocgo_cross_build": "pass; not the native USB path",
+      "darwin_libusb_source_compile": "pass via compile-only Linux overlay; no macOS SDK/runtime execution"
+    },
+    "verified_kernel_changes": {
+      "usb_phy_old_compiled_hex": "0044000000010000006200000002000000240000000300000013",
+      "usb_phy_new_compiled_hex": "0044016202240313",
+      "usb_phy_register_writes": [
+        {
+          "register": 128,
+          "value": 68
+        },
+        {
+          "register": 129,
+          "value": 98
+        },
+        {
+          "register": 130,
+          "value": 36
+        },
+        {
+          "register": 131,
+          "value": 19
+        }
+      ],
+      "usb_phy_iteration": "explicit pair count; valid offset zero no longer terminates the sequence",
+      "usb_phy_patch_sha256": "36092e001021afd6546acf057010dc3666c0cd451d3a3830b4b67143581c9771",
+      "a53pll": "CONFIG_QCOM_A53PLL=y; compiled object and final-link init symbol independently checked",
+      "usb_controller_startup_wait_seconds": 60,
+      "r12_runtime_abi_retained": {
+        "options": {
+          "CONFIG_ARM_THUMB": "y",
+          "CONFIG_KUSER_HELPERS": "y",
+          "CONFIG_COMPAT_32BIT_TIME": "y"
+        },
+        "config_sha256": "e41a86cf6efa0e255219a026bcbba18903e26c7c00a656c3e5e4708de618b8b6",
+        "system_map_sha256": "ed8b869a62b2b8283de2081b30d714e845598b057b8b06ce591b1ef550258a8b",
+        "sys_ni_syscall": "0xc003fae8",
+        "linked_time32_handlers": {
+          "sys_futex_time32": "0xc00a0814",
+          "sys_nanosleep_time32": "0xc008ff30",
+          "sys_clock_gettime32": "0xc0099ce4"
+        },
+        "dashboard_entry": "0x1396f1",
+        "all_handlers_non_enosys": true
+      },
+      "only_dt_semantic_change_is_phy_encoding": true,
+      "panel_gpio_sequence_changed": false,
+      "cpu_startup_changed": false
+    },
+    "python_tests_passed": {
+      "common": 113,
+      "alcatel": 254,
+      "mainline": 44
+    },
+    "python_tests_total_passed": 411,
+    "python_test_skips": 0,
+    "actual_arm_qemu_ext4_dtc_and_c_compiler_used": true,
+    "alcatel_normal_shared_build": "pass; source kernel, native tools, BusyBox validation, dashboard/helper, real apps filesystem, initramfs/boot and paired publication",
+    "kernel_stage_seconds": 12.697,
+    "normal_pipeline_seconds": 12.287,
+    "kernel_source_cache_reused": true,
+    "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_version": "6.12.121",
+    "kernel_sha256": "d0d1e485285d166034d8d4029365b53f6836983557aa7a6a49797609b4b61918",
+    "kernel_config_settings_verified": 179,
+    "compiled_driver_objects_verified": 18,
+    "images": {
+      "boot.img": {
+        "sha256": "93d1a9e541ba3493cfa0b626f2cd31233c506fc0da1a5042da030f2fbda5e35b",
+        "size_bytes": 5787648
+      },
+      "mixos-apps.img": {
+        "sha256": "4c98f216128fd977854bc398950b7360515a25314a85b6f218234b5b518f5f8a",
+        "size_bytes": 146800640
+      }
+    },
+    "boot_load_fields_match_capture": true,
+    "apps_binding_verified": true,
+    "real_package_dry_runs_passed": 4,
+    "package_and_reports_unchanged_after_inspection": true,
+    "protected_capture_busybox_and_prior_packages_unchanged": true,
+    "full_j36_signed_apps_release_rebuilt": false,
+    "macos_multipass_executed": false,
+    "native_macos_flash_execution_tested": false,
     "physical_flash_performed": false,
     "physical_boot_tested": false,
     "details": "VALIDATION.md"

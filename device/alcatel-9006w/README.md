@@ -1,11 +1,29 @@
-# Alcatel 9006W / Pixi 7: r12 shared build and flash
+# Alcatel 9006W / Pixi 7: r13 shared build and flash
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
 DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is Qualcomm MSM8916.
 
-## r12 correction for the reported black boot
+## r13 USB and clock correction
+
+The user confirmed that r12, with the corrected ARM32 ABI and the recorded
+6.12.121 source revision, still produced no tablet USB interface. The next audit
+found a missing A53 PLL provider used by the APCS mailbox/clock node, malformed
+USB PHY property encoding, and a zero-offset terminator in the PHY driver that
+skipped all captured tuning writes.
+
+r13 builds the PLL provider, encodes the four PHY pairs as exactly eight bytes,
+and patches the PHY loop to use a pair count. The source builder checks the
+actual compiled DT and linked PLL object. The independent USB startup window
+is now 60 seconds, allowing dependent drivers to probe without racing the old
+ten-second deadline. Its elapsed wait is recorded in the RAM boot log.
+
+These are verified source/product corrections. The tablet's boot, display and
+USB operation still require physical testing. The host's indefinite download
+wait is separate from this bounded target-side USB discovery window.
+
+## Runtime ABI retained from r12
 
 The actual r11 kernel disabled Thumb execution although the dashboard entry is
 Thumb-2, and omitted the legacy 32-bit time/futex syscalls called by BusyBox and
@@ -200,17 +218,21 @@ stock system backup. Restoring stock boot alone does not restore Android after
 writing the Diamond apps image.** Preserve the original system image or a
 verified complete stock recovery package before choosing that installation.
 
-Enter EDL with the tablet's working `mixos-target edl` command, or its existing
-hardware EDL method if the shell is unavailable. Connect one tablet, then run:
+Start the write command and wait for `Waiting for ...`, then enter EDL with the tablet's working
+`mixos-target edl` command or its existing hardware method if the shell is
+unavailable. Connect one tablet; the write command waits indefinitely for it.
+The list command only shows devices currently present:
 
 ```sh
 ./flash list alcatel-pixi7
-./flash alcatel-pixi7 apps
-./flash alcatel-pixi7 diamond
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes
 ```
 
-Each write identifies the selected image/device, checks the release and asks for
-the normal `FLASH` confirmation. The tool handles Sahara versus an already
+Run the `diamond` write only after the `apps` write reports verified success. `--yes` skips
+typing `FLASH`; without it, confirmation happens before device waiting. All
+package, board, layout and readback checks remain. Ctrl+C cancels waiting.
+The tool handles Sahara versus an already
 running Firehose session, validates both live GPT copies against the capture,
 writes only the selected named partition and checks the complete written range
 by readback. It takes the image, programmer and geometry from this package.

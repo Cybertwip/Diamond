@@ -510,6 +510,9 @@ func (p *usbTransport) Close() error {
 
 func usbError(operation string, code C.int) error {
 	name := C.GoString(C.libusb_error_name(code))
+	if code == C.LIBUSB_ERROR_NO_DEVICE {
+		return fmt.Errorf("%s: %s: %w", operation, name, ErrDeviceNotFound)
+	}
 	if code == C.LIBUSB_ERROR_ACCESS || code == C.LIBUSB_ERROR_BUSY || code == C.LIBUSB_ERROR_NOT_SUPPORTED {
 		return fmt.Errorf("%s: %s (check USB permissions, close other flash tools; Windows requires a WinUSB/libusbK driver for this interface)", operation, name)
 	}

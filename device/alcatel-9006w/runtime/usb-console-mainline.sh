@@ -9,13 +9,37 @@ SYSFS=${MIXOS_SYSFS_ROOT:-/sys}
 CONFIGFS="$SYSFS/kernel/config"
 GADGET="$CONFIGFS/usb_gadget/diamond-9006w"
 CONSOLE=${MIXOS_USB_CONSOLE_HELPER:-/sbin/mixos-usb-console}
-WAIT_ATTEMPTS=${MIXOS_USB_UDC_WAIT:-10}
+# Deferred suppliers can become available only after the kernel's module
+# fallback timeout. Keep this background supervisor alive beyond that window.
+WAIT_ATTEMPTS=${MIXOS_USB_UDC_WAIT:-60}
+UPTIME_PATH=${MIXOS_USB_UPTIME_PATH:-/proc/uptime}
 mode=serve
 touched=0
 console_pid=
 
 log() { printf '[usb-console-mainline] %s\n' "$*"; }
 fail() { log "$*"; return 1; }
+
+monotonic_seconds() {
+    [ -r "$UPTIME_PATH" ] || return 1
+    IFS=' ' read -r wait_uptime wait_idle <"$UPTIME_PATH" || return 1
+    wait_uptime=${wait_uptime%%.*}
+    case "$wait_uptime" in ''|*[!0-9]*) return 1 ;; esac
+    # /proc/uptime has no leading zeroes. Reject noncanonical test/override
+    # input rather than handing an octal-looking number to shell arithmetic.
+    case "$wait_uptime" in 0?*) return 1 ;; esac
+    printf '%s\n' "$wait_uptime"
+}
+
+wait_duration() {
+    wait_now=$(monotonic_seconds) || wait_now=
+    if [ -n "$wait_started" ] && [ -n "$wait_now" ] &&
+       [ "$wait_now" -ge "$wait_started" ]; then
+        printf '%ss elapsed (%s polling waits)' "$((wait_now - wait_started))" "$attempt"
+    else
+        printf '%s polling waits; elapsed time unavailable' "$attempt"
+    fi
+}
 
 case "${1:-}" in
     '') ;;
@@ -147,14 +171,21 @@ configure() {
         return 1
     fi
     attempt=0
+    wait_started=$(monotonic_seconds) || wait_started=
     while true; do
         select_udc
         selected_status=$?
-        [ "$selected_status" -eq 0 ] && break
+        if [ "$selected_status" -eq 0 ]; then
+            log "Found Qualcomm ChipIdea UDC $SELECTED_UDC after $(wait_duration)."
+            break
+        fi
         [ "$selected_status" -eq 2 ] && return 1
         if [ "$attempt" -ge "$WAIT_ATTEMPTS" ]; then
-            fail 'No Qualcomm ChipIdea UDC was found; inspect the USB controller/PHY kernel drivers and board DT.'
+            fail "No Qualcomm ChipIdea UDC was found after $(wait_duration); inspect the USB controller/PHY kernel drivers and board DT."
             return 1
+        fi
+        if [ "$attempt" -eq 0 ]; then
+            log "Waiting up to ${WAIT_ATTEMPTS}s for the Qualcomm ChipIdea USB controller and its suppliers."
         fi
         attempt=$((attempt + 1))
         "$BUSYBOX" sleep 1

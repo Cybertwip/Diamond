@@ -3,17 +3,16 @@
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r12.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r13.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
-r12 corrects two verified Alcatel ARM32 runtime incompatibilities found after
-the reported black-screen/no-USB boot: Thumb execution was disabled for the
-Thumb dashboard, and the legacy time/futex syscalls used by BusyBox and the Go
-helper were missing. The source profile now enables those interfaces and the
-ARM helper ABI; build, import and packaging checks reject incompatible kernels.
-The new boot/apps pair passed the actual shared build and package checks.
-Physical boot and display success still need testing. See
-[VALIDATION.md](VALIDATION.md) for the evidence and remaining panel uncertainty.
+r13 adds indefinite, cancellable host device waiting and `--yes` to the compact
+flash interface. Confirmation and large-image preparation happen before waiting
+for the short J36 download window. Alcatel retains the r12 ARM32 ABI correction
+and now includes the missing A53 PLL provider, correctly encoded USB PHY tuning,
+a counted PHY initialization loop, and a longer bounded target-side USB startup
+wait. The user's r12 test still had no tablet USB; the new corrections need
+physical testing. See [VALIDATION.md](VALIDATION.md) for the actual evidence.
 
 ```sh
 make kernel-refresh       # fetch the current head of the shared linux-6.12.y branch
@@ -81,16 +80,19 @@ fallback. This does not yet port the J36 browser/media/game runtime to Alcatel.
 Use the unified host tool after building:
 
 ```sh
-./flash j36-ultra apps
-./flash j36-ultra diamond
-./flash alcatel-pixi7 apps
-./flash alcatel-pixi7 diamond
+./flash j36-ultra apps --yes
+./flash j36-ultra diamond --yes
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes
 ```
 
-Run the pair for your board, confirm each write, then manually power the device
-on. `diamond` selects `boot.img`. The tool handles loaders and partition geometry;
-it never automatically resets or reboots. `--dry-run` validates local files
-without USB access. See [FLASHING.md](FLASHING.md).
+Start the command and wait for `Waiting for ...`, then connect the board in
+download mode. It waits until the device can be opened; Ctrl+C cancels the wait.
+`--yes` skips typing `FLASH`.
+Omit it for a confirmation before waiting. Run the pair for your board, then
+manually power it on. `diamond` selects `boot.img`. The tool handles loaders and
+partition geometry and never automatically resets or reboots. `--dry-run`
+validates local files without USB access. See [FLASHING.md](FLASHING.md).
 
 Building never flashes. The new Alcatel mainline port still needs a physical
 boot/display/touch/EDL test. Panel rail handoff and charging policy have explicit
@@ -148,14 +150,16 @@ the game exits.
 
 ## Internal apps installation
 
-For a first installation, flash both `arm/j36-ultra/boot.img` and `arm/j36-ultra/mixos-apps.img`. The dashboard is embedded in the boot ramdisk. For dashboard-only changes, flash just `boot.img`. The installed apps must support the same runtime layout and kernel modules. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. With the handheld in download mode, run:
+For a first installation, flash both `arm/j36-ultra/boot.img` and `arm/j36-ultra/mixos-apps.img`. The dashboard is embedded in the boot ramdisk. For dashboard-only changes, flash just `boot.img`. The installed apps must support the same runtime layout and kernel modules. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. Start the command, complete its confirmation and wait for `Waiting for ...`, then connect the handheld in download mode:
 
 ```sh
 ./flash j36-ultra apps
 ```
 
-The tool validates the package and live partition layout, confirms the write,
-and handles the payload and interrupted ranges internally. It does not reboot.
+The tool validates the package and asks for confirmation before waiting. Once
+connected, it checks the live apps partition layout and handles the payload.
+An interrupted write stops; rerunning the same command compares existing ranges
+and writes the remaining differences. It does not reboot.
 The apps image fits within the unchanged stock slot; its length follows the
 staged content. The matching boot firmware loads apps from eMMC even with the card removed. An ext4 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
 
@@ -163,7 +167,8 @@ Linux uses compressed RAM first, then a private swapfile on the verified userdat
 
 ### Flash a dashboard update
 
-With compatible apps installed and the handheld in download mode:
+With compatible apps installed, start this command and complete its confirmation.
+Wait for `Waiting for ...`, then connect the handheld in download mode:
 
 ```sh
 ./flash j36-ultra diamond

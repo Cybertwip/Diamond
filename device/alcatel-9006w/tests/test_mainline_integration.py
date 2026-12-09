@@ -24,7 +24,7 @@ class MainlineIntegrationTests(unittest.TestCase):
         names = ("ARM", "ARM_THUMB", "KUSER_HELPERS", "COMPAT_32BIT_TIME",
                  "BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "TMPFS", "BINFMT_ELF",
                  "USB_GADGET", "USB_CONFIGFS", "USB_CONFIGFS_ACM", "USB_CHIPIDEA",
-                 "USB_CHIPIDEA_UDC", "DRM_MSM", "QCOM_Q6V5_MSS")
+                 "USB_CHIPIDEA_UDC", "QCOM_A53PLL", "DRM_MSM", "QCOM_Q6V5_MSS")
         self.values = {"CONFIG_" + name: "y" for name in names}
         self.config.write_text("".join(f"{key}={value}\n" for key, value in self.values.items()))
         self.profile = self.root / "config-report.json"
@@ -75,6 +75,15 @@ class MainlineIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source-built"):
             builder.write_driver_report(self.stage, self.image, "captured-stock", self.config,
                                         mainline_config_report=self.profile)
+
+    def test_receipt_cannot_drop_the_apcs_pll_provider(self):
+        self.evidence["required"].pop("CONFIG_QCOM_A53PLL")
+        self.profile.write_text(json.dumps(self.evidence))
+        self.config.write_text(self.config.read_text().replace(
+            "CONFIG_QCOM_A53PLL=y", "# CONFIG_QCOM_A53PLL is not set"))
+        with self.assertRaisesRegex(ValueError, "CONFIG_QCOM_A53PLL"):
+            self.report()
+        self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_mainline_uart_mapping_preserves_unrelated_boot_arguments(self):
         self.assertEqual(builder.mainline_command_line("console=ttyHSL0,115200,n8 androidboot.hardware=qcom mixos.ui=off"),

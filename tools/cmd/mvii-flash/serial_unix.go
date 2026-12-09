@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,45 @@ import (
 
 type mtkSerialPort struct {
 	file *os.File
+	ctx  context.Context
+}
+
+func (p *mtkSerialPort) setContext(ctx context.Context) { p.ctx = ctx }
+func (p *mtkSerialPort) contextError() error {
+	if p.ctx != nil {
+		return p.ctx.Err()
+	}
+	return nil
+}
+
+// os.File.Read/Write integrate nonblocking descriptors with Go's poller and
+// can wait internally on EAGAIN. Return true from RawConn's callback so these
+// operations remain one syscall and our explicit timeout/context loop owns
+// waiting. RawConn also prevents Close/reuse races on the file descriptor.
+func (p *mtkSerialPort) readNonblock(data []byte) (int, error) {
+	raw, err := p.file.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	var operationError error
+	if err := raw.Read(func(fd uintptr) bool { n, operationError = syscall.Read(int(fd), data); return true }); err != nil {
+		return 0, err
+	}
+	return max(n, 0), operationError
+}
+
+func (p *mtkSerialPort) writeNonblock(data []byte) (int, error) {
+	raw, err := p.file.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	var operationError error
+	if err := raw.Write(func(fd uintptr) bool { n, operationError = syscall.Write(int(fd), data); return true }); err != nil {
+		return 0, err
+	}
+	return max(n, 0), operationError
 }
 
 func openMTKSerialPort(device string, baud int) (*mtkSerialPort, error) {
@@ -60,7 +100,10 @@ func (p *mtkSerialPort) ReadExact(n int, timeout time.Duration) ([]byte, error) 
 	read := 0
 	deadline := time.Now().Add(timeout)
 	for read < n {
-		count, err := p.file.Read(buf[read:])
+		if err := p.contextError(); err != nil {
+			return nil, err
+		}
+		count, err := p.readNonblock(buf[read:])
 		if count > 0 {
 			read += count
 			continue
@@ -90,7 +133,10 @@ func (p *mtkSerialPort) ReadExact(n int, timeout time.Duration) ([]byte, error) 
 func (p *mtkSerialPort) WriteAll(data []byte, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for len(data) > 0 {
-		count, err := p.file.Write(data)
+		if err := p.contextError(); err != nil {
+			return err
+		}
+		count, err := p.writeNonblock(data)
 		if count > 0 {
 			data = data[count:]
 			continue
@@ -118,7 +164,10 @@ func (p *mtkSerialPort) DiscardInput(timeout time.Duration) error {
 		// Fast non-blocking drain of any immediately available bytes.
 		buf := make([]byte, 512)
 		for {
-			_, err := p.file.Read(buf)
+			if err := p.contextError(); err != nil {
+				return err
+			}
+			_, err := p.readNonblock(buf)
 			if err != nil {
 				if isWouldBlock(err) || errors.Is(err, io.EOF) {
 					return nil
@@ -131,7 +180,10 @@ func (p *mtkSerialPort) DiscardInput(timeout time.Duration) error {
 	buf := make([]byte, 512)
 	quiet := 0
 	for time.Now().Before(deadline) {
-		_, err := p.file.Read(buf)
+		if err := p.contextError(); err != nil {
+			return err
+		}
+		_, err := p.readNonblock(buf)
 		if err != nil {
 			if isWouldBlock(err) || errors.Is(err, io.EOF) {
 				quiet++

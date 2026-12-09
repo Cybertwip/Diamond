@@ -3,9 +3,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"time"
 )
+
+func openBoardMTKUSBPort(context.Context, boardMTKDevice) (mtkPort, bool, error) {
+	return nil, false, nil
+}
 
 func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
 	return nil, false, nil

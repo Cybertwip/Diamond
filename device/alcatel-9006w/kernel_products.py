@@ -12,13 +12,16 @@ SCHEMA = "diamond.alcatel9006w.kernel-build.v1"
 # These requirements belong to the packaged runtime, not to an optional build
 # receipt. The ARM32 BusyBox and Go helper use the legacy time32/futex ABI, and
 # the dashboard contains Thumb code. Keep the ARM helper-page ABI available for
-# compatible ARM libraries too. Importing an older product must recheck these.
+# compatible ARM libraries too. APCS also needs its declared A53 PLL supplier;
+# omitting it delays the RPM mailbox dependency chain and prevents the APCS
+# clock from binding. Importing an older product must recheck these requirements.
 MAINLINE_RUNTIME_REQUIRED = (
     "CONFIG_ARM", "CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS",
     "CONFIG_COMPAT_32BIT_TIME", "CONFIG_BLK_DEV_INITRD", "CONFIG_RD_GZIP",
     "CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_BINFMT_ELF",
     "CONFIG_USB_GADGET", "CONFIG_USB_CONFIGFS", "CONFIG_USB_CONFIGFS_ACM",
     "CONFIG_USB_CHIPIDEA", "CONFIG_USB_CHIPIDEA_UDC",
+    "CONFIG_QCOM_A53PLL",
 )
 
 
