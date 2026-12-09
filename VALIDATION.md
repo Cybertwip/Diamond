@@ -1,3 +1,154 @@
+# Diamond r20 framebuffer and USB connection validation
+
+The cumulative source deliverable is `Diamond_Dual_Board_r20.zip`. Use the
+numbered commands in [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md). The attached
+r19 capture now confirms visible framebuffer console output and records the
+dashboard's next failure: `no fb0 device node`. r20 supplies the missing kernel
+interface, gives the dashboard ownership of the text console's graphics mode,
+and connects the USB controller to the PMIC cable detector already used by its
+PHY. Physical r20 dashboard rendering and USB enumeration remain untested.
+
+## What the latest capture establishes
+
+`evidence(8).zip` has SHA-256
+`a067d74e68db72cdc48587086c5427927b54f07263564b6497a7cef2348f17d4`.
+ZIP CRCs, member lengths/hashes, Android image checksum and both GPT copies
+were checked. Offline BOOT-tail decoding reproduces the attached console text.
+The original GPT and aboot bytes are unchanged. These were local file checks;
+no tablet or other physical device was accessed.
+
+The full BOOT partition SHA-256 is
+`def2995ee2c141a54c46e0eb7e12b6914d2b680349e2cb3a6e23924b37b95058`.
+Its installed image and logger activation IDs both equal
+`43c971d5eaa645058dfcd427013cdddc`. The console contains 72,426 decoded source
+bytes. Its record format is structurally checked but has no payload checksum
+or atomic-write guarantee. The ID identifies a build, not a unique power-on;
+freshness remains `matching-image-unknown-boot-attempt`.
+
+The log records successful MSM DRM initialization, framebuffer-console
+registration, HX8279A panel probe, eMMC access and verified apps activation.
+The r19 ARM32 display-domain handoff no longer returns the preceding KMS
+`EBUSY`. The user's visible panel/text observation independently agrees with
+that progress. All three saved userspace checkpoints work and show the same
+missing-node dashboard failure, including the checkpoint after 66 seconds.
+This establishes a userspace framebuffer-interface problem rather than a short
+registration delay. The sanitized record is
+[r19-hardware-log-analysis.json](device/alcatel-9006w/mainline/r19-hardware-log-analysis.json).
+
+## Framebuffer interface and graphics ownership
+
+The configuration extracted from the actual uploaded kernel has framebuffer
+console, DRM fbdev emulation, `CONFIG_FB_CORE` and devtmpfs enabled, but
+`CONFIG_FB_DEVICE` disabled. In this exact Linux source, that option controls
+the userspace character driver and framebuffer device registration independently
+of fbcon. Kernel console text can therefore work while `/dev/fb0` cannot exist
+as a usable framebuffer interface. Fabricating a node would not supply the
+missing driver operations.
+
+r20 explicitly requests `CONFIG_FB_DEVICE=y` in the board's allnoconfig
+profile. Both the source builder and product importer require the resolved
+framebuffer options. The build also verifies hashed ARM `fb_chrdev.o` and
+`fbsysfs.o` products and their specific final-linked `fb_register_chrdev` and
+`fb_device_create` functions. The real uploaded configuration is rejected by
+the new gate; changing only its missing option passes that capability check.
+See [framebuffer-device-evidence.json](device/alcatel-9006w/mainline/framebuffer-device-evidence.json).
+
+The dashboard now opens and retains `/dev/tty0` with `O_NOCTTY`, verifies its
+character-device type, and changes text mode to graphics mode before unblanking
+and presenting the framebuffer. It restores only a transition it owns, on
+ordinary return/error paths, including unblank failure. Existing graphics mode
+is left alone. Absent/unsupported VT interfaces preserve stock-kernel no-VT
+compatibility. Printk and persistent logging continue independently.
+
+The release uses `panic=abort`; default signal termination, fatal signals and
+SIGKILL do not guarantee Rust cleanup or VT restoration. This is not a crash
+recovery protocol. Tests inject device/ioctl operations and never modify the
+host console. Two independent read-only reviews found no blocking ownership,
+ioctl ABI or cleanup-order defect.
+
+The exact MSM fbdev implementation already supplies GEM/PRIME mmap and DRM
+blank/pan operations. The logged virtual-address warning is a separate sysmem
+drawing-helper warning; it does not prove userspace mmap failure. No speculative
+mmap or panel-sequence correction was added.
+
+## USB VBUS connection and saved diagnostics
+
+At all three captured checkpoints, configfs binds `ci_hdrc.0`, ttyGS0 exists,
+and the PMIC extcon reports `USB=1`, while the UDC remains `not attached` with
+unknown speed. The uploaded DT connects that PMIC supplier to the PHY only.
+ChipIdea reads its own VBUS extcon from the controller node; the PHY property
+does not provide this controller input.
+
+r20 adds `extcon = <&pm8916_usbin>` to `&usb`, following the matching upstream
+MSM8916 peripheral-board arrangement. A compiled-DT gate verifies enabled
+ancestors, peripheral role, the actual connected PHY, the PM8916 SID0 input at
+`0x1300`, and both consumers' resolved provider. It rejects missing, unrelated,
+unresolved, disabled and malformed references. The missing connection and its
+source consumption path are verified; physical enumeration after correction
+and the precise cause of the old unattached state are not proven.
+See [usb-vbus-dt-evidence.json](device/alcatel-9006w/mainline/usb-vbus-dt-evidence.json).
+
+The existing three finite startup snapshots now also record the framebuffer's
+sysfs device number and whether `/dev/fb0` is missing, a character device, a
+symlink or another type. There are still eight bounded records per checkpoint,
+with a 160-byte source limit per record. The helper does not open the framebuffer
+or storage, and remains a background observation path.
+
+## Executed r20 validation
+
+| Check | Result |
+| --- | --- |
+| Production source-kernel builder | ARM32 kernel, DT and driver build passed |
+| Upstream source | Linux 6.12.121, commit `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` |
+| Compiler | Debian GCC 14.2.0, ARM hard-float target |
+| Compiler warning/error lines | 0 |
+| Compiled and linked driver entries | 22, including both framebuffer interface objects |
+| Mainline tests | 103 passed, no skips; includes real kernel and DT products |
+| Kernel-product tests | 18 passed |
+| Mainline integration tests | 21 passed |
+| Runtime packaging tests | 11 passed |
+| Startup snapshot tests | 6 passed |
+| Unique Python tests | 159 passed, no skips |
+| Native framebuffer/VT tests | 13 passed, including eight new guard tests |
+| Actual ARM dashboard | Static ARM EABI5 hard-float release compiled with pinned Rust 1.85.1 |
+| Production boot packer | Source kernel/QCDT, new dashboard and current scripts assembled successfully |
+| Independent BOOT/CPIO inspection | Header checksum, compiled payloads, all current runtime assets and reserved-tail bounds verified |
+
+The validation kernel is 3,822,944 bytes, SHA-256
+`344f98af93d841c4d3b63b5b86ac8805f8a0346448bf9db567277d78ab763092`.
+The QCDT is 53,248 bytes, SHA-256
+`1d03559dc16624458ca9c5b0cb641d04c81466600ca81933b70d97bd62e281c4`.
+The new dashboard is 1,692,116 bytes, SHA-256
+`f9799b8b1c81a40a78dc57a671ec522127cb5d1208d8c8088e1414cc3fa49ef7`.
+All 42 inputs recorded by its production source receipt still match.
+
+The assembled validation BOOT prefix is 6,131,712 bytes, with 59 CPIO members.
+It fits before the reserved 30 MiB boundary, and the uncompressed kernel memory
+span fits before the captured ramdisk address. This assembly uses the newly
+compiled UI with validated captured BusyBox, mixos-target and apps-contract
+inputs. It does not claim a fresh apps filesystem or complete release
+publication. The build's generated logging ID also means another packed BOOT
+can have a different whole-image hash.
+
+Normal builds still acquire the upstream source through the shared J36-derived
+pipeline. No source-kernel snapshot, replacement kernel binary, private capture
+or signing key is bundled. Native macOS/Multipass execution, a complete apps
+release, the separate stock recovery package and physical r20 testing were not
+run here. Use the guide to build and install the matching normal apps/boot pair.
+
+The working J36 sources, flash transports, shared orchestration, stock recovery
+inputs and BOOT-tail geometry are preserved. The mainline secondary-CPU and SCM
+EDL limitations remain separate; r20 does not claim a software EDL round trip
+from normal Diamond. The stock recovery shell remains the established fallback.
+
+## Historical r19 validation
+
+The following section records r19 before the latest hardware capture. Its
+hardware-pending statements describe that earlier delivery; the confirmed
+panel/fbconsole and saved userspace snapshots above supersede them.
+
+---
+
 # Diamond r19 display and startup-log validation
 
 The cumulative source deliverable is `Diamond_Dual_Board_r19.zip`. Follow

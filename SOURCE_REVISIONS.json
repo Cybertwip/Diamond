@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "r18 hardware logs now confirm mainline init, eMMC, apps mount and saved console. r19 corrects the evidenced ARM32 MDP5 IOMMU ownership conflict and saves bounded userspace USB/dashboard snapshots. Display and mainline USB still need the r19 hardware test. SCM/SMP/EDL remain separate unchanged limitations.",
+  "alcatel_status": "r19 hardware now displays the kernel console and reaches the dashboard, which exits because CONFIG_FB_DEVICE was omitted. r20 enables and link-checks that interface, adds dashboard VT graphics ownership, and connects the USB controller to the PMIC VBUS detector. Source kernel, ARM dashboard and boot assembly pass; physical r20 UI/USB testing remains pending.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -91,9 +91,9 @@
     "host": "macOS",
     "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
-    "fixed_source_hardware_retest": "Actual stock capture and BusyBox USB shell confirmed; mainline r12 through r15 reported black screen/no tablet USB. r15 installed-image evidence was independently validated. r16 hardware result is pending."
+    "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed; r19 mainline panel/fbconsole, apps activation and persistent runtime logs confirmed in evidence(8). r19 dashboard fails with no fb0 device node; mainline USB remains not attached. r20 hardware test pending."
   },
-  "revision": "diamond-shared-pipeline-r19",
+  "revision": "diamond-shared-pipeline-r20",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -141,7 +141,13 @@
     "r18_internal_emmc_and_apps_mount_confirmed": true,
     "r18_display_kms_failure_errno": -16,
     "r18_tablet_usb_enumeration_observed": false,
-    "r19_hardware_tested": false
+    "r19_hardware_tested": true,
+    "r19_panel_and_fbconsole_confirmed": true,
+    "r19_saved_userspace_snapshots_confirmed": true,
+    "r19_apps_activation_confirmed": true,
+    "r19_dashboard_rendered": false,
+    "r19_tablet_usb_enumeration_observed": false,
+    "r20_hardware_tested": false
   },
   "r8_validation": {
     "full_make_target": "alcatel-pixi7 -j16",
@@ -162,7 +168,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r19.zip",
+    "archive": "Diamond_Dual_Board_r20.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -1556,7 +1562,7 @@
     "details": "VALIDATION.md",
     "evidence": "device/alcatel-9006w/mainline/bootlog-numbering-evidence.json"
   },
-  "hardware_validation_scope": "Current r19 display/USB changes are host-validated only; the uploaded r18 capture confirms kernel/init/eMMC and persistent console on the tablet.",
+  "hardware_validation_scope": "Current r20 hardware untested. Uploaded r19 evidence confirms panel/fbconsole, userspace startup, verified apps activation and persistent snapshots; it records a missing framebuffer device and an unattached USB controller.",
   "r19_validation": {
     "scope": "r19 Alcatel MDP5 ARM32 DMA-domain handoff; bounded userspace startup snapshots; uploaded r18 hardware log analysis",
     "normal_revision": "r19",
@@ -1731,5 +1737,243 @@
     "display_and_usb_operational_claim": false,
     "details": "VALIDATION.md",
     "evidence": "device/alcatel-9006w/mainline/drm-dma-domain-evidence.json"
+  },
+  "r20_validation": {
+    "scope": "r20 Alcatel userspace framebuffer interface, dashboard VT graphics ownership, USB controller VBUS supplier and saved runtime observations",
+    "normal_revision": "r20",
+    "kernel_profile_build": "passed; production device/alcatel-9006w/mainline/build.py used by shared source-build pipeline",
+    "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_source_version": "6.12.121",
+    "kernel_source_branch": "linux-6.12.y",
+    "kernel_release": "6.12.121-diamond-pixi7-dirty",
+    "kernel": {
+      "bytes": 3822944,
+      "path": "zImage",
+      "sha256": "344f98af93d841c4d3b63b5b86ac8805f8a0346448bf9db567277d78ab763092"
+    },
+    "dt_image": {
+      "bytes": 53248,
+      "path": "dt.img",
+      "sha256": "1d03559dc16624458ca9c5b0cb641d04c81466600ca81933b70d97bd62e281c4"
+    },
+    "kernel_memory": {
+      "end_symbol": 3233549280,
+      "memory_size_bytes": 12291040,
+      "physical_end": 2159807456,
+      "physical_start": 2147516416,
+      "ramdisk_address": 2164260864,
+      "source": "vmlinux-symbols",
+      "text_symbol": 3221258240
+    },
+    "toolchain": {
+      "compiler_version": "arm-linux-gnueabihf-gcc-14 (Debian 14.2.0-19) 14.2.0",
+      "gcc_sha256": "c502a6d1d3e6105b02d1737dca36d4194984934fef5a19d298e1e06aee5da5a8",
+      "target": "arm-linux-gnueabihf"
+    },
+    "kernel_build_warning_or_error_lines": 0,
+    "compiled_linked_driver_objects": 22,
+    "framebuffer_device": {
+      "linked_device_functions": {
+        "fb_device_create": 3223716744,
+        "fb_register_chrdev": 3223714524
+      },
+      "required_options": {
+        "CONFIG_DRM_FBDEV_EMULATION": "y",
+        "CONFIG_FB_CORE": "y",
+        "CONFIG_FB_DEVICE": "y"
+      }
+    },
+    "usb_vbus": {
+      "controller_and_phy_share_vbus": true,
+      "controller_mode": "peripheral",
+      "controller_node": "/soc@0/usb@78d9000",
+      "extcon_phandle": 144,
+      "hardware_enumeration_verified": false,
+      "phy_node": "/soc@0/usb@78d9000/ulpi/phy",
+      "provider_compatible": "qcom,pm8941-misc",
+      "provider_enabled": true,
+      "provider_node": "/soc@0/spmi@200f000/pmic@0/usb-detect@1300",
+      "provider_reg": 4864
+    },
+    "kernel_products_import": "passed",
+    "python": {
+      "total_unique_tests": 159,
+      "suites": {
+        "mainline": {
+          "passed": 103,
+          "skips": 0,
+          "includes_actual_kernel_and_dtb": true
+        },
+        "test_kernel_products": {
+          "passed": 18,
+          "skips": 0
+        },
+        "test_mainline_integration": {
+          "passed": 21,
+          "skips": 0
+        },
+        "test_runtime_packaging": {
+          "passed": 11,
+          "skips": 0
+        },
+        "test_startup_log": {
+          "passed": 6,
+          "skips": 0
+        }
+      }
+    },
+    "framebuffer_native_tests": {
+      "passed": 13,
+      "failed": 0,
+      "new_guard_tests": 8,
+      "scope": "Actual production framebuffer/VT module; injected device/ioctl operations; no host VT opened"
+    },
+    "vt_guard": {
+      "ownership": "Only its own KD_TEXT to KD_GRAPHICS transition; retained tty0 descriptor",
+      "ordering": "Takeover, then unblank, then presentation",
+      "ordinary_and_error_cleanup": true,
+      "fatal_signal_or_panic_abort_restoration_guaranteed": false,
+      "independent_reviews": "Two read-only reviews; no blocking defect found"
+    },
+    "startup_snapshots": {
+      "helper_sha256": "2e384c6949a0c26c19e44e0d626b630438d57ab2240f6a44304f89a48765bc3e",
+      "source_bytes_per_record_limit": 160,
+      "checkpoints": 3,
+      "records_per_checkpoint": 8,
+      "scheduled_seconds": [
+        2,
+        10,
+        65
+      ],
+      "new_fields": [
+        "fb0.dev",
+        "fb0.node"
+      ],
+      "scope": "Read-only bounded runtime observation; no framebuffer or storage open"
+    },
+    "runtime_assembly": {
+      "schema": "diamond.r20.assembly-validation.v1",
+      "kernel_product_import": "passed",
+      "compiled_driver_entries": 22,
+      "boot": {
+        "bytes": 6131712,
+        "sha256": "a03c7246d15e3b00d69ae87fd53c255104eb5efd4ba4014e989b3c44e67140b0",
+        "android_header_checksum": "verified",
+        "kernel_and_qcdt_match_compiled_products": true,
+        "image_before_reserved_log_tail": true
+      },
+      "initramfs": {
+        "bytes": 2252485,
+        "sha256": "46db35dc5214d795c3a3807caad33a2aee85688066225b426ab03914bfc6957d",
+        "members": 59,
+        "current_scripts_and_new_dashboard_byte_match": true,
+        "new_dashboard_differs_from_r19_capture": true,
+        "usb_stack": "configfs",
+        "existing_apps_contract_reused": true
+      },
+      "dashboard": {
+        "target": "armv7-unknown-linux-musleabihf",
+        "feature": "alcatel-9006w",
+        "profile": "release",
+        "toolchain": {
+          "cargo": "cargo 1.85.1 (d73d2caf9 2024-12-31)",
+          "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)"
+        },
+        "sha256": "f9799b8b1c81a40a78dc57a671ec522127cb5d1208d8c8088e1414cc3fa49ef7",
+        "size_bytes": 1692116,
+        "static_elf": {
+          "class": "ELF32",
+          "machine": "ARM",
+          "abi": "EABI5 hard-float",
+          "type": "EXEC",
+          "static": true
+        },
+        "source_sha256": "adb2fb6ce350932263aba430554fe2aef94e2d28397a8a0215f64d5cace15eb8"
+      },
+      "dashboard_source_inputs_verified": 42,
+      "runtime_input_scope": "New source-built ARM dashboard; verified captured static BusyBox/mixos-target and apps contract; newly packaged current scripts. No fresh apps filesystem or complete release publication.",
+      "hardware_execution": false,
+      "device_access": false,
+      "stock_recovery_package_rebuilt": false,
+      "protected_original_stock_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90"
+    },
+    "unchanged_from_r19": {
+      "j36_or_MVII": {
+        "files": 232,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "f66aebde49b11d3d4982b556e8193b1e3901970f128f93b6d7878c1c3484e552"
+      },
+      "qdl_directories": {
+        "files": 20,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "6cf3d088b8e313fbfb87db753c5f9bd04d3d078d5198b8c6e8165afa9e688ad5"
+      },
+      "alcatel_target_tools_production_go": {
+        "files": 9,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "c2d483a67af023cf6484987a788e306794e5a82abe571f1359f0ca7c78a0b2ef"
+      },
+      "shared_orchestration": {
+        "files": 11,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "dd384b6ae1d78659debf76a3df5cb196c08d9b33e772e3cb2c3610be0f8ebb69"
+      },
+      "flash_entry_and_implementation": {
+        "files": 31,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "59235757de4b4d56fb43356896ea49790ecdf2e0708b0c39bbd3ba285554cefc"
+      },
+      "host_tools_production": {
+        "files": 56,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "005aa29eafe39e15cbe4e556c304a51365f84f248ce66dbaa907d98b3c3dc5e9"
+      }
+    },
+    "unchanged_group_scope": {
+      "j36_or_MVII": "Every r19 file path containing j36 (case-insensitive), plus MVII/. Includes documents, tests and payloads.",
+      "qdl_directories": "Every r19 file path with a qdl directory component; includes tests.",
+      "alcatel_target_tools_production_go": "All non-_test.go Go files below device/alcatel-9006w/target-tools/.",
+      "shared_orchestration": "Production device/common/** excluding documents, tests and caches, plus Makefile and all five root build shell scripts.",
+      "flash_entry_and_implementation": "Root flash launcher and production tools/cmd/mvii-flash/**. r19 has no tools/cmd/flash directory.",
+      "host_tools_production": "All production tools/**, including shared transports, qdlcli, Go dependency files, driver rule and MVII payload. Documents, tests and generated caches excluded here.",
+      "comparison": "SHA-256, file size, file type and Unix mode; protected group inventories overlap, so union count is reported separately.",
+      "new_generated_outputs": "Ignored only for new-file reporting; no files deleted. All r19 files were checked for presence without exclusions."
+    },
+    "protected_union_files": 314,
+    "r19_hardware_evidence": {
+      "archive_sha256": "a067d74e68db72cdc48587086c5427927b54f07263564b6497a7cef2348f17d4",
+      "kernel_init_emmc_apps_activation_confirmed": true,
+      "persistent_console_and_three_snapshots_recovered": true,
+      "logging_id_matches_installed_image": true,
+      "freshness": "matching-image-unknown-boot-attempt",
+      "display_console_visible_user_reported": true,
+      "msm_drm_and_panel_probe_succeeded": true,
+      "dashboard_error": "no fb0 device node",
+      "uploaded_CONFIG_FB_DEVICE": "n",
+      "usb_udc_state": "not attached",
+      "usb_extcon_USB": 1,
+      "usb_controller_extcon_property_missing": true,
+      "hardware_report": "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json"
+    },
+    "normal_boot_prefix_assembled": true,
+    "new_arm_dashboard_compiled": true,
+    "normal_full_apps_and_boot_pipeline_rerun": false,
+    "apps_filesystem_rebuilt": false,
+    "stock_recovery_package_rebuilt_this_revision": false,
+    "scope_limit": "Actual source kernel, DT, linked drivers and new ARM dashboard compiled. Production boot packer assembled a validation image with captured verified BusyBox/mixos-target/apps-contract inputs and current runtime scripts. No complete apps release/publication, native macOS/Multipass or r20 hardware execution was run here.",
+    "actual_device_writes_by_agent": false,
+    "r20_hardware_display_tested": false,
+    "r20_hardware_usb_tested": false,
+    "hardware_logging_observation_revision": "r19",
+    "kernel_source_snapshot_included": false,
+    "prebuilt_kernel_included": false,
+    "scm_smp_edl_changed": false,
+    "display_and_usb_operational_claim": false,
+    "details": "VALIDATION.md",
+    "evidence": [
+      "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json",
+      "device/alcatel-9006w/mainline/framebuffer-device-evidence.json",
+      "device/alcatel-9006w/mainline/usb-vbus-dt-evidence.json"
+    ]
   }
 }

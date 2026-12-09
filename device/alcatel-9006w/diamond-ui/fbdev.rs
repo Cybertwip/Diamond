@@ -2,6 +2,9 @@
 // Qualcomm/Linux fbdev scanout for Diamond's canonical RGB CPU renderer.
 // No physical addresses, display registers, or J36 device APIs are accessed.
 
+#[path = "console.rs"]
+mod console;
+
 use std::{
     ffi::c_void,
     fs::{File, OpenOptions},
@@ -216,6 +219,7 @@ impl Layout {
 pub struct Framebuffer {
     file: File,
     mapped: NonNull<u8>,
+    console: Option<console::GraphicsConsole<console::LinuxConsole>>,
     pub layout: Layout,
     var: VarInfo,
     pub path: &'static str,
@@ -242,20 +246,21 @@ impl Framebuffer {
             return Err(io::Error::last_os_error());
         }
         let layout = Layout::validate(&var, &fix)?;
-        // MSM MDSS may allocate ION backing in mmap even when smem_start is 0.
-        // Only advertised lengths and geometry determine this mapping.
+        // Upstream MSM fbdev maps its GEM backing object through PRIME. The
+        // legacy kernel also provides fb_mmap; neither requires userspace to
+        // interpret smem_start as a physical address.
         let address = unsafe { mmap(std::ptr::null_mut(), layout.mapped_len, 2, 1, file.as_raw_fd(), 0) };
         if address as isize == -1 { return Err(io::Error::last_os_error()); }
         let mapped = match NonNull::new(address.cast()) {
             Some(value) => value,
             None => { unsafe { munmap(address, layout.mapped_len); } return Err(invalid("zero framebuffer mapping")); }
         };
-        let mut framebuffer = Self { file, mapped, layout, var, path,
+        let mut framebuffer = Self { file, mapped, console: None, layout, var, path,
             id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation };
-        framebuffer.unblank()?;
+        framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
         // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
-        // the current scanout; FBIOPAN_DISPLAY in this MDSS driver waits for its
-        // queued display commit to finish.
+        // the current scanout; upstream MSM's fbdev helper performs a DRM
+        // modeset commit for FBIOPAN_DISPLAY.
         framebuffer.var.activate = 0;
         Ok(framebuffer)
     }

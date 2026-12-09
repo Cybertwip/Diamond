@@ -1,0 +1,169 @@
+{
+  "schema": "diamond.alcatel9006w.usb-vbus-dt-evidence.v1",
+  "board": "Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916",
+  "captured_inputs": {
+    "archive_filename": "evidence(8).zip",
+    "archive_sha256": "a067d74e68db72cdc48587086c5427927b54f07263564b6497a7cef2348f17d4",
+    "boot_partition_sha256": "def2995ee2c141a54c46e0eb7e12b6914d2b680349e2cb3a6e23924b37b95058",
+    "qcdt_sha256": "97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2",
+    "selected_dtb_sha256": "82b644e3330492626794c85c51d42267da398f19bba3277ec7ab39fca56b1e93",
+    "saved_console_sha256": "d2c4ebc3034de5b51bd90cabf2e5169ea5ddbde84962bfd6344df1e8ca19d597",
+    "image_and_activation_id": "43c971d5eaa645058dfcd427013cdddc",
+    "freshness": "matching-image-unknown-boot-attempt",
+    "integrity": "structure-only-no-checksum",
+    "selected_dtb_bytes": 50550
+  },
+  "observed_device_tree": {
+    "controller": {
+      "path": "/soc@0/usb@78d9000",
+      "compatible": "qcom,ci-hdrc",
+      "status": "okay",
+      "dr_mode": "peripheral",
+      "extcon": null
+    },
+    "phy": {
+      "path": "/soc@0/usb@78d9000/ulpi/phy",
+      "compatible": "qcom,usb-hs-phy-msm8916",
+      "extcon_phandle": 145
+    },
+    "provider": {
+      "path": "/soc@0/spmi@200f000/pmic@0/usb-detect@1300",
+      "compatible": "qcom,pm8941-misc",
+      "status": "okay",
+      "reg": 4864,
+      "interrupt_name": "usb_vbus",
+      "phandle": 145
+    }
+  },
+  "observed_checkpoints": [
+    {
+      "udc_snapshot_seconds": 2.613971,
+      "extcon_snapshot_seconds": 2.649836,
+      "binding_snapshot_seconds": 2.68374,
+      "UDC": "ci_hdrc.0",
+      "UDC_state": "not attached",
+      "speed": "UNKNOWN",
+      "EXTCON_USB": 1,
+      "EXTCON_USB_HOST": 0,
+      "configfs_UDC": "ci_hdrc.0",
+      "ttyGS0_dev": "249:0"
+    },
+    {
+      "udc_snapshot_seconds": 10.927011,
+      "extcon_snapshot_seconds": 10.964147,
+      "binding_snapshot_seconds": 10.999672,
+      "UDC": "ci_hdrc.0",
+      "UDC_state": "not attached",
+      "speed": "UNKNOWN",
+      "EXTCON_USB": 1,
+      "EXTCON_USB_HOST": 0,
+      "configfs_UDC": "ci_hdrc.0",
+      "ttyGS0_dev": "249:0"
+    },
+    {
+      "udc_snapshot_seconds": 66.25435,
+      "extcon_snapshot_seconds": 66.292538,
+      "UDC": "ci_hdrc.0",
+      "UDC_state": "not attached",
+      "speed": "UNKNOWN",
+      "EXTCON_USB": 1,
+      "EXTCON_USB_HOST": 0,
+      "configfs_UDC": "ci_hdrc.0",
+      "ttyGS0_dev": "249:0"
+    }
+  ],
+  "source_revision": {
+    "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "version": "6.12.121",
+    "files": [
+      {
+        "path": "drivers/usb/chipidea/core.c",
+        "sha256": "6cd912c40a3ce0471ddbb108e888f85143867d69fb184424dd0697dc42d5ab84",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/usb/chipidea/core.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/usb/chipidea/otg.c",
+        "sha256": "4148893ae334571ea28c70097a944a169fccae076a831101fa821e850a67689c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/usb/chipidea/otg.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/usb/chipidea/ci_hdrc_msm.c",
+        "sha256": "4790ce06cad8fcff1c97a966b7867d572b8d67209c9e0bd9c94aa2b247e66fa1",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/usb/chipidea/ci_hdrc_msm.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/extcon/extcon-qcom-spmi-misc.c",
+        "sha256": "4a62b733a08852fd7ad31e82068b93363e1ec4cb87394c3ecdd1319e77b81cf9",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/extcon/extcon-qcom-spmi-misc.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "arch/arm64/boot/dts/qcom/msm8916.dtsi",
+        "sha256": "a6cb9bbc018db35490a997bc7c67fff4c59cbc8998af3e3b33d8d8712a2daa6c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916.dtsi?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "arch/arm64/boot/dts/qcom/pm8916.dtsi",
+        "sha256": "4a0cc87da0e23df008c342bba71dec23fd67f38b26762ddb2d2f058284d11850",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/pm8916.dtsi?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "arch/arm64/boot/dts/qcom/msm8916-lg-c50.dts",
+        "sha256": "00dd71df0add4e6361c42742fc9e0bf73530d59a665985f9e9016e6d252e305f",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916-lg-c50.dts?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "arch/arm64/boot/dts/qcom/msm8916-samsung-gt5-common.dtsi",
+        "sha256": "18a16eb72bdd2c02793b89e91fe01ec6b98bcca9df3b4e1d0249fee8cbd1d790",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916-samsung-gt5-common.dtsi?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      }
+    ]
+  },
+  "verified_source_gap": {
+    "controller_consumer": "ci_get_platdata in chipidea/core.c reads extcon phandle 0 from the controller DT node, initializes vbus_extcon from EXTCON_USB state and registers a VBUS notifier. The PHY node reference does not supply this controller property.",
+    "session_valid_routing": "ci_hdrc_msm_notify_event enables the existing PHY/controller session-valid overrides only when the controller has a VBUS extcon device or a role switch.",
+    "session_valid_read": "chipidea/otg.c hw_read_otgsc uses the connected extcon state to supply OTGSC_BSV when a VBUS extcon exists.",
+    "upstream_board_examples": "The MSM8916 LG C50 and Samsung GT5 common DTS both connect the controller and ULPI PHY to pm8916_usbin in peripheral mode.",
+    "hardware_causality_proven": false
+  },
+  "implemented_correction": {
+    "board_property": "Add extcon = <&pm8916_usbin> to the existing &usb node.",
+    "unchanged": "Peripheral mode, PHY reference, captured PHY tuning bytes, clock/reset configuration, USB driver source and gadget role are retained.",
+    "compiled_dt_gate": "validate_usb_vbus_dtb checks enabled controller/PHY/provider ancestry, actual controller-to-PHY connection, PM8916 SID0 USB input identity at 0x1300, and matching single phandles from both consumers.",
+    "report": "dt-report.json usb_vbus records resolved paths/phandle and hardware_enumeration_verified=false."
+  },
+  "validation": {
+    "uploaded_dt_rejected": "compiled USB VBUS property must contain one valid phandle: extcon",
+    "compiled_fixture_tests": "All 9 tests passed: 8 native-dtc fixture tests and the actual production board DT. Cases include the production overlay and absent, unrelated, unresolved, disabled and malformed references.",
+    "test_file": "mainline/test_usb_vbus.py",
+    "actual_dtb_command": "ALCATEL_TEST_DTC=/path/to/dtc ALCATEL_TEST_MAINLINE_DTB=/path/to/board.dtb python3 device/alcatel-9006w/mainline/test_usb_vbus.py -v"
+  },
+  "limits": [
+    "The absent controller property and upstream consumption path are verified; USB enumeration after this change has not been observed on hardware.",
+    "The supplied checkpoints establish VBUS detection and a bound gadget, not the precise electrical or protocol reason the host sees no tablet.",
+    "An image activation marker identifies a build, not a unique boot attempt. The saved pstore/zone payload has no checksum."
+  ],
+  "production_build_validation": {
+    "source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "dt_image": {
+      "bytes": 53248,
+      "path": "dt.img",
+      "sha256": "1d03559dc16624458ca9c5b0cb641d04c81466600ca81933b70d97bd62e281c4"
+    },
+    "board_dtb_sha256": "84ab111aa4de75f59516d752e44741d2848687f04dcc5bec58d6efe6e8b014de",
+    "dt_report_sha256": "bc9aef5800b3044401ba3253ef120c3ffa8f1e688f4118b4767de766df2e5ebf",
+    "usb_vbus": {
+      "controller_and_phy_share_vbus": true,
+      "controller_mode": "peripheral",
+      "controller_node": "/soc@0/usb@78d9000",
+      "extcon_phandle": 144,
+      "hardware_enumeration_verified": false,
+      "phy_node": "/soc@0/usb@78d9000/ulpi/phy",
+      "provider_compatible": "qcom,pm8941-misc",
+      "provider_enabled": true,
+      "provider_node": "/soc@0/spmi@200f000/pmic@0/usb-detect@1300",
+      "provider_reg": 4864
+    },
+    "actual_compiled_dtb_test": "passed",
+    "hardware_enumeration_verified": false
+  }
+}

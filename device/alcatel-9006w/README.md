@@ -1,4 +1,4 @@
-# Alcatel OneTouch Pixi 7 4G / 9006W: r19 display bring-up and recovery
+# Alcatel OneTouch Pixi 7 4G / 9006W: r20 dashboard, USB and recovery
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
@@ -6,20 +6,55 @@ DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is the Alcatel
 OneTouch Pixi 7 4G, model 9006W, with Qualcomm MSM8916 (observed SoC ID 206).
 
-## r19: recorded KMS failure and persistent startup snapshots
+## r20: userspace framebuffer interface and USB controller cable state
+
+The r19 hardware capture confirms DRM initialization, the HX8279A panel and
+kernel framebuffer console, persistent logs and verified apps activation. The
+user reports display output. Diamond's saved log nevertheless repeats
+`no fb0 device node`, and no first-frame marker appears. The embedded config
+has `CONFIG_FB_DEVICE` unset, so the in-kernel console works without the
+userspace framebuffer character interface that Diamond needs.
+
+r20 explicitly enables `CONFIG_FB_DEVICE=y`, validates the resolved config and
+requires the compiled `fb_chrdev.o` / `fbsysfs.o` functions `fb_register_chrdev`
+and `fb_device_create` in the linked kernel. The Alcatel dashboard takes the
+foreground VT into graphics mode before framebuffer unblanking. It restores
+the earlier text mode on ordinary exits and returned errors; aborts, fatal
+signals and power loss do not have that guarantee. A missing/unsupported VT
+on the known stock kernel is accepted. J36's rendering path is unchanged.
+
+The r19 USB snapshots show `configfs.UDC=ci_hdrc.0` and VBUS present, but the
+UDC remains `not attached`. The controller now receives the same
+`extcon = <&pm8916_usbin>` property already present on the PHY. The compiled DT
+checks that both use the observed PM8916 provider. Host enumeration is still
+a hardware test. The saved binding snapshot now includes `fb0.dev` and
+`fb0.node` so a future capture can distinguish kernel registration from
+runtime node creation.
+
+Expected r20 startup is kernel text followed by Diamond once its runtime
+succeeds. r20 has not yet been tested on the tablet. Follow the numbered
+[current guide](../../ALCATEL_EMMC_LOGS.md), using the cumulative
+`Diamond_Dual_Board_r20.zip`, and collect the saved evidence after about two
+minutes if either the dashboard or USB fails. The
+[r19 evidence report](mainline/r19-hardware-log-analysis.json) records the
+actual observations; [VALIDATION.md](../../VALIDATION.md) records the checks
+performed on the update.
+
+## Retained r19 display handoff and startup snapshots
 
 The uploaded r18 log proves mainline reaches `/init`, detects eMMC, registers
 the persistent console and mounts the apps filesystem. DRM/KMS initialization
 has a recorded `-16` failure in the same trace. The ARM32 DMA mapping already owns MDP5's
 IOMMU group before MSM attaches its private display domain. r19 adds a checked
-handoff for the known board/controller and validates failure cleanup. Physical
-display output after this correction still needs a tablet test.
+handoff for the known board/controller and validates failure cleanup. The
+later r19 capture records that handoff, successful DRM initialization and
+framebuffer/panel registration; the user reports display output.
 
 The kernel successfully probes USB's PHY, controller and gadget. Three finite
 userspace snapshots now save UDC, VBUS, gadget binding and RAM-log fragments to
-the persistent console so a later EDL capture can explain the missing host
-interface. See the numbered [current guide](../../ALCATEL_EMMC_LOGS.md) and
-[hardware evidence report](mainline/r18-hardware-log-analysis.json).
+the persistent console. Those snapshots recovered the separate
+framebuffer-device and USB-attachment failures above. See the
+[earlier hardware evidence report](mainline/r18-hardware-log-analysis.json).
 
 ## r17: persistent eMMC console and recovery
 
@@ -38,8 +73,9 @@ the verified disk/BOOT nodes read-only. `mixos-target edl` remains available.
 The EDL collector now decodes saved logs automatically from its existing full
 BOOT read. Logs require working eMMC and a completed flush; there is no claim
 of panic-safe or pre-storage persistence. Mainline execution and physical log
-recovery are now confirmed by the r18 capture; display and USB operation remain
-the active bring-up work.
+recovery are confirmed by the r18 capture. The r19 capture adds display
+initialization and saved runtime evidence; dashboard and host USB operation
+remain the active bring-up work.
 
 ## Retained r16 idle policy and historical RAM reader
 
@@ -47,7 +83,7 @@ The user confirmed r15 still produces a black screen and no tablet USB. The
 actual installed image has its intended panel fix, QCDT and BusyBox runtime.
 The OEM normal boot handoff and early memory ranges show no demonstrated image
 layout defect. At that revision no live kernel trace identified the failing
-stage; the newer r18 evidence above supersedes that limit.
+stage; the newer r18/r19 evidence above supersedes that limit.
 
 The captured stock `lpm_levels.sleep_disabled=1` forces WFI-only idle. Mainline
 has no handler for that parameter but can discover standalone power collapse
@@ -81,9 +117,10 @@ until the panel preparation path takes control.
 
 The stock continuous-splash/LP11 conditions can skip part of the original
 takeover path. Therefore the missing implementation is established, but it is
-not proof of the observed first-boot failure or absent USB. Live panel selection
-and physical startup remain to be tested. The known-working BusyBox is retained.
-The four-step [Alcatel update guide](../../ALCATEL_UPDATE.md) includes the exact
+not proof of the observed first-boot failure or absent USB. The later r19 capture
+confirms the HX8279A path initializes, and the user reports display output.
+The known-working BusyBox is retained. The numbered
+[Alcatel update guide](../../ALCATEL_UPDATE.md) includes the exact
 build/flash commands and a read-only `collect-boot-evidence.py` command to
 capture the installed boot image and OEM aboot if display and USB remain absent.
 
@@ -92,7 +129,7 @@ capture the installed boot image and OEM aboot if display and USB remain absent.
 The earlier stock-kernel BusyBox diagnostic image booted and exposed a working
 USB shell. The user reports that the new r13 mainline build still leaves the
 backlight on, the screen black and no tablet USB interface. The working BusyBox
-binary is retained; the current failure has not been traced to BusyBox.
+binary is retained; that failure was not traced to BusyBox.
 
 The actual captured stock kernel has both `CONFIG_SERIAL_MSM` and
 `CONFIG_SERIAL_MSM_HSL` disabled. The new port had activated an upstream UART
@@ -140,11 +177,11 @@ not aliases of `sys_ni_syscall`. Import and boot packaging enforce the runtime
 configuration independently of a product manifest's declared requirements.
 
 The corrected kernel and matching boot/apps pair were built through the normal
-shared pipeline. Rebuild and install both images from the same package. This
-removes verified software blockers; it does not establish that the tablet now
-boots, that the USB console starts, or that the panel rails and live panel
-variant are correct. [The validation record](../../VALIDATION.md) separates the
-observed defects from those remaining hardware questions.
+shared pipeline. These r12 checks removed verified software blockers without
+establishing hardware success at that revision. The later r18/r19 captures
+now confirm kernel/init execution and apps activation. Rebuild and install
+both images from the same package; [the validation record](../../VALIDATION.md)
+separates current source checks from hardware observations.
 
 ## Shared build
 
@@ -252,7 +289,8 @@ is guessed from a failed transfer or a black screen.
 
 The dashboard is the actual shared Diamond Rust renderer/assets built with the
 Alcatel entry feature for static ARMv7 musl. It queries fbdev geometry, stride,
-color layout and evdev ranges at runtime. Mainline PMIC Power/RESIN inputs are
+color layout and evdev ranges at runtime, taking graphics ownership of the
+foreground VT before unblanking. Mainline PMIC Power/RESIN inputs are
 recognized alongside Goodix touch. Brightness uses the unique upstream PWM
 backlight, with the observed legacy LED path retained for diagnostic builds.
 
@@ -295,7 +333,8 @@ reports output. A kernel-only release has no boot/apps images; the preceding
 complete release is retained in `previous-releases/`.
 
 `make alcatel-diagnostic` retains the explicit captured-stock USB diagnostic
-path under `build/reports/arm/alcatel-pixi7/diagnostic/`. The lower-level
+package under `build/package/arm/alcatel-pixi7-diagnostic/` and its reports
+under `build/reports/arm/alcatel-pixi7-diagnostic/`. The lower-level
 `build-alcatel-9006w.sh` still accepts explicit binary/ramdisk inputs; reports
 distinguish those origins from the normal source build. The old `kernel/` and
 `linux/` vendor profiles are historical development references, not normal
@@ -328,9 +367,10 @@ stock system backup. Restoring stock boot alone does not restore Android after
 writing the Diamond apps image.** Preserve the original system image or a
 verified complete stock recovery package before choosing that installation.
 
-Start the write command and wait for `Waiting for ...`, then enter EDL with the tablet's working
-`mixos-target edl` command or its existing hardware method if the shell is
-unavailable. Connect one tablet; the write command waits indefinitely for it.
+Start the write command and wait for `Waiting for ...`, then enter EDL with
+`mixos-target edl` in the working stock-kernel recovery shell or the existing
+hardware method. Mainline SCM EDL is unavailable in the tested firmware.
+Connect one tablet; the write command waits indefinitely for it.
 The list command only shows devices currently present:
 
 ```sh
@@ -346,7 +386,7 @@ The tool handles Sahara versus an already
 running Firehose session, validates both live GPT copies against the capture,
 writes only the selected named partition and checks the complete written range
 by readback. It takes the image, programmer and geometry from this package.
-No programmer, XML, raw offset, reuse or reboot arguments are needed.
+No programmer, XML, raw offset or reuse arguments are needed.
 
 Use `--reboot` on the final write to request normal boot after verification,
 or omit it and turn the tablet off and on manually after both images succeed.
@@ -367,12 +407,13 @@ requires the exact registered ABI before issuing the syscall. The observed
 stock `3.10.49-gae251e7` path remains the narrow legacy exception. Readiness
 proves registration and software dependencies, not a physical EDL roundtrip.
 
-The latest r18 capture confirms kernel, init and eMMC operation. It reports
+The latest r19 capture confirms kernel, init, eMMC, display initialization and
+verified apps activation. It still reports
 `SCM EDLOAD call is unavailable; EDL stays disabled`, so mainline's EDL readiness
 ABI remains unavailable on this tested firmware. Use the working stock-kernel
 recovery shell or hardware EDL method. Secondary-CPU setup also fails early;
-r19 leaves these SCM/SMP paths unchanged while correcting the evidenced KMS
-obstruction and adding userspace startup logs. Charging and BMS drivers compile,
+r20 leaves these SCM/SMP paths unchanged. The new framebuffer and USB changes
+still require a tablet test. Charging and BMS drivers compile,
 but their DT nodes stay disabled pending battery/policy work.
 Goodix VDDIO is unspecified in the captured vendor description. These are
 concrete first-boot limits, not successful hardware claims.

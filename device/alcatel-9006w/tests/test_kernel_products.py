@@ -129,6 +129,36 @@ class KernelProductsTests(unittest.TestCase):
                 modified["kernel"]["path"] = name
                 self.rejected(modified)
 
+    def test_mainline_import_rechecks_framebuffer_device_despite_positive_report(self):
+        self.report["profile"] = "msm8916-mainline"
+        baseline = {key: "y" for key in products.MAINLINE_RUNTIME_REQUIRED}
+        baseline.update({"CONFIG_TOUCHSCREEN_GOODIX": "y", "CONFIG_RMNET_DATA": "m"})
+        # A receipt saying the display is supported cannot supply the missing
+        # /dev/fb0 ABI. Check the hash-bound resolved config, including old
+        # console-only products, rather than trusting the optional report.
+        self.report["config_report"] = self.record("config-report.json", json.dumps({
+            "framebuffer_device": {
+                "required_options": {name: "y" for name in products.MAINLINE_FBDEV_REQUIRED},
+                "linked_device_functions": {"fb_register_chrdev": 0xC0812340,
+                                            "fb_device_create": 0xC0813370},
+            }
+        }).encode())
+        for symbol in products.MAINLINE_FBDEV_REQUIRED:
+            for value in (None, "n", "m"):
+                with self.subTest(symbol=symbol, value=value):
+                    actual = dict(baseline)
+                    if value is None:
+                        actual.pop(symbol)
+                    else:
+                        actual[symbol] = value
+                    data = "".join(f"{key}={setting}\n" for key, setting in actual.items()).encode()
+                    self.report["config"] = self.record("kernel.config", data)
+                    self.rejected(message=symbol)
+        data = "".join(f"{key}={setting}\n" for key, setting in baseline.items()).encode()
+        self.report["config"] = self.record("kernel.config", data)
+        self.write()
+        products.load_products(self.manifest)
+
     def test_old_mainline_receipt_cannot_restore_the_unverified_uart_console(self):
         self.report["profile"] = "msm8916-mainline"
         baseline = {key: "y" for key in products.MAINLINE_RUNTIME_REQUIRED}

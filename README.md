@@ -1,29 +1,37 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
-## Current update: r19 display IOMMU handoff and startup evidence
+## Current update: r20 dashboard framebuffer access and USB cable state
 
-The cumulative archive is `Diamond_Dual_Board_r19.zip`. Follow
+The cumulative archive is `Diamond_Dual_Board_r20.zip`. Follow
 [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
-EDL collection and BusyBox recovery commands. Normal Alcatel builds are r19.
+EDL collection and optional BusyBox recovery commands. Normal Alcatel builds are r20.
 
-The uploaded r18 capture now proves that mainline runs `/init`, initializes
-eMMC, persists its console and mounts the apps filesystem. It also records
-DRM/KMS initialization failing with `-16` (`EBUSY`). r19 fixes the ARM32 DMA
-domain ownership handoff for this board's MDP5 display controller. Bounded
-userspace snapshots add USB binding, cable state and dashboard messages to
-the existing persistent console. The kernel/controller probes alone do not
-prove a working USB connection. Physical display and USB operation after r19
-still need a test on the tablet; J36 behavior is unchanged.
+The uploaded r19 capture and the user's display report establish progress:
+MSM DRM initializes, the panel and kernel framebuffer console work, and the
+matching apps release activates. Diamond itself repeatedly reports `no fb0
+device node`; that kernel omitted `CONFIG_FB_DEVICE`. r20 enables the userspace
+framebuffer interface and validates its linked driver functions. The Alcatel
+dashboard takes the virtual console into graphics mode before unblanking so
+kernel text does not overwrite its rendering.
+
+The same capture shows a bound USB gadget and VBUS present, but the UDC remains
+`not attached`. r20 connects the USB controller to the existing PM8916 extcon
+provider as well as the PHY. Persistent snapshots now also report `fb0.dev`
+and `fb0.node`. These changes have source/build checks; r20 dashboard output
+and host USB enumeration still need a tablet test. J36 behavior is unchanged.
+See the [r19 hardware evidence](device/alcatel-9006w/mainline/r19-hardware-log-analysis.json)
+and [validation record](VALIDATION.md).
 
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r19.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r20.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
-(9006W/MSM8916). The r18 capture confirms kernel boot and persistence while the
-user still reports a black screen and no tablet USB.
+(9006W/MSM8916). The r18 capture confirmed kernel boot and persistence; r19
+additionally confirms display initialization and exposes the dashboard's
+missing framebuffer interface separately from the USB connection problem.
 The logger is compiled and linked in the normal source kernel, replays buffered
 printk messages after storage is available, and writes only a validated 2 MiB
 BOOT tail. Each normal packed image has a distinct activation ID. The EDL
@@ -32,8 +40,10 @@ evidence collector decodes this tail from its existing full BOOT read.
 `make alcatel-diagnostic` creates a separate recovery package around the exact
 original captured kernel and QCDT. `./flash alcatel-pixi7 diagnostic --yes --reboot`
 writes its prefix while preserving the log tail. In the recovered tablet shell,
-`mixos-status` reads saved logs and `mixos-target edl` requests the existing EDL
-restart. The source-built normal target remains the shared upstream pipeline.
+`mixos-status` reads saved logs and `mixos-target edl` requests the existing
+stock-kernel EDL restart. Mainline SCM EDL support is unavailable in the tested
+firmware, so use the stock recovery shell or the working hardware EDL route.
+The source-built normal target remains the shared upstream pipeline.
 
 Read [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the six stages and their
 limits. Storage must initialize and complete a flush; absent records do not
@@ -130,9 +140,10 @@ The tool handles loaders and partition geometry; errors and cancellation do not
 request a reboot. `--dry-run`
 validates local files without USB access. See [FLASHING.md](FLASHING.md).
 
-Building never flashes. The new Alcatel mainline port still needs a physical
-boot/display/touch/EDL test. Panel rail handoff and charging policy have explicit
-limits; a compiled modem transport is not a complete phone service. See the
+Building never flashes. Alcatel's r19 hardware capture confirms kernel boot,
+display initialization, eMMC and verified apps activation; r20's dashboard and
+USB changes remain hardware-untested. Touch, charging and mainline software EDL
+are not established. A compiled modem transport is not a complete phone service. See the
 [board guide](device/alcatel-9006w/README.md),
 [mainline port notes](device/alcatel-9006w/mainline/README.md),
 [telephony boundary](device/alcatel-9006w/TELEPHONY.md), and

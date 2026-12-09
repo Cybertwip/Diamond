@@ -37,6 +37,7 @@ class StartupLogTests(unittest.TestCase):
         self.put("sys/class/extcon/extcon0/state", b"USB=1\nUSB-HOST=0\n")
         self.put("sys/kernel/config/usb_gadget/diamond-9006w/UDC", b"ci_hdrc.0\n")
         self.put("sys/class/tty/ttyGS0/dev", b"245:0\n")
+        self.put("sys/class/graphics/fb0/dev", b"29:0\n")
         for path, driver in (("sys/bus/platform/devices/78d9000.usb", "msm_hsusb"),
                              ("sys/bus/ulpi/devices/ci_hdrc.0.ulpi", "qcom_usb_hs_phy")):
             self.put(path + "/power/runtime_status", b"active\n")
@@ -120,7 +121,8 @@ os.execv(commands[applet], [commands[applet], *args])
         for marker in (b"state=not attached\\x0a", b"configfs.UDC=ci_hdrc.0\\x0a",
                        b"USB=1\\x0aUSB-HOST=0\\x0a", b"ttyGS0.dev=245:0\\x0a",
                        b"controller.driver=msm_hsusb", b"ULPI.driver=qcom_usb_hs_phy",
-                       b"waiting for framebuffer", b"ui-ready=absent"):
+                       b"waiting for framebuffer", b"ui-ready=absent",
+                       b"fb0.dev=29:0\\x0a", b"fb0.node=missing"):
             self.assertIn(marker, data)
         self.assertEqual(data.count(b"last 160B only; earlier bytes omitted"), 9)
         self.assertNotIn(b"DIAMOND_BOOTLOG_ACTIVE", data)

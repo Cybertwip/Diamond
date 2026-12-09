@@ -106,15 +106,26 @@ extcon_snapshot() {
 }
 
 binding_snapshot() {
-    printf 'configfs.UDC='
+    if [ -f "$RUNROOT/mixos-ui-ready" ]; then
+        printf 'ui-ready=present'
+    else
+        printf 'ui-ready=absent'
+    fi
+    printf ' fb0.dev='
+    attribute "$SYSFS/class/graphics/fb0/dev" 16
+    if [ -L "$DEVROOT/fb0" ]; then
+        printf ' fb0.node=symlink'
+    elif [ -c "$DEVROOT/fb0" ]; then
+        printf ' fb0.node=character'
+    elif [ -e "$DEVROOT/fb0" ]; then
+        printf ' fb0.node=other'
+    else
+        printf ' fb0.node=missing'
+    fi
+    printf ' configfs.UDC='
     attribute "$SYSFS/kernel/config/usb_gadget/diamond-9006w/UDC" 32
     printf ' ttyGS0.dev='
     attribute "$SYSFS/class/tty/ttyGS0/dev" 24
-    if [ -f "$RUNROOT/mixos-ui-ready" ]; then
-        printf ' ui-ready=present'
-    else
-        printf ' ui-ready=absent'
-    fi
 }
 
 driver_name() {

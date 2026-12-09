@@ -21,7 +21,7 @@ BOARD = HERE.parent
 sys.path.insert(0, str(BOARD))
 from boot_image import kernel_architecture
 from kernel_config import extract_kernel_config
-from kernel_products import validate_mainline_runtime
+from kernel_products import MAINLINE_FBDEV_REQUIRED, validate_mainline_runtime
 from emmc_bootlog import profile_for_capture, validate_profile
 from gpt import load_capture
 
@@ -52,6 +52,8 @@ DRIVERS = [
     ("MSM8916 CPU PLL", "CONFIG_QCOM_A53PLL", "drivers/clk/qcom/a53-pll.o"),
     ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
     ("ARM32 display IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
+    ("Framebuffer userspace character driver", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fb_chrdev.o"),
+    ("Framebuffer device-node registration", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fbsysfs.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
     ("GT967 touchscreen", "CONFIG_TOUCHSCREEN_GOODIX", "drivers/input/touchscreen/goodix.o"),
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
@@ -71,6 +73,11 @@ DRIVERS = [
     ("9006W bounded persistent console", "CONFIG_DIAMOND_BOOTLOG", "fs/pstore/diamond-bootlog.o"),
 ]
 
+FBDEV_LINK_PROOFS = {
+    "drivers/video/fbdev/core/fb_chrdev.o": "fb_register_chrdev",
+    "drivers/video/fbdev/core/fbsysfs.o": "fb_device_create",
+}
+
 FEATURES = {
     "persistent_console": {"symbols": ["CONFIG_PSTORE", "CONFIG_PSTORE_CONSOLE", "CONFIG_PSTORE_ZONE", "CONFIG_DIAMOND_BOOTLOG"],
                            "note": "Capture-bound BOOT-tail console via upstream pstore/zone; kernel-owned mount and deferred normal-context eMMC writes. Requires a valid matching boot ID, eMMC and worker progress; no panic or earliest-boot guarantee."},
@@ -82,6 +89,8 @@ FEATURES = {
                       "note": "Thumb-2 dashboard and standard ARM helper ABI; legacy ARM time/futex syscalls required by BusyBox and the Go helper. Linked time32 handlers must not resolve to ENOSYS."},
     "display": {"symbols": ["CONFIG_DRM_MSM", "CONFIG_DRM_MSM_MDP5", "CONFIG_DRM_MSM_DSI", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "CONFIG_DRM_FBDEV_EMULATION"],
                 "note": "DRM/KMS with fbdev emulation; captured panel commands and recovered stock power/bias sequence; hardware not tested."},
+    "framebuffer_device": {"symbols": list(MAINLINE_FBDEV_REQUIRED),
+                           "note": "Built-in /dev/fb0 character-driver and device-node registration for the Diamond dashboard. The framebuffer console alone does not provide this userspace interface."},
     "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
               "note": "Upstream GT967 driver and captured GPIO117/12/I2C5 wiring; calibration and hardware input untested."},
     "storage": {"symbols": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_BLOCK", "CONFIG_EXT4_FS"],
@@ -148,6 +157,23 @@ def validate_userspace_abi(config: dict, final_symbols: dict | None = None) -> d
     return result
 
 
+def validate_framebuffer_device(config: dict, final_symbols: dict | None = None) -> dict:
+    """Reject console-only kernels that cannot expose the dashboard's fb0 ABI."""
+    missing = [symbol for symbol in MAINLINE_FBDEV_REQUIRED if config.get(symbol) != "y"]
+    if missing:
+        raise ValueError("required framebuffer userspace options are not built in: " + ", ".join(missing))
+    result = {"required_options": {symbol: "y" for symbol in MAINLINE_FBDEV_REQUIRED}}
+    if final_symbols is not None:
+        functions = {}
+        for name in FBDEV_LINK_PROOFS.values():
+            address = final_symbols.get(name)
+            if type(address) is not int or address <= 0:
+                raise ValueError("required framebuffer device function did not survive the final link: " + name)
+            functions[name] = address
+        result["linked_device_functions"] = functions
+    return result
+
+
 def validate_usb_phy_dtb(dtb: bytes) -> dict:
     """Check the compiled byte encoding of this supported capture's PHY data."""
     expected = bytes((0x00, 0x44, 0x01, 0x62, 0x02, 0x24, 0x03, 0x13))
@@ -166,6 +192,59 @@ def validate_usb_phy_dtb(dtb: bytes) -> dict:
                        for address, value in zip(encoded[::2], encoded[1::2])],
             "power_on_order": "existing placement before POR reset retained",
             "hardware_verified": False}
+
+
+def validate_usb_vbus_dtb(dtb: bytes) -> dict:
+    """Bind this board's controller and PHY to the observed PM8916 VBUS input."""
+    nodes = parse_fdt(dtb)
+
+    def unique(compatible):
+        matches = [(path, props) for path, props in nodes.items()
+                   if compatible in props.get("compatible", b"").split(b"\0")]
+        if len(matches) != 1:
+            raise ValueError("compiled USB VBUS DT must contain exactly one " + compatible.decode())
+        return matches[0]
+
+    def enabled(path):
+        while path:
+            if nodes.get(path, {}).get("status", b"okay\0") not in (b"okay\0", b"ok\0"):
+                raise ValueError("compiled USB VBUS path is disabled: " + path)
+            path = (path.rsplit("/", 1)[0] or "/") if path != "/" else ""
+
+    def handle(props, name):
+        raw = props.get(name, b"")
+        if len(raw) != 4 or struct.unpack(">I", raw)[0] in (0, 0xffffffff):
+            raise ValueError("compiled USB VBUS property must contain one valid phandle: " + name)
+        return struct.unpack(">I", raw)[0]
+
+    controller_path, controller = unique(b"qcom,ci-hdrc")
+    phy_path, phy = unique(b"qcom,usb-hs-phy-msm8916")
+    provider_path, provider = unique(b"qcom,pm8941-misc")
+    for path in (controller_path, phy_path, provider_path):
+        enabled(path)
+    if controller.get("dr_mode") != b"peripheral\0":
+        raise ValueError("compiled 9006W USB controller must retain peripheral mode")
+    if (not phy_path.startswith(controller_path + "/")
+            or handle(controller, "phys") != handle(phy, "phandle")):
+        raise ValueError("compiled USB controller must reference its MSM8916 ULPI PHY")
+    pmic = nodes.get(provider_path.rsplit("/", 1)[0], {})
+    if (provider.get("reg") != struct.pack(">I", 0x1300)
+            or provider.get("interrupt-names") != b"usb_vbus\0"
+            or b"qcom,pm8916" not in pmic.get("compatible", b"").split(b"\0")
+            or pmic.get("reg") != struct.pack(">II", 0, 0)):
+        raise ValueError("compiled USB VBUS extcon must be the observed PM8916 USB input at 0x1300")
+    expected = handle(provider, "phandle")
+    # Do not accept a different or unresolved supplier merely because both
+    # consumers contain the same integer. The provider above is independently
+    # matched to the enabled PM8916 USB input observed in the captured logs.
+    for path, props in ((controller_path, controller), (phy_path, phy)):
+        if handle(props, "extcon") != expected:
+            raise ValueError("compiled USB controller and PHY must use the same PM8916 VBUS extcon: " + path)
+    return {"controller_node": controller_path, "phy_node": phy_path,
+            "provider_node": provider_path, "provider_compatible": "qcom,pm8941-misc",
+            "provider_reg": 0x1300, "extcon_phandle": expected,
+            "controller_and_phy_share_vbus": True, "provider_enabled": True,
+            "controller_mode": "peripheral", "hardware_enumeration_verified": False}
 
 
 def validate_console_dtb(dtb: bytes) -> dict:
@@ -461,6 +540,7 @@ def compile_kernel(args):
             write_json(output / "config-mismatch.json", mismatch)
             raise ValueError("required upstream options did not resolve: " + json.dumps(mismatch, sort_keys=True))
         validate_userspace_abi(actual)
+        validate_framebuffer_device(actual)
         validate_mainline_runtime(actual)
         atomic(fingerprint_path, (fingerprint + "\n").encode())
         stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", "zImage", "qcom/qcom-msm8916-alcatel-pixi7.dtb", "modules"])
@@ -472,6 +552,7 @@ def compile_kernel(args):
     dtb_path = output / "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dtb"
     dtb = dtb_path.read_bytes()
     usb_phy = validate_usb_phy_dtb(dtb)
+    usb_vbus = validate_usb_vbus_dtb(dtb)
     console_policy = validate_console_dtb(dtb)
     panel_power = validate_panel_power_dtb(dtb)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
@@ -482,6 +563,7 @@ def compile_kernel(args):
     elf_arm(output / "vmlinux")
     final_symbols = symbols(prefix, output / "vmlinux", include_nontext=True)
     userspace_abi = validate_userspace_abi(actual, final_symbols)
+    framebuffer_device = validate_framebuffer_device(actual, final_symbols)
     kernel_memory = kernel_memory_span(final_symbols, metadata)
     for name in ("qcom_scm_msm8916_edl", "qcom_scm_msm8916_edl_available", "msm_edl_prepare"):
         if name not in final_symbols:
@@ -502,7 +584,11 @@ def compile_kernel(args):
         linked = [value for value in linked if not value.startswith(("__", "$"))]
         if not linked:
             raise ValueError(f"driver object has no function surviving the final link: {name}")
-        proof = next((value for value in linked if value.endswith(("_probe", "_init"))), linked[0])
+        proof = FBDEV_LINK_PROOFS.get(relative)
+        if proof is not None and proof not in linked:
+            raise ValueError(f"framebuffer object lacks its required final-link function: {relative}: {proof}")
+        if proof is None:
+            proof = next((value for value in linked if value.endswith(("_probe", "_init"))), linked[0])
         compiled.append({"name": name, "config_symbol": config, "config_value": "y", "status": "compiled",
                          "object": product(relative), "linked_symbol": proof,
                          "linked_address": final_symbols[proof]})
@@ -525,6 +611,7 @@ def compile_kernel(args):
         "requested_options": requested, "all_requested_options_resolved": True,
         "features": FEATURES,
         "userspace_abi": userspace_abi,
+        "framebuffer_device": framebuffer_device,
         "console_policy": console_policy,
         "telephony": {"kernel_transport_compiled": True, "firmware_included_by_kernel_build": False,
                       "userspace_included_by_kernel_build": False, "calls_sms_data_verified": False},
@@ -533,6 +620,7 @@ def compile_kernel(args):
     capture_report.update({"compiled_dtb_sha256": sha(dtb), "compiled_dtb_bytes": len(dtb),
                            "compiled_qcdt_sha256": sha(dt_image), "selection_ids_match_stock": True,
                            "old_vendor_dt_reused": False, "usb_phy": usb_phy,
+                           "usb_vbus": usb_vbus,
                            "console_policy": console_policy, "panel_power_gpio_validation": panel_power})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)

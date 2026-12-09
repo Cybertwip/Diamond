@@ -1,19 +1,21 @@
-# Build both boards from the single r19 source ZIP
+# Build both boards from the single r20 source ZIP
 
-## Current update: r19 display IOMMU handoff and startup evidence
+## Current update: r20 dashboard framebuffer access and USB cable state
 
-The cumulative archive is `Diamond_Dual_Board_r19.zip`. Follow
+The cumulative archive is `Diamond_Dual_Board_r20.zip`. Follow
 [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
-EDL collection and BusyBox recovery commands. Normal Alcatel builds are r19.
+EDL collection and optional BusyBox recovery commands. Normal Alcatel builds are r20.
 
-The uploaded r18 capture now proves that mainline runs `/init`, initializes
-eMMC, persists its console and mounts the apps filesystem. It also records
-DRM/KMS initialization failing with `-16` (`EBUSY`). r19 fixes the ARM32 DMA
-domain ownership handoff for this board's MDP5 display controller. Bounded
-userspace snapshots add USB binding, cable state and dashboard messages to
-the existing persistent console. The kernel/controller probes alone do not
-prove a working USB connection. Physical display and USB operation after r19
-still need a test on the tablet; J36 behavior is unchanged.
+The uploaded r19 capture confirms that the earlier display DMA handoff now
+allows DRM and the kernel framebuffer console to initialize. The user reports
+display output, and the matching apps release activates. The dashboard still
+reports `no fb0 device node`: its kernel omitted `CONFIG_FB_DEVICE`. r20 enables
+that interface, checks the actual configuration and linked implementations,
+and gives the Alcatel dashboard ownership of the virtual console before
+unblanking. USB was bound with VBUS present but remained `not attached`; the
+controller now receives the same PM8916 extcon provider already used by its PHY.
+Persistent snapshots include the framebuffer interface state. r20 hardware
+dashboard and USB results remain untested; J36 behavior is unchanged.
 
 For the current Alcatel investigation, follow
 [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md). It provides the complete numbered
@@ -29,9 +31,12 @@ snapshot or prebuilt replacement kernel is bundled.
 The normal Alcatel kernel now includes a bounded persistent console backend.
 The separate diagnostic target uses the validated stock kernel specifically
 to recover the USB shell and saved eMMC logs. Previous panel, ABI, PLL, PHY,
-console and idle-policy corrections are retained. The r18 capture establishes kernel and init execution, persistent logs and
-apps mounting. Its KMS failure is the current r19 display correction; successful
-display output and USB communication still need hardware validation.
+console and idle-policy corrections are retained. The r18 capture established
+kernel/init execution and persistence; the r19 capture additionally establishes
+DRM initialization, panel/framebuffer registration and verified apps activation.
+See the [r19 evidence report](device/alcatel-9006w/mainline/r19-hardware-log-analysis.json)
+and [validation record](VALIDATION.md) for the distinction between hardware
+observations and the checks performed on the new source.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -109,9 +114,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r19"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r19.zip" -d "$HOME/Projects/diamond-r19"
-cd "$HOME/Projects/diamond-r19/Diamond"
+mkdir -p "$HOME/Projects/diamond-r20"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r20.zip" -d "$HOME/Projects/diamond-r20"
+cd "$HOME/Projects/diamond-r20/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -249,7 +254,7 @@ build deliberately does not leave an older `boot.img` beside a new kernel.
 ## 5. Compile Alcatel Pixi 7
 
 ```sh
-make alcatel-pixi7 -j16
+make alcatel-pixi7 ARCHITECTURE=32 -j16
 ```
 
 `make alcatel-9006w -j16` remains an alias. This target prepares BusyBox,
@@ -353,14 +358,19 @@ normal boot only after verification; place it on the last image write. Omit it
 to leave the device in download mode and power on manually. A failed or canceled
 operation does not request a reboot. `./flash list` is an immediate device listing.
 
-From a working Alcatel tablet shell, `mixos-target edl` requests software EDL
-through its supported kernel handler. A failed early boot still needs the
-independent hardware EDL route. The new mainline port's physical boot, display,
-touch, charging and EDL behavior remain to be validated on the tablet.
+From the working stock-kernel recovery shell, `mixos-target edl` requests
+software EDL through its supported kernel handler. The r19 mainline log reports
+SCM EDL unavailable; r20 leaves SCM and secondary-CPU startup unchanged. Use the
+stock recovery shell or the independent hardware EDL route, including after a
+failed normal boot. The expected r20 sequence is startup text followed by
+Diamond when its runtime succeeds; dashboard output, USB enumeration and touch
+still require testing on the tablet. If either UI or USB fails, allow about two
+minutes for the saved startup checkpoints, then collect the evidence as shown
+in [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md).
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r19 workflow.
+`mvii-flash` flag recipes for the normal r20 workflow.
 
 ## Linux equivalent
 

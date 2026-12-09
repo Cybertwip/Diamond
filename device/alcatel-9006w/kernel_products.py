@@ -9,6 +9,13 @@ import re
 
 SCHEMA = "diamond.alcatel9006w.kernel-build.v1"
 
+# DRM's framebuffer console can work without the character-device interface.
+# Diamond opens and maps /dev/fb0; neither fbcon nor a manually created node can
+# replace the fbdev character driver omitted when CONFIG_FB_DEVICE is unset.
+MAINLINE_FBDEV_REQUIRED = (
+    "CONFIG_FB_CORE", "CONFIG_FB_DEVICE", "CONFIG_DRM_FBDEV_EMULATION",
+)
+
 # These requirements belong to the packaged runtime, not to an optional build
 # receipt. The ARM32 BusyBox and Go helper use the legacy time32/futex ABI, and
 # the dashboard contains Thumb code. Keep the ARM helper-page ABI available for
@@ -23,6 +30,7 @@ MAINLINE_RUNTIME_REQUIRED = (
     "CONFIG_USB_CHIPIDEA", "CONFIG_USB_CHIPIDEA_UDC",
     "CONFIG_QCOM_A53PLL",
     "CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE",
+    *MAINLINE_FBDEV_REQUIRED,
 )
 
 # An old receipt must not silently restore the unverified UART polling console.

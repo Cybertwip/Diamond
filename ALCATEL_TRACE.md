@@ -1,7 +1,7 @@
 # Historical r16 retained-RAM attempt
 
 The current workflow is [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) in the
-single r17 archive. The attempt below returned an address echo but no kernel
+single r20 archive. The attempt below returned an address echo but no kernel
 bytes. It is retained as history, not the current build/flash instructions.
 
 ---

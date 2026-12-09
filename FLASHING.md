@@ -1,19 +1,19 @@
 # Flash Diamond with one command
 
-## Current update: r19 display IOMMU handoff and startup evidence
+## Current update: r20 dashboard framebuffer access and USB cable state
 
-The cumulative archive is `Diamond_Dual_Board_r19.zip`. Follow
+The cumulative archive is `Diamond_Dual_Board_r20.zip`. Follow
 [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
-EDL collection and BusyBox recovery commands. Normal Alcatel builds are r19.
+EDL collection and optional BusyBox recovery commands. Normal Alcatel builds are r20.
 
-The uploaded r18 capture now proves that mainline runs `/init`, initializes
-eMMC, persists its console and mounts the apps filesystem. It also records
-DRM/KMS initialization failing with `-16` (`EBUSY`). r19 fixes the ARM32 DMA
-domain ownership handoff for this board's MDP5 display controller. Bounded
-userspace snapshots add USB binding, cable state and dashboard messages to
-the existing persistent console. The kernel/controller probes alone do not
-prove a working USB connection. Physical display and USB operation after r19
-still need a test on the tablet; J36 behavior is unchanged.
+The r19 capture now confirms working DRM/framebuffer initialization and
+verified apps activation; the user reports display output. It separately
+records Diamond failing to open a framebuffer device and USB remaining
+`not attached` despite gadget binding and VBUS. r20 enables the missing
+`CONFIG_FB_DEVICE` interface, adds Alcatel virtual-console ownership around
+dashboard rendering and connects the controller to the PM8916 VBUS extcon.
+Those changes remain hardware-untested. The build/flash workflow and the
+working J36 target are unchanged; see [VALIDATION.md](VALIDATION.md).
 
 The normal host tool is `flash`. Both `make j36-ultra` and
 `make alcatel-pixi7` build it for the host automatically, including Qualcomm USB
@@ -24,7 +24,7 @@ tool if missing; no `FLASH=` variable or shell array is needed.
 
 ```sh
 make j36-ultra -j16
-make alcatel-pixi7 -j16
+make alcatel-pixi7 ARCHITECTURE=32 -j16
 ```
 
 Run either or both. Alcatel automatically prepares or validates its matching
@@ -49,9 +49,10 @@ the matching boot write uses `diamond` with the same package directory. Omit
 This reuses the existing image size. To obtain the r14 content-sized apps image,
 run the normal board build and flash its newly generated boot/apps pair.
 
-For the Alcatel black-screen/no-USB investigation, follow the r19 sequence in
-[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md): build the logging kernel and recovery,
-test the normal matching pair, then collect the saved eMMC log through EDL.
+For the Alcatel dashboard/USB investigation, follow the r20 sequence in
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md): build the normal matching pair,
+optionally build recovery, test the pair, then collect the saved eMMC log
+through EDL if either interface still fails.
 The collector uses its normal invocation without `--kernel-log`. The separate
 diagnostic flash offers a BusyBox reader when needed. J36 needs no new write.
 
@@ -99,7 +100,7 @@ internally. If the current preloader state needs a reset, follow its manual
 power-cycle instructions; the tool does not reset the device itself.
 
 For Alcatel, use Qualcomm EDL, USB `05c6:9008`. A Diamond USB console or a black
-screen alone does not establish EDL. From a working supported tablet shell:
+screen alone does not establish EDL. From the working stock-kernel recovery shell:
 
 ```sh
 mixos-target status
@@ -107,7 +108,9 @@ mixos-target edl
 ```
 
 The software command requires a running supported kernel and its registered
-handler. Keep the independent hardware EDL route for an early boot failure.
+handler. The r19 mainline capture reports SCM EDL unavailable, and r20 does not
+change that path. Use the working stock recovery shell or the independent
+hardware EDL route; do not depend on normal Diamond's software EDL action.
 The host identifies Sahara or a responding Firehose session and handles the
 known Alcatel programmer internally. Its captured read framing is recorded in
 the package; no protocol flag is needed.
@@ -158,7 +161,7 @@ in `/run/diagnostics/apps.log`.
 Build the separate package using the original capture:
 
 ```sh
-make alcatel-diagnostic
+make alcatel-diagnostic ARCHITECTURE=32
 ./flash alcatel-pixi7 diagnostic --dry-run
 ./flash alcatel-pixi7 diagnostic --yes --reboot
 ```
@@ -197,7 +200,19 @@ ARM64 output namespace but rejects unsupported ARM64 builds before starting.
 
 ## Alcatel first-boot checks
 
-Open the current USB console without local echo:
+Expected r20 startup is kernel text followed by Diamond once the dashboard
+opens the framebuffer and commits a frame. Kernel text alone is not proof
+that the dashboard started. USB enumeration is a separate check. If no tablet
+USB interface appears, allow about two minutes for the saved checkpoints, use
+the known hardware EDL route, and run:
+
+```sh
+./flash list alcatel-pixi7
+python3 device/alcatel-9006w/collect-boot-evidence.py
+```
+
+Attach the single `evidence.zip` whose path is printed. Do this before replacing
+BOOT with recovery. If the tablet exposes a USB console, open it without local echo:
 
 ```sh
 ls /dev/cu.*
@@ -212,12 +227,15 @@ mixos-target status
 cat /run/diagnostics/apps.log
 cat /run/diagnostics/diamond.log
 cat /proc/fb
+cat /sys/class/graphics/fb0/dev
+ls -l /dev/fb0
 cat /proc/bus/input/devices
 ```
 
 The Alcatel apps filesystem currently contains its compiled dashboard,
 `mixos-target`, BusyBox and small utilities. It does not contain the J36 browser,
-media and game runtime. The mainline port still requires physical validation of
-boot, display, touch, charging and software EDL; host tests cannot establish
-those results. See the board README and `TELEPHONY.md` for the implemented
+media and game runtime. r19 confirms mainline boot, display initialization and
+apps activation, but r20's dashboard and USB changes need a new hardware test.
+Touch, charging and mainline software EDL are not established. See the board
+README and `device/alcatel-9006w/TELEPHONY.md` for the implemented
 driver and userspace boundaries.

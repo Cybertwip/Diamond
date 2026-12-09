@@ -29,7 +29,8 @@ class MainlineIntegrationTests(unittest.TestCase):
                  "BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "TMPFS", "BINFMT_ELF",
                  "USB_GADGET", "USB_CONFIGFS", "USB_CONFIGFS_ACM", "USB_CHIPIDEA",
                  "USB_CHIPIDEA_UDC", "QCOM_A53PLL", "DRM_MSM", "QCOM_Q6V5_MSS",
-                 "PRINTK", "VT", "VT_CONSOLE", "FRAMEBUFFER_CONSOLE")
+                 "PRINTK", "VT", "VT_CONSOLE", "FRAMEBUFFER_CONSOLE",
+                 "FB_CORE", "FB_DEVICE", "DRM_FBDEV_EMULATION")
         self.values = {"CONFIG_" + name: "y" for name in names}
         self.config.write_text("".join(f"{key}={value}\n" for key, value in self.values.items()))
         self.profile = self.root / "config-report.json"
@@ -80,6 +81,17 @@ class MainlineIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source-built"):
             builder.write_driver_report(self.stage, self.image, "captured-stock", self.config,
                                         mainline_config_report=self.profile)
+
+    def test_receipt_cannot_drop_the_dashboard_framebuffer_device(self):
+        for symbol in ("CONFIG_FB_CORE", "CONFIG_FB_DEVICE", "CONFIG_DRM_FBDEV_EMULATION"):
+            with self.subTest(symbol=symbol):
+                actual = dict(self.values)
+                actual.pop(symbol)
+                self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))
+                self.profile.write_text(json.dumps({**self.evidence, "required": actual}))
+                with self.assertRaisesRegex(ValueError, symbol):
+                    self.report()
+                self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_receipt_cannot_drop_the_apcs_pll_provider(self):
         self.evidence["required"].pop("CONFIG_QCOM_A53PLL")

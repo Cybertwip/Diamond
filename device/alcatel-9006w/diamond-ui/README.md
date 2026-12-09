@@ -11,7 +11,8 @@ audio services, Wi-Fi scripts or application-volume assumptions.
 ## What this build does
 
 - Opens the kernel's fb0 interface, queries the actual visible/virtual geometry,
-  offsets, row stride and color bitfields, then displays Diamond's home screen.
+  offsets, row stride and color bitfields, takes graphics ownership of the
+  foreground virtual console when available, then displays Diamond's home screen.
 - Discovers the Goodix evdev device by its name and capabilities. It queries
   the controller's axis ranges and supports Type A, Type B and legacy single
   touch. Swipe left/right to select a home tile; tap the selected tile or Open.
@@ -37,14 +38,40 @@ Theme and orientation are saved under `/run/mixos-userdata/mixos` for the
 current boot only. The USB shell remains managed by the independent init/console
 supervisor. The UI does not change USB gadget settings.
 
+## r20 startup correction and hardware status
+
+The r19 capture shows the kernel framebuffer console and HX8279A display
+initializing, and the user reports display output. The apps release activates,
+but the dashboard repeatedly reports `no fb0 device node` and never creates
+its first-frame marker. That kernel omitted `CONFIG_FB_DEVICE`. The r20
+mainline profile enables and checks the actual userspace framebuffer character
+driver and device registration implementations; the kernel console alone is
+not sufficient for this dashboard.
+
+r20 also adds an Alcatel-only virtual-console guard. It takes `KD_GRAPHICS`
+ownership before unblanking so framebuffer-console text cannot overwrite the
+UI during normal rendering. The expected sequence is startup text followed
+by Diamond when the runtime succeeds. The ARM dashboard has been compiled
+with this adapter; source/build validation is recorded in
+[VALIDATION.md](../../../VALIDATION.md). r20 dashboard output and touch remain
+untested on the tablet. The working J36 rendering path is unchanged.
+
+Persistent startup snapshots include `fb0.dev`, `fb0.node`, `ui-ready` and a
+bounded dashboard-log fragment. If startup still fails, follow the numbered
+[eMMC log guide](../../../ALCATEL_EMMC_LOGS.md) after about two minutes.
+Mainline USB and software EDL are separate interfaces: the r19 capture does
+not establish host enumeration, and its SCM EDL path is unavailable. Use
+hardware EDL or the working stock recovery shell for log collection.
+
 ## Build and launch
 
-The board build wrapper prepares the pinned toolchain and produces a validated
-static ARM32 executable:
+The normal package build is `make alcatel-pixi7 ARCHITECTURE=32 -j16`; it prepares
+the toolchain and packages the dashboard in both matching boot/apps images.
+For a standalone development executable, the board wrapper accepts:
 
 ```sh
 python3 device/alcatel-9006w/build-diamond-ui.py --prepare-toolchain \
-  --output build/package/arm/alcatel-pixi7/dashboard
+  --output build/stage/alcatel-pixi7/dashboard
 ```
 
 The underlying Cargo command is:
@@ -112,10 +139,25 @@ layouts. It accepts bounded, packed truecolor modes with 16, 24 or 32 bits per
 pixel and validates channel overlap, bit widths, stride, offsets and mapping
 bounds before writing. RGB channels are converted to the reported bitfields;
 reported alpha bits are set opaque. Padding and pixels outside the selected
-viewport are preserved. The adapter maps fb0, requests `FB_BLANK_UNBLANK`, issues
-a memory barrier after copying pixels, and calls `FBIOPAN_DISPLAY` with the
+viewport are preserved. The adapter maps fb0, obtains the VT guard, requests
+`FB_BLANK_UNBLANK`, issues a memory barrier after copying pixels, and calls `FBIOPAN_DISPLAY` with the
 existing mode and viewport. It does not write display registers or physical
 memory. The legacy MDSS implementation waits for its queued pan commit; mainline uses MSM DRM fbdev emulation. Hardware display validation remains necessary.
+
+`console.rs` opens `/dev/tty0` with `O_NOCTTY`; Linux resolves that descriptor
+to the foreground VT at open time. `KDGETMODE` reads its current mode through
+an integer pointer, while `KDSETMODE` passes an integer mode value. Only a
+transition from text to graphics is owned by the guard. A console already in
+graphics mode is left unchanged. If `/dev/tty0` is absent or the known stock
+kernel does not support VT ioctls, framebuffer startup can proceed without
+takeover. Other failures are returned to the supervisor.
+
+Taking graphics mode can blank the framebuffer, so explicit unblanking happens
+after takeover. An unblank or subsequent rendering error restores an owned
+text mode through the retained descriptor; normal exit does the same. There
+is no guarantee of restoration after a panic abort, fatal signal or power
+loss. The guard neither switches VTs nor creates device nodes. Kernel logging
+and the persistent console continue while framebuffer text output is hidden.
 
 `input.rs` decodes the native evdev record size (16 bytes on ARM32, 24 bytes on
 a 64-bit test host). Touch changes become UI events only at `SYN_REPORT`.
@@ -130,7 +172,9 @@ Framebuffer tests cover ABI sizes, the observed padded stride, RGBA conversion,
 RGB565, nonzero scanout offsets, invalid layouts and rotation inverses. Input
 tests cover ARM32/64 record decoding, Type A/Type B contacts, coordinate reuse,
 multi-touch cancellation and dropped frames. UI tests cover preview bounds,
-swipes and the separate EDL tap. These tests do not substitute for a hardware
+swipes and the separate EDL tap. VT tests exercise the production acquisition,
+unblanking and cleanup order with a fake backend; they never open the host's
+console. These tests do not substitute for a hardware
 boot, panel check and touch test.
 
 ## Primary source references

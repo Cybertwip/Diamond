@@ -46,7 +46,7 @@ The selected variant and this uncertainty are recorded in `dt-report.json`.
 
 ## Persistent console profile
 
-The normal r19 profile builds `CONFIG_DIAMOND_BOOTLOG`, `CONFIG_PSTORE`,
+The normal r20 profile builds `CONFIG_DIAMOND_BOOTLOG`, `CONFIG_PSTORE`,
 `CONFIG_PSTORE_ZONE` and `CONFIG_PSTORE_CONSOLE` into the kernel. The generated
 header binds the fixed final 2 MiB BOOT tail to the validated original GPT.
 `emmc-bootlog.json` is hash-bound into the kernel manifest, and product import
@@ -84,7 +84,44 @@ panic MMC writer, and no promise of logs before storage or worker progress.
 The recovery/EDL readers report freshness and integrity limits separately.
 See [ALCATEL_EMMC_LOGS.md](../../../ALCATEL_EMMC_LOGS.md).
 
-## r19 display DMA ownership and userspace snapshots
+## r20 framebuffer device and USB VBUS connection
+
+The r19 capture contains a successful MSM DRM initialization, framebuffer
+console and `fb0` registration, HX8279A panel initialization and verified apps
+activation. The user reports display output. The saved dashboard log repeatedly
+reports `no fb0 device node`, while the exact embedded configuration has
+`CONFIG_FB_DEVICE` unset. `CONFIG_DRM_FBDEV_EMULATION` and
+`CONFIG_FRAMEBUFFER_CONSOLE` alone do not provide the userspace `/dev/fb0`
+character interface.
+
+r20 requires `CONFIG_FB_DEVICE=y` in the actual configuration and product
+import. The builder also checks `drivers/video/fbdev/core/fb_chrdev.o` and
+`fbsysfs.o`, with `fb_register_chrdev` and `fb_device_create` in the linked
+kernel. Manual node creation cannot replace those omitted implementations.
+The Alcatel dashboard takes the foreground VT into graphics mode before
+unblanking; ordinary/error cleanup restores the mode it changed. The VT guard
+does not change printk or persistent logging and does not promise restoration
+after an abort or fatal signal. See the
+[framebuffer evidence](framebuffer-device-evidence.json) and
+[dashboard adapter notes](../diamond-ui/README.md).
+
+The same r19 snapshots show a bound `ci_hdrc.0` gadget, target `ttyGS0`, and
+extcon `USB=1`, but UDC state stays `not attached`. The controller did not have
+the extcon property already present on its PHY. r20 adds
+`extcon = <&pm8916_usbin>` to `&usb`, preserving the same property on
+`&usb_hs_phy`. Validation of the compiled DT requires both phandles to resolve
+to the expected PM8916 USB input. This supplies the controller's cable-state
+path; it does not prove host enumeration on the tablet. See
+[USB VBUS evidence](usb-vbus-dt-evidence.json).
+
+The bounded startup binding record now includes `fb0.dev` and `fb0.node`.
+Together with `ui-ready`, the dashboard log, UDC state and extcon state, a new
+capture can distinguish kernel character registration, node creation,
+dashboard startup and USB attachment. r20 hardware results remain untested;
+the current observed baseline is recorded in
+[r19-hardware-log-analysis.json](r19-hardware-log-analysis.json).
+
+## Retained r19 display DMA ownership and userspace snapshots
 
 The r18 trace reports MDP5 v1.6 and then KMS failure with `-16` (`EBUSY`). The
 captured config enables `CONFIG_ARM_DMA_USE_IOMMU`. ARM DMA setup attaches its
@@ -112,11 +149,13 @@ storage and does not configure USB. The kernel's existing pstore console saves
 the records. Stock recovery images omit this helper. Leave a normal test boot
 running for about two minutes before EDL collection.
 
-The trace proves controller/gadget probes, not a functioning USB link. It also
-reports failed CPU boot-address setup and unavailable SCM EDL support. These
-are separate, unchanged issues; no force-legacy-SCM or speculative reset patch
-is part of r19. Physical display output after the handoff remains unverified.
-See [r18-hardware-log-analysis.json](r18-hardware-log-analysis.json).
+The later r19 hardware capture records the mapping release and successful
+DRM/framebuffer initialization, followed by panel success. All three userspace
+checkpoints are present. It still reports failed CPU boot-address setup and
+unavailable SCM EDL support. These are separate, unchanged issues in r20;
+use the working stock-kernel recovery shell or hardware EDL route. No
+force-legacy-SCM or speculative reset change is included. The original failure
+is documented in [r18-hardware-log-analysis.json](r18-hardware-log-analysis.json).
 
 ## Hardware mapping and present limits
 
@@ -189,12 +228,12 @@ interfaces, not successful execution on this tablet.
 
 | Function | Mainline implementation | Validation boundary |
 | --- | --- | --- |
-| ARM32 CPU/SMP and clock | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM and A53 PLL | r18 executes on the boot CPU; secondary-CPU setup reports failure and remains unresolved. |
-| Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation | Commands/timing/reset come from the captured device; display output is not hardware verified. |
+| ARM32 CPU/SMP and clock | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM and A53 PLL | r19 executes on the boot CPU; secondary-CPU setup reports failure and remains unresolved. |
+| Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation and character interface | r19 initializes DRM, fbconsole and the panel; the user reports display output. r20 adds the missing interface for Diamond; dashboard output needs a new hardware test. |
 | Backlight | PM8916 LPG/PWM, MPP4, `pwm-backlight` | Exposed through `/sys/class/backlight/backlight`; brightness operation needs hardware validation. |
 | Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | r18 registers the Goodix input device; touch events remain untested. The vendor DT provides no VDDIO regulator reference. |
 | eMMC/SD | Upstream MSM SDHCI, PM8916 supplies | r18 detects internal eMMC, saves the console and mounts apps; SD operation remains untested. |
-| USB console | ChipIdea UDC, captured USB PHY values, configfs ACM | r18 probes the controller/gadget; host enumeration still fails. r19 saves binding/cable/runtime state. |
+| USB console | ChipIdea UDC, captured USB PHY values, PM8916 extcon, configfs ACM | r19 binds the gadget and reports VBUS, but remains `not attached`. r20 adds the controller extcon hook; host enumeration remains unverified. |
 | Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Kernel transport only; firmware and userspace services are separate. |
 | Charging/battery | Upstream PM8916 LBC and BMS drivers compile | Their nodes remain disabled until a matching battery identity and mainline charging policy are established. |
 
@@ -217,8 +256,9 @@ builder can package it. Sleep-command failure does not skip physical shutdown.
 This completes an evidenced missing power sequence. It is not proof of the
 black screen's cause: stock continuous-splash/LP11 handling can retain the
 bootloader's setup. The later r18 log identifies a KMS/IOMMU failure rather
-than a printed DCS error. The r19 handoff correction still requires a physical
-display test, and userspace snapshots will help isolate USB state.
+than a printed DCS error. The r19 capture subsequently records successful DRM
+and panel initialization, and the user reports display output. The snapshots
+identify the userspace framebuffer interface and USB state addressed in r20.
 
 The mode is 600×1024, four-lane RGB888, 60 Hz, with captured horizontal totals of
 760 pixels and vertical totals of 1056 lines. The derived pixel clock is
@@ -250,6 +290,12 @@ provider and the restart handlers are established. The target command checks
 this token. It means the software path registered, not that an EDL roundtrip
 has been observed on this tablet. Failed explicit EDL arming stops the restart
 chain instead of silently converting the request to ordinary reboot.
+
+The r19 hardware log reports `SCM EDLOAD call is unavailable; EDL stays disabled`,
+so the readiness token is unavailable on this tested firmware. r20 leaves
+that SCM path and secondary-CPU setup unchanged. Use `mixos-target edl` from
+the known-working stock-kernel recovery shell, or the independent hardware
+EDL route, when collecting the next normal-boot evidence.
 
 ## Verification
 

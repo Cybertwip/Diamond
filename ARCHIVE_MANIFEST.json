@@ -2,12 +2,12 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-shared-pipeline-r19",
+  "revision": "diamond-shared-pipeline-r20",
   "delivery": "one complete cumulative ZIP; earlier update archives are not required",
   "build_guide": "BUILD_BOTH.md",
   "flash_guide": "FLASHING.md",
   "alcatel_update_guide": "ALCATEL_EMMC_LOGS.md",
-  "normal_image_build_revision": "r19",
+  "normal_image_build_revision": "r20",
   "normal_package_namespace": "build/package/arm/{j36-ultra|alcatel-pixi7}",
   "normal_clean_release_files": [
     "boot.img",
@@ -54,27 +54,27 @@
   "hardware_boot_or_log_persistence_tested": false,
   "black_screen_root_cause_proven": false,
   "validation": {
-    "scope": "r19 Alcatel MDP5 ARM32 DMA-domain handoff; bounded userspace startup snapshots; uploaded r18 hardware log analysis",
-    "normal_revision": "r19",
-    "kernel_profile_build": "passed; production device/alcatel-9006w/mainline/build.py used by the shared build pipeline",
+    "scope": "r20 Alcatel userspace framebuffer interface, dashboard VT graphics ownership, USB controller VBUS supplier and saved runtime observations",
+    "normal_revision": "r20",
+    "kernel_profile_build": "passed; production device/alcatel-9006w/mainline/build.py used by shared source-build pipeline",
     "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
     "kernel_source_version": "6.12.121",
     "kernel_source_branch": "linux-6.12.y",
     "kernel_release": "6.12.121-diamond-pixi7-dirty",
     "kernel": {
-      "bytes": 3820888,
+      "bytes": 3822944,
       "path": "zImage",
-      "sha256": "f93d60e72f1d7c1d62a175c64844bb598de0d1ae4ffb1f81dc13a9aa4c61406d"
+      "sha256": "344f98af93d841c4d3b63b5b86ac8805f8a0346448bf9db567277d78ab763092"
     },
     "dt_image": {
       "bytes": 53248,
       "path": "dt.img",
-      "sha256": "97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2"
+      "sha256": "1d03559dc16624458ca9c5b0cb641d04c81466600ca81933b70d97bd62e281c4"
     },
     "kernel_memory": {
-      "end_symbol": 3233532896,
-      "memory_size_bytes": 12274656,
-      "physical_end": 2159791072,
+      "end_symbol": 3233549280,
+      "memory_size_bytes": 12291040,
+      "physical_end": 2159807456,
       "physical_start": 2147516416,
       "ramdisk_address": 2164260864,
       "source": "vmlinux-symbols",
@@ -86,147 +86,210 @@
       "target": "arm-linux-gnueabihf"
     },
     "kernel_build_warning_or_error_lines": 0,
-    "compiled_linked_driver_objects": 20,
-    "kernel_products_import": "passed",
-    "drm_iommu_object": {
-      "config_symbol": "CONFIG_DRM_MSM",
-      "config_value": "y",
-      "linked_address": 3224585340,
-      "linked_symbol": "calc_pgsize",
-      "name": "ARM32 display IOMMU ownership",
-      "object": {
-        "bytes": 8188,
-        "path": "drivers/gpu/drm/msm/msm_iommu.o",
-        "sha256": "9d19a0d04f3f0508f590df164a2eccdcc6f6003b83663dc4168d576cfca5ea99"
+    "compiled_linked_driver_objects": 22,
+    "framebuffer_device": {
+      "linked_device_functions": {
+        "fb_device_create": 3223716744,
+        "fb_register_chrdev": 3223714524
       },
-      "status": "compiled"
+      "required_options": {
+        "CONFIG_DRM_FBDEV_EMULATION": "y",
+        "CONFIG_FB_CORE": "y",
+        "CONFIG_FB_DEVICE": "y"
+      }
     },
-    "patch_receipt": {
-      "files": [
-        {
-          "path": "drivers/gpu/drm/msm/msm_iommu.c",
-          "sha256": "a4f1174ad2d1c164087b6a36da64128b57474864fcfb18ebe3fd4715cca29c2c"
-        },
-        {
-          "path": "drivers/gpu/drm/msm/msm_kms.c",
-          "sha256": "fa75b38ebfbe7745eee40e601aa7ab3e5d97dd4a27acd0557ed72eb1ae4a4d9b"
-        }
-      ],
-      "path": "mainline/drm-arm32-dma-domain.patch",
-      "sha256": "941286d4c9f57729db1be50340b3451894f3bc1c5f3e266e68b264b31084de52"
+    "usb_vbus": {
+      "controller_and_phy_share_vbus": true,
+      "controller_mode": "peripheral",
+      "controller_node": "/soc@0/usb@78d9000",
+      "extcon_phandle": 144,
+      "hardware_enumeration_verified": false,
+      "phy_node": "/soc@0/usb@78d9000/ulpi/phy",
+      "provider_compatible": "qcom,pm8941-misc",
+      "provider_enabled": true,
+      "provider_node": "/soc@0/spmi@200f000/pmic@0/usb-detect@1300",
+      "provider_reg": 4864
     },
+    "kernel_products_import": "passed",
     "python": {
-      "total_unique_tests": 104,
+      "total_unique_tests": 159,
       "suites": {
         "mainline": {
-          "passed": 87,
+          "passed": 103,
           "skips": 0,
-          "includes_drm_handoff_tests": 16
+          "includes_actual_kernel_and_dtb": true
         },
-        "test_startup_log": {
-          "passed": 6,
+        "test_kernel_products": {
+          "passed": 18,
+          "skips": 0
+        },
+        "test_mainline_integration": {
+          "passed": 21,
           "skips": 0
         },
         "test_runtime_packaging": {
           "passed": 11,
           "skips": 0
+        },
+        "test_startup_log": {
+          "passed": 6,
+          "skips": 0
         }
       }
+    },
+    "framebuffer_native_tests": {
+      "passed": 13,
+      "failed": 0,
+      "new_guard_tests": 8,
+      "scope": "Actual production framebuffer/VT module; injected device/ioctl operations; no host VT opened"
+    },
+    "vt_guard": {
+      "ownership": "Only its own KD_TEXT to KD_GRAPHICS transition; retained tty0 descriptor",
+      "ordering": "Takeover, then unblank, then presentation",
+      "ordinary_and_error_cleanup": true,
+      "fatal_signal_or_panic_abort_restoration_guaranteed": false,
+      "independent_reviews": "Two read-only reviews; no blocking defect found"
     },
     "startup_snapshots": {
-      "schema": "diamond.alcatel.startup-log-validation.v1",
-      "helper_sha256": "930392b1f3e90f426561e6828974a613434762fba8994555a28b2ba02ccc2281",
+      "helper_sha256": "2e384c6949a0c26c19e44e0d626b630438d57ab2240f6a44304f89a48765bc3e",
       "source_bytes_per_record_limit": 160,
-      "escaped_bytes_per_record_limit": 640,
-      "records_measured": 24,
-      "largest_measured_record_bytes_including_newline": 688,
-      "total_measured_output_bytes": 8597,
-      "kernel_record_limit": 1024,
-      "sleep_intervals_requested": [
-        "2",
-        "8",
-        "55"
+      "checkpoints": 3,
+      "records_per_checkpoint": 8,
+      "scheduled_seconds": [
+        2,
+        10,
+        65
       ],
-      "test_suites": {
-        "test_startup_log": {
-          "passed": 6
-        },
-        "test_runtime_packaging": {
-          "passed": 11
-        }
-      },
-      "sink_type": "regular temporary test file; char-device identity simulated only in fake BusyBox",
-      "device_operations": [],
-      "scope": "Actual shell helper, host BusyBox applet stand-ins. No claim of target hardware execution."
+      "new_fields": [
+        "fb0.dev",
+        "fb0.node"
+      ],
+      "scope": "Read-only bounded runtime observation; no framebuffer or storage open"
     },
     "runtime_assembly": {
-      "schema": "diamond.r19.assembly-validation.v1",
+      "schema": "diamond.r20.assembly-validation.v1",
       "kernel_product_import": "passed",
-      "compiled_driver_entries": 20,
-      "runtime_binaries": "Existing static ARM binaries from verified evidence(7).zip; current r19 runtime scripts repackaged; no new UI/apps compilation claimed.",
-      "images": [
-        {
-          "name": "initramfs-mainline.cpio.gz",
-          "bytes": 2251754,
-          "sha256": "4b6e49449f09dd23310a2b85d025832f2ab6193cc6a34169411052aa54cd6ee9"
+      "compiled_driver_entries": 22,
+      "boot": {
+        "bytes": 6131712,
+        "sha256": "a03c7246d15e3b00d69ae87fd53c255104eb5efd4ba4014e989b3c44e67140b0",
+        "android_header_checksum": "verified",
+        "kernel_and_qcdt_match_compiled_products": true,
+        "image_before_reserved_log_tail": true
+      },
+      "initramfs": {
+        "bytes": 2252485,
+        "sha256": "46db35dc5214d795c3a3807caad33a2aee85688066225b426ab03914bfc6957d",
+        "members": 59,
+        "current_scripts_and_new_dashboard_byte_match": true,
+        "new_dashboard_differs_from_r19_capture": true,
+        "usb_stack": "configfs",
+        "existing_apps_contract_reused": true
+      },
+      "dashboard": {
+        "target": "armv7-unknown-linux-musleabihf",
+        "feature": "alcatel-9006w",
+        "profile": "release",
+        "toolchain": {
+          "cargo": "cargo 1.85.1 (d73d2caf9 2024-12-31)",
+          "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)"
         },
-        {
-          "name": "initramfs-recovery.cpio.gz",
-          "bytes": 1730754,
-          "sha256": "32ea220dc7d10b35ec4fb26e8a4e4b1471e0f43f614cfc214feff36daff168f5"
-        }
-      ],
-      "cpio_validation": {
-        "normal_members": 59,
-        "recovery_members": 40,
-        "current_init_and_startup_helper_match": true,
-        "mainline_only_snapshot_helper": true,
-        "recovery_uses_existing_absent_stack_marker_default": "android",
-        "existing_arm_binaries_preserved": true
-      }
+        "sha256": "f9799b8b1c81a40a78dc57a671ec522127cb5d1208d8c8088e1414cc3fa49ef7",
+        "size_bytes": 1692116,
+        "static_elf": {
+          "class": "ELF32",
+          "machine": "ARM",
+          "abi": "EABI5 hard-float",
+          "type": "EXEC",
+          "static": true
+        },
+        "source_sha256": "adb2fb6ce350932263aba430554fe2aef94e2d28397a8a0215f64d5cace15eb8"
+      },
+      "dashboard_source_inputs_verified": 42,
+      "runtime_input_scope": "New source-built ARM dashboard; verified captured static BusyBox/mixos-target and apps contract; newly packaged current scripts. No fresh apps filesystem or complete release publication.",
+      "hardware_execution": false,
+      "device_access": false,
+      "stock_recovery_package_rebuilt": false,
+      "protected_original_stock_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90"
     },
-    "unchanged_from_r18": {
-      "j36": {
+    "unchanged_from_r19": {
+      "j36_or_MVII": {
         "files": 232,
-        "byte_identical": true
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "f66aebde49b11d3d4982b556e8193b1e3901970f128f93b6d7878c1c3484e552"
       },
-      "qdl": {
+      "qdl_directories": {
         "files": 20,
-        "byte_identical": true
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "6cf3d088b8e313fbfb87db753c5f9bd04d3d078d5198b8c6e8165afa9e688ad5"
       },
-      "target_production": {
+      "alcatel_target_tools_production_go": {
         "files": 9,
-        "byte_identical": true
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "c2d483a67af023cf6484987a788e306794e5a82abe571f1359f0ca7c78a0b2ef"
+      },
+      "shared_orchestration": {
+        "files": 11,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "dd384b6ae1d78659debf76a3df5cb196c08d9b33e772e3cb2c3610be0f8ebb69"
+      },
+      "flash_entry_and_implementation": {
+        "files": 31,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "59235757de4b4d56fb43356896ea49790ecdf2e0708b0c39bbd3ba285554cefc"
+      },
+      "host_tools_production": {
+        "files": 56,
+        "byte_type_and_mode_identical": true,
+        "inventory_sha256": "005aa29eafe39e15cbe4e556c304a51365f84f248ce66dbaa907d98b3c3dc5e9"
       }
     },
     "unchanged_group_scope": {
-      "j36": "Paths containing j36 or under MVII/",
-      "qdl": "Paths containing /qdl/, including the existing command source",
-      "target_production": "Non-test Go files in device/alcatel-9006w/target-tools/"
+      "j36_or_MVII": "Every r19 file path containing j36 (case-insensitive), plus MVII/. Includes documents, tests and payloads.",
+      "qdl_directories": "Every r19 file path with a qdl directory component; includes tests.",
+      "alcatel_target_tools_production_go": "All non-_test.go Go files below device/alcatel-9006w/target-tools/.",
+      "shared_orchestration": "Production device/common/** excluding documents, tests and caches, plus Makefile and all five root build shell scripts.",
+      "flash_entry_and_implementation": "Root flash launcher and production tools/cmd/mvii-flash/**. r19 has no tools/cmd/flash directory.",
+      "host_tools_production": "All production tools/**, including shared transports, qdlcli, Go dependency files, driver rule and MVII payload. Documents, tests and generated caches excluded here.",
+      "comparison": "SHA-256, file size, file type and Unix mode; protected group inventories overlap, so union count is reported separately.",
+      "new_generated_outputs": "Ignored only for new-file reporting; no files deleted. All r19 files were checked for presence without exclusions."
     },
-    "r18_hardware_evidence": {
-      "archive_sha256": "f0932332c9c86efef7fa7a136494d00c92c33abe533cbc2dba1d500cc2a54dbe",
-      "kernel_init_emmc_apps_mount_confirmed": true,
-      "persistent_console_recovered": true,
+    "protected_union_files": 314,
+    "r19_hardware_evidence": {
+      "archive_sha256": "a067d74e68db72cdc48587086c5427927b54f07263564b6497a7cef2348f17d4",
+      "kernel_init_emmc_apps_activation_confirmed": true,
+      "persistent_console_and_three_snapshots_recovered": true,
       "logging_id_matches_installed_image": true,
       "freshness": "matching-image-unknown-boot-attempt",
-      "direct_display_errno": -16,
-      "display_dma_domain_cause": "source-path inference corroborated by original-path regression and upstream maintainer report",
-      "hardware_report": "device/alcatel-9006w/mainline/r18-hardware-log-analysis.json"
+      "display_console_visible_user_reported": true,
+      "msm_drm_and_panel_probe_succeeded": true,
+      "dashboard_error": "no fb0 device node",
+      "uploaded_CONFIG_FB_DEVICE": "n",
+      "usb_udc_state": "not attached",
+      "usb_extcon_USB": 1,
+      "usb_controller_extcon_property_missing": true,
+      "hardware_report": "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json"
     },
+    "normal_boot_prefix_assembled": true,
+    "new_arm_dashboard_compiled": true,
     "normal_full_apps_and_boot_pipeline_rerun": false,
+    "apps_filesystem_rebuilt": false,
     "stock_recovery_package_rebuilt_this_revision": false,
-    "scope_limit": "The full source kernel/DT/drivers were compiled and imported. Normal and recovery initramfs were assembled using captured, validated ARM binaries and current scripts. New UI/apps compilation, complete release publication, native macOS/Multipass and r19 physical hardware were not run here. Earlier full-pipeline records remain historical.",
+    "scope_limit": "Actual source kernel, DT, linked drivers and new ARM dashboard compiled. Production boot packer assembled a validation image with captured verified BusyBox/mixos-target/apps-contract inputs and current runtime scripts. No complete apps release/publication, native macOS/Multipass or r20 hardware execution was run here.",
     "actual_device_writes_by_agent": false,
-    "r19_hardware_display_tested": false,
-    "r19_hardware_usb_tested": false,
-    "hardware_logging_observation_revision": "r18",
+    "r20_hardware_display_tested": false,
+    "r20_hardware_usb_tested": false,
+    "hardware_logging_observation_revision": "r19",
     "kernel_source_snapshot_included": false,
     "prebuilt_kernel_included": false,
     "scm_smp_edl_changed": false,
     "display_and_usb_operational_claim": false,
     "details": "VALIDATION.md",
-    "evidence": "device/alcatel-9006w/mainline/drm-dma-domain-evidence.json"
+    "evidence": [
+      "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json",
+      "device/alcatel-9006w/mainline/framebuffer-device-evidence.json",
+      "device/alcatel-9006w/mainline/usb-vbus-dt-evidence.json"
+    ]
   },
   "note": "Hashes cover every packaged source/reference/firmware file except this manifest. Build products, local captures, validation scratch, downloaded toolchains and Git internals are excluded. Original reference assets and the unmodified OEM programmer are retained. Normal kernel sources are acquired by the existing shared build pipeline.",
   "files": [
@@ -246,36 +309,36 @@
     },
     {
       "path": "ALCATEL_EMMC_LOGS.md",
-      "size_bytes": 13658,
-      "sha256": "41a0323e7b3fbdb729908ee99ef430b3df026bb00b743611a938dd964b2d7c8a",
+      "size_bytes": 15046,
+      "sha256": "7cb3eec6d41e19ab1c7962a2cc8d5b4de8d2b0b94051c12fe54d833f55b82835",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "ALCATEL_TRACE.md",
       "size_bytes": 4798,
-      "sha256": "4e617cc83aaa6b4df176be287b866f9ae10a7a811df6762caf8a16db22badb77",
+      "sha256": "9c6304266a3323835ed597e75222e26d84227224dc8f6e27d30a08c8b479f2c3",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "ALCATEL_UPDATE.md",
-      "size_bytes": 1232,
-      "sha256": "2eb670e735e7acd196b57bd8d3cdf75890ad6afb65d6194c4b8e5b41e3375716",
+      "size_bytes": 2185,
+      "sha256": "cf257b469d7063df79a8f56bfa8244b4764d7c5b8f4cbcde3d36d38fc5335f72",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "BUILD_BOTH.md",
-      "size_bytes": 18251,
-      "sha256": "4169bd58fe205fc74188126ef76cefdb9a6811259bac2637e8978026b0aee2dc",
+      "size_bytes": 19013,
+      "sha256": "2e56c2c9ddac2b922aabfa2045aa900db1fe0163cea5cae867ca66634e574d46",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "FLASHING.md",
-      "size_bytes": 9521,
-      "sha256": "b04dd28037917e4a5da81d386467ffaa62da892b4ae768e0d87d8e4464cf06a3",
+      "size_bytes": 10421,
+      "sha256": "dfd87450cbedfe28e5f83bf3f50f63c90deafa6de5ab471dcf50e8233b5c0a5d",
       "mode": "0o644",
       "type": "file"
     },
@@ -645,8 +708,8 @@
     },
     {
       "path": "README.md",
-      "size_bytes": 19116,
-      "sha256": "b34397f40fcb0b03ffa4ac66ff2722d9fc253ab80f150ea71c9c9bb7a4123373",
+      "size_bytes": 19894,
+      "sha256": "963814b7c593b7d6b35f5cb505de71fd9d4c0e3b533e7e58ddb4141c598b82d4",
       "mode": "0o644",
       "type": "file"
     },
@@ -659,15 +722,15 @@
     },
     {
       "path": "SOURCE_REVISIONS.json",
-      "size_bytes": 69879,
-      "sha256": "c017df96d6450cc0e9917fb1437a07ac34813cf3266e3ce2f56c255674d7d6cf",
+      "size_bytes": 80584,
+      "sha256": "4acb897c845502693ab1c2dc7e097aba8c000def070a422f6f9c84455391f38b",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "VALIDATION.md",
-      "size_bytes": 128314,
-      "sha256": "92d34869a310edd16f0ec77efc64d5f63028955857a9d2192757e0cbcd13567c",
+      "size_bytes": 137011,
+      "sha256": "72120ef169c16637b9953d2ce121855d3c14afa24f29229b3f8794347cf50a98",
       "mode": "0o644",
       "type": "file"
     },
@@ -1884,8 +1947,8 @@
     },
     {
       "path": "device/alcatel-9006w/README.md",
-      "size_bytes": 21992,
-      "sha256": "637a13d821725ff7c6dd48cfc285db601ff675b41d21cd19198e987d38182124",
+      "size_bytes": 24367,
+      "sha256": "970b149dcf84dc7b0e62b70851cb7e5474aa21c7cb8417252357ab237e07691d",
       "mode": "0o644",
       "type": "file"
     },
@@ -1955,7 +2018,7 @@
     {
       "path": "device/alcatel-9006w/build-diamond.py",
       "size_bytes": 20137,
-      "sha256": "d64873fe554ffc52315388393c44b84209e39291303bb88a6c9b0b1cb5c068d2",
+      "sha256": "10a5b1d3e045ef087e52989b266d3558624e671fd60c4bad3abd89350b35089a",
       "mode": "0o644",
       "type": "file"
     },
@@ -2003,15 +2066,22 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/README.md",
-      "size_bytes": 7571,
-      "sha256": "56c5ee22c92faba03aa906437194c6fdbc4a3c0726eb76ce8694ee527e7aebda",
+      "size_bytes": 10390,
+      "sha256": "f6dd7acd141666d252016cae3b05c615b93c29a4df4dbb421b4658e13a3ff9a3",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/console.rs",
+      "size_bytes": 10657,
+      "sha256": "8d1fe6511088fd546e97feb8094a5d6af9aa3829d9858412f9054bdff4eae9c5",
       "mode": "0o644",
       "type": "file"
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
-      "size_bytes": 14858,
-      "sha256": "cb02944bb70a6f392b882b583734ae650337a7fbf4e53bb358267b10a7a46146",
+      "size_bytes": 15112,
+      "sha256": "7f3e981a13eee5bfd27eb7683b68aae729ef1b5fa4e3189d4667b9ebfc3171ff",
       "mode": "0o644",
       "type": "file"
     },
@@ -2206,8 +2276,8 @@
     },
     {
       "path": "device/alcatel-9006w/kernel_products.py",
-      "size_bytes": 9093,
-      "sha256": "def8641f6d92d44216717fba9b36f776a2a5f3306491e44089afd135a418426e",
+      "size_bytes": 9461,
+      "sha256": "38bcb4f8f4d76498bab1a45965d467ebe3ff5ccf2d94482c360be205002cd5cd",
       "mode": "0o644",
       "type": "file"
     },
@@ -2248,8 +2318,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/README.md",
-      "size_bytes": 18820,
-      "sha256": "1554d68a449c45bceeb421efbec8bfe713c2b2cb289f0b8651063a86577a7fab",
+      "size_bytes": 21740,
+      "sha256": "38674c0974c767ec9166276d1136f065642bd6d0fdb1a78d1a9903438b34ae76",
       "mode": "0o644",
       "type": "file"
     },
@@ -2269,8 +2339,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/build.py",
-      "size_bytes": 34903,
-      "sha256": "66942e33ec1ec764040969cabf4e706e00243c25d442e6fbcc9187ee6d3e34a0",
+      "size_bytes": 39946,
+      "sha256": "40db59da4c42827842d1c5cf1dd2c7508aacfb12cf2c65fc1c58c685742ee612",
       "mode": "0o644",
       "type": "file"
     },
@@ -2317,6 +2387,13 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/mainline/framebuffer-device-evidence.json",
+      "size_bytes": 9116,
+      "sha256": "bf5d6cb4ff14ca05a5fffbc6fc9c580458655dbb29c3f411021c73ba1186bdbd",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/mainline/idle-policy-evidence.json",
       "size_bytes": 5329,
       "sha256": "90cb2eaff6c12fe3c210996242386ff86b1e4c16bb57b2f1e7bb318ba504e3cd",
@@ -2325,8 +2402,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/msm8916-alcatel-pixi7.dts",
-      "size_bytes": 4357,
-      "sha256": "d6db28c96100d2c8ca635df09258d0ff53a842a67c947bca318c57075d740a3d",
+      "size_bytes": 4451,
+      "sha256": "529eb55ba47b662c6a18dd1069f04083e97bd8a9598d95d457a10fe3ef3c834f",
       "mode": "0o644",
       "type": "file"
     },
@@ -2346,8 +2423,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/pixi7.config",
-      "size_bytes": 5426,
-      "sha256": "5e6228389cca02200a4b5893183e7456413f5b31767dcec57f3f8a02d75d36d2",
+      "size_bytes": 5595,
+      "sha256": "1e5bf890f2cf063192da2277bd8e1209e327d9ead20a8f9ae95580d16c71ea9c",
       "mode": "0o644",
       "type": "file"
     },
@@ -2369,6 +2446,13 @@
       "path": "device/alcatel-9006w/mainline/r18-hardware-log-analysis.json",
       "size_bytes": 12346,
       "sha256": "7192ef3a0403f4991e8f43c64b9281f8f17091f02d06213c5df1003310b40c59",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json",
+      "size_bytes": 17706,
+      "sha256": "90939a4900dd67845841326766050b5ad921b48c360f9087fe8f66aceb06874b",
       "mode": "0o644",
       "type": "file"
     },
@@ -2401,6 +2485,13 @@
       "type": "file"
     },
     {
+      "path": "device/alcatel-9006w/mainline/test_framebuffer_device.py",
+      "size_bytes": 5501,
+      "sha256": "6b9621e6b5834a851dbc0349131e36171bb214696711fe1efaaf2a9d506095a0",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
       "path": "device/alcatel-9006w/mainline/test_panel_power.py",
       "size_bytes": 4892,
       "sha256": "b09a23982e9a313f0634f61c6b0601fbcb41d85c769fdc682380965e0fa49020",
@@ -2411,6 +2502,13 @@
       "path": "device/alcatel-9006w/mainline/test_usb_phy.py",
       "size_bytes": 12876,
       "sha256": "146b3d54c871ffb52be32a43a1af9e0cbfd8e732dc484094e24b4819f53a514d",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_usb_vbus.py",
+      "size_bytes": 7687,
+      "sha256": "0d8b3e390a643f28e541680d56d2f56fcc1fd6734f02c5f3c013399cec7d40a2",
       "mode": "0o644",
       "type": "file"
     },
@@ -2446,6 +2544,13 @@
       "path": "device/alcatel-9006w/mainline/usb-phy-init-seq.patch",
       "size_bytes": 1613,
       "sha256": "36092e001021afd6546acf057010dc3666c0cd451d3a3830b4b67143581c9771",
+      "mode": "0o644",
+      "type": "file"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/usb-vbus-dt-evidence.json",
+      "size_bytes": 8611,
+      "sha256": "2007fcffccae30fa926c963f3cb4f51b17065ed5fdffdee5c9d17db0feba9031",
       "mode": "0o644",
       "type": "file"
     },
@@ -2500,8 +2605,8 @@
     },
     {
       "path": "device/alcatel-9006w/runtime/startup-log.sh",
-      "size_bytes": 5586,
-      "sha256": "930392b1f3e90f426561e6828974a613434762fba8994555a28b2ba02ccc2281",
+      "size_bytes": 5922,
+      "sha256": "2e384c6949a0c26c19e44e0d626b630438d57ab2240f6a44304f89a48765bc3e",
       "mode": "0o644",
       "type": "file"
     },
@@ -2759,8 +2864,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_kernel_products.py",
-      "size_bytes": 14248,
-      "sha256": "113d03f35e2c0f9c90cb32f029be34f9c67c12aa3407c88bb1f8de4b7ae50898",
+      "size_bytes": 16001,
+      "sha256": "dc38d5dd9d034d7cafc0ab3d7bd494a8a1b785ab4683aabb51bc43016759dab2",
       "mode": "0o644",
       "type": "file"
     },
@@ -2773,8 +2878,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_mainline_integration.py",
-      "size_bytes": 17597,
-      "sha256": "ce2f0410439a7643917cc7f158ca3f4ef9d4adfb10da3996c39044ddcbf584bf",
+      "size_bytes": 18328,
+      "sha256": "dbf938edb0768516b9a26786fd108b425a0bc20231698c507d78a41a7194d70b",
       "mode": "0o644",
       "type": "file"
     },
@@ -2822,8 +2927,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_startup_log.py",
-      "size_bytes": 9995,
-      "sha256": "f0a0a250fcdc11974395cdbcdec7c180076c2632a5b9092493d2ce33fe2a5a1e",
+      "size_bytes": 10119,
+      "sha256": "2ec962e86d1d6b930f9b678a935f4efcc89e49f7075505f8b7ca2e5365a57ae1",
       "mode": "0o644",
       "type": "file"
     },
@@ -7893,13 +7998,23 @@
   "corrected_mainline_logger_hardware_tested": true,
   "j36_sources_changed_from_r17": false,
   "qdl_transport_changed_from_r17": false,
-  "hardware_validation_scope": "Current r19 image untested on hardware; r18 uploaded hardware evidence confirms kernel init, eMMC and console persistence.",
+  "hardware_validation_scope": "Current r20 hardware untested. Uploaded r19 evidence confirms panel/fbconsole, userspace startup, verified apps activation and persistent snapshots; it records a missing framebuffer device and an unattached USB controller.",
   "r18_kernel_init_emmc_console_hardware_confirmed": true,
-  "r19_display_iommu_handoff_hardware_tested": false,
-  "r19_userspace_snapshots_hardware_tested": false,
+  "r19_display_iommu_handoff_hardware_tested": true,
+  "r19_userspace_snapshots_hardware_tested": true,
   "display_initialization_obstruction_identified": true,
-  "alcatel_startup_snapshots": "three background checkpoints at scheduled delays 2/10/65s; 8 bounded escaped records each via retained /dev/kmsg descriptor",
+  "alcatel_startup_snapshots": "Three background checkpoints at scheduled delays 2/10/65s; eight bounded escaped records each; includes framebuffer node state and UI-ready observation",
   "j36_sources_changed_from_r18": false,
   "qdl_transport_changed_from_r18": false,
-  "scm_smp_edl_changed_from_r18": false
+  "scm_smp_edl_changed_from_r18": false,
+  "r19_panel_and_fbconsole_hardware_confirmed": true,
+  "r19_dashboard_missing_interface_identified": true,
+  "r20_framebuffer_device_built_and_linked": true,
+  "r20_vt_guard_arm_compiled": true,
+  "r20_usb_vbus_compiled_dt_verified": true,
+  "r20_hardware_display_tested": false,
+  "r20_hardware_usb_tested": false,
+  "j36_sources_changed_from_r19": false,
+  "qdl_transport_changed_from_r19": false,
+  "scm_smp_edl_changed_from_r19": false
 }

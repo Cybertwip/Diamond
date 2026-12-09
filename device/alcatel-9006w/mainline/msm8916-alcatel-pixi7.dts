@@ -146,6 +146,8 @@
 &usb {
 	status = "okay";
 	dr_mode = "peripheral";
+	/* Both the controller and ULPI PHY consume PM8916 VBUS state. */
+	extcon = <&pm8916_usbin>;
 };
 
 &pm8916_usbin {

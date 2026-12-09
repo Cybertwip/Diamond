@@ -1,68 +1,74 @@
-# Alcatel r19: display correction, saved startup logs and BusyBox recovery
+# Alcatel r20: dashboard framebuffer access, USB state and saved logs
 
 For the **Alcatel OneTouch Pixi 7 4G, 9006W, Qualcomm MSM8916**.
-The single cumulative source archive is `Diamond_Dual_Board_r19.zip`.
+The single cumulative source archive is `Diamond_Dual_Board_r20.zip`.
 No earlier source ZIP needs to be applied. Keep the original device capture;
 it is a local build input and is not included in this archive.
 
-## What the uploaded r18 evidence establishes
+## What the uploaded r19 evidence establishes
 
-`evidence(7).zip` contains a decoded persistent console. The installed image's
-logging ID matches the backend activation ID. This confirms that the r18
-parent-MMC correction allowed the logger to save messages on the tablet.
+`evidence(8).zip` contains the installed r19 image and its persistent console.
+The image's logging ID matches the backend activation ID. The user also reports
+that the display now shows output. The earlier display initialization failure
+is no longer present at that point in the trace; Diamond's userspace startup
+and the USB connection have separate, recorded failures.
 
 | Time since kernel start | Recorded event | Meaning |
 | --- | --- | --- |
-| 0.322 s | `Run /init as init process` | Mainline starts the BusyBox runtime. |
-| 0.450 s | `gadget.0` probe succeeds | USB gadget software probes; this alone does not establish a physical USB connection. |
-| 0.468–0.492 s | MDP5 v1.6, KMS failure, then `-16` | The display component fails during KMS initialization. |
-| 0.654 s | eMMC is detected | Linux can access the internal storage. |
-| 1.127 s | `DIAMOND_BOOTLOG_ACTIVE` | The console backend activates for this installed image. |
-| 1.559 s | Apps filesystem mounted read-only | Startup progresses through apps discovery and mounting. |
+| 0.476–0.477 s | ARM DMA mapping released; MSM DRM initialized | The r19 ownership handoff passes the previous KMS obstruction. |
+| 1.058–1.085 s | Framebuffer console, `fb0` and HX8279A panel register | The kernel display path initializes; this does not create Diamond's required userspace device by itself. |
+| 1.131 s | `DIAMOND_BOOTLOG_ACTIVE` | The console backend activates for this installed image. |
+| 1.470 s | `gadget.0` probe succeeds | The gadget software binds; host enumeration is a separate result. |
+| 1.593 s and saved apps log | Apps mounted read-only; verified release activated | The matching apps are available to the runtime. |
+| About 2, 11 and 66 s | `no fb0 device node`, `ui-ready=absent` | Diamond repeatedly exits before its first framebuffer frame. |
+| The same three checkpoints | UDC bound, `USB=1`, state `not attached` | The software sees VBUS, but the host USB connection is not established. |
 
-The trace and exact 6.12.121 source identify an ARM32 IOMMU ownership conflict.
-The architecture's DMA layer attaches an initial domain; the MSM display driver
-tries to attach its private domain while that earlier owner remains. The IOMMU
-core rejects that with `EBUSY`. The 16 ms interval after MDP5 identification
-matches the source path leading to the failed attachment. The panel's probe
-error propagates this KMS failure; it is not a recorded panel DCS failure.
+The embedded kernel configuration has `CONFIG_FB_DEVICE` unset. Mainline can
+provide its in-kernel framebuffer console without the legacy `/dev/fb0`
+character interface that Diamond opens. Manually creating a device node would
+not supply the missing driver. **r20 enables `CONFIG_FB_DEVICE=y`**, checks the
+resolved configuration, and requires both `fb_register_chrdev` and
+`fb_device_create` from their compiled objects in the linked kernel.
 
-r19 adds a checked handoff restricted to `alcatel,9006w` and `qcom,mdp5`.
-It releases only the known ARM DMA mapping, requires a single-device group,
-and keeps ordinary IOMMU ownership enforcement. Foreign owners are rejected.
-Candidate-allocation, attach-failure and KMS cleanup paths are covered by tests.
-This is a source correction for the recorded initialization obstruction;
-physical display output after the correction has not been tested here.
+The Alcatel dashboard now obtains the foreground virtual console in graphics
+mode before unblanking the framebuffer. Its guard restores the previous text
+mode on ordinary exit or returned errors. It accepts a stock recovery kernel
+without a usable VT; it does not promise restoration after an abort, fatal
+signal or power loss. The working J36 dashboard path is unchanged.
 
-The USB PHY, ChipIdea and gadget probes also succeed, but the old capture has
-no saved userspace USB or dashboard logs. r19 therefore adds three background
-snapshots, around 2, 10 and 65 seconds. They record USB binding, UDC state,
-extcon cable state, controller power state and the final 160 bytes of the boot,
-apps and dashboard RAM logs. There are eight bounded, escaped records per
-snapshot, tagged `diamond-userspace`; the helper then exits. It does not alter
-USB state or open storage. The existing kernel console backend persists them.
+r20 also adds `extcon = <&pm8916_usbin>` to the USB controller, alongside the
+existing PHY hook. Both receive the same observed PM8916 VBUS source, and the
+compiled device tree is checked. This addresses the missing controller cable
+notification; successful host enumeration remains a hardware test.
 
-The same log separately reports failed secondary-CPU setup and unavailable
-mainline SCM EDL support. r19 leaves those paths unchanged. Do not rely on
-normal Diamond's software EDL action for this hardware test: use the known
-hardware EDL method, or `mixos-target edl` from the working stock-kernel
-recovery shell.
+The earlier r18 logger correction and r19 display DMA handoff are retained.
+Three background snapshots remain scheduled around 2, 10 and 65 seconds. They
+record USB binding, UDC/extcon/provider state and 160-byte fragments of the boot,
+apps and dashboard logs. r20's binding record also reports `fb0.dev` and
+`fb0.node`. There are eight bounded, escaped records per checkpoint, tagged
+`diamond-userspace`; the helper then exits. It neither changes USB state nor
+opens storage. The existing kernel console backend persists these records.
 
-The evidence hashes, distinction between printed facts and source inference,
-and build/attempt freshness limits are recorded in
-[r18-hardware-log-analysis.json](device/alcatel-9006w/mainline/r18-hardware-log-analysis.json)
-and [drm-dma-domain-evidence.json](device/alcatel-9006w/mainline/drm-dma-domain-evidence.json).
-The original capture, userdata, panel wiring, CPU policy and J36 source remain
-unchanged by this revision.
+The log separately reports failed secondary-CPU setup and unavailable mainline
+SCM EDL support. r20 leaves those paths unchanged. Use the known hardware EDL
+method, or `mixos-target edl` from the working stock-kernel recovery shell.
+Do not depend on normal Diamond's software EDL action.
+
+The evidence hashes, direct observations and freshness limits are recorded in
+[r19-hardware-log-analysis.json](device/alcatel-9006w/mainline/r19-hardware-log-analysis.json).
+The earlier [r18 analysis](device/alcatel-9006w/mainline/r18-hardware-log-analysis.json)
+and [DMA ownership evidence](device/alcatel-9006w/mainline/drm-dma-domain-evidence.json)
+explain the retained display correction. r20's source and build checks are in
+[VALIDATION.md](VALIDATION.md); r20 has not yet been tested on the tablet.
 
 ## 1. Extract the update and select the original capture
 
 Run in Mac Terminal:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r19"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r19.zip" -d "$HOME/Projects/diamond-r19"
-cd "$HOME/Projects/diamond-r19/Diamond"
+mkdir -p "$HOME/Projects/diamond-r20"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r20.zip" -d "$HOME/Projects/diamond-r20"
+cd "$HOME/Projects/diamond-r20/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -72,18 +78,25 @@ contain the original `capture.json`, `gpt_main0.bin`, `gpt_backup0.bin` and
 backup. The diagnostic target explicitly verifies the recorded original BOOT
 SHA-256 before reusing its kernel and QCDT.
 
-## 2. Build normal Diamond and the separate recovery image
+## 2. Build normal Diamond; optionally prepare recovery
 
 ```sh
 make alcatel-pixi7 ARCHITECTURE=32 -j16
-make alcatel-diagnostic ARCHITECTURE=32
 ```
 
 The normal target prepares native host tools and BusyBox, starts the existing
 Multipass builder when necessary, and compiles the current selected kernel
-through the shared J36-derived pipeline. The display ownership correction and existing console backend are compiled
-into that kernel; the new snapshot helper is packaged in its ramdisk. `make kernel-refresh` remains the deliberate command to advance
+through the shared J36-derived pipeline. It includes the framebuffer interface,
+display ownership correction, controller extcon connection and existing console
+backend. The current dashboard and snapshot helper are packaged with the matching
+apps runtime. `make kernel-refresh` remains the deliberate command to advance
 the shared upstream branch; it is not required just to build these changes.
+
+Optionally build the separate BusyBox recovery package for step 5:
+
+```sh
+make alcatel-diagnostic ARCHITECTURE=32
+```
 
 The diagnostic target builds a new BusyBox recovery ramdisk and the current
 target helper around the **exact original stock ARM32 kernel and QCDTv3**. This
@@ -105,15 +118,16 @@ Optional package-only checks, which do not open USB:
 
 ```sh
 ./flash alcatel-pixi7 diamond --dry-run
-./flash alcatel-pixi7 diagnostic --dry-run
 ```
+
+If you built recovery, also run `./flash alcatel-pixi7 diagnostic --dry-run`.
 
 J36 is reported working and does not need rebuilding or flashing for this
 Alcatel update. Its source and normal build/flash behavior are unchanged.
 
-## 3. Install the normal r19 pair and attempt a boot
+## 3. Install the normal r20 pair and attempt a boot
 
-If the working diagnostic shell is still open, run this at the tablet's
+If the working stock-kernel diagnostic shell is still open, run this at the tablet's
 `diamond-9006w#` prompt:
 
 ```sh
@@ -142,12 +156,17 @@ printk buffer and a unique `diamond.bootlog_id=<32hex>` for this packed image.
 The existing `cpuidle.off=1` compatibility setting remains present. No manually
 entered offsets or additional flash options are needed.
 
+Expected startup is kernel text followed by Diamond when the dashboard opens
+the framebuffer and commits its first frame. Kernel text alone establishes
+display output, not a working Diamond dashboard. USB enumeration is independent.
+
 **Allow about two minutes after the boot attempt before collecting evidence.**
 This includes the third userspace snapshot, scheduled after 65 seconds, and
 allows time for storage flushes. The storage attach worker retries for up to
 120 attempts at one-second intervals; this is not a guarantee that a stalled
-kernel will progress. If the display works, report that result and USB state.
-If either still fails, collect the saved log in step 4 before replacing BOOT.
+kernel will progress. Report whether Diamond itself appears, whether touch
+works and whether the Mac sees the tablet USB interface. If the dashboard or
+USB still fails, collect the saved log in step 4 before replacing BOOT.
 
 ## 4. Recover the saved log over EDL
 
@@ -184,7 +203,8 @@ guarantee. The reader reports those limits and escapes terminal controls.
 
 ## 5. Use the BusyBox recovery shell if needed
 
-Collect the EDL archive first when possible, then enter EDL again if necessary:
+If needed, build the optional diagnostic package from step 2. Collect the EDL
+archive first when possible, then enter EDL again if necessary:
 
 ```sh
 ./flash alcatel-pixi7 diagnostic --yes --reboot
@@ -271,11 +291,12 @@ Linux never ran. The additional initcall logging and storage I/O also change
 timing, so an apparent improvement would still need investigation.
 
 Normal builds use the shared moving-upstream source selection. The stock kernel
-is used only for this explicitly selected recovery target. The uploaded r18
-capture confirms mainline init, eMMC and log persistence; the earlier terminal
-logs confirm the stock-kernel recovery shell and read-only reader. Display,
-mainline USB and telephony operation after r19 are not claimed. Build/test
-details are in [VALIDATION.md](VALIDATION.md).
+is used only for this explicitly selected recovery target. The r19 capture
+confirms mainline init, display initialization, verified apps activation and
+saved userspace checkpoints; the user reports display output. Earlier terminal
+logs confirm the stock-kernel recovery shell and read-only reader. r20 dashboard
+output, host USB enumeration, touch and telephony operation are not established
+by the build checks. Details are in [VALIDATION.md](VALIDATION.md).
 
 The upstream console-zone behavior, header layout and separate requirements
 for panic I/O are documented in the
