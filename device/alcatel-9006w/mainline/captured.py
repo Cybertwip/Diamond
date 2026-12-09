@@ -9,6 +9,8 @@ from pathlib import Path
 import struct
 import sys
 
+from hardware import capture_hardware
+
 BOARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BOARD / "kernel"))
 from device_tree import parse_fdt, stock_tree
@@ -78,6 +80,7 @@ def dcs_commands(data: bytes) -> list[dict]:
 def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, dict, dict, list[dict]]:
     meta, qcdt, entries = stock_tree(stock)
     nodes = entries[0]["nodes"]
+    hardware = capture_hardware(entries)
     if sorted(entry["ids"] for entry in entries) != [
             (chip, 8, 0, 0, 0, 0, 0, 0) for chip in (206, 248, 249, 250)]:
         raise ValueError("stock QCDT does not have the captured 9006W board selection tuples")
@@ -205,12 +208,21 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
             "\tqcom,msm-id = <206 0>, <248 0>, <249 0>, <250 0>;",
             "\tqcom,board-id = <8 0>;", "\tqcom,pmic-id = <0 0 0 0>;",
             "\treserved-memory {"]
-    for key in ("splash", "peripheral"):
+    # The stock peripheral reservation belongs to WCNSS. Keep one reservation,
+    # bind it to remoteproc, and do not allocate a second overlapping region.
+    for key in ("splash",):
         base, size = memory[key]["base"], memory[key]["size"]
         dtsi += [f"\t\t{key}@{base:x} {{", f"\t\t\treg = <0 0x{base:x} 0 0x{size:x}>;",
                  "\t\t\tno-map;", "\t\t};"]
     dtsi += ["\t};", "};", "&mpss_mem {",
              f"\treg = <0 0x{memory['modem']['base']:x} 0 0x{memory['modem']['size']:x}>;", "};"]
+    if memory["peripheral"] != {"base": 0x8bd00000, "size": 0x600000}:
+        raise ValueError("captured WCNSS memory needs a new reviewed translation")
+    dtsi += ["&wcnss_mem {", "\t/delete-property/ size;", "\t/delete-property/ alignment;",
+             "\t/delete-property/ alloc-ranges;", "\treg = <0 0x8bd00000 0 0x600000>;",
+             '\tstatus = "okay";', "};", "&pm8916_0 {", "\tpower-monitor {",
+             "\t\talcatel,battery-id-pullup-ohms = <100000>;",
+             "\t\talcatel,battery-id-reference-microvolt = <1800000>;", "\t};", "};"]
     power_evidence_bytes = Path(__file__).with_name("panel-power-evidence.json").read_bytes()
     power_evidence = json.loads(power_evidence_bytes)
     report = {
@@ -242,7 +254,8 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
             "r14_black_screen_cause_proven": False,
         },
         "touch_driver": "upstream goodix,gt967; captured AVDD28=L17; VDDIO wiring was not specified by vendor DT",
-        "battery_charging": "Drivers compile; battery identity and a mainline charging policy are not established; nodes remain disabled.",
+        "hardware_wiring": hardware,
+        "battery_charging": "Read-only PM8916 VBAT/status/USB/BAT_ID monitor enabled. LBC/BMS policy nodes remain disabled; no guessed capacity or charging policy.",
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
         "hardware_boot_tested": False,
     }

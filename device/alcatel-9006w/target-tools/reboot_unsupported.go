@@ -13,3 +13,7 @@ const targetCanReboot = false
 func rebootEDL() error {
 	return errors.New("reboot-edl requires an ARM32 Linux target build")
 }
+
+func systemShutdown(action string) error {
+	return errors.New("power control requires an ARM32 Linux target build")
+}

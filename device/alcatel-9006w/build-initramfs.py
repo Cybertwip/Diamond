@@ -25,6 +25,7 @@ CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "ta
 APPS_APPLETS = ("awk", "blkid", "cat", "cmp", "find", "grep", "mkdir", "mktemp",
                 "mount", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
                 "stat", "test", "umount")
+FULL_RUNTIME_APPLETS = ("timeout", "dd", "tr", "id", "pidof", "chmod", "chown", "sync")
 
 
 def require_apps_applets(binary: bytes) -> None:
@@ -32,6 +33,13 @@ def require_apps_applets(binary: bytes) -> None:
     missing = [name for name in APPS_APPLETS if b"\0" + name.encode() + b"\0" not in binary]
     if missing:
         raise ValueError("BusyBox lacks required apps mount applet names: " + ", ".join(missing))
+
+
+def require_full_runtime_applets(binary: bytes) -> None:
+    require_apps_applets(binary)
+    missing = [name for name in FULL_RUNTIME_APPLETS if b"\0" + name.encode() + b"\0" not in binary]
+    if missing:
+        raise ValueError("BusyBox lacks required full runtime applet names: " + ", ".join(missing))
 
 
 def require_static_arm(data: bytes, label: str = "BusyBox") -> str:
@@ -81,7 +89,10 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                     dashboard: Path | None = None,
                     usb_stack: str = "android",
                     apps_config: Path | None = None,
-                    bootlog_config: Path | None = None) -> list[tuple[str, bytes, int]]:
+                    bootlog_config: Path | None = None,
+                    application_supervisor: Path | None = None,
+                    firmware_profile: Path | None = None,
+                    storage_profile: Path | None = None) -> list[tuple[str, bytes, int]]:
     if usb_stack not in ("android", "configfs"):
         raise ValueError("unknown USB gadget stack")
     binary = busybox.read_bytes()
@@ -143,6 +154,29 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         validate_config(config_data)
         entries["etc/mixos-apps.conf"] = config_data, stat.S_IFREG | 0o644
         entries["sbin/mixos-apps-mount"] = (HERE / "runtime/apps-mount.sh").read_bytes(), stat.S_IFREG | 0o755
+    if application_supervisor is not None:
+        require_full_runtime_applets(binary)
+        if apps_config is None or helper_binary is None or arch != "arm" or usb_stack != "configfs":
+            raise ValueError("The application supervisor requires the verified mainline ARM32 apps runtime")
+        supervisor = application_supervisor.read_bytes()
+        if require_static_arm(supervisor, "Application supervisor") != arch:
+            raise ValueError("Application supervisor architecture differs from kernel")
+        entries["sbin/mixos-app"] = (HERE / "runtime/mixos-app.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["etc/mixos"] = b"", stat.S_IFDIR | 0o755
+        for name, path in (("firmware-profile.conf", firmware_profile), ("storage-profile.conf", storage_profile)):
+            if path is None or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8192:
+                raise ValueError("Full runtime requires bounded capture profiles: " + name)
+            data = path.read_bytes()
+            if b"\x00" in data or any(c > 127 for c in data):
+                raise ValueError("Capture profile is not ASCII data")
+            entries["etc/mixos/" + name] = data, stat.S_IFREG | 0o644
+        for name in ("mixos-firmware", "mixos-storage", "mixos-services", "mixos-volume"):
+            entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
+        entries["etc/mixos-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
+        # Ordinary shell power commands use the same typed kernel action as
+        # the menu. BusyBox poweroff otherwise signals our non-BusyBox PID 1.
+        for verb in ("poweroff", "reboot"):
+            entries["sbin/" + verb] = f'#!/bin/sh\nexec /sbin/mixos-target {verb} "$@"\n'.encode(), stat.S_IFREG | 0o755
     for applet in APPLETS + CONSOLE_APPLETS:
         entries[f"bin/{applet}"] = b"busybox", stat.S_IFLNK | 0o777
     for source, dest in ((modules, "lib/modules"), (firmware, "lib/firmware")):
@@ -179,19 +213,25 @@ def main() -> int:
     p.add_argument("--dashboard", type=Path, help="Static ARM32 Diamond dashboard built with the alcatel-9006w feature")
     p.add_argument("--apps-config", type=Path, help="Validated read-only apps filesystem contract from this board build")
     p.add_argument("--bootlog-config", type=Path, help="Validated BOOT-tail console-log geometry for mixos-status")
+    p.add_argument("--application-supervisor", type=Path, help="Static ARM application/service supervisor")
+    p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware partition profile")
+    p.add_argument("--storage-profile", type=Path, help="Capture-bound existing userdata profile; never formats")
     p.add_argument("--usb-stack", choices=("android", "configfs"), default="android",
                    help="Gadget API selected by the verified kernel build profile")
     p.add_argument("--output", required=True, type=Path)
     args = p.parse_args()
     try:
         check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
-                           args.target_helper, args.dashboard, args.apps_config, args.bootlog_config, HERE / "runtime/init", HERE / "runtime/usb-console.sh",
+                           args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
+                           args.application_supervisor, args.firmware_profile, args.storage_profile,
+                           HERE / "runtime/init", HERE / "runtime/usb-console.sh",
                            HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh",
                            HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
-        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config)
+        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config,
+                                  args.application_supervisor, args.firmware_profile, args.storage_profile)
         buf = io.BytesIO()
         for inode, (name, data, mode) in enumerate(entries, 1):
             cpio_entry(buf, name, data, mode, inode)

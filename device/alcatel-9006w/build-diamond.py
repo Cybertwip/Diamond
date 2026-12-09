@@ -41,6 +41,7 @@ PACKAGE_FILES = {"dashboard", "dashboard.json", "mixos-target", "driver-config-r
                  "emmc-bootlog.json",
                  "rawprogram0.xml", "rawprogram0.xml.json", "mixos-apps.img", "apps-image.json",
                  "apps-build.json", "apps-runtime.conf", "rawprogram-apps.xml", "rawprogram-apps.xml.json",
+                 "application-runtime.json", "oem-firmware.json", "storage-profile.json",
                  "prog_firehose.mbn", "firmware-version.txt"}
 
 
@@ -171,13 +172,44 @@ def linux_build(args, stock):
     helper = boot_builder.build_target_helper(helper_args, [stock, args.capture, args.busybox, dashboard])
     from kernel_products import load_products
     products, kernel_report = load_products(kernel_manifest)
+    application_builder = module("alcatel_application_builder", "application_runtime.py")
+    application_tree, application_report = application_builder.build_application_runtime(
+        args.stage / "applications", cross_compile=cross, jobs=args.jobs)
+    assemble_release(args, stock, kernel_manifest, products, kernel_report,
+                     dashboard, ui_report, helper, application_tree, application_report)
+
+
+def assemble_release(args, stock, kernel_manifest, products, kernel_report,
+                     dashboard, ui_report, helper, application_tree, application_report):
+    """Use the same checked packers for compiled products and their apps pair.
+
+    linux_build supplies freshly compiled inputs. Separating final assembly
+    also permits bounded integration validation with those exact recorded
+    products, without duplicating the kernel, compiler or application SDK.
+    """
+    supervisor = Path(application_report["supervisor"])
+    runtime_report = args.stage / "application-runtime.json"
+    write_atomic(runtime_report, (json.dumps(application_report, indent=2) + "\n").encode())
+    from radio_firmware import profile_for_capture as firmware_profile_for_capture, render_profile as render_firmware_profile
+    from storage_profile import profile_for_capture as storage_profile_for_capture, render_profile as render_storage_profile
+    firmware_report = firmware_profile_for_capture(args.capture)
+    data_report = storage_profile_for_capture(args.capture)
+    firmware_profile = args.stage / "firmware-profile.conf"
+    storage_profile = args.stage / "storage-profile.conf"
+    write_atomic(firmware_profile, render_firmware_profile(firmware_report).encode("ascii"))
+    write_atomic(storage_profile, render_storage_profile(data_report).encode("ascii"))
+    write_atomic(args.stage / "oem-firmware.json", (json.dumps(firmware_report, indent=2) + "\n").encode())
+    write_atomic(args.stage / "storage-profile.json", (json.dumps(data_report, indent=2) + "\n").encode())
     apps_builder = module("alcatel_apps_builder", "apps.py")
     apps_report, apps_config = apps_builder.build_apps(
-        args.capture, dashboard, helper, args.busybox, kernel_report, args.output.parent, args.stage / "apps")
+        args.capture, dashboard, helper, args.busybox, kernel_report, args.output.parent, args.stage / "apps",
+        application_runtime=application_tree, application_report=application_report)
     run([sys.executable, HERE / "build.py", "--kernel-build-manifest", kernel_manifest,
          "--input-dir", args.input_dir, "--capture", args.capture, "--busybox", args.busybox,
          "--runtime", "diamond", "--dashboard", dashboard, "--target-helper", helper,
          "--apps-config", apps_config,
+         "--application-supervisor", supervisor, "--firmware-profile", firmware_profile,
+         "--storage-profile", storage_profile,
          "--stage", args.stage / "image", "--output", args.output])
 
     package = args.output.parent
@@ -188,6 +220,9 @@ def linux_build(args, stock):
         "apps-runtime.conf": apps_config,
         "driver-config-report.json": args.stage / "image/driver-config-report.json",
         "kernel-build-manifest.json": kernel_manifest,
+        "application-runtime.json": runtime_report,
+        "oem-firmware.json": args.stage / "oem-firmware.json",
+        "storage-profile.json": args.stage / "storage-profile.json",
     }
     programmer = HERE / "firehose/prog_firehose.mbn"
     if sha256(programmer) != "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4":
@@ -207,7 +242,7 @@ def linux_build(args, stock):
     xml = package / "rawprogram0.xml"
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
          "--image", args.output, "--output", xml])
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r20",
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r21",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
               "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
@@ -216,7 +251,10 @@ def linux_build(args, stock):
                              "size_bytes": args.output.stat().st_size},
               "apps_image": apps_report["image"], "apps_release_id": apps_report["release_id"],
               "runtime": "diamond", "hardware_boot_tested": False,
-              "telephony_userspace_included": False, "flashed": False}
+              "telephony_userspace_included": True,
+              "application_runtime": "verified-native-armhf",
+              "radio_audio_hardware_tested": False, "poweroff_hardware_tested": False,
+              "flashed": False}
     write_atomic(package / "diamond-build.json", (json.dumps(report, indent=2) + "\n").encode())
     names = [args.output.name, args.output.name + ".json", "rawprogram0.xml", "rawprogram0.xml.json",
              "diamond-build.json", "mixos-apps.img", "apps-image.json", "apps-build.json",
@@ -254,7 +292,7 @@ def export_kernel_products(manifest, package, protected):
 def safe_extract_export(archive, destination):
     with tarfile.open(archive, "r:gz") as source:
         members = source.getmembers()
-        if len(members) > 10000 or sum(max(0, m.size) for m in members) > 512 * 1024 * 1024:
+        if len(members) > 10000 or sum(max(0, m.size) for m in members) > 3 * 1024 * 1024 * 1024:
             raise ValueError("VM export exceeds package bounds")
         names = set()
         for item in members:

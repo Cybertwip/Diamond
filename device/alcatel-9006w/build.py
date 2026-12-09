@@ -538,6 +538,9 @@ def main() -> int:
     p.add_argument("--runtime", choices=("diagnostic", "diamond"), default="diagnostic", help="Select the packaged userspace; make alcatel-pixi7 selects diamond")
     p.add_argument("--dashboard", type=Path, default=env_path("ALCATEL_DASHBOARD"), help="Static ARM32 Diamond dashboard compiled with the alcatel-9006w feature")
     p.add_argument("--apps-config", type=Path, help="Read-only Alcatel apps mount contract generated with the matching apps image")
+    p.add_argument("--application-supervisor", type=Path, help="Compiled static full application/service supervisor")
+    p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware profile")
+    p.add_argument("--storage-profile", type=Path, help="Capture-bound existing userdata profile")
     p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
     p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static mixos-target instead of cross-building; must match the kernel architecture")
     p.add_argument("--bootlog-config", type=Path, help="Validated read-only recovery profile for the reserved BOOT log tail")
@@ -566,7 +569,8 @@ def main() -> int:
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
         inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
                                     args.kernel_source, args.kernel_build_manifest, getattr(args, "source_config", None),
-                                    args.target_helper, args.dashboard, args.apps_config, args.bootlog_config, HERE, HERE / "runtime/init",
+                                    args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
+                                    args.application_supervisor, args.firmware_profile, args.storage_profile, HERE, HERE / "runtime/init",
                                     HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture,
                                     args.capture.parent if args.capture else None) if path is not None]
         package_outputs = [] if args.kernel_only else [args.output, metadata_path]
@@ -576,7 +580,8 @@ def main() -> int:
                 package_outputs.append(stage / "mixos-target")
         preflight_build_outputs(stage, inputs, bool(args.kernel_source),
                                 package_outputs)
-        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard, args.apps_config, args.bootlog_config):
+        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
+                     args.application_supervisor, args.firmware_profile, args.storage_profile):
             if not args.kernel_only and path is not None and not path.is_file():
                 raise ValueError(f"input is not a regular file: {path}")
         stage.mkdir(parents=True, exist_ok=True)
@@ -604,11 +609,19 @@ def main() -> int:
                                             args.source_config if args.kernel_build_manifest else stage / "kernel.config" if args.kernel_source else None, modules,
                                             observed_config=observed_config,
                                             mainline_config_report=getattr(args, "mainline_config_report", None))
+        if args.application_supervisor:
+            driver_report.setdefault("telephony", {}).update({
+                "userspace_stack_included": True,
+                "userspace_components": ["qrtr-ns", "rmtfs", "ModemManager", "Diamond Phone"],
+                "voice_audio_configured": False,
+                "hardware_radio_audio_tested": False,
+            })
+            write_atomic(stage / "driver-config-report.json", (json.dumps(driver_report, indent=2) + "\n").encode())
         if args.kernel_build_manifest:
             driver_report["source_build"] = args.kernel_build_report
             driver_report["source_build_manifest_sha256"] = hashlib.sha256(args.kernel_build_manifest.read_bytes()).hexdigest()
             write_atomic(stage / "driver-config-report.json", (json.dumps(driver_report, indent=2) + "\n").encode())
-        print(f"Driver report: {stage / 'driver-config-report.json'} ({origin}; telephony userspace not included).")
+        print(f"Driver report: {stage / 'driver-config-report.json'} ({origin}; application runtime {'included' if args.application_supervisor else 'minimal'}).")
         if args.kernel_only:
             print(f"Kernel ready: {kernel}")
             return 0
@@ -636,6 +649,10 @@ def main() -> int:
                 runtime_command += ["--apps-config", str(args.apps_config)]
             if args.bootlog_config:
                 runtime_command += ["--bootlog-config", str(args.bootlog_config)]
+            for option, value in (("--application-supervisor", args.application_supervisor),
+                                  ("--firmware-profile", args.firmware_profile), ("--storage-profile", args.storage_profile)):
+                if value:
+                    runtime_command += [option, str(value)]
             run(runtime_command)
         check_output_paths([args.output, metadata_path], inputs + [kernel, args.ramdisk] + ([args.dt_image] if args.dt_image else []))
         command_line = args.cmdline
@@ -666,7 +683,7 @@ def main() -> int:
                            "configuration_source": driver_report["configuration_source"],
                            "configuration_validated": driver_report["configuration_validated"],
                            "modules_packaged": bool(modules and args.busybox),
-                           "telephony_userspace_included": False}
+                           "telephony_userspace_included": bool(args.application_supervisor)}
         meta["runtime"] = {"kind": "diamond" if args.dashboard else "usb-diagnostic" if args.busybox else "explicit-ramdisk",
                            "usb_stack": "configfs" if getattr(args, "mainline_config_report", None) else "android",
                            "usb_console_included": True if args.busybox else None,
@@ -678,7 +695,11 @@ def main() -> int:
                            "dashboard_path": "/opt/mixos/bin/dashboard" if args.dashboard else None,
                            "apps_mount_config_sha256": hashlib.sha256(args.apps_config.read_bytes()).hexdigest() if args.apps_config else None,
                            "apps_mount_mode": "ro,noload,nodev,nosuid" if args.apps_config else None,
-                           "settings_storage": "ram" if args.dashboard else None,
+                           "settings_storage": "existing-userdata-with-ram-fallback" if args.application_supervisor else "ram" if args.dashboard else None,
+                           "full_application_runtime": bool(args.application_supervisor),
+                           "application_supervisor_sha256": hashlib.sha256(args.application_supervisor.read_bytes()).hexdigest() if args.application_supervisor else None,
+                           "firmware_profile_sha256": hashlib.sha256(args.firmware_profile.read_bytes()).hexdigest() if args.firmware_profile else None,
+                           "storage_profile_sha256": hashlib.sha256(args.storage_profile.read_bytes()).hexdigest() if args.storage_profile else None,
                            "hardware_boot_tested": False,
                            "usb_console_hardware_tested": False, "edl_restart_hardware_tested": False}
         write_atomic(args.output, image)

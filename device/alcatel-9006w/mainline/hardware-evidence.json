@@ -1,0 +1,325 @@
+{
+  "adc_units": {
+    "absolute_scale_default": "microvolts",
+    "hw_settle_time_property": {
+      "binding_note": "Linux6.12.121 YAML enum incorrectly lists 2 rather than 2000 for this interval; driver conversion is authoritative and tested.",
+      "units": "microseconds consumed by qcom-spmi-vadc.c",
+      "value": 2000,
+      "vendor_register_index": 11
+    },
+    "ratiometric_scale_default": "millivolts; convert to microvolts before divider calculation"
+  },
+  "audio": {
+    "captured_stock_kernel": {
+      "CONFIG_SND_QUAT_MI2S": "n",
+      "CONFIG_SND_SOC_MSM8X16": "y",
+      "CONFIG_SND_SOC_MSM8X16_WCD": "y"
+    },
+    "micbias_voltage_override": null,
+    "note": "Captured DT has no micbias-voltage override; do not copy Idol3 board voltages or amplifier routing. QDSP6 media PCM is distinct from modem voice audio."
+  },
+  "captured_wiring": {
+    "audio": {
+      "capture_backend": "TERTIARY_MI2S_TX",
+      "codec": "MSM8916 digital / PM8916 analog",
+      "mclk_hz": 9600000,
+      "media_card_model": "Diamond-Pixi7",
+      "micbias_voltage_override": null,
+      "pdm_gpios": [
+        63,
+        64,
+        65,
+        66,
+        67,
+        68
+      ],
+      "physical_media_audio_verified": false,
+      "playback_backend": "PRIMARY_MI2S_RX",
+      "stock_routes": [
+        [
+          "RX_BIAS",
+          "MCLK"
+        ],
+        [
+          "SPK_RX_BIAS",
+          "MCLK"
+        ],
+        [
+          "INT_LDO_H",
+          "MCLK"
+        ],
+        [
+          "MIC BIAS External",
+          "Handset Mic"
+        ],
+        [
+          "MIC BIAS External2",
+          "Headset Mic"
+        ],
+        [
+          "MIC BIAS External",
+          "Secondary Mic"
+        ],
+        [
+          "AMIC1",
+          "MIC BIAS External"
+        ],
+        [
+          "AMIC2",
+          "MIC BIAS External2"
+        ],
+        [
+          "AMIC3",
+          "MIC BIAS External"
+        ],
+        [
+          "DMIC1",
+          "MIC BIAS Internal1"
+        ],
+        [
+          "MIC BIAS Internal1",
+          "Digital Mic1"
+        ],
+        [
+          "DMIC2",
+          "MIC BIAS Internal1"
+        ],
+        [
+          "MIC BIAS Internal1",
+          "Digital Mic2"
+        ]
+      ],
+      "supplies": {
+        "cdc-vdd-mic-bias": "8916_l13",
+        "cdc-vdd-pa": "8916_l5",
+        "cdc-vdd-px": "8916_s4",
+        "cdc-vdda-cp": "8916_s4",
+        "cdc-vdda-h": "8916_l5"
+      },
+      "transport": "QDSP6 APR",
+      "voice_call_routing_verified": false
+    },
+    "battery": {
+      "capacity_estimated": false,
+      "id_channel": {
+        "calibration": "ratiometric",
+        "number": 49,
+        "prescale": [
+          1,
+          1
+        ],
+        "settle_microseconds": 2000
+      },
+      "id_pullup_ohms": 100000,
+      "id_reference_microvolt": 1800000,
+      "monitor_only": true,
+      "profiles": [
+        {
+          "design_capacity_mah": 3240,
+          "id_kohm": [
+            100
+          ],
+          "node": "/qcom,battery-data/qcom,scud-4v2-3240mAh-data",
+          "type": "tcp032b2_3240mah"
+        },
+        {
+          "design_capacity_mah": 1500,
+          "id_kohm": [
+            75
+          ],
+          "node": "/qcom,battery-data/qcom,palladium-batterydata",
+          "type": "palladium_1500mah"
+        },
+        {
+          "design_capacity_mah": 4600,
+          "id_kohm": [
+            200
+          ],
+          "node": "/qcom,battery-data/qcom,tcp046a2-1678260-vbms-data",
+          "type": "tcp045a2_4600mah"
+        },
+        {
+          "design_capacity_mah": 4600,
+          "id_kohm": [
+            21
+          ],
+          "node": "/qcom,battery-data/qcom,tcp046a1-1678261-vbms-data",
+          "type": "tcp045a1_4600mah"
+        }
+      ],
+      "selected_profile": null,
+      "voltage_channel": {
+        "calibration": "absolute",
+        "number": 6,
+        "prescale": [
+          1,
+          3
+        ]
+      },
+      "writes_charging_registers": false
+    },
+    "orientation": {
+      "accelerometer_mount_matrix": [
+        1,
+        0,
+        0,
+        0,
+        -1,
+        0,
+        0,
+        0,
+        -1
+      ],
+      "compatible": "invensense,mpu6050",
+      "evidence": "captured DT plus vendor mpu6050_accel_axis_remap_tab P6",
+      "i2c_address": 104,
+      "interrupt_gpio": 115,
+      "physical_axes_verified": false,
+      "stock_placement": "Portrait Down Back Side"
+    },
+    "poweroff": {
+      "hardware_long_hold": {
+        "s1_ms": 10256,
+        "s2_ms": 2000,
+        "s2_reset_type": 7
+      },
+      "long_hold_policy_changed": false,
+      "pmic_node": "/soc/qcom,spmi@200f000/qcom,pm8916@0/qcom,power-on@800",
+      "ps_hold_type": 4
+    },
+    "schema": "diamond.pixi7.hardware-wiring.v1",
+    "wifi": {
+      "firmware": "wcnss.mdt",
+      "five_wire_gpios": [
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "hardware_verified": false,
+      "iris_compatible": "qcom,wcn3620",
+      "iris_selection": "MSM8916 RF reference design and captured supply wiring; live RF chip ID not yet verified",
+      "nv_firmware": "wlan/prima/WCNSS_qcom_wlan_nv.bin",
+      "pas_id": 6,
+      "supplies": {
+        "iris-vdddig": {
+          "max_microvolt": 1800000,
+          "min_microvolt": 1800000,
+          "regulator": "8916_l5"
+        },
+        "iris-vddpa": {
+          "max_microvolt": 3300000,
+          "min_microvolt": 3300000,
+          "regulator": "8916_l9"
+        },
+        "iris-vddrfa": {
+          "max_microvolt": 1300000,
+          "min_microvolt": 1200000,
+          "regulator": "8916_s3"
+        },
+        "iris-vddxo": {
+          "max_microvolt": 1800000,
+          "min_microvolt": 1800000,
+          "regulator": "8916_l7"
+        },
+        "pronto-vddpx": {
+          "max_microvolt": 1800000,
+          "min_microvolt": 1800000,
+          "regulator": "8916_l7"
+        }
+      }
+    }
+  },
+  "hardware_runtime_verified": false,
+  "nv_source": {
+    "imported_android_tree_nv_used": false,
+    "reason": "Imported device tree contains copied Idol3/MSM8939 artifacts; file presence is not proof of 9006W RF calibration. Loader accepts only same-device persist/modem NV."
+  },
+  "poweroff": {
+    "charging_usb_wake_policy_changed": false,
+    "control_register": 2138,
+    "disable_to_program_minimum_microseconds": 500,
+    "emergency_hardware_long_hold": {
+      "changed": false,
+      "s1_milliseconds": 10256,
+      "s2_milliseconds": 2000,
+      "s2_type": 7
+    },
+    "enable_mask": 128,
+    "enable_register_later_revisions": 2139,
+    "enable_register_revision_zero": 2138,
+    "pon_base": 2048,
+    "readback_required_before_ps_hold": true,
+    "reference_function": "qpnp_pon_system_pwr_off",
+    "revision_register": 2049,
+    "shutdown_type": 4
+  },
+  "rng": {
+    "address": 139264,
+    "compatible": "qcom,prng",
+    "entropy_credit_override": false,
+    "note": "Linux 6.12.121 binds this older PRNG but intentionally does not use it as a hardware entropy source.",
+    "size": 512,
+    "upstream_hwrng_support": false
+  },
+  "rtc": {
+    "driver": "rtc-pm8xxx",
+    "interfaces": [
+      "sysfs",
+      "dev",
+      "proc"
+    ],
+    "system_time_source": "rtc0",
+    "valid_time_hardware_verified": false,
+    "writes_clock_policy": false
+  },
+  "schema": "diamond.pixi7.hardware-evidence.v1",
+  "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+  "vendor_reference": {
+    "commit": "9f357467cef16b34bae36692f20cc6d51d555a67",
+    "files": [
+      {
+        "path": "drivers/power/qpnp-linear-charger.c",
+        "sha256": "b77d448a2d9af91d802cb213f7eb23c9d5753c3d8596cabb0c75e1077e4d9d24"
+      },
+      {
+        "path": "drivers/platform/msm/qpnp-power-on.c",
+        "sha256": "608a5fe1c3fa427e532632107eee17c4fabca079d5d6445f5db98353edcdc0c1"
+      },
+      {
+        "path": "drivers/power/qpnp-vm-bms.c",
+        "sha256": "8b7029aeb4d73097a51c09455a39d2d9f8d389b52e1e684357c774a075bfef4c"
+      },
+      {
+        "path": "drivers/hwmon/qpnp-adc-common.c",
+        "sha256": "fb820a88df8be58402334bd3d9f649eb39446485359338e40508fdc7a727d421"
+      },
+      {
+        "path": "include/linux/qpnp/qpnp-adc.h",
+        "sha256": "80930bf4f07e461905980899758e7ef9aa0d23c6435889bc99cc6724401657e3"
+      },
+      {
+        "path": "drivers/input/misc/mpu6050.c",
+        "sha256": "ee6c2fa5187bb958562ca30771b0012f003f46035a20888d4a09bb29e2160494"
+      },
+      {
+        "path": "drivers/net/wireless/wcnss/wcnss_vreg.c",
+        "sha256": "9b795d3385889878889d52926b367cd9ab57b01b227961e3f94a27636a24d9e0"
+      },
+      {
+        "path": "drivers/net/wireless/wcnss/wcnss_wlan.c",
+        "sha256": "891ce04c369cd8efd1d1b0af70cd3c8b68aef70636ba04780c6808906e0a622c"
+      },
+      {
+        "path": "sound/soc/msm/msm8x16.c",
+        "sha256": "82160b8f85e92b188df96a58e766d3cbf8e4fd1ee209d26df4c479b7dc0555ad"
+      },
+      {
+        "path": "sound/soc/codecs/msm8x16-wcd.c",
+        "sha256": "94740ac9a1e5ed8f454700a0f7ea0cfe43d5a9b62b22a15833297cfb3744942a"
+      }
+    ],
+    "repository": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916"
+  }
+}

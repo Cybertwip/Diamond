@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 # Qualcomm init for Diamond and the independent USB console. It contains no
 # J36 register/storage logic.
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t tmpfs -o mode=0755 tmpfs /run
@@ -11,7 +11,7 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 exec >>/run/diagnostics/boot.log 2>&1
 
 echo 'Diamond / MixOS - Alcatel Qualcomm bring-up'
-echo 'Booted RAM runtime. Only a configured Diamond apps filesystem may be mounted read-only.'
+echo 'Booted Diamond RAM runtime. Verified apps are read-only; full runtime uses a dedicated directory on existing userdata when available.'
 
 # The supplied 9006W stock kernel has CONFIG_DEVTMPFS=n. Its command line
 # names ttyHSL0, but CONFIG_SERIAL_MSM_HSL and CONFIG_VT are also disabled.
@@ -138,6 +138,19 @@ if [ -f /etc/mixos-apps.conf ] && [ -f /sbin/mixos-apps-mount ]; then
         echo 'Apps mount did not complete; the existing RAM runtime remains available. See /run/diagnostics/apps.log.'
 fi
 
+# Full application services are independent from display/USB recovery. The
+# supervisor owns its children, reports actual firmware/service failures and
+# never formats userdata or writes directly to OEM radio partitions.
+if [ -f /etc/mixos-application-runtime ] && [ -x /sbin/mixos-app ] &&
+   [ -x /opt/mixos/runtime/usr/bin/python3 ]; then
+    if /bin/sh /sbin/mixos-storage start >>/run/diagnostics/storage.log 2>&1; then
+        /bin/sh /sbin/mixos-services start >>/run/diagnostics/services.log 2>&1 &
+        echo "Diamond device service supervisor started (PID $!)."
+    else
+        echo 'Application storage preparation failed; full applications remain unavailable. Inspect storage.log.'
+    fi
+fi
+
 # The desktop runs beside the console, so a display/input error never removes
 # the working shell or the explicit mixos-target edl recovery command.
 case "$mixos_ui" in
@@ -165,5 +178,5 @@ if ( : </dev/console >/dev/console 2>&1 ); then
 else
     echo 'No usable kernel console; USB diagnostics remain independent.'
 fi
-echo 'Diagnostics are in /run/diagnostics. No partition writes have been requested.'
+echo 'Diagnostics are in /run/diagnostics. See the storage status for persistent or RAM-only application data.'
 while true; do sleep 60; done

@@ -1,42 +1,27 @@
-# Build both boards from the single r20 source ZIP
+# Build both boards from the single r21 source ZIP
 
-## Current update: r20 dashboard framebuffer access and USB cable state
+## Current update: r21 full Alcatel runtime, touch and power
 
-The cumulative archive is `Diamond_Dual_Board_r20.zip`. Follow
-[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
-EDL collection and optional BusyBox recovery commands. Normal Alcatel builds are r20.
+The cumulative archive is `Diamond_Dual_Board_r21.zip`. Follow
+[QUICK_START_R21.md](QUICK_START_R21.md) for the four numbered commands using
+your existing capture. No earlier ZIP needs to be applied.
 
-The uploaded r19 capture confirms that the earlier display DMA handoff now
-allows DRM and the kernel framebuffer console to initialize. The user reports
-display output, and the matching apps release activates. The dashboard still
-reports `no fb0 device node`: its kernel omitted `CONFIG_FB_DEVICE`. r20 enables
-that interface, checks the actual configuration and linked implementations,
-and gives the Alcatel dashboard ownership of the virtual console before
-unblanking. USB was bound with VBUS present but remained `not attached`; the
-controller now receives the same PM8916 extcon provider already used by its PHY.
-Persistent snapshots include the framebuffer interface state. r20 hardware
-dashboard and USB results remain untested; J36 behavior is unchanged.
+The user confirmed r20 boots Diamond and provides its USB shell. The captured
+status reports a working MSM framebuffer and Goodix touchscreen. r21 retains
+that boot path and adds the actual ARMhf application runtime: Firefox ESR,
+openxcloud, FFplay, native-executable launching, and Phone/Wi-Fi applications
+connected to real system services. The dashboard keeps a touchable Back button
+in the title bar, supports swipe/tap navigation and only the two landscape
+orientations, and provides a power menu and volume controls.
 
-For the current Alcatel investigation, follow
-[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md). It provides the complete numbered
-workflow using the existing capture and Mac setup. J36 is working and does not
-need rebuilding or flashing for this update.
-
-This cumulative ZIP contains the complete Diamond checkout with earlier
-Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
-runner. Keep your original 9006W capture and J36 signing key as local inputs.
-The normal pipeline still fetches/builds upstream source; no source-kernel
-snapshot or prebuilt replacement kernel is bundled.
-
-The normal Alcatel kernel now includes a bounded persistent console backend.
-The separate diagnostic target uses the validated stock kernel specifically
-to recover the USB shell and saved eMMC logs. Previous panel, ABI, PLL, PHY,
-console and idle-policy corrections are retained. The r18 capture established
-kernel/init execution and persistence; the r19 capture additionally establishes
-DRM initialization, panel/framebuffer registration and verified apps activation.
-See the [r19 evidence report](device/alcatel-9006w/mainline/r19-hardware-log-analysis.json)
-and [validation record](VALIDATION.md) for the distinction between hardware
-observations and the checks performed on the new source.
+The board build now includes WCNSS/WCN36xx networking, modem/audio transport,
+MPU6050 orientation input, read-only PM8916 battery/charger measurements and a
+verified PMIC power-off preparation sequence. These additions are compiled and
+checked; r21 radio, audio, orientation polarity and physical power-off remain
+tablet tests. Voice-call control is implemented, but two-way call audio is not
+configured. Battery percentage requires identification of the fitted cell and
+is not fabricated. See [VALIDATION.md](VALIDATION.md) and
+[ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md) for exact scope.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -49,7 +34,7 @@ newest Linux release series.
 | Command | Hardware profile | Published directory |
 | --- | --- | --- |
 | `make j36-ultra` or plain `make` | MediaTek MT6592, ARMv7, J36 board drivers and Mali/Lima runtime | `build/package/arm/j36-ultra/` |
-| `make alcatel-pixi7` | Qualcomm MSM8916, ARM32, Pixi 9006W board drivers and Diamond framebuffer/touch runtime | `build/package/arm/alcatel-pixi7/` |
+| `make alcatel-pixi7` | Qualcomm MSM8916, ARM32, Pixi 9006W drivers, touch dashboard and full ARMhf applications | `build/package/arm/alcatel-pixi7/` |
 | `make alcatel-diagnostic` | Original 9006W ARM32 kernel/QCDT and current BusyBox recovery reader | `build/package/arm/alcatel-pixi7-diagnostic/` |
 | automatic native host tools | One `flash` binary with MediaTek and Qualcomm support | `build/package/tools/` |
 
@@ -114,9 +99,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r20"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r20.zip" -d "$HOME/Projects/diamond-r20"
-cd "$HOME/Projects/diamond-r20/Diamond"
+mkdir -p "$HOME/Projects/diamond-r21"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r21.zip" -d "$HOME/Projects/diamond-r21"
+cd "$HOME/Projects/diamond-r21/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -279,13 +264,15 @@ executables and development XML descriptions are under
 directory. The release manifest carries the image/loader hashes and the measured
 partition identity. No user-supplied rawprogram or patch file is required.
 
-The apps image is a real compact ext4 filesystem for the captured `system`
-partition. It contains the compiled Alcatel dashboard, `mixos-target`, BusyBox
-and small utilities. Boot verifies its partition geometry, filesystem UUID,
-release identity, manifest and file hashes, then mounts it read-only. The
-embedded dashboard and independently started USB console remain available if
-apps are absent or mismatched. This does not add the J36 browser/media/game
-runtime or a telephony service stack to Alcatel.
+The apps image is a compact ext4 filesystem for the captured `system`
+partition. It contains the compiled dashboard, `mixos-target`, BusyBox and the
+full ARMhf runtime: Firefox ESR, FFplay, openxcloud, native executable launching,
+Phone/Wi-Fi interfaces and their actual system services. Boot verifies partition
+geometry, filesystem UUID, release identity, and the complete file/link manifest,
+then mounts it read-only. The embedded dashboard and independent USB console
+remain available if apps are absent or mismatched. Modem call control and SMS
+are implemented; two-way voice audio still requires DSP routing and a device
+test. See [ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md).
 
 `make alcatel-kernel -j16` exports source-built kernel products into reports
 without claiming a flashable full release. The explicit stock-kernel recovery
@@ -359,18 +346,18 @@ to leave the device in download mode and power on manually. A failed or canceled
 operation does not request a reboot. `./flash list` is an immediate device listing.
 
 From the working stock-kernel recovery shell, `mixos-target edl` requests
-software EDL through its supported kernel handler. The r19 mainline log reports
-SCM EDL unavailable; r20 leaves SCM and secondary-CPU startup unchanged. Use the
-stock recovery shell or the independent hardware EDL route, including after a
-failed normal boot. The expected r20 sequence is startup text followed by
-Diamond when its runtime succeeds; dashboard output, USB enumeration and touch
-still require testing on the tablet. If either UI or USB fails, allow about two
-minutes for the saved startup checkpoints, then collect the evidence as shown
+software EDL through its supported kernel handler. The successful r20 mainline
+boot still reports SCM EDL unavailable and only CPU0 online; r21 retains those
+constraints. Use the stock recovery shell or the working hardware EDL route,
+including after a failed normal boot. Diamond display and the USB shell are
+user-confirmed in r20. The expanded r21 apps, radio, touch/orientation, audio
+and shutdown paths need a tablet test. If either UI or USB fails, allow about
+two minutes for the saved startup checkpoints, then collect evidence as shown
 in [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md).
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r20 workflow.
+`mvii-flash` flag recipes for the normal r21 workflow.
 
 ## Linux equivalent
 

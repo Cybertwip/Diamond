@@ -1,7 +1,13 @@
-# Alcatel r20: dashboard framebuffer access, USB state and saved logs
+# Alcatel recovery and persistent eMMC logs
+
+**Current release: r21.** For normal builds and flashing, use
+[QUICK_START_R21.md](QUICK_START_R21.md). The user has confirmed r20 display,
+Diamond and USB-shell operation. The r19/r20 diagnosis below is retained as
+historical recovery documentation; it is not the current hardware status.
+The diagnostic target and saved-log collection remain available in r21.
 
 For the **Alcatel OneTouch Pixi 7 4G, 9006W, Qualcomm MSM8916**.
-The single cumulative source archive is `Diamond_Dual_Board_r20.zip`.
+The single cumulative source archive is `Diamond_Dual_Board_r21.zip`.
 No earlier source ZIP needs to be applied. Keep the original device capture;
 it is a local build input and is not included in this archive.
 
@@ -59,16 +65,16 @@ The evidence hashes, direct observations and freshness limits are recorded in
 The earlier [r18 analysis](device/alcatel-9006w/mainline/r18-hardware-log-analysis.json)
 and [DMA ownership evidence](device/alcatel-9006w/mainline/drm-dma-domain-evidence.json)
 explain the retained display correction. r20's source and build checks are in
-[VALIDATION.md](VALIDATION.md); r20 has not yet been tested on the tablet.
+[VALIDATION.md](VALIDATION.md); r20 was subsequently confirmed working by the user; r21 validation is recorded separately.
 
 ## 1. Extract the update and select the original capture
 
 Run in Mac Terminal:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r20"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r20.zip" -d "$HOME/Projects/diamond-r20"
-cd "$HOME/Projects/diamond-r20/Diamond"
+mkdir -p "$HOME/Projects/diamond-r21"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r21.zip" -d "$HOME/Projects/diamond-r21"
+cd "$HOME/Projects/diamond-r21/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 

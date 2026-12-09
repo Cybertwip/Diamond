@@ -1,0 +1,85 @@
+{
+  "card_model": "Diamond-Pixi7",
+  "control_naming": "Nonshared DAPM muxes use widget name; mixers append control name (soc-dapm.c dapm_create_or_share_kcontrol).",
+  "dependencies": [
+    "matching OEM modem firmware",
+    "rmtfs",
+    "running modem remoteproc",
+    "APR audio service"
+  ],
+  "digital_volume": {
+    "alsa_maximum": 124,
+    "alsa_minimum": 0,
+    "centibel_step": 100,
+    "controls": [
+      "RX1 Digital Volume",
+      "RX2 Digital Volume",
+      "RX3 Digital Volume"
+    ],
+    "minimum_centibel": -8400,
+    "mute_switch_enabled_value": 1,
+    "mute_switches": [
+      "RX1 Mute Switch",
+      "RX2 Mute Switch",
+      "RX3 Mute Switch"
+    ],
+    "ui_maximum": 84,
+    "zero_db_value": 84
+  },
+  "hardware_capture_verified": false,
+  "hardware_playback_verified": false,
+  "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+  "kernel_version": "6.12.121",
+  "schema": "diamond.pixi7.media-audio.v1",
+  "source_files": [
+    {
+      "path": "sound/soc/qcom/apq8016_sbc.c",
+      "sha256": "7bb5e2a1cc8e5ec47466c0d93d59f85b9ead6539acc887f516b1939d8634c6a2"
+    },
+    {
+      "path": "sound/soc/qcom/qdsp6/q6routing.c",
+      "sha256": "29509fa35d7376cdb1986074a2440b2b5dcbab1e422f22c18df2accd7bddf8ec"
+    },
+    {
+      "path": "sound/soc/codecs/msm8916-wcd-digital.c",
+      "sha256": "4fa643fdfad4a518060cb3921f6ba6e4d09e7dec1ecd6773560bb040b47c8369"
+    },
+    {
+      "path": "sound/soc/codecs/msm8916-wcd-analog.c",
+      "sha256": "89849d7dd993924c7903205c87fccf32a1b1c21e3941f70c99dda2c4c7201833"
+    },
+    {
+      "path": "arch/arm64/boot/dts/qcom/msm8916-modem-qdsp6.dtsi",
+      "sha256": "b5fe60f30118d8b2ffd9a4c6840572a8d3fb156442cc2fd5497ba115216dc9b8"
+    },
+    {
+      "path": "sound/soc/soc-dapm.c",
+      "sha256": "93c9ad1b1aa2a58aaf8dbe5ce641ffd9e0f9bc0ca3adf63e28234c46bf76eafa"
+    },
+    {
+      "path": "sound/soc/soc-ops.c",
+      "sha256": "b4a3ca66e2087f11fbdb3a950092ce2ec92ea7d92ee7813cdde1141604ce2fdf"
+    },
+    {
+      "path": "include/sound/soc.h",
+      "sha256": "d495ba05de30e36a0a49f94eb5bc773ef43b3ae8c3c635fcd3d50696bdc5323e"
+    }
+  ],
+  "speaker_media_path": {
+    "analog_dac_control": "SPK DAC Switch",
+    "analog_dac_enabled": 1,
+    "digital_input_control": "RX3 MIX1 INP1",
+    "digital_input_enum": "RX1",
+    "external_amp_gpio": null,
+    "frontend_mixer_control": "PRI_MI2S_RX Audio Mixer MultiMedia1",
+    "frontend_mixer_enabled": 1,
+    "note": "Source-proven internal codec path; live control existence and actual speaker playback must be checked. No arbitrary amplifier boosts or register writes.",
+    "output": "SPK_OUT"
+  },
+  "transport": {
+    "capture": "TERTIARY_MI2S_TX",
+    "codec": "MSM8916 digital / PM8916 analog",
+    "playback": "PRIMARY_MI2S_RX"
+  },
+  "voice_call_routing_verified": false
+}

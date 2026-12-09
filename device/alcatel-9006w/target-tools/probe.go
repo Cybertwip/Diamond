@@ -202,7 +202,7 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 
 func printStatus(output io.Writer, files fs.FS) error {
 	p := statusPrinter{out: output, files: files}
-	p.printf("Diamond Alcatel 9006W target status v3 (r9; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
+	p.printf("Diamond Alcatel 9006W target status v4 (r21; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
 	p.printf("Read-only procfs/sysfs snapshot; device nodes are not opened.\n")
 	p.section("Kernel and device tree", "proc/version", kernelReleasePath, "proc/uptime", "proc/cmdline", "proc/meminfo",
 		"sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible",
@@ -242,8 +242,13 @@ func printStatus(output io.Writer, files fs.FS) error {
 	p.printf("  Capability bitmaps do not establish touch axis ranges or the bound controller's calibration.\n")
 	p.class("Backlight interfaces", "sys/class/backlight", "", "type", "brightness", "actual_brightness", "max_brightness", "bl_power")
 	p.class("LCD LED backlight", "sys/class/leds", "lcd-backlight", "brightness", "max_brightness")
-	p.class("Power supplies", "sys/class/power_supply", "", "type", "status", "present", "online", "capacity", "voltage_now", "temp")
+	p.class("Power supplies", "sys/class/power_supply", "", "type", "status", "present", "online", "capacity", "voltage_now", "temp",
+		"device/battery_id_microvolts", "device/battery_id_ohms", "device/boot_reasons", "device/ps_hold_control")
+	p.section("Power-off preparation", poweroffReadyPath)
 	p.class("Real-time clocks", "sys/class/rtc", "rtc", "name", "date", "time", "since_epoch", "hctosys", "dev")
+	p.class("Network interfaces", "sys/class/net", "", "operstate", "carrier", "mtu")
+	p.class("Remote processors", "sys/class/remoteproc", "remoteproc", "name", "firmware", "state")
+	p.section("ALSA sound devices", "proc/asound/cards", "proc/asound/pcm")
 	p.printf("\nMissing attributes are reported above; they do not imply a driver is absent.\n")
 	return p.err
 }

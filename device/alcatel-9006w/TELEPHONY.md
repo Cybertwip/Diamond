@@ -1,60 +1,88 @@
-# 9006W modem drivers and telephony boundary
+# 9006W r21 modem, Phone and audio integration
 
-The normal r9 Alcatel target uses upstream Linux from the same moving branch
-as J36. It compiles MSM8916 modem transport and lifecycle drivers. It does not
-yet supply a working phone service stack, calls, SMS or mobile data.
+The normal Alcatel target builds an ARM32 MSM8916 kernel from the same selected
+upstream source as J36 and includes actual QRTR, rmtfs and ModemManager
+userspace. The native Phone application uses a restricted D-Bus broker for real
+SIM, call and SMS operations. The apps image also includes Wi-Fi services and
+an ALSA media route. None of these new physical radio/audio operations has yet
+been validated on the user's tablet.
 
-## What is compiled
+## Compiled and packaged components
 
-`mainline/pixi7.config` is the active source profile. The build checks its
-resolved options and representative ARM objects/final linked functions. The
-reported source is the actual shared upstream commit, not the earlier vendor
-3.10 source.
-
-| Layer | Mainline components | Purpose |
+| Layer | Included implementation | Readiness requirement |
 | --- | --- | --- |
-| Modem lifecycle | `CONFIG_REMOTEPROC`, `CONFIG_QCOM_Q6V5_MSS`, SCM, firmware loader | Authenticate/load and manage the modem processor using upstream interfaces. |
-| Shared memory and signaling | `CONFIG_QCOM_SMEM`, `CONFIG_QCOM_SMP2P`, `CONFIG_QCOM_SMSM`, `CONFIG_RPMSG_QCOM_SMD` | Shared-memory channels, state and interrupts. |
-| Control transport | `CONFIG_QRTR`, `CONFIG_QRTR_SMD` | Upstream Qualcomm IPC Router transport for a compatible userspace control stack. |
-| Packet transport | `CONFIG_QCOM_BAM_DMUX`, BAM DMA and networking | Modem data multiplexing; compiling it does not establish a connected bearer. |
-| Remote filesystem memory | `CONFIG_QCOM_RMTFS_MEM` and capture-derived reservations | Kernel-side shared-memory resource; a matching userspace storage service is still needed. |
+| Modem lifecycle | Upstream Q6V5 MSS, SCM, SMEM, SMP2P, SMSM and remoteproc | The tablet's firmware must accept its matching MBA/modem files. |
+| Radio control | QRTR SMD, qrtr-ns, real ModemManager/QMI libraries | A running modem must expose its actual QMI services. |
+| Remote filesystem | Kernel RMTFS memory plus real rmtfs process | Service14 must appear in the QRTR registry before modem startup. |
+| SIM and messaging | ModemManager APIs, native Phone UI and broker | Unique modem/SIM, correct unlock state and exposed capability. |
+| Voice call control | Create/start, answer, hangup, DTMF and real call state | Firmware/carrier voice support; no call is placed on app startup. |
+| Media audio | QDSP6 transport, captured internal MSM8916/PM8916 codecs, ALSA PCM and mixer setup | Running modem/DSP and the exact Diamond-Pixi7 sound card. |
+| Cellular packet transport | BAM-DMUX and networking kernel components | This source delivery does not implement an APN/mobile-data connection UI. |
 
-`kernel-build-manifest.json`, `kernel-config-report.json` and
-`driver-config-report.json` report what was built and validated. They explicitly
-state that telephony userspace is not included. The normal target has no
-stock-kernel fallback. The separate `make alcatel-diagnostic` target reuses stock
-and reports observed configuration without claiming a source compile.
+`kernel-build-manifest.json` records linked drivers; `application-runtime.json`
+records the real userspace package closure and compiled helper/Xbox client.
+`diamond-build.json` sets `telephony_userspace_included=true` while keeping
+hardware radio/audio validation false. The normal target never substitutes the
+old vendor kernel. The separately named diagnostic target remains a recovery
+image using the user's original stock kernel.
 
-## What is still required for a working radio
+## Firmware and private modem state
 
-The upstream MSS driver requests `mba.mbn`, `modem.mdt` and matching split
-`modem.bXX` files through `/lib/firmware`. Those must match this unit's firmware
-and modem; an unrelated MSM8916 donor's blobs are not a supported substitute.
-The current captured boot/GPT inputs do not provide that complete firmware set.
+The firmware loader validates the live GPT and the capture-bound modem/persist
+partition geometry before mounting those sources read-only. It exposes only
+allowlisted matching `mba.mbn`, `modem.mdt` and split modem files, with WCNSS
+firmware/calibration handled separately. Imported donor NV is not selected as
+a fallback when the tablet's calibration is absent.
 
-The next runtime work is a compatible remote-filesystem service, QRTR/QMI radio
-control, network/bearer configuration, SIM management and integration with the
-actual audio/voice stack. That also needs device-side validation. Compiling
-transport drivers or exposing a node does not show that modem boot, SIM access,
-SMS, voice or a data connection works.
+Before starting the modem, the service manager creates bounded private copies
+of modemst1, modemst2, fsg and fsc in the prepared Diamond data directory.
+Existing valid private copies are preserved so modem updates are retained.
+The original radio/calibration partitions are never written by this path.
+The actual QRTR service registration is checked before the kernel is asked
+to start the modem processor.
 
-The boot-only update does not rewrite radio firmware, modem state, calibration,
-GPT or userdata. The Diamond RAM runtime does not automatically mount internal
-Android partitions or run its proprietary RIL daemons. The imported Android
-reference includes donor metadata and a 64-bit RIL path; the actual runtime
-here is ARM32. Copying those service declarations into init would not provide
-working mainline radio integration.
+During shutdown, the manager confirms the modem has stopped while rmtfs is
+still running, then terminates and reaps the owned services before unmounting
+their data. An unconfirmed modem or process stop reports an error and preserves
+the required service/storage resources for an explicit retry.
 
-## Source references
+## What Phone does
 
-The moving-branch source is fetched and its exact commit recorded by the build:
+The UI shows the actual modem state, carrier, signal, calls and stored messages.
+It validates D-Bus object ownership before answering or ending a call. SIM PIN
+entry is allowed only for the corresponding PIN lock and is never retried
+automatically. SMS sends use Create followed by Send exactly once. Back closes
+the Phone window but does not end a carrier call; the title-bar call indicator
+returns to the active call. Hang up is explicit.
 
+Phone and Wi-Fi run as UID1000 and may call only the broker's bounded API.
+Browser, Xbox, media and native games run as UID65534 and have no permission to
+call that privileged API. Passwords/PINs/message contents are not command-line
+arguments or public diagnostic-state fields.
+
+## Remaining hardware and feature boundaries
+
+The media mixer route is not a modem voice DSP route. Two-way cellular call
+audio is not configured; the Phone app says so. A successful call-control API
+request does not prove that either participant can hear audio. Modem boot,
+SIM access, registration, voice signaling, SMS and media playback all need
+actual tablet verification. Cellular APN/bearer setup is not exposed in this
+revision. No emergency-calling behavior is claimed.
+
+The r20 working-device log still shows an unavailable SCM EDL operation and
+only CPU0 online after secure-firmware coldboot rejection. This release does
+not override those firmware checks. Software EDL remains available only through
+the separately inspected stock recovery path when its readiness checks pass.
+
+For current runtime operation and battery/power behavior, read
+[ALCATEL_RUNTIME_R21.md](../../ALCATEL_RUNTIME_R21.md). The historical downstream
+RIL/configuration discussion remains in [TELEPHONY_VENDOR_R8.md](TELEPHONY_VENDOR_R8.md).
+
+## Primary implementation references
+
+- [ModemManager Voice API](https://www.freedesktop.org/software/ModemManager/api/latest/gdbus-org.freedesktop.ModemManager1.Modem.Voice.html)
+- [ModemManager Call API](https://www.freedesktop.org/software/ModemManager/api/latest/gdbus-org.freedesktop.ModemManager1.Call.html)
+- [ModemManager Messaging API](https://www.freedesktop.org/software/ModemManager/api/latest/gdbus-org.freedesktop.ModemManager1.Modem.Messaging.html)
+- [Upstream rmtfs](https://github.com/linux-msm/rmtfs)
+- [Upstream QRTR tools](https://github.com/linux-msm/qrtr)
 - [Upstream Q6V5 MSS driver](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/remoteproc/qcom_q6v5_mss.c?h=linux-6.12.y)
-- [Upstream MSM8916 device tree](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916.dtsi?h=linux-6.12.y)
-- [Upstream QRTR SMD transport](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/net/qrtr/smd.c?h=linux-6.12.y)
-- [Upstream BAM-DMUX](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/net/wwan/qcom_bam_dmux.c?h=linux-6.12.y)
-
-The previous downstream ABI/profile is retained separately in
-[TELEPHONY_VENDOR_R8.md](TELEPHONY_VENDOR_R8.md). Its 3.10 configuration symbols,
-Android IPC interfaces and build instructions are historical and are not the
-current mainline target.

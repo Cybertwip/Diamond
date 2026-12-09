@@ -5,10 +5,14 @@
 
 mod fbdev;
 mod input;
+mod app_bridge;
+mod touch_controls;
+mod orientation;
 
 use super::{blend, fit_text, home_scene, icon, menu_card, text_width, Icon, Screen};
 use fbdev::{Framebuffer, Rotation};
 use input::{Event, Touch};
+use touch_controls::{Rect, Keyboard, Key, Gamepad, Pointer};
 use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
@@ -17,12 +21,16 @@ const STATE_DIR: &str = "/run/mixos-userdata/mixos";
 const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
 const TARGET_HELPER: &str = "/sbin/mixos-target";
-const FRAME_INTERVAL: Duration = Duration::from_millis(66);
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const TITLE_HEIGHT: i32 = 78;
+const TILE_COUNT: usize = 7;
 const ICONS: [Icon; 6] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox];
-const LABELS: [&str; 6] = ["Games", "Media", "Firefox", "Storage", "Settings", "Xbox"];
+const LABELS: [&str; TILE_COUNT] = ["Games", "Media", "Firefox", "Storage", "Settings", "Xbox", "Phone"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Home, Application(usize), Storage, Settings, Device, Edl }
+enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind { Storage, Media, Games }
 
 struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
@@ -32,17 +40,18 @@ struct Options {
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
-    let mut value = Options { preview: None, width: 600, height: 1024,
+    let mut value = Options { preview: None, width: 1024, height: 600,
         rotation: None, preview_page: Page::Home, preview_select: 0 };
     let mut at = 0;
+    let mut preview_arguments=false;
     while at < args.len() {
         let option = args[at].as_str();
         if option == "--help" || option == "-h" {
             if args.len() != 1 { return Err(invalid("--help must be used alone")); }
             println!("Diamond dashboard — Alcatel 9006W\n\n\
-                dashboard [--rotation 0|90|180|270]\n\
-                dashboard --render-preview FILE.ppm [--width 600 --height 1024]\n\
-                          [--preview-page home|settings|device|edl] [--preview-select 0..5]\n\n\
+                dashboard [--rotation 90|270]\n\
+                dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
+                          [--preview-page home|settings|device|edl|power] [--preview-select 0..6]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
                 and keeps the existing USB console independent. Preview renders the same\n\
                 Diamond artwork without opening devices, reading sysfs, or running services.");
@@ -50,15 +59,18 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         }
         at += 1;
         let argument = args.get(at).ok_or_else(|| invalid("missing option value"))?;
+        if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"){preview_arguments=true;}
         match option {
             "--render-preview" => value.preview = Some(PathBuf::from(argument)),
             "--width" => value.width = argument.parse().map_err(|_| invalid("invalid preview width"))?,
             "--height" => value.height = argument.parse().map_err(|_| invalid("invalid preview height"))?,
-            "--rotation" => value.rotation = Some(Rotation::parse(argument)?),
+            "--rotation" => value.rotation = Some(match argument.as_str() {
+                "90"=>Rotation::R90,"270"=>Rotation::R270,_=>return Err(invalid("Alcatel orientation must be landscape: 90 or 270")),
+            }),
             "--preview-select" => value.preview_select = argument.parse().map_err(|_| invalid("invalid preview selection"))?,
             "--preview-page" => value.preview_page = match argument.as_str() {
                 "home" => Page::Home, "settings" => Page::Settings,
-                "device" => Page::Device, "edl" => Page::Edl,
+                "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
                 _ => return Err(invalid("unknown preview page")),
             },
             _ => return Err(invalid("unknown dashboard option; use --help")),
@@ -66,11 +78,10 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         at += 1;
     }
     if !(320..=2048).contains(&value.width) || !(320..=2048).contains(&value.height)
-        || value.width * value.height > 4 * 1024 * 1024 || value.preview_select >= home_scene::COUNT {
+        || value.width < value.height || value.width * value.height > 4 * 1024 * 1024 || value.preview_select >= TILE_COUNT {
         return Err(invalid("preview dimensions or selected tile are outside their bounded range"));
     }
-    if value.preview.is_none() && (value.width != 600 || value.height != 1024
-        || value.preview_page != Page::Home || value.preview_select != 0) {
+    if value.preview.is_none() && preview_arguments {
         return Err(invalid("preview settings require --render-preview"));
     }
     Ok(Some(value))
@@ -141,30 +152,65 @@ fn usb_state(sysfs: &Path) -> io::Result<String> {
     bounded_text(sysfs.join("class/udc").join(controller).join("state"), 128)
 }
 
+fn battery_state(class: &Path) -> io::Result<String> {
+    let mut selected = None;
+    for entry in fs::read_dir(class)? {
+        let path = entry?.path();
+        if bounded_text(path.join("type"),32).ok().as_deref() != Some("Battery") {continue;}
+        if selected.is_some() {return Err(invalid("multiple batteries; no gauge selected"));}
+        selected=Some(path);
+    }
+    let path=selected.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"Battery monitor unavailable"))?;
+    if bounded_text(path.join("present"),16).ok().as_deref()==Some("0") {return Ok("No battery".into());}
+    let status=bounded_text(path.join("status"),64).unwrap_or_else(|_|"Status unknown".into());
+    let capacity=bounded_text(path.join("capacity"),16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=100);
+    let voltage=bounded_text(path.join("voltage_now"),32).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|(1_000_000..=6_000_000).contains(value));
+    let mut result=status;
+    if let Some(value)=capacity {result.push_str(&format!(" {value}%"));}
+    else {result.push_str(" --%");}
+    if let Some(value)=voltage {result.push_str(&format!(" {:.2}V",value as f32/1_000_000.));}
+    Ok(result)
+}
+
+fn storage_description(application:Option<&str>,preferences:Option<&str>)->String {
+    let application=match application {
+        Some("emmc")=>"Application data: eMMC",Some("unavailable")=>"Application data unavailable",
+        Some("ram")|None=>"Application data: temporary RAM",_=>"Application storage state unknown",
+    };
+    let preferences=if preferences==Some("emmc"){ "eMMC preferences" }else{ "RAM preferences" };
+    format!("{application}; {preferences}")
+}
+
 #[derive(Clone)]
 struct Status {
     kernel: String, battery: String, usb: String, uptime: String,
     brightness: Option<u32>, backlight: String,
+    landscape:Option<Rotation>,orientation:String,
+    storage:String,
+    active_calls:u32,
 }
 
 impl Status {
     fn preview() -> Self {
         Self { kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
-            brightness: None, backlight: "Not probed in preview".into() }
+            brightness: None, backlight: "Not probed in preview".into(),landscape:None,orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0 }
     }
     fn read() -> Self {
         let light = brightness();
-        let battery = attribute("/sys/class/power_supply/battery/status");
-        let capacity = attribute("/sys/class/power_supply/battery/capacity");
+        let (landscape,orientation)=orientation::read(Path::new("/sys/bus/iio/devices"));
         Self {
             kernel: attribute("/proc/sys/kernel/osrelease"),
-            battery: if capacity.parse::<u32>().is_ok_and(|n| n <= 100) { format!("{battery} {capacity}%") } else { battery },
+            battery: battery_state(Path::new("/sys/class/power_supply")).unwrap_or_else(|_|"Battery unavailable".into()),
             usb: usb_state(Path::new("/sys")).unwrap_or_else(|_| "Unavailable".into()),
             uptime: attribute("/proc/uptime").split_whitespace().next().unwrap_or("Unavailable").to_owned(),
             brightness: light.as_ref().ok().map(|(current, maximum)| current * 100 / maximum),
             backlight: light.map(|(current, maximum)| format!("{current} / {maximum}"))
                 .unwrap_or_else(|e| format!("Unavailable: {e}")),
+            landscape,orientation,
+            storage:storage_description(bounded_text("/run/mixos-storage-kind",16).ok().as_deref(),
+                bounded_text("/run/mixos-preferences-ready",16).ok().as_deref()),
+            active_calls:bounded_text("/run/mixos-call-active",16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=64).unwrap_or(0),
         }
     }
 }
@@ -172,21 +218,34 @@ impl Status {
 struct Assets { models: [home_scene::Model; 6] }
 impl Assets { fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new) } } }
 
-#[derive(Clone, Copy)]
-struct Rect { x: i32, y: i32, w: i32, h: i32 }
-impl Rect { fn contains(self, x: i32, y: i32) -> bool { x >= self.x && y >= self.y && x < self.x+self.w && y < self.y+self.h } }
-
-#[derive(Clone, Copy)]
-enum Action { Select(usize), Open, Back, Home, Settings, Device, Brightness(i32), Theme, Rotate, Edl, ConfirmEdl, FilesBack }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device,
+    Brightness(i32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot,
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str) }
 
 struct Hit { rect: Rect, action: Action }
+struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32,files_scroll:usize }
+struct FileEntry { name:String,detail:String,path:PathBuf,directory:bool }
+
+fn carousel_offset(index:usize,position:f32)->f32 {
+    let half=TILE_COUNT as f32/2.;
+    (index as f32-position+half).rem_euclid(TILE_COUNT as f32)-half
+}
+fn band_rect(width:i32,height:i32)->Rect {Rect{x:0,y:TITLE_HEIGHT+14,w:width,h:height-TITLE_HEIGHT-72}}
+fn tile_rect(width:i32,height:i32,index:usize,position:f32)->Rect {
+    let band=band_rect(width,height);let pitch=width/3;
+    Rect{x:width/2+(carousel_offset(index,position)*pitch as f32).round() as i32-pitch/2,
+        y:band.y,w:pitch,h:band.h}
+}
+fn back_rect()->Rect {Rect{x:12,y:15,w:76,h:48}}
+fn power_rect(width:i32)->Rect {Rect{x:width-96,y:15,w:84,h:48}}
 
 struct App {
     page: Page,
     selected: usize,
     carousel: f32,
-    angles: [f32; 6],
-    focus: [f32; 6],
+    angles: [f32; TILE_COUNT],
+    focus: [f32; TILE_COUNT],
     light: bool,
     rotation: Rotation,
     status: Status,
@@ -194,83 +253,207 @@ struct App {
     touch: String,
     notice: String,
     notice_until: Instant,
-    gesture: Option<(i32, i32, i32, i32, Instant)>,
+    gesture: Option<Gesture>,
     hits: Vec<Hit>,
     busy: bool,
     preview: bool,
-    files: Vec<(String, String)>,
+    files: Vec<FileEntry>,
+    file_directory: PathBuf,
+    files_scroll:usize,
+    session: Option<app_bridge::Session>,
+    app_return:Page,
+    app_path:Option<PathBuf>,
+    app_error:Option<String>,
+    closing_to:Option<Page>,
+    power_return:Page,
+    power_controls:(bool,bool),
+    pending_system:Option<&'static str>,
+    pending_launch:Option<&'static str>,
+    keyboard:Keyboard,
+    gamepad:Gamepad,
+    pointer:Pointer,
+    power_down:Option<Instant>,
+    auto_rotate:bool,
+    orientation_stability:orientation::Stability,
 }
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { page: Page::Home, selected: 0, carousel: 0., angles: [0.; 6], focus: [0.; 6],
+        Self { page: Page::Home, selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             notice: String::new(), notice_until: Instant::now(), gesture: None, hits: Vec::new(),
-            busy: false, preview, files: Vec::new() }
+            busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
+            session:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
+            power_return:Page::Home,power_controls:(false,false),pending_system:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
+            auto_rotate:true,orientation_stability:orientation::Stability::new() }
     }
     fn notice(&mut self, text: impl Into<String>) { self.notice = text.into(); self.notice_until = Instant::now() + Duration::from_secs(5); }
     fn hit(&mut self, rect: Rect, action: Action) { self.hits.push(Hit { rect, action }); }
-    fn activate(&mut self) {
-        self.page = match self.selected { 3 => Page::Storage, 4 => Page::Settings, n => Page::Application(n) };
-        if self.page == Page::Storage { self.refresh_files(); }
+    fn activate(&mut self,width:usize,height:usize) {
+        match self.selected {
+            0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
+            2=>self.launch("browser",None,width,height),3=>self.open_files(FileKind::Storage),
+            4=>self.page=Page::Settings,5=>self.launch("xbox",None,width,height),
+            6=>self.launch("phone",None,width,height),_=>{},
+        }
+    }
+    fn open_files(&mut self,kind:FileKind) {
+        self.page=Page::Files(kind);self.file_directory=PathBuf::from(FILE_ROOT);self.files_scroll=0;self.refresh_files();
     }
     fn refresh_files(&mut self) {
         self.files.clear();
-        match fs::read_dir(FILE_ROOT) {
+        let root=Path::new(FILE_ROOT);
+        if !self.file_directory.starts_with(root) {self.notice("File location outside Device storage");return;}
+        let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
+        match fs::read_dir(&self.file_directory) {
             Ok(entries) => {
-                for entry in entries.take(64).filter_map(Result::ok) {
+                for entry in entries.take(2048).filter_map(Result::ok) {
                     let Ok(kind) = entry.file_type() else { continue; };
+                    if !kind.is_file()&&!kind.is_dir() {continue;}
+                    let Ok(canonical)=entry.path().canonicalize() else {continue;};
+                    if !canonical.starts_with(&canonical_root) {continue;}
+                    let path=entry.path();
                     let label = entry.file_name().to_string_lossy().chars()
                         .filter(|c| !c.is_control()).take(128).collect::<String>();
-                    let detail = if kind.is_symlink() { "Link".into() }
-                        else if kind.is_dir() { "Folder".into() }
+                    let detail = if kind.is_dir() { "Folder".into() }
                         else { entry.metadata().map(|m| format!("{} bytes", m.len())).unwrap_or_else(|_| "File".into()) };
-                    self.files.push((label, detail));
+                    self.files.push(FileEntry{name:label,detail,path,directory:kind.is_dir()});
                 }
-                self.files.sort();
+                self.files.sort_by(|a,b|b.directory.cmp(&a.directory).then_with(||a.name.to_lowercase().cmp(&b.name.to_lowercase())));
             }
             Err(e) => self.notice(format!("Device files unavailable: {e}")),
         }
     }
-    fn input(&mut self, event: Event, width: i32) -> Option<Action> {
+    fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
+        if self.session.is_some() {self.notice("Close the current application first");return;}
+        if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
+        self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
+        self.keyboard.visible=false;self.gamepad=Gamepad::new();self.gamepad.visible=matches!(id,"xbox"|"games");
+        self.pointer=Pointer::new();self.gesture=None;
+        if self.preview {return;}
+        match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-TITLE_HEIGHT as usize) {
+            Ok(session)=>self.session=Some(session),Err(error)=>self.app_error=Some(format!("Could not start {id}: {error}")),
+        }
+    }
+    fn send(&mut self,commands:Vec<String>) {
+        if let Some(session)=&mut self.session {
+            for command in commands {if let Err(error)=session.send(&command) {session.fail(format!("Application input: {error}"));break;}}
+        }
+    }
+    fn release_input(&mut self,width:i32,height:i32) {
+        let commands=self.pointer.touch(Touch::Cancel,Instant::now());self.send(commands);
+        self.gamepad.visible=false;let commands=self.gamepad.update(&[],width,height);self.send(commands);
+        self.gesture=None;self.keyboard.visible=false;
+    }
+    fn close_to(&mut self,page:Page,width:i32,height:i32) {
+        self.pending_launch=None;
+        self.release_input(width,height);
+        if let Some(session)=&mut self.session {session.stop();self.closing_to=Some(page);}
+        else {self.page=page;self.app_error=None;}
+    }
+    fn rotate_to(&mut self,rotation:Rotation,width:i32,height:i32) {
+        let controls=(self.keyboard.visible,self.gamepad.visible);
+        self.release_input(width,height);self.rotation=rotation;
+        self.keyboard.visible=controls.0;self.gamepad.visible=controls.1;
+    }
+    fn poll_session(&mut self,width:usize,height:usize) {
+        let result=match &mut self.session {Some(session)=>session.poll(),None=>return};
+        match result {
+            Ok(Some(status))=>{
+                let session=self.session.take().unwrap();
+                self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
+                if self.pending_system.is_none() {
+                    if let Some(page)=self.closing_to.take() {self.page=page;self.app_error=None;}
+                    else if self.app_error.is_none() {self.page=self.app_return;}
+                    else if self.page==Page::Power {self.power_return=self.app_return;}
+                }
+                self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.gesture=None;
+                if self.pending_system.is_none(){if let Some(id)=self.pending_launch.take(){self.launch(id,None,width,height);}}
+            },
+            Ok(None)=>{},Err(error)=>{if let Some(session)=&mut self.session {session.fail(format!("Application supervisor: {error}"));}},
+        }
+    }
+    fn app_touch(&mut self,event:Touch,width:i32,height:i32)->bool {
+        if !matches!(self.page,Page::Application(_))||self.session.as_ref().is_none_or(|session|!session.ready()||session.closing()) {return false;}
+        let now=Instant::now();
+        if self.pointer.active() {
+            let mapped=match event {
+                Touch::Move(x,y)=>Touch::Move(x.clamp(0,width-1),(y-TITLE_HEIGHT).clamp(0,height-TITLE_HEIGHT-1)),
+                Touch::Up(x,y)=>Touch::Up(x.clamp(0,width-1),(y-TITLE_HEIGHT).clamp(0,height-TITLE_HEIGHT-1)),
+                other=>other,
+            };
+            let commands=self.pointer.touch(mapped,now);self.send(commands);return true;
+        }
+        if let Touch::Down(x,y)=event {
+            if self.gamepad.captures(width,height,x,y) {self.gesture=None;return true;}
+            let keyboard_top=self.keyboard.keys(width,height).first().map(|key|key.rect.y).unwrap_or(height);
+            if y>=TITLE_HEIGHT&&(!self.keyboard.visible||y<keyboard_top) {
+                let commands=self.pointer.touch(Touch::Down(x,y-TITLE_HEIGHT),now);self.send(commands);self.gesture=None;return true;
+            }
+        }
+        false
+    }
+    fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
         match event {
+            Event::Power(down)=>{self.power_down=if down{Some(Instant::now())}else{None};None},
             Event::Key(code) => match code {
-                103 | 105 | 115 => Some(Action::Select((self.selected + 5) % 6)),
-                106 | 108 | 114 => Some(Action::Select((self.selected + 1) % 6)),
+                103 | 105 => Some(Action::Select((self.selected + TILE_COUNT-1) % TILE_COUNT)),
+                106 | 108 => Some(Action::Select((self.selected + 1) % TILE_COUNT)),
+                114=>Some(Action::Volume("down")),115=>Some(Action::Volume("up")),
                 28 => Some(if self.page == Page::Home { Action::Open } else { Action::Home }),
-                1 | 116 | 158 => Some(Action::Back), 139 => Some(Action::Settings),
+                1 | 158 => Some(Action::Back),116=>Some(Action::Power),139 => Some(Action::Settings),
                 172 => Some(Action::Home), _ => None,
             },
-            Event::Touch(Touch::Cancel) => { self.gesture = None; None }
-            Event::Touch(Touch::Down(x,y)) => { self.gesture = Some((x,y,0,0,Instant::now())); None }
+            Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected as f32;None},
+            Event::Touch(Touch::Down(x,y)) => {
+                self.gesture=Some(Gesture{start:(x,y),max:(0,0),at:Instant::now(),
+                    band:self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,files_scroll:self.files_scroll});None
+            },
             Event::Touch(Touch::Move(x,y)) => {
-                if let Some((start_x,start_y,dx,dy,_)) = &mut self.gesture {
-                    *dx = (*dx).max((x - *start_x).abs()); *dy = (*dy).max((y - *start_y).abs());
+                if let Some(gesture)=&mut self.gesture {
+                    let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
+                    gesture.max.0=gesture.max.0.max(dx.abs());gesture.max.1=gesture.max.1.max(dy.abs());
+                    if gesture.band&&gesture.max.0>18&&gesture.max.0>gesture.max.1 {
+                        self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(TILE_COUNT as f32);
+                    }
+                    if matches!(self.page,Page::Files(_))&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18 {
+                        let rows=((height-160)/56).max(1) as usize;
+                        self.files_scroll=(gesture.files_scroll as i32-dy/56).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
+                    }
                 }
                 None
             }
             Event::Touch(Touch::Up(x,y)) => {
-                let Some((start_x,start_y,max_dx,max_dy,started)) = self.gesture.take() else { return None; };
-                let dx = x - start_x; let dy = y - start_y;
-                if self.page == Page::Home && dx.abs() > (width / 10).max(35) && dx.abs() > dy.abs() {
-                    return Some(Action::Select((self.selected + if dx < 0 { 1 } else { 5 }) % 6));
+                let Some(gesture)=self.gesture.take() else{return None;};
+                let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
+                let(max_x,max_y)=(gesture.max.0.max(dx.abs()),gesture.max.1.max(dy.abs()));
+                if gesture.band&&max_x>18&&max_x>max_y {
+                    self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(TILE_COUNT as f32);
+                    let mut selected=self.carousel.round() as usize%TILE_COUNT;
+                    if selected==self.selected&&dx.abs()>width/10 {selected=(selected+if dx<0{1}else{TILE_COUNT-1})%TILE_COUNT;}
+                    return Some(Action::Select(selected));
                 }
-                if dx.abs().max(max_dx) > 30 || dy.abs().max(max_dy) > 30 || started.elapsed() > Duration::from_secs(2) { return None; }
-                self.hits.iter().rev().find(|hit| hit.rect.contains(start_x,start_y) && hit.rect.contains(x,y)).map(|hit| hit.action)
+                if max_x>18||max_y>18||gesture.at.elapsed()>Duration::from_secs(2){return None;}
+                self.hits.iter().rev().find(|hit|hit.rect.contains(gesture.start.0,gesture.start.1)&&hit.rect.contains(x,y)).map(|hit|hit.action)
             }
         }
+    }
+    fn power_tick(&mut self,now:Instant)->Option<Action> {
+        if self.power_down.is_some_and(|pressed|now.duration_since(pressed)>=Duration::from_millis(1200)) {
+            self.power_down=None;Some(Action::Power)
+        }else{None}
     }
 }
 
 fn save_preferences(app: &App) -> io::Result<()> {
-    // This location is created on the RAM-backed /run filesystem by init.
-    // It intentionally does not mount or update Android userdata.
+    // The boot storage service owns this path's RAM/eMMC mapping. The UI never
+    // mounts a partition or chooses a storage device itself.
     fs::create_dir_all(STATE_DIR)?;
     let temp = format!("{SETTINGS}.new");
     let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(&temp)?;
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    writeln!(file, "theme={}\nrotation={}", if app.light { "light" } else { "dark" }, app.rotation.degrees())?;
+    writeln!(file, "theme={}\nrotation={}\nauto_rotate={}", if app.light { "light" } else { "dark" }, app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"})?;
     drop(file);
     fs::rename(temp, SETTINGS)
 }
@@ -279,6 +462,7 @@ fn load_preferences(app: &mut App) {
     let Ok(text) = bounded_text(SETTINGS, 256) else { return; };
     for line in text.lines() {
         if line == "theme=light" { app.light = true; }
+        if line == "auto_rotate=off" { app.auto_rotate=false; }
         if let Some(value) = line.strip_prefix("rotation=") {
             if let Ok(rotation) = Rotation::parse(value) { app.rotation = rotation; }
         }
@@ -314,126 +498,188 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
     app.hit(rect, action);
 }
 
-fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
-    app.hits.clear();
-    screen.light = app.light;
-    let (w,h) = (screen.width as i32, screen.height as i32);
-    screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
-    let drift = (phase * 0.5).sin() * 20.;
-    screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
-    // The Diamond mark, neutral background, atlas typography, shaded objects
-    // and menu-card primitives are shared with the original Rust dashboard.
-    let diamond = [(25.,22.),(38.,35.),(25.,48.),(12.,35.)];
-    screen.triangle(diamond[0],diamond[1],diamond[2],0x65d8d0);
-    screen.triangle(diamond[0],diamond[2],diamond[3],0xb0f3e7);
-    screen.text_case(48,27,"DIAMOND",3,0xffffff);
-    screen.text_case(50,57,"ALCATEL 9006W",1,0xaeb8c1);
-    let battery = fit_text(&app.status.battery,1,(w-260).max(60));
-    screen.text_case(w-18-text_width(battery,1),28,battery,1,0xc3d2d5);
-    let clock = if app.preview { "PREVIEW".to_owned() } else {
-        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        if seconds < 1577836800 { "TIME NOT SET".to_owned() }
-        else { format!("{:02}:{:02} UTC",seconds/3600%24,seconds/60%60) }
-    };
-    screen.text_case(w-18-text_width(&clock,1),49,&clock,1,0x9aa7ae);
-    if app.page != Page::Home {
-        button(screen,app,Rect{x:20,y:91,w:92,h:42},"BACK",Action::Back,false);
-        button(screen,app,Rect{x:w-112,y:91,w:92,h:42},"HOME",Action::Home,false);
+fn page_title(page:Page)->&'static str {
+    match page {
+        Page::Home=>"DIAMOND",Page::Settings=>"Settings",Page::Device=>"Device info",
+        Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",
+        Page::Files(FileKind::Games)=>"Games",Page::Files(FileKind::Media)=>"Media",Page::Files(FileKind::Storage)=>"Device files",
+        Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi",_=>"Application"},
     }
-    let easing = (delta * 10.).clamp(0.,1.);
-    app.carousel = (app.carousel + home_scene::offset(app.selected,app.carousel)*easing).rem_euclid(6.);
-    for n in 0..6 {
-        app.focus[n] += (if app.page == Page::Home && app.selected == n { 1. } else { 0. } - app.focus[n]) * easing;
-        if n == app.selected { app.angles[n] = (app.angles[n] + delta * 1.25).rem_euclid(std::f32::consts::TAU); }
-        else { app.angles[n] *= 1. - easing; }
+}
+
+fn draw_phone(screen:&mut Screen,rect:Rect,focus:f32) {
+    let cx=rect.x+rect.w/2;let cy=rect.y+(rect.h-52)/2;
+    let size=((rect.w-24).min(rect.h-65) as f32*(0.68+0.32*focus)) as i32;
+    let left=cx-size/3;let top=cy-size/2;
+    screen.rounded(left+7,top+7,size*2/3,size,20,0x12493e);
+    screen.rounded(left,top,size*2/3,size,20,0x3cd2a6);
+    screen.rounded(left+10,top+22,size*2/3-20,size-42,8,0x132e29);
+    let hand=size/6;
+    screen.rounded(cx-hand,cy-hand/2,hand/2,hand,6,0xd6fff0);
+    screen.rounded(cx-hand,cy+hand/3,hand*2,hand/2,6,0xd6fff0);
+    screen.rounded(cx+hand/2,cy-hand/2,hand/2,hand,6,0xd6fff0);
+    screen.rounded(cx-9,top+7,18,4,2,0x154b40);
+    let y=cy+((rect.w-24).min(rect.h-65) as f32*0.51) as i32+5;
+    screen.text_case(cx-text_width("Phone",2)/2,y,"Phone",2,blend(0xa6acb2,0xffffff,focus));
+    if focus>0.7 {screen.text_case(cx-text_width("Calls and messages",1)/2,y+31,"Calls and messages",1,0xb4c6d3);}
+}
+
+fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
+    app.hits.clear();screen.light=app.light;
+    let (w,h)=(screen.width as i32,screen.height as i32);
+    screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
+    let easing=(delta*10.).clamp(0.,1.);
+    if !app.gesture.as_ref().is_some_and(|gesture|gesture.band&&gesture.max.0>18) {
+        app.carousel=(app.carousel+carousel_offset(app.selected,app.carousel)*easing).rem_euclid(TILE_COUNT as f32);
+    }
+    for n in 0..TILE_COUNT {
+        app.focus[n]+=(if app.page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
+        if n==app.selected {app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}
+        else {app.angles[n]*=1.-easing;}
     }
     match app.page {
-        Page::Home => {
-            for n in 0..6 {
-                let (x,y,width,height) = home_scene::bounds(w,h-85,n,app.carousel);
-                let value = match n { 3 => "Device files", 4 => "Display and system", _ => "Runtime not installed" };
-                home_scene::tile(screen,&assets.models[n],(x,y+15,width,height),
-                    if n == 5 { phase } else { app.angles[n] },app.focus[n],ICONS[n],LABELS[n],value);
-                app.hit(Rect{x,y:y+15,w:width,h:height},if n == app.selected {Action::Open} else {Action::Select(n)});
+        Page::Home=>{
+            for n in 0..TILE_COUNT {
+                let rect=tile_rect(w,h,n,app.carousel);
+                if rect.x+rect.w<=0||rect.x>=w {continue;}
+                if n<6 {
+                    let detail=match n {0=>"Choose a game",1=>"Audio and video",2=>"Web browser",3=>"Browse your files",4=>"Display and network",_=>"Cloud gaming"};
+                    home_scene::tile(screen,&assets.models[n],(rect.x,rect.y,rect.w,rect.h),
+                        if n==5 {phase}else{app.angles[n]},app.focus[n],ICONS[n],LABELS[n],detail);
+                }else {draw_phone(screen,rect,app.focus[n]);}
+                let left=rect.x.max(0);let right=(rect.x+rect.w).min(w);
+                if right-left>=48 {app.hit(Rect{x:left,w:right-left,..rect},Action::Activate(n));}
             }
-            button(screen,app,Rect{x:22,y:h-130,w:70,h:54},"<",Action::Select((app.selected+5)%6),false);
-            button(screen,app,Rect{x:w/2-90,y:h-130,w:180,h:54},"OPEN",Action::Open,true);
-            button(screen,app,Rect{x:w-92,y:h-130,w:70,h:54},">",Action::Select((app.selected+1)%6),false);
-            screen.text_case((w-text_width("SWIPE TO SELECT  /  TAP TO OPEN",1))/2,h-48,
-                "SWIPE TO SELECT  /  TAP TO OPEN",1,0xaab9bf);
-        }
-        Page::Settings => {
-            screen.text_case(24,160,"SETTINGS",3,0xffffff);
-            let margin=24; let gap=16; let cw=(w-2*margin-gap)/2;
-            let card_h=((h-290)/4).clamp(76,132);
-            let bright = app.status.brightness.map(|n| format!("{n}%")).unwrap_or_else(|| "Unavailable".into());
-            card(screen,app,Rect{x:margin,y:216,w:cw,h:card_h},Icon::Brightness,"Brightness -",&bright,Action::Brightness(-10));
-            card(screen,app,Rect{x:margin+cw+gap,y:216,w:cw,h:card_h},Icon::Brightness,"Brightness +",&bright,Action::Brightness(10));
-            card(screen,app,Rect{x:margin,y:232+card_h,w:cw,h:card_h},Icon::Theme,"Theme",if app.light {"Light"} else {"Dark"},Action::Theme);
-            card(screen,app,Rect{x:margin+cw+gap,y:232+card_h,w:cw,h:card_h},Icon::Joystick,"Orientation",&format!("{} degrees",app.rotation.degrees()),Action::Rotate);
-            card(screen,app,Rect{x:margin,y:248+2*card_h,w:cw,h:card_h},Icon::Settings,"Device info","Live hardware",Action::Device);
-            card(screen,app,Rect{x:margin+cw+gap,y:248+2*card_h,w:cw,h:card_h},Icon::Storage,"Enter EDL","Confirm to restart",Action::Edl);
-            let y=280+3*card_h;
-            wrapped(screen,24,y,"Display preferences are kept in RAM for this boot. The USB shell remains available.",1,w-48,0xa5b4bc);
-        }
-        Page::Device => {
-            screen.text_case(24,160,"DEVICE INFO",3,0xffffff);
-            let rows = [("Kernel",app.status.kernel.as_str()),("Framebuffer",app.display.as_str()),
-                ("Touch",app.touch.as_str()),("USB console",app.status.usb.as_str()),
-                ("Battery",app.status.battery.as_str()),("Backlight",app.status.backlight.as_str()),
-                ("Uptime seconds",app.status.uptime.as_str())];
-            let mut y=218;
-            for (title,value) in rows {
-                screen.text_case(24,y,title,2,0x86c7bf);
-                y=wrapped(screen,24,y+24,value,1,w-48,0xe1e8e9)+24;
-            }
-            screen.text_case(24,h-52,"Software rendering through the Linux framebuffer.",1,0x9caeb4);
-        }
-        Page::Edl => {
-            let y=(h/2-170).max(185);
-            screen.rounded(22,y,w-44,320,22,0x292929);
-            icon(screen,w/2-35,y+28,70,Icon::Storage,0xf0b16c);
-            screen.text_case((w-text_width("ENTER QUALCOMM EDL?",2))/2,y+125,"ENTER QUALCOMM EDL?",2,0xffffff);
-            wrapped(screen,48,y+166,"This restarts the tablet into its USB flashing mode. The display and console disconnect. Nothing is flashed by this action.",1,w-96,0xd1dadd);
-            button(screen,app,Rect{x:42,y:y+255,w:(w-100)/2,h:45},"CANCEL",Action::Back,false);
-            button(screen,app,Rect{x:w/2+8,y:y+255,w:(w-100)/2,h:45},"ENTER EDL",Action::ConfirmEdl,true);
-        }
-        Page::Storage => {
-            screen.text_case(24,160,"DEVICE FILES",3,0xffffff);
-            wrapped(screen,24,206,"RAM-backed files available to this boot. Internal Android partitions are not mounted by the dashboard.",1,w-48,0xaebdc4);
-            let mut y=280;
+            let dots=TILE_COUNT as i32*20;
+            for n in 0..TILE_COUNT {screen.rounded((w-dots)/2+n as i32*20,h-48,7,7,3,if n==app.selected{0x6addc4}else{0x444b4b});}
+            let hint="Swipe the band  /  Touch an app to open";
+            screen.text_case((w-text_width(hint,1))/2,h-25,hint,1,0xaab9bf);
+        },
+        Page::Settings=>{
+            let margin=24;let gap=16;let cw=(w-2*margin-gap)/2;let ch=((h-TITLE_HEIGHT-70)/4).clamp(62,112);
+            let bright=app.status.brightness.map(|n|format!("{n}%")).unwrap_or_else(||"Unavailable".into());
+            let y=TITLE_HEIGHT+18;
+            card(screen,app,Rect{x:margin,y,w:cw,h:ch},Icon::Brightness,"Brightness -",&bright,Action::Brightness(-10));
+            card(screen,app,Rect{x:margin+cw+gap,y,w:cw,h:ch},Icon::Brightness,"Brightness +",&bright,Action::Brightness(10));
+            card(screen,app,Rect{x:margin,y:y+ch+10,w:cw,h:ch},Icon::Theme,"Theme",if app.light{"Light"}else{"Dark"},Action::Theme);
+            card(screen,app,Rect{x:margin+cw+gap,y:y+ch+10,w:cw,h:ch},Icon::Joystick,"Landscape side","Flip 180 degrees",Action::Rotate);
+            card(screen,app,Rect{x:margin,y:y+2*(ch+10),w:cw,h:ch},Icon::Wifi,"Wi-Fi","Connect and manage networks",Action::Launch("network"));
+            card(screen,app,Rect{x:margin+cw+gap,y:y+2*(ch+10),w:cw,h:ch},Icon::Settings,"Device info","Live hardware readings",Action::Device);
+            card(screen,app,Rect{x:margin,y:y+3*(ch+10),w:cw,h:ch},Icon::Storage,"Enter EDL","Confirm to restart",Action::Edl);
+            card(screen,app,Rect{x:margin+cw+gap,y:y+3*(ch+10),w:cw,h:ch},Icon::Joystick,"Auto landscape",if app.auto_rotate{"On (requires MPU6050)"}else{"Off / manual side"},Action::AutoRotate);
+        },
+        Page::Device=>{
+            let rows=[("Kernel",app.status.kernel.clone()),("Framebuffer",app.display.clone()),("Touch",app.touch.clone()),
+                ("USB console",app.status.usb.clone()),("Battery",app.status.battery.clone()),("Backlight",app.status.backlight.clone()),
+                ("Accelerometer",app.status.orientation.clone()),("Storage",app.status.storage.clone())];
+            let mut y=TITLE_HEIGHT+18;
+            for (title,value) in rows {screen.text_case(24,y,title,2,0x86c7bf);y=wrapped(screen,250,y+3,&value,1,w-276,0xe1e8e9).max(y+24)+25;}
+            screen.text_case(24,h-25,"Readings are reported by this tablet; unavailable values are not estimated.",1,0x9caeb4);
+        },
+        Page::Edl=>{
+            let y=(h-280)/2+20;let x=(w-680).max(32)/2;let cw=w-2*x;
+            screen.rounded(x,y,cw,280,22,0x292929);
+            screen.text_case(x+28,y+30,"Enter Qualcomm EDL?",3,0xffffff);
+            wrapped(screen,x+28,y+82,"This restarts the tablet into its USB flashing mode. The display and console disconnect. Nothing is flashed by this action.",2,cw-56,0xd1dadd);
+            button(screen,app,Rect{x:x+28,y:y+208,w:(cw-72)/2,h:48},"Cancel",Action::Back,false);
+            button(screen,app,Rect{x:x+cw/2+8,y:y+208,w:(cw-72)/2,h:48},"Enter EDL",Action::ConfirmEdl,true);
+        },
+        Page::Power=>{
+            let x=(w-620).max(32)/2;let cw=w-2*x;let y=TITLE_HEIGHT+50;
+            screen.rounded(x,y,cw,h-y-48,22,0x292929);
+            screen.text_case(x+28,y+28,"Power",3,0xffffff);
+            wrapped(screen,x+28,y+74,"Close applications and safely power off, or restart the tablet.",2,cw-56,0xd1dadd);
+            let bw=cw-56;let bh=50;
+            button(screen,app,Rect{x:x+28,y:y+132,w:bw,h:bh},"Power off",Action::PowerOff,true);
+            button(screen,app,Rect{x:x+28,y:y+195,w:bw,h:bh},"Restart",Action::Reboot,false);
+            button(screen,app,Rect{x:x+28,y:y+258,w:bw,h:bh},"Cancel",Action::Back,false);
+        },
+        Page::Files(kind)=>{
+            let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
+            let label=if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
+            screen.text_case(24,TITLE_HEIGHT+20,fit_text(&label,2,w-48),2,0xcfe4de);
             if app.files.is_empty() {
-                icon(screen,w/2-60,y+35,120,Icon::Storage,0xd4a07a);
-                screen.text_case((w-text_width("NO FILES",2))/2,y+190,"NO FILES",2,0xf0f0f0);
-                screen.text_case((w-text_width(FILE_ROOT,1))/2,y+223,FILE_ROOT,1,0x9aaeb5);
-            } else {
-                for (name,detail) in app.files.iter().take(((h-350)/60).max(1) as usize) {
-                    screen.rounded(24,y,w-48,48,10,0x292929);
-                    screen.text_case(36,y+10,fit_text(name,1,w-72),1,0xffffff);
-                    screen.text_case(36,y+27,detail,1,0xa1b8bf); y+=60;
+                let message=match kind {FileKind::Games=>"No games in this folder",FileKind::Media=>"No media files in this folder",FileKind::Storage=>"This folder is empty"};
+                icon(screen,w/2-42,h/2-90,84,Icon::Storage,0xd4a07a);
+                screen.text_case((w-text_width(message,2))/2,h/2+20,message,2,0xf0f0f0);
+                wrapped(screen,80,h/2+65,"Place your files under /storage/Device from the USB shell, then reopen this folder.",1,w-160,0x9aaeb5);
+            }else{
+                let rows=((h-160)/56).max(1) as usize;
+                for (row,index) in (app.files_scroll..app.files.len()).take(rows).enumerate() {
+                    let entry=&app.files[index];let y=TITLE_HEIGHT+58+row as i32*56;
+                    let rect=Rect{x:24,y,w:w-48,h:49};
+                    screen.rounded(rect.x,rect.y,rect.w,rect.h,10,0x292929);
+                    screen.text_case(38,y+9,fit_text(&entry.name,2,w-300),2,0xffffff);
+                    screen.text_case(w-230,y+18,fit_text(&entry.detail,1,196),1,0xabc7be);
+                    app.hit(rect,Action::File(index));
+                }
+                let footer=format!("{} files and folders  /  Swipe to scroll",app.files.len());
+                screen.text_case(24,h-20,&footer,1,0xaab9bf);
+            }
+        },
+        Page::Application(_)=>{
+            let presented=match app.session.as_mut() {
+                Some(session)=>match session.present(&mut screen.pixels,screen.stride,TITLE_HEIGHT as usize) {
+                    Ok(value)=>value,Err(error)=>{session.fail(format!("Application frame: {error}"));false},
+                },None=>false,
+            };
+            if !presented {
+                let message=app.app_error.clone().or_else(||app.session.as_ref().and_then(|session|session.error.clone()));
+                let title=if message.is_some(){"Application could not continue"}else if app.preview{"Application preview"}else{"Starting application..."};
+                screen.text_case(40,TITLE_HEIGHT+65,title,2,0xe1f1eb);
+                if let Some(error)=message {wrapped(screen,40,TITLE_HEIGHT+110,&error,2,w-80,0xdfc0ac);
+                    if app.session.is_none() {button(screen,app,Rect{x:40,y:h-105,w:170,h:50},"Try again",Action::Retry,true);}}
+                else {wrapped(screen,40,TITLE_HEIGHT+110,"The title-bar Back button stays available while the application starts.",2,w-80,0xa8bcb6);}
+            }
+            if app.gamepad.visible&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
+                for (cx,cy,r) in Gamepad::sticks(w,h) {screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);screen.rounded(cx-12,cy-12,24,24,12,0x8bb4a8);}
+                for cap in Gamepad::caps(w,h) {
+                    screen.rounded(cap.rect.x,cap.rect.y,cap.rect.w,cap.rect.h,12,0x284c42);
+                    let scale=if text_width(cap.label,2)<cap.rect.w-8{2}else{1};
+                    screen.text_case(cap.rect.x+(cap.rect.w-text_width(cap.label,scale))/2,cap.rect.y+(cap.rect.h-7*scale)/2,cap.label,scale,0xffffff);
                 }
             }
-        }
-        Page::Application(n) => {
-            let cx=w/2; let cy=(h/3).max(220);
-            assets.models[n].draw(screen,cx as f32,cy as f32,190.,phase*0.6);
-            let title=LABELS[n];
-            screen.text_case(cx-text_width(title,3)/2,cy+125,title,3,0xffffff);
-            let message=match n {
-                0 => "The Diamond game launcher needs an installed ARM Linux game runtime and a prepared game library. This boot image does not contain either.",
-                1 => "The Diamond media player runtime is not installed in this boot image. Audio and video playback are not enabled yet.",
-                2 => "Firefox is not installed in this boot image. A compatible userspace, network connection and browser runtime are required before it can launch.",
-                _ => "The Xbox application runtime is not installed in this boot image. This tile preserves Diamond's original launcher artwork; it does not emulate a console.",
-            };
-            wrapped(screen,38,cy+184,message,2,w-76,0xb9c9cf);
-            button(screen,app,Rect{x:w/2-110,y:h-118,w:220,h:52},"BACK TO HOME",Action::Home,false);
+            if app.keyboard.visible {
+                let caps=app.keyboard.keys(w,h);let y=caps.first().map(|cap|cap.rect.y).unwrap_or(h);
+                screen.rect(0,y-8,w,h-y+8,0x1c302a);
+                for cap in caps {button(screen,app,cap.rect,&cap.label,Action::Key(cap.key),matches!(cap.key,Key::Return));}
+            }
+            if app.session.as_ref().is_some_and(|session|session.closing()) {
+                screen.rounded(w/2-160,TITLE_HEIGHT+18,320,44,12,0x344c43);
+                screen.text_case(w/2-135,TITLE_HEIGHT+34,"Closing application...",2,0xffffff);
+            }
+        },
+    }
+    // Draw the native title bar last. An application cannot cover Back/Power.
+    screen.rect(0,0,w,TITLE_HEIGHT,0x141c19);
+    if app.page==Page::Home {
+        let diamond=[(25.,20.),(40.,35.),(25.,50.),(10.,35.)];
+        screen.triangle(diamond[0],diamond[1],diamond[2],0x65d8d0);screen.triangle(diamond[0],diamond[2],diamond[3],0xb0f3e7);
+        screen.text_case(51,26,"DIAMOND",3,0xffffff);
+        screen.text_case(52,54,"ALCATEL ONETOUCH PIXI 7 4G",1,0xaeb8c1);
+        let battery=fit_text(&app.status.battery,1,(w-370).max(80));
+        screen.text_case(w-115-text_width(battery,1),25,battery,1,0xc3d2d5);
+        let clock=if app.preview{"PREVIEW".to_owned()}else{
+            let seconds=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            if seconds<1577836800{"TIME NOT SET".into()}else{format!("{:02}:{:02} UTC",seconds/3600%24,seconds/60%60)}
+        };
+        screen.text_case(w-115-text_width(&clock,1),47,&clock,1,0x9aa7ae);
+    }else{
+        button(screen,app,back_rect(),"Back",Action::Back,false);
+        screen.text_case(104,30,fit_text(page_title(app.page),3,(w-440).max(100)),3,0xffffff);
+        if let Page::Application(id)=app.page {
+            button(screen,app,Rect{x:w-218,y:15,w:110,h:48},"Keyboard",Action::Keyboard,app.keyboard.visible);
+            if matches!(id,"xbox"|"games") {button(screen,app,Rect{x:w-314,y:15,w:84,h:48},"Pad",Action::Pad,app.gamepad.visible);}
         }
     }
-    if app.busy || Instant::now() < app.notice_until {
-        let text = if app.busy { "Applying system action..." } else { app.notice.as_str() };
-        let y=h-77;
-        screen.rounded(18,y,w-36,43,10,0x36413f);
-        screen.text_case(30,y+16,fit_text(text,1,w-60),1,0xffffff);
+    if app.page!=Page::Power {button(screen,app,power_rect(w),"Power",Action::Power,false);}
+    if app.status.active_calls>0&&app.page!=Page::Power {
+        button(screen,app,Rect{x:w/2-155,y:15,w:220,h:48},"Call active / Phone",Action::Launch("phone"),true);
+    }
+    if app.busy||Instant::now()<app.notice_until {
+        let text=if app.busy{"Closing applications and applying system action..."}else{app.notice.as_str()};
+        screen.rounded(18,TITLE_HEIGHT+7,w-36,40,10,0x36413f);
+        screen.text_case(30,TITLE_HEIGHT+22,fit_text(text,1,w-60),1,0xffffff);
     }
 }
 
@@ -452,7 +698,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     // The only opened path is the explicitly requested output file.
     let mut output=File::create(path)?;
     let mut screen=new_screen(output.try_clone()?,options.width,options.height);
-    let mut app=App::new(true,options.rotation.unwrap_or(Rotation::R0));
+    let mut app=App::new(true,options.rotation.unwrap_or(Rotation::R90));
     app.page=options.preview_page; app.selected=options.preview_select;
     app.carousel=app.selected as f32; app.focus[app.selected]=1.;
     app.display=format!("{}x{} preview canvas; no fbdev opened",options.width,options.height);
@@ -460,122 +706,191 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     write_ppm(&mut output,&screen)
 }
 
-enum Work { Brightness(u32), Edl }
+enum Work { Brightness(u32), Target(&'static str), Volume(&'static str) }
 
 fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<Result<String,String>>) {
-    let (send,work)=mpsc::channel();
-    let (done,receive)=mpsc::channel();
+    let (send,work)=mpsc::channel();let (done,receive)=mpsc::channel();
     thread::spawn(move || while let Ok(action)=work.recv() {
         let result=match action {
-            Work::Brightness(value) => set_brightness(value).map(|_|format!("Brightness set to {value}%")).map_err(|e|e.to_string()),
-            Work::Edl => {
-                // No shell, BusyBox reboot flags, register pokes or alternate
-                // fallback: the packaged target helper owns identity+sync+EDL.
-                match Command::new(TARGET_HELPER).arg("edl").stdin(Stdio::null()).output() {
-                    Ok(output) => {
+            Work::Brightness(value)=>set_brightness(value).map(|_|format!("Brightness set to {value}%")).map_err(|error|error.to_string()),
+            Work::Volume(direction)=>{
+                if !Path::new("/sbin/mixos-volume").is_file(){Err("Volume control unavailable: this image has no /sbin/mixos-volume helper".into())}
+                else{match Command::new("/sbin/mixos-volume").arg(direction).stdin(Stdio::null()).output(){
+                    Ok(output)=>{
+                        let report=String::from_utf8_lossy(if output.status.success(){&output.stdout}else{&output.stderr}).trim().to_owned();
+                        if output.status.success(){Ok(if report.is_empty(){"Audio helper applied the volume action".into()}else{report})}
+                        else{Err(if report.is_empty(){format!("Volume helper exited {}; inspect mixos-status audio",output.status)}else{report})}
+                    },Err(error)=>Err(format!("Volume control unavailable: {error}")),
+                }}
+            },
+            Work::Target(target)=>{
+                // The target helper owns identity checks, graceful service shutdown,
+                // sync and the supported reboot/poweroff operation. No shell fallback.
+                match Command::new(TARGET_HELPER).arg(target).stdin(Stdio::null()).output() {
+                    Ok(output)=>{
                         let text=String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                        if output.status.success() { Err("Restart helper returned; EDL entry is not confirmed".into()) }
-                        else { Err(if text.is_empty() {format!("EDL helper exited {}",output.status)} else {text}) }
-                    }
-                    Err(e) => Err(format!("Cannot start EDL helper: {e}")),
+                        if output.status.success(){Err(format!("{target} helper returned; transition is not confirmed"))}
+                        else{Err(if text.is_empty(){format!("{target} helper exited {}",output.status)}else{text})}
+                    },Err(error)=>Err(format!("Cannot start {target} helper: {error}")),
                 }
-            }
+            },
         };
-        if done.send(result).is_err() { break; }
+        if done.send(result).is_err(){break;}
     });
     (send,receive)
 }
 
+fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
+    if app.busy{return Ok(());}
+    let(w,h)=(width as i32,height as i32);
+    match action {
+        Action::Select(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;}},
+        Action::Activate(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;app.activate(width,height);}},
+        Action::Open=>{if app.page==Page::Home{app.activate(width,height);}},
+        Action::Back=>match app.page {
+            Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
+            Page::Application(_)=>app.close_to(app.app_return,w,h),
+            Page::Edl|Page::Device=>app.page=Page::Settings,
+            Page::Files(_)=>{
+                if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
+                else{app.page=Page::Home;}
+            },_=>app.page=Page::Home,
+        },
+        Action::Home=>app.close_to(Page::Home,w,h),
+        Action::Settings=>app.close_to(Page::Settings,w,h),
+        Action::Device=>app.page=Page::Device,
+        Action::Edl=>app.page=Page::Edl,
+        Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
+            let target=match action {
+                Action::ConfirmEdl if app.page==Page::Edl=>Some("edl"),
+                Action::PowerOff if app.page==Page::Power=>Some("poweroff"),
+                Action::Reboot if app.page==Page::Power=>Some("reboot"),_=>None,
+            };
+            if let Some(target)=target {
+                app.release_input(w,h);if let Some(session)=&mut app.session{session.stop();}
+                app.pending_launch=None;app.pending_system=Some(target);app.busy=true;
+            }
+        },
+        Action::Power=>{
+            if app.page!=Page::Power {app.power_return=app.page;app.power_controls=(app.keyboard.visible,app.gamepad.visible);app.release_input(w,h);app.page=Page::Power;}
+        },
+        Action::Brightness(change)=>{
+            if let Some(value)=app.status.brightness {
+                work.send(Work::Brightness((value as i32+change).clamp(5,100) as u32)).map_err(|_|io::Error::other("system worker stopped"))?;
+                app.busy=true;
+            }else{app.notice("Backlight control unavailable");}
+        },
+        Action::Volume(direction)=>{
+            work.send(Work::Volume(direction)).map_err(|_|io::Error::other("system worker stopped"))?;app.busy=true;
+        },
+        Action::Theme=>{app.light=!app.light;if let Err(error)=save_preferences(app){app.notice(format!("Theme kept in memory: {error}"));}},
+        Action::Rotate=>{
+            app.auto_rotate=false;app.orientation_stability.reset();app.rotate_to(app.rotation.opposite(),w,h);
+            if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}
+        },
+        Action::AutoRotate=>{
+            app.auto_rotate=!app.auto_rotate;app.orientation_stability.reset();
+            if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}
+        },
+        Action::File(index)=>{
+            let Page::Files(kind)=app.page else{return Ok(());};
+            let Some(entry)=app.files.get(index) else{return Ok(());};
+            let path=entry.path.clone();
+            if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
+            else{
+                let app_id=match kind {
+                    FileKind::Games=>Some("games"),FileKind::Media=>Some("media"),
+                    FileKind::Storage=>match path.extension().and_then(|value|value.to_str()).map(str::to_ascii_lowercase).as_deref(){
+                        Some("mp4"|"mkv"|"avi"|"webm"|"mp3"|"flac"|"wav"|"ogg"|"m4a"|"aac")=>Some("media"),
+                        Some("nes"|"sfc"|"smc"|"gb"|"gbc"|"gba"|"gen"|"md"|"sms"|"gg"|"pce"|"cue"|"iso"|"chd"|"zip")=>Some("games"),_=>None,
+                    },
+                };
+                if let Some(id)=app_id{app.launch(id,Some(path),width,height);}else{app.notice("Choose a supported media file or game; no application is associated with this file.");}
+            }
+        },
+        Action::Launch(id)=>{
+            if app.session.is_some(){
+                if app.page!=Page::Application(id){app.close_to(Page::Home,w,h);app.pending_launch=Some(id);}
+            }else{app.launch(id,None,width,height);}
+        },
+        Action::Retry=>{if let Page::Application(id)=app.page{app.launch(id,app.app_path.clone(),width,height);}},
+        Action::Keyboard=>{
+            let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
+            app.keyboard.visible=!app.keyboard.visible;
+            if app.keyboard.visible{app.gamepad.visible=false;let commands=app.gamepad.update(&[],w,h);app.send(commands);}
+        },
+        Action::Key(key)=>{if let Some(command)=app.keyboard.apply(key){app.send(vec![command]);}},
+        Action::Pad=>{
+            let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
+            app.gamepad.visible=!app.gamepad.visible;app.keyboard.visible=false;
+            if !app.gamepad.visible{let commands=app.gamepad.update(&[],w,h);app.send(commands);}
+        },
+    }
+    Ok(())
+}
+
 fn run_live(options: Options) -> io::Result<()> {
-    let mut app=App::new(false,Rotation::R0);
-    load_preferences(&mut app);
-    if let Some(rotation)=options.rotation {app.rotation=rotation;}
+    let mut app=App::new(false,Rotation::R90);load_preferences(&mut app);
+    if let Some(rotation)=options.rotation{app.rotation=rotation;}
     let mut framebuffer=Framebuffer::open(app.rotation)?;
+    app.rotation=app.rotation.landscape(framebuffer.layout.width,framebuffer.layout.height);
+    framebuffer.rotation=app.rotation;
     let (width,height)=framebuffer.dimensions();
     let mut screen=new_screen(framebuffer.file_clone()?,width,height);
     let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
-    app.display=format!("{} {}: visible {}x{}, stride {}, {} bpp; R{}:{} G{}:{} B{}:{} A{}:{}",
-        framebuffer.path,framebuffer.id,framebuffer.layout.width,framebuffer.layout.height,
-        framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8,
-        framebuffer.layout.red.offset,framebuffer.layout.red.length,
-        framebuffer.layout.green.offset,framebuffer.layout.green.length,
-        framebuffer.layout.blue.offset,framebuffer.layout.blue.length,
-        framebuffer.layout.alpha.offset,framebuffer.layout.alpha.length);
+    app.display=format!("{} {}: {}x{}, stride {}, {} bpp",framebuffer.path,framebuffer.id,
+        framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
     eprintln!("Diamond Alcatel UI: {}",app.display);
-    eprintln!("Diamond: rotation {}; CPU renderer; J36 services disabled",app.rotation.degrees());
-    let assets=Assets::new();
-    let (status_tx,status_rx)=mpsc::sync_channel(1);
+    eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
+    let assets=Assets::new();let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || loop {
-        if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()) {break;}
+        if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
         thread::sleep(Duration::from_secs(1));
     });
-    let (work,result)=action_worker();
-    let started=Instant::now();
-    let mut previous=Instant::now();
-    let mut ready=false;
+    let (work,result)=action_worker();let started=Instant::now();let mut previous=Instant::now();let mut ready=false;
     loop {
-        let frame_started=Instant::now();
-        let delta=frame_started.duration_since(previous).as_secs_f32().min(0.2);
-        previous=frame_started;
-        while let Ok(status)=status_rx.try_recv() {app.status=status;}
-        while let Ok(result)=result.try_recv() {
-            app.busy=false;
-            match result {Ok(message)=>app.notice(message),Err(error)=>{eprintln!("Diamond: {error}");app.notice(error);}}
-        }
-        for event in inputs.poll() {
-            if let Some(action)=app.input(event,screen.width as i32) {
-                match action {
-                    Action::Select(index) => {if app.page==Page::Home {app.selected=index;}},
-                    Action::Open => app.activate(),
-                    Action::Back => app.page=if app.page==Page::Edl || app.page==Page::Device {Page::Settings} else {Page::Home},
-                    Action::Home => app.page=Page::Home,
-                    Action::Settings => app.page=Page::Settings,
-                    Action::Device => app.page=Page::Device,
-                    Action::Edl => {if !app.busy {app.page=Page::Edl;}},
-                    Action::ConfirmEdl => {
-                        if app.page==Page::Edl && !app.busy {
-                            work.send(Work::Edl).map_err(|_|io::Error::other("system worker stopped"))?;
-                            app.busy=true;
-                        }
-                    }
-                    Action::Brightness(change) => {
-                        if !app.busy {
-                            if let Some(value)=app.status.brightness {
-                                let value=(value as i32+change).clamp(5,100) as u32;
-                                work.send(Work::Brightness(value)).map_err(|_|io::Error::other("system worker stopped"))?;
-                                app.busy=true;
-                            } else {app.notice("Backlight control unavailable");}
-                        }
-                    }
-                    Action::Theme => {
-                        app.light=!app.light;
-                        if let Err(error)=save_preferences(&app) {app.notice(format!("Theme kept in memory: {error}"));}
-                    }
-                    Action::Rotate => {
-                        app.rotation=match app.rotation {Rotation::R0=>Rotation::R90,Rotation::R90=>Rotation::R180,
-                            Rotation::R180=>Rotation::R270,Rotation::R270=>Rotation::R0};
-                        framebuffer.rotation=app.rotation;
-                        inputs.set_rotation(app.rotation);
-                        let (width,height)=framebuffer.dimensions();
-                        screen=new_screen(framebuffer.file_clone()?,width,height);
-                        app.gesture=None;
-                        if let Err(error)=save_preferences(&app) {app.notice(format!("Orientation kept in memory: {error}"));}
-                    }
-                    Action::FilesBack => app.page=Page::Home,
+        let frame_started=Instant::now();let delta=frame_started.duration_since(previous).as_secs_f32().min(0.2);previous=frame_started;
+        while let Ok(status)=status_rx.try_recv(){
+            if app.auto_rotate&&framebuffer.layout.width<framebuffer.layout.height&&!app.busy
+                &&app.gesture.is_none()&&!app.pointer.active()&&inputs.contacts().is_empty() {
+                if let Some(rotation)=app.orientation_stability.sample(status.landscape,app.rotation,Instant::now()) {
+                    app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
+            }else{app.orientation_stability.reset();}
+            app.status=status;
+        }
+        while let Ok(result)=result.try_recv(){app.busy=false;match result {
+            Ok(message)=>app.notice(message),Err(error)=>{eprintln!("Diamond: {error}");app.notice(error);}
+        }}
+        app.poll_session(screen.width,screen.height);
+        if app.session.is_none(){if let Some(target)=app.pending_system.take(){
+            work.send(Work::Target(target)).map_err(|_|io::Error::other("system worker stopped"))?;
+        }}
+        for event in inputs.poll(){
+            if app.busy{continue;}
+            if let Event::Touch(touch)=event{if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}}
+            if let Some(action)=app.input(event,screen.width as i32,screen.height as i32){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+        }
+        if let Some(action)=app.power_tick(Instant::now()){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+        if matches!(app.page,Page::Application(_)) {
+            let commands=app.pointer.tick(Instant::now());app.send(commands);
+            for contacts in inputs.take_contact_frames(){
+                let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
             }
+            let commands=app.gamepad.update(&inputs.contacts(),screen.width as i32,screen.height as i32);app.send(commands);
+        }
+        if app.rotation!=framebuffer.rotation {
+            framebuffer.rotation=app.rotation;inputs.set_rotation(app.rotation);app.gesture=None;
+            let(width,height)=framebuffer.dimensions();screen=new_screen(framebuffer.file_clone()?,width,height);
         }
         app.touch=inputs.description.clone();
         render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
         framebuffer.present(&screen.pixels)?;
-        if !ready {
-            // This means one fbdev commit returned successfully, not a claim
-            // that a human has verified the panel or touch hardware.
+        if !ready{
             eprintln!("Diamond: first framebuffer commit completed; home UI running");
-            let _=fs::write("/run/mixos-ui-ready","fbdev-commit-completed\n");
-            ready=true;
+            let _=fs::write("/run/mixos-ui-ready","fbdev-commit-completed\n");ready=true;
         }
-        if let Some(wait)=FRAME_INTERVAL.checked_sub(frame_started.elapsed()) {thread::sleep(wait);}
+        if let Some(wait)=FRAME_INTERVAL.checked_sub(frame_started.elapsed()){thread::sleep(wait);}
     }
 }
 
@@ -643,21 +958,99 @@ mod tests {
         let mut app=App::new(true,Rotation::R0);
         app.page=Page::Edl;
         app.hit(Rect{x:300,y:500,w:200,h:60},Action::ConfirmEdl);
-        assert!(app.input(Event::Touch(Touch::Up(350,520)),600).is_none());
-        app.input(Event::Touch(Touch::Down(350,520)),600);
-        app.input(Event::Touch(Touch::Cancel),600);
-        assert!(app.input(Event::Touch(Touch::Up(350,520)),600).is_none());
-        app.input(Event::Touch(Touch::Down(350,520)),600);
-        app.input(Event::Touch(Touch::Move(450,520)),600);
-        assert!(app.input(Event::Touch(Touch::Up(350,520)),600).is_none());
-        app.input(Event::Touch(Touch::Down(350,520)),600);
-        assert!(matches!(app.input(Event::Touch(Touch::Up(350,520)),600),Some(Action::ConfirmEdl)));
+        assert!(app.input(Event::Touch(Touch::Up(350,520)),1024,600).is_none());
+        app.input(Event::Touch(Touch::Down(350,520)),1024,600);
+        app.input(Event::Touch(Touch::Cancel),1024,600);
+        assert!(app.input(Event::Touch(Touch::Up(350,520)),1024,600).is_none());
+        app.input(Event::Touch(Touch::Down(350,520)),1024,600);
+        app.input(Event::Touch(Touch::Move(450,520)),1024,600);
+        assert!(app.input(Event::Touch(Touch::Up(350,520)),1024,600).is_none());
+        app.input(Event::Touch(Touch::Down(350,520)),1024,600);
+        assert!(matches!(app.input(Event::Touch(Touch::Up(350,520)),1024,600),Some(Action::ConfirmEdl)));
     }
     #[test]
     fn a_swipe_navigates_without_launching_an_application() {
         let mut app=App::new(true,Rotation::R0);
-        app.input(Event::Touch(Touch::Down(400,400)),600);
-        assert!(matches!(app.input(Event::Touch(Touch::Up(100,410)),600),Some(Action::Select(1))));
+        app.input(Event::Touch(Touch::Down(400,400)),1024,600);
+        assert!(matches!(app.input(Event::Touch(Touch::Up(100,410)),1024,600),Some(Action::Select(1))));
         assert_eq!(app.page,Page::Home);
+    }
+    #[test]
+    fn direct_tile_tap_activates_without_an_open_button_and_drag_return_never_taps() {
+        let mut app=App::new(true,Rotation::R90);
+        let rect=tile_rect(1024,600,1,0.);app.hit(rect,Action::Activate(1));
+        let(x,y)=(rect.x+rect.w/2,rect.y+100);
+        app.input(Event::Touch(Touch::Down(x,y)),1024,600);
+        assert_eq!(app.input(Event::Touch(Touch::Up(x,y)),1024,600),Some(Action::Activate(1)));
+        app.input(Event::Touch(Touch::Down(x,y)),1024,600);
+        app.input(Event::Touch(Touch::Move(x-90,y)),1024,600);
+        assert!(app.carousel>0.2);
+        assert!(matches!(app.input(Event::Touch(Touch::Up(x,y)),1024,600),Some(Action::Select(_))));
+    }
+    #[test]
+    fn titlebar_back_cannot_be_triggered_by_app_area_or_partial_touch() {
+        let mut app=App::new(true,Rotation::R90);app.page=Page::Application("browser");
+        app.hit(back_rect(),Action::Back);
+        app.input(Event::Touch(Touch::Down(40,120)),1024,600);
+        assert_eq!(app.input(Event::Touch(Touch::Up(40,40)),1024,600),None);
+        app.input(Event::Touch(Touch::Down(40,40)),1024,600);
+        assert_eq!(app.input(Event::Touch(Touch::Up(40,40)),1024,600),Some(Action::Back));
+        assert!(back_rect().y+back_rect().h<=TITLE_HEIGHT);
+        assert!(!band_rect(1024,600).contains(40,40));
+    }
+    #[test]
+    fn power_hold_opens_menu_once_before_hardware_emergency_reset_and_poweroff_is_explicit() {
+        let mut app=App::new(true,Rotation::R90);let now=Instant::now();app.power_down=Some(now);
+        assert_eq!(app.power_tick(now+Duration::from_millis(1199)),None);
+        assert_eq!(app.power_tick(now+Duration::from_millis(1200)),Some(Action::Power));
+        assert_eq!(app.power_tick(now+Duration::from_secs(3)),None);
+        let(tx,_rx)=mpsc::channel();dispatch(&mut app,Action::PowerOff,1024,600,&tx).unwrap();
+        assert!(app.pending_system.is_none());
+        dispatch(&mut app,Action::Power,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::PowerOff,1024,600,&tx).unwrap();
+        assert_eq!(app.pending_system,Some("poweroff"));assert!(app.busy);
+    }
+    #[test]
+    fn battery_reports_measured_voltage_and_never_invents_capacity() {
+        let fixture=SysfsFixture::new();
+        fixture.write("pm8916-battery/type",b"Battery\n");fixture.write("pm8916-battery/status",b"Charging\n");
+        fixture.write("pm8916-battery/voltage_now",b"3980000\n");fixture.write("pm8916-usb/type",b"USB\n");
+        assert_eq!(battery_state(&fixture.0).unwrap(),"Charging --% 3.98V");
+        fixture.write("pm8916-battery/capacity",b"63\n");assert_eq!(battery_state(&fixture.0).unwrap(),"Charging 63% 3.98V");
+        fixture.write("pm8916-battery/capacity",b"101\n");assert!(battery_state(&fixture.0).unwrap().contains("--%"));
+        fixture.write("another/type",b"Battery\n");assert!(battery_state(&fixture.0).is_err());
+    }
+    #[test]
+    fn all_native_pages_keep_controls_inside_landscape_and_back_in_the_titlebar() {
+        let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);
+        for page in [Page::Home,Page::Settings,Page::Device,Page::Edl,Page::Power,Page::Files(FileKind::Media),Page::Application("browser")] {
+            let mut app=App::new(true,Rotation::R90);app.page=page;app.keyboard.visible=matches!(page,Page::Application(_));
+            render(&mut screen,&mut app,&assets,0.4,0.);
+            assert!(screen.pixels.iter().any(|byte|*byte!=0));
+            for hit in &app.hits {
+                assert!(hit.rect.x>=0&&hit.rect.y>=0&&hit.rect.x+hit.rect.w<=1024&&hit.rect.y+hit.rect.h<=600,"{page:?}: {:?}",hit.rect);
+            }
+            if page==Page::Home{assert!(!app.hits.iter().any(|hit|matches!(hit.action,Action::Open|Action::Select(_))));}
+            else {assert!(app.hits.iter().any(|hit|hit.action==Action::Back&&hit.rect==back_rect()));}
+        }
+    }
+    #[test]
+    fn real_call_indicator_is_a_titlebar_return_to_phone_action() {
+        let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);
+        let mut app=App::new(true,Rotation::R90);app.status.active_calls=1;
+        render(&mut screen,&mut app,&assets,0.,0.);
+        let hit=app.hits.iter().find(|hit|hit.action==Action::Launch("phone")).unwrap();
+        assert!(hit.rect.y+hit.rect.h<=TITLE_HEIGHT);
+        let(tx,_rx)=mpsc::channel();dispatch(&mut app,Action::Launch("phone"),1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Application("phone"));
+        // Going Back leaves call ownership with the modem broker.
+        dispatch(&mut app,Action::Back,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Home);assert_eq!(app.status.active_calls,1);
+    }
+    #[test]
+    fn unavailable_storage_never_claims_successful_ram_or_persistent_preferences() {
+        assert_eq!(storage_description(Some("unavailable"),Some("ram")),"Application data unavailable; RAM preferences");
+        assert_eq!(storage_description(Some("emmc"),Some("ram")),"Application data: eMMC; RAM preferences");
+        assert_eq!(storage_description(Some("emmc"),Some("emmc")),"Application data: eMMC; eMMC preferences");
     }
 }

@@ -19,6 +19,23 @@ path before changing source files. Kconfig/Makefile additions preserve the
 surrounding source. The build manifest also records a hash of the tracked Git
 diff, so a resolved upstream commit is not misrepresented as an untouched tree.
 
+## r21 hardware integration and observed baseline
+
+The user confirmed that r20 boots the Diamond dashboard and provides the USB
+shell on the actual Alcatel Onetouch Pixi 7 4G / 9006W. Its live status shows
+`/dev/fb0`, a 600×1024 32-bit framebuffer with 2432-byte stride, the Goodix
+600×1024 input ranges, and a configured high-speed USB gadget. Those results
+supersede the earlier r19/r20 pending-test notes below. r21 retains the working
+panel power sequence, framebuffer interface and USB PHY/VBUS connections.
+
+r21 adds source-built WCNSS Wi-Fi support, read-only PM8916 power telemetry,
+verified PMIC shutdown preparation, MPU6050 orientation, QDSP6 media audio,
+RTC interfaces and the kernel facilities required by the full application
+runtime. Compiling these additions does not establish their physical operation.
+The original stock DT and the vendor reference source are recorded in
+[hardware-evidence.json](hardware-evidence.json); the generated capture and
+compiled-DT reports check those facts for each build.
+
 ## Inputs and generated data
 
 `build.py` accepts `--source`, `--cross-compile`, `--output-dir`, `--stock-boot`,
@@ -46,7 +63,7 @@ The selected variant and this uncertainty are recorded in `dt-report.json`.
 
 ## Persistent console profile
 
-The normal r20 profile builds `CONFIG_DIAMOND_BOOTLOG`, `CONFIG_PSTORE`,
+The normal profile builds `CONFIG_DIAMOND_BOOTLOG`, `CONFIG_PSTORE`,
 `CONFIG_PSTORE_ZONE` and `CONFIG_PSTORE_CONSOLE` into the kernel. The generated
 header binds the fixed final 2 MiB BOOT tail to the validated original GPT.
 `emmc-bootlog.json` is hash-bound into the kernel manifest, and product import
@@ -111,15 +128,15 @@ the extcon property already present on its PHY. r20 adds
 `extcon = <&pm8916_usbin>` to `&usb`, preserving the same property on
 `&usb_hs_phy`. Validation of the compiled DT requires both phandles to resolve
 to the expected PM8916 USB input. This supplies the controller's cable-state
-path; it does not prove host enumeration on the tablet. See
+path. The subsequent r20 live shell confirms host enumeration. See
 [USB VBUS evidence](usb-vbus-dt-evidence.json).
 
 The bounded startup binding record now includes `fb0.dev` and `fb0.node`.
 Together with `ui-ready`, the dashboard log, UDC state and extcon state, a new
 capture can distinguish kernel character registration, node creation,
-dashboard startup and USB attachment. r20 hardware results remain untested;
-the current observed baseline is recorded in
-[r19-hardware-log-analysis.json](r19-hardware-log-analysis.json).
+dashboard startup and USB attachment. The r20 live shell and user-confirmed
+dashboard are the current working baseline; the earlier failure remains
+recorded in [r19-hardware-log-analysis.json](r19-hardware-log-analysis.json).
 
 ## Retained r19 display DMA ownership and userspace snapshots
 
@@ -229,13 +246,18 @@ interfaces, not successful execution on this tablet.
 | Function | Mainline implementation | Validation boundary |
 | --- | --- | --- |
 | ARM32 CPU/SMP and clock | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM and A53 PLL | r19 executes on the boot CPU; secondary-CPU setup reports failure and remains unresolved. |
-| Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation and character interface | r19 initializes DRM, fbconsole and the panel; the user reports display output. r20 adds the missing interface for Diamond; dashboard output needs a new hardware test. |
+| Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation and character interface | User-confirmed r20 dashboard boot; actual framebuffer dimensions/stride observed through the USB shell. r21 preserves the working display path. |
 | Backlight | PM8916 LPG/PWM, MPP4, `pwm-backlight` | Exposed through `/sys/class/backlight/backlight`; brightness operation needs hardware validation. |
-| Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | r18 registers the Goodix input device; touch events remain untested. The vendor DT provides no VDDIO regulator reference. |
+| Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | r20 exposes event2 with X 0..599, Y 0..1023 and ten slots. r21 gesture/application interaction requires the new userspace test. The vendor DT provides no VDDIO regulator reference. |
 | eMMC/SD | Upstream MSM SDHCI, PM8916 supplies | r18 detects internal eMMC, saves the console and mounts apps; SD operation remains untested. |
-| USB console | ChipIdea UDC, captured USB PHY values, PM8916 extcon, configfs ACM | r19 binds the gadget and reports VBUS, but remains `not attached`. r20 adds the controller extcon hook; host enumeration remains unverified. |
-| Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Kernel transport only; firmware and userspace services are separate. |
-| Charging/battery | Upstream PM8916 LBC and BMS drivers compile | Their nodes remain disabled until a matching battery identity and mainline charging policy are established. |
+| USB console | ChipIdea UDC, captured USB PHY values, PM8916 extcon, configfs ACM | Working r20 shell and configured high-speed UDC observed; retained in r21. |
+| Wi-Fi | Pronto remoteproc, WCNSS control and WCN36xx/mac80211 | Enabled with captured supplies, GPIOs and fixed memory; same-device signed firmware/NV are staged read-only. Association/DHCP remain device tests. |
+| Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Full runtime stages matching firmware and starts rmtfs with private NV copies before modem startup and ModemManager. Radio registration, calls/SMS/data and voice audio are separate device checks. |
+| Battery telemetry | Board-scoped PM8916 read-only power-supply driver and calibrated VADC | Exposes real voltage, presence, thermal comparator and charge/input state; no invented percentage. Charging-policy nodes remain disabled. |
+| Power-off | Board-scoped PM8916 prepare/readback handler plus upstream PS_HOLD | Programs shutdown type 4 with the OEM delay and readback before permitting PS_HOLD deassertion. No EDL dependency; actual shutdown/USB-connected behavior needs testing. |
+| Orientation | Upstream MPU6050 I2C driver, captured I2C2/0x68, GPIO115, L17/L16/L6 | Exports raw IIO axes and the captured/vendor P6 mount matrix. Physical opposite-landscape selection needs a device check. |
+| Media audio | Upstream QDSP6/APR PCM, primary/tertiary MI2S and internal MSM8916/PM8916 codecs | Enabled card model `Diamond-Pixi7`; requires running OEM modem/APR. Playback/capture and in-call voice routing are not inferred from a successful build. |
+| RTC | Existing PM8916 RTC, sysfs/device/proc interfaces and `RTC_HCTOSYS` | Reads valid rtc0 time at boot; unset hardware time still needs network synchronization. |
 
 The r15 panel driver manages GPIO119 (power), GPIO113 (positive bias), and
 GPIO114 (negative bias). A read-only analysis of the actual captured stock
@@ -265,11 +287,91 @@ The mode is 600×1024, four-lane RGB888, 60 Hz, with captured horizontal totals 
 48,153,600 Hz (DRM represents it as 48,154 kHz). Physical panel dimensions are
 not guessed.
 
-Upstream modem loading requests `mba.mbn`, `modem.mdt` and the matching split
-`modem.bXX` files under `/lib/firmware`. The OEM firmware, modem partition
-backing service, QMI control stack and voice/SMS/data integration are not
-provided merely by compiling these kernel drivers. Audio routing, Wi-Fi,
-Bluetooth and camera board bring-up are not claimed by this profile.
+### Radio firmware and calibration
+
+`/sbin/mixos-firmware` validates the board, nonremovable eMMC, capacity, complete
+captured primary GPT prefix and each partition's measured name/start/size.
+It mounts OEM `modem` as read-only FAT and `persist` as read-only ext4 with
+journal replay disabled. Only bounded PIL firmware files and this device's
+WCNSS NV file enter the firmware view under `/run/mixos-firmware/files`.
+The loader sets the kernel firmware search path to that view; it does not
+modify either OEM filesystem or use an imported device-tree repository's NV
+blob. Missing calibration is an explicit Wi-Fi failure.
+
+`mixos-firmware start` prepares firmware and starts WCNSS. `modem-start` also
+requires the root service manager's live rmtfs readiness marker and process;
+it does not start the modem during generic firmware preparation. The shared
+supervisor supplies the remote-filesystem service, QRTR, ModemManager and
+network services. A running remote processor does not itself prove an
+associated wireless interface or a registered cellular modem.
+
+The compiled WCNSS uses the measured fixed peripheral reservation
+`0x8bd00000 + 0x600000`, replacing the upstream dynamic reservation without
+reserving it twice. Its L7/S3/L9/L5 supply connections and GPIO40..44 five-wire
+interface are checked against all four stock DT entries. `qcom,wcn3620` is the
+MSM8916 RF reference selection consistent with those supplies; live RF chip
+identity still requires hardware evidence. Bluetooth and camera bring-up are
+not implemented by this profile.
+
+### Read-only battery telemetry and power-off
+
+The monitor creates `pm8916-battery` and `pm8916-usb` under
+`/sys/class/power_supply`. `voltage_now` is measured in microvolts. Battery
+presence, charging/USB state and thermal health come from the existing PMIC
+status bits. It exposes battery-ID voltage/resistance and boot/reset reasons
+on the parent device, for example
+`/sys/class/power_supply/pm8916-battery/device/battery_id_ohms`.
+
+The captured battery tree contains four profiles with different capacities
+and voltage limits. No fitted profile has yet been selected from live
+battery-ID evidence. The monitor does not publish `capacity`, infer percent
+from terminal voltage, or change charging limits. The compiled upstream LBC
+and VM-BMS policy drivers remain disabled in the board DT. The VADC patch
+enables the captured absolute VBAT scaling; battery-ID uses its ratiometric
+channel with the measured 100 kΩ/1.8 V divider and 2000 µs settling interval.
+
+The power-off handler is independent from the optional SCM EDL path. On a
+real `POWER_OFF` request it clears the PM8916 PS_HOLD enable bit, waits the
+OEM's minimum 500 µs, selects type 4, re-enables the bit, and reads both fields
+back. Its final guard blocks PS_HOLD if preparation failed. Registration
+publishes `/sys/kernel/diamond_poweroff/ready` with
+`pm8916-verified-poweroff-v1`; this is the userspace/kernel ABI, not a claim
+that the tablet has already passed a shutdown test. The userland power menu
+uses this readiness check and the actual power-off syscall after stopping
+services. It does not substitute a reboot.
+
+The OEM hardware long-hold policy is retained: the captured power key has a
+10256 ms first timer, a 2000 ms second timer and reset type 7. A normal menu
+request can power off; continuing to hold the hardware key into that emergency
+sequence remains a hard reset. No guessed charger wake or MediaTek registers
+are written.
+
+### Orientation, media audio and runtime facilities
+
+The MPU6050 raw axes use the exported `in_accel_mount_matrix`:
+`1,0,0; 0,-1,0; 0,0,-1`, derived from the captured `Portrait Down Back Side`
+placement and the vendor P6 accelerometer transform. Raw samples are not
+pre-rotated. Userspace applies the matrix and restricts automatic rotation to
+the two landscape sides, retaining explicit control when the sensor is absent.
+
+The stock sound card specifies the internal codec and primary MI2S, with
+9.6 MHz master clock and the PM8916 microphone paths. r21 uses the upstream
+`msm8916-modem-qdsp6.dtsi` transport and reserves LPASS to QDSP6 so that direct
+CPU audio cannot compete for it. The board does not import the Idol3 external
+amplifier settings. The card's media route and actual ALSA control-name rules
+are recorded in [audio-routing-evidence.json](audio-routing-evidence.json).
+Digital volume exposes ALSA values 0..124; 84 is 0 dB, and userspace caps its
+range at that point. Speaker/headphone/microphone operation requires live
+validation. QDSP6 media support does not implement or prove modem in-call
+voice routing.
+
+The source profile explicitly enables proc sysctl, SysV IPC, POSIX queues,
+mount/user/PID/IPC/UTS/network namespace support, seccomp/filter, uinput and
+joystick input for the full application runtime. RTC interfaces expose the
+already-present PM8916 clock. The actual MSM8916 `qcom,prng` node uses the
+upstream Qualcomm RNG driver; Linux 6.12.121 deliberately does not credit this
+older PRNG as a true entropy source. Its compatible/quality are not overridden.
+The runtime's entropy daemon and normal kernel entropy gating remain necessary.
 
 ## Explicit EDL restart
 
@@ -292,7 +394,7 @@ has been observed on this tablet. Failed explicit EDL arming stops the restart
 chain instead of silently converting the request to ordinary reboot.
 
 The r19 hardware log reports `SCM EDLOAD call is unavailable; EDL stays disabled`,
-so the readiness token is unavailable on this tested firmware. r20 leaves
+so the readiness token is unavailable on this tested firmware. r21 leaves
 that SCM path and secondary-CPU setup unchanged. Use `mixos-target edl` from
 the known-working stock-kernel recovery shell, or the independent hardware
 EDL route, when collecting the next normal-boot evidence.
@@ -328,6 +430,17 @@ actual panel driver against a host-side GPIO/regulator/DSI fixture and injects
 failures to check transition order, cleanup and reference accounting. This
 checks software behavior; it does not simulate the physical display.
 
+The r21 validation build used Linux 6.12.121 at
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, selected solely for reproducible
+validation of the existing source pipeline. It produced 37 final-linked
+driver proofs and passed 118 mainline checks, including the actual stock/DT,
+PMIC failure/readback harness and final framebuffer ELF tests. Eight additional
+radio tests cover the generated capture profile and the production shell
+firmware view, including missing/conflicting NV and path escapes. No test
+communicated with the tablet. The recorded kernel RAM span is 14,624,080 bytes,
+ending at `0x80dfa550`, leaving 2,120,368 bytes before the stock ramdisk start
+`0x81000000`; the packager checks the actual image intervals again.
+
 ## Source references
 
 The upstream equivalents used for this port can be inspected in the moving
@@ -340,6 +453,12 @@ stable branch:
 - [Goodix GT9xx binding](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/Documentation/devicetree/bindings/input/touchscreen/goodix.yaml?h=linux-6.12.y)
 - [ChipIdea MSM glue](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/usb/chipidea/ci_hdrc_msm.c?h=linux-6.12.y)
 - [Q6V5 modem remoteproc](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/remoteproc/qcom_q6v5_mss.c?h=linux-6.12.y)
+- [WCNSS remoteproc](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/remoteproc/qcom_wcnss.c?h=linux-6.12.y)
+- [WCNSS firmware/NV transport](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/soc/qcom/wcnss_ctrl.c?h=linux-6.12.y)
+- [PM8916 VADC driver](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/iio/adc/qcom-spmi-vadc.c?h=linux-6.12.y)
+- [MSM8916 QDSP6 audio wiring](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm64/boot/dts/qcom/msm8916-modem-qdsp6.dtsi?h=linux-6.12.y)
+- [Internal analog codec](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/sound/soc/codecs/msm8916-wcd-analog.c?h=linux-6.12.y)
+- [Qualcomm PRNG/TRNG distinction](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/crypto/qcom-rng.c?h=linux-6.12.y)
 - [Vendor Pixi2_7_TMO board reference](https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/tree/9f357467cef16b34bae36692f20cc6d51d555a67/arch/arm/boot/dts/pixi2_7_tmo)
 
 The panel data used in a build is identified by the stock boot SHA-256 and the

@@ -1,0 +1,227 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Control only the compiled Diamond-Pixi7 MSM8916/PM8916 ALSA card.
+
+Media routing is based on the captured primary-MI2S/internal codec wiring and
+Linux 6.12's driver controls. This does not install a modem voice DSP route.
+"""
+import fcntl
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+RUN = Path("/run/mixos-audio")
+STATE = Path("/run/mixos-data/system/audio.json")
+DIGITAL = ("RX1 Digital Volume", "RX2 Digital Volume", "RX3 Digital Volume")
+MUTE = ("RX1 Mute Switch", "RX2 Mute Switch", "RX3 Mute Switch")
+# SOC_SINGLE_S8_TLV(-84,40), TLV -8400 + 100*N: ALSA value84 is0dB.
+MAX_ZERO_DB, STEP, INITIAL = 84, 4, 60
+
+
+def card():
+    matches = []
+    for line in Path("/proc/asound/cards").read_text().splitlines():
+        m = re.match(r"\s*([0-9]{1,2})\s+\[[^]]+\].* - Diamond-Pixi7\s*$", line)
+        if m: matches.append(int(m[1]))
+    if len(matches) != 1:
+        raise RuntimeError("Diamond-Pixi7 sound card is not ready; check modem/DSP startup.")
+    return matches[0]
+
+
+def mixer(index, operation, name, value=None):
+    if operation not in ("cget", "cset") or "'" in name:
+        raise RuntimeError("Invalid mixer operation")
+    command = ["/usr/bin/amixer", "-c", str(index), operation, "name='" + name + "'"]
+    if value is not None: command.append(str(value))
+    result = subprocess.run(command, capture_output=True, text=True, timeout=3)
+    if result.returncode:
+        raise RuntimeError("ALSA control unavailable: " + name)
+    if len(result.stdout) > 16384: raise RuntimeError("Unexpected ALSA response size")
+    return result.stdout
+
+
+def values(response):
+    m = re.search(r"^\s*: values=([^\r\n]+)", response, re.MULTILINE)
+    if not m: raise RuntimeError("ALSA control did not return a value")
+    return m[1].strip()
+
+
+def gain(index, name):
+    data = mixer(index, "cget", name)
+    limits = re.search(r"type=INTEGER,.*min=(-?\d+),max=(-?\d+)", data)
+    if not limits or (int(limits[1]), int(limits[2])) != (0, 124):
+        raise RuntimeError("Digital volume bounds differ from the verified kernel driver")
+    result = values(data)
+    if not result.isdecimal() or not 0 <= int(result) <= 124:
+        raise RuntimeError("Invalid digital volume response")
+    return int(result)
+
+
+def settings():
+    try:
+        if STATE.is_symlink() or STATE.stat().st_size > 2048: raise ValueError()
+        data = json.loads(STATE.read_text())
+        if type(data["level"]) is not int or not 0 <= data["level"] <= MAX_ZERO_DB or type(data["muted"]) is not bool:
+            raise ValueError()
+        return data
+    except (OSError, ValueError, KeyError):
+        return {"level": INITIAL, "muted": False}
+
+
+def save(data):
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(str(STATE)+".new", os.O_CREAT|os.O_TRUNC|os.O_WRONLY|os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd,"w") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(str(STATE)+".new", STATE)
+
+
+def snapshot(index):
+    levels = [gain(index, name) for name in DIGITAL]
+    muted = [values(mixer(index,"cget",name)) in ("on", "1") for name in MUTE]
+    return {"available": True, "card": index, "levels": levels,
+            "level_percent": round(100 * min(max(levels), MAX_ZERO_DB) / MAX_ZERO_DB),
+            "muted": all(muted), "voice_route_configured": False}
+
+
+def write_status(data):
+    p = RUN / "status.json"
+    tmp = RUN / "status.json.new"
+    tmp.write_text(json.dumps(data)+"\n")
+    tmp.chmod(0o644)
+    tmp.replace(p)
+
+
+def set_gain(index, level, muted):
+    if type(level) is not int or not 0 <= level <= MAX_ZERO_DB:
+        raise RuntimeError("Volume exceeds the 0 dB limit")
+    if type(muted) is not bool:
+        raise RuntimeError("Invalid mute state")
+    old = [(name, gain(index, name)) for name in DIGITAL]
+    for name in MUTE:
+        data = mixer(index, "cget", name)
+        previous = values(data)
+        if "type=BOOLEAN" not in data or previous not in ("on", "off", "0", "1"):
+            raise RuntimeError("Mute control differs from the verified kernel driver")
+        old.append((name, previous))
+    applied = []
+    try:
+        for name, previous in old:
+            value = level if name in DIGITAL else ("on" if muted else "off")
+            mixer(index, "cset", name, value)
+            applied.append((name, previous))
+    except Exception:
+        for name, previous in reversed(applied):
+            try: mixer(index, "cset", name, previous)
+            except Exception: pass
+        raise
+
+
+@contextmanager
+def locked_control():
+    # Native apps may read status, but cannot hold the root mixer lock.
+    fd = os.open(RUN / "control.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as lock:
+        os.fchmod(lock.fileno(), 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def route(index, headphones):
+    controls = [
+        ("PRI_MI2S_RX Audio Mixer MultiMedia1", "on"),
+        ("RX1 MIX1 INP1", "RX1"),
+        ("RX2 MIX1 INP1", "RX2"),
+        ("RX3 MIX1 INP1", "RX1"),
+        ("RDAC2 MUX", "RX2"),
+        ("HPHL", "on" if headphones else "off"),
+        ("HPHR", "on" if headphones else "off"),
+        ("SPK DAC", "off" if headphones else "on"),
+    ]
+    # Full DAPM control names include type suffixes; ask only the explicit
+    # driver-backed alternatives, never choose an unrelated fuzzy match.
+    resolved, original = [], []
+    for name, value in controls:
+        alternatives = [name] if name.startswith("PRI_") else [name+" Mux", name+" Switch", name]
+        for actual in alternatives:
+            try:
+                previous = values(mixer(index,"cget",actual))
+                resolved.append((actual,value)); original.append((actual,previous)); break
+            except RuntimeError: pass
+        else: raise RuntimeError("Media route control unavailable: "+name)
+    applied = []
+    try:
+        for (name,value),(_,old) in zip(resolved,original):
+            mixer(index,"cset",name,value)
+            applied.append((name,old))
+    except Exception:
+        for name,value in reversed(applied):
+            try: mixer(index,"cset",name,value)
+            except Exception: pass
+        raise
+
+
+def headphones_present(index):
+    # Absence of a jack control is an unknown state, not an invented plug.
+    try: return values(mixer(index,"cget","Headphone Jack")) in ("on","1")
+    except RuntimeError: return False
+
+
+def action(verb):
+    index = card()
+    config = settings()
+    if verb == "start":
+        route(index, headphones_present(index))
+        set_gain(index, config["level"], config["muted"])
+    elif verb in ("up","down","mute"):
+        current = snapshot(index)
+        level = min(max(current["levels"]),MAX_ZERO_DB)
+        if verb == "mute": config = {"level":level, "muted":not current["muted"]}
+        else: config={"level":max(0,min(MAX_ZERO_DB,level+(STEP if verb=="up" else -STEP))),"muted":False}
+        set_gain(index,config["level"],config["muted"])
+        save(config)
+    result=snapshot(index)
+    write_status(result)
+    return result
+
+
+def main(argv):
+    if len(argv)!=1 or argv[0] not in ("start","up","down","mute","status","watch"):
+        raise SystemExit("Usage: diamond-audio start|up|down|mute|status|watch")
+    if os.getuid()!=0 or os.geteuid()!=0: raise SystemExit("Audio mixer control requires root on the tablet.")
+    RUN.mkdir(mode=0o755,parents=True,exist_ok=True)
+    if argv[0]=="watch":
+        running=True
+        def stop(signum,frame):
+            nonlocal running
+            running=False
+        signal.signal(signal.SIGTERM,stop); signal.signal(signal.SIGINT,stop)
+        last=None
+        while running:
+            try:
+                index=card(); jack=headphones_present(index)
+                marker=(index,jack)
+                if marker!=last:
+                    with locked_control():
+                        action("start")
+                    last=marker
+            except Exception as e:
+                write_status({"available":False,"error":str(e),"voice_route_configured":False})
+            time.sleep(2)
+        return
+    with locked_control():
+        data=action(argv[0])
+    print("Audio muted" if data["muted"] else f"Volume {data['level_percent']}% (maximum 0 dB)")
+
+
+if __name__=="__main__":
+    try: main(sys.argv[1:])
+    except Exception as e: raise SystemExit("Audio: "+str(e))

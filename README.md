@@ -1,31 +1,32 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
-## Current update: r20 dashboard framebuffer access and USB cable state
+## Current update: r21 full Alcatel runtime, touch and power
 
-The cumulative archive is `Diamond_Dual_Board_r20.zip`. Follow
-[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
-EDL collection and optional BusyBox recovery commands. Normal Alcatel builds are r20.
+The cumulative archive is `Diamond_Dual_Board_r21.zip`. Follow
+[QUICK_START_R21.md](QUICK_START_R21.md) for the four numbered commands using
+your existing capture. No earlier ZIP needs to be applied.
 
-The uploaded r19 capture and the user's display report establish progress:
-MSM DRM initializes, the panel and kernel framebuffer console work, and the
-matching apps release activates. Diamond itself repeatedly reports `no fb0
-device node`; that kernel omitted `CONFIG_FB_DEVICE`. r20 enables the userspace
-framebuffer interface and validates its linked driver functions. The Alcatel
-dashboard takes the virtual console into graphics mode before unblanking so
-kernel text does not overwrite its rendering.
+The user confirmed r20 boots Diamond and provides its USB shell. The captured
+status reports a working MSM framebuffer and Goodix touchscreen. r21 retains
+that boot path and adds the actual ARMhf application runtime: Firefox ESR,
+openxcloud, FFplay, native-executable launching, and Phone/Wi-Fi applications
+connected to real system services. The dashboard keeps a touchable Back button
+in the title bar, supports swipe/tap navigation and only the two landscape
+orientations, and provides a power menu and volume controls.
 
-The same capture shows a bound USB gadget and VBUS present, but the UDC remains
-`not attached`. r20 connects the USB controller to the existing PM8916 extcon
-provider as well as the PHY. Persistent snapshots now also report `fb0.dev`
-and `fb0.node`. These changes have source/build checks; r20 dashboard output
-and host USB enumeration still need a tablet test. J36 behavior is unchanged.
-See the [r19 hardware evidence](device/alcatel-9006w/mainline/r19-hardware-log-analysis.json)
-and [validation record](VALIDATION.md).
+The board build now includes WCNSS/WCN36xx networking, modem/audio transport,
+MPU6050 orientation input, read-only PM8916 battery/charger measurements and a
+verified PMIC power-off preparation sequence. These additions are compiled and
+checked; r21 radio, audio, orientation polarity and physical power-off remain
+tablet tests. Voice-call control is implemented, but two-way call audio is not
+configured. Battery percentage requires identification of the fitted cell and
+is not fabricated. See [VALIDATION.md](VALIDATION.md) and
+[ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md) for exact scope.
 
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r20.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r21.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
@@ -94,11 +95,11 @@ physical partition layouts are unchanged; J36's apps slot remains 1,200 MiB.
 The signed updater supports both
 legacy full-size and compact packages. Existing verifiers need the migration
 described in [APPS_PACKAGING.md](device/j36-ultra/APPS_PACKAGING.md).
-The common layout does not imply identical app contents: J36 includes its
-existing browser/media/game runtimes, while Alcatel currently has the Diamond
-dashboard, target helper and BusyBox utilities. Compact images preserve that
-content, omit a journal for the read-only internal apps mount, and add no
-default growth headroom.
+Both boards now carry actual browser/media/application payloads, with board-specific
+display and service integration. Image sizes follow the staged bytes and are
+not forced to match. Compact images omit the journal for their read-only apps
+mount and add no default growth headroom. The old small Alcatel dashboard-only
+image is not a measurement of the new complete application payload.
 Current Ladybird requires a separate ARM32 engine port; Firefox remains the
 working J36 browser. The [source audit](device/j36-ultra/LADYBIRD_COMPATIBILITY.md)
 records the blocker rather than claiming an unbuildable replacement.
@@ -116,10 +117,13 @@ Keep the existing `firmware/alcatel-9006w/` capture, or select it with
 board-specific loader/update assets. Configs, standalone runtime executables
 and detailed build reports go under `build/reports/arm/BOARD/`.
 
-Alcatel's real apps filesystem contains its compiled dashboard, target helper,
-BusyBox and utilities. Boot validates and mounts the matching filesystem
-read-only, retaining the embedded dashboard and independent USB console as a
-fallback. This does not yet port the J36 browser/media/game runtime to Alcatel.
+Alcatel's apps filesystem includes the compiled dashboard, target helper,
+BusyBox, isolated ARMhf application runtime and system services. Boot validates
+the complete regular-file and internal-link inventories before activating it
+read-only. The embedded dashboard and independent USB console remain available
+if the matching apps image cannot be activated. Persistent application data
+uses a marked Diamond directory on the verified existing userdata filesystem,
+with an explicitly reported RAM fallback; no filesystem is formatted.
 
 Use the unified host tool after building:
 
@@ -140,10 +144,13 @@ The tool handles loaders and partition geometry; errors and cancellation do not
 request a reboot. `--dry-run`
 validates local files without USB access. See [FLASHING.md](FLASHING.md).
 
-Building never flashes. Alcatel's r19 hardware capture confirms kernel boot,
-display initialization, eMMC and verified apps activation; r20's dashboard and
-USB changes remain hardware-untested. Touch, charging and mainline software EDL
-are not established. A compiled modem transport is not a complete phone service. See the
+Building never flashes. The user's r20 test confirms Diamond rendering and a
+working USB shell, with Goodix input registered. r21's full application,
+network, sound, orientation and shutdown integration is built and checked
+offline; those new paths still need a tablet test. Phone control is connected
+to the modem service, but two-way call audio and calibrated battery percentage
+are not implemented. Mainline software EDL remains unavailable on the tested
+secure firmware. See the
 [board guide](device/alcatel-9006w/README.md),
 [mainline port notes](device/alcatel-9006w/mainline/README.md),
 [telephony boundary](device/alcatel-9006w/TELEPHONY.md), and

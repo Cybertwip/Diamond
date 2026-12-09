@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "r19 hardware now displays the kernel console and reaches the dashboard, which exits because CONFIG_FB_DEVICE was omitted. r20 enables and link-checks that interface, adds dashboard VT graphics ownership, and connects the USB controller to the PMIC VBUS detector. Source kernel, ARM dashboard and boot assembly pass; physical r20 UI/USB testing remains pending.",
+  "alcatel_status": "r20 Diamond display and USB shell are user-confirmed. r21 builds the full ARMhf app/service runtime, touch/landscape UI, WCNSS/modem/audio integration, read-only PMIC telemetry and guarded power-off preparation. Current r21 physical validation is pending; voice-call audio and calibrated battery percentage are not implemented.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -91,9 +91,9 @@
     "host": "macOS",
     "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
-    "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed; r19 mainline panel/fbconsole, apps activation and persistent runtime logs confirmed in evidence(8). r19 dashboard fails with no fb0 device node; mainline USB remains not attached. r20 hardware test pending."
+    "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed. r20 mainline Diamond display, configfs USB shell, Goodix registration, apps activation and saved logging confirmed by the user. r21 expanded runtime is compiled/assembled; physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r20",
+  "revision": "diamond-shared-pipeline-r21",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -147,7 +147,11 @@
     "r19_apps_activation_confirmed": true,
     "r19_dashboard_rendered": false,
     "r19_tablet_usb_enumeration_observed": false,
-    "r20_hardware_tested": false
+    "r20_hardware_tested": true,
+    "r20_dashboard_rendered": true,
+    "r20_usb_shell_confirmed": true,
+    "r20_goodix_registered": true,
+    "r21_hardware_tested": false
   },
   "r8_validation": {
     "full_make_target": "alcatel-pixi7 -j16",
@@ -168,17 +172,18 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r20.zip",
+    "archive": "Diamond_Dual_Board_r21.zip",
     "cumulative": true,
     "earlier_archives_required": false,
-    "numbered_guide": "BUILD_BOTH.md",
+    "numbered_guide": "QUICK_START_R21.md",
     "kernel_source_snapshot_included": false,
     "prebuilt_replacement_kernel_included": false,
     "private_captures_included": false,
     "private_signing_keys_included": false,
     "flash_guide": "FLASHING.md",
-    "alcatel_update_guide": "ALCATEL_EMMC_LOGS.md",
-    "current_diagnostic_guide": "ALCATEL_EMMC_LOGS.md"
+    "alcatel_update_guide": "QUICK_START_R21.md",
+    "current_diagnostic_guide": "ALCATEL_EMMC_LOGS.md",
+    "current_runtime_guide": "ALCATEL_RUNTIME_R21.md"
   },
   "r9_validation": {
     "build_host": "Linux x86_64",
@@ -282,7 +287,7 @@
     "requested": "Ladybird",
     "replacement_completed": false,
     "j36_current": "Firefox",
-    "alcatel_current": "compact apps filesystem with Diamond dashboard, target helper and BusyBox utilities; no packaged browser",
+    "alcatel_current": "Authenticated Debian ARMhf Firefox ESR is included in the complete private runtime; actual ARM version check passed. Full display and hardware responsiveness pending.",
     "ladybird_repository": "https://github.com/LadybirdBrowser/ladybird",
     "inspected_commit": "b4397215b63e87ad45ec455f4c61a5eb779e3328",
     "blocker": "unconditional 64-bit pointer and virtual-address assumptions in the current engine; both current Diamond runtimes are ARM32",
@@ -424,7 +429,7 @@
     "implementation": "device/alcatel-9006w/apps.py",
     "filesystem_builder": "device/j36-ultra/build-apps-image.py",
     "partition": "captured system partition; replaces stock Android system",
-    "payload": "compiled Alcatel dashboard, target helper, BusyBox and utilities",
+    "payload": "compiled dashboard, target helper, BusyBox, Firefox ESR, FFplay, source-built openxcloud, native ARMhf launcher, native Phone/Wi-Fi apps and real system services",
     "read_only_mount": "ro,noload,nodev,nosuid",
     "boot_binding": [
       "partition geometry",
@@ -435,12 +440,19 @@
     ],
     "fallback": "embedded dashboard and independent USB console",
     "j36_browser_media_game_ports_included": false,
-    "telephony_userspace_included": false,
+    "telephony_userspace_included": true,
     "physical_mount_boot_tested": false,
     "same_compact_builder_as_j36": true,
     "compact_has_journal": false,
     "default_extra_headroom_bytes": 0,
-    "app_content_equal_to_j36": false
+    "app_content_equal_to_j36": false,
+    "two_way_call_audio_configured": false,
+    "prior_r20_minimal_apps_mount_hardware_confirmed": true,
+    "j36_portable_application_integration": true,
+    "application_scope": "Browser/media/openxcloud source integration; Games launches user-supplied ARMhf executables, without bundled game/ROM payloads.",
+    "private_runtime": "device/alcatel-9006w/application_runtime.py",
+    "persistent_data": "validated existing userdata/Diamond, otherwise explicit RAM fallback; no format",
+    "r21_measured_image_bytes": 826277888
   },
   "r11_validation": {
     "build_host": "Linux x86_64",
@@ -1562,7 +1574,7 @@
     "details": "VALIDATION.md",
     "evidence": "device/alcatel-9006w/mainline/bootlog-numbering-evidence.json"
   },
-  "hardware_validation_scope": "Current r20 hardware untested. Uploaded r19 evidence confirms panel/fbconsole, userspace startup, verified apps activation and persistent snapshots; it records a missing framebuffer device and an unattached USB controller.",
+  "hardware_validation_scope": "Current r21 hardware untested. User r20 transcript confirms mainline Diamond rendering, USB shell, Goodix registration, verified apps mount and persistent logs; SCM EDL and secondary CPUs remain unavailable.",
   "r19_validation": {
     "scope": "r19 Alcatel MDP5 ARM32 DMA-domain handoff; bounded userspace startup snapshots; uploaded r18 hardware log analysis",
     "normal_revision": "r19",
@@ -1975,5 +1987,17 @@
       "device/alcatel-9006w/mainline/framebuffer-device-evidence.json",
       "device/alcatel-9006w/mainline/usb-vbus-dt-evidence.json"
     ]
+  },
+  "r21_validation": {
+    "record": "VALIDATION_R21.json",
+    "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "compiled_driver_proofs": 37,
+    "actual_boot_apps_assembled": true,
+    "actual_ext4_verified_by_matching_boot_busybox": true,
+    "hardware_tested": false,
+    "macos_vm_executed": false,
+    "j36_sources_unchanged": true,
+    "voice_audio_configured": false,
+    "battery_percentage_implemented": false
   }
 }

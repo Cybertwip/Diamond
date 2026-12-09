@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Protocol boundary tests. No hardware, cellular request or real bus is used."""
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("pixi7_device_api", HERE / "applications/device_api.py")
+api = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(api)
+
+
+class FakeBus:
+    def __init__(self):
+        self.calls = []
+        self.managed = {api.MP+"/Modem/0": {
+            api.MODEM:{"State":8,"UnlockRequired":1,"SignalQuality":(55,True),"Sim":api.MP+"/SIM/0"},
+            api.MODEM+".Modem3gpp":{"OperatorName":"Test carrier"},
+            api.MODEM+".Voice":{"Calls":[api.MP+"/Call/2"]},
+            api.MODEM+".Messaging":{"Messages":[api.MP+"/SMS/3"]}}}
+    def objects(self): return self.managed
+    def dictionary(self,v): return v
+    def byte_array(self,v): return v
+    def object_path(self,v): return v
+    def props(self,s,p,i):
+        if i==api.WPA:return {"Interfaces":[api.WP+"/Interfaces/0"]}
+        if i==api.WI:return {"State":"disconnected","BSSs":[],"Ifname":"wlan0"}
+        if i==api.MM+".Call":return {"State":4,"Number":"12345","Direction":2}
+        if i==api.MM+".Sms":return {"State":3,"Number":"12345","Text":"actual stored message","Timestamp":"2026-12-09"}
+        return {}
+    def call(self,s,p,i,m,*args,**kwargs):
+        self.calls.append((s,p,i,m,args))
+        if m=="CreateCall":return api.MP+"/Call/4"
+        if m=="Create":return api.MP+"/SMS/4"
+        if m=="AddNetwork":return api.WP+"/Interfaces/0/Networks/1"
+        return None
+
+
+class DeviceServicesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bus = FakeBus()
+        self.api = api.DeviceAPI(self.bus,state=self.root/"state",sys=self.root/"sys",run=self.root/"run",proc=self.root/"proc")
+    def test_phone_actions_use_modem_manager_objects(self):
+        reply = self.api.dispatch("phone.dial", {"number":"+15551234567"})
+        self.assertEqual(reply["path"],api.MP+"/Call/4")
+        self.assertEqual([c[3] for c in self.bus.calls],["CreateCall","Start"])
+        self.assertEqual(self.bus.calls[0][4],({"number":"+15551234567"},))
+    def test_sms_calls_create_and_send_once(self):
+        self.api.dispatch("phone.sms",{"number":"12345","text":"Hello"})
+        self.assertEqual([c[3] for c in self.bus.calls],["Create","Send"])
+    def test_status_has_actual_call_and_sms(self):
+        status = self.api.phone_status()
+        self.assertEqual(status["operator"],"Test carrier")
+        self.assertEqual(status["messages"][0]["text"],"actual stored message")
+        self.assertFalse(status["audio_route_ready"])
+        self.assertEqual(status["calls"][0]["state"],"active")
+    def test_missing_modem_is_reported_without_faking_registration(self):
+        self.bus.managed={}
+        status=self.api.status()["phone"]
+        self.assertFalse(status["available"])
+        self.assertIn("No modem",status["error"])
+    def test_no_silent_multi_modem_selection(self):
+        self.bus.managed[api.MP+"/Modem/1"]={api.MODEM:{}}
+        with self.assertRaises(api.DeviceError):self.api.dial({"number":"12345"})
+        self.assertFalse(self.bus.calls)
+    def test_call_object_must_belong_to_selected_modem(self):
+        with self.assertRaises(api.DeviceError):self.api.call_action("hangup",{"path":api.MP+"/Call/999"})
+        self.assertFalse(self.bus.calls)
+    def test_valid_answer_is_real_backend_operation(self):
+        self.api.call_action("answer",{"path":api.MP+"/Call/2"})
+        self.assertEqual(self.bus.calls[0][3],"Accept")
+    def test_rejects_shell_like_numbers_before_dbus(self):
+        for value in ["1;reboot","$(id)","",None,"9"*33,"1\n2"]:
+            with self.assertRaises(api.DeviceError):self.api.dial({"number":value})
+        self.assertFalse(self.bus.calls)
+    def test_pin_only_when_pin_lock_requested(self):
+        with self.assertRaises(api.DeviceError):self.api.unlock_sim({"pin":"1234"})
+        self.assertFalse(self.bus.calls)
+        self.bus.managed[api.MP+"/Modem/0"][api.MODEM]["UnlockRequired"]=2
+        self.api.unlock_sim({"pin":"1234"})
+        self.assertEqual(self.bus.calls[-1][3],"SendPin")
+    def test_open_network_does_not_invent_password(self):
+        c=api.wifi_config("74657374","open","")
+        self.assertEqual(c,{"ssid":"74657374","key_mgmt":"NONE"})
+    def test_wpa_passphrase_standard_known_vector(self):
+        c=api.wifi_config(b"IEEE".hex(),"wpa-psk","password")
+        self.assertEqual(c["psk"],"f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e")
+    def test_bad_wifi_arguments_no_device_calls(self):
+        for value in ["", "a", "zz", "ff"*33]:
+            with self.assertRaises(api.DeviceError):self.api.connect({"ssid_hex":value,"security":"open"})
+        with self.assertRaises(api.DeviceError):self.api.connect({"ssid_hex":"74","security":"enterprise","password":"password"})
+        self.assertFalse(self.bus.calls)
+    def test_wifi_network_saved_root_private_and_no_plain_password(self):
+        self.api.connect({"ssid_hex":"74657374","security":"wpa-psk","password":"password"})
+        saved=self.root/"state/wifi.json"
+        self.assertEqual(saved.stat().st_mode&0o777,0o600)
+        self.assertNotIn("password",saved.read_text())
+        self.assertEqual([c[3] for c in self.bus.calls],["AddNetwork","SelectNetwork"])
+    def test_wifi_derived_psk_is_a_raw_byte_array_not_a_quoted_passphrase(self):
+        self.api.connect({"ssid_hex": b"IEEE".hex(), "security": "wpa-psk", "password": "password"})
+        properties = self.bus.calls[0][4][0]
+        self.assertIsInstance(properties["psk"], bytes)
+        self.assertEqual(len(properties["psk"]), 32)
+        self.assertEqual(properties["psk"].hex(), "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e")
+    def test_forget_disconnected_network_removes_credentials(self):
+        self.api.connect({"ssid_hex": "74657374", "security": "open"})
+        call = self.bus.call
+        class NotConnected(Exception):
+            def get_dbus_name(self): return api.WPA + ".NotConnected"
+        def disconnected(s, p, i, m, *args, **kwargs):
+            if m == "Disconnect": raise NotConnected()
+            return call(s, p, i, m, *args, **kwargs)
+        self.bus.call = disconnected
+        self.assertEqual(self.api.forget(), {"forgotten": True})
+        self.assertFalse((self.root / "state/wifi.json").exists())
+        self.assertFalse(self.api._owned_networks)
+    def test_forget_does_not_ignore_unrelated_bus_failure(self):
+        self.api.connect({"ssid_hex": "74657374", "security": "open"})
+        def failed(*args, **kwargs): raise RuntimeError("bus unavailable")
+        self.bus.call = failed
+        with self.assertRaises(RuntimeError): self.api.forget()
+        self.assertTrue((self.root / "state/wifi.json").is_file())
+    def test_read_only_battery_does_not_make_up_capacity(self):
+        p=self.root/"sys/class/power_supply/pm8916-battery";p.mkdir(parents=True)
+        (p/"type").write_text("Battery\n");(p/"voltage_now").write_text("3800000\n")
+        result=self.api.battery()
+        self.assertNotIn("capacity",result[0])
+        self.assertEqual(result[0]["voltage_now"],"3800000")
+    def test_unknown_methods_cannot_execute_commands(self):
+        with self.assertRaises(api.DeviceError):self.api.dispatch("exec",{"command":"reboot"})
+        self.assertFalse(self.bus.calls)
+
+
+if __name__ == "__main__":unittest.main()

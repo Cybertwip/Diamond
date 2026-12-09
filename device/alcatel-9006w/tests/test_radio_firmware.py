@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Firmware profile and actual shell view assembly, using only temporary files."""
+from __future__ import annotations
+
+from copy import deepcopy
+import importlib.util
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BOARD = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BOARD))
+from radio_firmware import NAMES, profile_for_capture, render_profile
+
+
+class FirmwareProfile(unittest.TestCase):
+    def setUp(self):
+        self.profile = {"schema": "diamond.pixi7.oem-firmware.v1", "disk_sectors": 15269888,
+                        "gpt_prefix_sectors": 11, "gpt_prefix_sha256": "ab" * 32,
+                        "partitions": {name: {"start_sector": 131072 + index * 131072,
+                                              "num_sectors": 65536} for index, name in enumerate(NAMES)}}
+
+    def test_profile_contains_only_named_numeric_geometry_and_hash(self):
+        result = render_profile(self.profile)
+        self.assertIn("MODEM_START=131072\n", result)
+        self.assertIn("FSC_SECTORS=65536\n", result)
+        self.assertNotIn("userdata", result)
+        self.assertNotIn(". ", result)
+
+    def test_invalid_geometry_is_rejected_before_rendering(self):
+        for key, value in (("disk_sectors", "$(reboot)"), ("gpt_prefix_sectors", 131073),
+                           ("gpt_prefix_sha256", "z" * 64)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                profile = deepcopy(self.profile)
+                profile[key] = value
+                render_profile(profile)
+        for start, size in ((0, 20), (15269887, 2), (40, 512 * 1024 + 1)):
+            with self.subTest(start=start, size=size), self.assertRaises(ValueError):
+                profile = deepcopy(self.profile)
+                profile["partitions"]["modem"] = {"start_sector": start, "num_sectors": size}
+                render_profile(profile)
+
+    @unittest.skipUnless(os.environ.get("ALCATEL_TEST_CAPTURE"), "set ALCATEL_TEST_CAPTURE for measured GPT test")
+    def test_actual_capture_revalidated(self):
+        profile = profile_for_capture(Path(os.environ["ALCATEL_TEST_CAPTURE"]))
+        self.assertEqual(profile["mount_policy"]["persist"], "ext4:ro,noload,nodev,nosuid,noexec")
+        self.assertEqual(profile["device_write_operations"], [])
+        self.assertEqual(set(profile["partitions"]), set(NAMES))
+        self.assertIn("SCHEMA=diamond.pixi7.oem-firmware.v1\n", render_profile(profile))
+
+
+class FirmwareView(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.run = self.root / "run"
+        (self.run / "modem/image").mkdir(parents=True)
+        (self.run / "persist").mkdir()
+        self.firmware_path = self.root / "firmware-path"
+        self.firmware_path.touch()
+        shim = self.root / "busybox"
+        shim.write_text('#!/bin/sh\nexec "$@"\n')
+        shim.chmod(0o755)
+        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        # Execute the production functions, but not the hardware entry point.
+        source = source.split('\ncase "${1:-start}" in', 1)[0]
+        source = source.replace("/sys/module/firmware_class/parameters/path", str(self.firmware_path))
+        source += f'\nBB={shlex.quote(str(shim))}\nRUN={shlex.quote(str(self.run))}\nFILES=$RUN/files\nSTATUS=$RUN/status\ninstall_firmware_view\n'
+        self.script = self.root / "view-test.sh"
+        self.script.write_text(source)
+        for name in ("wcnss.mdt", "wcnss.b00", "modem.mdt", "modem.b00", "mba.mbn"):
+            (self.run / "modem/image" / name).write_bytes(b"fixture content\n")
+
+    def execute(self):
+        return subprocess.run(["sh", str(self.script)], capture_output=True, text=True, timeout=10)
+
+    def test_view_uses_same_device_calibration_and_preserves_source(self):
+        nv = self.run / "persist/WCNSS_qcom_wlan_nv.bin"
+        nv.write_bytes(b"fixture-device-calibration")
+        before = {p: p.read_bytes() for p in self.run.rglob("*") if p.is_file()}
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.run / "files/wlan/prima/WCNSS_qcom_wlan_nv.bin"
+        self.assertEqual(target.resolve(), nv)
+        self.assertEqual(self.firmware_path.read_text().strip(), str(self.run / "files"))
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.assertEqual(self.execute().returncode, 0, "view preparation must be idempotent")
+
+    def test_missing_nv_is_explicit_and_never_substituted(self):
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matching WCNSS_qcom_wlan_nv.bin is absent", (self.run / "status").read_text())
+        self.assertFalse((self.run / "files/wlan/prima/WCNSS_qcom_wlan_nv.bin").exists())
+
+    def test_conflicting_firmware_is_refused(self):
+        (self.run / "modem/wcnss.mdt").write_bytes(b"different firmware")
+        result = self.execute()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("conflicting OEM firmware", result.stderr)
+
+    def test_calibration_link_outside_oem_mount_is_refused(self):
+        private = self.root / "private"
+        private.mkdir()
+        (private / "WCNSS_qcom_wlan_nv.bin").write_bytes(b"outside OEM mount")
+        (self.run / "persist/wlan").mkdir()
+        (self.run / "persist/wlan/prima").symlink_to(private)
+        result = self.execute()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("NV format bounds", result.stderr)
+
+    def test_truncated_and_oversized_nv_are_refused(self):
+        for content in (b"abcd", b"0" * 65537):
+            with self.subTest(size=len(content)):
+                (self.run / "persist/WCNSS_qcom_wlan_nv.bin").write_bytes(content)
+                result = self.execute()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("NV format bounds", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

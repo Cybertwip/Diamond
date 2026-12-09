@@ -32,12 +32,13 @@ J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kerne
 J36_RELEASE_FILES = ("boot.img", "mixos-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
                      "debug-hello", "firmware-version.txt")
 VM_ROOT = "/home/ubuntu/diamond-work"
-VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v2"
+VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v3"
 VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl", "bc", "bison",
                    "flex", "libssl-dev", "libelf-dev", "libyaml-dev", "bzip2", "xz-utils", "gzip", "cpio", "ccache",
                    "device-tree-compiler", "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
                    "rsync", "zstd", "lz4", "kmod", "e2fsprogs", "dosfstools", "cmake",
-                   "meson", "ninja-build", "pkg-config", "python3-mako", "python3-ply", "python3-jinja2")
+                   "meson", "ninja-build", "pkg-config", "python3-mako", "python3-ply", "python3-jinja2",
+                   "debian-archive-keyring", "clang", "libclang-dev", "patch", "dpkg-dev")
 
 
 def run(command, **kwargs):

@@ -27,7 +27,7 @@ func TestHelpAndInvalidCommandsHaveNoActions(t *testing.T) {
 		ok   bool
 	}{
 		{nil, true}, {[]string{"--help"}, true}, {[]string{"-h"}, true}, {[]string{"help"}, true},
-		{[]string{"reboot"}, false}, {[]string{"reboot-edl", "--force"}, false}, {[]string{"edl", "--force"}, false},
+		{[]string{"reset"}, false}, {[]string{"reboot-edl", "--force"}, false}, {[]string{"edl", "--force"}, false},
 		{[]string{"status", "reboot-edl"}, false}, {[]string{"--help", "reboot-edl"}, false},
 	} {
 		t.Run(strings.Join(tc.args, "/"), func(t *testing.T) {

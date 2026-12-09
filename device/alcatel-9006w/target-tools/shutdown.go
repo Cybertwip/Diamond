@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"time"
+)
+
+// This path is reached only after the target/root/SoC checks in run(). The
+// marker prevents supervisors from respawning services during shutdown. Its
+// exclusive creation also prevents two power-menu activations racing.
+func shutdownTarget(action string) error {
+	if action != "poweroff" && action != "reboot" {
+		return fmt.Errorf("invalid shutdown action")
+	}
+	return quiescedTargetAction(action, func() error { return systemShutdown(action) })
+}
+
+func quiescedEDL() error {
+	return quiescedTargetAction("edl", rebootEDL)
+}
+
+func quiescedTargetAction(action string, request func() error) error {
+	if !targetCanReboot {
+		return fmt.Errorf("shutdown requires an ARM32 Linux target build")
+	}
+	f, err := os.OpenFile("/run/mixos-shutdown", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("create shutdown marker (another shutdown may be in progress): %w", err)
+	}
+	defer os.Remove("/run/mixos-shutdown") // successful power-off never returns
+	if _, err := f.WriteString(action + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+	if _, err := os.Stat("/sbin/mixos-services"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "/sbin/mixos-services", "stop")
+		cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("service shutdown did not complete; power-off was not requested: %w", err)
+		}
+	}
+	return request()
+}

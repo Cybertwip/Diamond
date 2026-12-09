@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Build the Alcatel ARMhf application runtime on the shared Linux worker.
+
+Debian release signatures authenticate application packages; their complete
+version/hash receipt is retained. Project executables are compiled from source.
+The target root contains neither a cross SDK nor J36 board-specific services.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+TRIPLET = "arm-linux-gnueabihf"
+TARGET = "armv7-unknown-linux-gnueabihf"
+ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
+RUNTIME_PACKAGES = (
+    "dash", "firefox-esr", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
+    "libegl-mesa0", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
+    "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
+    "modemmanager", "dbus-daemon", "wpasupplicant", "iw", "iproute2",
+    "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
+    "fonts-dejavu-core", "fontconfig",
+)
+SDK_PACKAGES = (
+    "libc6-dev", "linux-libc-dev", "libx11-dev", "libxtst-dev", "libxdamage-dev",
+    "libvulkan-dev", "libavcodec-dev", "libavformat-dev", "libavutil-dev",
+    "libswscale-dev", "libswresample-dev", "libasound2-dev", "libudev-dev",
+    "libopus-dev", "libssl-dev", "libdbus-1-dev", "libxkbcommon-dev",
+    "libwayland-dev", "libstdc++-14-dev",
+)
+REQUIRED_ELF = (
+    "usr/bin/Xvfb", "usr/lib/firefox-esr/firefox-esr", "usr/bin/ffplay",
+    "usr/bin/openxcloud", "usr/bin/diamond-app-input", "usr/bin/python3.13",
+    "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli",
+    "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli", "usr/sbin/iw", "usr/sbin/ip",
+    "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-ns", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
+)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run(command, *, env=None, cwd=None, capture=False):
+    print("+", " ".join(str(x) for x in command), flush=True)
+    return subprocess.run([str(x) for x in command], env=env, cwd=cwd, check=True,
+                          text=True, stdout=subprocess.PIPE if capture else None).stdout
+
+
+def _tool(name):
+    path = shutil.which(name)
+    if not path:
+        raise RuntimeError(f"Application build requires host tool {name}; install it in the Linux build worker")
+    return path
+
+
+def archive_keyring():
+    # Ubuntu 24.04's keyring package can predate Debian 13's release keys.
+    # Keep this public trust anchor scoped to our APT sources, not the host.
+    keyring = HERE / "keys/debian-archive-keyring.gpg"
+    if not keyring.is_file() or keyring.is_symlink() or sha256(keyring) != ARCHIVE_KEYRING_SHA256:
+        raise RuntimeError("The bundled public Debian archive keyring is missing or changed")
+    receipt = json.loads((HERE / "keys/debian-archive-keyring.json").read_text())
+    if receipt.get("keyring_sha256") != ARCHIVE_KEYRING_SHA256:
+        raise RuntimeError("The bundled public Debian keyring provenance does not match its bytes")
+    return keyring, receipt
+
+
+def apt_download(work: Path, packages, *, refresh=True):
+    """Resolve a full ARMhf closure with no reliance on host installed packages."""
+    for name in ("lists/partial", "archives/partial", "log"):
+        (work / name).mkdir(parents=True, exist_ok=True)
+    keyring, _ = archive_keyring()
+    sources = work / "sources.list"
+    sources.write_text(
+        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian trixie main\n"
+        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian-security trixie-security main\n")
+    (work / "status").write_text("")
+    # Do not permit a host apt.conf to change roots, architectures, or trust.
+    options = ["-o", "APT::Architecture=armhf", "-o", "APT::Architectures=armhf",
+               "-o", f"Dir::Etc::sourcelist={sources}", "-o", "Dir::Etc::sourceparts=-",
+               "-o", f"Dir::State::lists={work / 'lists'}", "-o", f"Dir::State::status={work / 'status'}",
+               "-o", f"Dir::Cache::archives={work / 'archives'}", "-o", f"Dir::Log={work / 'log'}",
+               "-o", "Debug::NoLocking=true", "-o", "Acquire::Languages=none",
+               "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false"]
+    apt = "/usr/bin/apt-get" if Path("/usr/bin/apt-get").is_file() else _tool("apt-get")
+    if refresh:
+        run([apt, *options, "update"])
+    plan = run([apt, *options, "--simulate", "--no-install-recommends", "-y", "install", *packages], capture=True)
+    selected = [(name.split(":", 1)[0], version) for name, version in
+                re.findall(r"^Inst ([^ ]+) \(([^ ]+) ", plan, re.M)]
+    if not selected:
+        raise RuntimeError("APT provided no exact ARMhf package resolution")
+    index = run(["apt-cache", *options, "show", *[f"{name}={version}" for name, version in selected]], capture=True)
+    authenticated = {}
+    for stanza in index.split("\n\n"):
+        values = dict(line.split(": ", 1) for line in stanza.splitlines()
+                      if line.startswith(("Package: ", "Version: ", "Architecture: ", "SHA256: ")))
+        if values.get("Architecture") in ("armhf", "all") and re.fullmatch(r"[0-9a-f]{64}", values.get("SHA256", "")):
+            authenticated[(values["Package"], values["Version"])] = values["SHA256"]
+    if any(key not in authenticated for key in selected):
+        raise RuntimeError("A selected application package has no hash in the authenticated Debian index")
+    run([apt, *options, "--download-only", "--no-install-recommends", "-y", "install", *packages])
+    archives = sorted((work / "archives").glob("*.deb"))
+    if not archives:
+        raise RuntimeError("APT did not provide an authenticated ARMhf package closure")
+    records = []
+    accepted = []
+    seen = set()
+    for archive in archives:
+        fields = subprocess.check_output(["dpkg-deb", "-f", str(archive), "Package", "Version", "Architecture"], text=True)
+        values = dict(line.split(": ", 1) for line in fields.splitlines())
+        key = (values["Package"], values["Version"])
+        if key not in selected or key in seen:
+            continue
+        if values["Architecture"] not in ("armhf", "all"):
+            raise RuntimeError(f"Foreign architecture in application package set: {archive.name}")
+        actual_hash = sha256(archive)
+        if actual_hash != authenticated[key]:
+            raise RuntimeError(f"Cached package does not match its authenticated Debian index: {archive.name}")
+        seen.add(key)
+        accepted.append(archive)
+        records.append({"package": values["Package"], "version": values["Version"],
+                        "architecture": values["Architecture"], "sha256": actual_hash, "file": archive.name})
+    if seen != set(selected):
+        raise RuntimeError("Some resolved application packages were not present in the authenticated archive cache")
+    return accepted, records
+
+
+def extract_packages(archives, destination: Path):
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in ("usr/bin", "usr/sbin", "usr/lib"):
+        (destination / name).mkdir(parents=True, exist_ok=True)
+    for name, target in (("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib")):
+        (destination / name).symlink_to(target)
+    for archive in archives:
+        run(["dpkg-deb", "-x", archive, destination])
+
+
+def normalize_links(root: Path, *, remove_dangling=False):
+    """Make Debian absolute symlinks refer only to this private filesystem.
+
+    A symlink cannot reach the host at build time or escape its chroot later.
+    Distro postinst alternatives that were not configured are pruned only when
+    optional; callers validate all required executable/dependency paths next.
+    """
+    root = root.resolve()
+    links = sorted((p for p in root.rglob("*") if p.is_symlink()), key=lambda p: len(p.parts))
+    for path in links:
+        target = os.readlink(path)
+        if target.startswith("/"):
+            new = os.path.relpath(root / target.lstrip("/"), path.parent)
+            path.unlink()
+            path.symlink_to(new)
+    for path in links:
+        if not path.is_symlink():
+            continue
+        try:
+            resolved = path.resolve(strict=True)
+        except (FileNotFoundError, RuntimeError):
+            if remove_dangling:
+                path.unlink()
+                continue
+            raise ValueError(f"Dangling application runtime symlink: {path.relative_to(root)}")
+        if root != resolved and root not in resolved.parents:
+            raise ValueError(f"Application runtime symlink escapes its root: {path.relative_to(root)}")
+
+
+def _remove(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def prepare_certificate_bundle(root: Path):
+    """Retain every certificate while keeping boot-verified paths ASCII.
+
+    Debian includes a CA whose descriptive filename has accented characters.
+    The boot manifest deliberately accepts printable ASCII paths only, so use
+    that certificate's content hash as its filename and adjust references.
+    Certificate bytes, enabled/disabled configuration and bundle membership
+    are not changed by this filename conversion.
+    """
+    directory = root / "usr/share/ca-certificates"
+    certificates = sorted(directory.rglob("*.crt"))
+    if not certificates:
+        raise RuntimeError("CA package has no trust certificates")
+    previous = root / "opt/mixos/certificate-paths.json"
+    aliases = json.loads(previous.read_text()) if previous.is_file() else []
+    for certificate in certificates:
+        if all(32 <= ord(c) <= 126 for c in certificate.relative_to(root).as_posix()):
+            continue
+        original = certificate.relative_to(directory).as_posix()
+        digest = sha256(certificate)
+        replacement = certificate.with_name("diamond-ca-" + digest + ".crt")
+        if replacement.exists() or replacement.is_symlink():
+            raise RuntimeError("CA certificate ASCII filename collides with an existing path")
+        references = [link for link in root.rglob("*")
+                      if link.is_symlink() and link.resolve() == certificate.resolve()]
+        certificate.rename(replacement)
+        for link in references:
+            link.unlink()
+            link.symlink_to(os.path.relpath(replacement, link.parent))
+        config = root / "etc/ca-certificates.conf"
+        renamed = replacement.relative_to(directory).as_posix()
+        if config.is_file():
+            lines = config.read_text().splitlines(keepends=True)
+            config.write_text("".join(line.replace(original, renamed) if line.rstrip("\n") in
+                                       (original, "!" + original) else line for line in lines))
+        aliases.append({"original": original, "bundled": renamed, "sha256": digest})
+    originals = {entry["bundled"]: entry["original"] for entry in aliases}
+    certificates = sorted(directory.rglob("*.crt"), key=lambda p:
+                          originals.get(p.relative_to(directory).as_posix(), p.relative_to(directory).as_posix()))
+    (root / "etc/ssl/certs/ca-certificates.crt").write_bytes(b"\n".join(p.read_bytes() for p in certificates))
+    previous.write_text(json.dumps(aliases, indent=2) + "\n")
+
+
+def prepare_runtime(root: Path, records):
+    normalize_links(root, remove_dangling=True)
+    # Copyright notices remain available even when optional documentation goes.
+    licenses = root / "opt/mixos/licenses/debian"
+    licenses.mkdir(parents=True, exist_ok=True)
+    for path in (root / "usr/share/doc").glob("*/copyright"):
+        if path.is_file():
+            shutil.copyfile(path, licenses / (path.parent.name + ".copyright"))
+    for name in ("usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/lintian",
+                 "usr/share/bug", "usr/share/doc-base", "var/cache", "var/lib/apt",
+                 "usr/include", "usr/share/pkgconfig", "usr/share/aclocal"):
+        _remove(root / name)
+    locales = root / "usr/share/locale"
+    if locales.exists():
+        for path in locales.iterdir():
+            if path.name not in ("C", "C.UTF-8", "locale.alias"):
+                _remove(path)
+    for path in root.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            mode = path.stat().st_mode
+            if mode & (stat.S_ISUID | stat.S_ISGID):
+                path.chmod(stat.S_IMODE(mode) & ~(stat.S_ISUID | stat.S_ISGID))
+            if path.suffix in (".a", ".la"):
+                path.unlink()
+    for name in ("tmp", "dev", "proc", "sys", "run", "home/mixos", "home/diamond",
+                 "storage/Device", "etc/ssl/certs", "etc/dbus-1/system.d", "var/lib/dbus",
+                 "opt/mixos/libexec", "opt/mixos/browser-profile"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "tmp").chmod(0o1777)
+    for name in ("etc/resolv.conf", "etc/machine-id"):
+        _remove(root / name)
+        (root / name).write_text("")
+    machine = root / "var/lib/dbus/machine-id"
+    _remove(machine)
+    machine.symlink_to("../../../etc/machine-id")
+    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nmessagebus:x:102:102:D-Bus:/nonexistent:/usr/sbin/nologin\ndiamond:x:1000:1000:Diamond native apps:/home/diamond:/usr/sbin/nologin\nmixos:x:65534:65534:Diamond apps:/home/mixos:/usr/sbin/nologin\n")
+    (root / "etc/group").write_text("root:x:0:\nmessagebus:x:102:\ndiamond:x:1000:\nmixos:x:65534:\n")
+    (root / "etc/nsswitch.conf").write_text("passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\n")
+    (root / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
+    prepare_certificate_bundle(root)
+    # Firefox uses its compiled NSS roots; Python/OpenSSL use the bundle above.
+    (root / "opt/mixos/browser-profile/user.js").write_text(
+        '// CPU renderer for the measured MSM8916 framebuffer bridge.\n'
+        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+        'user_pref("browser.startup.homepage", "about:home");\n'
+        'user_pref("browser.tabs.warnOnClose", false);\n'
+        'user_pref("browser.download.folderList", 2);\n'
+        'user_pref("browser.download.dir", "/storage/Device/Downloads");\n'
+        'user_pref("browser.download.useDownloadDir", true);\n'
+        'user_pref("layers.acceleration.disabled", true);\n'
+        'user_pref("gfx.webrender.software", true);\n'
+        'user_pref("media.ffmpeg.vaapi.enabled", false);\n'
+        'user_pref("toolkit.telemetry.enabled", false);\n')
+    (root / "opt/mixos/licenses/openxcloud").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO / "apps/openxcloud/LICENSE", root / "opt/mixos/licenses/openxcloud/LICENSE")
+    shutil.copyfile(REPO / "apps/openxcloud/Cargo.lock", root / "opt/mixos/licenses/openxcloud/Cargo.lock")
+    applications = HERE / "applications"
+    for path in applications.glob("*.py"):
+        shutil.copyfile(path, root / "opt/mixos/libexec" / path.name)
+    for path in applications.glob("*.sh"):
+        shutil.copyfile(path, root / "opt/mixos/libexec" / path.name)
+        (root / "opt/mixos/libexec" / path.name).chmod(0o755)
+    for library, folder in (("libblas.so.3", "blas"), ("liblapack.so.3", "lapack")):
+        candidate = root / "usr/lib" / TRIPLET / folder / library
+        link = root / "usr/lib" / TRIPLET / library
+        if candidate.is_file() and not link.exists():
+            link.symlink_to(folder + "/" + library)
+    shell = root / "usr/bin/sh"
+    if not shell.exists():
+        shell.symlink_to("dash")
+    for path in applications.glob("*.conf"):
+        shutil.copyfile(path, root / "etc/dbus-1/system.d" / path.name)
+    (root / "opt/mixos/debian-packages.json").write_text(json.dumps(records, indent=2) + "\n")
+    normalize_links(root, remove_dangling=True)
+
+
+def require_arm_elf(path: Path, *, static=False):
+    with path.open("rb") as stream:
+        header = stream.read(52)
+    if len(header) != 52 or header[:6] != b"\x7fELF\x01\x01" or int.from_bytes(header[18:20], "little") != 40:
+        raise ValueError(f"Required application executable is not ARM32 little-endian ELF: {path}")
+    if static:
+        program = subprocess.check_output(["readelf", "-lW", str(path)], text=True)
+        if "INTERP" in program:
+            raise ValueError(f"Application supervisor must be statically linked: {path}")
+
+
+def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
+    destination.mkdir(parents=True, exist_ok=True)
+    common = [cross_compile + "gcc", "--sysroot=" + str(sdk), "-Os", "-std=c11",
+              "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
+              "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
+    supervisor = destination / "mixos-app-supervisor"
+    helper = destination / "diamond-app-input"
+    run([*common, "-static", HERE / "runtime/app-supervisor.c", "-o", supervisor])
+    run([*common, "-I" + str(sdk / "usr/include"), "-I" + str(sdk / "usr/include" / TRIPLET),
+         HERE / "runtime/app-input.c", "-L" + str(sdk / "usr/lib" / TRIPLET),
+         "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET), "-lX11", "-lXtst", "-o", helper])
+    for path in (supervisor, helper):
+        run([cross_compile + "strip", "--strip-unneeded", path])
+        require_arm_elf(path, static=path == supervisor)
+    return supervisor, helper
+
+
+def rust_environment(work: Path):
+    env = dict(os.environ)
+    rustup = shutil.which("rustup")
+    cargo = shutil.which("cargo")
+    if rustup and cargo:
+        return env
+    host = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linux-gnu"}.get(platform.machine())
+    if not host:
+        raise RuntimeError("Rust bootstrap supports x86_64/aarch64 Linux workers")
+    bootstrap = work / "rustup-init"
+    rust_root = work / "rustup"
+    cargo_root = work / "cargo"
+    env["RUSTUP_HOME"] = str(rust_root)
+    env["CARGO_HOME"] = str(cargo_root)
+    env["PATH"] = str(cargo_root / "bin") + os.pathsep + env["PATH"]
+    if not (cargo_root / "bin/rustup").exists():
+        base = f"https://static.rust-lang.org/rustup/dist/{host}/rustup-init"
+        with urllib.request.urlopen(base + ".sha256", timeout=60) as response:
+            expected = response.read().decode().split()[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise RuntimeError("Invalid rustup bootstrap checksum response")
+        with urllib.request.urlopen(base, timeout=60) as response, bootstrap.open("wb") as output:
+            shutil.copyfileobj(response, output)
+        if sha256(bootstrap) != expected:
+            raise RuntimeError("Rustup bootstrap checksum mismatch")
+        bootstrap.chmod(0o755)
+        run([bootstrap, "-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", "none"], env=env)
+    return env
+
+
+def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
+    """Reuse J36's checked portable Glow/FFmpeg source adaptations, not its HW."""
+    cache = work / "openxcloud-build"
+    source = cache / "source"
+    source.mkdir(parents=True, exist_ok=True)
+    run(["rsync", "-a", "--delete", "--exclude=/.git", "--exclude=/target", str(REPO / "apps/openxcloud") + "/", str(source) + "/"])
+    for filename, patch in (("crates/xcloud-app/src/app.rs", "openxcloud-gl.patch"),
+                            ("crates/xcloud-app/src/main.rs", "openxcloud-handheld.patch")):
+        run(["patch", "--silent", "--fuzz=0", source / filename, HERE.parent / "j36-ultra" / patch])
+    run(["patch", "--silent", "--fuzz=0", "-p1", "-i", HERE / "openxcloud-device-code.patch"], cwd=source)
+    toolchain = re.search(r'^channel\s*=\s*"([^"]+)"', (source / "rust-toolchain.toml").read_text(), re.M).group(1)
+    env = rust_environment(work)
+    run(["rustup", "toolchain", "install", toolchain, "--profile", "minimal", "--target", TARGET], env=env)
+    ffmpeg = cache / "ffmpeg"
+    (ffmpeg / "include").mkdir(parents=True, exist_ok=True)
+    for library in ("libavcodec", "libavformat", "libavutil", "libswscale", "libswresample"):
+        link = ffmpeg / "include" / library
+        _remove(link)
+        link.symlink_to(sdk / "usr/include" / TRIPLET / library)
+    _remove(ffmpeg / "lib")
+    (ffmpeg / "lib").symlink_to(sdk / "usr/lib" / TRIPLET)
+    env.update({
+        "FFMPEG_DIR": str(ffmpeg), "CARGO_TARGET_DIR": str(cache / "target"),
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER": cross_compile + "gcc",
+        "CC_armv7_unknown_linux_gnueabihf": cross_compile + "gcc",
+        "CXX_armv7_unknown_linux_gnueabihf": cross_compile + "g++",
+        "AR_armv7_unknown_linux_gnueabihf": cross_compile + "ar",
+        "CFLAGS_armv7_unknown_linux_gnueabihf": f"--sysroot={sdk} -mcpu=cortex-a53 -mfpu=neon-vfpv4",
+        "CXXFLAGS_armv7_unknown_linux_gnueabihf": f"--sysroot={sdk} -mcpu=cortex-a53 -mfpu=neon-vfpv4",
+        "PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf": str(sdk),
+        "PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf": f"{sdk}/usr/lib/{TRIPLET}/pkgconfig:{sdk}/usr/share/pkgconfig",
+        "BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf": f"--target={TARGET} -mcpu=cortex-a53 -mfpu=neon-vfpv4 --sysroot={sdk} -I{sdk}/usr/include -I{sdk}/usr/include/{TRIPLET} -include{sdk}/usr/include/vulkan/vulkan.h",
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS": f"-C link-arg=--sysroot={sdk} -L native={sdk}/usr/lib/{TRIPLET} -C link-arg=-Wl,-rpath-link,{sdk}/usr/lib/{TRIPLET}",
+    })
+    run(["cargo", "+" + toolchain, "build", "--locked", "--release", "--target", TARGET,
+         "-p", "xcloud-app", "--bin", "openxcloud", "--no-default-features", "--features", "ffmpeg,eframe/glow",
+         "-j", str(jobs)], cwd=source, env=env)
+    binary = cache / "target" / TARGET / "release/openxcloud"
+    require_arm_elf(binary)
+    run([cross_compile + "strip", "--strip-unneeded", binary])
+    return binary, {"toolchain": toolchain, "target": TARGET, "cargo_lock_sha256": sha256(source / "Cargo.lock"),
+                    "source_manifest_sha256": sha256(source / "Cargo.toml"), "features": "ffmpeg,eframe/glow",
+                    "alcatel_device_code_patch_sha256": sha256(HERE / "openxcloud-device-code.patch"),
+                    "j36_portable_patches": {p: sha256(HERE.parent / "j36-ultra" / p) for p in ("openxcloud-gl.patch", "openxcloud-handheld.patch")}}
+
+
+def runtime_inventory(root: Path):
+    entries = []
+    for path in sorted(root.rglob("*")):
+        name = path.relative_to(root).as_posix()
+        if any(not 32 <= ord(c) <= 126 for c in name) or "\\" in name:
+            raise ValueError(f"Unsupported runtime pathname {name!r}")
+        if path.is_symlink():
+            target = os.readlink(path)
+            if not target or target.startswith("/") or any(not 32 <= ord(c) <= 126 for c in target) or "\\" in target:
+                raise ValueError(f"Unsupported runtime link {name}")
+            resolved = path.resolve(strict=True)
+            if root.resolve() not in resolved.parents and resolved != root.resolve():
+                raise ValueError(f"Runtime link leaves private root: {name}")
+            entries.append({"path": name, "link": target})
+        elif path.is_file():
+            entries.append({"path": name, "sha256": sha256(path), "size": path.stat().st_size})
+        elif not path.is_dir():
+            raise ValueError(f"Special file in application runtime: {name}")
+    encoded = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()
+    return entries, hashlib.sha256(encoded).hexdigest()
+
+
+def validate_runtime(root: Path):
+    normalize_links(root)
+    for name in REQUIRED_ELF:
+        require_arm_elf(root / name)
+    for name in ("phone.py", "network.py", "services.py", "device_api.py", "touchui.py", "audio.py", "dhcp-hook.sh"):
+        if not (root / "opt/mixos/libexec" / name).is_file():
+            raise RuntimeError(f"Native application/service source missing: {name}")
+    if not (root / "etc/dbus-1/system.d/org.diamond.Services1.conf").is_file():
+        raise RuntimeError("Native application D-Bus service policy is missing")
+    # All ELF DT_NEEDED names must be satisfiable inside this runtime. Xorg
+    # modules, Python extensions and Firefox libraries are covered, not merely
+    # the directly launched executable. No host ldd execution is involved.
+    libraries = {}
+    objects = []
+    for path in root.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as stream:
+            head = stream.read(20)
+        if head[:4] != b"\x7fELF":
+            continue
+        require_arm_elf(path)
+        libraries.setdefault(path.name, []).append(path)
+        objects.append(path)
+    for path in root.rglob("*"):
+        if path.is_symlink() and path.is_file():
+            libraries.setdefault(path.name, []).append(path)
+    missing = []
+    def needed(path):
+        data = subprocess.check_output(["readelf", "-dW", str(path)], text=True, stderr=subprocess.DEVNULL)
+        return path, re.findall(r"\(NEEDED\).*\[([^]]+)\]", data)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for path, names in pool.map(needed, objects):
+            missing.extend(f"{path.relative_to(root)}: {name}" for name in names if name not in libraries)
+    if missing:
+        raise RuntimeError("Application runtime has unresolved ELF dependencies:\n" + "\n".join(missing[:40]))
+    return {"arm_elf_objects_checked": len(objects), "unresolved_needed": [], "method": "readelf DT_NEEDED inventory inside ARMhf private root"}
+
+
+def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=4):
+    if platform.system() != "Linux":
+        raise RuntimeError("Application payloads build inside the shared Linux/Multipass worker")
+    work = Path(stage).resolve() / "app-runtime"
+    work.mkdir(parents=True, exist_ok=True)
+    for command in ("dpkg-deb", "readelf", "rsync", "patch", "pkg-config", "clang", "cmake", cross_compile + "gcc", cross_compile + "g++"):
+        _tool(command)
+    archives, packages = apt_download(work / "apt-runtime", RUNTIME_PACKAGES)
+    sdk_archives, _ = apt_download(work / "apt-sdk", SDK_PACKAGES)
+    with tempfile.TemporaryDirectory(prefix="root-", dir=work) as temporary:
+        root = Path(temporary)
+        extract_packages(archives, root)
+        sdk = work / "sdk"
+        marker = hashlib.sha256("".join(sha256(p) for p in sdk_archives).encode()).hexdigest()
+        if not (sdk / ".diamond-sdk").is_file() or (sdk / ".diamond-sdk").read_text() != marker:
+            _remove(sdk)
+            extract_packages(sdk_archives, sdk)
+            normalize_links(sdk, remove_dangling=True)
+            (sdk / ".diamond-sdk").write_text(marker)
+        supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile)
+        xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
+        prepare_runtime(root, packages)
+        shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
+        shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
+        for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud"):
+            (root / name).chmod(0o755)
+        dependencies = validate_runtime(root)
+        entries, identity = runtime_inventory(root)
+        final = work / "root"
+        _remove(final)
+        root.rename(final)
+    report = {"schema": "diamond.alcatel.application-runtime.v1", "architecture": "armhf",
+              "distribution": "Debian trixie + trixie-security", "authenticated_apt": True,
+              "apt_trust": archive_keyring()[1],
+              "requested_packages": list(RUNTIME_PACKAGES), "packages": packages,
+              "runtime_sha256": identity, "regular_file_bytes": sum(e.get("size", 0) for e in entries),
+              "files": len(entries), "dependencies": dependencies, "supervisor": str(supervisor),
+              "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
+              "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
+              "rendering": "Mesa llvmpipe software; physical GPU acceleration not claimed",
+              "applications": ["Firefox ESR", "openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi"],
+              "native_apps_uid": 1000, "external_apps_uid": 65534,
+              "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),
+              "project_sources": {p.relative_to(HERE).as_posix(): sha256(p) for p in
+                                  sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c",
+                                          *(HERE / "applications").glob("*.py"),
+                                          *(HERE / "applications").glob("*.sh"),
+                                          *(HERE / "applications").glob("*.conf")])},
+              "hardware_tested": False}
+    (work / "application-runtime.json").write_text(json.dumps(report, indent=2) + "\n")
+    return final, report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=Path, required=True)
+    parser.add_argument("--cross-compile", default="arm-linux-gnueabihf-")
+    parser.add_argument("--jobs", type=int, default=4)
+    args = parser.parse_args()
+    tree, report = build_application_runtime(args.stage, cross_compile=args.cross_compile, jobs=args.jobs)
+    print(f"Built actual ARMhf application runtime: {tree} ({report['regular_file_bytes']} file bytes)")
+
+
+if __name__ == "__main__":
+    main()

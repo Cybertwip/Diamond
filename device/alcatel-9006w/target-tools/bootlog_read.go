@@ -369,7 +369,8 @@ func collectBootlog(files fs.FS, open bootlogOpen, p bootlogProfile) (bootlogDec
 const mixosStatusUsage = `Usage: mixos-status
        mixos-status --help
 
-Print current procfs/sysfs status and the saved Alcatel kernel console.
+Print current procfs/sysfs status, public service summaries and the saved
+Alcatel kernel console. Service credentials and modem NV files are not read.
 The saved console is read only from the fixed tail of the uniquely verified
 BOOT partition using /etc/diamond-bootlog.json. No storage is written,
 mounted, erased, or reset. No device path or raw offset option is accepted.
@@ -381,6 +382,9 @@ func printMixosStatus(output io.Writer, deps dependencies) error {
 		return err
 	}
 	if err := printStatus(output, deps.files); err != nil {
+		return err
+	}
+	if err := printRuntimeStatus(output, deps.files); err != nil {
 		return err
 	}
 	if _, err := io.WriteString(output, "\nSaved eMMC kernel console (fixed BOOT tail, read-only)\n"); err != nil {

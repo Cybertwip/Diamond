@@ -104,6 +104,16 @@ impl Rotation {
     pub fn degrees(self) -> u16 {
         match self { Self::R0 => 0, Self::R90 => 90, Self::R180 => 180, Self::R270 => 270 }
     }
+    pub fn landscape(self, width: usize, height: usize) -> Self {
+        let opposite = matches!(self, Self::R180 | Self::R270);
+        match (width < height, opposite) {
+            (true,false) => Self::R90, (true,true) => Self::R270,
+            (false,false) => Self::R0, (false,true) => Self::R180,
+        }
+    }
+    pub fn opposite(self) -> Self {
+        match self { Self::R0=>Self::R180,Self::R90=>Self::R270,Self::R180=>Self::R0,Self::R270=>Self::R90 }
+    }
     pub fn logical_size(self, width: usize, height: usize) -> (usize, usize) {
         match self { Self::R0 | Self::R180 => (width, height), _ => (height, width) }
     }
@@ -367,5 +377,21 @@ mod tests {
                 assert_eq!(rotation.from_physical(px, py, 600, 1024), (x, y));
             }
         }
+    }
+
+    #[test]
+    fn landscape_policy_uses_only_opposite_sides_for_actual_scanout_geometry() {
+        for (width,height) in [(600,1024),(1024,600)] {
+            for requested in [Rotation::R0,Rotation::R90,Rotation::R180,Rotation::R270] {
+                let first=requested.landscape(width,height);
+                let other=first.opposite();
+                let size=first.logical_size(width,height);
+                assert!(size.0>size.1);
+                assert_eq!(size,other.logical_size(width,height));
+                assert_eq!(first,other.opposite());
+            }
+        }
+        assert_eq!(Rotation::R0.landscape(600,1024),Rotation::R90);
+        assert_eq!(Rotation::R180.landscape(600,1024),Rotation::R270);
     }
 }

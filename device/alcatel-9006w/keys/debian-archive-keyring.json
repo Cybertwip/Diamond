@@ -1,0 +1,37 @@
+{
+  "schema": "diamond.debian-public-keyring.v1",
+  "package": "debian-archive-keyring",
+  "version": "2025.1",
+  "architecture": "all",
+  "package_url": "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb",
+  "package_sha256": "9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac",
+  "authentication": "Package SHA-256 matched the already signature-verified Debian trixie APT Packages index; dpkg-deb extracted the official binary package.",
+  "keyring_package_path": "usr/share/keyrings/debian-archive-keyring.gpg",
+  "keyring_sha256": "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017",
+  "license_package_path": "usr/share/doc/debian-archive-keyring/copyright",
+  "scope": "Public Debian archive release verification keys only; no secret key material.",
+  "package_symlink_target": "debian-archive-keyring.pgp",
+  "bundled_keyring": "debian-archive-keyring.gpg",
+  "bundled_license": "debian-archive-keyring.copyright",
+  "license_sha256": "8f918c0bebd1454a084698a95c09d9a03cec8453dad1fc6eab9e6427da9d33a9",
+  "authenticated_release_sha256": {
+    "deb.debian.org_debian_dists_trixie_InRelease": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870"
+  },
+  "public_key_fingerprints": [
+    "1F89983E0081FDE018F3CC9673A4F27B8DD47936",
+    "A7236886F3CCCAAD148A27F80E98404D386FA1D9",
+    "AC530D520F2F3269F5E98313A48449044AAD5C5D",
+    "ED541312A33F1128F10B1C6C54404762BBB6E853",
+    "A4285295FC7B1A81600062A9605C66F00D6C9793",
+    "4D64FEC119C2029067D6E791F8D2585B8783D481",
+    "B8B80B5B623EAB6AD8775C45B7C5D7D6350947F8",
+    "4CB50190207B4758A3F73A796ED0E7B82643E131",
+    "05AB90340C0C5E797F44A8C8254CF3B5AEC0A8F0",
+    "B0CAB9266E8C3929798B3EEEBDE6D2B9216EC7A8",
+    "04B54C3CDCA79751B16BC6B5225629DF75B188BD",
+    "B8E5F13176D2A7A75220028078DBA3BC47EF2265",
+    "5E04A1E3223A19A20706E20F9904613D4CCE68C6",
+    "89C87ACEA5DD6B8E6A7068808E9F831205B4BA95",
+    "41587F7DB8C774BCCF131416762F67A0B2C39DE4"
+  ]
+}

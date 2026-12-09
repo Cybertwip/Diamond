@@ -1,0 +1,171 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+import tkinter as tk
+from touchui import Window, BG, PANEL, FG, MUTED, ACCENT
+
+
+class Phone(Window):
+    def __init__(self):
+        super().__init__("Phone")
+        self.phone = {}
+        row = self.frame()
+        row.pack(fill="x")
+        self.state_label = self.label(row, "Phone", font=("DejaVu Sans", 20, "bold"), anchor="w")
+        self.state_label.pack(side="left", fill="x", expand=True)
+        for name in ("Dial", "Messages", "SIM"):
+            self.button(row, name, lambda n=name: self.show(n)).pack(side="left", padx=3)
+        self.page = self.frame()
+        self.page.pack(fill="both", expand=True, pady=8)
+        self.page_name = ""
+        self.show("Dial")
+        self.status_callback = self.update_status
+
+    def show(self, name):
+        self.hide_keyboard()
+        for child in self.page.winfo_children(): child.destroy()
+        self.page_name = name
+        if name == "Dial": self.dial_page()
+        elif name == "Messages": self.messages_page()
+        else: self.sim_page()
+        self.render_phone()
+
+    def dial_page(self):
+        left = self.frame(self.page)
+        left.pack(side="left", fill="both", expand=True)
+        self.number = tk.Entry(left, font=("DejaVu Sans", 24), width=22)
+        self.number.pack(fill="x", pady=5, ipady=6)
+        keys = self.frame(left)
+        keys.pack(fill="both", expand=True)
+        for i, chars in enumerate(("123", "456", "789", "*0#")):
+            keys.rowconfigure(i, weight=1)
+            for j, char in enumerate(chars):
+                keys.columnconfigure(j, weight=1)
+                self.button(keys, char, lambda c=char: self.dial_key(c), font=("DejaVu Sans", 22)).grid(row=i,column=j,sticky="nsew",padx=2,pady=2)
+        controls = self.frame(left)
+        controls.pack(fill="x", pady=4)
+        self.button(controls, "+", lambda: self.number.insert("insert", "+")).pack(side="left", padx=2)
+        self.button(controls, "⌫", self.delete_digit).pack(side="left", padx=2)
+        self.button(controls, "Call", lambda: self.request("phone.dial", {"number": self.number.get()})).pack(side="right", fill="x", expand=True, padx=2)
+        right = self.frame(self.page)
+        right.pack(side="left", fill="both", expand=True, padx=15)
+        self.call_list = tk.Listbox(right, bg=PANEL, fg=FG, selectbackground=ACCENT,
+                                   exportselection=False, height=4, width=27, font=("DejaVu Sans",16))
+        self.call_list.pack(fill="both", expand=True)
+        self.call_paths = []
+        row = self.frame(right)
+        row.pack(fill="x", pady=5)
+        self.button(row, "Answer", lambda: self.call_action("answer")).pack(side="left", fill="x", expand=True, padx=2)
+        self.button(row, "Hang up", lambda: self.call_action("hangup")).pack(side="left", fill="x", expand=True, padx=2)
+        self.voice_note = self.label(right, "", wraplength=360, justify="left", fg=MUTED, font=("DejaVu Sans",12))
+        self.voice_note.pack(fill="x", pady=4)
+
+    def delete_digit(self):
+        i = self.number.index("insert")
+        if i: self.number.delete(i-1,i)
+
+    def dial_key(self, char):
+        active = [c for c in self.phone.get("calls", []) if c.get("state") == "active"]
+        if len(active) == 1:
+            self.request("phone.dtmf", {"path": active[0]["path"], "tone": char})
+        else: self.number.insert("insert", char)
+
+    def call_action(self, name):
+        indexes = self.call_list.curselection()
+        if not indexes and len(self.call_paths) == 1: index = 0
+        elif indexes: index = indexes[0]
+        else:
+            self.message.set("Select a current call.")
+            return
+        if index < len(self.call_paths):
+            self.request("phone."+name, {"path": self.call_paths[index]})
+
+    def messages_page(self):
+        left = self.frame(self.page)
+        left.pack(side="left", fill="both", expand=True)
+        self.message_list = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground=ACCENT,
+                                      exportselection=False, width=30, font=("DejaVu Sans",13))
+        self.message_list.pack(fill="both", expand=True)
+        self.message_list.bind("<<ListboxSelect>>", self.select_message)
+        right = self.frame(self.page)
+        right.pack(side="left", fill="both", expand=True, padx=(12,0))
+        self.label(right, "Recipient").pack(anchor="w")
+        self.recipient = self.entry(right, numeric=True)
+        self.recipient.pack(fill="x", pady=4, ipady=5)
+        self.body_text = tk.Text(right, height=4, width=28, wrap="word", font=("DejaVu Sans",15))
+        self.body_text.pack(fill="both", expand=True, pady=4)
+        self.body_text.bind("<FocusIn>", lambda e: self.show_keyboard(self.body_text))
+        self.body_text.bind("<Button-1>", lambda e: self.show_keyboard(self.body_text))
+        self.button(right, "Send SMS", self.send_message).pack(fill="x", pady=4)
+        self.messages = []
+
+    def select_message(self, event=None):
+        indexes = self.message_list.curselection()
+        if not indexes or indexes[0] >= len(self.messages): return
+        item = self.messages[indexes[0]]
+        self.recipient.delete(0,"end")
+        self.recipient.insert(0,item["number"])
+        self.body_text.delete("1.0","end")
+        self.body_text.insert("1.0",item["text"])
+        self.message.set(f"{item.get('timestamp','')} · Select and replace the text to reply.")
+
+    def send_message(self):
+        args = {"number":self.recipient.get(), "text":self.body_text.get("1.0","end-1c")}
+        editor = self.body_text
+        def sent(result):
+            if self.page_name == "Messages" and self.body_text is editor and editor.winfo_exists():
+                editor.delete("1.0","end")
+            self.message.set("SMS accepted as sent by the modem.")
+        if self.request("phone.sms",args,callback=sent): self.hide_keyboard()
+
+    def sim_page(self):
+        self.sim_status = self.label(self.page, "", anchor="w", justify="left", wraplength=850)
+        self.sim_status.pack(fill="x", pady=8)
+        self.button(self.page, "Enable modem", lambda: self.request("phone.enable")).pack(anchor="w", pady=8)
+        row = self.frame(self.page)
+        row.pack(fill="x", pady=8)
+        self.pin = self.entry(row, secret=True, numeric=True, width=12)
+        self.pin.pack(side="left", padx=5, ipady=8)
+        self.button(row, "Unlock SIM with PIN", self.unlock).pack(side="left")
+        self.label(self.page, "Use the SIM’s correct PIN. The modem controls retry limits; this app never retries a PIN automatically.",
+                   font=("DejaVu Sans",12), fg=MUTED, wraplength=850, justify="left").pack(anchor="w", pady=8)
+
+    def unlock(self):
+        if self.request("phone.unlock", {"pin":self.pin.get()}):
+            self.pin.delete(0,"end")
+            self.hide_keyboard()
+
+    def update_status(self, state):
+        self.phone = state.get("phone", {})
+        self.render_phone()
+
+    def render_phone(self):
+        p = self.phone
+        if not p.get("available"):
+            self.state_label.configure(text="Phone · modem unavailable")
+            note = p.get("error","Waiting for modem service…")
+        else:
+            self.state_label.configure(text=f"{p.get('operator') or 'Phone'} · {p.get('state')} · {p.get('signal_percent',0)}%")
+            note = "Voice service available." if p.get("voice_supported") else "Modem has not exposed voice service."
+            if not p.get("audio_route_ready"):
+                note += " Host call audio has not been configured; call control alone does not establish two-way audio."
+        if self.page_name == "Dial":
+            calls = [c for c in p.get("calls",[]) if c["state"] != "terminated"]
+            rows = [f"{c['number']} · {c['state']}" for c in calls]
+            if tuple(rows) != self.call_list.get(0,"end"):
+                self.call_list.delete(0,"end")
+                for row in rows: self.call_list.insert("end",row)
+            self.call_paths = [c["path"] for c in calls]
+            self.voice_note.configure(text=note)
+        elif self.page_name == "Messages":
+            messages = list(reversed(p.get("messages",[])))
+            if messages != self.messages:
+                self.messages = messages
+                self.message_list.delete(0,"end")
+                for item in messages:
+                    self.message_list.insert("end",item["number"]+" · "+item["text"].replace("\n"," ")[:65])
+        else:
+            self.sim_status.configure(text=note+f"\nSIM lock code: {p.get('unlock_required','unknown')}\nNetwork state: {p.get('state','unavailable')}")
+
+
+if __name__ == "__main__":
+    Phone().run()

@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 from captured import generate, parse_fdt, qcdt_image, sha, validate_panel_power_dtb
+from hardware import validate_hardware_dtb
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
@@ -48,6 +49,28 @@ config DIAMOND_BOOTLOG
 # Diamond 9006W persistent console end
 """
 
+POWER_KCONFIG = """\n# Diamond 9006W read-only PM8916 monitor begin
+config BATTERY_DIAMOND_PM8916_MONITOR
+	bool "Alcatel 9006W read-only PM8916 power telemetry"
+	depends on OF && IIO && MFD_SPMI_PMIC
+	help
+	  Report measured battery voltage, battery presence, PMIC charge status,
+	  USB input, battery ID and power-on/off reasons. This monitor writes no
+	  charging registers and does not invent capacity from terminal voltage.
+# Diamond 9006W read-only PM8916 monitor end
+"""
+
+POWEROFF_KCONFIG = """\n# Diamond 9006W verified PM8916 shutdown begin
+config POWER_RESET_DIAMOND_PM8916
+	bool "Alcatel 9006W verified PM8916 power-off"
+	depends on OF && MFD_SPMI_PMIC && POWER_RESET_MSM
+	help
+	  Verify the PM8916 PS_HOLD shutdown type and enable before permitting
+	  PS_HOLD deassertion. Uses the stock PMIC sequence and settling delay;
+	  does not alter charging policy or USB wake sources.
+# Diamond 9006W verified PM8916 shutdown end
+"""
+
 DRIVERS = [
     ("MSM8916 CPU PLL", "CONFIG_QCOM_A53PLL", "drivers/clk/qcom/a53-pll.o"),
     ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
@@ -56,6 +79,7 @@ DRIVERS = [
     ("Framebuffer device-node registration", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fbsysfs.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
     ("GT967 touchscreen", "CONFIG_TOUCHSCREEN_GOODIX", "drivers/input/touchscreen/goodix.o"),
+    ("MPU6050 orientation sensor", "CONFIG_INV_MPU6050_I2C", "drivers/iio/imu/inv_mpu6050/inv_mpu_i2c.o"),
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
     ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
     ("USB PHY", "CONFIG_PHY_QCOM_USB_HS", "drivers/phy/qualcomm/phy-qcom-usb-hs.o"),
@@ -63,9 +87,23 @@ DRIVERS = [
     ("PM8916 PWM", "CONFIG_LEDS_QCOM_LPG", "drivers/leds/rgb/leds-qcom-lpg.o"),
     ("PM8916 voltage monitor", "CONFIG_BATTERY_PM8916_BMS_VM", "drivers/power/supply/pm8916_bms_vm.o"),
     ("PM8916 charger", "CONFIG_CHARGER_PM8916_LBC", "drivers/power/supply/pm8916_lbc.o"),
+    ("PM8916 read-only power monitor", "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR", "drivers/power/supply/pm8916-diamond-monitor.o"),
+    ("PM8916 verified shutdown", "CONFIG_POWER_RESET_DIAMOND_PM8916", "drivers/power/reset/pm8916-diamond-poweroff.o"),
+    ("PM8916 calibrated ADC", "CONFIG_QCOM_SPMI_VADC", "drivers/iio/adc/qcom-spmi-vadc.o"),
+    ("Qualcomm WCNSS remoteproc", "CONFIG_QCOM_WCNSS_PIL", "drivers/remoteproc/qcom_wcnss.o"),
+    ("Qualcomm WCNSS calibration transport", "CONFIG_QCOM_WCNSS_CTRL", "drivers/soc/qcom/wcnss_ctrl.o"),
+    ("Qualcomm WCN36xx Wi-Fi", "CONFIG_WCN36XX", "drivers/net/wireless/ath/wcn36xx/main.o"),
     ("Qualcomm modem remoteproc", "CONFIG_QCOM_Q6V5_MSS", "drivers/remoteproc/qcom_q6v5_mss.o"),
     ("Qualcomm shared-memory transport", "CONFIG_RPMSG_QCOM_SMD", "drivers/rpmsg/qcom_smd.o"),
     ("Qualcomm modem data transport", "CONFIG_QCOM_BAM_DMUX", "drivers/net/wwan/qcom_bam_dmux.o"),
+    ("Qualcomm audio APR transport", "CONFIG_QCOM_APR", "drivers/soc/qcom/apr.o"),
+    ("MSM8916 QDSP6 media card", "CONFIG_SND_SOC_APQ8016_SBC", "sound/soc/qcom/apq8016_sbc.o"),
+    ("QDSP6 media PCM", "CONFIG_SND_SOC_QDSP6_ASM_DAI", "sound/soc/qcom/qdsp6/q6asm-dai.o"),
+    ("QDSP6 audio routing", "CONFIG_SND_SOC_QDSP6_ROUTING", "sound/soc/qcom/qdsp6/q6routing.o"),
+    ("MSM8916 digital audio codec", "CONFIG_SND_SOC_MSM8916_WCD_DIGITAL", "sound/soc/codecs/msm8916-wcd-digital.o"),
+    ("PM8916 analog audio codec", "CONFIG_SND_SOC_MSM8916_WCD_ANALOG", "sound/soc/codecs/msm8916-wcd-analog.o"),
+    ("PM8916 RTC", "CONFIG_RTC_DRV_PM8XXX", "drivers/rtc/rtc-pm8xxx.o"),
+    ("Qualcomm RNG binding", "CONFIG_CRYPTO_DEV_QCOM_RNG", "drivers/crypto/qcom-rng.o"),
     ("QRTR modem control transport", "CONFIG_QRTR_SMD", "net/qrtr/smd.o"),
     ("Qualcomm SoC identity", "CONFIG_QCOM_SOCINFO", "drivers/soc/qcom/socinfo.o"),
     ("9006W explicit EDL restart", "CONFIG_POWER_RESET_MSM_EDL", "drivers/power/reset/msm-poweroff.o"),
@@ -93,12 +131,24 @@ FEATURES = {
                            "note": "Built-in /dev/fb0 character-driver and device-node registration for the Diamond dashboard. The framebuffer console alone does not provide this userspace interface."},
     "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
               "note": "Upstream GT967 driver and captured GPIO117/12/I2C5 wiring; calibration and hardware input untested."},
+    "orientation": {"symbols": ["CONFIG_INV_MPU6050_I2C"],
+                    "note": "Captured MPU6050 I2C2/0x68, GPIO115, L17/L16/L6 and vendor P6 accelerometer mounting matrix. IIO axes remain raw with the matrix exported separately; physical orientation requires a live check."},
     "storage": {"symbols": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_BLOCK", "CONFIG_EXT4_FS"],
                 "note": "Upstream SDHCI with captured/reference-design PM8916 supplies; does not alter partition layout."},
+    "media_audio": {"symbols": ["CONFIG_SND_SOC_APQ8016_SBC", "CONFIG_SND_SOC_QDSP6", "CONFIG_QCOM_APR", "CONFIG_SND_SOC_MSM8916_WCD_ANALOG", "CONFIG_SND_SOC_MSM8916_WCD_DIGITAL"],
+                    "note": "Captured internal codec / primary MI2S wiring with upstream QDSP6 media PCM transport, card Diamond-Pixi7. Requires matching modem firmware/APR to start. Voice-call routing is not established by media ALSA support; physical playback/capture remain unverified."},
+    "rtc": {"symbols": ["CONFIG_RTC_DRV_PM8XXX", "CONFIG_RTC_HCTOSYS", "CONFIG_RTC_INTF_SYSFS", "CONFIG_RTC_INTF_DEV"],
+            "note": "Expose existing PM8916 RTC and initialize system time from rtc0 when valid. No guessed date or RTC register writes; NTP is needed if the hardware clock is unset."},
+    "rng": {"symbols": ["CONFIG_HW_RANDOM", "CONFIG_CRYPTO_DEV_QCOM_RNG"],
+            "note": "Bind the actual qcom,prng node using upstream semantics. Linux 6.12.121 deliberately does not credit this older PRNG as entropy; no TRNG relabeling, quality override or predictable random fallback."},
     "usb_console": {"symbols": ["CONFIG_USB_CHIPIDEA_MSM", "CONFIG_PHY_QCOM_USB_HS", "CONFIG_USB_CONFIGFS_ACM"],
                     "note": "Upstream ChipIdea UDC and configfs ACM; legacy android_usb sysfs is not used."},
-    "power": {"symbols": ["CONFIG_REGULATOR_QCOM_SMD_RPM", "CONFIG_BATTERY_PM8916_BMS_VM", "CONFIG_CHARGER_PM8916_LBC"],
-              "note": "Regulators and PMIC drivers compile; charging/BMS nodes stay disabled until battery identity and policy are established."},
+    "power": {"symbols": ["CONFIG_REGULATOR_QCOM_SMD_RPM", "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR", "CONFIG_QCOM_SPMI_VADC"],
+              "note": "Read-only VBAT/presence/charge status/USB input and captured BAT_ID. No capacity estimate or new charging policy; LBC/BMS policy nodes stay disabled."},
+    "wifi": {"symbols": ["CONFIG_WCN36XX", "CONFIG_QCOM_WCNSS_CTRL", "CONFIG_QCOM_WCNSS_PIL", "CONFIG_CFG80211", "CONFIG_MAC80211", "CONFIG_RFKILL"],
+             "note": "Built-in WCNSS remoteproc and Wi-Fi with captured fixed carveout and supplies. Requires matching OEM firmware, board calibration and successful existing SCM/PAS authorization; hardware association remains unverified."},
+    "poweroff": {"symbols": ["CONFIG_POWER_RESET_DIAMOND_PM8916", "CONFIG_POWER_RESET_MSM", "CONFIG_INPUT_PM8941_PWRKEY"],
+                 "note": "Board-only final PM8916 shutdown preparation uses the OEM 500us settle and verifies type=4/enable before standard PS_HOLD. Independent of SCM/EDL; failed preparation stops the power-off chain. USB charging wake policy is unchanged."},
     "modem": {"symbols": ["CONFIG_QCOM_Q6V5_MSS", "CONFIG_RPMSG_QCOM_SMD", "CONFIG_QCOM_BAM_DMUX", "CONFIG_QRTR_SMD", "CONFIG_QCOM_RMTFS_MEM"],
               "note": "Kernel transport only. Requires matching firmware and remote filesystem/control/telephony userspace; no verified calls, SMS or data."},
     "edl_restart": {"symbols": ["CONFIG_POWER_RESET_MSM_EDL", "CONFIG_QCOM_SCM", "CONFIG_INPUT_PM8941_PWRKEY"],
@@ -329,6 +379,9 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "fs/pstore/diamond-bootlog.c": (HERE / "diamond-bootlog.c").read_bytes(),
         "fs/pstore/diamond-bootlog-validate.h": (HERE / "diamond-bootlog-validate.h").read_bytes(),
         "fs/pstore/diamond-bootlog-profile.h": bootlog.encode(),
+        "drivers/power/supply/pm8916-diamond-monitor.c": (HERE / "pm8916-diamond-monitor.c").read_bytes(),
+        "drivers/power/reset/pm8916-diamond-poweroff.c": (HERE / "pm8916-diamond-poweroff.c").read_bytes(),
+        "drivers/power/reset/pm8916-poweroff-sequence.h": (HERE / "pm8916-poweroff-sequence.h").read_bytes(),
     }
     before = {}
     new_receipt = {}
@@ -347,6 +400,10 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "arch/arm/boot/dts/qcom/Makefile": "\n# Diamond 9006W ARM32 board\ndtb-$(CONFIG_ARCH_QCOM) += qcom-msm8916-alcatel-pixi7.dtb\n",
         "fs/pstore/Kconfig": BOOTLOG_KCONFIG,
         "fs/pstore/Makefile": "\n# Diamond 9006W persistent console\nobj-$(CONFIG_DIAMOND_BOOTLOG) += diamond-bootlog.o\n",
+        "drivers/power/supply/Kconfig": POWER_KCONFIG,
+        "drivers/power/supply/Makefile": "\n# Diamond 9006W read-only power telemetry\nobj-$(CONFIG_BATTERY_DIAMOND_PM8916_MONITOR) += pm8916-diamond-monitor.o\n",
+        "drivers/power/reset/Kconfig": POWEROFF_KCONFIG,
+        "drivers/power/reset/Makefile": "\n# Diamond 9006W verified PM8916 shutdown\nobj-$(CONFIG_POWER_RESET_DIAMOND_PM8916) += pm8916-diamond-poweroff.o\n",
     }
     for relative, addition in additions.items():
         old_bytes = read_existing(relative)
@@ -361,7 +418,9 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         else:
             conflicting = ("CONFIG_DRM_PANEL_DIAMOND_HX8279A" in old or "qcom-msm8916-alcatel-pixi7.dtb" in old
                            or "config DRM_PANEL_DIAMOND_HX8279A" in old
-                           or "CONFIG_DIAMOND_BOOTLOG" in old or "config DIAMOND_BOOTLOG" in old)
+                           or "CONFIG_DIAMOND_BOOTLOG" in old or "config DIAMOND_BOOTLOG" in old
+                           or "BATTERY_DIAMOND_PM8916_MONITOR" in old
+                           or "POWER_RESET_DIAMOND_PM8916" in old)
             record = previous.get(relative, {})
             if not isinstance(record, dict):
                 raise ValueError(f"invalid managed integration record: {relative}")
@@ -501,6 +560,7 @@ def compile_kernel(args):
     # Preflight every overlay before applying even a separate source patch.
     install_source(source, header, captured_dtsi, generated_bootlog, preflight_only=True)
     patch_inputs = (("edl.patch", "EDL"), ("usb-phy-init-seq.patch", "USB PHY initialization"),
+                    ("vadc-vbat-processed.patch", "calibrated PM8916 battery voltage"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"))
     for filename, description in patch_inputs:
@@ -539,6 +599,7 @@ def compile_kernel(args):
         if mismatch:
             write_json(output / "config-mismatch.json", mismatch)
             raise ValueError("required upstream options did not resolve: " + json.dumps(mismatch, sort_keys=True))
+        (output / "config-mismatch.json").unlink(missing_ok=True)
         validate_userspace_abi(actual)
         validate_framebuffer_device(actual)
         validate_mainline_runtime(actual)
@@ -555,6 +616,7 @@ def compile_kernel(args):
     usb_vbus = validate_usb_vbus_dtb(dtb)
     console_policy = validate_console_dtb(dtb)
     panel_power = validate_panel_power_dtb(dtb)
+    hardware_wiring = validate_hardware_dtb(dtb, parse_fdt)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
     atomic(output / "zImage", image.read_bytes())
     atomic(output / "dt.img", dt_image)
@@ -621,7 +683,8 @@ def compile_kernel(args):
                            "compiled_qcdt_sha256": sha(dt_image), "selection_ids_match_stock": True,
                            "old_vendor_dt_reused": False, "usb_phy": usb_phy,
                            "usb_vbus": usb_vbus,
-                           "console_policy": console_policy, "panel_power_gpio_validation": panel_power})
+                           "console_policy": console_policy, "panel_power_gpio_validation": panel_power,
+                           "hardware_wiring_validation": hardware_wiring})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)
     bootlog_report = {

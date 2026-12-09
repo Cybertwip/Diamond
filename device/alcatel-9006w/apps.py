@@ -3,14 +3,15 @@
 """Package the implemented ARM32 Diamond applications for the measured system slot.
 
 The apps filesystem contains the real compiled Alcatel dashboard, target helper
-and static BusyBox utilities. It does not import J36 kernel modules, Mali binaries
-or claim browser/media/game ports which this board has not implemented.
+and the actual isolated ARMhf Firefox, openxcloud, FFmpeg, native Phone/Wi-Fi
+runtime. It never imports J36 kernel modules, Mali binaries or power controls.
 """
 from __future__ import annotations
 
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -111,7 +112,8 @@ def make_apps_xml(capture_path, capture, partition, image, output, build_report)
     write_atomic(output.with_suffix(output.suffix + ".json"), (json.dumps(metadata, indent=2) + "\n").encode())
 
 
-def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, package, stage):
+def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, package, stage,
+               *, application_runtime=None, application_report=None):
     """Build a real checked ext4 image and the exact mount contract for boot.img."""
     capture_path = Path(capture_path).resolve(strict=True)
     capture = load_capture(capture_path)
@@ -127,6 +129,14 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     sources = {"dashboard": Path(dashboard).resolve(strict=True),
                "mixos-target": Path(target_helper).resolve(strict=True),
                "busybox": Path(busybox).resolve(strict=True)}
+    runtime_tree = Path(application_runtime).resolve(strict=True) if application_runtime else None
+    application_report = dict(application_report or {})
+    if runtime_tree:
+        runtime_builder = load_module("alcatel_application_runtime_packaging", HERE / "application_runtime.py")
+        _entries, runtime_digest = runtime_builder.runtime_inventory(runtime_tree)
+        if runtime_digest != application_report.get("runtime_sha256"):
+            raise ValueError("Application runtime changed after its build report was produced")
+        sources["mixos-app-supervisor"] = Path(application_report["supervisor"]).resolve(strict=True)
     identities = {}
     for name, path in sources.items():
         if not path.is_file() or runtime.require_static_arm(path.read_bytes(), name) != "arm":
@@ -139,7 +149,8 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     version = "MixOS Diamond alcatel-pixi7 " + kernel_release
     identity = {"board": "alcatel-pixi7", "architecture": 32, "kernel_release": kernel_release,
                 "kernel": kernel_report["kernel"]["sha256"], "executables": identities,
-                "disk_guid": capture["disk_guid"], "partition": partition}
+                "disk_guid": capture["disk_guid"], "partition": partition,
+                "application_runtime": application_report.get("runtime_sha256")}
     release_id = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     package, stage = Path(package).resolve(), Path(stage).resolve()
     protected_directories = (capture_path.parent, HERE, REPO / "device/j36-ultra")
@@ -166,6 +177,8 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
             destination = tree / "opt/mixos/bin" / name
             shutil.copyfile(source, destination)
             destination.chmod(0o755)
+        if runtime_tree:
+            shutil.copytree(runtime_tree, tree / "opt/mixos/runtime", symlinks=True)
         info = tree / "opt/mixos/bin/mixos-info"
         info.write_text("#!/bin/sh\n/opt/mixos/bin/busybox uname -a\nexec /opt/mixos/bin/mixos-target status\n")
         info.chmod(0o755)
@@ -175,8 +188,14 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
         (tree / "opt/mixos/firmware-version").write_text(version + "\n")
         for source in runtime.FONT_LICENSES:
             shutil.copyfile(source, tree / "opt/mixos/share/licenses" / source.name)
+        if runtime_tree:
+            links = []
+            for path in sorted((tree / "opt/mixos/runtime").rglob("*")):
+                if path.is_symlink():
+                    links.append(f"{path.relative_to(tree).as_posix()}\t{os.readlink(path)}\n")
+            (tree / "etc/diamond-apps.links").write_text("".join(links))
         manifest = "".join(f"{file_sha256(path)}  {path.relative_to(tree).as_posix()}\n"
-                           for path in sorted(tree.rglob("*")) if path.is_file())
+                           for path in sorted(tree.rglob("*")) if path.is_file() and not path.is_symlink())
         manifest_path = tree / "etc/diamond-apps.sha256"
         manifest_path.write_text(manifest)
         manifest_sha256 = file_sha256(manifest_path)
@@ -193,8 +212,9 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
               "image": {"filename": image.name, "sha256": file_sha256(image), "size_bytes": image.stat().st_size},
               "filesystem_uuid": receipt["filesystem"]["uuid"], "manifest_sha256": manifest_sha256,
               "runtime_config_sha256": hashlib.sha256(config_data).hexdigest(),
-              "executables": identities, "payload": "compiled Diamond dashboard, target helper and static BusyBox utilities",
-              "browser_media_game_ports_included": False, "mounted_read_only": True,
+              "executables": identities, "payload": "compiled Diamond dashboard, target helper, BusyBox and actual ARMhf app runtime" if runtime_tree else "compiled Diamond dashboard, target helper and static BusyBox utilities",
+              "application_runtime": application_report or None,
+              "browser_media_game_ports_included": bool(runtime_tree), "mounted_read_only": True,
               "hardware_tested": False, "source_inventory": receipt["source_inventory"]}
     report_path = package / "apps-build.json"
     write_atomic(report_path, (json.dumps(report, indent=2) + "\n").encode())

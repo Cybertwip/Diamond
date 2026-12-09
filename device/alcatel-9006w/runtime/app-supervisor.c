@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// Alcatel application lifecycle. The dashboard retains the physical display.
+#define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <grp.h>
+#include <limits.h>
+#include <poll.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef DIAMOND_RUNTIME_ROOT
+#define DIAMOND_RUNTIME_ROOT "/opt/mixos/runtime"
+#endif
+#define RUNTIME DIAMOND_RUNTIME_ROOT
+#define SESSION "/run/mixos-app/session"
+#define APP_UID 65534
+#define NATIVE_UID 1000
+
+static volatile sig_atomic_t stop_requested;
+static pid_t outer_pid;
+static const char *app_id;
+static unsigned width, height;
+static char selected[PATH_MAX], selected_name[NAME_MAX + 1];
+static int selected_fd = -1;
+static bool gamepad;
+static int control_fd = -1;
+
+static void signal_stop(int sig) { (void)sig; stop_requested = 1; }
+static uint64_t now_ms(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+static int directory(const char *path, mode_t mode, uid_t uid) {
+    struct stat st;
+    if (mkdir(path, mode) < 0 && errno != EEXIST) return -1;
+    if (lstat(path, &st) || !S_ISDIR(st.st_mode) || st.st_uid != uid) {
+        errno = EPERM; return -1;
+    }
+    return chmod(path, mode);
+}
+static int new_directory(const char *path, mode_t mode, uid_t uid) {
+    if (mkdir(path, mode) || chown(path, uid, uid) || chmod(path, mode)) return -1;
+    return 0;
+}
+static int remove_entry(const char *path, const struct stat *st, int kind, struct FTW *walk) {
+    (void)st; (void)kind; (void)walk; return remove(path);
+}
+static int bind_mount(const char *source, const char *destination, bool readonly) {
+    if (mount(source, destination, NULL, MS_BIND | MS_REC, NULL)) return -1;
+    if (readonly && mount(NULL, destination, NULL,
+                         MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL)) return -1;
+    return 0;
+}
+static int regular(const char *path, mode_t mode) {
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode);
+    if (fd < 0) return -1;
+    return close(fd);
+}
+static int copy_file(const char *source, const char *target, mode_t mode) {
+    int in = open(source, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (in < 0) return -1;
+    int out = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, mode);
+    if (out < 0) { close(in); return -1; }
+    char bytes[4096]; ssize_t count; int result = 0;
+    while ((count = read(in, bytes, sizeof bytes)) > 0) {
+        ssize_t offset = 0;
+        while (offset < count) {
+            ssize_t n = write(out, bytes + offset, (size_t)(count - offset));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { result = -1; break; }
+            offset += n;
+        }
+        if (result) break;
+    }
+    if (count < 0) result = -1;
+    close(in); if (close(out)) result = -1; return result;
+}
+static bool number(const char *text, unsigned *value) {
+    char *end; errno = 0;
+    if (!*text || *text == '-' || *text == '+') return false;
+    unsigned long n = strtoul(text, &end, 10);
+    if (errno || *end || n > 4096) return false;
+    *value = (unsigned)n; return true;
+}
+static bool supported_app(const char *id) {
+    return !strcmp(id, "browser") || !strcmp(id, "xbox") || !strcmp(id, "media") ||
+           !strcmp(id, "games") || !strcmp(id, "phone") || !strcmp(id, "network");
+}
+static bool storage_ready(const char *path, uid_t owner) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat st;
+    char state[16];
+    bool valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == owner &&
+                 !(st.st_mode & 0022) && (st.st_size == 4 || st.st_size == 5);
+    ssize_t length = valid ? read(fd, state, sizeof state) : -1;
+    close(fd);
+    return (length == 4 && !memcmp(state, "ram\n", 4)) ||
+           (length == 5 && !memcmp(state, "emmc\n", 5));
+}
+static bool native_app(void) { return !strcmp(app_id, "phone") || !strcmp(app_id, "network"); }
+static const char *service_binary(const char *name) {
+    static const char *const services[][2] = {
+        {"dbus-daemon", "/usr/bin/dbus-daemon"}, {"dbus-uuidgen", "/usr/bin/dbus-uuidgen"},
+        {"ModemManager", "/usr/sbin/ModemManager"}, {"mmcli", "/usr/bin/mmcli"},
+        {"wpa_supplicant", "/usr/sbin/wpa_supplicant"}, {"wpa_cli", "/usr/sbin/wpa_cli"},
+        {"iw", "/usr/sbin/iw"}, {"ip", "/usr/sbin/ip"},
+        {"amixer", "/usr/bin/amixer"}, {"diamond-audio", "/usr/bin/python3"},
+        {"dhcpcd", "/usr/sbin/dhcpcd"}, {"chronyd", "/usr/sbin/chronyd"}, {"jitterentropy-rngd", "/usr/sbin/jitterentropy-rngd"}, {"diamond-services", "/usr/bin/python3"},
+        {"qrtr-ns", "/usr/bin/qrtr-ns"}, {"qrtr-lookup", "/usr/bin/qrtr-lookup"}, {"rmtfs", "/usr/bin/rmtfs"},
+    };
+    for (unsigned i = 0; i < sizeof services / sizeof services[0]; i++)
+        if (!strcmp(name, services[i][0])) return services[i][1];
+    return NULL;
+}
+static bool audio_action(const char *name) {
+    return !strcmp(name, "start") || !strcmp(name, "up") || !strcmp(name, "down") ||
+           !strcmp(name, "mute") || !strcmp(name, "status") || !strcmp(name, "watch");
+}
+static int select_file(const char *path, bool executable) {
+    char media_root[PATH_MAX];
+    if (strncmp(path, "/storage/Device/", 16) || !realpath("/storage/Device", media_root) ||
+        !realpath(path, selected)) return -1;
+    size_t root_length = strlen(media_root);
+    if (strncmp(selected, media_root, root_length) || selected[root_length] != '/') { errno = EPERM; return -1; }
+    selected_fd = open(selected, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    struct stat st;
+    if (selected_fd < 0 || fstat(selected_fd, &st) || !S_ISREG(st.st_mode)) { errno = EINVAL; return -1; }
+    const char *base = strrchr(selected, '/');
+    if (!base || strlen(base + 1) > NAME_MAX || !base[1]) { errno = EINVAL; return -1; }
+    strcpy(selected_name, base + 1);
+    if (executable) {
+        if (!(st.st_mode & 0111)) { errno = EACCES; return -1; }
+        unsigned char header[52];
+        if (pread(selected_fd, header, sizeof header, 0) != sizeof header ||
+            memcmp(header, "\177ELF", 4) || header[4] != 1 || header[5] != 1 ||
+            header[18] != 40 || header[19] != 0) { errno = ENOEXEC; return -1; }
+    }
+    return 0;
+}
+static int shared_runtime(bool service) {
+    struct stat st;
+    if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
+    if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
+    if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
+    if (bind_mount("/run", RUNTIME "/run", false) || bind_mount("/sys", RUNTIME "/sys", true) ||
+        mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
+    if (service) {
+        if (bind_mount("/run/diamond-services/var", RUNTIME "/var", false) ||
+            bind_mount("/dev", RUNTIME "/dev", false) ||
+            mount("tmpfs", RUNTIME "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=32m")) return -1;
+    } else {
+        const char *home_source = native_app() ? "/run/mixos-data/native" : "/run/mixos-data/apps";
+        const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/mixos";
+        if (bind_mount(home_source, home_target, false) ||
+            bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false)) return -1;
+        if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
+            bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
+            bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
+            bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
+            mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
+        const char *nodes[] = {"null", "zero", "random", "urandom"};
+        for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++) {
+            char source[64], target[PATH_MAX];
+            snprintf(source, sizeof source, "/dev/%s", nodes[i]);
+            snprintf(target, sizeof target, RUNTIME "/dev/%s", nodes[i]);
+            if (regular(target, 0666) || bind_mount(source, target, false)) return -1;
+        }
+        if (new_directory(RUNTIME "/dev/shm", 01777, 0) ||
+            mount("tmpfs", RUNTIME "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m") ||
+            new_directory(RUNTIME "/dev/input", 0755, 0)) return -1;
+        if (gamepad) {
+            struct stat ui;
+            if (lstat("/dev/uinput", &ui) || !S_ISCHR(ui.st_mode) ||
+                regular(RUNTIME "/dev/uinput", 0600) || bind_mount("/dev/uinput", RUNTIME "/dev/uinput", false)) return -1;
+        }
+        DIR *sound = opendir("/dev/snd");
+        if (sound) {
+            if (new_directory(RUNTIME "/dev/snd", 0755, 0)) { closedir(sound); return -1; }
+            struct dirent *entry;
+            while ((entry = readdir(sound))) {
+                char source[PATH_MAX], target[PATH_MAX]; struct stat node;
+                snprintf(source, sizeof source, "/dev/snd/%s", entry->d_name);
+                snprintf(target, sizeof target, RUNTIME "/dev/snd/%s", entry->d_name);
+                if (!lstat(source, &node) && S_ISCHR(node.st_mode)) {
+                    if (mknod(target, S_IFCHR | 0660, node.st_rdev) || chown(target, 0, APP_UID)) {
+                        closedir(sound); return -1;
+                    }
+                }
+            }
+            closedir(sound);
+        }
+        if (selected_fd >= 0) {
+            char source[64], target[PATH_MAX];
+            snprintf(source, sizeof source, "/proc/self/fd/%d", selected_fd);
+            snprintf(target, sizeof target, RUNTIME "/tmp/selected");
+            if (regular(target, !strcmp(app_id, "games") ? 0755 : 0444) || bind_mount(source, target, true)) return -1;
+            if (!strcmp(app_id, "games")) {
+                char parent[PATH_MAX]; strcpy(parent, selected);
+                *strrchr(parent, '/') = 0;
+                if (new_directory(RUNTIME "/tmp/game", 0755, 0) || bind_mount(parent, RUNTIME "/tmp/game", true)) return -1;
+            }
+        }
+    }
+    if (access("/run/diamond-services/machine-id", R_OK) == 0 &&
+        bind_mount("/run/diamond-services/machine-id", RUNTIME "/etc/machine-id", true)) return -1;
+    if (bind_mount("/run/diamond-services/resolv.conf", RUNTIME "/etc/resolv.conf", true)) return -1;
+    return 0;
+}
+static void environment(uid_t uid) {
+    clearenv();
+    setenv("PATH", "/usr/bin:/usr/sbin:/bin:/sbin", 1);
+    const char *home = uid == NATIVE_UID ? "/home/diamond" : "/home/mixos";
+    setenv("HOME", home, 1); setenv("TMPDIR", "/tmp", 1);
+    setenv("LANG", "C.UTF-8", 1); setenv("LC_ALL", "C.UTF-8", 1);
+    setenv("DISPLAY", ":0", 1);
+    setenv("XDG_RUNTIME_DIR", "/tmp/user-runtime", 1);
+    char path[80];
+    snprintf(path, sizeof path, "%s/cache", home); setenv("XDG_CACHE_HOME", path, 1);
+    snprintf(path, sizeof path, "%s/config", home); setenv("XDG_CONFIG_HOME", path, 1);
+    snprintf(path, sizeof path, "%s/data", home); setenv("XDG_DATA_HOME", path, 1);
+    char w[16], h[16]; snprintf(w, sizeof w, "%u", width); snprintf(h, sizeof h, "%u", height);
+    setenv("DIAMOND_APP_WIDTH", w, 1); setenv("DIAMOND_APP_HEIGHT", h, 1);
+    setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/dbus/system_bus_socket", 1);
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/session-bus", 1);
+    setenv("FONTCONFIG_PATH", "/etc/fonts", 1);
+    setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
+    setenv("GALLIUM_DRIVER", "llvmpipe", 1);
+    setenv("SDL_AUDIODRIVER", "alsa", 1);
+    setenv("SDL_VIDEODRIVER", "x11", 1); setenv("SDL_RENDER_DRIVER", "software", 1);
+    setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
+    setenv("MOZ_ENABLE_WAYLAND", "0", 1);
+    setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
+}
+static pid_t child(char *const command[], uid_t uid, bool app) {
+    pid_t pid = fork();
+    if (pid != 0) return pid;
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != outer_pid ||
+        chroot(RUNTIME) || chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) _exit(126);
+    environment(uid);
+    if (app && !strcmp(app_id, "xbox")) {
+        setenv("GILRS_DISABLE_UDEV", "1", 1);
+        setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
+    }
+    if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(126);
+    if (app && !strcmp(app_id, "browser")) {
+        if (directory("/home/mixos/firefox", 0700, APP_UID) ||
+            copy_file("/opt/mixos/browser-profile/user.js", "/home/mixos/firefox/user.js", 0644)) {
+            perror("Prepare browser profile"); _exit(126);
+        }
+    }
+    execv(command[0], command);
+    perror(command[0]); _exit(127);
+}
+static bool live(pid_t pid) { return pid > 0 && kill(pid, 0) == 0; }
+static bool ready_input(pid_t input) {
+    FILE *f = fopen(SESSION "/bridge/input-ready", "r");
+    if (!f) return false;
+    long pid = 0; bool ready = fscanf(f, "%ld", &pid) == 1 && pid == input;
+    fclose(f); return ready;
+}
+static bool ready_display(void) {
+    struct stat socket, frame;
+    if (lstat(SESSION "/x11/X0", &socket) || !S_ISSOCK(socket.st_mode) ||
+        lstat(SESSION "/scanout/Xvfb_screen0", &frame) || !S_ISREG(frame.st_mode)) return false;
+    uint64_t minimum = (uint64_t)width * height * 4;
+    return frame.st_size >= (off_t)minimum && frame.st_size <= (off_t)(minimum + 1048576);
+}
+static int prepare_session(void) {
+    if (directory("/run/mixos-app", 0700, 0)) return -1;
+    int lock = open("/run/mixos-app/lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return -1;
+    // Retain the lock in this supervisor, but never in its exec'd children.
+    struct stat st;
+    if (!lstat(SESSION, &st)) {
+        if (!S_ISDIR(st.st_mode) || st.st_uid != 0 || nftw(SESSION, remove_entry, 32, FTW_DEPTH | FTW_PHYS)) return -1;
+    } else if (errno != ENOENT) return -1;
+    if (new_directory(SESSION, 0700, 0) || new_directory(SESSION "/tmp", 01777, 0) ||
+        new_directory(SESSION "/scanout", 0700, APP_UID) || new_directory(SESSION "/x11", 01777, 0) ||
+        new_directory(SESSION "/bridge", 0700, 0) ||
+        new_directory(SESSION "/tmp/scanout", 0700, APP_UID) ||
+        new_directory(SESSION "/tmp/.X11-unix", 01777, 0) ||
+        new_directory(SESSION "/tmp/bridge", 0700, 0) ||
+        new_directory(SESSION "/tmp/home", 0700, native_app() ? NATIVE_UID : APP_UID) ||
+        new_directory(SESSION "/tmp/user-runtime", 0700, native_app() ? NATIVE_UID : APP_UID)) return -1;
+    return lock;
+}
+
+static int control_open(void) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strcpy(address.sun_path, "/run/mixos-app/control.sock");
+    unlink(address.sun_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (bind(fd, (struct sockaddr *)&address, sizeof address) || chmod(address.sun_path, 0600) || listen(fd, 4)) {
+        close(fd); return -1;
+    }
+    return fd;
+}
+static void control_poll(void) {
+    int client = accept4(control_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (client < 0) return;
+    struct ucred peer; socklen_t length = sizeof peer;
+    char command[8];
+    if (!getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &length) && peer.uid == 0) {
+        struct pollfd event = {.fd = client, .events = POLLIN};
+        ssize_t n = poll(&event, 1, 500) == 1 ? recv(client, command, sizeof command, MSG_DONTWAIT) : -1;
+        if (n == 5 && !memcmp(command, "STOP\n", 5)) {
+            stop_requested = 1;
+            (void)send(client, "OK\n", 3, MSG_NOSIGNAL);
+        }
+    }
+    close(client);
+}
+static int wait_session_stopped(void) {
+    int fd = open("/run/mixos-app/lock", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return errno == ENOENT ? 0 : 1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0) { close(fd); return 1; }
+    uint64_t deadline = now_ms() + 3500;
+    do {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) { close(fd); return 0; }
+        if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) { close(fd); return 1; }
+        usleep(20000);
+    } while (now_ms() < deadline);
+    close(fd);
+    fprintf(stderr, "mixos-app: application shutdown did not finish before its deadline\n");
+    return 1;
+}
+static int stop_session(void) {
+    if (geteuid() != 0) return 1;
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strcpy(address.sun_path, "/run/mixos-app/control.sock");
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 1;
+    if (connect(fd, (struct sockaddr *)&address, sizeof address)) {
+        int error = errno; close(fd);
+        return error == ENOENT || error == ECONNREFUSED ? wait_session_stopped() : 1;
+    }
+    struct ucred peer; socklen_t length = sizeof peer;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) || peer.uid != 0) { close(fd); return 1; }
+    struct timeval timeout = {.tv_sec = 3};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    char reply[4] = {0};
+    int ok = send(fd, "STOP\n", 5, MSG_NOSIGNAL) == 5 && recv(fd, reply, 3, 0) == 3 && !memcmp(reply, "OK\n", 3);
+    close(fd); return ok ? wait_session_stopped() : 1;
+}
+
+static int launch(void) {
+    int lock = prepare_session();
+    if (lock < 0 || (control_fd = control_open()) < 0 || shared_runtime(false)) { perror("Prepare application runtime"); return 1; }
+    char geometry[40], w[16], h[16];
+    snprintf(geometry, sizeof geometry, "%ux%ux24", width, height);
+    snprintf(w, sizeof w, "%u", width); snprintf(h, sizeof h, "%u", height);
+    char *xargv[] = {"/usr/bin/Xvfb", ":0", "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
+                     "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", NULL};
+    pid_t xvfb = child(xargv, APP_UID, false), input = -1, application = -1, session_bus = -1;
+    int status = 1;
+    uint64_t deadline = now_ms() + 15000;
+    while (!stop_requested && live(xvfb) && now_ms() < deadline && !ready_display()) { control_poll(); usleep(20000); }
+    if (stop_requested || !ready_display()) { fprintf(stderr, "mixos-app: Xvfb did not produce a usable private display\n"); goto cleanup; }
+    char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
+                     "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
+                     gamepad ? "--gamepad" : NULL, NULL};
+    input = child(iargv, 0, false);
+    deadline = now_ms() + 10000;
+    while (!stop_requested && live(input) && now_ms() < deadline && !ready_input(input)) { control_poll(); usleep(20000); }
+    if (stop_requested || !ready_input(input)) { fprintf(stderr, "mixos-app: input bridge did not become ready\n"); goto cleanup; }
+    char *bus_argv[] = {"/usr/bin/dbus-daemon", "--session", "--nofork", "--nopidfile", "--address=unix:path=/tmp/session-bus", NULL};
+    session_bus = child(bus_argv, native_app() ? NATIVE_UID : APP_UID, false);
+    if (session_bus < 0) goto cleanup;
+    char *browser[] = {"/usr/lib/firefox-esr/firefox-esr", "--no-remote", "--profile", "/home/mixos/firefox", "--width", w, "--height", h, "about:home", NULL};
+    char *xbox[] = {"/usr/bin/openxcloud", NULL};
+    char *media[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};
+    char *games[] = {"/tmp/selected", NULL};
+    char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
+    char *native[] = {"/usr/bin/python3", script, NULL};
+    char **command = native_app() ? native : !strcmp(app_id, "browser") ? browser :
+                     !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
+    application = child(command, native_app() ? NATIVE_UID : APP_UID, true);
+    if (application < 0) goto cleanup;
+    FILE *ready = fopen(SESSION "/ready", "wx");
+    if (!ready) goto cleanup;
+    fprintf(ready, "%ld\n", (long)outer_pid); fclose(ready);
+    fprintf(stderr, "mixos-app: %s running on private %ux%u X11 display\n", app_id, width, height);
+    for (;;) {
+        control_poll();
+        int child_status;
+        pid_t done = waitpid(-1, &child_status, WNOHANG);
+        if (done == application) { status = WIFEXITED(child_status) ? WEXITSTATUS(child_status) : 128 + WTERMSIG(child_status); break; }
+        if (done == xvfb || done == input || done == session_bus) { fprintf(stderr, "mixos-app: display/input bridge exited\n"); break; }
+        if (stop_requested) { status = 0; break; }
+        if (done < 0 && errno != EINTR) break;
+        usleep(20000);
+    }
+cleanup:
+    unlink(SESSION "/ready");
+    unlink("/run/mixos-app/control.sock");
+    if (control_fd >= 0) close(control_fd);
+    // This process owns its group, established in main. The dashboard's group
+    // is never signalled. Subreaper + PDEATHSIG also cover ordinary child exits.
+    kill(-outer_pid, SIGTERM);
+    deadline = now_ms() + 2000;
+    while (now_ms() < deadline) {
+        int ignored; pid_t reaped = waitpid(-1, &ignored, WNOHANG);
+        if (reaped < 0 && errno == ECHILD) break;
+        if (reaped == 0) usleep(20000);
+    }
+    int ignored;
+    if (waitpid(-1, &ignored, WNOHANG) == 0) kill(-outer_pid, SIGKILL);
+    close(lock); return status;
+}
+static int service(int argc, char **argv) {
+    const char *binary = service_binary(argv[0]);
+    if (!binary) { fprintf(stderr, "mixos-app: unknown service\n"); return 2; }
+    if (shared_runtime(true) || chroot(RUNTIME) || chdir("/")) { perror("Prepare service runtime"); return 1; }
+    environment(0); unsetenv("DISPLAY"); unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    if (!strcmp(argv[0], "diamond-services")) {
+        if (argc != 1) { fprintf(stderr, "mixos-app: diamond-services accepts no additional arguments\n"); return 2; }
+        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/services.py", "--daemon", NULL};
+        execv(command[0], command);
+    } else if (!strcmp(argv[0], "diamond-audio")) {
+        if (argc != 2 || !audio_action(argv[1])) return 2;
+        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/audio.py", argv[1], NULL};
+        execv(command[0], command);
+    } else {
+        argv[0] = (char *)binary; execv(binary, argv);
+    }
+    perror(binary); return 127;
+}
+int main(int argc, char **argv) {
+    bool plan = argc > 1 && !strcmp(argv[1], "--plan");
+    if (plan) { argc--; argv++; }
+    if (argc == 2 && !strcmp(argv[1], "stop")) return plan ? 0 : stop_session();
+    if (argc < 3) { fprintf(stderr, "Usage: mixos-app launch APP [FILE] --width W --height H | service NAME [ARGS]\n"); return 2; }
+    if (!strcmp(argv[1], "service")) {
+        if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
+            (!strcmp(argv[2], "diamond-audio") && (argc != 4 || !audio_action(argv[3])))) return 2;
+        if (plan) { printf("service=%s binary=%s uid=0\n", argv[2], service_binary(argv[2])); return 0; }
+        if (geteuid() != 0) { fprintf(stderr, "mixos-app: service commands require root\n"); return 1; }
+        return service(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "launch") || !supported_app(argv[2])) return 2;
+    app_id = argv[2]; const char *file = NULL;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--width") && i + 1 < argc && width == 0) { if (!number(argv[++i], &width)) return 2; }
+        else if (!strcmp(argv[i], "--height") && i + 1 < argc && height == 0) { if (!number(argv[++i], &height)) return 2; }
+        else if (argv[i][0] == '/' && file == NULL) file = argv[i];
+        else return 2;
+    }
+    if (width < 320 || height < 200 || width > 1920 || height > 1200 || width < height) return 2;
+    bool needs_file = !strcmp(app_id, "media") || !strcmp(app_id, "games");
+    if (file && strncmp(file, "/storage/Device/", 16)) return 2;
+    if (needs_file != (file != NULL)) { fprintf(stderr, "mixos-app: media/games require one selected file\n"); return 2; }
+    gamepad = !strcmp(app_id, "xbox") || !strcmp(app_id, "games");
+    if (plan) { printf("app=%s width=%u height=%u uid=%u gamepad=%u file=%s\n", app_id, width, height, native_app() ? NATIVE_UID : APP_UID, gamepad, file ? "selected" : "none"); return 0; }
+    if (geteuid() != 0) { fprintf(stderr, "mixos-app: launch supervisor requires root\n"); return 1; }
+    if (access("/run/mixos-shutdown", F_OK) == 0 || !storage_ready("/run/mixos-storage-kind", 0)) {
+        fprintf(stderr, "mixos-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
+        return 1;
+    }
+    if (file && select_file(file, !strcmp(app_id, "games"))) { perror("Open selected application file"); return 1; }
+    outer_pid = getpid();
+    if (setpgid(0, 0) && getpgrp() != outer_pid) { perror("Own application group"); return 1; }
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1)) return 1;
+    struct sigaction action = {.sa_handler = signal_stop}; sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL); sigaction(SIGHUP, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    return launch();
+}

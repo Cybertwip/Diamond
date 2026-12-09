@@ -1,3 +1,142 @@
+# Diamond r21 full Alcatel runtime validation
+
+The cumulative source deliverable is `Diamond_Dual_Board_r21.zip`. Follow
+[QUICK_START_R21.md](QUICK_START_R21.md) for four numbered rebuild/flash steps.
+The complete machine-readable current record is [VALIDATION_R21.json](VALIDATION_R21.json).
+Historical r20/r19 records follow this section and describe their original
+validation dates; they do not override the current status below.
+
+## Confirmed baseline and current scope
+
+The user's r20 test confirms Diamond display output and a working USB shell.
+Its status transcript identifies the MSM framebuffer, Goodix touch controller,
+eMMC apps mount and persistent BOOT-tail log. The same transcript reports only
+CPU0 online and an unavailable secure-firmware EDL call. Those two inherited
+constraints remain; no new software EDL or SMP success is claimed.
+
+r21 adds real application processes, Phone/Wi-Fi services, touch/landscape
+integration, WCNSS/modem/audio dependencies, PMIC measurements and final
+power-off preparation. All were built and checked offline. No r21 tablet was
+flashed or tested by this environment. Compilation and fixture tests are not
+proof of a physical radio link, call audio, charge gauge or successful power-off.
+
+## Actual compiled and assembled products
+
+The production source-kernel builder used Linux 6.12.121 at commit
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` with GCC 14 ARM hard-float. The normal source
+policy remains the shared J36 moving `linux-6.12.y` pipeline. This validation
+commit is a receipt, not a new pin or bundled kernel snapshot.
+
+The kernel build verifies **37 compiled/linked driver entries**. Its
+uncompressed memory span ends 2,120,368 bytes before the captured
+ramdisk address. The existing panel/USB handoff and reserved 2 MiB BOOT-tail
+logger remain in place. Independent Android-header and CPIO checks verify the
+final packaged kernel, QCDT, dashboard, helper, supervisor and runtime scripts.
+
+The real final components were assembled using the production board release
+function, then passed through normal shared package validation and publication.
+Component build caches were reused to avoid downloading another compiler tree.
+This exercised the complete boot/apps assembly and package split, without
+claiming that macOS/Multipass or a fresh empty-cache build ran here.
+
+| Product | Actual bytes | SHA-256 |
+| --- | ---: | --- |
+| Source-built zImage | 4,913,408 | `c37450d2ad8d2154b36ae92fff01d90637205a72e326df7c8c7f377b1c1da425` |
+| QCDT | 55,296 | `429fadc9c0ede305672406bae81fb2def0758aeff026221fe35b984ed4d800c2` |
+| Static ARM dashboard | 1,817,484 | `a6010dc4874a269191ca5e3fba68c7df6b3e2512e3832ab64583a2388ef56b61` |
+| boot.img | 7,630,848 | `496a98d45a069254bc8e55604c3a83460f16cdc2734b13847ea8efbbfa22a434` |
+| mixos-apps.img | 826,277,888 | `f57d3a4ec031f651bf99877aedccba39e9d9d7db7a35334216456596c005ac45` |
+
+These hashes identify this validation build. Apps package updates, a different
+source selection and each boot build's log activation ID can produce different
+hashes on another build. The downloadable ZIP contains cumulative source and
+original reference/loader assets, not these rebuilt boot/apps images.
+
+## Complete app payload and real activation gate
+
+The private ARMhf runtime contains 389 authenticated Debian packages plus
+source-built openxcloud and the board's native applications/helpers. Dependency
+inspection checked 1106 ARM ELF objects with no unresolved DT_NEEDED names.
+Actual ARM execution checked browser/media/ModemManager/mixer version output,
+Python/Tk/D-Bus imports and supervisor/input protocols. The dashboard's exact
+ARM release binary rendered four QEMU previews at 1024x600.
+
+The final compact ext4 image is **826,277,888 bytes
+(788 MiB)**. It has no journal and no default growth allowance, and
+was checked with e2fsck. It is sized from actual payload content; the old
+145.8 MB minimal Alcatel image did not contain this full app/runtime set.
+J36's separately measured image is not forced to the same size or content.
+
+An independent debugfs extraction of this actual image was verified with the
+exact `verify_release` function and ARM BusyBox extracted from its matching
+boot.img, under QEMU. Every regular-file digest and relative-link contract is
+included in this check. This gate caught a non-ASCII Debian certificate filename;
+the builder now gives that certificate an ASCII content-derived name without
+changing its certificate bytes or the CA bundle, and rejects other unsupported
+manifest paths early. The final image passes the unchanged strict boot verifier.
+No host filesystem mounts or physical devices were used by this check.
+
+## Executed tests
+
+| Check | Result and scope |
+| --- | --- |
+| Mainline driver/DT/PMIC tests with real kernel products | 118 passed, no skips |
+| Capture-bound radio/firmware tests | 8 passed, including actual capture case |
+| Broad board Python regression | 408 passed, 1 capture-environment skip; that case passed separately above |
+| Native dashboard | 68 passed; actual ARM build and 4 QEMU previews |
+| Native service/UI/audio backend | 29 passed |
+| Target helper Go |38 top-level tests passed; nested cases also passed |
+| Storage/profile/session | 28 passed; transactional fixtures, no device writes |
+| Shared build / shared release | 31 / 7 passed |
+| Final application-runtime contracts |17 passed |
+| Actual ARM BusyBox/apps/ext4 tests |25 passed |
+| Actual final boot/apps manifest and content |Passed with the matching boot's verifier and BusyBox |
+
+Counts overlap: several targeted suites are also in the broad Python run.
+They must not be added into a misleading unique-test total. The broad run
+preceded the last certificate-path correction; its affected focused suite and
+actual image gate were repeated afterward. Reports retain the exact scopes.
+
+## Shutdown, data and hardware limits
+
+A 1.2-second Power-key hold and the Power control open the same menu. Power off
+uses the real target helper, stops owned processes, verifies the modem is
+stopped while rmtfs remains available, waits for children to exit, flushes and
+unmounts private data, then requests Linux POWER_OFF. The PM8916 final prepare
+handler executes disable/settle/type4/enable/readback before PS_HOLD release.
+If preparation fails, the release guard prevents that final power transition.
+Restart remains a separate operation; the OEM emergency long-hold reset is
+preserved. Physical power-off with and without a charger is still untested.
+
+Original modem/persist/NV sources are read-only. Private NV copies and app state
+can persist only in a validated existing userdata/Diamond directory. Unknown,
+encrypted, unsuitable or foreign storage is preserved; explicit RAM fallback
+or unavailable status is reported. No userdata formatting is performed.
+
+Wi-Fi and modem bring-up, battery identification, physical touch/orientation,
+speaker/headphone playback and actual app responsiveness require tablet tests.
+ModemManager call/SMS/SIM control is implemented; two-way call audio and a
+mobile-data APN interface are not implemented. Battery percentage remains
+unknown rather than inferred from an unverified cell profile. Xbox tokens are
+not persisted; device-code sign-in uses another device.
+
+A complete Xvfb display smoke test was blocked by this sandbox's AF_UNIX socket
+restriction. Version/import tests and UI previews passed, but are not evidence
+of a full browser or Xbox display session. The application path uses software
+rendering; GPU acceleration and streaming performance are not claimed.
+
+Every prior r20 source member is retained. 295 J36/MVII/host-tool and entry-point
+files are byte/mode-identical to r20. Shared orchestration only gains the
+required full-runtime dependencies/validation. No private capture, original
+radio state, signing key, downloaded SDK or full kernel source tree is bundled.
+
+## Historical r20 validation
+
+The following is the original r20/r19 record. Its pending r20 hardware claims
+are superseded by the user's successful r20 boot and USB-shell report above.
+
+---
+
 # Diamond r20 framebuffer and USB connection validation
 
 The cumulative source deliverable is `Diamond_Dual_Board_r20.zip`. Use the

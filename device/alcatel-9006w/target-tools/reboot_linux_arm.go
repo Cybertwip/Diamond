@@ -14,6 +14,20 @@ import (
 
 const targetCanReboot = true
 
+func systemShutdown(action string) error {
+	command := syscall.LINUX_REBOOT_CMD_POWER_OFF
+	if action == "reboot" {
+		command = syscall.LINUX_REBOOT_CMD_RESTART
+	} else if action != "poweroff" {
+		return errors.New("invalid shutdown operation")
+	}
+	syscall.Sync()
+	if err := syscall.Reboot(command); err != nil {
+		return err
+	}
+	return errors.New("kernel returned from shutdown; completion is not confirmed")
+}
+
 // The inspected 9006W stock kernel has CONFIG_MSM_DLOAD_MODE=y. Its vendor
 // restart path handles RESTART2("edl"); mainline requires the separately
 // registered Diamond EDL handler checked by identifyEDLHandler first. No

@@ -42,7 +42,10 @@ pub enum Protocol { Slots(usize), TypeA, Single }
 pub enum Touch { Down(i32, i32), Move(i32, i32), Up(i32, i32), Cancel }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event { Touch(Touch), Key(u16) }
+pub enum Event { Touch(Touch), Key(u16), Power(bool) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactPoint { pub id: i32, pub x: i32, pub y: i32 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Contact { active: bool, id: i32, x: Option<i32>, y: Option<i32> }
@@ -77,6 +80,9 @@ pub struct Decoder {
     dropping: bool,
     suppress: bool,
     needs_resync: bool,
+    contacts: Vec<ContactPoint>,
+    contacts_suppressed: bool,
+    contact_frames: Vec<Vec<ContactPoint>>,
 }
 
 impl Decoder {
@@ -90,7 +96,8 @@ impl Decoder {
             slots: vec![Contact::default(); match protocol { Protocol::Slots(n) => n, _ => 0 }],
             slot: 0, current: Contact::default(), frame: Vec::new(), pointer: None, pointer_id: None,
             button: false, button_seen: false, button_supported: protocol == Protocol::Single,
-            dropping: false, suppress: false, needs_resync: false })
+            dropping: false, suppress: false, needs_resync: false,
+            contacts: Vec::new(), contacts_suppressed: false, contact_frames:Vec::new() })
     }
 
     fn set_rotation(&mut self, rotation: Rotation) {
@@ -98,6 +105,9 @@ impl Decoder {
         self.pointer = None;
         self.pointer_id = None;
         self.suppress = true;
+        self.contacts.clear();
+        self.contacts_suppressed = true;
+        self.contact_frames.clear();
     }
 
     fn finish_frame(&mut self) -> Option<Touch> {
@@ -113,6 +123,22 @@ impl Decoder {
             }
             Protocol::Single => if self.button { vec![self.current] } else { Vec::new() },
         };
+        // Menus keep their single-finger cancellation semantics. The explicit
+        // gamepad overlay can separately consume the complete, synchronized
+        // slot frame for independent stick/button fingers. Dropped frames and
+        // orientation changes suppress both paths until all contacts release.
+        self.contacts.clear();
+        if self.contacts_suppressed {
+            if contacts.is_empty() { self.contacts_suppressed = false; }
+        } else if matches!(self.protocol, Protocol::Slots(_)) || contacts.len() <= 1 {
+            for contact in &contacts {
+                if let (Some(x),Some(y))=(contact.x,contact.y) {
+                    let (x,y)=self.rotation.from_physical(self.x.scale(x,self.width),self.y.scale(y,self.height),self.width,self.height);
+                    self.contacts.push(ContactPoint{id:contact.id,x:x as i32,y:y as i32});
+                }
+            }
+        }
+        self.contact_frames.push(self.contacts.clone());
         if contacts.len() > 1 {
             self.suppress = true;
             self.pointer_id = None;
@@ -152,6 +178,9 @@ impl Decoder {
             self.frame.clear();
             self.pointer = None;
             self.pointer_id = None;
+            self.contacts.clear();
+            self.contacts_suppressed = true;
+            self.contact_frames.push(Vec::new());
             return Some(Touch::Cancel);
         }
         if self.dropping {
@@ -253,6 +282,7 @@ impl Decoder {
                 // A held finger after a dropped frame must be released before
                 // it can activate any UI control, including EDL confirmation.
                 self.suppress = after_drop || self.slots.iter().any(|c| c.active);
+                self.contacts_suppressed = self.suppress;
             } else {
                 eprintln!("Diamond: touch resync failed; waiting for tracked contacts to release: {}", io::Error::last_os_error());
             }
@@ -262,6 +292,7 @@ impl Decoder {
                 self.button = held[BTN_TOUCH as usize / 8] & (1 << (BTN_TOUCH % 8)) != 0;
                 self.button_seen = true;
                 self.suppress = after_drop || self.button;
+                self.contacts_suppressed = self.suppress;
             }
         }
     }
@@ -302,12 +333,13 @@ pub struct Input {
     height: usize,
     rotation: Rotation,
     pub description: String,
+    contact_frames:Vec<Vec<ContactPoint>>,
 }
 
 impl Input {
     pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
         Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
-            description: "Waiting for Goodix evdev".into() }
+            description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new() }
     }
 
     pub fn set_rotation(&mut self, rotation: Rotation) {
@@ -316,6 +348,12 @@ impl Input {
             if let Some(touch) = &mut device.touch { touch.set_rotation(rotation); }
         }
     }
+
+    pub fn contacts(&self) -> Vec<ContactPoint> {
+        self.devices.iter().find_map(|device|device.touch.as_ref())
+            .map(|decoder|decoder.contacts.clone()).unwrap_or_default()
+    }
+    pub fn take_contact_frames(&mut self)->Vec<Vec<ContactPoint>> {std::mem::take(&mut self.contact_frames)}
 
     fn scan(&mut self) {
         self.next_scan = Instant::now() + Duration::from_secs(2);
@@ -357,6 +395,7 @@ impl Input {
                         }
                         if protocol == Protocol::Single && !decoder.button_supported { continue; }
                         decoder.suppress = true;
+                        decoder.contacts_suppressed = true;
                         decoder.resync(&file, false);
                         self.description = format!("{}: {} {:?}; X {}..{}, Y {}..{}", path.display(), name,
                             protocol, x.minimum, x.maximum, y.minimum, y.maximum);
@@ -373,6 +412,8 @@ impl Input {
     pub fn poll(&mut self) -> Vec<Event> {
         if Instant::now() >= self.next_scan { self.scan(); }
         let mut result = Vec::new();
+        self.contact_frames.clear();
+        let contact_frames=&mut self.contact_frames;
         let word_bytes = std::mem::size_of::<c_long>();
         let event_bytes = word_bytes * 2 + 8;
         let mut bytes = vec![0u8; event_bytes * 64];
@@ -393,12 +434,15 @@ impl Input {
                         if let Some(touch) = &mut device.touch {
                             let (events, resync) = touch.batch(&bytes[..count], word_bytes);
                             result.extend(events);
+                            contact_frames.append(&mut touch.contact_frames);
                             device.resync_pending = resync;
                             continue;
                         }
                         for record in bytes[..count].chunks_exact(event_bytes) {
                             let Some(raw) = decode_event(record, word_bytes) else { continue; };
-                            if raw.kind == EV_KEY && raw.value == 1
+                            if raw.kind==EV_KEY&&raw.code==116&&matches!(raw.value,0|1) {
+                                result.push(Event::Power(raw.value==1));
+                            }else if raw.kind == EV_KEY && raw.value == 1
                                 && matches!(raw.code, 1 | 28 | 103 | 105 | 106 | 108 | 114 | 115 | 116 | 139 | 158 | 172) {
                                 result.push(Event::Key(raw.code));
                             }
@@ -560,5 +604,25 @@ mod tests {
             Axis {minimum:0,maximum:1}, 600, 1024, Rotation::R0).is_err());
         assert!(Decoder::new(Protocol::Single, Axis {minimum:1,maximum:1},
             Axis {minimum:0,maximum:1}, 600, 1024, Rotation::R0).is_err());
+    }
+    #[test]
+    fn goodix_independent_slot_frames_keep_tracking_ids_and_landscape_coordinates() {
+        let mut decoder=Decoder::new(Protocol::Slots(10),Axis{minimum:0,maximum:599},Axis{minimum:0,maximum:1023},600,1024,Rotation::R90).unwrap();
+        for (slot,id,x,y) in [(0,77,0,0),(1,88,599,1023)] {
+            event(&mut decoder,EV_ABS,ABS_MT_SLOT,slot);event(&mut decoder,EV_ABS,ABS_MT_TRACKING_ID,id);
+            event(&mut decoder,EV_ABS,ABS_MT_POSITION_X,x);event(&mut decoder,EV_ABS,ABS_MT_POSITION_Y,y);
+        }
+        event(&mut decoder,EV_SYN,SYN_REPORT,0);
+        assert_eq!(decoder.contacts,vec![ContactPoint{id:77,x:0,y:599},ContactPoint{id:88,x:1023,y:0}]);
+        // A quick release in the same host poll is a separate frame, not lost.
+        event(&mut decoder,EV_ABS,ABS_MT_TRACKING_ID,-1);event(&mut decoder,EV_SYN,SYN_REPORT,0);
+        assert_eq!(decoder.contact_frames.len(),2);assert_eq!(decoder.contact_frames[0].len(),2);assert_eq!(decoder.contact_frames[1].len(),1);
+        decoder.set_rotation(Rotation::R270);event(&mut decoder,EV_SYN,SYN_REPORT,0);
+        assert!(decoder.contacts.is_empty()); // Held fingers never survive a rotation as new inputs.
+        event(&mut decoder,EV_ABS,ABS_MT_SLOT,0);event(&mut decoder,EV_ABS,ABS_MT_TRACKING_ID,-1);event(&mut decoder,EV_SYN,SYN_REPORT,0);
+        event(&mut decoder,EV_ABS,ABS_MT_TRACKING_ID,99);event(&mut decoder,EV_SYN,SYN_REPORT,0);
+        assert_eq!(decoder.contacts,vec![ContactPoint{id:99,x:1023,y:0}]);
+        event(&mut decoder,EV_SYN,SYN_DROPPED,0);assert!(decoder.contacts.is_empty());
+        assert!(decoder.contact_frames.last().unwrap().is_empty());
     }
 }

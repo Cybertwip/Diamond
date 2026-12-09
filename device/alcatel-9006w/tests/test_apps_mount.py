@@ -317,7 +317,7 @@ os.execv(command[0], command)
         (self.image / "opt/mixos/bin/alias").symlink_to("dashboard")
         result = self.run_helper()
         self.assert_failed_after_readonly_mount(result)
-        self.assertIn("link or special file", result.stdout)
+        self.assertIn("unsupported link", result.stdout)
 
     def test_hardlink_and_fifo_apps_are_rejected(self):
         for kind in ("hardlink", "fifo"):

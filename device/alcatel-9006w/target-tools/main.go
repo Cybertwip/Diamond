@@ -16,12 +16,18 @@ import (
 )
 
 const usage = `Usage: mixos-target status
+       mixos-target poweroff
+       mixos-target reboot
        mixos-target edl
        mixos-target reboot-edl
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
             information from procfs/sysfs. No device nodes are opened.
+poweroff    Stop Diamond services, sync filesystems, and request POWER_OFF.
+            The kernel prepares PM8916 for shutdown before releasing PS_HOLD.
+reboot      Stop Diamond services, sync filesystems, and request a normal restart.
+            Neither command requests EDL or writes a download-mode marker.
 edl         Sync filesystems and request the kernel's "edl" restart command.
             Requires ARM32 Linux, root, and a confirmed MSM8916 identity
             from the device tree or legacy SoC ID plus CPU hardware name.
@@ -38,6 +44,7 @@ type dependencies struct {
 	identity        func() (uid, euid int)
 	rebootSupported bool
 	reboot          func() error
+	shutdown        func(string) error
 	readBlock       bootlogOpen
 }
 
@@ -66,6 +73,48 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	switch args[0] {
 	case "status":
 		return printStatus(output, deps.files)
+	case "services-start", "services-stop":
+		if !deps.rebootSupported {
+			return fmt.Errorf("device services require an ARM32 Linux target build")
+		}
+		uid, euid := deps.identity()
+		if uid != 0 || euid != 0 {
+			return fmt.Errorf("device services require root on the tablet")
+		}
+		if _, err := identifyMSM8916(deps.files); err != nil {
+			return err
+		}
+		if args[0] == "services-stop" {
+			return stopServices()
+		}
+		return startServices()
+	case "poweroff", "reboot":
+		if !deps.rebootSupported {
+			return fmt.Errorf("%s is available only in an ARM32 Linux target build; this binary is %s/%s", args[0], runtime.GOOS, runtime.GOARCH)
+		}
+		uid, euid := deps.identity()
+		if uid != 0 || euid != 0 {
+			return fmt.Errorf("%s requires root on the tablet (uid=%d, euid=%d)", args[0], uid, euid)
+		}
+		evidence, err := identifyMSM8916(deps.files)
+		if err != nil {
+			return fmt.Errorf("%s refused: %w", args[0], err)
+		}
+		if args[0] == "poweroff" {
+			if _, err := identifyPoweroffHandler(deps.files); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintf(output, "MSM8916 identity: %s\nStopping Diamond services and requesting %s.\n", evidence, args[0]); err != nil {
+			return err
+		}
+		if deps.shutdown == nil {
+			return fmt.Errorf("%s handler is unavailable", args[0])
+		}
+		if err := deps.shutdown(args[0]); err != nil {
+			return fmt.Errorf("%s request failed: %w", args[0], err)
+		}
+		return nil
 	case "edl", "reboot-edl":
 		if !deps.rebootSupported {
 			return fmt.Errorf("edl is available only in an ARM32 Linux target build; this binary is %s/%s", runtime.GOOS, runtime.GOARCH)
@@ -101,7 +150,8 @@ func main() {
 			return os.Getuid(), os.Geteuid()
 		},
 		rebootSupported: targetCanReboot,
-		reboot:          rebootEDL,
+		reboot:          quiescedEDL,
+		shutdown:        shutdownTarget,
 		readBlock:       openBootlogBlock,
 	})
 	if err != nil {

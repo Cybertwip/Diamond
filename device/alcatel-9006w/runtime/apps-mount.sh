@@ -269,7 +269,7 @@ verify_release() {
         {
             digest = substr($0, 1, 64); separator = substr($0, 65, 2); path = substr($0, 67)
             metadata = (path == "etc/diamond-apps-release" || path == "etc/diamond-apps-board" ||
-                        path == "etc/diamond-apps-kernel")
+                        path == "etc/diamond-apps-kernel" || path == "etc/diamond-apps.links")
             if (length(digest) != 64 || digest ~ /[^0-9a-f]/ || separator != "  " ||
                 (!metadata && path !~ /^opt\/mixos\//) || path ~ /[^ -~]/ || index(path, "\\")) exit 1
             count = split(path, components, "/")
@@ -286,10 +286,75 @@ verify_release() {
     fi
     if ! (
         cd "$MOUNTPOINT" || exit 1
-        "$BUSYBOX" find opt/mixos ! -type d ! -type f -print >"$work/links" || exit 1
+        "$BUSYBOX" find opt/mixos ! -type d ! -type f ! -type l -print >"$work/links" || exit 1
         "$BUSYBOX" find opt/mixos -type f -links +1 -print >>"$work/links" || exit 1
     ) || [ -s "$work/links" ]; then
-        fail 'Apps tree contains a link or special file.'
+        fail 'Apps tree contains a hard link or special file.'
+        return 1
+    fi
+    # Debian ELF/library layouts need internal symlinks. Their complete link
+    # inventory is hash-pinned by the regular-file manifest. Only relative,
+    # resolvable links confined to the private runtime root are admitted.
+    links_manifest="$MOUNTPOINT/etc/diamond-apps.links"
+    : >"$work/expected-links"
+    if [ -e "$links_manifest" ] || [ -L "$links_manifest" ]; then
+        if [ ! -f "$links_manifest" ] || [ -L "$links_manifest" ] ||
+           [ "$("$BUSYBOX" stat -c %h "$links_manifest")" != 1 ]; then
+            fail 'Apps link inventory is not a regular independent file.'
+            return 1
+        fi
+        links_size=$("$BUSYBOX" stat -c %s "$links_manifest") || return 1
+        if [ "$links_size" -gt 4194304 ]; then
+            fail 'Apps link inventory is too large.'
+            return 1
+        fi
+        links_hash=$("$BUSYBOX" sha256sum "$links_manifest") || return 1
+        expected_links_hash=$("$BUSYBOX" awk '
+            substr($0,67) == "etc/diamond-apps.links" { print substr($0,1,64); n++ }
+            END { if (n != 1) exit 1 }
+        ' "$manifest") || return 1
+        if [ "${links_hash%% *}" != "$expected_links_hash" ]; then
+            fail 'Apps link inventory hash is not the boot-pinned inventory.'
+            return 1
+        fi
+        if ! "$BUSYBOX" awk -F '\t' '
+            {
+                if (NF != 2 || $1 !~ /^opt\/mixos\/runtime\// || $2 == "" ||
+                    $1 ~ /[^ -~]/ || $2 ~ /[^ -~]/ || index($1,"\\") ||
+                    index($2,"\\") || substr($2,1,1) == "/" || seen[$1]++) exit 1
+                n = split($1,c,"/")
+                for (i=1;i<=n;i++) if (c[i] == "" || c[i] == "." || c[i] == "..") exit 1
+                print $0
+            }
+        ' "$links_manifest" >"$work/expected-links"; then
+            fail 'Apps link inventory contains an unsupported path or target.'
+            return 1
+        fi
+    fi
+    runtime_root="$MOUNTPOINT/opt/mixos/runtime"
+    if ! (
+        cd "$MOUNTPOINT" || exit 1
+        "$BUSYBOX" find opt/mixos -type l -exec "$BUSYBOX" sh -c '
+            invalid=$1; runtime=$2; busybox=$3; shift 3
+            for path do
+                case "$path" in opt/mixos/runtime/*) ;; *) printf bad >"$invalid"; continue ;; esac
+                case "$path" in *[!\ -~]*|*\\*) printf bad >"$invalid"; continue ;; esac
+                target=$("$busybox" readlink "$path") || { printf bad >"$invalid"; continue; }
+                case "$target" in ""|/*|*[!\ -~]*|*\\*) printf bad >"$invalid"; continue ;; esac
+                resolved=$("$busybox" readlink -f "$path") || { printf bad >"$invalid"; continue; }
+                case "$resolved" in "$runtime"/*) ;; *) printf bad >"$invalid"; continue ;; esac
+                [ -e "$resolved" ] || { printf bad >"$invalid"; continue; }
+                printf "%s\t%s\n" "$path" "$target"
+            done
+        ' apps-links "$work/invalid-link" "$runtime_root" "$BUSYBOX" '{}' + >"$work/actual-links"
+    ) || [ -e "$work/invalid-link" ]; then
+        fail 'Apps tree contains an escaping, dangling or unsupported link.'
+        return 1
+    fi
+    "$BUSYBOX" sort "$work/expected-links" >"$work/expected-links.sorted" || return 1
+    "$BUSYBOX" sort "$work/actual-links" >"$work/actual-links.sorted" || return 1
+    if ! "$BUSYBOX" cmp -s "$work/expected-links.sorted" "$work/actual-links.sorted"; then
+        fail 'Apps links differ from the exact boot-pinned link inventory.'
         return 1
     fi
     # Validate path arguments before converting to lines. In particular, a
@@ -308,6 +373,9 @@ verify_release() {
         return 1
     fi
     printf '%s\n' etc/diamond-apps-release etc/diamond-apps-board etc/diamond-apps-kernel >>"$work/actual"
+    if [ -f "$links_manifest" ]; then
+        printf '%s\n' etc/diamond-apps.links >>"$work/actual"
+    fi
     "$BUSYBOX" sort "$work/expected" >"$work/expected.sorted" || return 1
     "$BUSYBOX" sort "$work/actual" >"$work/actual.sorted" || return 1
     if ! "$BUSYBOX" cmp -s "$work/expected.sorted" "$work/actual.sorted"; then

@@ -1,4 +1,4 @@
-# Alcatel OneTouch Pixi 7 4G / 9006W: r20 dashboard, USB and recovery
+# Alcatel OneTouch Pixi 7 4G / 9006W: r21 runtime and hardware integration
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
@@ -6,39 +6,25 @@ DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is the Alcatel
 OneTouch Pixi 7 4G, model 9006W, with Qualcomm MSM8916 (observed SoC ID 206).
 
-## r20: userspace framebuffer interface and USB controller cable state
+## r21: full runtime and power menu
 
-The r19 hardware capture confirms DRM initialization, the HX8279A panel and
-kernel framebuffer console, persistent logs and verified apps activation. The
-user reports display output. Diamond's saved log nevertheless repeats
-`no fb0 device node`, and no first-frame marker appears. The embedded config
-has `CONFIG_FB_DEVICE` unset, so the in-kernel console works without the
-userspace framebuffer character interface that Diamond needs.
+The r20 display, Diamond first frame and USB shell are confirmed by the user's
+working tablet log. r21 adds actual Firefox ESR, openxcloud, FFplay and native
+ARMhf launching, plus Phone/Wi-Fi interfaces backed by ModemManager and
+wpa_supplicant. Swipe the band, tap an app, and use its title-bar Back control.
+Only 90/270-degree landscape views are used. A 1.2-second power-key hold opens
+the same menu as the Power button; release the key and choose Power off.
 
-r20 explicitly enables `CONFIG_FB_DEVICE=y`, validates the resolved config and
-requires the compiled `fb_chrdev.o` / `fbsysfs.o` functions `fb_register_chrdev`
-and `fb_device_create` in the linked kernel. The Alcatel dashboard takes the
-foreground VT into graphics mode before framebuffer unblanking. It restores
-the earlier text mode on ordinary exits and returned errors; aborts, fatal
-signals and power loss do not have that guarantee. A missing/unsupported VT
-on the known stock kernel is accepted. J36's rendering path is unchanged.
+Power off stops owned apps/services, syncs/unmounts private data and asks the
+kernel for POWER_OFF. The board driver verifies the PM8916 PS_HOLD shutdown
+type before the SoC releases PS_HOLD. It does not issue a normal restart or
+EDL request. The OEM emergency long-hold reset configuration is retained.
 
-The r19 USB snapshots show `configfs.UDC=ci_hdrc.0` and VBUS present, but the
-UDC remains `not attached`. The controller now receives the same
-`extcon = <&pm8916_usbin>` property already present on the PHY. The compiled DT
-checks that both use the observed PM8916 provider. Host enumeration is still
-a hardware test. The saved binding snapshot now includes `fb0.dev` and
-`fb0.node` so a future capture can distinguish kernel registration from
-runtime node creation.
-
-Expected r20 startup is kernel text followed by Diamond once its runtime
-succeeds. r20 has not yet been tested on the tablet. Follow the numbered
-[current guide](../../ALCATEL_EMMC_LOGS.md), using the cumulative
-`Diamond_Dual_Board_r20.zip`, and collect the saved evidence after about two
-minutes if either the dashboard or USB fails. The
-[r19 evidence report](mainline/r19-hardware-log-analysis.json) records the
-actual observations; [VALIDATION.md](../../VALIDATION.md) records the checks
-performed on the update.
+The full apps runtime, capture-bound firmware loading, persistent data policy,
+media routing and honest hardware limitations are documented in
+[ALCATEL_RUNTIME_R21.md](../../ALCATEL_RUNTIME_R21.md). Use the four steps in
+[QUICK_START_R21.md](../../QUICK_START_R21.md), and flash both newly built
+images. The existing shared source/Multipass build pipeline is retained.
 
 ## Retained r19 display handoff and startup snapshots
 
@@ -312,7 +298,7 @@ the same five primary filenames, with the necessary loader added for this board:
 | File | Purpose |
 | --- | --- |
 | `boot.img` | Source-built kernel, new QCDT, USB shell and embedded fallback Diamond dashboard. |
-| `mixos-apps.img` | Compact ext4 filesystem with the compiled Alcatel dashboard, target helper and static BusyBox utilities. |
+| `mixos-apps.img` | Compact read-only ext4 filesystem with the dashboard, helper, BusyBox, complete ARMhf application runtime and system services. |
 | `firmware-version.txt` | Board and compiled kernel release identification. |
 | `release.json` | Portable release identity, image hashes, captured boot/system bounds, programmer identity and GPT binding. |
 | `SHA256SUMS` | Checksums for the complete portable package. |
@@ -349,15 +335,16 @@ At boot, the mount helper finds a unique non-removable eMMC partition named
 that node's filesystem UUID. It mounts ext4 at `/run/mixos-apps` with
 `ro,noload,nodev,nosuid`, verifies the release metadata and every listed apps
 file, then binds the verified `/opt/mixos` tree read-only over the embedded UI.
-It rejects links, special files, missing/extra files and existing conflicting
-mounts. It neither repairs nor formats a filesystem.
+It rejects special files, missing/extra files and existing conflicting mounts.
+The private ARMhf runtime may contain only explicitly inventoried relative
+symlinks whose resolved targets remain inside that runtime. It neither repairs nor formats a filesystem.
 
 The USB console starts before this check. Missing, old or damaged apps leave
 the embedded ramdisk dashboard and `/sbin/mixos-target` available; details are
 logged to `/run/diagnostics/apps.log`. Apps discovery waits at most five seconds
 for the measured device. Hash checking follows discovery while USB remains
-independent. This apps image contains the implemented Alcatel programs, without
-the J36 browser, media or game ports.
+independent. The r21 apps image contains the actual ARMhf browser, Xbox/media
+runtime and native Phone/Wi-Fi application payloads.
 
 ## Flash with the unified tool
 
@@ -407,22 +394,18 @@ requires the exact registered ABI before issuing the syscall. The observed
 stock `3.10.49-gae251e7` path remains the narrow legacy exception. Readiness
 proves registration and software dependencies, not a physical EDL roundtrip.
 
-The latest r19 capture confirms kernel, init, eMMC, display initialization and
-verified apps activation. It still reports
-`SCM EDLOAD call is unavailable; EDL stays disabled`, so mainline's EDL readiness
-ABI remains unavailable on this tested firmware. Use the working stock-kernel
-recovery shell or hardware EDL method. Secondary-CPU setup also fails early;
-r20 leaves these SCM/SMP paths unchanged. The new framebuffer and USB changes
-still require a tablet test. Charging and BMS drivers compile,
-but their DT nodes stay disabled pending battery/policy work.
-Goodix VDDIO is unspecified in the captured vendor description. These are
-concrete first-boot limits, not successful hardware claims.
+The working r20 log confirms display, Diamond, USB, init, eMMC and apps
+activation, but still reports unavailable SCM EDL and failed secondary-CPU
+startup. r21 retains those known boot constraints. Use the working hardware
+EDL route, or the separate stock-kernel recovery shell for software EDL.
 
-The Alcatel runtime provides Diamond navigation, display/touch handling,
-brightness, RAM settings, orientation, device status and an EDL action. It does
-not include a complete radio manager, operational calls/SMS/data, Wi-Fi/audio
-services, or the J36 browser/media/game ports. See [mainline/README.md](mainline/README.md)
-and [TELEPHONY.md](TELEPHONY.md).
+New Wi-Fi, modem, audio and PMIC integrations need a tablet test. WCNSS uses
+only firmware/calibration found on this same tablet's protected OEM partitions.
+The Phone app performs real call/SMS/SIM operations only when ModemManager
+exposes the relevant capability; a two-way modem voice-audio route is not yet
+configured. The PMIC monitor reports measured voltage, presence, charging
+state and battery-ID resistance. Battery percentage and new charging limits
+are not guessed. See [TELEPHONY.md](TELEPHONY.md) for this distinction.
 
 Use the matching package and the numbered commands in
 [BUILD_BOTH.md](../../BUILD_BOTH.md). Keep the original stock backups and the

@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Package and launch contracts without opening USB, fbdev, or a block device."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BOARD = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("tested_application_runtime", BOARD / "application_runtime.py")
+runtime = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runtime)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_apps_mount
+
+
+class RuntimeLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="diamond-runtime-")
+        self.root = Path(self.temp.name) / "root"
+        (self.root / "usr/lib").mkdir(parents=True)
+        (self.root / "usr/lib/real.so").write_bytes(b"fixture library content")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_absolute_distribution_links_become_internal_relative_links(self):
+        link = self.root / "usr/lib/libtest.so"
+        link.symlink_to("/usr/lib/real.so")
+        runtime.normalize_links(self.root)
+        self.assertEqual(os.readlink(link), "real.so")
+        self.assertEqual(link.read_bytes(), b"fixture library content")
+
+    def test_host_escaping_link_is_rejected(self):
+        external = self.root.parent / "external"
+        external.write_text("outside runtime")
+        (self.root / "usr/lib/link").symlink_to("../../../external")
+        with self.assertRaisesRegex(ValueError, "escapes"):
+            runtime.normalize_links(self.root)
+
+    def test_identity_changes_when_only_a_symlink_target_changes(self):
+        (self.root / "usr/lib/another.so").write_bytes(b"fixture library content")
+        link = self.root / "usr/lib/link"
+        link.symlink_to("real.so")
+        _, before = runtime.runtime_inventory(self.root)
+        link.unlink()
+        link.symlink_to("another.so")
+        _, after = runtime.runtime_inventory(self.root)
+        self.assertNotEqual(before, after)
+
+    def test_runtime_identity_rejects_nonascii_paths_before_image_creation(self):
+        (self.root / "usr/lib/nonascii-é.so").write_bytes(b"fixture")
+        with self.assertRaisesRegex(ValueError, "Unsupported runtime pathname"):
+            runtime.runtime_inventory(self.root)
+
+    def test_ca_filename_conversion_preserves_certificate_and_references(self):
+        root = self.root
+        for directory in ("usr/share/ca-certificates/vendor", "etc/ssl/certs", "opt/mixos"):
+            (root / directory).mkdir(parents=True, exist_ok=True)
+        certificate = root / "usr/share/ca-certificates/vendor/cert-é.crt"
+        data = b"-----BEGIN CERTIFICATE-----\nfixture bytes\n-----END CERTIFICATE-----\n"
+        certificate.write_bytes(data)
+        reference = root / "etc/ssl/certs/fixture.pem"
+        reference.symlink_to(os.path.relpath(certificate, reference.parent))
+        config = root / "etc/ca-certificates.conf"
+        config.write_text("# policy preserved\n!vendor/cert-é.crt\n")
+        runtime.prepare_certificate_bundle(root)
+        replacements = list((root / "usr/share/ca-certificates/vendor").glob("diamond-ca-*.crt"))
+        self.assertEqual(len(replacements), 1)
+        self.assertEqual(replacements[0].read_bytes(), data)
+        self.assertEqual(reference.read_bytes(), data)
+        self.assertFalse(certificate.exists())
+        self.assertEqual(config.read_text(), "# policy preserved\n!vendor/" + replacements[0].name + "\n")
+        self.assertEqual((root / "etc/ssl/certs/ca-certificates.crt").read_bytes(), data)
+        runtime.prepare_certificate_bundle(root)
+        self.assertEqual((root / "etc/ssl/certs/ca-certificates.crt").read_bytes(), data)
+        self.assertEqual(reference.read_bytes(), data)
+        runtime.runtime_inventory(root)
+
+
+class ArchiveKeyringTests(unittest.TestCase):
+    def test_scoped_public_keyring_matches_recorded_package_provenance(self):
+        keyring, receipt = runtime.archive_keyring()
+        self.assertEqual(runtime.sha256(keyring), receipt["keyring_sha256"])
+        self.assertEqual(receipt["package"], "debian-archive-keyring")
+        self.assertTrue(receipt["package_url"].startswith("https://deb.debian.org/debian/pool/"))
+        self.assertTrue(receipt["public_key_fingerprints"])
+
+    def test_changed_keyring_is_rejected_before_apt_runs(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / "keys").mkdir()
+            (folder / "keys/debian-archive-keyring.gpg").write_bytes(b"changed trust anchor")
+            with patch.object(runtime, "HERE", folder):
+                with self.assertRaisesRegex(RuntimeError, "missing or changed"):
+                    runtime.archive_keyring()
+
+
+class RuntimeMountLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = test_apps_mount.AppsMountTests()
+        self.fixture.setUp()
+        self.root = self.fixture.image
+        (self.root / "opt/mixos/runtime/usr/lib").mkdir(parents=True)
+        (self.root / "opt/mixos/runtime/usr/lib/real.so").write_text("real fixture library\n")
+        self.link = self.root / "opt/mixos/runtime/usr/lib/alias.so"
+        self.link.symlink_to("real.so")
+
+    def tearDown(self):
+        self.fixture.tearDown()
+
+    def pin(self):
+        (self.root / "etc/diamond-apps.links").write_text(
+            f"{self.link.relative_to(self.root)}\t{os.readlink(self.link)}\n")
+        # A symlink's content is never itself a regular-file manifest entry.
+        manifest = self.root / "etc/diamond-apps.sha256"
+        import hashlib
+        text = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.root)}\n"
+                       for p in sorted(self.root.rglob("*")) if p.is_file() and not p.is_symlink() and p != manifest)
+        self.fixture.rebuild_manifest(text)
+
+    def test_exact_internal_link_inventory_is_accepted(self):
+        self.pin()
+        result = self.fixture.run_helper()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unlisted_link_is_rejected(self):
+        self.pin()
+        (self.link.parent / "extra.so").symlink_to("real.so")
+        result = self.fixture.run_helper()
+        self.fixture.assert_failed_after_readonly_mount(result)
+        self.assertIn("exact boot-pinned link inventory", result.stdout)
+
+    def test_changed_link_inventory_is_rejected_before_binding(self):
+        self.pin()
+        (self.root / "etc/diamond-apps.links").write_text("")
+        result = self.fixture.run_helper()
+        self.fixture.assert_failed_after_readonly_mount(result)
+        self.assertIn("link inventory hash", result.stdout)
+
+    def test_pinned_link_cannot_leave_private_runtime(self):
+        self.link.unlink()
+        self.link.symlink_to("../../../bin/dashboard")
+        self.pin()
+        result = self.fixture.run_helper()
+        self.fixture.assert_failed_after_readonly_mount(result)
+        self.assertIn("unsupported link", result.stdout)
+
+
+class SupervisorPlanTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory(prefix="diamond-supervisor-test-")
+        cls.binary = Path(cls.temporary.name) / "supervisor"
+        compiler = shutil.which("gcc")
+        if not compiler:
+            raise unittest.SkipTest("Host gcc is needed for command contract checks")
+        subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
+                        str(BOARD / "runtime/app-supervisor.c"), "-o", str(cls.binary)], check=True)
+        harness = Path(cls.temporary.name) / "storage.c"
+        harness.write_text('#define main supervisor_main\n#include ' + json.dumps(str(BOARD / "runtime/app-supervisor.c")) +
+                           '\n#undef main\nint main(int argc, char **argv) { return argc == 2 && storage_ready(argv[1], geteuid()) ? 0 : 1; }\n')
+        cls.storage = Path(cls.temporary.name) / "storage"
+        subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
+                        str(harness), "-o", str(cls.storage)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def command(self, *arguments):
+        return subprocess.run([str(self.binary), "--plan", *arguments], text=True, capture_output=True)
+
+    def test_external_apps_and_native_service_clients_have_distinct_uids(self):
+        for name, uid in (("browser", 65534), ("xbox", 65534), ("phone", 1000), ("network", 1000)):
+            result = self.command("launch", name, "--width", "1024", "--height", "522")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"uid={uid}", result.stdout)
+
+    def test_unknown_app_and_nonlandscape_dimensions_are_rejected(self):
+        for args in (("launch", "sh", "--width", "1024", "--height", "522"),
+                     ("launch", "browser", "--width", "522", "--height", "1024"),
+                     ("launch", "browser", "--width", "1024", "--height", "0"),
+                     ("launch", "browser", "--width", "1024", "--width", "1024", "--height", "522")):
+            self.assertNotEqual(self.command(*args).returncode, 0)
+
+    def test_media_games_require_selected_file_but_browser_cannot_take_executable(self):
+        for name in ("media", "games"):
+            self.assertNotEqual(self.command("launch", name, "--width", "1024", "--height", "522").returncode, 0)
+            self.assertEqual(self.command("launch", name, "/storage/Device/selected", "--width", "1024", "--height", "522").returncode, 0)
+        self.assertNotEqual(self.command("launch", "browser", "/bin/sh", "--width", "1024", "--height", "522").returncode, 0)
+
+    def test_service_whitelist_cannot_become_an_arbitrary_python_runner(self):
+        self.assertEqual(self.command("service", "diamond-services").returncode, 0)
+        self.assertNotEqual(self.command("service", "python3", "-c", "pass").returncode, 0)
+        self.assertNotEqual(self.command("service", "diamond-services", "--other").returncode, 0)
+
+    def test_audio_watcher_and_controls_keep_fixed_argument_contract(self):
+        for action in ("start", "watch", "up", "down", "mute", "status"):
+            self.assertEqual(self.command("service", "diamond-audio", action).returncode, 0)
+        for args in ((), ("--help",), ("watch", "extra"), ("-c", "pass")):
+            self.assertNotEqual(self.command("service", "diamond-audio", *args).returncode, 0)
+
+    def test_foreground_launch_requires_committed_regular_storage_marker(self):
+        marker = Path(self.temporary.name) / "storage-kind"
+        def check(value):
+            marker.write_bytes(value)
+            marker.chmod(0o644)
+            return subprocess.run([str(self.storage), str(marker)]).returncode
+        for value in (b"ram\n", b"emmc\n"):
+            self.assertEqual(check(value), 0)
+        for value in (b"unavailable\n", b"", b"ram", b"emmc\nother\n"):
+            self.assertNotEqual(check(value), 0)
+        check(b"ram\n")
+        marker.chmod(0o666)
+        self.assertNotEqual(subprocess.run([str(self.storage), str(marker)]).returncode, 0)
+        marker.unlink()
+        self.assertNotEqual(subprocess.run([str(self.storage), str(marker)]).returncode, 0)
+        target = marker.with_suffix(".target")
+        target.write_bytes(b"ram\n")
+        marker.symlink_to(target)
+        self.assertNotEqual(subprocess.run([str(self.storage), str(marker)]).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

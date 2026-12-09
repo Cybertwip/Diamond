@@ -114,7 +114,9 @@ class ManagedOverlay(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         for name in ("drivers/gpu/drm/panel/Kconfig", "drivers/gpu/drm/panel/Makefile", "arch/arm/boot/dts/qcom/Makefile",
-                     "fs/pstore/Kconfig", "fs/pstore/Makefile"):
+                     "fs/pstore/Kconfig", "fs/pstore/Makefile",
+                     "drivers/power/supply/Kconfig", "drivers/power/supply/Makefile",
+                     "drivers/power/reset/Kconfig", "drivers/power/reset/Makefile"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# upstream content\n")

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Exercise real mixer policy with an injected ALSA transcript, no hardware."""
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("diamond_audio", Path(__file__).parent / "applications/audio.py")
+audio = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(audio)
+
+
+class Mixer:
+    def __init__(self):
+        self.controls = {name: ["INTEGER", 60] for name in audio.DIGITAL}
+        self.controls.update({name: ["BOOLEAN", "off"] for name in audio.MUTE})
+        self.writes = []
+        self.fail = None
+        self.maximum = 124
+
+    def __call__(self, index, op, name, value=None):
+        if index != 0 or name not in self.controls:
+            raise RuntimeError("unavailable: " + name)
+        kind, old = self.controls[name]
+        if op == "cset":
+            if name == self.fail:
+                self.fail = None
+                raise RuntimeError("injected I/O failure")
+            self.writes.append((name, value))
+            self.controls[name][1] = value
+        bounds = f",min=0,max={self.maximum},step=0" if kind == "INTEGER" else ""
+        return f"numid=1,iface=MIXER,name='{name}'\n  ; type={kind},access=rw---R--,values=1{bounds}\n  : values={self.controls[name][1]}\n"
+
+
+class AudioPolicyTests(unittest.TestCase):
+    def test_gain_never_exceeds_verified_zero_db(self):
+        mixer = Mixer()
+        with patch.object(audio, "mixer", mixer):
+            audio.set_gain(0, 84, False)
+            for value in (85, -1, True):
+                with self.assertRaises(RuntimeError):
+                    audio.set_gain(0, value, False)
+        self.assertEqual([v for n, v in mixer.writes if n in audio.DIGITAL], [84, 84, 84])
+
+    def test_changed_driver_bounds_cause_no_writes(self):
+        mixer = Mixer()
+        mixer.maximum = 127
+        with patch.object(audio, "mixer", mixer), self.assertRaises(RuntimeError):
+            audio.set_gain(0, 60, False)
+        self.assertEqual(mixer.writes, [])
+
+    def test_missing_mute_control_does_not_partially_set_volume(self):
+        mixer = Mixer()
+        del mixer.controls[audio.MUTE[-1]]
+        with patch.object(audio, "mixer", mixer), self.assertRaises(RuntimeError):
+            audio.set_gain(0, 80, False)
+        self.assertEqual(mixer.writes, [])
+
+    def test_gain_io_error_restores_previous_controls(self):
+        mixer = Mixer()
+        mixer.fail = audio.MUTE[1]
+        before = {k: list(v) for k, v in mixer.controls.items()}
+        with patch.object(audio, "mixer", mixer), self.assertRaises(RuntimeError):
+            audio.set_gain(0, 76, True)
+        self.assertEqual(mixer.controls, before)
+
+    def test_real_dapm_names_select_speaker_and_headphones(self):
+        mixer = Mixer()
+        for name in ("RX1 MIX1 INP1", "RX2 MIX1 INP1", "RX3 MIX1 INP1", "RDAC2 MUX"):
+            mixer.controls[name] = ["ENUMERATED", "ZERO"]
+        for name in ("PRI_MI2S_RX Audio Mixer MultiMedia1", "HPHL", "HPHR", "SPK DAC Switch"):
+            mixer.controls[name] = ["BOOLEAN", "off"]
+        with patch.object(audio, "mixer", mixer):
+            audio.route(0, False)
+            self.assertEqual(mixer.controls["SPK DAC Switch"][1], "on")
+            self.assertEqual(mixer.controls["HPHL"][1], "off")
+            audio.route(0, True)
+        self.assertEqual(mixer.controls["SPK DAC Switch"][1], "off")
+        self.assertEqual(mixer.controls["HPHL"][1], "on")
+        self.assertEqual(mixer.controls["HPHR"][1], "on")
+
+    def test_media_snapshot_does_not_claim_voice_route(self):
+        with patch.object(audio, "mixer", Mixer()):
+            self.assertFalse(audio.snapshot(0)["voice_route_configured"])
+
+    def test_settings_validate_bounds_and_preserve_private_file(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(audio, "STATE", Path(d)/"audio.json"):
+            audio.save({"level": 80, "muted": True})
+            self.assertEqual(audio.settings(), {"level": 80, "muted": True})
+            self.assertEqual(audio.STATE.stat().st_mode & 0o777, 0o600)
+            audio.STATE.write_text('{"level":124,"muted":false}')
+            self.assertEqual(audio.settings()["level"], audio.INITIAL)
+
+    def test_mixer_lock_is_root_private_and_refuses_symlink(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(audio, "RUN", Path(d)):
+            with audio.locked_control():
+                self.assertEqual((Path(d)/"control.lock").stat().st_mode & 0o777, 0o600)
+            (Path(d)/"control.lock").unlink()
+            (Path(d)/"control.lock").symlink_to(Path(d)/"unrelated")
+            with self.assertRaises(OSError), audio.locked_control():
+                pass
+            self.assertFalse((Path(d)/"unrelated").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
