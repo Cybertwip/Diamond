@@ -1,0 +1,156 @@
+Add the J36-only, readback-checked volatile BOOT_MISC BROM restart request.
+
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -28,12 +28,15 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/reboot.h>
++#include <linux/kobject.h>
++#include <linux/sysfs.h>
+ #include <linux/reset-controller.h>
+ #include <linux/types.h>
+ #include <linux/watchdog.h>
+ #include <linux/interrupt.h>
+ 
+ #include "j36_boot_intent.h"
++#include "j36_brom.h"
+ 
+ #define WDT_MAX_TIMEOUT		31
+ #define WDT_MIN_TIMEOUT		2
+@@ -85,6 +88,9 @@
+ 	bool has_swsysrst_en;
+ 	struct notifier_block mt6592_reboot_nb;
+ 	bool restart_requested;
++	void __iomem *mt6592_boot_misc;
++	struct kobject *mt6592_brom_kobj;
++	bool mt6592_brom_ready;
+ };
+ 
+ struct mtk_wdt_data {
+@@ -246,6 +252,77 @@
+ 	return NOTIFY_DONE;
+ }
+ 
++static unsigned int mt6592_brom_read(void *context, unsigned int offset)
++{
++	return readl((void __iomem *)context + offset);
++}
++
++static void mt6592_brom_write(void *context, unsigned int offset,
++			      unsigned int value)
++{
++	writel(value, (void __iomem *)context + offset);
++}
++
++static void mt6592_brom_barrier(void *context)
++{
++	(void)context;
++	mb();
++}
++
++static ssize_t ready_show(struct kobject *kobj, struct kobj_attribute *attr,
++			  char *buf)
++{
++	(void)kobj;
++	(void)attr;
++	return sysfs_emit(buf, J36_BROM_READY_ABI);
++}
++static struct kobj_attribute mt6592_brom_ready_attr = __ATTR_RO(ready);
++
++static void mt6592_brom_release(void *data)
++{
++	struct mtk_wdt_dev *wdt = data;
++
++	wdt->mt6592_brom_ready = false;
++	kobject_put(wdt->mt6592_brom_kobj);
++}
++
++static int mt6592_brom_setup(struct platform_device *pdev,
++			    struct mtk_wdt_dev *wdt)
++{
++	struct device *dev = &pdev->dev;
++	struct resource *resource;
++	int ret;
++
++	/* This reset recipe is for the captured J36/MT6592 only. Merely using
++	 * a generic MediaTek watchdog must not publish the readiness ABI. */
++	if (!of_machine_is_compatible("j36,j36-ultra") ||
++	    !of_device_is_compatible(dev->of_node, "mediatek,mt6592-wdt") ||
++	    !of_property_read_bool(dev->of_node, "j36,bootrom-restart"))
++		return 0;
++	resource = platform_get_resource_byname(pdev, IORESOURCE_MEM, "boot-misc");
++	if (!resource || resource->start != J36_BOOT_MISC_BASE ||
++	    resource_size(resource) != J36_BOOT_MISC_SIZE)
++		return -EINVAL;
++	wdt->mt6592_boot_misc = devm_ioremap_resource(dev, resource);
++	if (IS_ERR(wdt->mt6592_boot_misc))
++		return PTR_ERR(wdt->mt6592_boot_misc);
++	wdt->mt6592_brom_kobj = kobject_create_and_add("j36_brom", kernel_kobj);
++	if (!wdt->mt6592_brom_kobj)
++		return -ENOMEM;
++	ret = sysfs_create_file(wdt->mt6592_brom_kobj,
++			       &mt6592_brom_ready_attr.attr);
++	if (ret) {
++		kobject_put(wdt->mt6592_brom_kobj);
++		return ret;
++	}
++	ret = devm_add_action_or_reset(dev, mt6592_brom_release, wdt);
++	if (ret)
++		return ret;
++	wdt->mt6592_brom_ready = true;
++	dev_info(dev, "J36 BROM restart handler ready (volatile BOOT_MISC)\n");
++	return 0;
++}
++
+ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
+ 			   unsigned long action, void *data)
+ {
+@@ -263,11 +340,34 @@
+ 		 * reset. NONRST bit 1 carries a software boot past key release.
+ 		 */
+ 		u32 nonrst = readl(wdt_base + J36_WDT_NONRST);
++		bool brom = data && !strcmp(data, "brom");
++
++		if (brom) {
++			const struct j36_brom_io io = {
++				.context = mtk_wdt->mt6592_boot_misc,
++				.read = mt6592_brom_read,
++				.write = mt6592_brom_write,
++				.sync_io = mt6592_brom_barrier,
++			};
++			int result;
++
++			if (!mtk_wdt->mt6592_brom_ready)
++				return -EOPNOTSUPP;
++			result = j36_brom_arm(&io);
++			if (result) {
++				dev_emerg(wdt_dev->parent,
++					  "BROM latch rejected (%d); watchdog reset canceled\n",
++					  result);
++				return -EIO;
++			}
++		}
+ 
+ 		writel(WDT_RST_RELOAD, wdt_base + WDT_RST);
+ 		reg &= ~(WDT_MODE_EN | WDT_MODE_DUAL_EN | BIT(7));
+ 		reg |= WDT_MODE_EXRST_EN;
+-		if (data && !strcmp(data, "j36-charge-park"))
++		if (brom)
++			nonrst = j36_clear_restart(nonrst);
++		else if (data && !strcmp(data, "j36-charge-park"))
+ 			nonrst = j36_mark_charge_park(nonrst);
+ 		else if (READ_ONCE(mtk_wdt->restart_requested) || (data && !strcmp(data, "j36-power-key")))
+ 			nonrst = j36_mark_restart(nonrst);
+@@ -520,6 +620,11 @@
+ 		if (err)
+ 			return err;
+ 	}
++	/* Keep the established normal restart/charging behavior available if
++	 * this optional recovery resource is missing or cannot be mapped. */
++	err = mt6592_brom_setup(pdev, mtk_wdt);
++	if (err)
++		dev_warn(dev, "J36 BROM restart unavailable: %d\n", err);
+ 
+ 	return 0;
+ }

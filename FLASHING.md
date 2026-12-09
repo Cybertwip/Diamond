@@ -1,19 +1,14 @@
 # Flash Diamond with one command
 
-## Current update: r20 dashboard framebuffer access and USB cable state
+## Current update: r22 boot keys and splash
 
-The cumulative archive is `Diamond_Dual_Board_r20.zip`. Follow
-[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
-EDL collection and optional BusyBox recovery commands. Normal Alcatel builds are r20.
-
-The r19 capture now confirms working DRM/framebuffer initialization and
-verified apps activation; the user reports display output. It separately
-records Diamond failing to open a framebuffer device and USB remaining
-`not attached` despite gadget binding and VBUS. r20 enables the missing
-`CONFIG_FB_DEVICE` interface, adds Alcatel virtual-console ownership around
-dashboard rendering and connects the controller to the PM8916 VBUS extcon.
-Those changes remain hardware-untested. The build/flash workflow and the
-working J36 target are unchanged; see [VALIDATION.md](VALIDATION.md).
+Use [QUICK_START_R22.md](QUICK_START_R22.md) for the complete numbered update.
+Normal board builds retain the shared source pipeline and publish the new
+optional splash action alongside boot/apps. `flash BOARD splash` is separate:
+Alcatel uses its dedicated splash partition; J36 uses the source LK image after
+a live named PMT check. Both save the full original partition before writing.
+[BOOT_KEYS_R22.md](BOOT_KEYS_R22.md) and [SPLASH_R22.md](SPLASH_R22.md) describe
+hardware-test boundaries and the explicit install steps.
 
 The normal host tool is `flash`. Both `make j36-ultra` and
 `make alcatel-pixi7` build it for the host automatically, including Qualcomm USB

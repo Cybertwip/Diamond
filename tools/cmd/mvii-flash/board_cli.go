@@ -93,6 +93,7 @@ type boardFlashPlan struct {
 	release                                     boardRelease
 	selected                                    boardImageRecord
 	qualcomm                                    *qdl.Plan
+	backupBase                                  string
 }
 
 type boardServices struct {
@@ -112,8 +113,8 @@ func printBoardHelp(out io.Writer) {
 	fmt.Fprintln(out, `Diamond flash
 Usage:
   flash j36-ultra diamond [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash j36-ultra apps    [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash alcatel-pixi7 diamond|apps|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra apps|splash [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
 Images come from build/package/arm/<board>. Each write checks its package,
@@ -126,6 +127,10 @@ readback verification; otherwise power the device on manually after all writes.
 Both board profiles currently use ARM32 packages.
 Alcatel diagnostic uses the separate alcatel-pixi7-diagnostic package, writes
 only the BOOT image prefix and preserves its final 2 MiB of persistent logs.
+Splash is an explicit separate write with a complete original partition backup.
+Alcatel splash requires the inspected OEM aboot; it never writes aboot. J36 splash
+installs mixos-lk.img in UBOOT only after a live named PMT confirms its location.
+Reference scatter offsets alone cannot authorize a J36 splash write.
 On macOS, connect only one J36; its native USB path uses unique-device selection.`)
 }
 
@@ -201,15 +206,15 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 		}
 	} else {
 		if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; diagnostic is Alcatel-only")
+			return o, errors.New("usage: flash <board> diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; diagnostic is Alcatel-only")
 		}
 		o.board, o.action = canonicalBoard(positional[0]), positional[1]
 	}
 	if o.board != "j36-ultra" && o.board != "alcatel-pixi7" && !(o.action == "list" && o.board == "") {
 		return o, fmt.Errorf("unsupported board %q; use j36-ultra or alcatel-pixi7", o.board)
 	}
-	if o.action != "list" && o.action != "diamond" && o.action != "apps" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
-		return o, fmt.Errorf("unsupported action %q; use diamond, apps or Alcatel diagnostic", o.action)
+	if o.action != "list" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
+		return o, fmt.Errorf("unsupported action %q; use diamond, apps, splash or Alcatel diagnostic", o.action)
 	}
 	if runtime.GOOS == "darwin" && o.board == "j36-ultra" && o.device != "auto" {
 		return o, errors.New("J36 on macOS uses unique USB selection; connect only one J36 and omit --device")
@@ -337,6 +342,11 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	} else {
 		cfg := plan.mtkConfig(o.device)
 		cfg.mtkBoardContext = ctx
+		if o.action == "splash" {
+			cfg.mtkBeforeBoardWrite = func(client *mtkSerialClient, seq uint32) (uint32, error) {
+				return prepareJ36SplashWrite(ctx, plan, client, seq, out)
+			}
+		}
 		// The backend hashes the complete padded image and loads its payload
 		// before calling this connector. Never enumerate/pin a transient J36
 		// before those potentially slow operations have finished.
@@ -399,6 +409,8 @@ func (p *boardFlashPlan) mtkConfig(device string) config {
 	offset := j36UltraScatterBootImageOffset
 	if p.options.action == "apps" {
 		offset = j36AppsStart
+	} else if p.options.action == "splash" {
+		offset = j36UltraScatterLKOffset
 	}
 	return config{root: p.directory, target: "arm", image: p.image, backend: "mtk-serial", device: device,
 		rawOffset: fmt.Sprintf("0x%x", offset), rawLength: "minimal", mtkFeedPart: "user", mtkFeedPayload: p.payload,
@@ -578,7 +590,12 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &boardFlashPlan{options: o, root: root, directory: dir, files: map[string]string{}}
+	backupRoot := root
+	if backupRoot == "" {
+		backupRoot = filepath.Dir(dir)
+	}
+	p := &boardFlashPlan{options: o, root: root, directory: dir, files: map[string]string{},
+		backupBase: filepath.Join(backupRoot, "build", "backups", o.board)}
 	invHash, _, err := hashBoardFile(filepath.Join(dir, "SHA256SUMS"), boardMetadataLimit)
 	if err != nil {
 		return nil, err
@@ -618,6 +635,10 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	}
 	if o.action == "apps" {
 		if err := p.validateApps(); err != nil {
+			return nil, err
+		}
+	} else if o.action == "splash" {
+		if err := validateBoardSplash(p.image, p.bytes, o.board); err != nil {
 			return nil, err
 		}
 	} else if err := validateBoardBoot(p.image, p.bytes, o.board); err != nil {
@@ -674,6 +695,9 @@ func validateBoardRelease(r boardRelease, board string) error {
 		if err != nil || len(commit) != 20 || r.Kernel.URL == "" || r.Kernel.Branch == "" || r.Kernel.Version == "" {
 			return errors.New("release kernel provenance is incomplete")
 		}
+		if _, ok := r.Images["splash"]; ok {
+			actions = append(actions, "splash")
+		}
 	}
 	if len(r.Images) != len(actions) {
 		return errors.New("release must contain exactly the image records required by its role")
@@ -686,6 +710,11 @@ func validateBoardRelease(r boardRelease, board string) error {
 		name := "boot.img"
 		if action == "apps" {
 			name = "mixos-apps.img"
+		} else if action == "splash" {
+			name = "splash.img"
+			if board == "j36-ultra" {
+				name = "mixos-lk.img"
+			}
 		}
 		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.SizeBytes > image.PartitionSectors*512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
 			return errors.New("invalid release image name, hash or partition bounds")
@@ -696,13 +725,15 @@ func validateBoardRelease(r boardRelease, board string) error {
 		if action != "apps" && image.SizeBytes > 256*1024*1024 {
 			return errors.New("boot image exceeds supported capacity")
 		}
-		if action != "apps" && r.ReservedBootTailBytes != 0 && (image.PartitionSectors*512 <= r.ReservedBootTailBytes || image.SizeBytes > image.PartitionSectors*512-r.ReservedBootTailBytes) {
+		if (action == "diamond" || action == "diagnostic") && r.ReservedBootTailBytes != 0 && (image.PartitionSectors*512 <= r.ReservedBootTailBytes || image.SizeBytes > image.PartitionSectors*512-r.ReservedBootTailBytes) {
 			return errors.New("boot image overlaps the protected final 2 MiB of BOOT")
 		}
 		if board == "j36-ultra" {
 			offset, capacity, partition := j36UltraScatterBootImageOffset, j36UltraScatterBootImageSize, "BOOTIMG"
 			if action == "apps" {
 				offset, capacity, partition = j36AppsStart, j36AppsSize, "ANDROID"
+			} else if action == "splash" {
+				offset, capacity, partition = j36UltraScatterLKOffset, j36UltraScatterLKSize, "UBOOT"
 			}
 			if image.StartSector != offset/512 || image.PartitionSectors != capacity/512 || image.Partition != partition {
 				return errors.New("release does not match the verified J36 partition layout")
@@ -711,6 +742,11 @@ func validateBoardRelease(r boardRelease, board string) error {
 			partition := "boot"
 			if action == "apps" {
 				partition = "system"
+			} else if action == "splash" {
+				partition = "splash"
+				if image.StartSector != alcatelSplashStart || image.PartitionSectors != alcatelSplashSectors || image.SizeBytes != alcatelSplashImageBytes {
+					return errors.New("splash differs from the inspected 9006W raw splash profile")
+				}
 			}
 			if image.Partition != partition || image.StartSector+image.PartitionSectors > r.Layout.DiskSectors {
 				return errors.New("Alcatel release partition is invalid or outside its captured disk")
@@ -746,6 +782,13 @@ func validateBoardRelease(r boardRelease, board string) error {
 			a, b := r.Images["diamond"], r.Images["apps"]
 			if a.StartSector < b.StartSector+b.PartitionSectors && b.StartSector < a.StartSector+a.PartitionSectors {
 				return errors.New("Alcatel boot and apps partitions overlap")
+			}
+			if s, ok := r.Images["splash"]; ok {
+				for _, other := range []boardImageRecord{a, b} {
+					if s.StartSector < other.StartSector+other.PartitionSectors && other.StartSector < s.StartSector+s.PartitionSectors {
+						return errors.New("Alcatel splash overlaps another image partition")
+					}
+				}
 			}
 		}
 	}

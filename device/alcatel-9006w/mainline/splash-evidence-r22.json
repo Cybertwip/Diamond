@@ -1,0 +1,43 @@
+{
+  "schema": "diamond.alcatel-splash-evidence.v2",
+  "board": "Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916",
+  "source": "User-supplied evidence(9).zip; all evidence.json sizes and SHA-256 hashes verified offline",
+  "gpt_main0_sha256": "2f86209b2dd440b0e9b1ddb6622499906c47b20e1a760d5f2088551f1ee21371",
+  "aboot_sha256": "e6c9f7d46e9202279e6086c65109037a4132537423ec7c62021432a4c9639d79",
+  "splash_partition": {
+    "name": "splash",
+    "start_sector": 4915200,
+    "num_sectors": 16384
+  },
+  "sector_size": 512,
+  "splash_partition_bytes": 8388608,
+  "splash_bytes_in_evidence": true,
+  "splash_sha256": "44283aeacbeab7a3b0e85fc19440b8da8fbb4066b7ed385fe27fc83801329c47",
+  "header": {
+    "magic": "SPLASH!!",
+    "width": 600,
+    "height": 1024,
+    "header_bytes": 512,
+    "remaining_header_bytes_zero": true
+  },
+  "image": {
+    "encoding": "raw BGR888 according to inspected OEM loader",
+    "payload_offset": 512,
+    "payload_bytes": 1843200,
+    "payload_sha256": "6a521eb6b5c88bf1ccd94485ed673d81678508edbef176e7c0939517098ed90d",
+    "decoded_preview": "Upright portrait Alcatel OneTouch Pixi 7, Powered by Android"
+  },
+  "tail": {
+    "bytes": 6544896,
+    "sha256": "92f7759118051bfd17d4b9f40046bb7ca41ed05627316b885d16cf8f7b06d8b9",
+    "all_zero": true,
+    "replacement_policy": "Retain byte-for-byte; write only image prefix"
+  },
+  "supported_conclusion": "Actual original header and native dimensions match the narrow 9006W raw splash packer. Offline decoding displays the expected OEM screen. The Microsoft payload can use the same header and dimensions.",
+  "not_established": [
+    "Successful replacement display on physical hardware",
+    "Preferred landscape side of the replacement artwork",
+    "Behavior of other Alcatel firmware or device variants"
+  ],
+  "device_write_operations": []
+}

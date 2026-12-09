@@ -45,6 +45,15 @@ if [ -w /proc/sys/kernel/hotplug ]; then
     printf '%s\n' /sbin/mdev >/proc/sys/kernel/hotplug
 fi
 /bin/busybox mdev -s || echo 'Initial device-node scan failed.'
+
+# Observe native physical volume switches before application/data startup.
+# Holding both for two seconds and releasing both requests EDL once. Missing
+# hardware/readiness or a returned reset continues the ordinary boot path.
+# This requires the new board kernel; the independent BOOT logger may run.
+if [ -x /sbin/mixos-target ] && [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ]; then
+    /sbin/mixos-target boot-keys >>/run/diagnostics/boot-keys.log 2>&1 ||
+        echo 'Boot-key EDL shortcut unavailable or canceled; see boot-keys.log.'
+fi
 /bin/busybox dmesg >/run/diagnostics/dmesg.log 2>&1 || true
 
 uname -a

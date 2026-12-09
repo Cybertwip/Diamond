@@ -1,32 +1,40 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
-## Current update: r21 full Alcatel runtime, touch and power
+## Current update: r22 Fixed — dashboard, touch, applications, audio and boot keys
 
-The cumulative archive is `Diamond_Dual_Board_r21.zip`. Follow
-[QUICK_START_R21.md](QUICK_START_R21.md) for the four numbered commands using
-your existing capture. No earlier ZIP needs to be applied.
+The cumulative archive is `Diamond_Dual_Board_r22_Fixed.zip`. Follow
+[QUICK_START_R22.md](QUICK_START_R22.md) for numbered build and flash commands.
+Read [R22_FIXED.md](R22_FIXED.md) for the changes based on the supplied
+`evidence(9).zip`, including guided touch calibration, reduced framebuffer
+work, Xvfb startup/error reporting and the missing ALSA proc interface.
+The complete r21 runtime remains included. No earlier update ZIP is needed.
 
-The user confirmed r20 boots Diamond and provides its USB shell. The captured
-status reports a working MSM framebuffer and Goodix touchscreen. r21 retains
-that boot path and adds the actual ARMhf application runtime: Firefox ESR,
-openxcloud, FFplay, native-executable launching, and Phone/Wi-Fi applications
-connected to real system services. The dashboard keeps a touchable Back button
-in the title bar, supports swipe/tap navigation and only the two landscape
-orientations, and provides a power menu and volume controls.
+r22 adds the held Volume Up + Volume Down shortcut for the Alcatel 9006W EDL
+path and J36 Ultra BROM path. The gesture arms after two continuous seconds and
+requires release before one reset request. See [BOOT_KEYS_R22.md](BOOT_KEYS_R22.md)
+for startup timing, native-key identities and the limits before Linux/LK runs.
+The Alcatel SCM fallback is based on its captured stock kernel; physical mode
+entry is still a device test.
 
-The board build now includes WCNSS/WCN36xx networking, modem/audio transport,
-MPU6050 orientation input, read-only PM8916 battery/charger measurements and a
-verified PMIC power-off preparation sequence. These additions are compiled and
-checked; r21 radio, audio, orientation polarity and physical power-off remain
-tablet tests. Voice-call control is implemented, but two-way call audio is not
-configured. Battery percentage requires identification of the fitted cell and
-is not fabricated. See [VALIDATION.md](VALIDATION.md) and
-[ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md) for exact scope.
+Microsoft splash artwork is integrated into the normal build for both boards.
+The actual original 8 MiB Alcatel splash has now been captured and decoded;
+its 512-byte header and 600×1024 raw image match the release packer.
+The separate `./flash BOARD splash` command checks the device-specific layout,
+preserves the full original partition and verifies the new image. Alcatel uses
+a raw dedicated splash partition; J36's earliest source splash is in LK.
+A J36 LK write requires live named PMT evidence, never a guessed scatter offset.
+See [SPLASH_R22.md](SPLASH_R22.md) and [VALIDATION_R22.json](VALIDATION_R22.json).
+
+The user confirmed r20 Diamond display and USB shell operation. Expanded r21
+radio/audio/power functions and r22 physical button/splash behavior remain
+hardware tests. Two-way cellular call audio is not configured and battery
+percentage is not fabricated. [ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md)
+retains those runtime details.
 
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r21.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r22_Fixed.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
@@ -42,13 +50,13 @@ evidence collector decodes this tail from its existing full BOOT read.
 original captured kernel and QCDT. `./flash alcatel-pixi7 diagnostic --yes --reboot`
 writes its prefix while preserving the log tail. In the recovered tablet shell,
 `mixos-status` reads saved logs and `mixos-target edl` requests the existing
-stock-kernel EDL restart. Mainline SCM EDL support is unavailable in the tested
-firmware, so use the stock recovery shell or the working hardware EDL route.
+stock-kernel EDL restart. The user-tested r20 mainline handler was unavailable. r22 adds the captured
+SCM fallback; keep the stock recovery/hardware route until its physical test passes.
 The source-built normal target remains the shared upstream pipeline.
 
 Read [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the six stages and their
 limits. Storage must initialize and complete a flush; absent records do not
-prove Linux never ran. Existing J36 sources and behavior remain unchanged.
+prove Linux never ran. The r22 J36 changes are limited to the documented boot-key and splash paths.
 
 The unified tool retains indefinite waiting, `--yes`, and explicit `--reboot`
 after successful write/readback verification. The default remains manual boot.

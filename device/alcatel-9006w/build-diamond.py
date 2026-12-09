@@ -36,6 +36,7 @@ GO_ARCHIVES = {
     "aarch64": ("arm64", "b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9"),
 }
 PACKAGE_FILES = {"dashboard", "dashboard.json", "mixos-target", "driver-config-report.json",
+                 "splash.img", "splash-image.json",
                  "kernel-build-manifest.json", "kernel.config", "diamond-build.json",
                  "kernel-config-report.json", "kernel-dt-report.json",
                  "emmc-bootlog.json",
@@ -242,7 +243,8 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     xml = package / "rawprogram0.xml"
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
          "--image", args.output, "--output", xml])
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r21",
+    splash_report = build_microsoft_splash(package, args.capture)
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
               "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
@@ -254,14 +256,56 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
               "telephony_userspace_included": True,
               "application_runtime": "verified-native-armhf",
               "radio_audio_hardware_tested": False, "poweroff_hardware_tested": False,
+              "splash": splash_report,
               "flashed": False}
     write_atomic(package / "diamond-build.json", (json.dumps(report, indent=2) + "\n").encode())
     names = [args.output.name, args.output.name + ".json", "rawprogram0.xml", "rawprogram0.xml.json",
              "diamond-build.json", "mixos-apps.img", "apps-image.json", "apps-build.json",
+             "splash.img", "splash-image.json",
              "rawprogram-apps.xml", "rawprogram-apps.xml.json", "firmware-version.txt", *exports]
     sums = "".join(f"{sha256(package/name)}  {name}\n" for name in sorted(set(names)))
     write_atomic(package / "SHA256SUMS", sums.encode())
     print(f"Diamond boot/apps package: {package}\nKernel/drivers, dashboard and apps filesystem were built. No device was flashed.", flush=True)
+
+
+def build_microsoft_splash(package, capture_path):
+    """Pack the reproducible RGB asset with the inspected OEM raw format.
+
+    Asset regeneration uses Pillow; ordinary board builds use only stdlib zlib.
+    The host splash command independently checks live GPT/aboot and saves the
+    full original partition before writing this smaller image prefix.
+    """
+    import zlib
+    import splash
+    capture = load_capture(capture_path)
+    found = [p for p in capture["partitions"] if p["name"] == "splash"]
+    if found != [{"name": "splash", "start_sector": 4915200, "num_sectors": 16384}]:
+        raise ValueError("capture does not match the inspected 9006W splash partition")
+    asset = REPO / "device/common/splash/alcatel-native-cw.rgb.zlib"
+    encoded = splash.read_regular(asset, 4 * 1024 * 1024)
+    assets = json.loads(splash.read_regular(asset.parent / "assets.json", 65536))
+    expected = assets["files"][asset.name]
+    if (assets.get("schema") != "diamond.microsoft-splash-assets.v1" or
+            expected.get("bytes") != len(encoded) or expected.get("sha256") != sha256(asset)):
+        raise ValueError("Microsoft splash asset differs from its generated inventory")
+    decoder = zlib.decompressobj()
+    pixels = decoder.decompress(encoded, splash.PIXEL_BYTES + 1)
+    if (len(pixels) != splash.PIXEL_BYTES or not decoder.eof or
+            decoder.unused_data or decoder.unconsumed_tail):
+        raise ValueError("Microsoft splash asset has invalid decompressed size or trailing data")
+    if (expected.get("uncompressed_bytes") != len(pixels) or
+            expected.get("uncompressed_sha256") != hashlib.sha256(pixels).hexdigest()):
+        raise ValueError("Microsoft splash pixels differ from their generated inventory")
+    data = splash.build_splash(pixels)
+    report = splash.inspect_splash(data)
+    report.update(board="alcatel-pixi7", capture_sha256=sha256(capture_path),
+                  partition=found[0], artifact="splash.img", rotation="cw",
+                  artwork="Microsoft four-square and wordmark; generated artwork, not an OEM signature",
+                  artwork_source="device/common/splash/alcatel-native-cw.rgb.zlib",
+                  artwork_source_sha256=sha256(asset), hardware_display_tested=False)
+    write_atomic(package / "splash.img", data)
+    write_atomic(package / "splash-image.json", (json.dumps(report, indent=2) + "\n").encode())
+    return report
 
 
 def export_kernel_products(manifest, package, protected):

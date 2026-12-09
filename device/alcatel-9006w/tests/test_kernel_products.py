@@ -101,7 +101,7 @@ class KernelProductsTests(unittest.TestCase):
         # the resolved configuration cannot run the bundled ARM32 userspace or
         # omits the PLL supplier declared by the APCS mailbox/clock node.
         for symbol in ("CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME",
-                       "CONFIG_QCOM_A53PLL"):
+                       "CONFIG_QCOM_A53PLL", "CONFIG_SOUND", "CONFIG_SND", "CONFIG_SND_PROC_FS"):
             for value in (None, "n", "m"):
                 with self.subTest(symbol=symbol, value=value):
                     actual = dict(baseline)

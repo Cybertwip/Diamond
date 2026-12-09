@@ -1,3 +1,11 @@
+# Current validation: r22
+
+The current source/build evidence is in [VALIDATION_R22.json](VALIDATION_R22.json).
+It covers the new source-built Alcatel kernel, target helper, J36 key/reset
+components and LK/PID1, splash-format/rendering checks and the host flash gates.
+No r22 physical device was accessed or flashed by this validation environment.
+Earlier measurements below retain their original revision scope.
+
 # Diamond r21 full Alcatel runtime validation
 
 The cumulative source deliverable is `Diamond_Dual_Board_r21.zip`. Follow

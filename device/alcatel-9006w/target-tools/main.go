@@ -20,6 +20,7 @@ const usage = `Usage: mixos-target status
        mixos-target reboot
        mixos-target edl
        mixos-target reboot-edl
+       mixos-target boot-keys
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
@@ -36,7 +37,11 @@ edl         Sync filesystems and request the kernel's "edl" restart command.
             Run this on the tablet, not on the computer running qdl.
 reboot-edl  Compatibility alias for edl.
 
-With no command, print this help. Nothing reboots automatically.
+boot-keys   Internal early PID1 watcher: hold both native volume buttons for
+            2 seconds, then release both, to request EDL once. Six-second
+            detection window; unavailable input/readiness continues boot.
+
+With no command, print this help. No key watcher is started by help or status.
 `
 
 type dependencies struct {
@@ -46,6 +51,7 @@ type dependencies struct {
 	reboot          func() error
 	shutdown        func(string) error
 	readBlock       bootlogOpen
+	bootKeys        func(io.Writer) error
 }
 
 func runEntrypoint(name string, args []string, output io.Writer, deps dependencies) error {
@@ -73,6 +79,21 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	switch args[0] {
 	case "status":
 		return printStatus(output, deps.files)
+	case "boot-keys":
+		if !deps.rebootSupported {
+			return fmt.Errorf("boot keys require an ARM32 Linux target build")
+		}
+		uid, euid := deps.identity()
+		if uid != 0 || euid != 0 {
+			return fmt.Errorf("boot keys require root on the tablet")
+		}
+		if err := identifyBootKeyBoard(deps.files); err != nil {
+			return err
+		}
+		if deps.bootKeys == nil {
+			return fmt.Errorf("boot-key handler is unavailable")
+		}
+		return deps.bootKeys(output)
 	case "services-start", "services-stop":
 		if !deps.rebootSupported {
 			return fmt.Errorf("device services require an ARM32 Linux target build")
@@ -153,6 +174,7 @@ func main() {
 		reboot:          quiescedEDL,
 		shutdown:        shutdownTarget,
 		readBlock:       openBootlogBlock,
+		bootKeys:        bootKeys,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mixos-target:", err)

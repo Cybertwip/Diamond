@@ -13,9 +13,11 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 from captured import generate, parse_fdt, qcdt_image, sha, validate_panel_power_dtb
 from hardware import validate_hardware_dtb
+from boot_keys import validate_boot_recovery_dtb
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
@@ -79,6 +81,8 @@ DRIVERS = [
     ("Framebuffer device-node registration", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fbsysfs.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
     ("GT967 touchscreen", "CONFIG_TOUCHSCREEN_GOODIX", "drivers/input/touchscreen/goodix.o"),
+    ("9006W physical Volume Up", "CONFIG_KEYBOARD_GPIO", "drivers/input/keyboard/gpio_keys.o"),
+    ("PM8916 physical Volume Down and initial held state", "CONFIG_INPUT_PM8941_PWRKEY", "drivers/input/misc/pm8941-pwrkey.o"),
     ("MPU6050 orientation sensor", "CONFIG_INV_MPU6050_I2C", "drivers/iio/imu/inv_mpu6050/inv_mpu_i2c.o"),
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
     ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
@@ -98,6 +102,7 @@ DRIVERS = [
     ("Qualcomm modem data transport", "CONFIG_QCOM_BAM_DMUX", "drivers/net/wwan/qcom_bam_dmux.o"),
     ("Qualcomm audio APR transport", "CONFIG_QCOM_APR", "drivers/soc/qcom/apr.o"),
     ("MSM8916 QDSP6 media card", "CONFIG_SND_SOC_APQ8016_SBC", "sound/soc/qcom/apq8016_sbc.o"),
+    ("ALSA diagnostic proc interface", "CONFIG_SND_PROC_FS", "sound/core/info.o"),
     ("QDSP6 media PCM", "CONFIG_SND_SOC_QDSP6_ASM_DAI", "sound/soc/qcom/qdsp6/q6asm-dai.o"),
     ("QDSP6 audio routing", "CONFIG_SND_SOC_QDSP6_ROUTING", "sound/soc/qcom/qdsp6/q6routing.o"),
     ("MSM8916 digital audio codec", "CONFIG_SND_SOC_MSM8916_WCD_DIGITAL", "sound/soc/codecs/msm8916-wcd-digital.o"),
@@ -152,7 +157,9 @@ FEATURES = {
     "modem": {"symbols": ["CONFIG_QCOM_Q6V5_MSS", "CONFIG_RPMSG_QCOM_SMD", "CONFIG_QCOM_BAM_DMUX", "CONFIG_QRTR_SMD", "CONFIG_QCOM_RMTFS_MEM"],
               "note": "Kernel transport only. Requires matching firmware and remote filesystem/control/telephony userspace; no verified calls, SMS or data."},
     "edl_restart": {"symbols": ["CONFIG_POWER_RESET_MSM_EDL", "CONFIG_QCOM_SCM", "CONFIG_INPUT_PM8941_PWRKEY"],
-                    "note": "Explicit edl request uses the observed MSM8916 SCM(1,0) call after shutdown plus PM8916 warm reset. Readiness is software registration only; no verified hardware roundtrip."},
+                    "note": "Explicit edl request preserves supported BOOT0x10(1,0) and adds the captured OEM SCM IO-write fallback at TCSR0x0193d100 after shutdown, plus PM8916 warm reset. Readiness v2 identifies the supported method; hardware roundtrip remains unverified."},
+    "boot_volume_keys": {"symbols": ["CONFIG_KEYBOARD_GPIO", "CONFIG_INPUT_PM8941_PWRKEY", "CONFIG_INPUT_EVDEV"],
+                         "note": "Captured Volume Up TLMM107 and Volume Down PM8916 RESIN; both report physical state when opened. Early initramfs recovery still requires a bootable kernel and initramfs."},
 }
 
 
@@ -382,6 +389,7 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "drivers/power/supply/pm8916-diamond-monitor.c": (HERE / "pm8916-diamond-monitor.c").read_bytes(),
         "drivers/power/reset/pm8916-diamond-poweroff.c": (HERE / "pm8916-diamond-poweroff.c").read_bytes(),
         "drivers/power/reset/pm8916-poweroff-sequence.h": (HERE / "pm8916-poweroff-sequence.h").read_bytes(),
+        "drivers/firmware/qcom/msm8916-edl-policy.h": (HERE / "msm8916-edl-policy.h").read_bytes(),
     }
     before = {}
     new_receipt = {}
@@ -459,6 +467,42 @@ def install_kernel_patch(source: Path, filename: str, description: str, *, prefl
     if reversed_check.returncode:
         check = subprocess.run(command + ["--check", str(patch)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if check.returncode:
+            # Upgrade only the recognized previous EDL implementation. Both
+            # the fresh-tree and migration diffs are checked before mutation;
+            # unrelated or conflicting edits remain an explicit build error.
+            migration = HERE / "edl-v1-to-v2.patch"
+            if filename == "edl.patch":
+                migrated = subprocess.run(command + ["--check", str(migration)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if not migrated.returncode:
+                    paths = re.findall(r"^\+\+\+ b/(.+)$", patch.read_text(), re.M)
+                    before = {path: (source / path).read_bytes() for path in paths}
+                    # Check the complete canonical result in an isolated copy
+                    # before touching an existing source checkout.
+                    with tempfile.TemporaryDirectory(prefix="edl-migration-") as tmp:
+                        preview = Path(tmp)
+                        for path, data in before.items():
+                            destination = preview / path
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            destination.write_bytes(data)
+                        preview_cmd = ["git", "-C", str(preview), "apply"]
+                        staged = subprocess.run(preview_cmd + [str(migration)],
+                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        verified = subprocess.run(preview_cmd + ["--reverse", "--check", str(patch)],
+                                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        if staged.returncode or verified.returncode:
+                            raise ValueError("EDL migration cannot produce canonical v2; existing source preserved")
+                    if preflight_only:
+                        return None
+                    if any((source / path).read_bytes() != data for path, data in before.items()):
+                        raise ValueError("EDL source changed during migration preflight; preserved")
+                    subprocess.run(command + [str(migration)], check=True)
+                    verified = subprocess.run(command + ["--reverse", "--check", str(patch)],
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    if verified.returncode:
+                        raise ValueError("EDL migration did not produce the canonical v2 patch")
+                    return {"path": "mainline/" + filename, "sha256": file_hash(patch),
+                            "files": [{"path": path, "sha256": file_hash(source / path)} for path in paths]}
             raise ValueError(description + " source patch does not match this moving kernel revision: " + check.stderr.decode(errors="replace"))
         if preflight_only:
             return None
@@ -559,7 +603,8 @@ def compile_kernel(args):
     (output / "manifest.json").unlink(missing_ok=True)
     # Preflight every overlay before applying even a separate source patch.
     install_source(source, header, captured_dtsi, generated_bootlog, preflight_only=True)
-    patch_inputs = (("edl.patch", "EDL"), ("usb-phy-init-seq.patch", "USB PHY initialization"),
+    patch_inputs = (("edl.patch", "EDL"), ("pm8941-initial-key-state.patch", "already-held 9006W Volume Down"),
+                    ("usb-phy-init-seq.patch", "USB PHY initialization"),
                     ("vadc-vbat-processed.patch", "calibrated PM8916 battery voltage"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"))
@@ -617,6 +662,7 @@ def compile_kernel(args):
     console_policy = validate_console_dtb(dtb)
     panel_power = validate_panel_power_dtb(dtb)
     hardware_wiring = validate_hardware_dtb(dtb, parse_fdt)
+    boot_recovery = validate_boot_recovery_dtb(dtb, parse_fdt)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
     atomic(output / "zImage", image.read_bytes())
     atomic(output / "dt.img", dt_image)
@@ -627,7 +673,8 @@ def compile_kernel(args):
     userspace_abi = validate_userspace_abi(actual, final_symbols)
     framebuffer_device = validate_framebuffer_device(actual, final_symbols)
     kernel_memory = kernel_memory_span(final_symbols, metadata)
-    for name in ("qcom_scm_msm8916_edl", "qcom_scm_msm8916_edl_available", "msm_edl_prepare"):
+    for name in ("qcom_scm_msm8916_edl", "qcom_scm_msm8916_edl_available", "qcom_scm_msm8916_edl_method",
+                 "msm_edl_prepare", "pm8941_pwrkey_open"):
         if name not in final_symbols:
             raise ValueError("explicit EDL implementation did not survive the final link: " + name)
 
@@ -684,7 +731,8 @@ def compile_kernel(args):
                            "old_vendor_dt_reused": False, "usb_phy": usb_phy,
                            "usb_vbus": usb_vbus,
                            "console_policy": console_policy, "panel_power_gpio_validation": panel_power,
-                           "hardware_wiring_validation": hardware_wiring})
+                           "hardware_wiring_validation": hardware_wiring,
+                           "boot_recovery_validation": boot_recovery})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)
     bootlog_report = {

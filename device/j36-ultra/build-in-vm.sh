@@ -220,6 +220,8 @@ install -m 644 "$ROOT/device/j36-ultra/linux/mt6592-secondary.S" "$KERNEL_SRC/ar
 apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection"
 apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchdog boot status"
 install -m 644 "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
+apply_kernel_patch 0012-watchdog-mt6592-brom.patch "J36 verified BROM restart"
+install -m 644 "$ROOT/device/j36-ultra/linux/j36_brom.h" "$KERNEL_SRC/drivers/watchdog/j36_brom.h"
 apply_kernel_patch 0008-mt6592-gpt-delay.patch "MT6592 boot delay timer"
 
 apply_kernel_patch 0010-xpad-virtua-gip.patch "Virtua wired GIP controller"

@@ -30,6 +30,11 @@ class StartupLogTests(unittest.TestCase):
         self.put("run/diagnostics/boot.log", b"[usb-console-mainline] Bound CDC ACM on ci_hdrc.0\n")
         self.put("run/diagnostics/apps.log", b"apps verified and mounted read-only\n")
         self.put("run/diagnostics/diamond.log", b"waiting for framebuffer\n")
+        self.put("run/diagnostics/boot-keys.log", b"EDL handler unavailable; normal startup continued\n")
+        self.put("sys/kernel/diamond_edl/ready", b"msm8916-scm-edl-v1\n")
+        self.put("sys/kernel/diamond_edl/method", b"scm-boot\n")
+        self.put("proc/asound/cards", b"--- no soundcards ---\n")
+        self.put("run/mixos-audio/status.json", b'{"available":false,"error":"QDSP6 card has not registered"}\n')
         self.put("sys/class/udc/ci_hdrc.0/state", b"not attached\n")
         self.put("sys/class/udc/ci_hdrc.0/current_speed", b"UNKNOWN\n")
         self.put("sys/class/udc/ci_hdrc.0/function", b"configfs-gadget.diamond-9006w\n")
@@ -99,16 +104,16 @@ os.execv(commands[applet], [commands[applet], *args])
 
     def check_bounds(self, data, calls, checkpoints=3):
         records = data.splitlines(keepends=True)
-        self.assertEqual(len(records), checkpoints * 8)
-        self.assertLessEqual(len(data), checkpoints * 8 * 800)
+        self.assertEqual(len(records), checkpoints * 10)
+        self.assertLessEqual(len(data), checkpoints * 10 * 800)
         for index in range(1, checkpoints + 1):
             self.assertEqual(sum(record.startswith(f"<6>diamond-userspace checkpoint={index} ".encode())
-                                 for record in records), 8)
+                                 for record in records), 10)
         for record in records:
             self.assertLessEqual(len(record), 800)  # Includes priority, label and newline; kernel limit is 1024.
             self.assertTrue(all(32 <= value <= 126 for value in record[:-1]))
         writes = [call for call in calls if call["applet"] == "printf"]
-        self.assertEqual(len(writes), checkpoints * 8)
+        self.assertEqual(len(writes), checkpoints * 10)
         self.assertTrue(all(call["sink_inode"] == self.kmsg.stat().st_ino for call in writes))
         self.assertTrue(all(call["write_bytes"] <= 800 for call in writes))
         self.assertEqual(sum(call["applet"] == "test" for call in calls), 1)
@@ -122,7 +127,8 @@ os.execv(commands[applet], [commands[applet], *args])
                        b"USB=1\\x0aUSB-HOST=0\\x0a", b"ttyGS0.dev=245:0\\x0a",
                        b"controller.driver=msm_hsusb", b"ULPI.driver=qcom_usb_hs_phy",
                        b"waiting for framebuffer", b"ui-ready=absent",
-                       b"fb0.dev=29:0\\x0a", b"fb0.node=missing"):
+                       b"fb0.dev=29:0\\x0a", b"fb0.node=missing", b"EDL handler unavailable",
+                       b"ready=msm8916-scm-edl-v1", b"method=scm-boot", b"no soundcards", b"QDSP6 card has not registered"):
             self.assertIn(marker, data)
         self.assertEqual(data.count(b"last 160B only; earlier bytes omitted"), 9)
         self.assertNotIn(b"DIAMOND_BOOTLOG_ACTIVE", data)
@@ -136,7 +142,7 @@ os.execv(commands[applet], [commands[applet], *args])
         for value in (b"\\x00", b"\\x01", b"\\x0a", b"\\x0d", b"\\x1b", b"\\\\", b"\\x7f", b"\\xff"):
             self.assertIn(value, data)
         tails = [call for call in calls if call["applet"] == "tail"]
-        self.assertEqual(len(tails), 9)
+        self.assertEqual(len(tails), 12)
         self.assertTrue(all(call["args"][:2] == ["-c", "160"] for call in tails))
 
     def test_many_devices_do_not_add_records_or_unbounded_polls(self):
@@ -146,6 +152,20 @@ os.execv(commands[applet], [commands[applet], *args])
         data, calls = self.run_helper()
         self.check_bounds(data, calls)
         self.assertEqual(data.count(b"count=5(capped at 5)"), 6)
+
+    def test_unsupported_runtime_pm_is_annotated_without_masking_an_actual_error(self):
+        path = "sys/bus/ulpi/devices/ci_hdrc.0.ulpi/power/runtime_status"
+        self.put(path, b"unsupported\n")
+        data, calls = self.run_helper()
+        self.check_bounds(data, calls)
+        self.assertIn(b"ULPI.driver=qcom_usb_hs_phy runtime=unsupported (runtime-PM disabled)", data)
+        self.calls.unlink()
+        self.kmsg.write_bytes(b"")
+        self.put(path, b"error\n")
+        data, calls = self.run_helper()
+        self.check_bounds(data, calls)
+        self.assertIn(b"ULPI.driver=qcom_usb_hs_phy runtime=error", data)
+        self.assertNotIn(b"runtime-PM disabled", data)
 
     def test_stock_profile_or_wrong_board_or_sink_performs_no_snapshot_writes(self):
         cases = ("android", "other-board", "not-character", "wrong-device-number", "symlink")
@@ -185,7 +205,7 @@ os.execv(commands[applet], [commands[applet], *args])
         self.check_bounds(data, calls)
         self.assertEqual(data.count(b"missing or not a regular runtime log"), 6)
         self.assertNotIn(b"DO_NOT_READ_THIS_TARGET", data)
-        self.assertTrue(all(call["args"][-1].endswith("diamond.log")
+        self.assertTrue(all(call["args"][-1].endswith(("diamond.log", "boot-keys.log"))
                             for call in calls if call["applet"] == "tail"))
 
     def test_failed_checkpoint_sleep_stops_without_retry(self):

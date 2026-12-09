@@ -10,6 +10,7 @@ import struct
 import sys
 
 from hardware import capture_hardware
+from boot_keys import capture_boot_recovery
 
 BOARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BOARD / "kernel"))
@@ -81,6 +82,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
     meta, qcdt, entries = stock_tree(stock)
     nodes = entries[0]["nodes"]
     hardware = capture_hardware(entries)
+    boot_recovery = capture_boot_recovery(entries)
     if sorted(entry["ids"] for entry in entries) != [
             (chip, 8, 0, 0, 0, 0, 0, 0) for chip in (206, 248, 249, 250)]:
         raise ValueError("stock QCDT does not have the captured 9006W board selection tuples")
@@ -255,6 +257,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         },
         "touch_driver": "upstream goodix,gt967; captured AVDD28=L17; VDDIO wiring was not specified by vendor DT",
         "hardware_wiring": hardware,
+        "boot_recovery": boot_recovery,
         "battery_charging": "Read-only PM8916 VBAT/status/USB/BAT_ID monitor enabled. LBC/BMS policy nodes remain disabled; no guessed capacity or charging policy.",
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
         "hardware_boot_tested": False,

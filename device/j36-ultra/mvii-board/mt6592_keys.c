@@ -11,10 +11,9 @@
 /*
  * J36 Ultra button reader.
  *
- * MVII does not drive the device into BROM on its own anymore -- the BROM and
- * preloader already enter download mode when Power + Volume-Down are held at
- * power-on, so there is no software rescue key here. This driver only reads the
- * handheld buttons as plain controls. The J36 gamepad cluster is exposed by
+ * This driver reads ordinary controls. The boot-only Volume Up + Volume Down
+ * shortcut lives in LK splash_keys.c and the early Linux boot_download module;
+ * it is not a runtime hotkey in this driver. The J36 gamepad cluster is exposed by
  * Android's mtk-kpd device with a board-specific Vendor_2454_Product_6500.kl
  * mapping; most buttons are matrix-backed, while optional direct GPIO entries
  * remain available for wiring revisions.

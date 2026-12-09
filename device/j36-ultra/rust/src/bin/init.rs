@@ -15,6 +15,8 @@ mod emmc_library;
 mod update;
 #[path = "../init_supervisor.rs"]
 mod init_supervisor;
+#[path = "../boot_download.rs"]
+mod boot_download;
 use std::{
     ffi::CString,
     fs, io::{self, Read},
@@ -2883,6 +2885,18 @@ fn main() {
     }
     if let Err(error) = load_modules("/boot-input-modules", true) {
         eprintln!("MixOS: early input modules: {error}");
+    }
+    // Boot-key recovery is synchronous and finishes before updates, writable
+    // userdata, removable media, gadget workers or applications can start.
+    match boot_download::check(recovering_runtime, |text| {
+        eprintln!("MixOS: {text}");
+        if let Some(animation) = &splash { animation.update(7, text); }
+    }) {
+        Ok(true) => if let Err(error) = boot_download::request_brom() {
+            eprintln!("MixOS: BROM boot shortcut: {error}");
+        },
+        Ok(false) => {},
+        Err(error) => eprintln!("MixOS: boot-key check unavailable: {error}"),
     }
     if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }
     for field in ["possible", "present", "online"] {

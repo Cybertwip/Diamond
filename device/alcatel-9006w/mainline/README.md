@@ -36,6 +36,32 @@ The original stock DT and the vendor reference source are recorded in
 [hardware-evidence.json](hardware-evidence.json); the generated capture and
 compiled-DT reports check those facts for each build.
 
+## r22 physical boot recovery
+
+r22 adds the missing physical Volume Up input, using captured TLMM GPIO107,
+active-low polarity, a pull-up, 2 mA drive strength and 100 ms debounce.
+Volume Down remains the captured PM8916 RESIN input. GPIO108 is the stock
+camera-focus entry and is not substituted for Volume Down.
+
+`pm8941-initial-key-state.patch` samples the actual RESIN status when its
+input device is opened on this board. Upstream otherwise only processes IRQ
+edges, so a key held before the kernel registers the input could be missed.
+The new callback serializes with the IRQ handler, reports the current level,
+and returns a read error without manufacturing a keypress. Other boards and
+the power-key input retain their existing behavior.
+
+The early initramfs handler can therefore recognize both volume keys before
+starting the applications, writable data mount or radio services. It uses
+the existing EDL restart command after the physical hold/release sequence.
+The kernel-side path still requires the kernel, PMIC/GPIO drivers and
+initramfs to boot. It does not replace a boot-ROM recovery mechanism for a
+corrupt or unbootable BOOT image, and it does not modify the OEM bootloader.
+The independent BOOT-tail logger can already have written before init runs.
+
+Capture and compiled-DT checks in `boot_keys.py` reject mismatched key wiring
+or a changed TCSR binding. [boot-recovery-evidence.json](boot-recovery-evidence.json)
+records the exact stock evidence and the input/readiness interfaces.
+
 ## Inputs and generated data
 
 `build.py` accepts `--source`, `--cross-compile`, `--output-dir`, `--stock-boot`,
@@ -377,8 +403,19 @@ The runtime's entropy daemon and normal kernel entropy gating remain necessary.
 
 `edl.patch` adds the board-specific `CONFIG_POWER_RESET_MSM_EDL` path. It uses
 the vendor MSM8916 SCM BOOT service 0x10 with arguments `(1, 0)` for the exact
-`edl` restart command. The generic crash-dump download-mode interface uses
-different arguments and is not substituted for this operation.
+`edl` restart command when that secure call is available. r22 also implements
+the OEM fallback when that call is unavailable: an SCM-mediated IO write of
+`1` to the captured TCSR resource at `0x0193d100`. Both the captured stock
+binary and the related GPL reset driver establish this fallback. The same
+address is supplied by upstream `qcom,dload-mode` as TCSR + `0x6100`.
+
+Selection requires the 9006W/MSM8916 compatible pair, that exact validated
+address and advertised SCM IO-write support. Readiness checks do not write
+TCSR. The supported BOOT method takes precedence, and failure of a selected
+method is not hidden by trying another method during final reset. The
+generic crash-dump download-mode arguments remain distinct. SCM convention
+detection is unchanged; the observed SMC32 selection is not forced to a
+legacy ABI.
 
 The prepare notifier selects a warm reset before the PM8916 power-key notifier
 programs the PMIC. The final SCM request runs in the restart handler, after
@@ -387,17 +424,22 @@ PS_HOLD deassertion. No guessed emergency-download IMEM address is written.
 The captured 9006W DT does not contain that optional vendor resource.
 
 The driver publishes `/sys/kernel/diamond_edl/ready` with the token
-`msm8916-scm-edl-v1` only when SCM availability, the bound PM8916 warm-reset
-provider and the restart handlers are established. The target command checks
-this token. It means the software path registered, not that an EDL roundtrip
-has been observed on this tablet. Failed explicit EDL arming stops the restart
-chain instead of silently converting the request to ordinary reboot.
+`msm8916-scm-edl-v2` only when a supported SCM method, the bound PM8916
+warm-reset provider and the restart handlers are established. The adjacent
+read-only `method` attribute names `boot-call` or `tcsr-io-write`. The target
+command checks readiness. This means the software path registered; an EDL
+roundtrip still requires a physical tablet test. Failed explicit EDL arming
+stops the restart chain instead of silently converting the request to an
+ordinary reboot. The r21 PMIC poweroff preparation and charging policy are
+unchanged.
 
 The r19 hardware log reports `SCM EDLOAD call is unavailable; EDL stays disabled`,
-so the readiness token is unavailable on this tested firmware. r21 leaves
-that SCM path and secondary-CPU setup unchanged. Use `mixos-target edl` from
-the known-working stock-kernel recovery shell, or the independent hardware
-EDL route, when collecting the next normal-boot evidence.
+and r21 retained that single-method implementation. r22 addresses the
+demonstrated missing OEM fallback. The checked `edl-v1-to-v2.patch` migration
+allows the normal build to update a previously managed r21 kernel worktree;
+it preflights the complete canonical result before changing existing files.
+Fresh and repeated builds are also checked. Secondary-CPU initialization is
+not changed by this recovery update.
 
 ## Verification
 

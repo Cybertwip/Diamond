@@ -12,26 +12,86 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import time
 
 RUN = Path("/run/mixos-audio")
 STATE = Path("/run/mixos-data/system/audio.json")
+PROC_CARDS = Path("/proc/asound/cards")
+SOUND_DEVICES = Path("/dev/snd")
+REMOTEPROC = Path("/sys/class/remoteproc")
+APR_DEVICES = Path("/sys/bus/apr/devices")
+# Linux UAPI snd_ctl_card_info is 376 bytes on ARM32 and ARM64. Its read-only
+# CARD_INFO ioctl identifies a card without depending on CONFIG_SND_PROC_FS.
+CARD_INFO = struct.Struct("=ii16s16s32s80s16s80s128s")
+CARD_INFO_IOCTL = 0x80000000 | (CARD_INFO.size << 16) | (ord("U") << 8) | 1
 DIGITAL = ("RX1 Digital Volume", "RX2 Digital Volume", "RX3 Digital Volume")
 MUTE = ("RX1 Mute Switch", "RX2 Mute Switch", "RX3 Mute Switch")
 # SOC_SINGLE_S8_TLV(-84,40), TLV -8400 + 100*N: ALSA value84 is0dB.
 MAX_ZERO_DB, STEP, INITIAL = 84, 4, 60
 
 
+def control_card(path):
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISCHR(os.fstat(fd).st_mode):
+            raise RuntimeError("ALSA control path is not a character device")
+        data = bytearray(CARD_INFO.size)
+        fcntl.ioctl(fd, CARD_INFO_IOCTL, data, True)
+        info = CARD_INFO.unpack(data)
+        return info[0], info[4].split(b"\0", 1)[0].decode("ascii", "strict")
+    finally:
+        os.close(fd)
+
+
+def dependency_status():
+    """Bounded, read-only evidence; a missing card does not imply bad firmware."""
+    processors = []
+    for path in sorted(REMOTEPROC.glob("remoteproc*"))[:8]:
+        try:
+            processors.append({"name": (path / "name").read_text()[:128].strip(),
+                               "state": (path / "state").read_text()[:32].strip()})
+        except OSError:
+            continue
+    return {"alsa_proc_available": PROC_CARDS.is_file(),
+            "control_devices": [p.name for p in sorted(SOUND_DEVICES.glob("controlC*"))[:32]],
+            "remote_processors": processors,
+            "apr_devices": [p.name for p in sorted(APR_DEVICES.glob("*"))[:32]]}
+
+
 def card():
-    matches = []
-    for line in Path("/proc/asound/cards").read_text().splitlines():
-        m = re.match(r"\s*([0-9]{1,2})\s+\[[^]]+\].* - Diamond-Pixi7\s*$", line)
-        if m: matches.append(int(m[1]))
-    if len(matches) != 1:
-        raise RuntimeError("Diamond-Pixi7 sound card is not ready; check modem/DSP startup.")
-    return matches[0]
+    matches = set()
+    try:
+        for line in PROC_CARDS.read_text()[:16384].splitlines():
+            m = re.match(r"\s*([0-9]{1,2})\s+\[[^]]+\].* - Diamond-Pixi7\s*$", line)
+            if m:
+                matches.add(int(m[1]))
+    except (OSError, UnicodeError):
+        pass
+    # Also cover an older kernel with ALSA proc disabled. Do not select an
+    # unrelated card merely because it is the first device or has a similar ID.
+    for path in sorted(SOUND_DEVICES.glob("controlC*"))[:32]:
+        m = re.fullmatch(r"controlC([0-9]{1,2})", path.name)
+        if not m:
+            continue
+        try:
+            index, name = control_card(path)
+        except (OSError, RuntimeError, UnicodeError, ValueError):
+            continue
+        if index == int(m[1]) and name == "Diamond-Pixi7":
+            matches.add(index)
+    if len(matches) == 1:
+        return matches.pop()
+    if matches:
+        raise RuntimeError("More than one Diamond-Pixi7 sound card is registered.")
+    if not PROC_CARDS.is_file():
+        raise RuntimeError("ALSA proc interface is unavailable and no Diamond-Pixi7 control device was found; "
+                           "use a kernel with CONFIG_SND_PROC_FS=y, then check modem/QDSP6/APR startup.")
+    raise RuntimeError("Diamond-Pixi7 sound card has not registered; check modem/QDSP6/APR startup "
+                       "and deferred sound probes before changing mixer settings.")
 
 
 def mixer(index, operation, name, value=None):
@@ -214,11 +274,18 @@ def main(argv):
                         action("start")
                     last=marker
             except Exception as e:
-                write_status({"available":False,"error":str(e),"voice_route_configured":False})
+                last = None
+                write_status({"available":False,"error":str(e),"voice_route_configured":False,
+                              "dependencies": dependency_status()})
             time.sleep(2)
         return
-    with locked_control():
-        data=action(argv[0])
+    try:
+        with locked_control():
+            data=action(argv[0])
+    except Exception as e:
+        write_status({"available":False,"error":str(e),"voice_route_configured":False,
+                      "dependencies": dependency_status()})
+        raise
     print("Audio muted" if data["muted"] else f"Volume {data['level_percent']}% (maximum 0 dB)")
 
 

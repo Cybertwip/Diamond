@@ -1,0 +1,1272 @@
+{
+  "schema": "diamond.r22-fixed.validation.v1",
+  "revision": "r22 Fixed",
+  "date": "2026-12-09",
+  "hardware_tested": false,
+  "device_flashed": false,
+  "macos_multipass_executed_here": false,
+  "source_archive": "Diamond_Dual_Board_r22_Fixed.zip",
+  "alcatel_firmware_archive": "Diamond_Alcatel_9006W_r22_Fixed_Firmware.zip",
+  "evidence": {
+    "source": "evidence(9).zip",
+    "all_manifest_sizes_and_sha256_verified": true,
+    "archive_sha256": "495a6217bc82afd2e4d2072704dd4559ab680930a7f58419224c0bf51d7b0379",
+    "kernel_log_sha256": "cbbd8027d4145d7aae7f6e58988e752faad84c2e89466d83a77465e1e5200734",
+    "original_splash_sha256": "44283aeacbeab7a3b0e85fc19440b8da8fbb4066b7ed385fe27fc83801329c47",
+    "freshness": "matching-image-unknown-boot-attempt"
+  },
+  "observed_limits": [
+    "Captured kernel failed to set secondary CPU boot address; only one CPU was activated.",
+    "Captured MSM display reported no GPU device. No GPU or SMP enablement is claimed.",
+    "Captured sound card deferred on MultiMedia1 CPU DAI. Physical audio playback requires modem/QDSP6/APR startup.",
+    "Original failing application/X server stderr was not included in this capture.",
+    "AF_UNIX is denied by this execution environment; a complete live X session could not be exercised.",
+    "Physical touch, displayed replacement splash and EDL/BROM USB transitions remain device tests."
+  ],
+  "kernel": {
+    "version": "6.12.121",
+    "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "compiler": {
+      "compiler_version": "arm-linux-gnueabihf-gcc-14 (Debian 14.2.0-19) 14.2.0",
+      "gcc_sha256": "c502a6d1d3e6105b02d1737dca36d4194984934fef5a19d298e1e06aee5da5a8",
+      "target": "arm-linux-gnueabihf"
+    },
+    "kernel": {
+      "bytes": 4918544,
+      "path": "zImage",
+      "sha256": "f86355685dae316b5768ee32cb65a9623f8174462556eecbf319d66b1aed6773"
+    },
+    "config": {
+      "bytes": 119055,
+      "path": "kernel.config",
+      "sha256": "0f9251a6acf4674d039b6f72944ffda3aed92791a4ff59de2fe012ca633bd1f9"
+    },
+    "dt_image": {
+      "bytes": 57344,
+      "path": "dt.img",
+      "sha256": "5a13f0eed27f0cb58d0af765073fcc0ad742c1ce9e8d1483cfb43945bb166b7f"
+    },
+    "alsa_proc_enabled": true,
+    "compiled_driver_entries": 40,
+    "compiled_alsa_proc": [
+      {
+        "config_symbol": "CONFIG_SND_PROC_FS",
+        "config_value": "y",
+        "linked_address": 3230998140,
+        "linked_symbol": "snd_info_init",
+        "name": "ALSA diagnostic proc interface",
+        "object": {
+          "bytes": 13568,
+          "path": "sound/core/info.o",
+          "sha256": "f8f4202c13d9fa8f0367b90e0ec8a947aa9cdd2c1a6f38405ffa8c3278859f20"
+        },
+        "status": "compiled"
+      }
+    ]
+  },
+  "dashboard": {
+    "schema": "diamond.ui-validation.v1",
+    "hardware_tested": false,
+    "dashboard_sha256": "4ff57cd6fda2902fca63c50f626411bb6982e4850809029f6dbcf24a9634e012",
+    "dashboard_size_bytes": 1844804,
+    "production_builder": "device/alcatel-9006w/build-diamond-ui.py",
+    "source_sha256": "82485b29e84f60f075065bdbcd86f003f9a825648884ccf8c96b1fad7ff07ea7",
+    "host_test_summary": "test result: ok. 59 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.28s",
+    "arm_previews": [
+      {
+        "page": "home",
+        "returncode": 0,
+        "size_bytes": 1843216,
+        "sha256": "64142694ede7b4fdd4574f9282b7b0b73b059023906b58e393914c2e0b011db9",
+        "matches_host": true
+      },
+      {
+        "page": "settings",
+        "returncode": 0,
+        "size_bytes": 1843216,
+        "sha256": "1d6803981eda3300ab5c38e1323d508bd31b6b6b3f2f7d350d095217359c3314",
+        "matches_host": true
+      },
+      {
+        "page": "calibration",
+        "returncode": 0,
+        "size_bytes": 1843216,
+        "sha256": "a3d3a0bdb3a57761e50c382686ca8d86765007792ced7f95e47b5044dbd31364",
+        "matches_host": true
+      },
+      {
+        "page": "power",
+        "returncode": 0,
+        "size_bytes": 1843216,
+        "sha256": "bb52f4679869ed3f94d5a755c7c3394f4934b12da8a3758eafaa19988f7e0418",
+        "matches_host": true
+      },
+      {
+        "page": "device",
+        "returncode": 0,
+        "size_bytes": 1843216,
+        "sha256": "4bd6671b940740053566cf6e886d49568eca643499c04d7177e8285d85fdadf7",
+        "matches_host": true
+      }
+    ],
+    "stock_touch": {
+      "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+      "boards": [
+        {
+          "ids": [
+            206,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "properties": {
+            "compatible": "goodix,gt9xx",
+            "goodix,panel-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,display-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,product-id": "967"
+          }
+        },
+        {
+          "ids": [
+            248,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "properties": {
+            "compatible": "goodix,gt9xx",
+            "goodix,panel-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,display-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,product-id": "967"
+          }
+        },
+        {
+          "ids": [
+            249,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "properties": {
+            "compatible": "goodix,gt9xx",
+            "goodix,panel-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,display-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,product-id": "967"
+          }
+        },
+        {
+          "ids": [
+            250,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "properties": {
+            "compatible": "goodix,gt9xx",
+            "goodix,panel-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,display-coords": [
+              0,
+              0,
+              600,
+              1024
+            ],
+            "goodix,product-id": "967"
+          }
+        }
+      ]
+    },
+    "changed_ui_files": [
+      {
+        "path": "device/alcatel-9006w/diamond-ui/ui.rs",
+        "sha256": "bbff38ecd5ae104b41169993e88e25f560e809bb34a86ce090eac61d6bdeb8d2"
+      },
+      {
+        "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
+        "sha256": "38d7294c51df5256be2b0b38f611ca2dab2847aa52f3eb9277bc5ddd07829920"
+      },
+      {
+        "path": "device/alcatel-9006w/diamond-ui/input.rs",
+        "sha256": "309ded2f2745a0304f6804f7768bf1053cb8870827c73907ebd198d188603a97"
+      },
+      {
+        "path": "device/alcatel-9006w/diamond-ui/calibration.rs",
+        "sha256": "454feee254a5470f9d4465f6645a562bb1e040ed4d3b035d70506a21fadf5bac"
+      },
+      {
+        "path": "device/alcatel-9006w/diamond-ui/frame_clock.rs",
+        "sha256": "779189ab66b341d97a215e2386713a763feeac9cf1cc739510e9bf51e33006fc"
+      },
+      {
+        "path": "device/alcatel-9006w/diamond-ui/README.md",
+        "sha256": "57a4f2a417a9ea0ab2c347d9ada20fcc8b97a0b07cac3fd62144a4561ae78841"
+      }
+    ],
+    "claims": {
+      "hardware_fps_measured": false,
+      "physical_touch_verified": false,
+      "gpu_enabled_by_ui": false,
+      "smp_enabled_by_ui": false
+    },
+    "first_use": "Five-tap measured calibration; volume-up retries and volume-down skips. Saved transform is reused on subsequent starts; storage service determines eMMC persistence or RAM fallback."
+  },
+  "runtime": {
+    "arm_supervisor_plan": "app=browser width=1024 height=522 uid=65534 gamepad=0 file=none",
+    "arm_input_selftest": "app-input: 38 protocol boundary cases passed; no X11 or device opened",
+    "actual_arm_xvfb_supports_displayfd": true,
+    "arm_audio_import": "ALSA CARD_INFO 376 0x81785501",
+    "host_AF_UNIX": "PermissionError: [Errno 1] Operation not permitted",
+    "hardware_tested": false,
+    "full_display_session_tested": false,
+    "tests": {
+      "application_runtime": 20,
+      "audio": 11,
+      "kernel_products": 18,
+      "app_bridge": 6,
+      "startup_snapshots": 7
+    },
+    "notes": "Xvfb startup race and diagnostics fixed, but captured user evidence did not contain the failing X server stderr; exact original cause is not asserted."
+  },
+  "boot_recovery": {
+    "schema": "diamond.r22.recovery-validation.v1",
+    "hardware_tested": false,
+    "changes": [
+      "J36 native held keys are seeded once and all subsequent evdev edges are retained.",
+      "A queued press/release restarts release debounce; other-key press edges cancel even if released between polls.",
+      "LK reset retries are bounded; failed requests restore and verify previous volatile state, and unverified rollback stops normal boot.",
+      "Rust 1.85.1 PID1 build compatibility restored by stable UTF-8 truncation.",
+      "Existing validated Qualcomm key wiring, initial RESIN sampling, supported OEM EDL service selection and native input filtering retained.",
+      "Target status header identifies r22 and exposes exact EDL readiness/method attributes."
+    ],
+    "tests": {
+      "target_helper_go_passed": 142,
+      "alcatel_capture_dtb_policy_tests": 14,
+      "j36_python_tests": 4,
+      "j36_rust_tests": 21,
+      "j36_boot_misc_boundary_cases": 43,
+      "lk_sampler_profiles": [
+        "native-JD9365",
+        "unsupported-board"
+      ],
+      "lk_production_reset_scenarios": 14,
+      "final_board_dtb": {
+        "passed": 14,
+        "skipped": 0,
+        "log": "alcatel-key-tests-final-dtb.log",
+        "sha256": "579aa35639edb9ccd1cb7781587ef4f656c69f48f72743024ceb6815d35efa7f"
+      }
+    },
+    "builds": {
+      "alcatel_target": "static ARMv7 EABI5 executable",
+      "j36_lk": "complete normal LK image link",
+      "j36_pid1": "static ARMv7 init with Rust 1.85.1",
+      "j36_watchdog": "ARM production object, not complete J36 kernel link"
+    },
+    "limitations": [
+      "No physical USB 9008 or BROM roundtrip test.",
+      "Alcatel detection requires its input drivers/initramfs; it cannot repair a boot image that never reaches this stage.",
+      "Supported SCM call availability and return codes are enforced; no alternate calling convention or unknown secure API is forced.",
+      "SMP remains unresolved: evidence9 confirms only CPU0; no SMP override is added.",
+      "Earliest J36 LK detector is in mixos-lk.img; flashing only boot.img activates the Linux fallback."
+    ],
+    "source_sha256": {
+      "MVII/lk/park_charge.c": "385285d2705131ff11a610b977f98b01c2afdefdd5c8d0b25fc6ff76cecc9807",
+      "MVII/lk/splash_keys.c": "5a1208d528529a4b9f865dbaf8a3ddeabaf01bc224b6ff4bf7672fa141fba4ae",
+      "MVII/lk/src/firmware.rs": "18c48f94ff6337c4c947e0483d7fea500b51fb5b2cf6660d6934142a78fb8559",
+      "MVII/lk/tests/boot_sampler.c": "08037c7b689cf32600fcfb4bd276a905f782753ee1d2e137fc8e53c77004e3de",
+      "MVII/lk/tests/boot_sampler.py": "f4058da17d95233cf1a124d43ac9de58e1a7393383976a2b4a54970ec66686aa",
+      "MVII/lk/tests/brom_reset.c": "b7a7557ba7411c5549984534525383c138a020976675bdb1742ebeff9fe61b64",
+      "MVII/lk/tests/brom_reset.py": "f356a81c05d66d6f8e4bee1182f74c0eb30b183a666af92d75b99633c2501b09",
+      "device/j36-ultra/rust/src/boot_keys.rs": "d59924fb66f14329c15cf964459485483f251a699ca4f8b8f63bdf6fc384c847",
+      "device/j36-ultra/rust/src/boot_download.rs": "8d3497e0404c270f37415cb2d4e6a5f078ec9598654d7e335bd3449673970ed9",
+      "device/j36-ultra/rust/src/init_supervisor.rs": "44d147ed6cd9d3901ac32d091ba478189f77b9b37c721c3b239f3b8c9e76dc5d",
+      "device/j36-ultra/mvii-board/mt6592_keys.c": "eaef73629343a9a36c01db62487a9317c44326a0675811175aafcb93b62d7844",
+      "device/alcatel-9006w/target-tools/probe.go": "0008a08c836ec58a045a7efeffec8be313b305eced641dcf809bc4b326eed35e",
+      "device/alcatel-9006w/target-tools/services_linux.go": "86dab5a727d08a8f449a2ac1515a793a4f069977e44c5004b810f2adccd7ebd0"
+    },
+    "product_sha256": {
+      "mixos-target": "dc4536377bf7e61f903b07dc3ac162381210d35aaa86622728109f1308282636",
+      "lk/mixos-lk.img": "2da40eb2364822b528f97d2974bcba0ca15df06a71ba0dc12a90e267bac2b7d0",
+      "init": "ca8b0f5b7b0962a7fdba4619bcae6564a9145e6369255217e88da9db57864ef4",
+      "mtk_wdt.o": "6a91411ee0f2a2e86b8d3f817a7f9c27ce627d3bca394089e42fbed8d50a3195"
+    }
+  },
+  "root_checks": {
+    "python_splash_tests": 13,
+    "artwork_tests_with_rust_and_c": 6,
+    "splash_capture_tests": 30,
+    "release_publication_tests": 7,
+    "host_go_test_packages": [
+      "powerengine/deployment/cmd/mvii-flash",
+      "powerengine/deployment/internal/qdl"
+    ],
+    "real_captured_splash_mock_session_passed": true,
+    "native_libusb_flash_build_passed": true,
+    "final_flash_dry_runs": {
+      "native_usb_backend_built": true,
+      "device_accessed": false,
+      "writes": false,
+      "results": [
+        {
+          "action": "splash",
+          "exit_code": 0,
+          "output": "Board: alcatel-pixi7\nImage: <r22-work>/validation/integration/published/package/arm/alcatel-pixi7/splash.img (1843712 bytes)\nDestination: splash (splash)\nSHA-256: 910ece26ebb8e29b721a40edbf48f4e75cc53eca20bcc2e053e8699f8b260b12\nAutomatic reboot: disabled\nDry run passed. No device was opened or modified.\n"
+        },
+        {
+          "action": "apps",
+          "exit_code": 0,
+          "output": "Board: alcatel-pixi7\nImage: <r22-work>/validation/integration/published/package/arm/alcatel-pixi7/mixos-apps.img (826277888 bytes)\nDestination: system (apps)\nSHA-256: b7c64b9d4107811ad5a9ad90bada1960c18d56f7b9265fb63d7c5ce1fd146239\nAutomatic reboot: disabled\nDry run passed. No device was opened or modified.\n"
+        },
+        {
+          "action": "diamond",
+          "exit_code": 0,
+          "output": "Board: alcatel-pixi7\nImage: <r22-work>/validation/integration/published/package/arm/alcatel-pixi7/boot.img (7671808 bytes)\nDestination: boot (diamond)\nSHA-256: 06fc35cd67cbf8d8cc7eee423fe7ddcea11faa4469a0a9302ebbeeacd4183abd\nAutomatic reboot: disabled\nDry run passed. No device was opened or modified.\n"
+        }
+      ]
+    }
+  },
+  "final_package": {
+    "production_assembly_and_common_publication": true,
+    "files": {
+      "release.json": {
+        "bytes": 2364,
+        "sha256": "234b745333af7cbbd1489ddb7f8bd95379f7d235def4acc0d665996b91fbaae9"
+      },
+      "mixos-apps.img": {
+        "bytes": 826277888,
+        "sha256": "b7c64b9d4107811ad5a9ad90bada1960c18d56f7b9265fb63d7c5ce1fd146239"
+      },
+      "splash.img": {
+        "bytes": 1843712,
+        "sha256": "910ece26ebb8e29b721a40edbf48f4e75cc53eca20bcc2e053e8699f8b260b12"
+      },
+      "prog_firehose.mbn": {
+        "bytes": 104004,
+        "sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4"
+      },
+      "SHA256SUMS": {
+        "bytes": 483,
+        "sha256": "472ccd4b9175f9601d5a09f5a44680d0408fb00a5b0125ad128c37547f739069"
+      },
+      "boot.img": {
+        "bytes": 7671808,
+        "sha256": "06fc35cd67cbf8d8cc7eee423fe7ddcea11faa4469a0a9302ebbeeacd4183abd"
+      },
+      "firmware-version.txt": {
+        "bytes": 52,
+        "sha256": "c961399d6f0341bf1115ed8308b68545fe982cec687aedcff42ec84cc3283de6"
+      }
+    },
+    "independent_audit": {
+      "schema": "diamond.r22.packed-boot-audit.v1",
+      "passed": true,
+      "audit_script_sha256": "dc20e250532070869891702753747490e474cbffb760195580ad22c7046dcb1b",
+      "assembly_receipt_sha256": "7adddfdc3616ac515c3528349d6305e53df445114463ef77704bbea00c9e7378",
+      "boot_sha256": "06fc35cd67cbf8d8cc7eee423fe7ddcea11faa4469a0a9302ebbeeacd4183abd",
+      "boot_image_bytes": 7671808,
+      "apps_sha256": "b7c64b9d4107811ad5a9ad90bada1960c18d56f7b9265fb63d7c5ce1fd146239",
+      "apps_image_bytes": 826277888,
+      "android_header": {
+        "format": "legacy Android plus separate QCDT v3",
+        "component_sha1_checksum_valid": true,
+        "component_sha1": "cfa07a14783d71494bdc4164227128557779d8f4",
+        "authenticated_signature": false,
+        "page_size": 2048,
+        "stock_load_geometry_preserved": true,
+        "padding_valid": true,
+        "unexpected_trailer": false
+      },
+      "kernel": {
+        "sha256": "f86355685dae316b5768ee32cb65a9623f8174462556eecbf319d66b1aed6773",
+        "bytes": 4918544,
+        "source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+        "exact_validated_product": true,
+        "physical_start": 2147516416,
+        "physical_end": 2162156880,
+        "memory_size_bytes": 14640464,
+        "ramdisk_address": 2164260864,
+        "gap_before_ramdisk_bytes": 2103984
+      },
+      "qcdt": {
+        "sha256": "5a13f0eed27f0cb58d0af765073fcc0ad742c1ce9e8d1483cfb43945bb166b7f",
+        "bytes": 57344,
+        "version": 3,
+        "entry_count": 4,
+        "stock_selectors_preserved": true,
+        "every_entry_exact_validated_dtb": true,
+        "board_dtb_sha256": "579aa35639edb9ccd1cb7781587ef4f656c69f48f72743024ceb6815d35efa7f"
+      },
+      "boot_log_reserve": {
+        "slot_bytes": 33554432,
+        "tail_bytes": 2097152,
+        "image_limit_bytes": 31457280,
+        "image_to_reserved_tail_gap_bytes": 23785472,
+        "tail_not_in_image": true,
+        "kernel_profile_flash_release_and_capture_agree": true
+      },
+      "initramfs": {
+        "sha256": "57edf3d006b697fa579622174ea78720caecddf1517aeef480e0a22a7da971f3",
+        "compressed_bytes": 2693114,
+        "uncompressed_bytes": 6504960,
+        "entry_count": 70,
+        "exact_current_sources_and_configs": true,
+        "ownership_and_modes_valid": true,
+        "usb_console_and_dashboard_retained": true,
+        "full_runtime_scripts_present": true,
+        "poweroff_and_reboot_wrappers_present": true,
+        "entries": [
+          {
+            "path": "bin",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "bin/busybox",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 1152216,
+            "sha256": "cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064"
+          },
+          {
+            "path": "bin/cat",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/chmod",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/cttyhack",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/dmesg",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/ln",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/ls",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/mdev",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/mkdir",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/mknod",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/modprobe",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/mount",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/poweroff",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/readlink",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/reboot",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/rm",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/setsid",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/sh",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/sleep",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/stty",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/switch_root",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/tail",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/umount",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "bin/uname",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "busybox"
+          },
+          {
+            "path": "dev",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "dev/console",
+            "type": "character-device",
+            "mode": "0600"
+          },
+          {
+            "path": "etc",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "etc/diamond-bootlog.json",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 819,
+            "sha256": "45961bdec2c1880e204bd8279121cfe36cf891a3193a20a0ff5ddd7b2b5f9742"
+          },
+          {
+            "path": "etc/mixos",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "etc/mixos-application-runtime",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 8,
+            "sha256": "02c0b572f949a7d9c9ae9924ea71e67777f4237c26a85da09fdede9df1812a9d"
+          },
+          {
+            "path": "etc/mixos-apps.conf",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 287,
+            "sha256": "6c48687ccaec9e2b7d0b7fef228a1ddfd968a1ee62ae56b350ab61154dc09efa"
+          },
+          {
+            "path": "etc/mixos-usb-stack",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 9,
+            "sha256": "4002fb27df02e12cfad9ab03f49f8d494daf05193d4171086fd66321c9f16de8"
+          },
+          {
+            "path": "etc/mixos/firmware-profile.conf",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 471,
+            "sha256": "1ac99ef3d6a841eb9c981a9fd2e9239eb51833accc9a0a0b0412899718acac54"
+          },
+          {
+            "path": "etc/mixos/storage-profile.conf",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 143,
+            "sha256": "b9626dd4d14e2f4569b4b987839811ad16a00be765c456a4de007df31ba6d8bd"
+          },
+          {
+            "path": "init",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 8300,
+            "sha256": "5098e180141e48b9518a113c361b9b8bfa0d907424503873a5a1e316f060af12"
+          },
+          {
+            "path": "lib",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "lib/firmware",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "lib/modules",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "newroot",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "opt",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "opt/mixos",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "opt/mixos/bin",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "opt/mixos/bin/dashboard",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 1844804,
+            "sha256": "4ff57cd6fda2902fca63c50f626411bb6982e4850809029f6dbcf24a9634e012"
+          },
+          {
+            "path": "proc",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "run",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "sbin",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "sbin/mixos-app",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 350,
+            "sha256": "24d0f29b68310f5abdf2c8a5a1afd8f4249292bc94cdc108eb0d77ed17a60f80"
+          },
+          {
+            "path": "sbin/mixos-apps-mount",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 19006,
+            "sha256": "79693647b959fb75466f0ce97377abe4fad23d87a725109bb1e31a86955e8a86"
+          },
+          {
+            "path": "sbin/mixos-diamond-session",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 6267,
+            "sha256": "db8e0e5d32c3c4264f22cb843feeb6cce9335aa0e779180646fd62bc9c31edfa"
+          },
+          {
+            "path": "sbin/mixos-firmware",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 11452,
+            "sha256": "c9cf870d8d48c64dbb802d197424910083ae1c341cf4595097e8fb5957fcb365"
+          },
+          {
+            "path": "sbin/mixos-services",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 331,
+            "sha256": "0d46571415cf7c7feb79ddd3144537374906e4492f4d963b1dea867e54eed5d0"
+          },
+          {
+            "path": "sbin/mixos-startup-log",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 6614,
+            "sha256": "62b643c4b6fae83dedcacd54581ed2fe5e8208be806b773d1b98cef6bdcf6149"
+          },
+          {
+            "path": "sbin/mixos-status",
+            "type": "symlink",
+            "mode": "0777",
+            "target": "mixos-target"
+          },
+          {
+            "path": "sbin/mixos-storage",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 11124,
+            "sha256": "758955e4748baa554657344034bfbe9638a3ead6edc4c734032ea1fbed4c3a66"
+          },
+          {
+            "path": "sbin/mixos-target",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 3408056,
+            "sha256": "dc4536377bf7e61f903b07dc3ac162381210d35aaa86622728109f1308282636"
+          },
+          {
+            "path": "sbin/mixos-usb-console",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 7526,
+            "sha256": "725ea97474bdeacfde827bb3308443dd8e6c7cdbd22b86967496ca44e5e8d939"
+          },
+          {
+            "path": "sbin/mixos-usb-console-mainline",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 9674,
+            "sha256": "145e126abfb31aab9aadf7a3dee2d0751a8f406948975f665e6f24cc97854890"
+          },
+          {
+            "path": "sbin/mixos-volume",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 245,
+            "sha256": "bea301722284c1636f984cf9b1a46a7f89aed5db336056ce3ba28807d13377d6"
+          },
+          {
+            "path": "sbin/poweroff",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 48,
+            "sha256": "a906982ceb624064a7913ef103935c833c376af4374524f169932f955d7941b0"
+          },
+          {
+            "path": "sbin/reboot",
+            "type": "file",
+            "mode": "0755",
+            "bytes": 46,
+            "sha256": "c68090c067894c2681daac2b2e7d6318d869197f346895167c2f39863eb480f1"
+          },
+          {
+            "path": "storage",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "sys",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "tmp",
+            "type": "directory",
+            "mode": "1777"
+          },
+          {
+            "path": "usr",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "usr/share",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "usr/share/licenses",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "usr/share/licenses/diamond",
+            "type": "directory",
+            "mode": "0755"
+          },
+          {
+            "path": "usr/share/licenses/diamond/LICENSE_DEJAVU",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 4816,
+            "sha256": "d75938dec098f06f0ac3c00853065d94f020be1c3c62ef1dc2975ba15b4d9b0e"
+          },
+          {
+            "path": "usr/share/licenses/diamond/LICENSE_UNIFONT",
+            "type": "file",
+            "mode": "0644",
+            "bytes": 2733,
+            "sha256": "0986c8df2fc58c2103248700e14dca643db03aa64bb2b84638d4c99780f37f77"
+          }
+        ]
+      },
+      "components": {
+        "busybox": {
+          "sha256": "cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064",
+          "bytes": 1152216,
+          "machine": "ARM",
+          "elf_class": 32,
+          "static": true
+        },
+        "dashboard": {
+          "sha256": "4ff57cd6fda2902fca63c50f626411bb6982e4850809029f6dbcf24a9634e012",
+          "bytes": 1844804,
+          "machine": "ARM",
+          "elf_class": 32,
+          "static": true
+        },
+        "target_helper": {
+          "sha256": "dc4536377bf7e61f903b07dc3ac162381210d35aaa86622728109f1308282636",
+          "bytes": 3408056,
+          "machine": "ARM",
+          "elf_class": 32,
+          "static": true
+        },
+        "supervisor": {
+          "sha256": "f669c36963e4ce5d155f0fe57a252d74ae153ac45bcc24c4985156c2956a144a",
+          "bytes": 464236,
+          "machine": "ARM",
+          "elf_class": 32,
+          "static": true
+        },
+        "app_input": {
+          "sha256": "11ae225a4c183fb771f1a214cb9f3355ddaf8e34443ac995eba7e8b0dfbb3443",
+          "bytes": 67484,
+          "machine": "ARM",
+          "elf_class": 32,
+          "static": false
+        }
+      },
+      "alsa_proc_enabled": true,
+      "ext4_readonly_fsck": {
+        "passed": true,
+        "status": 0,
+        "log_sha256": "302449a07d5dc4c3142a77ed5ff570197b56742aff2c1a5922804a860c44472b"
+      },
+      "source_receipts": {
+        "dashboard_files": [
+          {
+            "path": "device/alcatel-9006w/build-diamond-ui.py",
+            "sha256": "7d21f8388fffff2aee75d0ece2eff5247fb2da3a51e347f743453b6f7db36e71"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/app_bridge.rs",
+            "sha256": "07ebf83c8d05fd06cdbc46b0477808f71fb9007cc14e598084b59269cddc5f6f"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/calibration.rs",
+            "sha256": "454feee254a5470f9d4465f6645a562bb1e040ed4d3b035d70506a21fadf5bac"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/console.rs",
+            "sha256": "8d1fe6511088fd546e97feb8094a5d6af9aa3829d9858412f9054bdff4eae9c5"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
+            "sha256": "38d7294c51df5256be2b0b38f611ca2dab2847aa52f3eb9277bc5ddd07829920"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/frame_clock.rs",
+            "sha256": "779189ab66b341d97a215e2386713a763feeac9cf1cc739510e9bf51e33006fc"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/input.rs",
+            "sha256": "309ded2f2745a0304f6804f7768bf1053cb8870827c73907ebd198d188603a97"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/orientation.rs",
+            "sha256": "e7bca4f06b406bac1fae3d36ad69b00ce940d428e01e1b964a7a3e9925db78a2"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/touch_controls.rs",
+            "sha256": "73ccdabb67b1f82a9cf0d416fe2c0bc57c0255e9c49e7426ec23bacffa23c862"
+          },
+          {
+            "path": "device/alcatel-9006w/diamond-ui/ui.rs",
+            "sha256": "bbff38ecd5ae104b41169993e88e25f560e809bb34a86ce090eac61d6bdeb8d2"
+          },
+          {
+            "path": "device/common/splash/j36-microsoft.bin",
+            "sha256": "6d3a461d5db49b332dc5bc965e6f5b148673df15f8d602b07d643cef76d03615"
+          },
+          {
+            "path": "device/common/splash/j36_microsoft.rs",
+            "sha256": "56c1e63f981ddeaf206b27d18c9b48ec5cd6daa0dc1ac24b98ddcd5cfc87b0aa"
+          },
+          {
+            "path": "device/j36-ultra/assets/ui/firefox-relief.rgba",
+            "sha256": "b64641b3ce6749ea156e29ae8c3a2ea24a96c521c5adb8b60f5ef481379a1b5c"
+          },
+          {
+            "path": "device/j36-ultra/assets/ui/font.a8",
+            "sha256": "d9f105e9ed7f671fcb98b17634fc8e9f2e27d25ad9ae633950285bb3218486c0"
+          },
+          {
+            "path": "device/j36-ultra/assets/ui/language-flags.rgba",
+            "sha256": "398ca959dedd87be18092b4f845eb6f62e1fc54a71d0da02db410a1a7cfc6d71"
+          },
+          {
+            "path": "device/j36-ultra/assets/ui/localized-glyphs.bin",
+            "sha256": "02f69cb2cc83b226ea0b6a88f22a033fdbc4b6a7747aff4794de93035a55bd39"
+          },
+          {
+            "path": "device/j36-ultra/rust/Cargo.lock",
+            "sha256": "384e9072261647728fd4e14040a0fcc914c40952df854b79d2e00f52193bfd1f"
+          },
+          {
+            "path": "device/j36-ultra/rust/Cargo.toml",
+            "sha256": "0cd66327a5ce78954e2af4c6cde7b49e0f4dc49a874ff931e9efd3eb759b1f3d"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/bin/dashboard.rs",
+            "sha256": "472db5f0a9aa8a23c778340bb147a92a8a12c3610898dd46d64088e8eb5696e0"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/bin/init.rs",
+            "sha256": "382eee18522ac3c9eb3b788ce7b52c7039adee1263ad8c317915c3c9d1ac0aed"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/boot_download.rs",
+            "sha256": "8d3497e0404c270f37415cb2d4e6a5f078ec9598654d7e335bd3449673970ed9"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/boot_keys.rs",
+            "sha256": "d59924fb66f14329c15cf964459485483f251a699ca4f8b8f63bdf6fc384c847"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/boot_splash.rs",
+            "sha256": "0a6e1cd86befa2d169eb2df169e0e200e35cce9b7a8642b8beaaa02592e5b451"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/clock.rs",
+            "sha256": "f3537b42568bd26bd76554f8b40bb9c65d49ac9f4bcc0a60605f45f674facb38"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/debug_bridge.rs",
+            "sha256": "f946537418f352554330e31cc53c7cfe78adafb2aa8183468dff3ce4ed77522e"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/emmc_library.rs",
+            "sha256": "91ab674de6a9ae1fbc2bbbb03e667c65142b7a3f79885e1c64907ac6def430dd"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/font.rs",
+            "sha256": "665c007d0de7b12900c6e2e2fdbb2ef80850c6d56b885f2f8dbc91119d9439fe"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/framebuffer.rs",
+            "sha256": "b138ac4d83b65a8c3f4a2f989b2b24243a8bb8cd3b05fddcb6f99a303862048a"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/game_install.rs",
+            "sha256": "80dc918ea825c0c27364a76afd2fa548216e81c5ff0ace42d3a2cceeb1f5376a"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/gamepad_view.rs",
+            "sha256": "3c8e8115140dbbd96ce5e67c4c8cc1b4f9e90d3f496e53e68e916203bb9358ae"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/home_scene.rs",
+            "sha256": "27cef077ec5de3b1ee903d4bccebe316ac17ca6560f454104c425f60e43bb887"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/init_supervisor.rs",
+            "sha256": "44d147ed6cd9d3901ac32d091ba478189f77b9b37c721c3b239f3b8c9e76dc5d"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/keyboard.rs",
+            "sha256": "b806c60b6ed8abbba4b9f5a67888be284678e6921fbf984c62ebc58f17bb209a"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/layout.rs",
+            "sha256": "5b6daad898d334ce8c024428a48b72d40c4663313ff2ebce9c2e9b3b86ad6ba8"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/lib.rs",
+            "sha256": "a72d8b5473a0a148c8cea1c4a121a324088f5fe6ae6d128f7f803f808406f5da"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/library.rs",
+            "sha256": "fa78cdf5afa2c3d8ae44a9a39ef1ba0ded3a91f7e415874f907c29ff6bf3ae03"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/library_launch.rs",
+            "sha256": "3cb01aa9538a18a9164175ab982bea8043362bb757bc0a6132c12e2eacf15be9"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/localization.rs",
+            "sha256": "aee33351325db745028990343c139ede34f1022f7a9c79e9967e9efda7165d57"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/localization.tsv",
+            "sha256": "a324c3f6625468c9ea2025ce956fd4b9673556f499bc26dd2bae2ee4ad6a077c"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/media_stream.rs",
+            "sha256": "6321a4976e2e00f930fb5601fbf8f5be9395dd2916b94d933ffa26f515a4a656"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/power.rs",
+            "sha256": "bdf2d51a23ddb650c4dae9d355fecbfaf8cd371a589cea341b59f1b17c40d402"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/preferences.rs",
+            "sha256": "21d57f052155d4ab894bb2eac15dbfc2238666824c10404149258737a8ac4c95"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/sd_erase.rs",
+            "sha256": "4e420f6764f74fba997d97bf71105a55993b0da5b2a1048a062a8d2f86c1b013"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/sd_library_space.rs",
+            "sha256": "a2c137b1e830df6eb3d1e93e64146ffa477843a6243da2e6bd5fa84aeadca407"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/storage.rs",
+            "sha256": "dc1f8fe2f08149ffef9237179ddcb9530235bd462a808f2e0d0f9620b5f4ecc4"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/update.rs",
+            "sha256": "1babe323d93dde47d48c9d753e6158e1a956830e89bc5486ff1c2630d8b069c5"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/usb.rs",
+            "sha256": "5d52ddf2c0d13e2b383351681ebaa100566e8787dd339c674e0dce5189e38e3e"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/userdata.rs",
+            "sha256": "5fcd0c089d207d587e1acb2dc62248b96fc5c7409585c827ed888c8407e02a74"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/virtua.rs",
+            "sha256": "120785a1b77e45255ee78fff03233093e626d914a325fe178436dfa341fb166c"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/warm_boot.rs",
+            "sha256": "0455708c459d85d6c7b9b91e2c0f231f8dcf6ba4bb18ef84ef17127c0fbfa726"
+          },
+          {
+            "path": "device/j36-ultra/rust/src/wifi.rs",
+            "sha256": "4e81cc50358b4f88a13a9894fa4f050dc15278437900dafc6ca9d08d81bc04f0"
+          }
+        ],
+        "application_files": [
+          {
+            "path": "applications/audio.py",
+            "sha256": "00d970f171e24b9825abedcf7bce843304ac6ddb262a692f6e635b03240d5c3f"
+          },
+          {
+            "path": "applications/device_api.py",
+            "sha256": "80ac28bfd51d97e2f8d6534434497ca6c8451fb8aa552feb7d17866824e8f80e"
+          },
+          {
+            "path": "applications/dhcp-hook.sh",
+            "sha256": "a5c41b777ce06f1520e5f14eaad843fb39c8628d189749b25184f423129645bc"
+          },
+          {
+            "path": "applications/network.py",
+            "sha256": "6fd5ad5fe62c079ecadfb3d56ca1ef2def5f3911e36cf0dc9d47eb80c7f60ea7"
+          },
+          {
+            "path": "applications/org.diamond.Services1.conf",
+            "sha256": "d965819ed682760c060400fcfd0050e7b3482b545ee96a602d826eb9af7a6463"
+          },
+          {
+            "path": "applications/phone.py",
+            "sha256": "9020714fb398a642726ec796b751131911687100ba7b2cb1b0d7a0553534b0f8"
+          },
+          {
+            "path": "applications/services.py",
+            "sha256": "7c37d44f2f9417f81d5a5b21bfd34ad13b288c834da55d7101c9add1e870daf4"
+          },
+          {
+            "path": "applications/touchui.py",
+            "sha256": "78b2a9ea4cba7f1a24ee15643a71381fc94828c60511be905ddcdb5e82108886"
+          },
+          {
+            "path": "runtime/app-input.c",
+            "sha256": "8261e108660f0c077098de45586374bc9c041f28c2e65b7a0f7000c1a6911aea"
+          },
+          {
+            "path": "runtime/app-supervisor.c",
+            "sha256": "be13fec754fb74414325fbeaeee8281a55b53a55bb5114c769f7f6d28b23514f"
+          }
+        ],
+        "helper_scope": "Packed helper equals final frozen build product; audit does not rebuild Go sources."
+      },
+      "apps_pair": {
+        "runtime_sha256": "e4af2467a4487a1a8091a5f9f5e56b272f8328e5a6f43204335d07adb24b2958",
+        "manifest_sha256": "1f8f9a159aa1c56056bfeeffa849b2cb83fd06f6b0d924bf57216f62813b23b1",
+        "initramfs_uuid_release_and_manifest_binding_valid": true,
+        "selected_actual_ext4_files": [
+          {
+            "path": "/opt/mixos/bin/dashboard",
+            "sha256": "4ff57cd6fda2902fca63c50f626411bb6982e4850809029f6dbcf24a9634e012",
+            "bytes": 1844804,
+            "mode": "0755"
+          },
+          {
+            "path": "/opt/mixos/bin/mixos-target",
+            "sha256": "dc4536377bf7e61f903b07dc3ac162381210d35aaa86622728109f1308282636",
+            "bytes": 3408056,
+            "mode": "0755"
+          },
+          {
+            "path": "/opt/mixos/bin/busybox",
+            "sha256": "cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064",
+            "bytes": 1152216,
+            "mode": "0755"
+          },
+          {
+            "path": "/opt/mixos/bin/mixos-app-supervisor",
+            "sha256": "f669c36963e4ce5d155f0fe57a252d74ae153ac45bcc24c4985156c2956a144a",
+            "bytes": 464236,
+            "mode": "0755"
+          },
+          {
+            "path": "/opt/mixos/runtime/usr/bin/diamond-app-input",
+            "sha256": "11ae225a4c183fb771f1a214cb9f3355ddaf8e34443ac995eba7e8b0dfbb3443",
+            "bytes": 67484,
+            "mode": "0755"
+          },
+          {
+            "path": "/opt/mixos/runtime/opt/mixos/libexec/audio.py",
+            "sha256": "00d970f171e24b9825abedcf7bce843304ac6ddb262a692f6e635b03240d5c3f",
+            "bytes": 11582,
+            "mode": "0644"
+          }
+        ],
+        "scope": "Selected executable contents/modes and image/manifest binding; complete filesystem activation audited separately."
+      },
+      "published_files": {
+        "SHA256SUMS": {
+          "sha256": "472ccd4b9175f9601d5a09f5a44680d0408fb00a5b0125ad128c37547f739069",
+          "bytes": 483
+        },
+        "boot.img": {
+          "sha256": "06fc35cd67cbf8d8cc7eee423fe7ddcea11faa4469a0a9302ebbeeacd4183abd",
+          "bytes": 7671808
+        },
+        "firmware-version.txt": {
+          "sha256": "c961399d6f0341bf1115ed8308b68545fe982cec687aedcff42ec84cc3283de6",
+          "bytes": 52
+        },
+        "mixos-apps.img": {
+          "sha256": "b7c64b9d4107811ad5a9ad90bada1960c18d56f7b9265fb63d7c5ce1fd146239",
+          "bytes": 826277888
+        },
+        "prog_firehose.mbn": {
+          "sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+          "bytes": 104004
+        },
+        "release.json": {
+          "sha256": "234b745333af7cbbd1489ddb7f8bd95379f7d235def4acc0d665996b91fbaae9",
+          "bytes": 2364
+        },
+        "splash.img": {
+          "sha256": "910ece26ebb8e29b721a40edbf48f4e75cc53eca20bcc2e053e8699f8b260b12",
+          "bytes": 1843712
+        }
+      },
+      "read_only": true,
+      "target_programs_executed": false,
+      "hardware_executed": false,
+      "flashed": false,
+      "limits": [
+        "Offline integrity/layout/source-content verification does not establish tablet boot or peripheral operation.",
+        "Reserved BOOT tail is excluded from image; existing device tail contents were not accessed."
+      ]
+    }
+  },
+  "j36_scope": "Normal LK and static ARM PID1 built; watchdog production ARM object and policy tests passed. No complete prebuilt J36 firmware is supplied.",
+  "build_environment": "Existing authenticated application dependencies and compiler/kernel caches were reused. The code changes, compiled inputs and actual published images were verified; this is not a fresh empty-cache or physical device test."
+}

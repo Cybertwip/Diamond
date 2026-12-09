@@ -12,10 +12,11 @@ audio services, Wi-Fi scripts or application-volume assumptions.
 
 - Opens the kernel's fb0 interface, queries the actual visible/virtual geometry,
   offsets, row stride and color bitfields, takes graphics ownership of the
-  foreground virtual console when available, then displays Diamond's home screen.
+  foreground virtual console when available, then displays touch setup on first
+  use or the home screen when calibration is already saved.
 - Discovers the Goodix evdev device by its name and capabilities. It queries
   the controller's axis ranges and supports Type A, Type B and legacy single
-  touch. Swipe left/right to select a home tile; tap the selected tile or Open.
+  touch. Swipe left/right to select a home tile; tap a tile to open it.
 - Provides touch-operated display settings: brightness through the unique mainline
   PWM backlight (or the observed legacy `lcd-backlight` LED), light/dark theme and rotation. Rotation applies
   to rendered pixels and touch coordinates together.
@@ -29,14 +30,53 @@ audio services, Wi-Fi scripts or application-volume assumptions.
   identity and kernel-readiness checks, filesystem sync and `RESTART2("edl")` request.
 
 The Games, Media, Firefox and Xbox tiles retain the original Diamond artwork.
-They state that their application runtimes are not installed in this boot
-image. This dashboard build does not supply an emulator, browser, media player,
-network connection, Android RIL or telephony application. It does not claim
-GPU acceleration. These limits are visible in the corresponding screens.
+The full matching apps image supplies their application runtime; the dashboard
+starts its supervised private Xvfb display and composites the application below
+the native title bar. App failures are recorded in
+`/run/diagnostics/apps-runtime.log`. GPU acceleration is not claimed.
 
-Theme and orientation are saved under `/run/mixos-userdata/mixos` for the
-current boot only. The USB shell remains managed by the independent init/console
-supervisor. The UI does not change USB gadget settings.
+Theme, orientation and completed touch calibration are saved under
+`/run/mixos-userdata/mixos`. The storage service determines whether this is
+persistent eMMC data or RAM fallback. The USB shell remains managed by the
+independent init/console supervisor. The UI does not change USB gadget settings.
+
+## CPU rendering and measured touch setup
+
+Input and application lifecycle checks run independently of redraws, with an
+8 ms polling interval when the work fits that budget. Visible changes and
+animations are limited to a 33 ms frame interval; this is a scheduling limit,
+not a measured hardware frame rate. Home objects animate briefly after input
+and then settle. Static pages wait for a visible change. The background is
+cached, framebuffer conversion writes contiguous rows in small transpose tiles,
+and an identical frame does not issue another display commit. Common 32-bit
+layouts use direct channel packing; other formats use small lookup tables.
+Padding, scanout offsets, opaque alpha and all four rotations remain checked.
+
+On first use, follow the five crosshairs and lift your finger after every tap.
+Three taps fit the transform and two further taps verify it before it is saved.
+Dragged, multiple-finger, degenerate or inconsistent samples do not complete
+setup. Volume **+** restarts the guide; Volume **-** skips it without overwriting
+an earlier calibration. **Settings → Calibrate touch** opens it again. The
+`--calibrate-touch` launch option forces the guide even with a saved transform.
+The guide never requires an already accurate touch mapping to reach a button.
+
+The saved transform uses normalized controller coordinates before display
+rotation, so the same correction applies to taps and multitouch gamepad
+contacts in either landscape direction. Held contacts and already decoded
+events cannot become new control presses when the transform changes.
+
+The actual captured stock DT has both `goodix,panel-coords` and
+`goodix,display-coords` set to `[0, 0, 600, 1024]` in all four board entries.
+The newer boot log reports Goodix X `0..599`, Y `0..1023` and ten slots. These
+agree on dimensions but do not identify a physical finger's screen orientation;
+the UI measures that relationship instead of guessing an axis inversion.
+Calibration corrects orientation and bounded affine offset/scaling. It cannot
+recover coordinates already clipped or lost by a driver/controller range
+mismatch; that would require investigating the raw touch input first.
+
+Host tests and ARM QEMU previews check the implementation. They do not establish
+tablet FPS, physical touch accuracy or additional online CPUs. The captured
+single-CPU/no-GPU limitations are not changed by this UI code.
 
 ## r20 startup correction and hardware status
 
@@ -53,8 +93,10 @@ ownership before unblanking so framebuffer-console text cannot overwrite the
 UI during normal rendering. The expected sequence is startup text followed
 by Diamond when the runtime succeeds. The ARM dashboard has been compiled
 with this adapter; source/build validation is recorded in
-[VALIDATION.md](../../../VALIDATION.md). r20 dashboard output and touch remain
-untested on the tablet. The working J36 rendering path is unchanged.
+[VALIDATION.md](../../../VALIDATION.md). r20/r21 dashboard startup is now
+confirmed by the user's captured first-frame logs. The performance and
+calibration changes above still require a new tablet test. The J36 rendering
+path is unchanged.
 
 Persistent startup snapshots include `fb0.dev`, `fb0.node`, `ui-ready` and a
 bounded dashboard-log fragment. If startup still fails, follow the numbered
@@ -71,7 +113,8 @@ For a standalone development executable, the board wrapper accepts:
 
 ```sh
 python3 device/alcatel-9006w/build-diamond-ui.py --prepare-toolchain \
-  --output build/stage/alcatel-pixi7/dashboard
+  --output build/stage/alcatel-pixi7/dashboard \
+  --stage build/stage/alcatel-pixi7/ui-build
 ```
 
 The underlying Cargo command is:
@@ -92,13 +135,14 @@ Init launches:
 /opt/mixos/bin/dashboard
 ```
 
-An explicit rotation overrides the current boot's saved orientation:
+An explicit rotation overrides the saved orientation:
 
 ```sh
 /opt/mixos/bin/dashboard --rotation 90
 ```
 
-Supported values are `0`, `90`, `180` and `270`; default orientation is zero.
+Supported launch values are `90` and `270`; the default is `90`. The live
+adapter retains landscape output for the actual framebuffer dimensions.
 The framebuffer's visible dimensions come from ioctl results. There is no
 hardcoded assumption that the displayed image is 600x1024, that a line is
 2400 bytes, or that a 32-bit mode uses one particular RGBA ordering.
@@ -115,14 +159,15 @@ The exact renderer can produce a PPM image without opening any hardware,
 reading sysfs, mounting filesystems or starting target services:
 
 ```sh
-dashboard --render-preview home.ppm --width 600 --height 1024
+dashboard --render-preview home.ppm --width 1024 --height 600
 dashboard --render-preview settings.ppm --preview-page settings
 dashboard --render-preview edl.ppm --preview-page edl
+dashboard --render-preview calibration.ppm --preview-page calibration
 dashboard --render-preview landscape.ppm --width 1024 --height 600
 ```
 
-`--preview-page` accepts `home`, `settings`, `device` and `edl`.
-`--preview-select 0..5` selects one of the six original home objects. Preview
+`--preview-page` accepts `home`, `settings`, `device`, `edl`, `power` and `calibration`.
+`--preview-select 0..6` selects one of the seven home objects. Preview
 screens identify themselves as previews and use no invented hardware readings.
 
 Running the actual ARM executable under user-mode QEMU checks its static ABI

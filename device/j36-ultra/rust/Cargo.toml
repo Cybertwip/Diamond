@@ -9,6 +9,10 @@ default = []
 # Reuses Diamond's renderer and home artwork with an isolated Qualcomm board
 # entry point. J36 hardware/service initialization is not run in this build.
 alcatel-9006w = []
+# Recognize the shared renderer's freestanding LK calibration feature. Its
+# procedural fallback is additionally gated to target_os = "none"; Linux keeps
+# the normal board artwork even when checking all declared features.
+display-test = []
 
 [profile.release]
 opt-level = 3

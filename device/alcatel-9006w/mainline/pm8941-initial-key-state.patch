@@ -1,0 +1,53 @@
+From: Diamond contributors
+Subject: [PATCH] input: report captured 9006W RESIN level when opened
+
+Read actual PMIC status for an already-held Volume Down key. No synthetic
+press, reset policy change, or behavior change on other boards.
+
+diff --git a/drivers/input/misc/pm8941-pwrkey.c b/drivers/input/misc/pm8941-pwrkey.c
+--- a/drivers/input/misc/pm8941-pwrkey.c
++++ b/drivers/input/misc/pm8941-pwrkey.c
+@@ -143,6 +143,30 @@
+ 		dev_err(pwrkey->dev, "unable to re-set enable: %d\n", error);
+ 
+ 	return NOTIFY_DONE;
++}
++
++/* A key already held at boot may have no new edge after IRQ registration.
++ * On the captured 9006W RESIN input, seed EVIOCGKEY from actual PMIC state.
++ * Never invoke the IRQ handler's release-without-press synthesis here.
++ */
++static int pm8941_pwrkey_open(struct input_dev *input)
++{
++	struct pm8941_pwrkey *pwrkey = input_get_drvdata(input);
++	unsigned int status;
++	int error;
++
++	/* Serialize against the threaded handler while initializing its state. */
++	disable_irq(pwrkey->irq);
++	error = regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS,
++			    &status);
++	if (!error) {
++		status &= pwrkey->data->status_bit;
++		pwrkey->last_status = status;
++		input_report_key(input, pwrkey->code, !!status);
++		input_sync(input);
++	}
++	enable_irq(pwrkey->irq);
++	return error;
+ }
+ 
+ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
+@@ -336,6 +360,12 @@
+ 
+ 	pwrkey->input->name = pwrkey->data->name;
+ 	pwrkey->input->phys = pwrkey->data->phys;
++	if (of_machine_is_compatible("alcatel,9006w") &&
++	    of_device_is_compatible(pdev->dev.of_node, "qcom,pm8941-resin")) {
++		input_set_drvdata(pwrkey->input, pwrkey);
++		pwrkey->input->open = pm8941_pwrkey_open;
++	}
++
+ 
+ 	if (pwrkey->data->supports_debounce_config) {
+ 		if (pwrkey->subtype >= PON_SUBTYPE_GEN2_PRIMARY) {

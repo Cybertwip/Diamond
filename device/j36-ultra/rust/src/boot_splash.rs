@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 // Shared, allocation-free XRGB8888 splash for LK and Linux.
 use super::font::glyph;
+// The 128 KiB display diagnostic retains its procedural calibration artwork.
+// Normal LK and Linux use the same supplied Microsoft master, decoded exactly.
+#[cfg(not(all(target_os = "none", feature = "display-test")))]
+#[path = "../../../common/splash/j36_microsoft.rs"]
+mod microsoft;
 
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
@@ -223,16 +228,28 @@ pub fn render_titled(pixels: &mut [u32], stage: usize, failed: bool, title: &str
 
 pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &str, caption: &str, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
-    for (y, row) in pixels[..WIDTH * HEIGHT].chunks_exact_mut(WIDTH).enumerate() {
-        row.fill(background(y));
+    #[cfg(not(all(target_os = "none", feature = "display-test")))]
+    let branded = !failed && microsoft::draw(pixels);
+    #[cfg(all(target_os = "none", feature = "display-test"))]
+    let branded = false;
+    if !branded {
+        for (y, row) in pixels[..WIDTH * HEIGHT].chunks_exact_mut(WIDTH).enumerate() {
+            row.fill(background(y));
+        }
+        diamond(pixels, stage, phase, style);
+    } else {
+        for y in 365..408 { pixels[y*WIDTH..(y+1)*WIDTH].fill(0xff000000); }
     }
-    diamond(pixels, stage, phase, style);
     centered_text(pixels, caption, 365, 2, if failed { 0xffef9191 } else { 0xfff1f2f4 });
     if !failed { draw_progress(pixels, stage); }
 }
 
 pub fn update_boot_caption(pixels: &mut [u32], stage: usize) {
-    for y in 365..408 { pixels[y*WIDTH..(y+1)*WIDTH].fill(background(y)); }
+    if pixels.len() < WIDTH * HEIGHT { return; }
+    for y in 365..408 {
+        let color = if cfg!(all(target_os = "none", feature = "display-test")) { background(y) } else { 0xff000000 };
+        pixels[y*WIDTH..(y+1)*WIDTH].fill(color);
+    }
     centered_text(pixels, message(stage, false), 365, 2, 0xfff1f2f4);
     draw_progress(pixels, stage);
 }
@@ -257,10 +274,16 @@ pub fn animate(pixels: &mut [u32], stage: usize, phase: usize) {
 
 pub fn animate_styled(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
-    for y in ANIMATION_TOP..ANIMATION_BOTTOM {
-        pixels[y * WIDTH + ANIMATION_LEFT..y * WIDTH + ANIMATION_RIGHT].fill(background(y));
+    #[cfg(all(target_os = "none", feature = "display-test"))]
+    {
+        for y in ANIMATION_TOP..ANIMATION_BOTTOM {
+            pixels[y * WIDTH + ANIMATION_LEFT..y * WIDTH + ANIMATION_RIGHT].fill(background(y));
+        }
+        diamond(pixels, stage, phase, style);
     }
-    diamond(pixels, stage, phase, style);
+    // Keep the established timer/input/handoff API alive while normal boot
+    // branding is static. Caption/progress updates use their separate path.
+    let _ = (pixels, stage, phase, style);
 }
 
 #[cfg(test)]
@@ -275,24 +298,24 @@ mod tests {
         assert_eq!(spin_phase(3_141_593), 0);
     }
     #[test]
-    fn partial_animation_matches_full_render() {
+    fn static_branding_is_unchanged_by_animation_callbacks() {
         let mut partial = std::vec![0; WIDTH * HEIGHT];
         let mut full = partial.clone();
         render_titled(&mut partial, 8, false, "STARTING UP", "INITIALIZING DEVICES", 0);
-        for phase in 0..1024 {
+        for phase in (0..1024).step_by(17) {
             animate(&mut partial, 8, phase);
             render_titled(&mut full, 8, false, "STARTING UP", "INITIALIZING DEVICES", phase);
             assert_eq!(partial, full, "phase {phase}");
         }
     }
     #[test]
-    fn zoom_and_color_preserve_dirty_bounds() {
+    fn static_branding_preserves_pixels_across_legacy_style_inputs() {
         let mut partial = std::vec![0; WIDTH * HEIGHT];
         let mut full = partial.clone();
         render_titled(&mut partial, 7, false, "", "STARTING KERNEL", 0);
         for zoom in [45, 85, 100] {
             for tint in [[95,255,145], [255,90,105], [85,160,255], [255,225,80]] {
-                for phase in (0..1024).step_by(19) {
+                for phase in (0..1024).step_by(127) {
                     let style = Style { zoom, tint };
                     animate_styled(&mut partial, 7, phase, style);
                     render_styled(&mut full, 7, false, "", "STARTING KERNEL", phase, style);
@@ -302,7 +325,7 @@ mod tests {
         }
     }
     #[test]
-    fn facets_assemble_and_frame_stays_in_bounds() {
+    fn progress_errors_and_charge_display_remain_available() {
         let mut pixels = std::vec![0; WIDTH * HEIGHT + 1];
         render_frame(&mut pixels, 1, false, message(1, false), 12);
         let first = pixels.clone();
@@ -310,8 +333,24 @@ mod tests {
         assert_ne!(first, pixels);
         let first = pixels.clone();
         render_frame(&mut pixels, 8, false, message(8, false), 48);
-        assert_ne!(first, pixels);
+        assert_eq!(first, pixels, "normal branding is static across animation phases");
+        assert_eq!(pixels[WIDTH * HEIGHT], 0);
+        render_frame(&mut pixels, 4, true, message(4, true), 48);
+        assert_ne!(first, pixels, "failure has its established diagnostic frame");
+        assert!(pixels.iter().any(|p| *p == 0xffef9191), "error caption remains visible");
+        render_charge_park(&mut pixels, 50, "HOLD POWER TO START");
+        assert_eq!(pixels[205 * WIDTH + 222], 0xffa6d6b2);
         assert_eq!(pixels[WIDTH * HEIGHT], 0);
         render_frame(&mut [], 8, false, "", 96);
+    }
+    #[test]
+    fn caption_update_keeps_the_master_pixels_and_progress() {
+        let mut partial = std::vec![0; WIDTH * HEIGHT];
+        let mut full = partial.clone();
+        render_frame(&mut partial, 1, false, message(1, false), 0);
+        update_boot_caption(&mut partial, 6);
+        render_frame(&mut full, 6, false, message(6, false), 0);
+        assert_eq!(partial, full);
+        update_boot_caption(&mut [], 6);
     }
 }

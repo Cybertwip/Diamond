@@ -5,6 +5,7 @@
 Start a fresh Qualcomm 9008 session first. A completed collection produces one
 evidence.zip under build/diagnostics/alcatel-pixi7. This is diagnostic evidence,
 not a stock-backup replacement or a flashable package.
+Use --include-splash to also capture the original GPT-named splash partition.
 """
 from __future__ import annotations
 
@@ -29,10 +30,12 @@ FLASH = REPO / "build/package/tools/flash"
 PROGRAMMER = HERE / "firehose/prog_firehose.mbn"
 PROGRAMMER_SHA256 = "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4"
 MAX_ABOOT_BYTES = 16 * 1024 * 1024
+MAX_SPLASH_BYTES = 16 * 1024 * 1024
 IDENTITY_FIELDS = ("id", "vendor_id", "product_id", "bus", "address", "interface",
                    "alt_setting", "configuration", "in_endpoint", "out_endpoint",
                    "in_max_packet_size", "out_max_packet_size", "serial", "port_path")
 EVIDENCE_FILES = ("gpt_main0.bin", "gpt_backup0.bin", "aboot.bin", "boot-current.img")
+OPTIONAL_EVIDENCE_FILES = ("splash.bin",)
 
 
 def regular_file(path: Path, label: str) -> Path:
@@ -102,13 +105,15 @@ def select_device(devices: list[dict], requested: str | None) -> dict:
 def checked_partition(primary, name: str) -> dict:
     if name == "boot":
         return boot_partition(primary)
-    if name != "aboot":
-        raise ValueError("only aboot and boot are diagnostic partition inputs")
-    parts = [part for part in primary.partitions if part["name"] == "aboot"]
+    if name not in ("aboot", "splash"):
+        raise ValueError("only aboot, boot and splash are diagnostic partition inputs")
+    parts = [part for part in primary.partitions if part["name"] == name]
     if len(parts) != 1:
-        raise ValueError("live GPT must contain exactly one partition named aboot")
-    if not 2048 <= parts[0]["num_sectors"] * SECTOR_SIZE <= MAX_ABOOT_BYTES:
+        raise ValueError(f"live GPT must contain exactly one partition named {name}")
+    if name == "aboot" and not 2048 <= parts[0]["num_sectors"] * SECTOR_SIZE <= MAX_ABOOT_BYTES:
         raise ValueError("aboot partition exceeds the supported 2 KiB to 16 MiB range")
+    if name == "splash" and not SECTOR_SIZE <= parts[0]["num_sectors"] * SECTOR_SIZE <= MAX_SPLASH_BYTES:
+        raise ValueError("splash partition exceeds the supported 512-byte to 16 MiB range")
     return parts[0]
 
 
@@ -116,7 +121,8 @@ def make_archive(output: Path, records: dict, extra_files: tuple[str, ...] = ())
     if extra_files:
         from kernel_log_capture import ARCHIVE_NAMES
         from emmc_log_capture import ARCHIVE_NAMES as EMMC_ARCHIVE_NAMES
-        if len(set(extra_files)) != len(extra_files) or not set(extra_files) <= ARCHIVE_NAMES | EMMC_ARCHIVE_NAMES:
+        allowed = ARCHIVE_NAMES | EMMC_ARCHIVE_NAMES | set(OPTIONAL_EVIDENCE_FILES)
+        if len(set(extra_files)) != len(extra_files) or not set(extra_files) <= allowed:
             raise ValueError("unsupported additional diagnostic archive member")
     captured_names = (*EVIDENCE_FILES, *extra_files)
     names = (*captured_names, "evidence.json")
@@ -149,8 +155,8 @@ def make_archive(output: Path, records: dict, extra_files: tuple[str, ...] = ())
 
 
 def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=None,
-                          kernel_log: bool = False) -> Path:
-    """Read both GPTs, aboot, boot and optional fixed log; never flash or reset."""
+                          kernel_log: bool = False, include_splash: bool = False) -> Path:
+    """Read both GPTs, aboot, boot and optional splash/log; never flash or reset."""
     if device is not None and not re.fullmatch(r"usb:\d{3}:\d{3}:\d+", device):
         raise ValueError("--device must be the exact usb:BUS:ADDR:IFACE from ./flash list alcatel-pixi7")
     baseline_dir = input_dir.expanduser().resolve(strict=True)
@@ -175,9 +181,10 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
     print(f"Selected Alcatel EDL: {selected['id']}; no storage writes or reboot", flush=True)
     records: dict[str, dict] = {}
     stage = "GPT reads"
+    readable_files = EVIDENCE_FILES + (OPTIONAL_EVIDENCE_FILES if include_splash else ())
 
     def read_region(name: str, start: int, count: int, maximum: int) -> Path:
-        if (name not in EVIDENCE_FILES or type(start) is not int or type(count) is not int or
+        if (name not in readable_files or type(start) is not int or type(count) is not int or
                 start < 0 or count <= 0 or count * SECTOR_SIZE > maximum or
                 start + count > baseline["disk_sectors"]):
             raise ValueError("diagnostic read exceeds validated geometry or its size limit")
@@ -225,18 +232,24 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
                 records["gpt_main0.bin"]["sha256"] != primary_record["sha256"] or
                 records["gpt_backup0.bin"]["sha256"] != backup_record["sha256"]):
             raise ValueError("live GPT identity, geometry or SHA-256 differs from the validated baseline; no partition reads attempted")
-        # Check both names and limits before reading either partition.
+        # Check all requested names and limits before reading any partition.
         aboot, boot = checked_partition(primary, "aboot"), checked_partition(primary, "boot")
+        splash = checked_partition(primary, "splash") if include_splash else None
         stage = "aboot read"
         read_region("aboot.bin", aboot["start_sector"], aboot["num_sectors"], MAX_ABOOT_BYTES)
         stage = "current boot read"
         boot_path = read_region("boot-current.img", boot["start_sector"], boot["num_sectors"], MAX_BOOT_BYTES)
+        additional_files: tuple[str, ...] = ()
+        if splash is not None:
+            stage = "splash read"
+            read_region("splash.bin", splash["start_sector"], splash["num_sectors"], MAX_SPLASH_BYTES)
+            additional_files = OPTIONAL_EVIDENCE_FILES
         from emmc_log_capture import add_emmc_log
         stage = "offline persistent boot log"
         emmc_log_summary, emmc_additions = add_emmc_log(output, capture_path)
         records.update(emmc_additions)
         kernel_log_summary = None
-        additional_files: tuple[str, ...] = tuple(emmc_additions)
+        additional_files += tuple(emmc_additions)
         if kernel_log:
             from kernel_log_capture import add_kernel_log
             stage = "optional retained kernel log"
@@ -280,6 +293,9 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
         }
         if kernel_log:
             summary["kernel_log"] = kernel_log_summary
+        if include_splash:
+            summary["splash"] = {"partition_name": "splash", "filename": "splash.bin", "read_only": True}
+            summary["scope"] += " The original splash partition was also read from its validated GPT extent."
         write_new(output / "evidence.json", (json.dumps(summary, indent=2) + "\n").encode())
         stage = "archive creation"
         archive = make_archive(output, records, additional_files)
@@ -310,9 +326,13 @@ def main() -> int:
     parser.add_argument("--device", help="Exact EDL USB ID; otherwise exactly one connected EDL interface is required")
     parser.add_argument("--kernel-log", action="store_true",
                         help="Also try the exact known kernel's bounded retained printk log; no storage write or reboot")
+    parser.add_argument("--include-splash", action="store_true",
+                        help="Also read the original, exactly named splash partition from the matched GPT (maximum 16 MiB); no write or reboot")
     args = parser.parse_args()
     try:
         options = {"kernel_log": True} if args.kernel_log else {}
+        if args.include_splash:
+            options["include_splash"] = True
         collect_boot_evidence(args.input_dir, args.device, **options)
         return 0
     except KeyboardInterrupt:

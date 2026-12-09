@@ -146,12 +146,22 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 		if err != nil {
 			return fmt.Errorf("live GPT validation: %w; no image write was requested", err)
 		}
+		if p.options.action == "splash" {
+			if _, err := validateBoardGPT(data.Bytes(), record, headerLBA, p.release, alcatelSplashAboot); err != nil {
+				return fmt.Errorf("live aboot partition validation: %w; no image write requested", err)
+			}
+		}
 	}
 	if evidence[0] != evidence[1] {
 		return errors.New("live primary and backup GPT disagree; no image write was requested")
 	}
 	if err := p.revalidate(); err != nil {
 		return err
+	}
+	if p.options.action == "splash" {
+		if err := prepareAlcatelSplashWrite(ctx, p, session, out); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(out, "Verified captured GPT and %s partition. Writing %d bytes...\n", p.selected.Partition, p.bytes)
 	if err := session.Execute(ctx, p.qualcomm); err != nil {

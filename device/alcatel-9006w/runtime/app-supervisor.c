@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/types.h>
@@ -34,6 +36,9 @@
 #define SESSION "/run/mixos-app/session"
 #define APP_UID 65534
 #define NATIVE_UID 1000
+#define XVFB_LOG "/run/diagnostics/xvfb.log"
+#define INPUT_LOG "/run/diagnostics/app-input.log"
+#define BUS_LOG "/run/diagnostics/app-session-bus.log"
 
 static volatile sig_atomic_t stop_requested;
 static pid_t outer_pid;
@@ -43,6 +48,72 @@ static char selected[PATH_MAX], selected_name[NAME_MAX + 1];
 static int selected_fd = -1;
 static bool gamepad;
 static int control_fd = -1;
+static void control_poll(void);
+static char display_name[16] = ":0";
+static char failure[256];
+static bool session_owned;
+
+static void fail_message(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(failure, sizeof failure, format, arguments);
+    va_end(arguments);
+    fprintf(stderr, "mixos-app: %s\n", failure);
+}
+
+static void kmsg_fragment(int fd, const char *label, const unsigned char *bytes, size_t count) {
+    char line[800];
+    int prefix = snprintf(line, sizeof line, "<6>diamond-app pid=%ld %s: ", (long)outer_pid, label);
+    size_t used = prefix > 0 ? (size_t)prefix : 0;
+    if (used >= sizeof line - 1) return;
+    for (size_t i = 0; i < count && i < 160 && used + 5 < sizeof line; i++) {
+        unsigned char value = bytes[i];
+        if (value >= 32 && value <= 126 && value != '\\') line[used++] = (char)value;
+        else if (value == '\\') { line[used++] = '\\'; line[used++] = '\\'; }
+        else used += (size_t)snprintf(line + used, sizeof line - used, "\\x%02x", value);
+    }
+    line[used++] = '\n';
+    ssize_t result = write(fd, line, used);
+    (void)result; // Existing kernel rate limiting and persistence remain authoritative.
+}
+
+static void persist_log_tail(int kmsg, const char *path, const char *label, size_t limit) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    unsigned char bytes[480];
+    if (fd < 0) return;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || st.st_size < 0) { close(fd); return; }
+    if (limit > sizeof bytes) limit = sizeof bytes;
+    off_t offset = st.st_size > (off_t)limit ? st.st_size - (off_t)limit : 0;
+    ssize_t count = pread(fd, bytes, limit, offset);
+    close(fd);
+    if (count <= 0) return;
+    for (size_t at = 0; at < (size_t)count; at += 160) {
+        size_t remaining = (size_t)count - at;
+        kmsg_fragment(kmsg, label, bytes + at, remaining < 160 ? remaining : 160);
+    }
+}
+
+static void save_failure(bool had_display, bool had_input) {
+    if (!failure[0]) return;
+    int marker = session_owned ? open(SESSION "/error", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600) : -1;
+    if (marker >= 0) {
+        dprintf(marker, "%ld\n%s\n", (long)outer_pid, failure);
+        close(marker);
+    }
+    fflush(stderr);
+    int fd = open("/dev/kmsg", O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || major(st.st_rdev) != 1 || minor(st.st_rdev) != 11) { close(fd); return; }
+    // At most eight escaped records per failed launch, on one description.
+    // This catches post-startup failures without a continuous logging loop.
+    kmsg_fragment(fd, "launch failed", (const unsigned char *)failure, strlen(failure));
+    if (had_display) persist_log_tail(fd, XVFB_LOG, "Xvfb stderr tail", 480);
+    if (had_input) persist_log_tail(fd, INPUT_LOG, "input stderr tail", 320);
+    persist_log_tail(fd, "/run/diagnostics/apps-runtime.log", "app stderr tail", 320);
+    close(fd);
+}
 
 static void signal_stop(int sig) { (void)sig; stop_requested = 1; }
 static uint64_t now_ms(void) {
@@ -232,7 +303,7 @@ static void environment(uid_t uid) {
     const char *home = uid == NATIVE_UID ? "/home/diamond" : "/home/mixos";
     setenv("HOME", home, 1); setenv("TMPDIR", "/tmp", 1);
     setenv("LANG", "C.UTF-8", 1); setenv("LC_ALL", "C.UTF-8", 1);
-    setenv("DISPLAY", ":0", 1);
+    setenv("DISPLAY", display_name, 1);
     setenv("XDG_RUNTIME_DIR", "/tmp/user-runtime", 1);
     char path[80];
     snprintf(path, sizeof path, "%s/cache", home); setenv("XDG_CACHE_HOME", path, 1);
@@ -251,17 +322,31 @@ static void environment(uid_t uid) {
     setenv("MOZ_ENABLE_WAYLAND", "0", 1);
     setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
 }
-static pid_t child(char *const command[], uid_t uid, bool app) {
+static void child_error(const char *role, const char *operation) {
+    fprintf(stderr, "mixos-app: %s %s failed: %s\n", role, operation, strerror(errno));
+    _exit(126);
+}
+static pid_t child(char *const command[], uid_t uid, bool app, const char *role, const char *log_path, int inherited_fd) {
     pid_t pid = fork();
     if (pid != 0) return pid;
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != outer_pid ||
-        chroot(RUNTIME) || chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) _exit(126);
+    if (log_path) {
+        int log = open(log_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+        struct stat st;
+        if (log < 0 || fstat(log, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+            dup2(log, STDOUT_FILENO) < 0 || dup2(log, STDERR_FILENO) < 0) child_error(role, "log setup");
+        close(log);
+    }
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL)) child_error(role, "parent-death setup");
+    if (getppid() != outer_pid) _exit(126);
+    if (inherited_fd >= 0 && fcntl(inherited_fd, F_SETFD, 0) < 0) child_error(role, "readiness pipe setup");
+    if (chroot(RUNTIME)) child_error(role, "chroot");
+    if (chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) child_error(role, "working-directory setup");
     environment(uid);
     if (app && !strcmp(app_id, "xbox")) {
         setenv("GILRS_DISABLE_UDEV", "1", 1);
         setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
-    if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(126);
+    if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) child_error(role, "identity setup");
     if (app && !strcmp(app_id, "browser")) {
         if (directory("/home/mixos/firefox", 0700, APP_UID) ||
             copy_file("/opt/mixos/browser-profile/user.js", "/home/mixos/firefox/user.js", 0644)) {
@@ -271,19 +356,68 @@ static pid_t child(char *const command[], uid_t uid, bool app) {
     execv(command[0], command);
     perror(command[0]); _exit(127);
 }
-static bool live(pid_t pid) { return pid > 0 && kill(pid, 0) == 0; }
+static bool child_running(pid_t pid, const char *role) {
+    if (pid < 1) { fail_message("%s could not be started: %s", role, strerror(errno)); return false; }
+    int status;
+    pid_t result = waitpid(pid, &status, WNOHANG);
+    if (result == 0 || (result < 0 && errno == EINTR)) return true;
+    if (result == pid && WIFEXITED(status)) fail_message("%s exited with status %d before startup completed", role, WEXITSTATUS(status));
+    else if (result == pid && WIFSIGNALED(status)) fail_message("%s stopped by signal %d during startup", role, WTERMSIG(status));
+    else fail_message("%s startup wait failed: %s", role, strerror(errno));
+    return false;
+}
+
+static bool display_reply(const char *bytes, size_t count, unsigned *number) {
+    if (count < 2 || count > 6 || bytes[count - 1] != '\n') return false;
+    unsigned value = 0;
+    for (size_t i = 0; i + 1 < count; i++) {
+        if (bytes[i] < '0' || bytes[i] > '9') return false;
+        value = value * 10 + (unsigned)(bytes[i] - '0');
+    }
+    if (value > 65535) return false;
+    *number = value; return true;
+}
 static bool ready_input(pid_t input) {
     FILE *f = fopen(SESSION "/bridge/input-ready", "r");
     if (!f) return false;
     long pid = 0; bool ready = fscanf(f, "%ld", &pid) == 1 && pid == input;
     fclose(f); return ready;
 }
-static bool ready_display(void) {
+static bool ready_display(unsigned number) {
     struct stat socket, frame;
-    if (lstat(SESSION "/x11/X0", &socket) || !S_ISSOCK(socket.st_mode) ||
+    char path[PATH_MAX]; snprintf(path, sizeof path, SESSION "/x11/X%u", number);
+    if (lstat(path, &socket) || !S_ISSOCK(socket.st_mode) ||
         lstat(SESSION "/scanout/Xvfb_screen0", &frame) || !S_ISREG(frame.st_mode)) return false;
     uint64_t minimum = (uint64_t)width * height * 4;
     return frame.st_size >= (off_t)minimum && frame.st_size <= (off_t)(minimum + 1048576);
+}
+static bool wait_display(int fd, pid_t xvfb) {
+    uint64_t deadline = now_ms() + 20000;
+    char reply[8]; size_t used = 0;
+    while (!stop_requested && now_ms() < deadline) {
+        control_poll();
+        if (!child_running(xvfb, "Xvfb")) return false;
+        struct pollfd event = {.fd = fd, .events = POLLIN};
+        int polled = poll(&event, 1, 20);
+        if (polled < 0 && errno != EINTR) { fail_message("Xvfb readiness poll failed: %s", strerror(errno)); return false; }
+        if (polled > 0 && (event.revents & (POLLIN | POLLHUP | POLLERR))) {
+            ssize_t n = read(fd, reply + used, sizeof reply - used);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n <= 0) { fail_message("Xvfb closed its readiness pipe before initializing; see xvfb.log"); return false; }
+            used += (size_t)n;
+            if (memchr(reply, '\n', used)) {
+                unsigned number;
+                if (!display_reply(reply, used, &number) || !ready_display(number)) {
+                    fail_message("Xvfb returned an invalid or incomplete private display"); return false;
+                }
+                snprintf(display_name, sizeof display_name, ":%u", number);
+                return true;
+            }
+            if (used == sizeof reply) { fail_message("Xvfb returned an oversized readiness reply"); return false; }
+        }
+    }
+    if (!stop_requested) fail_message("Xvfb did not initialize within 20 seconds; see xvfb.log");
+    return false;
 }
 static int prepare_session(void) {
     if (directory("/run/mixos-app", 0700, 0)) return -1;
@@ -367,27 +501,62 @@ static int stop_session(void) {
 
 static int launch(void) {
     int lock = prepare_session();
-    if (lock < 0 || (control_fd = control_open()) < 0 || shared_runtime(false)) { perror("Prepare application runtime"); return 1; }
+    if (lock < 0) { fail_message("Prepare application session failed: %s", strerror(errno)); save_failure(false, false); return 1; }
+    session_owned = true;
+    if ((control_fd = control_open()) < 0 || shared_runtime(false)) {
+        fail_message("Prepare application runtime failed: %s", strerror(errno)); save_failure(false, false);
+        unlink("/run/mixos-app/control.sock");
+        if (control_fd >= 0) close(control_fd);
+        close(lock); return 1;
+    }
     char geometry[40], w[16], h[16];
     snprintf(geometry, sizeof geometry, "%ux%ux24", width, height);
     snprintf(w, sizeof w, "%u", width); snprintf(h, sizeof h, "%u", height);
-    char *xargv[] = {"/usr/bin/Xvfb", ":0", "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
+    int notify[2];
+    if (pipe2(notify, O_CLOEXEC | O_NONBLOCK)) {
+        fail_message("Xvfb readiness pipe failed: %s", strerror(errno)); save_failure(false, false);
+        unlink("/run/mixos-app/control.sock"); close(control_fd); close(lock); return 1;
+    }
+    char notify_number[16]; snprintf(notify_number, sizeof notify_number, "%d", notify[1]);
+    char *xargv[] = {"/usr/bin/Xvfb", "-displayfd", notify_number, "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
                      "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", NULL};
-    pid_t xvfb = child(xargv, APP_UID, false), input = -1, application = -1, session_bus = -1;
+    pid_t xvfb = child(xargv, APP_UID, false, "Xvfb", XVFB_LOG, notify[1]), input = -1, application = -1, session_bus = -1;
+    close(notify[1]);
     int status = 1;
-    uint64_t deadline = now_ms() + 15000;
-    while (!stop_requested && live(xvfb) && now_ms() < deadline && !ready_display()) { control_poll(); usleep(20000); }
-    if (stop_requested || !ready_display()) { fprintf(stderr, "mixos-app: Xvfb did not produce a usable private display\n"); goto cleanup; }
+    bool display_ready = wait_display(notify[0], xvfb);
+    close(notify[0]);
+    uint64_t deadline;
+    if (!display_ready) goto cleanup;
+    fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
                      gamepad ? "--gamepad" : NULL, NULL};
-    input = child(iargv, 0, false);
+    input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
-    while (!stop_requested && live(input) && now_ms() < deadline && !ready_input(input)) { control_poll(); usleep(20000); }
-    if (stop_requested || !ready_input(input)) { fprintf(stderr, "mixos-app: input bridge did not become ready\n"); goto cleanup; }
+    while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
+        control_poll();
+        if (!child_running(input, "input bridge") || !child_running(xvfb, "Xvfb")) goto cleanup;
+        usleep(20000);
+    }
+    if (stop_requested || !ready_input(input)) {
+        if (!stop_requested) fail_message("Input bridge did not initialize within 10 seconds; see app-input.log");
+        goto cleanup;
+    }
     char *bus_argv[] = {"/usr/bin/dbus-daemon", "--session", "--nofork", "--nopidfile", "--address=unix:path=/tmp/session-bus", NULL};
-    session_bus = child(bus_argv, native_app() ? NATIVE_UID : APP_UID, false);
-    if (session_bus < 0) goto cleanup;
+    session_bus = child(bus_argv, native_app() ? NATIVE_UID : APP_UID, false, "session bus", BUS_LOG, -1);
+    deadline = now_ms() + 8000;
+    bool bus_ready = false;
+    while (!stop_requested && now_ms() < deadline) {
+        struct stat bus;
+        control_poll();
+        if (!child_running(session_bus, "session bus") || !child_running(xvfb, "Xvfb") || !child_running(input, "input bridge")) goto cleanup;
+        if (!lstat(SESSION "/tmp/session-bus", &bus) && S_ISSOCK(bus.st_mode)) { bus_ready = true; break; }
+        usleep(20000);
+    }
+    if (!bus_ready) {
+        if (!stop_requested) fail_message("Session bus did not initialize within 8 seconds; see app-session-bus.log");
+        goto cleanup;
+    }
     char *browser[] = {"/usr/lib/firefox-esr/firefox-esr", "--no-remote", "--profile", "/home/mixos/firefox", "--width", w, "--height", h, "about:home", NULL};
     char *xbox[] = {"/usr/bin/openxcloud", NULL};
     char *media[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};
@@ -396,23 +565,33 @@ static int launch(void) {
     char *native[] = {"/usr/bin/python3", script, NULL};
     char **command = native_app() ? native : !strcmp(app_id, "browser") ? browser :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
-    application = child(command, native_app() ? NATIVE_UID : APP_UID, true);
-    if (application < 0) goto cleanup;
+    application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
+    if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }
     FILE *ready = fopen(SESSION "/ready", "wx");
-    if (!ready) goto cleanup;
+    if (!ready) { fail_message("Application readiness marker failed: %s", strerror(errno)); goto cleanup; }
     fprintf(ready, "%ld\n", (long)outer_pid); fclose(ready);
     fprintf(stderr, "mixos-app: %s running on private %ux%u X11 display\n", app_id, width, height);
     for (;;) {
         control_poll();
         int child_status;
         pid_t done = waitpid(-1, &child_status, WNOHANG);
-        if (done == application) { status = WIFEXITED(child_status) ? WEXITSTATUS(child_status) : 128 + WTERMSIG(child_status); break; }
-        if (done == xvfb || done == input || done == session_bus) { fprintf(stderr, "mixos-app: display/input bridge exited\n"); break; }
+        if (done == application) {
+            status = WIFEXITED(child_status) ? WEXITSTATUS(child_status) : 128 + WTERMSIG(child_status);
+            if (status) fail_message("%s exited with status %d; see apps-runtime.log", app_id, status);
+            break;
+        }
+        if (done == xvfb || done == input || done == session_bus) {
+            const char *role = done == xvfb ? "Xvfb" : done == input ? "input bridge" : "session bus";
+            int code = WIFEXITED(child_status) ? WEXITSTATUS(child_status) : 128 + WTERMSIG(child_status);
+            fail_message("%s exited with status %d while the application was running", role, code); break;
+        }
         if (stop_requested) { status = 0; break; }
         if (done < 0 && errno != EINTR) break;
         usleep(20000);
     }
 cleanup:
+    if (stop_requested && !failure[0]) status = 0;
+    if (status && failure[0]) save_failure(xvfb > 0, input > 0);
     unlink(SESSION "/ready");
     unlink("/run/mixos-app/control.sock");
     if (control_fd >= 0) close(control_fd);

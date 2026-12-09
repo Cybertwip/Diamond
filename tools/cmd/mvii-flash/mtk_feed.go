@@ -2347,6 +2347,12 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 		feedFlags |= mtkFeedFlagSparseStream
 	}
 	resumable := isJ36BootSlotImagePath(cfg, image) && targetOffset == j36UltraScatterBootImageOffset || isMixOSAppsImage(image) && targetOffset == j36AppsStart
+	// Only the board splash path supplies the live-PMT-and-backup gate. Legacy
+	// raw LK writes cannot opt into the verified board transaction by filename.
+	if cfg.mtkBeforeBoardWrite != nil && cfg.mtkNoWriteRetry && cfg.mtkFeedNoReset && cfg.mtkBoardContext != nil &&
+		isJ36LKSlotImagePath(cfg, image) && targetOffset == j36UltraScatterLKOffset {
+		resumable = true
+	}
 	if cfg.mtkFeedResume && (sparse || feedFlags != 0 || emmcPart != mtkLegacyEMMCPartUser || !resumable) {
 		return errors.New("-mtk-feed-resume requires a raw J36 Ultra BOOTIMG or ANDROID apps write with -mtk-feed-reboot=false and no extra feed flags")
 	}
@@ -2556,6 +2562,14 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 		}
 		chunkSize = negotiated
 		next := uint32(1)
+		if cfg.mtkBeforeBoardWrite != nil {
+			next, err = cfg.mtkBeforeBoardWrite(c, next)
+			if err != nil {
+				stop()
+				_ = c.port.Close()
+				return err
+			}
+		}
 		if isMixOSAppsImage(image) {
 			next, err = verifyAppsSlot(c, next)
 			if err != nil {

@@ -4,6 +4,7 @@
 // assumed to equal the controller's raw coordinate range.
 
 use super::fbdev::Rotation;
+use super::calibration::Calibration;
 use std::{fs::{self, File, OpenOptions}, io::{self, Read},
     os::{fd::AsRawFd, raw::{c_int, c_long, c_ulong}, unix::fs::OpenOptionsExt},
     path::PathBuf, time::{Duration, Instant}};
@@ -28,10 +29,9 @@ const ABS_MT_TRACKING_ID: u16 = 57;
 pub struct Axis { pub minimum: i32, pub maximum: i32 }
 
 impl Axis {
-    fn scale(self, value: i32, length: usize) -> usize {
-        let value = i64::from(value.clamp(self.minimum, self.maximum)) - i64::from(self.minimum);
-        let extent = i64::from(self.maximum) - i64::from(self.minimum);
-        ((value * (length.saturating_sub(1)) as i64 + extent / 2) / extent) as usize
+    fn normalized(self,value:i32)->f64 {
+        (i64::from(value.clamp(self.minimum,self.maximum))-i64::from(self.minimum)) as f64
+            /(i64::from(self.maximum)-i64::from(self.minimum)) as f64
     }
 }
 
@@ -68,6 +68,7 @@ pub struct Decoder {
     width: usize,
     height: usize,
     rotation: Rotation,
+    calibration: Calibration,
     slots: Vec<Contact>,
     slot: usize,
     current: Contact,
@@ -92,7 +93,7 @@ impl Decoder {
             || matches!(protocol, Protocol::Slots(n) if n == 0 || n > 32) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid touch ranges or slot count"));
         }
-        Ok(Self { protocol, x, y, width, height, rotation,
+        Ok(Self { protocol, x, y, width, height, rotation,calibration:Calibration::default(),
             slots: vec![Contact::default(); match protocol { Protocol::Slots(n) => n, _ => 0 }],
             slot: 0, current: Contact::default(), frame: Vec::new(), pointer: None, pointer_id: None,
             button: false, button_seen: false, button_supported: protocol == Protocol::Single,
@@ -108,6 +109,21 @@ impl Decoder {
         self.contacts.clear();
         self.contacts_suppressed = true;
         self.contact_frames.clear();
+    }
+
+    fn set_calibration(&mut self, calibration:Calibration) {
+        self.calibration=calibration;
+        // Changing the transform cannot turn an already-held finger into a
+        // tap on the newly mapped control. Multitouch overlays reset too.
+        self.set_rotation(self.rotation);
+    }
+
+    fn point(&self,x:i32,y:i32)->(i32,i32) {
+        let (x,y)=self.calibration.apply(self.x.normalized(x),self.y.normalized(y));
+        let (x,y)=self.rotation.from_physical(
+            (x*(self.width-1) as f64).round() as usize,
+            (y*(self.height-1) as f64).round() as usize,self.width,self.height);
+        (x as i32,y as i32)
     }
 
     fn finish_frame(&mut self) -> Option<Touch> {
@@ -133,8 +149,8 @@ impl Decoder {
         } else if matches!(self.protocol, Protocol::Slots(_)) || contacts.len() <= 1 {
             for contact in &contacts {
                 if let (Some(x),Some(y))=(contact.x,contact.y) {
-                    let (x,y)=self.rotation.from_physical(self.x.scale(x,self.width),self.y.scale(y,self.height),self.width,self.height);
-                    self.contacts.push(ContactPoint{id:contact.id,x:x as i32,y:y as i32});
+                    let (x,y)=self.point(x,y);
+                    self.contacts.push(ContactPoint{id:contact.id,x,y});
                 }
             }
         }
@@ -157,11 +173,7 @@ impl Decoder {
             return Some(Touch::Cancel);
         }
         let point = contacts.first().and_then(|contact| Some((contact.x?, contact.y?)))
-            .map(|(x,y)| {
-                let (x,y) = self.rotation.from_physical(self.x.scale(x, self.width),
-                    self.y.scale(y, self.height), self.width, self.height);
-                (x as i32, y as i32)
-            });
+            .map(|(x,y)| self.point(x,y));
         match (self.pointer, point) {
             (None, Some((x,y))) => { self.pointer = point; self.pointer_id = identity; Some(Touch::Down(x,y)) }
             (Some(old), Some((x,y))) if old != (x,y) => { self.pointer = point; Some(Touch::Move(x,y)) }
@@ -332,6 +344,8 @@ pub struct Input {
     width: usize,
     height: usize,
     rotation: Rotation,
+    calibration:Calibration,
+    event_buffer:[u8;1536],
     pub description: String,
     contact_frames:Vec<Vec<ContactPoint>>,
 }
@@ -339,6 +353,7 @@ pub struct Input {
 impl Input {
     pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
         Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
+            calibration:Calibration::default(),event_buffer:[0;1536],
             description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new() }
     }
 
@@ -346,6 +361,15 @@ impl Input {
         self.rotation = rotation;
         for device in &mut self.devices {
             if let Some(touch) = &mut device.touch { touch.set_rotation(rotation); }
+        }
+    }
+
+    pub fn set_calibration(&mut self,calibration:Calibration) {
+        if calibration==self.calibration{return;}
+        self.calibration=calibration;
+        self.contact_frames.clear();
+        for device in &mut self.devices {
+            if let Some(touch)=&mut device.touch{touch.set_calibration(calibration);}
         }
     }
 
@@ -389,6 +413,7 @@ impl Input {
                 let (Ok(x), Ok(y)) = (axis(&file, xcode), axis(&file, ycode)) else { continue; };
                 match Decoder::new(protocol, x, y, self.width, self.height, self.rotation) {
                     Ok(mut decoder) => {
+                        decoder.calibration=self.calibration;
                         let mut keys = [0u8; 96];
                         if unsafe { ioctl(file.as_raw_fd(), 0x8060_4521 as c_ulong, keys.as_mut_ptr()) } >= 0 {
                             decoder.button_supported = test_bit(&keys, BTN_TOUCH as usize);
@@ -416,10 +441,10 @@ impl Input {
         let contact_frames=&mut self.contact_frames;
         let word_bytes = std::mem::size_of::<c_long>();
         let event_bytes = word_bytes * 2 + 8;
-        let mut bytes = vec![0u8; event_bytes * 64];
+        let bytes=&mut self.event_buffer[..event_bytes*64];
         self.devices.retain_mut(|device| {
             for _ in 0..4 {
-                match device.file.read(&mut bytes) {
+                match device.file.read(bytes) {
                     Ok(0) => { result.push(Event::Touch(Touch::Cancel)); return false; }
                     Ok(count) => {
                         if count % event_bytes != 0 {
@@ -471,6 +496,26 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measured_transform_precedes_landscape_rotation_and_updates_every_contact() {
+        let mut d=decoder(Protocol::Slots(2));
+        d.rotation=Rotation::R90;
+        d.calibration=Calibration::parse("v1,0,-1,1,1,0,0").unwrap();
+        for (slot,x,y) in [(0,20,-10),(1,620,1014)] {
+            event(&mut d,EV_ABS,ABS_MT_SLOT,slot);
+            event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,slot+10);
+            event(&mut d,EV_ABS,ABS_MT_POSITION_X,x);
+            event(&mut d,EV_ABS,ABS_MT_POSITION_Y,y);
+        }
+        event(&mut d,EV_SYN,SYN_REPORT,0);
+        assert_eq!(d.contacts,vec![ContactPoint{id:10,x:0,y:0},ContactPoint{id:11,x:1023,y:599}]);
+        d.set_calibration(Calibration::default());
+        event(&mut d,EV_SYN,SYN_REPORT,0);assert!(d.contacts.is_empty());
+        for slot in [0,1]{event(&mut d,EV_ABS,ABS_MT_SLOT,slot);event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);}
+        event(&mut d,EV_SYN,SYN_REPORT,0);
+        event(&mut d,EV_ABS,ABS_MT_SLOT,0);event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,20);
+        assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(0,599)));
+    }
     #[test]
     fn vendor_and_mainline_pmic_inputs_are_keys_without_accepting_other_inputs() {
         // These are the input names emitted by qpnp-power-on and the

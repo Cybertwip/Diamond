@@ -615,7 +615,9 @@ def generate(sources: dict[str, str]) -> str:
 \t\t */
 \t\twatchdog: watchdog@10007000 {{
 \t\t\tcompatible = \"mediatek,mt6592-wdt\", \"mediatek,mt6589-wdt\";
-\t\t\treg = <0x10007000 0x100>;
+\t\t\treg = <0x10007000 0x100>, <0x10002000 0x100>;
+\t\t\treg-names = \"watchdog\", \"boot-misc\";
+\t\t\tj36,bootrom-restart;
 \t\t}};
 
 \t\t/*

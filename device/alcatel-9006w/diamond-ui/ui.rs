@@ -8,12 +8,16 @@ mod input;
 mod app_bridge;
 mod touch_controls;
 mod orientation;
+mod calibration;
+mod frame_clock;
 
 use super::{blend, fit_text, home_scene, icon, menu_card, text_width, Icon, Screen};
 use fbdev::{Framebuffer, Rotation};
 use input::{Event, Touch};
+use calibration::{Calibration, Guide};
+use frame_clock::{FrameClock, POLL_INTERVAL};
 use touch_controls::{Rect, Keyboard, Key, Gamepad, Pointer};
-use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write},
+use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
@@ -21,27 +25,27 @@ const STATE_DIR: &str = "/run/mixos-userdata/mixos";
 const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
 const TARGET_HELPER: &str = "/sbin/mixos-target";
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const TITLE_HEIGHT: i32 = 78;
 const TILE_COUNT: usize = 7;
 const ICONS: [Icon; 6] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox];
 const LABELS: [&str; TILE_COUNT] = ["Games", "Media", "Firefox", "Storage", "Settings", "Xbox", "Phone"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power }
+enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind { Storage, Media, Games }
 
 struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
     preview_page: Page, preview_select: usize,
+    calibrate_touch:bool,
 }
 
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600,
-        rotation: None, preview_page: Page::Home, preview_select: 0 };
+        rotation: None, preview_page: Page::Home, preview_select: 0,calibrate_touch:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
@@ -49,14 +53,15 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         if option == "--help" || option == "-h" {
             if args.len() != 1 { return Err(invalid("--help must be used alone")); }
             println!("Diamond dashboard — Alcatel 9006W\n\n\
-                dashboard [--rotation 90|270]\n\
+                dashboard [--rotation 90|270] [--calibrate-touch]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
-                          [--preview-page home|settings|device|edl|power] [--preview-select 0..6]\n\n\
+                          [--preview-page home|settings|device|edl|power|calibration] [--preview-select 0..6]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
                 and keeps the existing USB console independent. Preview renders the same\n\
                 Diamond artwork without opening devices, reading sysfs, or running services.");
             return Ok(None);
         }
+        if option=="--calibrate-touch" {value.calibrate_touch=true;at+=1;continue;}
         at += 1;
         let argument = args.get(at).ok_or_else(|| invalid("missing option value"))?;
         if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"){preview_arguments=true;}
@@ -71,6 +76,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-page" => value.preview_page = match argument.as_str() {
                 "home" => Page::Home, "settings" => Page::Settings,
                 "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
+                "calibration"=>Page::Calibration,
                 _ => return Err(invalid("unknown preview page")),
             },
             _ => return Err(invalid("unknown dashboard option; use --help")),
@@ -84,6 +90,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
     if value.preview.is_none() && preview_arguments {
         return Err(invalid("preview settings require --render-preview"));
     }
+    if value.preview.is_some()&&value.calibrate_touch{return Err(invalid("--calibrate-touch is for the live dashboard; use --preview-page calibration for a preview"));}
     Ok(Some(value))
 }
 
@@ -215,13 +222,24 @@ impl Status {
     }
 }
 
-struct Assets { models: [home_scene::Model; 6] }
-impl Assets { fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new) } } }
+struct Background {width:usize,height:usize,stride:usize,light:bool,pixels:Vec<u8>}
+struct Assets { models: [home_scene::Model; 6],background:RefCell<Option<Background>> }
+impl Assets {
+    fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new),background:RefCell::new(None) } }
+    fn paint_background(&self,screen:&mut Screen) {
+        let mut cache=self.background.borrow_mut();
+        if let Some(background)=cache.as_ref().filter(|b|(b.width,b.height,b.stride,b.light)==(screen.width,screen.height,screen.stride,screen.light)) {
+            screen.pixels.copy_from_slice(&background.pixels);return;
+        }
+        screen.rounded_gradient(0,0,screen.width as i32,screen.height as i32,0,0x191919,0x050505);
+        *cache=Some(Background{width:screen.width,height:screen.height,stride:screen.stride,light:screen.light,pixels:screen.pixels.clone()});
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device,
     Brightness(i32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str) }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration }
 
 struct Hit { rect: Rect, action: Action }
 struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32,files_scroll:usize }
@@ -275,6 +293,11 @@ struct App {
     power_down:Option<Instant>,
     auto_rotate:bool,
     orientation_stability:orientation::Stability,
+    calibration:Calibration,
+    calibrated:bool,
+    calibration_guide:Option<Guide>,
+    calibration_return:Page,
+    animation_until:Instant,
 }
 
 impl App {
@@ -286,7 +309,26 @@ impl App {
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             session:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
-            auto_rotate:true,orientation_stability:orientation::Stability::new() }
+            auto_rotate:true,orientation_stability:orientation::Stability::new(),
+            calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
+            animation_until:Instant::now()+Duration::from_millis(600) }
+    }
+    fn start_calibration(&mut self,width:usize,height:usize) {
+        self.calibration_return=if matches!(self.page,Page::Calibration|Page::Application(_)){Page::Home}else{self.page};
+        self.release_input(width as i32,height as i32);
+        self.calibration_guide=Some(Guide::new(width,height,self.rotation));
+        self.page=Page::Calibration;self.notice_until=Instant::now();
+        self.orientation_stability.reset();
+    }
+    fn cancel_calibration(&mut self) {
+        self.calibration_guide=None;self.page=self.calibration_return;self.gesture=None;
+        self.notice("Touch setup skipped. Open Settings to try again.");
+    }
+    fn animate(&mut self) {self.animation_until=Instant::now()+Duration::from_millis(450);}
+    fn animating(&self,now:Instant)->bool {
+        self.page==Page::Home&&(now<self.animation_until||self.gesture.as_ref().is_some_and(|g|g.band)
+            ||carousel_offset(self.selected,self.carousel).abs()>0.002
+            ||self.focus.iter().enumerate().any(|(i,&v)|(v-if i==self.selected{1.}else{0.}).abs()>0.01))
     }
     fn notice(&mut self, text: impl Into<String>) { self.notice = text.into(); self.notice_until = Instant::now() + Duration::from_secs(5); }
     fn hit(&mut self, rect: Rect, action: Action) { self.hits.push(Hit { rect, action }); }
@@ -395,6 +437,28 @@ impl App {
         false
     }
     fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
+        self.animate();
+        if self.page==Page::Calibration {
+            match event {
+                Event::Touch(touch)=>{
+                    let completed=self.calibration_guide.as_mut().and_then(|guide|guide.touch(touch));
+                    if let Some(calibration)=completed {
+                        self.calibration=calibration;self.calibrated=true;
+                        self.calibration_guide=None;self.page=self.calibration_return;self.gesture=None;
+                        if self.preview{self.notice("Touch calibration complete.");}
+                        else{match save_preferences(self){
+                            Ok(())=>{eprintln!("Diamond: measured touch calibration saved");self.notice("Touch calibration saved.");},
+                            Err(error)=>self.notice(format!("Touch calibrated for this session; settings could not be saved: {error}")),
+                        }}
+                    }
+                    return None;
+                },
+                Event::Key(114|1|158)=>return Some(Action::CancelCalibration),
+                Event::Key(115)=>{if let Some(guide)=&mut self.calibration_guide{guide.restart();}return None;},
+                Event::Power(_)=>{},
+                Event::Key(_)=>return None,
+            }
+        }
         match event {
             Event::Power(down)=>{self.power_down=if down{Some(Instant::now())}else{None};None},
             Event::Key(code) => match code {
@@ -453,18 +517,31 @@ fn save_preferences(app: &App) -> io::Result<()> {
     let temp = format!("{SETTINGS}.new");
     let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(&temp)?;
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    writeln!(file, "theme={}\nrotation={}\nauto_rotate={}", if app.light { "light" } else { "dark" }, app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"})?;
+    file.write_all(preferences_text(app).as_bytes())?;
     drop(file);
     fs::rename(temp, SETTINGS)
 }
 
 fn load_preferences(app: &mut App) {
-    let Ok(text) = bounded_text(SETTINGS, 256) else { return; };
+    let Ok(text) = bounded_text(SETTINGS, 512) else { return; };
+    apply_preferences(app,&text);
+}
+
+fn preferences_text(app:&App)->String {
+    let mut text=format!("theme={}\nrotation={}\nauto_rotate={}\n",if app.light{"light"}else{"dark"},app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"});
+    if app.calibrated{text.push_str(&format!("touch_calibration={}\n",app.calibration.encode()));}
+    text
+}
+
+fn apply_preferences(app:&mut App,text:&str) {
     for line in text.lines() {
         if line == "theme=light" { app.light = true; }
         if line == "auto_rotate=off" { app.auto_rotate=false; }
         if let Some(value) = line.strip_prefix("rotation=") {
             if let Ok(rotation) = Rotation::parse(value) { app.rotation = rotation; }
+        }
+        if let Some(value)=line.strip_prefix("touch_calibration=") {
+            if let Some(calibration)=Calibration::parse(value){app.calibration=calibration;app.calibrated=true;}
         }
     }
 }
@@ -501,7 +578,7 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
 fn page_title(page:Page)->&'static str {
     match page {
         Page::Home=>"DIAMOND",Page::Settings=>"Settings",Page::Device=>"Device info",
-        Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",
+        Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"Touch setup",
         Page::Files(FileKind::Games)=>"Games",Page::Files(FileKind::Media)=>"Media",Page::Files(FileKind::Storage)=>"Device files",
         Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi",_=>"Application"},
     }
@@ -524,17 +601,17 @@ fn draw_phone(screen:&mut Screen,rect:Rect,focus:f32) {
     if focus>0.7 {screen.text_case(cx-text_width("Calls and messages",1)/2,y+31,"Calls and messages",1,0xb4c6d3);}
 }
 
-fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
+fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delta: f32) {
     app.hits.clear();screen.light=app.light;
     let (w,h)=(screen.width as i32,screen.height as i32);
-    screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
+    assets.paint_background(screen);
     let easing=(delta*10.).clamp(0.,1.);
     if !app.gesture.as_ref().is_some_and(|gesture|gesture.band&&gesture.max.0>18) {
         app.carousel=(app.carousel+carousel_offset(app.selected,app.carousel)*easing).rem_euclid(TILE_COUNT as f32);
     }
     for n in 0..TILE_COUNT {
         app.focus[n]+=(if app.page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
-        if n==app.selected {app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}
+        if n==app.selected {if Instant::now()<app.animation_until{app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}}
         else {app.angles[n]*=1.-easing;}
     }
     match app.page {
@@ -545,7 +622,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 if n<6 {
                     let detail=match n {0=>"Choose a game",1=>"Audio and video",2=>"Web browser",3=>"Browse your files",4=>"Display and network",_=>"Cloud gaming"};
                     home_scene::tile(screen,&assets.models[n],(rect.x,rect.y,rect.w,rect.h),
-                        if n==5 {phase}else{app.angles[n]},app.focus[n],ICONS[n],LABELS[n],detail);
+                        app.angles[n],app.focus[n],ICONS[n],LABELS[n],detail);
                 }else {draw_phone(screen,rect,app.focus[n]);}
                 let left=rect.x.max(0);let right=(rect.x+rect.w).min(w);
                 if right-left>=48 {app.hit(Rect{x:left,w:right-left,..rect},Action::Activate(n));}
@@ -556,7 +633,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             screen.text_case((w-text_width(hint,1))/2,h-25,hint,1,0xaab9bf);
         },
         Page::Settings=>{
-            let margin=24;let gap=16;let cw=(w-2*margin-gap)/2;let ch=((h-TITLE_HEIGHT-70)/4).clamp(62,112);
+            let margin=24;let gap=16;let cw=(w-2*margin-gap)/2;let ch=((h-TITLE_HEIGHT-125)/4).clamp(62,100);
             let bright=app.status.brightness.map(|n|format!("{n}%")).unwrap_or_else(||"Unavailable".into());
             let y=TITLE_HEIGHT+18;
             card(screen,app,Rect{x:margin,y,w:cw,h:ch},Icon::Brightness,"Brightness -",&bright,Action::Brightness(-10));
@@ -567,6 +644,23 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             card(screen,app,Rect{x:margin+cw+gap,y:y+2*(ch+10),w:cw,h:ch},Icon::Settings,"Device info","Live hardware readings",Action::Device);
             card(screen,app,Rect{x:margin,y:y+3*(ch+10),w:cw,h:ch},Icon::Storage,"Enter EDL","Confirm to restart",Action::Edl);
             card(screen,app,Rect{x:margin+cw+gap,y:y+3*(ch+10),w:cw,h:ch},Icon::Joystick,"Auto landscape",if app.auto_rotate{"On (requires MPU6050)"}else{"Off / manual side"},Action::AutoRotate);
+            button(screen,app,Rect{x:margin,y:y+4*(ch+10),w:w-2*margin,h:42},"Calibrate touch",Action::Calibrate,false);
+        },
+        Page::Calibration=>{
+            if let Some(guide)=&app.calibration_guide {
+                let (x,y)=guide.target();
+                let text=format!("Touch setup: {} of 5",guide.step()+1);
+                screen.text_case((w-text_width(&text,2))/2,32,&text,2,0xffffff);
+                // No mapped button is required: every single-finger tap records
+                // a sample, and the physical volume keys retry/skip the guide.
+                let message=fit_text(guide.message,1,w-40);
+                screen.text_case((w-text_width(message,1))/2,TITLE_HEIGHT+10,message,1,0xc6d6d0);
+                screen.text_case((w-text_width("Volume +: start again    Volume -: skip",1))/2,h-24,"Volume +: start again    Volume -: skip",1,0xabbcb5);
+                screen.rounded(x-22,y-22,45,45,22,0x25534a);
+                screen.rect(x-28,y-2,57,5,0x7cffe0);
+                screen.rect(x-2,y-28,5,57,0x7cffe0);
+                screen.rounded(x-4,y-4,9,9,4,0xffffff);
+            }
         },
         Page::Device=>{
             let rows=[("Kernel",app.status.kernel.clone()),("Framebuffer",app.display.clone()),("Touch",app.touch.clone()),
@@ -650,6 +744,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             }
         },
     }
+    // The calibration guide is intentionally independent of mapped controls.
+    if app.page==Page::Calibration{return;}
     // Draw the native title bar last. An application cannot cover Back/Power.
     screen.rect(0,0,w,TITLE_HEIGHT,0x141c19);
     if app.page==Page::Home {
@@ -702,6 +798,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     app.page=options.preview_page; app.selected=options.preview_select;
     app.carousel=app.selected as f32; app.focus[app.selected]=1.;
     app.display=format!("{}x{} preview canvas; no fbdev opened",options.width,options.height);
+    if app.page==Page::Calibration{app.start_calibration(options.width,options.height);}
     render(&mut screen,&mut app,&Assets::new(),0.65,0.);
     write_ppm(&mut output,&screen)
 }
@@ -742,12 +839,14 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<Result<String,String>>)
 
 fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
     if app.busy{return Ok(());}
+    app.animate();
     let(w,h)=(width as i32,height as i32);
     match action {
         Action::Select(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;}},
         Action::Activate(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;app.activate(width,height);}},
         Action::Open=>{if app.page==Page::Home{app.activate(width,height);}},
         Action::Back=>match app.page {
+            Page::Calibration=>app.cancel_calibration(),
             Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
             Page::Application(_)=>app.close_to(app.app_return,w,h),
             Page::Edl|Page::Device=>app.page=Page::Settings,
@@ -759,6 +858,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Home=>app.close_to(Page::Home,w,h),
         Action::Settings=>app.close_to(Page::Settings,w,h),
         Action::Device=>app.page=Page::Device,
+        Action::Calibrate=>{if app.session.is_none(){app.start_calibration(width,height);}else{app.notice("Close the application before touch setup.");}},
+        Action::CancelCalibration=>{if app.page==Page::Calibration{app.cancel_calibration();}},
         Action::Edl=>app.page=Page::Edl,
         Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
             let target=match action {
@@ -838,20 +939,25 @@ fn run_live(options: Options) -> io::Result<()> {
     let (width,height)=framebuffer.dimensions();
     let mut screen=new_screen(framebuffer.file_clone()?,width,height);
     let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
+    if options.calibrate_touch||!app.calibrated{app.start_calibration(width,height);}
+    else{inputs.set_calibration(app.calibration);}
     app.display=format!("{} {}: {}x{}, stride {}, {} bpp",framebuffer.path,framebuffer.id,
         framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
     eprintln!("Diamond Alcatel UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
+    eprintln!("Diamond: touch {}; input polling 8 ms; changed/animated frames limited to 33 ms",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let assets=Assets::new();let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || loop {
         if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
         thread::sleep(Duration::from_secs(1));
     });
-    let (work,result)=action_worker();let started=Instant::now();let mut previous=Instant::now();let mut ready=false;
+    let (work,result)=action_worker();let started=Instant::now();let mut previous=started;let mut ready=false;
+    let mut frame_clock=FrameClock::new(started);let mut notice_visible=false;
     loop {
-        let frame_started=Instant::now();let delta=frame_started.duration_since(previous).as_secs_f32().min(0.2);previous=frame_started;
+        let polled=Instant::now();
         while let Ok(status)=status_rx.try_recv(){
-            if app.auto_rotate&&framebuffer.layout.width<framebuffer.layout.height&&!app.busy
+            frame_clock.invalidate();
+            if app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!app.busy
                 &&app.gesture.is_none()&&!app.pointer.active()&&inputs.contacts().is_empty() {
                 if let Some(rotation)=app.orientation_stability.sample(status.landscape,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
@@ -859,19 +965,27 @@ fn run_live(options: Options) -> io::Result<()> {
             }else{app.orientation_stability.reset();}
             app.status=status;
         }
-        while let Ok(result)=result.try_recv(){app.busy=false;match result {
+        while let Ok(result)=result.try_recv(){frame_clock.invalidate();app.busy=false;match result {
             Ok(message)=>app.notice(message),Err(error)=>{eprintln!("Diamond: {error}");app.notice(error);}
         }}
+        let before=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing())));
         app.poll_session(screen.width,screen.height);
+        if before!=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing()))){frame_clock.invalidate();}
         if app.session.is_none(){if let Some(target)=app.pending_system.take(){
             work.send(Work::Target(target)).map_err(|_|io::Error::other("system worker stopped"))?;
         }}
+        inputs.set_calibration(if app.calibration_guide.is_some(){Calibration::default()}else{app.calibration});
         for event in inputs.poll(){
+            frame_clock.invalidate();
             if app.busy{continue;}
+            let was_calibrating=app.page==Page::Calibration;
             if let Event::Touch(touch)=event{if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}}
             if let Some(action)=app.input(event,screen.width as i32,screen.height as i32){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+            // Events already decoded in this batch use the old transform. Do
+            // not replay them into controls after calibration starts/finishes.
+            if was_calibrating!=(app.page==Page::Calibration){break;}
         }
-        if let Some(action)=app.power_tick(Instant::now()){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+        if let Some(action)=app.power_tick(Instant::now()){frame_clock.invalidate();dispatch(&mut app,action,screen.width,screen.height,&work)?;}
         if matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
@@ -882,15 +996,26 @@ fn run_live(options: Options) -> io::Result<()> {
         if app.rotation!=framebuffer.rotation {
             framebuffer.rotation=app.rotation;inputs.set_rotation(app.rotation);app.gesture=None;
             let(width,height)=framebuffer.dimensions();screen=new_screen(framebuffer.file_clone()?,width,height);
+            frame_clock.invalidate();
         }
-        app.touch=inputs.description.clone();
-        render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-        framebuffer.present(&screen.pixels)?;
-        if !ready{
-            eprintln!("Diamond: first framebuffer commit completed; home UI running");
-            let _=fs::write("/run/mixos-ui-ready","fbdev-commit-completed\n");ready=true;
+        if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
+        let now=Instant::now();
+        let visible=app.busy||now<app.notice_until;
+        if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
+        let animated=app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
+        if frame_clock.due(now,animated) {
+            let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
+            render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
+            framebuffer.present(&screen.pixels)?;
+            frame_clock.presented(now);
+            if !ready{
+                eprintln!("Diamond: first framebuffer commit completed; dashboard UI running");
+                let _=fs::write("/run/mixos-ui-ready","fbdev-commit-completed\n");ready=true;
+            }
         }
-        if let Some(wait)=FRAME_INTERVAL.checked_sub(frame_started.elapsed()){thread::sleep(wait);}
+        // Input and application lifecycle checks continue while a static page
+        // sleeps. A redraw never makes us wait an additional whole frame.
+        if let Some(wait)=POLL_INTERVAL.checked_sub(polled.elapsed()){thread::sleep(wait);}
     }
 }
 
@@ -903,6 +1028,46 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calibration_is_reachable_without_correct_touch_and_settings_roundtrip_it() {
+        let mut app=App::new(true,Rotation::R90);
+        assert!(!app.calibrated);
+        app.start_calibration(1024,600);
+        assert_eq!(app.page,Page::Calibration);
+        assert_eq!(app.input(Event::Key(114),1024,600),Some(Action::CancelCalibration));
+        let(tx,_rx)=mpsc::channel();dispatch(&mut app,Action::CancelCalibration,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Home);assert!(!app.calibrated);
+        app.start_calibration(1024,600);
+        for _ in 0..5 {
+            let (x,y)=app.calibration_guide.as_ref().unwrap().target();
+            app.input(Event::Touch(Touch::Down(x,y)),1024,600);
+            app.input(Event::Touch(Touch::Up(x,y)),1024,600);
+        }
+        assert_eq!(app.page,Page::Home);assert!(app.calibrated);
+        let text=preferences_text(&app);assert!(text.len()<512);
+        let mut restored=App::new(true,Rotation::R270);apply_preferences(&mut restored,&text);
+        assert_eq!(restored.rotation,Rotation::R90);assert!(restored.calibrated);
+        let result=restored.calibration.apply(0.25,0.75);
+        assert!((result.0-0.25).abs()<0.001&&(result.1-0.75).abs()<0.001);
+        assert!(options(&["--calibrate-touch".into()]).unwrap().unwrap().calibrate_touch);
+    }
+    #[test]
+    fn cached_background_has_identical_pixels_and_invalidates_on_theme_or_geometry() {
+        let assets=Assets::new();
+        for (width,height,light) in [(400,320,false),(400,320,false),(400,320,true),(512,320,true)] {
+            let mut actual=new_screen(File::open("/dev/null").unwrap(),width,height);actual.light=light;
+            let mut expected=new_screen(File::open("/dev/null").unwrap(),width,height);expected.light=light;
+            expected.rounded_gradient(0,0,width as i32,height as i32,0,0x191919,0x050505);
+            assets.paint_background(&mut actual);assert_eq!(actual.pixels,expected.pixels);
+        }
+    }
+    #[test]
+    fn static_home_stops_animating_after_the_selection_transition() {
+        let mut app=App::new(true,Rotation::R90);let now=Instant::now();
+        app.animation_until=now;app.carousel=0.;app.focus[0]=1.;
+        assert!(!app.animating(now+Duration::from_secs(10)));
+        app.selected=1;assert!(app.animating(now+Duration::from_secs(10)));
+    }
     struct SysfsFixture(PathBuf);
     impl SysfsFixture {
         fn new() -> Self {

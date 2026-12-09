@@ -202,7 +202,7 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 
 func printStatus(output io.Writer, files fs.FS) error {
 	p := statusPrinter{out: output, files: files}
-	p.printf("Diamond Alcatel 9006W target status v4 (r21; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
+	p.printf("Diamond Alcatel 9006W target status v5 (r22; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
 	p.printf("Read-only procfs/sysfs snapshot; device nodes are not opened.\n")
 	p.section("Kernel and device tree", "proc/version", kernelReleasePath, "proc/uptime", "proc/cmdline", "proc/meminfo",
 		"sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible",
@@ -224,6 +224,7 @@ func printStatus(output io.Writer, files fs.FS) error {
 			p.printf("  EDL kernel handler: %s\n", handler)
 		}
 	}
+	p.section("EDL recovery handler", edlReadyPath, "sys/kernel/diamond_edl/method")
 	p.section("Legacy Android USB gadget", "sys/class/android_usb/android0/state",
 		"sys/class/android_usb/android0/enable", "sys/class/android_usb/android0/functions",
 		"sys/class/android_usb/android0/idVendor", "sys/class/android_usb/android0/idProduct")

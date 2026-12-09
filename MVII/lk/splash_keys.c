@@ -4,6 +4,8 @@
 
 #ifdef MVII_J36_LK_JD9365
 #include "../../device/j36-ultra/mvii-board/mt6592_board_j36.h"
+#include "../../device/j36-ultra/linux/j36_boot_intent.h"
+#include "../../device/j36-ultra/linux/j36_brom.h"
 
 #define GPIO_BASE 0x10005000u
 #define GPIO_DIR 0x0000u
@@ -47,6 +49,27 @@ int lk_splash_keys_init(void)
     *(volatile uint16_t *)(KPD_BASE + 0x20) &= ~1u;
     *(volatile uint16_t *)(KPD_BASE + 0x24) = 1;
     return 1;
+}
+
+/* The volume switches are independent row-3 KPD bits, not AUXADC keys.
+ * Reject another matrix key as well: a gamepad matrix ghost must never turn
+ * a START/trigger combination into a boot-ROM request. Only read here; the
+ * established initializer above owns pinmux and the keypad clock. */
+int lk_boot_volume_sample(void)
+{
+    unsigned low = (unsigned)(uint16_t)~*(volatile uint16_t *)(KPD_BASE + 0x04);
+    unsigned high = (unsigned)(uint16_t)~*(volatile uint16_t *)(KPD_BASE + 0x08);
+    unsigned up = 1u << (MT6592_J36_KEY_VOL_UP_MATRIX - 16u);
+    unsigned down = 1u << (MT6592_J36_KEY_VOL_DOWN_MATRIX - 16u);
+    unsigned other = (low & 0x1e0fu) || (high & (0xf800u & ~(up | down)));
+
+    return ((high & up) ? 1 : 0) | ((high & down) ? 2 : 0) | (other ? 4 : 0);
+}
+
+extern int lk_reboot_to_brom(void);
+int lk_boot_brom_request(void)
+{
+    return lk_reboot_to_brom();
 }
 
 int lk_park_key_down(void)
@@ -97,4 +120,6 @@ int lk_splash_axis(void) { return 0; }
 int lk_splash_keys_init(void) { return 0; }
 int lk_park_key_down(void) { return 0; }
 unsigned lk_splash_face_button(void) { return 0; }
+int lk_boot_volume_sample(void) { return -1; }
+int lk_boot_brom_request(void) { return -1; }
 #endif

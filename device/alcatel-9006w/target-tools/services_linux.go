@@ -172,6 +172,10 @@ func (m *serviceManager) startup() {
 	if _, err := os.Lstat("/etc/resolv.conf"); os.IsNotExist(err) {
 		_ = os.Symlink("/run/diamond-services/resolv.conf", "/etc/resolv.conf")
 	}
+	// Report ALSA/DSP readiness throughout modem startup. The watcher only
+	// changes mixer settings after the exact board card has registered; media
+	// audio must not depend on ModemManager successfully starting voice services.
+	_, _ = m.start("diamond-audio", "watch")
 	// MSM8916 PRNG is not a credited TRNG in this kernel. A real timing-entropy
 	// daemon seeds the kernel; do not fabricate entropy or bypass getrandom.
 	_, _ = m.start("jitterentropy-rngd", "-v")
@@ -433,7 +437,6 @@ func (m *serviceManager) startModem() {
 	if _, err = m.start("ModemManager"); err != nil {
 		return
 	}
-	_, _ = m.start("diamond-audio", "watch")
 	m.state("modem", "Remote processor running; ModemManager is probing actual voice/SMS capabilities")
 }
 

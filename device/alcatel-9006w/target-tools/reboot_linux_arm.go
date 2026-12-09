@@ -33,7 +33,8 @@ func systemShutdown(action string) error {
 // registered Diamond EDL handler checked by identifyEDLHandler first. No
 // physical registers or device blocks are accessed by this userspace helper.
 // See README.md for the pinned source and the limits of this evidence.
-// Never call this from startup, a watchdog, status, help, or an automatic retry.
+// Call only for an explicit command or the verified early physical-key chord.
+// Never call from status/help, a watchdog, or an automatic retry.
 func rebootEDL() error {
 	command := [4]byte{'e', 'd', 'l', 0}
 	// A direct reboot syscall does not sync mounted filesystems. Keep this

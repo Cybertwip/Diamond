@@ -1,21 +1,19 @@
 From: Diamond contributors
-Subject: [PATCH] msm8916: prepare explicit 9006W SCM emergency-download restart
+Subject: [PATCH] msm8916: captured 9006W OEM emergency-download restart
 
-The observed vendor kernel handles RESTART2("edl"); upstream msm-poweroff
-only deasserts PS_HOLD. Preserve the explicit command using the vendor SCM
-BOOT 0x10 arguments (1, 0), with the PM8916 warm-reset notifier and final
-SCM arming after device_shutdown. Do not copy a guessed emergency IMEM
-region: the captured 9006W DT has no such resource.
+Use the OEM BOOT 0x10 request when supported, otherwise the source- and
+captured-binary-verified SCM IO write of 1 to captured TCSR 0x0193d100.
+Require the correct board, DT address and secure-call availability. Preserve
+SMC convention detection. No guessed IMEM, raw TCSR MMIO or bootloader changes.
 
-Register a read-only readiness ABI only after SCM, PMIC and both reset
-handlers are ready. Failed explicit EDL arming stops the reset chain rather
-than falling back to ordinary reboot. This is an unverified hardware port;
-a successful build does not establish an EDL roundtrip on the tablet.
+The final explicit edl restart arms its selected method after device_shutdown
+and before PS_HOLD; failed arming stops the reset chain. Read-only readiness
+v2 also names the selected method. This is not a hardware roundtrip claim.
 
 diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-poweroff.c
 --- a/drivers/power/reset/msm-poweroff.c
 +++ b/drivers/power/reset/msm-poweroff.c
-@@ -12,31 +12,225 @@
+@@ -12,31 +12,242 @@
  #include <linux/module.h>
  #include <linux/reboot.h>
  #include <linux/pm.h>
@@ -46,9 +44,24 @@ diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-powero
 +static ssize_t ready_show(struct kobject *kobj, struct kobj_attribute *attr,
 +			 char *buf)
 +{
-+	return sysfs_emit(buf, "msm8916-scm-edl-v1\n");
++	return sysfs_emit(buf, "msm8916-scm-edl-v2\n");
 +}
 +static struct kobj_attribute ready_attr = __ATTR_RO(ready);
++
++static ssize_t method_show(struct kobject *kobj, struct kobj_attribute *attr,
++			  char *buf)
++{
++	return sysfs_emit(buf, "%s\n", qcom_scm_msm8916_edl_method());
++}
++static struct kobj_attribute method_attr = __ATTR_RO(method);
++static struct attribute *msm_edl_attrs[] = {
++	&ready_attr.attr,
++	&method_attr.attr,
++	NULL,
++};
++static const struct attribute_group msm_edl_group = {
++	.attrs = msm_edl_attrs,
++};
 +
 +static bool msm_edl_command(const char *cmd)
 +{
@@ -81,7 +94,7 @@ diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-powero
 +	struct msm_restart *restart = data;
 +
 +	restart->edl_ready = false;
-+	sysfs_remove_file(restart->edl_kobj, &ready_attr.attr);
++	sysfs_remove_group(restart->edl_kobj, &msm_edl_group);
 +	kobject_put(restart->edl_kobj);
 +}
 +
@@ -102,7 +115,7 @@ diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-powero
 +	if (!qcom_scm_is_available())
 +		return -EPROBE_DEFER;
 +	if (!qcom_scm_msm8916_edl_available()) {
-+		dev_warn(&pdev->dev, "SCM EDLOAD call is unavailable; EDL stays disabled\n");
++		dev_warn(&pdev->dev, "No supported OEM SCM EDLOAD method; EDL stays disabled\n");
 +		return 0;
 +	}
 +
@@ -146,6 +159,8 @@ diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-powero
 +	if (ret)
 +		return ret;
 +	restart->edl_ready = true;
++	dev_info(&pdev->dev, "EDL method: %s (hardware roundtrip unverified)\n",
++		 qcom_scm_msm8916_edl_method());
 +	return 0;
 +}
 +
@@ -159,7 +174,7 @@ diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-powero
 +	restart->edl_kobj = kobject_create_and_add("diamond_edl", kernel_kobj);
 +	if (!restart->edl_kobj)
 +		return -ENOMEM;
-+	ret = sysfs_create_file(restart->edl_kobj, &ready_attr.attr);
++	ret = sysfs_create_group(restart->edl_kobj, &msm_edl_group);
 +	if (ret) {
 +		kobject_put(restart->edl_kobj);
 +		return ret;
@@ -258,50 +273,132 @@ diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-powero
 diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
 --- a/drivers/firmware/qcom/qcom_scm.c
 +++ b/drivers/firmware/qcom/qcom_scm.c
-@@ -534,6 +534,35 @@
+@@ -33,6 +33,7 @@
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ 
+ #include "qcom_scm.h"
++#include "msm8916-edl-policy.h"
+ #include "qcom_tzmem.h"
+ 
+ static u32 download_mode;
+@@ -56,6 +57,7 @@
+ 	int scm_vote_count;
+ 
+ 	u64 dload_mode_addr;
++	enum diamond_edl_method diamond_edl_method;
+ 
+ 	struct qcom_tzmem_pool *mempool;
+ 	unsigned int wq_cnt;
+@@ -533,6 +535,100 @@
+ 
  	return qcom_scm_call_atomic(__scm->dev, &desc, NULL);
  }
- 
-+/*
-+ * MSM8916 vendor EDLOAD is BOOT 0x10 with arguments (1, 0). It is not
-+ * the crash-dump download-mode request above. Query availability at probe;
-+ * the final request must run after qcom_scm_shutdown() clears download mode.
-+ */
-+bool qcom_scm_msm8916_edl_available(void)
-+{
-+	return __scm && of_machine_is_compatible("qcom,msm8916") &&
-+		__qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_BOOT,
-+					    QCOM_SCM_BOOT_SET_DLOAD_MODE);
-+}
-+EXPORT_SYMBOL_GPL(qcom_scm_msm8916_edl_available);
 +
-+int qcom_scm_msm8916_edl(void)
++/* The captured 9006W OEM restart code first tries BOOT 0x10 (1, 0).
++ * If unsupported, it writes 1 through SCM IO to restart resource 1.
++ * Upstream qcom,dload-mode resolves to that same captured TCSR address.
++ * Keep SMC32/legacy convention discovery unchanged: no ABI forcing.
++ */
++static int diamond_scm_edl_available(void *context, unsigned int service,
++				     unsigned int command)
 +{
++	struct qcom_scm *scm = context;
++
++	return __qcom_scm_is_call_available(scm->dev, service, command);
++}
++
++static int diamond_scm_edl_boot(void *context, unsigned int first,
++				unsigned int second)
++{
++	struct qcom_scm *scm = context;
 +	struct qcom_scm_desc desc = {
 +		.svc = QCOM_SCM_SVC_BOOT,
 +		.cmd = QCOM_SCM_BOOT_SET_DLOAD_MODE,
 +		.arginfo = QCOM_SCM_ARGS(2),
-+		.args = { 1, 0 },
++		.args = { first, second },
 +		.owner = ARM_SMCCC_OWNER_SIP,
 +	};
 +
++	return qcom_scm_call_atomic(scm->dev, &desc, NULL);
++}
++
++static int diamond_scm_edl_write(void *context, unsigned long long address,
++				 unsigned int value)
++{
++	(void)context;
++	return qcom_scm_io_writel(address, value);
++}
++
++static struct diamond_edl_io diamond_scm_edl_io(struct qcom_scm *scm)
++{
++	struct diamond_edl_io io = {
++		.context = scm,
++		.available = diamond_scm_edl_available,
++		.boot = diamond_scm_edl_boot,
++		.write = diamond_scm_edl_write,
++	};
++
++	return io;
++}
++
++bool qcom_scm_msm8916_edl_available(void)
++{
++	struct diamond_edl_io io;
++
 +	if (!__scm)
++		return false;
++	io = diamond_scm_edl_io(__scm);
++	__scm->diamond_edl_method = diamond_edl_select(&io,
++		of_machine_is_compatible("alcatel,9006w") &&
++		of_machine_is_compatible("qcom,msm8916"),
++		__scm->dload_mode_addr);
++	return __scm->diamond_edl_method != DIAMOND_EDL_UNAVAILABLE;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_msm8916_edl_available);
++
++const char *qcom_scm_msm8916_edl_method(void)
++{
++	if (!__scm)
++		return "unavailable";
++	switch (READ_ONCE(__scm->diamond_edl_method)) {
++	case DIAMOND_EDL_BOOT_CALL:
++		return "boot-call";
++	case DIAMOND_EDL_TCSR_IO_WRITE:
++		return "tcsr-io-write";
++	default:
++		return "unavailable";
++	}
++}
++EXPORT_SYMBOL_GPL(qcom_scm_msm8916_edl_method);
++
++int qcom_scm_msm8916_edl(void)
++{
++	struct diamond_edl_io io;
++
++	if (!__scm || !of_machine_is_compatible("alcatel,9006w") ||
++	    !of_machine_is_compatible("qcom,msm8916"))
 +		return -ENODEV;
-+	return qcom_scm_call_atomic(__scm->dev, &desc, NULL);
++	io = diamond_scm_edl_io(__scm);
++	/* Atomic final restart stage, after qcom_scm_shutdown(): do not
++	 * repeat the non-atomic capability queries here or silently reset
++	 * through another method when the selected secure call fails.
++	 */
++	return diamond_edl_arm(&io, READ_ONCE(__scm->diamond_edl_method),
++			       __scm->dload_mode_addr);
 +}
 +EXPORT_SYMBOL_GPL(qcom_scm_msm8916_edl);
-+
+ 
  static int qcom_scm_io_rmw(phys_addr_t addr, unsigned int mask, unsigned int val)
  {
- 	unsigned int old;
 diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
 --- a/include/linux/firmware/qcom/qcom_scm.h
 +++ b/include/linux/firmware/qcom/qcom_scm.h
-@@ -60,6 +60,8 @@
+@@ -60,6 +60,9 @@
  #define QCOM_SCM_PERM_RWX (QCOM_SCM_PERM_RW | QCOM_SCM_PERM_EXEC)
  
  bool qcom_scm_is_available(void);
 +bool qcom_scm_msm8916_edl_available(void);
++const char *qcom_scm_msm8916_edl_method(void);
 +int qcom_scm_msm8916_edl(void);
  
  int qcom_scm_set_cold_boot_addr(void *entry);
@@ -309,7 +406,7 @@ diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qco
 diff --git a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
 --- a/drivers/power/reset/Kconfig
 +++ b/drivers/power/reset/Kconfig
-@@ -134,6 +134,15 @@
+@@ -134,6 +134,16 @@
  	help
  	  Power off and restart support for Qualcomm boards.
  
@@ -318,8 +415,9 @@ diff --git a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
 +	depends on POWER_RESET_MSM && QCOM_SCM=y && INPUT_PM8941_PWRKEY=y
 +	help
 +	  Support the explicit edl restart command on the Alcatel 9006W.
-+	  Require the SCM emergency-download call and the bound PM8916
-+	  warm-reset provider. Expose readiness in /sys/kernel/diamond_edl.
++	  Require the OEM SCM emergency-download call or captured TCSR
++	  SCM IO-write fallback, plus the bound PM8916 warm-reset provider.
++	  Expose readiness and selected method in /sys/kernel/diamond_edl.
 +	  Do not activate download mode during boot, panic, or normal reboot.
 +
  config POWER_RESET_QCOM_PON

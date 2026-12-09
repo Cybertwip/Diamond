@@ -168,6 +168,42 @@ class SupervisorPlanTests(unittest.TestCase):
         cls.storage = Path(cls.temporary.name) / "storage"
         subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
                         str(harness), "-o", str(cls.storage)], check=True)
+        readiness = Path(cls.temporary.name) / "readiness.c"
+        readiness.write_text('#define main supervisor_main\n#include ' + json.dumps(str(BOARD / "runtime/app-supervisor.c")) + r'''
+#undef main
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "parse")) {
+        unsigned value = 99;
+        if (!display_reply("0\n", 2, &value) || value != 0 ||
+            !display_reply("65535\n", 6, &value) || value != 65535) return 1;
+        const char *invalid[] = {"", "0", "-1\n", "65536\n", "0\n1\n", "x\n", "0\r\n", "9999999999\n"};
+        for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; i++)
+            if (display_reply(invalid[i], strlen(invalid[i]), &value)) return 1;
+        return 0;
+    }
+    if (!strcmp(argv[1], "exit")) {
+        int pipes[2];
+        if (pipe2(pipes, O_CLOEXEC | O_NONBLOCK)) return 2;
+        pid_t pid = fork();
+        if (pid < 0) return 2;
+        if (!pid) { usleep(40000); _exit(42); }
+        uint64_t started = now_ms();
+        bool ready = wait_display(pipes[0], pid);
+        close(pipes[0]); close(pipes[1]);
+        return ready || now_ms() - started > 2000 || !strstr(failure, "status 42");
+    }
+    if (!strcmp(argv[1], "escape")) {
+        unsigned char data[1000]; memset(data, 27, sizeof data); outer_pid = 123;
+        kmsg_fragment(STDOUT_FILENO, "test", data, sizeof data);
+        return 0;
+    }
+    return 2;
+}
+''')
+        cls.readiness = Path(cls.temporary.name) / "readiness"
+        subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
+                        str(readiness), "-o", str(cls.readiness)], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -181,6 +217,21 @@ class SupervisorPlanTests(unittest.TestCase):
             result = self.command("launch", name, "--width", "1024", "--height", "522")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"uid={uid}", result.stdout)
+
+    def test_xserver_display_number_parser_rejects_partial_and_invalid_protocol(self):
+        self.assertEqual(subprocess.run([str(self.readiness), "parse"]).returncode, 0)
+
+    def test_exited_xserver_is_reaped_and_reported_without_waiting_for_startup_timeout(self):
+        result = subprocess.run([str(self.readiness), "exit"], capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Xvfb exited with status 42", result.stderr)
+
+    def test_failed_launch_kmsg_excerpt_is_bounded_and_escapes_terminal_controls(self):
+        result = subprocess.run([str(self.readiness), "escape"], capture_output=True, check=True)
+        self.assertLess(len(result.stdout), 800)
+        self.assertEqual(result.stdout.count(b"\\x1b"), 160)
+        self.assertNotIn(b"\x1b", result.stdout)
+        self.assertEqual(result.stdout.count(b"\n"), 1)
 
     def test_unknown_app_and_nonlandscape_dimensions_are_rejected(self):
         for args in (("launch", "sh", "--width", "1024", "--height", "522"),

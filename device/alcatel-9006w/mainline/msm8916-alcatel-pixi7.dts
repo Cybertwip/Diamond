@@ -31,6 +31,24 @@
 		/delete-property/ linux,stdout-path;
 	};
 
+	gpio-keys {
+		compatible = "gpio-keys";
+		label = "Diamond Pixi7 volume keys";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&volume_up_default>;
+		pinctrl-1 = <&volume_up_default>;
+
+		/* Captured stock /soc/gpio_keys/vol_up. Volume down is RESIN. */
+		volume-up {
+			label = "volume_up";
+			gpios = <&tlmm 107 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_KEY>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <100>;
+			wakeup-source;
+		};
+	};
+
 	backlight: backlight {
 		compatible = "pwm-backlight";
 		/* Vendor bl-pmic-pwm-frequency is a period in microseconds. */
@@ -289,6 +307,13 @@
 };
 
 &tlmm {
+	volume_up_default: volume-up-default-state {
+		pins = "gpio107";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	imu_int_default: imu-int-default-state {
 		pins = "gpio115";
 		function = "gpio";

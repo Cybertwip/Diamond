@@ -66,7 +66,7 @@ def prepare(repo=REPO, go="go"):
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".flash-build-", dir=destination) as temporary:
             temporary = Path(temporary)
-            command = [go_path, "build", "-trimpath", "-tags", "libusb", "-ldflags=-s -w",
+            command = [go_path, "build", "-buildvcs=false", "-trimpath", "-tags", "libusb", "-ldflags=-s -w",
                        "-o", str(temporary / "flash"), "./cmd/mvii-flash"]
             print("Preparing native flash tool (MediaTek and Qualcomm USB).", flush=True)
             subprocess.run(command, cwd=repo / "tools", env=environment, check=True)

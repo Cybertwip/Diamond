@@ -212,6 +212,10 @@ mod boot_splash;
 mod localization;
 #[cfg(target_os = "none")]
 mod firmware;
+#[cfg(any(target_os = "none", test))]
+#[path = "../../../device/j36-ultra/rust/src/boot_keys.rs"]
+#[allow(dead_code)]
+mod boot_keys;
 
 #[cfg(test)]
 mod tests {

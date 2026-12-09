@@ -1,3 +1,7 @@
+> Current cumulative update: **r22**. Follow [QUICK_START_R22.md](QUICK_START_R22.md)
+> for the current numbered commands, boot-key shortcut and separate splash install.
+> The lower-level build options documented below remain available.
+
 # Build both boards from the single r21 source ZIP
 
 ## Current update: r21 full Alcatel runtime, touch and power

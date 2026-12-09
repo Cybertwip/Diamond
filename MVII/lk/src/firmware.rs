@@ -36,6 +36,12 @@ extern "C" {
     #[cfg(feature = "logo")]
     fn lk_splash_keys_init() -> i32;
     #[cfg(feature = "logo")]
+    fn lk_boot_volume_sample() -> i32;
+    #[cfg(feature = "logo")]
+    fn lk_boot_brom_request() -> i32;
+    #[cfg(feature = "logo")]
+    fn lk_boot_key_wait(ms: u32) -> i32;
+    #[cfg(feature = "logo")]
     fn lk_splash_axis_init();
     #[cfg(feature = "logo")]
     fn lk_splash_clock_start();
@@ -465,8 +471,86 @@ fn prepare_boot_pmic() -> bool {
     true
 }
 
+#[cfg(feature = "logo")]
+fn paint_boot_key_prompt(message: &str) {
+    let frame = unsafe { slice::from_raw_parts_mut(SPLASH_BACK as *mut u32, SPLASH_BYTES / 4) };
+    boot_splash::render_styled(frame, 1, false, "", message, 0, boot_splash::Style::DEFAULT);
+    unsafe {
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), FB as *mut u32, frame.len());
+        if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {
+            lk_display_refresh(FB as u32, SPLASH_BYTES as u32);
+        } else if lk_display(FB as u32, 25) == 0 {
+            DISPLAY_READY.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(feature = "logo")]
+fn boot_key_shortcut() {
+    use boot_keys::{Action, Chord, Keys};
+    if unsafe { lk_splash_keys_init() } == 0 || unsafe { lk_boot_key_wait(60) } != 0 { return; }
+    // No six-second delay in LK's ordinary boot/charging paths. The user must
+    // already hold the two volume switches when LK first samples them. Linux
+    // has the separate bounded startup window for an older installed LK.
+    if unsafe { lk_boot_volume_sample() } != 3 { return; }
+    log(b"MixOS LK: hold both volume keys for two seconds\r\n\0");
+    paint_boot_key_prompt("HOLD BOTH VOLUME KEYS FOR BROM");
+    let started = splash_ticks();
+    let mut chord = Chord::new(0);
+    let mut previous = Action::Done;
+    let mut charger_at = started;
+    loop {
+        let ticks = splash_ticks();
+        let now = ticks.wrapping_sub(started) / (SECOND / 1000);
+        let value = unsafe { lk_boot_volume_sample() };
+        if value < 0 { return; }
+        let action = chord.sample(now, Keys {
+            volume_up: value & 1 != 0,
+            volume_down: value & 2 != 0,
+            other: value & 4 != 0,
+        });
+        if action == Action::Release && previous != action {
+            unsafe { lk_led_set(LED_GREEN) };
+            log(b"MixOS LK: release both volume keys to enter BROM\r\n\0");
+            paint_boot_key_prompt("RELEASE BOTH VOLUME KEYS FOR BROM");
+        }
+        previous = action;
+        if action == Action::Request {
+            log(b"MixOS LK: requesting verified MT6592 BROM restart\r\n\0");
+            paint_boot_key_prompt("ENTERING BROM DOWNLOAD MODE");
+            let result = unsafe { lk_boot_brom_request() };
+            if result == -1 {
+                log(b"MixOS LK: BROM latch rejected; original state restored\r\n\0");
+            } else if result == -2 {
+                log(b"MixOS LK: BROM reset did not complete; original state restored\r\n\0");
+            } else {
+                log(b"MixOS LK: BROM request state unverified; normal boot stopped\r\n\0");
+                paint_boot_key_prompt("BROM REQUEST ERROR - POWER CYCLE");
+                loop {
+                    unsafe { lk_park_charger_service(); lk_boot_key_wait(100); }
+                }
+            }
+            return;
+        }
+        if action == Action::Done {
+            log(b"MixOS LK: boot-key window ended without a request\r\n\0");
+            return;
+        }
+        if ticks.wrapping_sub(charger_at) >= SECOND {
+            unsafe { lk_park_charger_service() };
+            charger_at = ticks;
+        }
+        if unsafe { lk_boot_key_wait(20) } != 0 {
+            log(b"MixOS LK: boot-key timer unavailable; request canceled\r\n\0");
+            return;
+        }
+    }
+}
+
 fn charge_park(reason: Option<u32>, intent: i32) {
     let mut pmic_ready = prepare_boot_pmic();
+    #[cfg(feature = "logo")]
+    if pmic_ready && !cfg!(feature = "display-test") { boot_key_shortcut(); }
     let cable = if pmic_ready && intent != 1 {
         match unsafe { lk_boot_charger_present() } { 1 => Some(true), 0 => Some(false), _ => None }
     } else { None };

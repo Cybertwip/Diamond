@@ -16,6 +16,7 @@ import uuid
 SCHEMA = "diamond.flash-package.v1"
 J36_BOOT = ("BOOTIMG", 0x1F40000 // 512, 9 * 1024 * 1024 // 512)
 J36_APPS = ("ANDROID", 0x05000000 // 512, 1200 * 1024 * 1024 // 512)
+J36_SPLASH = ("UBOOT", 0x01D40000 // 512, 0x00200000 // 512)
 
 
 def sha256(path):
@@ -80,6 +81,21 @@ def alcatel_details(args, staged):
         "apps": image_record(staged, "mixos-apps.img",
                              ("system", partitions["system"]["start_sector"], partitions["system"]["num_sectors"])),
     }
+    # A separate optional action preserves compatibility with already built
+    # boot/apps packages. Current r22 builds always create this flashable file.
+    if (staged / "splash.img").exists():
+        splash = json_file(staged / "splash-image.json")
+        found = [p for p in capture["partitions"] if p["name"] == "splash"]
+        require(found == [{"name": "splash", "start_sector": 4915200, "num_sectors": 16384}],
+                "capture differs from the inspected 9006W splash layout")
+        require(splash.get("capture_sha256") == sha256(args.capture)
+                and splash.get("partition") == found[0]
+                and splash.get("hardware_display_tested") is False,
+                "splash is not bound to this captured board")
+        images["splash"] = image_record(staged, "splash.img", ("splash", 4915200, 16384))
+        require(images["splash"]["size_bytes"] == 1843712
+                and images["splash"]["sha256"] == splash.get("image_sha256"),
+                "raw splash image differs from its report")
     require(apps.get("image") == {key: images["apps"][key] for key in ("filename", "sha256", "size_bytes")},
             "Alcatel apps image differs from its build report")
     config = file_record(staged, "apps-runtime.conf")
@@ -148,6 +164,7 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
         if args.target == "j36-ultra":
             manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT),
                                   "apps": image_record(staged, "mixos-apps.img", J36_APPS)}
+            manifest["images"]["splash"] = image_record(staged, "mixos-lk.img", J36_SPLASH)
             manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
             keep.update(("boot.img", "mixos-apps.img", "MVIIFlash.bin", "mixos-lk.img", "update.ctw", "firmware-version.txt"))
         else:
@@ -184,6 +201,8 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
                                            "format": profile["format"],
                                            "tail_offset_bytes": log["image_limit_bytes"]}
             keep.update((args.output_name, "mixos-apps.img", "prog_firehose.mbn", "firmware-version.txt"))
+            if "splash" in manifest["images"]:
+                keep.add("splash.img")
         for name in keep:
             file_record(staged, name)
     else:

@@ -34,6 +34,48 @@ class Mixer:
 
 
 class AudioPolicyTests(unittest.TestCase):
+    def test_card_discovery_works_without_proc_and_rejects_unrelated_or_mismatched_control(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            devices = root / "snd"
+            devices.mkdir()
+            (devices / "controlC2").touch()
+            with patch.object(audio, "PROC_CARDS", root / "missing-cards"), patch.object(audio, "SOUND_DEVICES", devices):
+                with patch.object(audio, "control_card", return_value=(2, "Diamond-Pixi7")):
+                    self.assertEqual(audio.card(), 2)
+                for value in ((0, "Diamond-Pixi7"), (2, "HDMI"), (2, "Other-Pixi7")):
+                    with patch.object(audio, "control_card", return_value=value), self.assertRaisesRegex(RuntimeError, "proc interface"):
+                        audio.card()
+
+    def test_proc_and_control_discovery_deduplicate_and_no_card_reports_registration_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            devices = root / "snd"
+            devices.mkdir()
+            (devices / "controlC0").touch()
+            cards = root / "cards"
+            cards.write_text(" 0 [DiamondPixi7   ]: qcom - Diamond-Pixi7\n")
+            with patch.object(audio, "PROC_CARDS", cards), patch.object(audio, "SOUND_DEVICES", devices):
+                with patch.object(audio, "control_card", return_value=(0, "Diamond-Pixi7")):
+                    self.assertEqual(audio.card(), 0)
+                cards.write_text("--- no soundcards ---\n")
+                with patch.object(audio, "control_card", side_effect=OSError("not ready")), self.assertRaisesRegex(RuntimeError, "has not registered"):
+                    audio.card()
+
+    def test_missing_card_failure_saves_dependency_diagnostics_without_mixer_writes(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(audio, "RUN", root), patch.object(audio, "card", side_effect=RuntimeError("QDSP6 missing")), \
+                 patch.object(audio, "dependency_status", return_value={"alsa_proc_available": True, "apr_devices": []}), \
+                 patch.object(audio.os, "getuid", return_value=0), patch.object(audio.os, "geteuid", return_value=0), \
+                 patch.object(audio, "mixer") as mixer, self.assertRaisesRegex(RuntimeError, "QDSP6 missing"):
+                audio.main(["status"])
+            data = json.loads((root / "status.json").read_text())
+            self.assertFalse(data["available"])
+            self.assertEqual(data["dependencies"]["apr_devices"], [])
+            mixer.assert_not_called()
+
     def test_gain_never_exceeds_verified_zero_db(self):
         mixer = Mixer()
         with patch.object(audio, "mixer", mixer):

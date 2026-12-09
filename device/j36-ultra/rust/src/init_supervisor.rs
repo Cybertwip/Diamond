@@ -95,7 +95,9 @@ pub fn supervise() -> ! {
             let mut message = runtime_fault(pid, ExitStatus::from_raw(status), &uptime);
             if recovery {
                 if let Ok(first) = fs::read_to_string(FAULT) { message.push_str(&first); }
-                message.truncate(message.floor_char_boundary(8192));
+                let mut boundary = 8192.min(message.len());
+                while !message.is_char_boundary(boundary) { boundary -= 1; }
+                message.truncate(boundary);
             }
             let _ = fs::write(FAULT, &message);
             let _ = fs::write("/dev/kmsg", format!("<2>{message}"));

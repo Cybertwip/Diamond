@@ -4,6 +4,7 @@
 #include "mt6592_disp_hw.h"
 #include "../../device/j36-ultra/linux/j36_battery_curve.h"
 #include "../../device/j36-ultra/linux/j36_boot_intent.h"
+#include "../../device/j36-ultra/linux/j36_brom.h"
 
 #define RTC_BBPU 0x8000u
 #define RTC_BBPU_POWER_HOLD 0x000du /* PWREN, PWRBB and AUTO */
@@ -98,6 +99,13 @@ int lk_boot_charger_present(void)
 void lk_park_wait_poll(void)
 {
     (void)delay_ms(50);
+}
+
+/* Boot-key observation must stop if GPT is unavailable; a stalled clock must
+ * never be counted as a completed hold or create an unbounded startup wait. */
+int lk_boot_key_wait(unsigned int ms)
+{
+    return ms <= 100u ? delay_ms(ms) : -1;
 }
 
 static int adc(unsigned channel, uint32_t reg)
@@ -246,6 +254,71 @@ void lk_reset_after_power_off(int wake)
         __asm__ volatile("dsb sy" ::: "memory");
         (void)delay_ms(5);
     }
+}
+
+/* The normal ROM-download/watchdog request already used by this board's
+ * loader. Bounded retries preserve a usable boot if the reset is ignored.
+ * -1: request rejected, original state restored; -2: reset did not complete,
+ * original state restored; -3: rollback unverified, stop normal boot. */
+int lk_reboot_to_brom(void)
+{
+    const uint32_t misc_lock = J36_BOOT_MISC_BASE + J36_MISC_LOCK;
+    const uint32_t reset_ctl = J36_BOOT_MISC_BASE + J36_RESET_CTL;
+    const uint32_t usbdl = J36_BOOT_MISC_BASE + J36_USBDL, wdt = 0x10007000u;
+    const uint32_t mode_key = 0x22000000u;
+    uint32_t previous_reset = mtk_read32(reset_ctl);
+    uint32_t previous_usbdl = mtk_read32(usbdl);
+    uint32_t previous_mode = mtk_read32(wdt);
+    uint32_t previous_intent = mtk_read32(wdt + J36_WDT_NONRST);
+    int reset_armed = 0, failure = -1;
+
+    if (previous_reset == ~0u || previous_usbdl == ~0u ||
+        previous_mode == ~0u || previous_intent == ~0u)
+        return -1;
+    release_host_vbus();
+    mtk_write32(misc_lock, J36_MISC_LOCK_KEY);
+    mtk_write32(reset_ctl, previous_reset | 1u);
+    mtk_write32(misc_lock, 0u);
+    mtk_write32(usbdl, J36_BROM_REQUEST);
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (!j36_brom_latched(mtk_read32(usbdl), mtk_read32(reset_ctl)))
+        goto restore;
+
+    /* Do not carry an older Dashboard/charging intent through this request. */
+    reset_armed = 1;
+    failure = -2;
+    mtk_write32(wdt + J36_WDT_NONRST, j36_clear_restart(previous_intent));
+    __asm__ volatile("dsb sy" ::: "memory");
+    mtk_write32(wdt + 0x08u, 0x1971u);
+    mtk_write32(wdt, 0x22000014u);
+    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+        mtk_write32(wdt + 0x14u, 0x1209u);
+        __asm__ volatile("dsb sy" ::: "memory");
+        (void)delay_ms(5);
+        if ((attempt + 1u) % 10u == 0)
+            lk_park_charger_service();
+    }
+
+restore:
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        mtk_write32(misc_lock, J36_MISC_LOCK_KEY);
+        mtk_write32(reset_ctl, previous_reset);
+        mtk_write32(misc_lock, 0u);
+        mtk_write32(usbdl, previous_usbdl);
+        if (reset_armed) {
+            mtk_write32(wdt + J36_WDT_NONRST, previous_intent);
+            mtk_write32(wdt + 0x08u, 0x1971u);
+            mtk_write32(wdt, previous_mode | mode_key);
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (mtk_read32(reset_ctl) == previous_reset &&
+            mtk_read32(usbdl) == previous_usbdl &&
+            mtk_read32(wdt + J36_WDT_NONRST) == previous_intent &&
+            (mtk_read32(wdt) | mode_key) == (previous_mode | mode_key))
+            return failure;
+        (void)delay_ms(5);
+    }
+    return -3;
 }
 
 static int median(int samples[5])

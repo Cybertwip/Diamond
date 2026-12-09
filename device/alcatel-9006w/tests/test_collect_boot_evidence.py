@@ -29,14 +29,21 @@ def descriptor(address=9):
             "serial": "", "port_path": "20-1"}
 
 
-def evidence_disk(**changes):
+def evidence_disk(*, splash=None, **changes):
     entries = [partition("boot", BOOT_START, BOOT_COUNT, 1),
                partition("recovery", BOOT_START + BOOT_COUNT, BOOT_COUNT, 2),
                partition("aboot", ABOOT_START, ABOOT_COUNT, 3),
                partition("userdata", 1000, 1000, 4)]
+    if splash is not None:
+        name, start, count = splash
+        entries.append(partition(name, start, count, 5))
     data = bytearray(disk_fixture(entries=entries, **changes))
     start, end = ABOOT_START * SECTOR, (ABOOT_START + ABOOT_COUNT) * SECTOR
     data[start:end] = b"OEM aboot fixture".ljust(end - start, b"\0")
+    if splash is not None:
+        _, start, count = splash
+        start, end = start * SECTOR, (start + count) * SECTOR
+        data[start:end] = b"OEM splash fixture".ljust(end - start, b"\0")
     return bytes(data)
 
 
@@ -103,6 +110,11 @@ class BootEvidenceTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return evidence.collect_boot_evidence(self.baseline, run=options.pop("run", self.fake_flash), **options)
 
+    def use_splash_fixture(self, *, name="splash", start=537, count=32):
+        self.disk = evidence_disk(splash=(name, start, count))
+        self.baseline = self.repo / "firmware" / f"splash-capture-{name}-{start}"
+        self.make_baseline()
+
     @property
     def diagnostics(self):
         return self.repo / "build/diagnostics/alcatel-pixi7"
@@ -111,7 +123,7 @@ class BootEvidenceTests(unittest.TestCase):
         self.assertEqual(len(self.reads), 2)
         output, = self.diagnostics.iterdir()
         self.assertTrue((output / "incomplete.json").is_file())
-        for name in ("aboot.bin", "boot-current.img", "stock-boot.img", "evidence.json", "evidence.zip"):
+        for name in ("aboot.bin", "boot-current.img", "splash.bin", "stock-boot.img", "evidence.json", "evidence.zip"):
             self.assertFalse((output / name).exists(), name)
 
     def test_complete_collection_uses_only_named_reads_and_preserves_baseline(self):
@@ -147,6 +159,130 @@ class BootEvidenceTests(unittest.TestCase):
         second = self.collect()
         self.assertNotEqual(first.parent, second.parent)
         self.assertEqual(gpt.file_sha256(first), digest)
+
+    def test_include_splash_uses_measured_extent_and_archives_verified_bytes(self):
+        self.use_splash_fixture(start=537, count=32)
+        before = {path: gpt.file_sha256(path) for path in self.baseline.iterdir()}
+        archive = self.collect(include_splash=True)
+        summary = json.loads((archive.parent / "evidence.json").read_text())
+        self.assertEqual(len(self.reads), 5)
+        command = self.reads[-1]
+        self.assertEqual(command[command.index("--start-sector") + 1], "537")
+        self.assertEqual(command[command.index("--num-sectors") + 1], "32")
+        self.assertIn("--resident", command)
+        self.assertIn("--direct", command)
+        self.assertEqual(self.list_calls, 6)
+        self.assertEqual(summary["device_write_operations"], [])
+        self.assertFalse(summary["device_reset_requested"])
+        self.assertEqual(summary["splash"], {
+            "partition_name": "splash", "filename": "splash.bin", "read_only": True})
+        record = summary["files"]["splash.bin"]
+        self.assertEqual(record["start_sector"], 537)
+        self.assertEqual(record["num_sectors"], 32)
+        self.assertEqual(record["size_bytes"], 32 * SECTOR)
+        self.assertEqual(record["sha256"], gpt.file_sha256(archive.parent / "splash.bin"))
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(set(bundle.namelist()), {*evidence.EVIDENCE_FILES,
+                                                     "splash.bin", "evidence.json", "emmc-bootlog.json"})
+            self.assertEqual(bundle.read("splash.bin"), self.disk[537 * SECTOR:569 * SECTOR])
+            self.assertIsNone(bundle.testzip())
+        self.assertEqual(before, {path: gpt.file_sha256(path) for path in before})
+
+    def test_default_skips_present_splash_partition_without_changing_manifest(self):
+        self.use_splash_fixture(start=712)
+        archive = self.collect()
+        summary = json.loads((archive.parent / "evidence.json").read_text())
+        self.assertEqual(len(self.reads), 4)
+        self.assertEqual(self.list_calls, 5)
+        self.assertNotIn("splash", summary)
+        self.assertNotIn("splash.bin", summary["files"])
+        self.assertFalse((archive.parent / "splash.bin").exists())
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertNotIn("splash.bin", bundle.namelist())
+
+    def test_splash_and_optional_kernel_log_share_one_archive(self):
+        self.use_splash_fixture()
+        archive = self.collect(include_splash=True, kernel_log=True)
+        summary = json.loads((archive.parent / "evidence.json").read_text())
+        self.assertIn("kernel_log", summary)
+        self.assertIn("splash.bin", summary["files"])
+        self.assertEqual(len(self.reads), 5)
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertTrue({"splash.bin", "kernel-log-result.json", "emmc-bootlog.json"}
+                            <= set(bundle.namelist()))
+            self.assertIsNone(bundle.testzip())
+
+    def test_missing_splash_stops_before_partition_reads(self):
+        with self.assertRaisesRegex(ValueError, "exactly one partition named splash"):
+            self.collect(include_splash=True)
+        self.assert_failed_before_partitions()
+
+    def test_splash_requires_exact_partition_name(self):
+        self.use_splash_fixture(name="SPLASH")
+        with self.assertRaisesRegex(ValueError, "exactly one partition named splash"):
+            self.collect(include_splash=True)
+        self.assert_failed_before_partitions()
+
+    def test_splash_size_cap_is_checked_before_partition_reads(self):
+        self.use_splash_fixture()
+        with patch.object(evidence, "MAX_SPLASH_BYTES", 4096), \
+                self.assertRaisesRegex(ValueError, "splash partition exceeds"):
+            self.collect(include_splash=True)
+        self.assert_failed_before_partitions()
+
+    def test_splash_read_failure_retains_evidence_without_publishing_archive(self):
+        self.use_splash_fixture()
+        def fail(command, **kwargs):
+            if command[1] == "_capture-read" and len(self.reads) == 4:
+                output = Path(command[command.index("--output") + 1])
+                Path(str(output) + ".partial").write_bytes(b"partial splash")
+                raise subprocess.CalledProcessError(1, command)
+            return self.fake_flash(command, **kwargs)
+        with self.assertRaisesRegex(ValueError, "incomplete evidence retained"):
+            self.collect(include_splash=True, run=fail)
+        output, = self.diagnostics.iterdir()
+        self.assertEqual((output / "splash.bin.partial").read_bytes(), b"partial splash")
+        self.assertTrue((output / "boot-current.img").is_file())
+        self.assertFalse((output / "evidence.zip").exists())
+        self.assertEqual(json.loads((output / "incomplete.json").read_text())["stage"], "splash read")
+
+    def test_identity_is_rechecked_before_optional_splash_read(self):
+        self.use_splash_fixture()
+        def changed(command, **kwargs):
+            if command[1] == "_capture-list" and len(self.reads) == 4:
+                self.devices[0]["serial"] = "different-device"
+            return self.fake_flash(command, **kwargs)
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            self.collect(include_splash=True, run=changed)
+        self.assertEqual(len(self.reads), 4)
+        self.assertFalse(any(self.diagnostics.rglob("splash.bin")))
+        self.assertFalse(any(self.diagnostics.rglob("evidence.zip")))
+
+    def test_short_splash_read_is_not_published(self):
+        self.use_splash_fixture()
+        def short(command, **kwargs):
+            result = self.fake_flash(command, **kwargs)
+            if command[1] == "_capture-read" and len(self.reads) == 5:
+                output = Path(command[command.index("--output") + 1])
+                output.write_bytes(output.read_bytes()[:-SECTOR])
+            return result
+        with self.assertRaisesRegex(ValueError, "incomplete diagnostic read"):
+            self.collect(include_splash=True, run=short)
+        self.assertFalse(any(self.diagnostics.rglob("evidence.zip")))
+
+    def test_splash_bytes_are_rehashed_before_archive_publication(self):
+        self.use_splash_fixture()
+        archive_builder = evidence.make_archive
+        def changed(output, records, extra_files=()):
+            path = output / "splash.bin"
+            data = bytearray(path.read_bytes())
+            data[0] ^= 1
+            path.write_bytes(data)
+            return archive_builder(output, records, extra_files)
+        with patch.object(evidence, "make_archive", side_effect=changed), \
+                self.assertRaisesRegex(ValueError, "evidence changed before archive creation: splash.bin"):
+            self.collect(include_splash=True)
+        self.assertFalse(any(self.diagnostics.rglob("evidence.zip")))
 
     def test_corrupt_live_gpt_crc_stops_before_partition_reads(self):
         data = bytearray(self.disk)
@@ -304,6 +440,14 @@ class BootEvidenceTests(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                 evidence.main()
             self.assertEqual(error.exception.code, 2)
+
+    def test_cli_forwards_splash_option_with_existing_optional_log(self):
+        with patch("sys.argv", ["collect-boot-evidence.py", "--input-dir", str(self.baseline),
+                                "--include-splash", "--kernel-log", "--device", "usb:020:009:0"]), \
+                patch.object(evidence, "collect_boot_evidence") as collect:
+            self.assertEqual(evidence.main(), 0)
+            collect.assert_called_once_with(self.baseline, "usb:020:009:0",
+                                            kernel_log=True, include_splash=True)
 
 
 if __name__ == "__main__":

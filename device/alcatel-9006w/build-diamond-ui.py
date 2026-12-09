@@ -181,6 +181,10 @@ def input_files() -> list[Path]:
     files += sorted(board.rglob("*.rs"))
     files += [ROOT / "device/j36-ultra/assets/ui" / name for name in
               ("font.a8", "localized-glyphs.bin", "language-flags.rgba", "firefox-relief.rgba")]
+    # Shared splash modules may embed this file even though the Alcatel entry
+    # point uses its own framebuffer path. Keep every compiler input bound.
+    files += [ROOT / "device/common/splash" / name for name in
+              ("j36-microsoft.bin", "j36_microsoft.rs")]
     for path in files:
         if not path.is_file():
             raise ValueError(f"missing dashboard source input: {path}")

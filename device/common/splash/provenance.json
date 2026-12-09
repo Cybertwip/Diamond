@@ -1,0 +1,13 @@
+{
+  "brand": "Microsoft",
+  "generated_artifact": "exec-884a3454-cc68-4fb8-8b27-1ce6f2fe6887.png",
+  "generator": "image_gen",
+  "origin_statement": "Generated artwork for this Diamond customization; not an official Microsoft/OEM firmware image, signature, endorsement or affiliation.",
+  "prompt_brief": "Production boot splash on pure black; centered standard four-color Microsoft icon plus exact white Microsoft wordmark; logo group around 38% width; flat, no other text/no Android/no effects; ideally 1280\u00d7960 with sufficient black padding to fit 640\u00d7480 and 1024\u00d7600.",
+  "prompt_record_type": "task brief; not a verbatim tool prompt transcript",
+  "rights_statement": "Microsoft names and marks belong to their respective owner. No ownership or additional trademark license is asserted by this generated asset.",
+  "schema": "diamond.generated-splash-provenance.v1",
+  "source_image_modified": "Only deterministic aspect-preserving board-size conversion and lossless format encoding; master bytes are preserved.",
+  "source_kind": "AI-generated artwork requested by the user",
+  "source_sha256": "cb794037e64b215e039d62e8350ce9fd9d43b878bb4ea4f592a8e511646c7b98"
+}

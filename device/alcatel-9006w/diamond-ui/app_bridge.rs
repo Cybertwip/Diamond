@@ -13,6 +13,25 @@ extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
 
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
 
+fn supervisor_error(bytes: &[u8], pid: u32) -> Option<String> {
+    if bytes.len() > 512 { return None; }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (identity, message) = text.split_once('\n')?;
+    if identity != pid.to_string() { return None; }
+    let message = message.strip_suffix('\n').unwrap_or(message);
+    if message.is_empty() || message.len() > 255 || !message.bytes().all(|byte| (32..=126).contains(&byte)) { return None; }
+    Some(message.to_owned())
+}
+
+fn read_supervisor_error(pid: u32) -> Option<String> {
+    let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW)
+        .open(Path::new(SESSION_ROOT).join("error")).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || meta.len() > 512 { return None; }
+    let mut bytes = Vec::new(); file.take(513).read_to_end(&mut bytes).ok()?;
+    supervisor_error(&bytes, pid)
+}
+
 #[derive(Clone, Debug)]
 struct XwdLayout { offset: u64, width: usize, height: usize, stride: usize, end: usize }
 
@@ -78,8 +97,17 @@ impl Session {
             return Err(invalid("unsupported application or viewport"));
         }
         if path.is_some_and(|path| !path.is_absolute()) { return Err(invalid("application file must have an absolute path")); }
-        let log = OpenOptions::new().create(true).append(true).mode(0o600)
+        let mut log = OpenOptions::new().create(true).append(true).mode(0o600)
             .custom_flags(O_NOFOLLOW).open("/run/diagnostics/apps-runtime.log")?;
+        let metadata = log.metadata()?;
+        if !metadata.is_file() || metadata.uid() != 0 { return Err(invalid("application runtime log is not a root-owned file")); }
+        // Bound repeated failed starts without losing the immediate prior log.
+        if metadata.len() > 512 * 1024 {
+            fs::rename("/run/diagnostics/apps-runtime.log", "/run/diagnostics/apps-runtime.previous.log")?;
+            log = OpenOptions::new().create_new(true).append(true).mode(0o600)
+                .custom_flags(O_NOFOLLOW).open("/run/diagnostics/apps-runtime.log")?;
+        }
+        writeln!(log, "mixos-app: starting {id} ({width}x{height})")?;
         let mut command = Command::new("/sbin/mixos-app");
         command.arg("launch").arg(id);
         if let Some(path) = path { command.arg(path); }
@@ -104,7 +132,10 @@ impl Session {
     pub fn fail(&mut self, error: impl ToString) { self.error = Some(error.to_string()); self.stop(); }
 
     pub fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
-        if let Some(status) = self.child.try_wait()? { self.reaped = true; return Ok(Some(status)); }
+        if let Some(status) = self.child.try_wait()? {
+            if !status.success() && self.error.is_none() { self.error = read_supervisor_error(self.child.id()); }
+            self.reaped = true; return Ok(Some(status));
+        }
         if let Some(started) = self.stopping {
             if started.elapsed() >= Duration::from_secs(5) {
                 // Escalation remains confined to the group this dashboard created.
@@ -193,6 +224,15 @@ mod tests {
     fn app_ids_are_explicit_without_shell_or_arbitrary_commands() {
         for id in ["browser","xbox","media","games","phone","network"] { assert!(valid_app(id)); }
         for id in ["", "sh", "../browser", "browser;reboot", "reboot"] { assert!(!valid_app(id)); }
+    }
+    #[test]
+    fn supervisor_error_is_bound_to_the_owned_child_and_plain_single_line() {
+        assert_eq!(supervisor_error(b"123\nXvfb exited with status 1 before startup completed\n",123),
+                   Some("Xvfb exited with status 1 before startup completed".into()));
+        for bytes in [b"124\nold failure\n".as_slice(), b"123\n", b"123\nbad\nsecond\n", b"123\n\x1b[2J\n"] {
+            assert!(supervisor_error(bytes,123).is_none());
+        }
+        assert!(supervisor_error(&[b'x';513],123).is_none());
     }
     #[test]
     fn truncated_scanout_returns_error_without_mapping_or_corrupting_titlebar() {

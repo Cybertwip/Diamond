@@ -143,12 +143,30 @@ supplier_snapshot() {
     printf ' ULPI.driver='
     driver_name "$phy"
     printf ' runtime='
-    attribute "$phy/power/runtime_status" 16
+    phy_runtime=$(attribute "$phy/power/runtime_status" 16)
+    printf '%s' "$phy_runtime"
+    [ "$phy_runtime" != unsupported ] || printf ' (runtime-PM disabled)'
+}
+
+boot_keys_snapshot() {
+    printf 'ready='
+    attribute "$SYSFS/kernel/diamond_edl/ready" 32
+    printf ' method='
+    attribute "$SYSFS/kernel/diamond_edl/method" 32
+    printf ' log-tail='
+    log_tail "$RUNROOT/diagnostics/boot-keys.log" | "$BUSYBOX" head -c 72
+}
+
+audio_snapshot() {
+    printf 'cards='
+    attribute "$PROCROOT/asound/cards" 64
+    printf ' status='
+    attribute "$RUNROOT/mixos-audio/status.json" 80
 }
 
 checkpoint=0
 delay_total=0
-# Three checkpoints, eight records each; the gaps exceed printk's default
+# Three checkpoints, ten records each; the gaps exceed printk's default
 # five-second rate-limit interval. PID 1 launches this helper in the background.
 for delay in 2 8 55; do
     "$BUSYBOX" sleep "$delay" || exit 0
@@ -165,5 +183,7 @@ for delay in 2 8 55; do
     extcon_snapshot | record 'extcon (first 160B; truncated if longer)'
     binding_snapshot | record 'binding (first 160B; truncated if longer)'
     supplier_snapshot | record 'USB suppliers (first 160B; truncated if longer)'
+    boot_keys_snapshot | record 'boot keys (first 160B; truncated if longer)'
+    audio_snapshot | record 'audio (first 160B; truncated if longer)'
 done
 exit 0

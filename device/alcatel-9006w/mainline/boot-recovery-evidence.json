@@ -1,0 +1,139 @@
+{
+  "schema": "diamond.pixi7.boot-recovery-evidence.v1",
+  "board": "Alcatel Onetouch Pixi 7 4G / 9006W / MSM8916",
+  "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+  "decompressed_kernel_sha256": "6e6d2ff5f34b3c281afe3281e22c69f2fb251db9ee09f71be7bcb73a1d09e899",
+  "stock_kernel_release": "3.10.49-gae251e7",
+  "captured_wiring": {
+    "schema": "diamond.pixi7.boot-recovery-wiring.v1",
+    "volume_up": {
+      "stock_node": "/soc/gpio_keys/vol_up",
+      "gpio": 107,
+      "active_low": true,
+      "key_code": 115,
+      "debounce_ms": 100,
+      "pull_up": true,
+      "drive_strength_ma": 2
+    },
+    "volume_down": {
+      "stock_node": "/soc/qcom,spmi@200f000/qcom,pm8916@0/qcom,power-on@800/qcom,pon_2",
+      "pmic_input": "RESIN",
+      "key_code": 114,
+      "pull_up": true
+    },
+    "edl": {
+      "captured_tcsr_address": 26464512,
+      "request_value": 1,
+      "access": "SCM IO write only after supported-call query",
+      "fallback_only_when_boot_call_unavailable": true,
+      "changes_smc_convention": false,
+      "raw_tcsr_mmio": false
+    },
+    "requires_booted_kernel_and_initramfs": true,
+    "bootrom_key_handler_modified": false,
+    "hardware_roundtrip_verified": false
+  },
+  "captured_binary": {
+    "method": "Read-only ARM32 kallsyms decoding with all107025 name records, address ordering, markers and256 token indices validated; ARM branch targets and arguments decoded from actual bytes.",
+    "functions": {
+      "scm_set_dload_mode": {
+        "virtual_address": "0xc067c6b4",
+        "size_bytes": 160,
+        "sha256": "193f69f060158d1672067f64688389e1552719a5f7d10ebb1cf4ebb9593d42f4"
+      },
+      "enable_emergency_dload_mode": {
+        "virtual_address": "0xc067cad8",
+        "size_bytes": 120,
+        "sha256": "5b38465ee5799c91802448c87855eba67799351af1d0fb5ec13318078c727ee5"
+      },
+      "msm_restart_probe": {
+        "virtual_address": "0xc067c818",
+        "size_bytes": 480,
+        "sha256": "1b3db0bf1604e65ee0318e0cd0c508ac1bf30c4c2ab3b2bb8e5e8bcb2b5c9fef"
+      },
+      "scm_io_write": {
+        "virtual_address": "0xc03b53c8",
+        "size_bytes": 116,
+        "sha256": "ded948f7a642520a7a8b5f56691934a11482747a99d15cd5f8a070eb867d985e"
+      },
+      "is_scm_armv8": {
+        "virtual_address": "0xc03b4bf0",
+        "size_bytes": 212,
+        "sha256": "2831e35eae21e3d10bf014b674857d431cf39ec60efae3c05f4c2db9685cae9b"
+      }
+    },
+    "fallback_to_scm_io_write_call": "0xc067c714",
+    "emergency_argument_setup": [
+      "0xc067cb1c: r1=0",
+      "0xc067cb20: r0=1",
+      "0xc067cb24: call scm_set_dload_mode"
+    ],
+    "restart_resource_proof": [
+      "0xc067c940: resource index1",
+      "0xc067c94c: call platform_get_resource",
+      "0xc067c964: store its start for SCM IO-write fallback"
+    ],
+    "smc32_info_query_literal": "0x82000601",
+    "boot_fnid_literal": "0x02000110",
+    "io_write_fnid_literal": "0x02000502"
+  },
+  "vendor_reference": {
+    "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/power/reset/msm-poweroff.c",
+    "sha256": "a2cd1d254489ded42d0839497c427e38635d58d5bd51edc86d1732098e98fd29",
+    "exact_stock_source_claimed": false
+  },
+  "primary_references": [
+    "https://android.googlesource.com/kernel/msm/+/android-msm-bullhead-3.10-marshmallow-dr/drivers/power/reset/msm-poweroff.c",
+    "https://lists.infradead.org/pipermail/linux-arm-kernel/2021-September/686443.html"
+  ],
+  "upstream_validation_source": {
+    "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "files": [
+      "arch/arm64/boot/dts/qcom/msm8916.dtsi",
+      "drivers/firmware/qcom/qcom_scm.c",
+      "drivers/input/keyboard/gpio_keys.c",
+      "drivers/input/misc/pm8941-pwrkey.c"
+    ]
+  },
+  "interfaces": {
+    "ready": "/sys/kernel/diamond_edl/ready",
+    "ready_value": "msm8916-scm-edl-v2",
+    "method": "/sys/kernel/diamond_edl/method",
+    "method_values": [
+      "boot-call",
+      "tcsr-io-write"
+    ],
+    "volume_up": {
+      "name": "Diamond Pixi7 volume keys",
+      "phys": "gpio-keys/input0",
+      "of_parent": "/gpio-keys",
+      "compatible": "gpio-keys",
+      "key_code": 115,
+      "bus": 25
+    },
+    "volume_down": {
+      "name": "pm8941_resin",
+      "phys": "pm8941_resin/input0",
+      "of_parent": "/soc@0/spmi@200f000/pmic@0/pon@800/resin",
+      "compatible": "qcom,pm8941-resin",
+      "key_code": 114,
+      "bus": 0
+    }
+  },
+  "policy": {
+    "readiness_writes_tcsr": false,
+    "requires_advertised_selected_secure_call": true,
+    "preserves_smc_convention": true,
+    "raw_imem_or_tcsr_writes": false,
+    "changes_bootloader": false,
+    "changes_r21_pmic_poweroff": false,
+    "changes_hardware_long_hold": false,
+    "hardware_roundtrip_verified": false
+  },
+  "limits": [
+    "Recovery keys require Linux input drivers and initramfs to run; this cannot recover a BOOT image that never reaches them.",
+    "PMIC initial state is read under IRQ synchronization; no synthetic press is generated by the new open callback.",
+    "Selected SCM call success is a software result, not proof of USB9008 enumeration.",
+    "Kernel BOOT-tail logging runs independently before init; early recovery does not promise zero eMMC writes."
+  ]
+}

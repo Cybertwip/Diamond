@@ -43,7 +43,10 @@ class ReleasePublicationTests(unittest.TestCase):
             (staged / "apps-image.json").write_text('{"image_bytes":1024}\n')
             if board == "j36-ultra":
                 for name in ("MVIIFlash.bin", "mixos-lk.img", "update.ctw"):
-                    (staged / name).write_bytes(name.encode())
+                    data = name.encode()
+                    if name == "mixos-lk.img":
+                        data = data.ljust(512, b"\0")
+                    (staged / name).write_bytes(data)
                 (staged / "tools").mkdir()
                 (staged / "tools/mixos-debug").write_text("#!/usr/bin/env python3\n")
             else:
@@ -103,6 +106,8 @@ class ReleasePublicationTests(unittest.TestCase):
                     self.assertEqual(manifest["images"]["apps"]["start_sector"], 163840)
                     self.assertEqual(manifest["images"]["apps"]["partition_sectors"], 2457600)
                     self.assertEqual(manifest["images"]["apps"]["partition"], "ANDROID")
+                    self.assertEqual(manifest["images"]["splash"]["partition"], "UBOOT")
+                    self.assertEqual(manifest["images"]["splash"]["filename"], "mixos-lk.img")
                 else:
                     self.assertEqual(manifest["images"]["apps"]["partition"], "system")
                     self.assertEqual(manifest["images"]["apps"]["start_sector"], 2000)

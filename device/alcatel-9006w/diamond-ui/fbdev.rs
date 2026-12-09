@@ -211,18 +211,62 @@ impl Layout {
         if target.len() < self.mapped_len || source.len() != width * height * 4 {
             return Err(invalid("renderer buffer length differs from validated framebuffer geometry"));
         }
-        for y in 0..height {
-            for x in 0..width {
-                let at = (y * width + x) * 4;
-                let rgb = u32::from_le_bytes(source[at..at + 4].try_into().unwrap());
-                let (px, py) = rotation.to_physical(x, y, self.width, self.height);
-                let destination = (py + self.yoffset) * self.stride
-                    + (px + self.xoffset) * self.bytes_per_pixel;
-                target[destination..destination + self.bytes_per_pixel]
-                    .copy_from_slice(&self.pack(rgb).to_le_bytes()[..self.bytes_per_pixel]);
+        let opaque=self.pack(0);
+        if self.bytes_per_pixel==4 && self.red.length==8 && self.green.length==8 && self.blue.length==8 {
+            match (self.red.offset,self.green.offset,self.blue.offset) {
+                (16,8,0)=>{
+                    self.copy_converted::<4,_>(target,source,rotation,|rgb|(rgb&0x00ff_ffff)|opaque);
+                    return Ok(());
+                },
+                (0,8,16)=>{
+                    self.copy_converted::<4,_>(target,source,rotation,|rgb|
+                        ((rgb&0xff)<<16)|(rgb&0xff00)|((rgb>>16)&0xff)|opaque);
+                    return Ok(());
+                },_=>{},
             }
         }
+        // Uncommon/RGB565 modes retain exact bitfield scaling without three
+        // variable divisions for every pixel. These tables fit in the CPU cache.
+        let red:[u32;256]=std::array::from_fn(|n|self.pack((n as u32)<<16));
+        let green:[u32;256]=std::array::from_fn(|n|self.pack((n as u32)<<8));
+        let blue:[u32;256]=std::array::from_fn(|n|self.pack(n as u32));
+        let pack=|rgb:u32|red[((rgb>>16)&255) as usize]|green[((rgb>>8)&255) as usize]|blue[(rgb&255) as usize];
+        match self.bytes_per_pixel {
+            2=>self.copy_converted::<2,_>(target,source,rotation,pack),
+            3=>self.copy_converted::<3,_>(target,source,rotation,pack),
+            4=>self.copy_converted::<4,_>(target,source,rotation,pack),
+            _=>return Err(invalid("unsupported validated pixel size")),
+        }
         Ok(())
+    }
+
+    fn copy_converted<const N:usize,F:Fn(u32)->u32>(&self,target:&mut[u8],source:&[u8],rotation:Rotation,pack:F) {
+        let (width,_)=rotation.logical_size(self.width,self.height);
+        // Write contiguous physical rows, in small tiles. The old 90/270 path
+        // jumped one framebuffer stride per pixel into write-combined memory.
+        // A tiled transpose also bounds the working set of the source columns.
+        const TILE:usize=32;
+        for by in (0..self.height).step_by(TILE) {
+            for bx in (0..self.width).step_by(TILE) {
+                let count=TILE.min(self.width-bx);
+                for py in by..(by+TILE).min(self.height) {
+                    let (start,step)=match rotation {
+                        Rotation::R0=>((py*width+bx)*4,4isize),
+                        Rotation::R180=>(((self.height-1-py)*width+self.width-1-bx)*4,-4),
+                        Rotation::R90=>(((self.width-1-bx)*width+py)*4,-(width as isize)*4),
+                        Rotation::R270=>((bx*width+self.height-1-py)*4,(width as isize)*4),
+                    };
+                    let destination=(py+self.yoffset)*self.stride+(bx+self.xoffset)*N;
+                    let mut at=start as isize;
+                    for pixel in target[destination..destination+count*N].chunks_exact_mut(N) {
+                        let offset=at as usize;
+                        let rgb=u32::from_le_bytes(source[offset..offset+4].try_into().unwrap());
+                        pixel.copy_from_slice(&pack(rgb).to_le_bytes()[..N]);
+                        at+=step;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -235,6 +279,8 @@ pub struct Framebuffer {
     pub path: &'static str,
     pub id: String,
     pub rotation: Rotation,
+    previous:Vec<u8>,
+    previous_rotation:Option<Rotation>,
 }
 
 impl Framebuffer {
@@ -266,7 +312,8 @@ impl Framebuffer {
             None => { unsafe { munmap(address, layout.mapped_len); } return Err(invalid("zero framebuffer mapping")); }
         };
         let mut framebuffer = Self { file, mapped, console: None, layout, var, path,
-            id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation };
+            id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation,
+            previous:Vec::new(),previous_rotation:None };
         framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
         // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
         // the current scanout; upstream MSM's fbdev helper performs a DRM
@@ -289,12 +336,17 @@ impl Framebuffer {
     }
 
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
+        // Static X11 pages may be sampled more often than they change. Do not
+        // transpose/write/commit an identical frame to the display again.
+        if self.previous_rotation==Some(self.rotation)&&self.previous==pixels{return Ok(());}
         let target = unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.layout.mapped_len) };
         self.layout.copy_rgb(target, pixels, self.rotation)?;
         fence(Ordering::SeqCst);
         if unsafe { ioctl(self.file.as_raw_fd(), FBIOPAN_DISPLAY, &mut self.var) } < 0 {
             return Err(io::Error::last_os_error());
         }
+        self.previous.clear();self.previous.extend_from_slice(pixels);
+        self.previous_rotation=Some(self.rotation);
         Ok(())
     }
 }
@@ -306,6 +358,38 @@ impl Drop for Framebuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tiled_scanout_matches_scalar_reference_for_all_rotations_formats_and_padding() {
+        let channel=|offset,length|Bitfield{offset,length,msb_right:0};
+        for (bpp,red,green,blue,alpha) in [
+            (32,channel(16,8),channel(8,8),channel(0,8),channel(24,8)),
+            (32,channel(0,8),channel(8,8),channel(16,8),channel(24,8)),
+            (32,channel(16,8),channel(8,8),channel(0,8),channel(0,0)),
+            (32,channel(20,10),channel(10,10),channel(0,10),channel(30,2)),
+            (24,channel(16,8),channel(8,8),channel(0,8),channel(0,0)),
+            (16,channel(11,5),channel(5,6),channel(0,5),channel(0,0)),
+        ] {
+            let var=VarInfo{xres:163,yres:197,xres_virtual:169,yres_virtual:202,xoffset:3,yoffset:2,
+                bits_per_pixel:bpp,red,green,blue,transp:alpha,..VarInfo::default()};
+            let stride=169*bpp/8+13;
+            let fix=FixInfo{line_length:stride,smem_len:stride*202,visual:2,..FixInfo::default()};
+            let layout=Layout::validate(&var,&fix).unwrap();
+            for rotation in [Rotation::R0,Rotation::R90,Rotation::R180,Rotation::R270] {
+                let (w,h)=rotation.logical_size(layout.width,layout.height);
+                let source:Vec<u8>=(0..w*h).flat_map(|n|(n as u32).wrapping_mul(0x0137_379b).to_le_bytes()).collect();
+                let mut expected=vec![0xa5;fix.smem_len as usize];let mut actual=expected.clone();
+                for y in 0..h{for x in 0..w {
+                    let index=(y*w+x)*4;
+                    let rgb=u32::from_le_bytes(source[index..index+4].try_into().unwrap());
+                    let (px,py)=rotation.to_physical(x,y,layout.width,layout.height);
+                    let dest=(py+layout.yoffset)*layout.stride+(px+layout.xoffset)*layout.bytes_per_pixel;
+                    expected[dest..dest+layout.bytes_per_pixel].copy_from_slice(&layout.pack(rgb).to_le_bytes()[..layout.bytes_per_pixel]);
+                }}
+                layout.copy_rgb(&mut actual,&source,rotation).unwrap();
+                assert_eq!(actual,expected,"{bpp}bpp {rotation:?}: tiled conversion changed colors, padding or offsets");
+            }
+        }
+    }
 
     fn fixture() -> (VarInfo, FixInfo) {
         (VarInfo { xres: 600, yres: 1024, xres_virtual: 600, yres_virtual: 2048,
