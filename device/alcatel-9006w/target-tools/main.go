@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 )
 
@@ -37,6 +38,21 @@ type dependencies struct {
 	identity        func() (uid, euid int)
 	rebootSupported bool
 	reboot          func() error
+	readBlock       bootlogOpen
+}
+
+func runEntrypoint(name string, args []string, output io.Writer, deps dependencies) error {
+	if filepath.Base(name) != "mixos-status" {
+		return run(args, output, deps)
+	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		_, err := io.WriteString(output, mixosStatusUsage)
+		return err
+	}
+	if len(args) != 0 {
+		return fmt.Errorf("mixos-status accepts no device path or action; use mixos-status --help")
+	}
+	return printMixosStatus(output, deps)
 }
 
 func run(args []string, output io.Writer, deps dependencies) error {
@@ -79,13 +95,14 @@ func run(args []string, output io.Writer, deps dependencies) error {
 }
 
 func main() {
-	err := run(os.Args[1:], os.Stdout, dependencies{
+	err := runEntrypoint(os.Args[0], os.Args[1:], os.Stdout, dependencies{
 		files: os.DirFS("/"),
 		identity: func() (int, int) {
 			return os.Getuid(), os.Geteuid()
 		},
 		rebootSupported: targetCanReboot,
 		reboot:          rebootEDL,
+		readBlock:       openBootlogBlock,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mixos-target:", err)

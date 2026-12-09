@@ -214,6 +214,57 @@ class KernelProductsTests(unittest.TestCase):
         modified["compiled_drivers"].append(duplicate)
         self.rejected(modified, "repeats an object")
 
+    def enable_bootlog(self):
+        self.report["profile"] = "msm8916-mainline"
+        config = {key: "y" for key in (*products.MAINLINE_RUNTIME_REQUIRED, *products.BOOTLOG_REQUIRED)}
+        config.update(CONFIG_TOUCHSCREEN_GOODIX="y", CONFIG_RMNET_DATA="m")
+        self.report["config"] = self.record("kernel.config", "".join(
+            f"{key}={value}\n" for key, value in config.items()).encode())
+        self.report["emmc_bootlog"] = {"enabled": True, "compiled": True, "backend": "diamond_bootlog"}
+        self.report["emmc_bootlog_report"] = self.record("emmc-bootlog.json", json.dumps(self.report["emmc_bootlog"]).encode())
+        self.report["compiled_drivers"].append({
+            "name": "bounded console", "config_symbol": "CONFIG_DIAMOND_BOOTLOG",
+            "config_value": "y", "status": "compiled",
+            "object": self.record("fs/pstore/diamond-bootlog.o", b"synthetic ARM logger object")})
+        self.write()
+
+    def test_bootlog_import_requires_hashed_report_compiled_object_and_builtin_support(self):
+        self.enable_bootlog()
+        resolved, _ = products.load_products(self.manifest)
+        self.assertEqual(resolved["emmc_bootlog_report"], self.directory / "emmc-bootlog.json")
+        for missing in ("emmc_bootlog", "emmc_bootlog_report"):
+            with self.subTest(missing=missing):
+                modified = copy.deepcopy(self.report)
+                modified.pop(missing)
+                self.rejected(modified, "hashed report")
+        modified = copy.deepcopy(self.report)
+        modified.pop("emmc_bootlog")
+        modified.pop("emmc_bootlog_report")
+        self.rejected(modified, "hashed report")
+        modified = copy.deepcopy(self.report)
+        modified["compiled_drivers"] = modified["compiled_drivers"][:1]
+        self.rejected(modified, "no compiled driver object")
+        modified = copy.deepcopy(self.report)
+        modified["emmc_bootlog_report"]["sha256"] = "0" * 64
+        self.rejected(modified, "SHA-256 mismatch")
+        for symbol in products.BOOTLOG_REQUIRED:
+            with self.subTest(symbol=symbol):
+                modified = copy.deepcopy(self.report)
+                content = (self.directory / "kernel.config").read_text().replace(f"{symbol}=y\n", "")
+                modified["config"] = self.record("incomplete.config", content.encode())
+                self.rejected(modified)
+
+    def test_bootlog_import_rejects_unmatched_or_uncompiled_profile(self):
+        self.enable_bootlog()
+        for key, value in (("compiled", False), ("enabled", False), ("backend", "unrelated")):
+            with self.subTest(key=key):
+                modified = copy.deepcopy(self.report)
+                modified["emmc_bootlog"][key] = value
+                self.rejected(modified, "compiled mainline profile")
+        modified = copy.deepcopy(self.report)
+        modified["emmc_bootlog"]["unexpected_difference"] = True
+        self.rejected(modified, "differs from its kernel manifest")
+
 
 if __name__ == "__main__":
     unittest.main()

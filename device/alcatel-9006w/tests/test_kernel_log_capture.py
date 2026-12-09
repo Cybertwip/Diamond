@@ -98,9 +98,9 @@ class KernelLogCaptureTests(unittest.TestCase):
         with patch.object(capture, "add_kernel_log", side_effect=AssertionError("unexpected optional reader")):
             archive = self.collect(enabled=False)
         report, names = self.manifest(archive)
-        self.assertEqual(report["schema"], "diamond.alcatel.boot-evidence.v1")
+        self.assertEqual(report["schema"], "diamond.alcatel.boot-evidence.v3")
         self.assertNotIn("kernel_log", report)
-        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json"})
+        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", "emmc-bootlog.json"})
         self.assertEqual(self.native_calls, [])
         self.assertEqual(self.storage.list_calls, 5)
 
@@ -114,7 +114,7 @@ class KernelLogCaptureTests(unittest.TestCase):
         self.assertEqual(log["status"], "unsupported-kernel")
         self.assertEqual(log["expected_zimage_sha256"], known_hash)
         self.assertEqual(log["installed_zimage_sha256"], self.synthetic_zimage_sha256)
-        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", "kernel-log-result.json"})
+        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", "emmc-bootlog.json", "kernel-log-result.json"})
         self.assertEqual(self.native_calls, [])
         self.assertEqual(self.storage.list_calls, 5)
 
@@ -167,11 +167,11 @@ class KernelLogCaptureTests(unittest.TestCase):
         hashes = {path: gpt.file_sha256(path) for path in protected}
         archive = self.collect()
         report, names = self.manifest(archive)
-        self.assertEqual(report["schema"], "diamond.alcatel.boot-evidence.v2")
+        self.assertEqual(report["schema"], "diamond.alcatel.boot-evidence.v3")
         self.assertEqual(report["kernel_log"]["status"], "decoded")
         self.assertEqual(report["kernel_log"]["decoded"]["finalized_records"], 1)
         self.assertEqual(sum(capture.SNAPSHOT_FILES.values()), 541276)
-        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", *capture.ARCHIVE_NAMES})
+        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", "emmc-bootlog.json", *capture.ARCHIVE_NAMES})
         self.assertEqual(len(self.native_calls), 1)
         self.assertEqual(self.storage.list_calls, 6)
         self.assertEqual(hashes, {path: gpt.file_sha256(path) for path in protected})
@@ -219,7 +219,7 @@ class KernelLogCaptureTests(unittest.TestCase):
         report, names = self.manifest(archive)
         self.assertEqual(report["kernel_log"]["status"], "unavailable")
         self.assertIn("no response", report["kernel_log"]["transport_stderr"])
-        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", "kernel-log-result.json"})
+        self.assertEqual(names, {*evidence.EVIDENCE_FILES, "evidence.json", "emmc-bootlog.json", "kernel-log-result.json"})
 
     def test_decoder_failure_keeps_bounded_raw_files_and_normal_storage(self):
         files = self.snapshot.files()

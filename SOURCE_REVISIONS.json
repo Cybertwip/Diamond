@@ -1,5 +1,5 @@
 {
-  "prepared_date": "2026-12-08",
+  "prepared_date": "2026-12-09",
   "sources": {
     "diamond": {
       "repository": "https://github.com/Cybertwip/Diamond",
@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "The user confirmed r15 still has a black screen and no tablet USB. Actual uploaded boot/aboot/GPT evidence validates the installed r15 changes and normal OEM handoff without locating live execution failure. r16 translates captured stock WFI-only idle policy to cpuidle.off=1 and adds optional exact-kernel retained printk evidence. 392 relevant Python tests, affected Go suites, focused race tests and the normal incremental shared build pass. Physical boot and live RAM capture remain untested. J36 and the shared build/runtime/public flash behavior are preserved.",
+  "alcatel_status": "r18 hardware logs now confirm mainline init, eMMC, apps mount and saved console. r19 corrects the evidenced ARM32 MDP5 IOMMU ownership conflict and saves bounded userspace USB/dashboard snapshots. Display and mainline USB still need the r19 hardware test. SCM/SMP/EDL remain separate unchanged limitations.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "Actual stock capture and BusyBox USB shell confirmed; mainline r12 through r15 reported black screen/no tablet USB. r15 installed-image evidence was independently validated. r16 hardware result is pending."
   },
-  "revision": "diamond-shared-pipeline-r16",
+  "revision": "diamond-shared-pipeline-r19",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -130,7 +130,18 @@
     "r14_mainline_boot_success_observed": false,
     "r15_mainline_hardware_boot_tested": true,
     "r15_mainline_boot_success_observed": false,
-    "r16_mainline_hardware_boot_tested": false
+    "r16_mainline_hardware_boot_tested": false,
+    "r17_normal_image_captured": true,
+    "r17_normal_logging_tail_all_zero": true,
+    "r17_recovery_usb_shell_confirmed": true,
+    "r17_recovery_mixos_status_storage_reads_confirmed": true,
+    "r18_mainline_hardware_boot_tested": true,
+    "r18_log_persistence_hardware_verified": true,
+    "r18_mainline_init_execution_confirmed": true,
+    "r18_internal_emmc_and_apps_mount_confirmed": true,
+    "r18_display_kms_failure_errno": -16,
+    "r18_tablet_usb_enumeration_observed": false,
+    "r19_hardware_tested": false
   },
   "r8_validation": {
     "full_make_target": "alcatel-pixi7 -j16",
@@ -151,7 +162,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r16.zip",
+    "archive": "Diamond_Dual_Board_r19.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -160,7 +171,8 @@
     "private_captures_included": false,
     "private_signing_keys_included": false,
     "flash_guide": "FLASHING.md",
-    "alcatel_update_guide": "ALCATEL_UPDATE.md"
+    "alcatel_update_guide": "ALCATEL_EMMC_LOGS.md",
+    "current_diagnostic_guide": "ALCATEL_EMMC_LOGS.md"
   },
   "r9_validation": {
     "build_host": "Linux x86_64",
@@ -337,7 +349,7 @@
     "public_commands": [
       "flash list [BOARD]",
       "flash j36-ultra diamond|apps",
-      "flash alcatel-pixi7 diamond|apps"
+      "flash alcatel-pixi7 diamond|apps|diagnostic"
     ],
     "optional_flags": [
       "--yes",
@@ -392,7 +404,15 @@
     ],
     "build_reports": "build/reports/{arm|arm64}/{board}",
     "previous_release_preserved": true,
-    "paired_publication_rollback": true
+    "paired_publication_rollback": true,
+    "diagnostic_package": "build/package/arm/alcatel-pixi7-diagnostic",
+    "diagnostic_files": [
+      "boot.img",
+      "prog_firehose.mbn",
+      "firmware-version.txt",
+      "release.json",
+      "SHA256SUMS"
+    ]
   },
   "alcatel_apps": {
     "implementation": "device/alcatel-9006w/apps.py",
@@ -1232,5 +1252,484 @@
     "normal_public_flash_behavior_changed": false,
     "native_macos_usb_or_multipass_executed": false,
     "hardware_boot_tested": false
+  },
+  "r16_trace1": {
+    "guide": "ALCATEL_TRACE.md",
+    "normal_image_build_revision": "r16",
+    "latest_attachment_sha256": "060a8b4666acaa8ad52be1fa870354f80cd6d40f1468021e1dafab4bb6562aa2",
+    "latest_installed_boot_prefix_sha256": "ca1f9fb2db6311b5f40af9cac01612b17f98e070d864fe590096bdd282b2ca00",
+    "earlier_user_built_boot_sha256": "a99f4bdef7bae8c5c8bb2b69b5f94a6b57198907ae430b21bc7b8050fb3082ee",
+    "matches_earlier_user_file": false,
+    "installed_cpuidle_off_count": 1,
+    "kernel_dt_busybox_usb_init_unchanged": true,
+    "initramfs_changes_from_previous_capture": [
+      "etc/mixos-apps.conf",
+      "opt/mixos/bin/dashboard (.rodata only)"
+    ],
+    "kernel_or_runtime_code_changed_by_this_update": false,
+    "device_operations_added": false,
+    "storage_writes_or_reset_added": false,
+    "normal_public_flash_behavior_changed": false,
+    "diagnostic_protocol_root_cause_proven": false,
+    "black_screen_root_cause_proven": false,
+    "hardware_tested": false,
+    "go_suites": {
+      "standard": {
+        "passed_top_level": 165,
+        "passed_subtests": 269,
+        "exit_code": 0
+      },
+      "libusb": {
+        "passed_top_level": 166,
+        "passed_subtests": 269,
+        "exit_code": 0
+      },
+      "diagnostic-race": {
+        "passed_top_level": 16,
+        "passed_subtests": 59,
+        "exit_code": 0
+      }
+    },
+    "darwin_amd64_nocgo_compile_passed": true,
+    "native_linux_libusb_build_passed": true,
+    "independent_review_passed": true,
+    "protected_files_checked": 239,
+    "protected_files_unchanged": true,
+    "prior_user_diagnostic_attempt": "First fixed fingerprint read timed out before any complete range was saved; old error discarded response progress.",
+    "successful_hardware_snapshot_observed": false,
+    "progress_prefix_max_bytes": 64
+  },
+  "r17_validation": {
+    "scope": "persistent Alcatel eMMC console and separate stock-kernel recovery",
+    "guide": "ALCATEL_EMMC_LOGS.md",
+    "normal_revision": "r17",
+    "normal_shared_pipeline_build": "passed; source kernel, board drivers, UI, apps, boot and paired publication",
+    "diagnostic_make_target": "passed; original stock kernel/QCDT with current BusyBox helper and read-only log profile",
+    "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_source_version": "6.12.121",
+    "kernel_source_branch": "linux-6.12.y",
+    "kernel_sha256": "17e951fc7c48e1adc8f4890ed2ce56a4edda1806636e5552c17dc9cdd9ff1809",
+    "kernel_build_warnings": 0,
+    "compiled_linked_driver_objects": 19,
+    "logger_object": {
+      "config_symbol": "CONFIG_DIAMOND_BOOTLOG",
+      "config_value": "y",
+      "linked_address": 3228742228,
+      "linked_symbol": "diamond_bootlog_init",
+      "name": "9006W bounded persistent console",
+      "object": {
+        "bytes": 9216,
+        "path": "fs/pstore/diamond-bootlog.o",
+        "sha256": "d5a2663296ae081f6af9d4dca949bc74770519dacbe45fc040cdd77993154623"
+      },
+      "status": "compiled"
+    },
+    "logger_initcalls": {
+      "pstore_filesystem": "fs_initcall",
+      "attach_worker": "fs_initcall_sync"
+    },
+    "normal_boot": {
+      "boot_image_bytes": 6127616,
+      "boot_image_sha256": "3c0257c12eeae068ea2961daf373767ed22d9592e2768cbcd9be0e355ee62b0d",
+      "image_id": "32e666d1a863425995c6f293953af1c6",
+      "kernel_sha256": "17e951fc7c48e1adc8f4890ed2ce56a4edda1806636e5552c17dc9cdd9ff1809",
+      "qcdt_sha256": "97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2"
+    },
+    "normal_apps": {
+      "apps_image_bytes": 6291456,
+      "apps_image_sha256": "5d837dfe89d1cd7bc623349446974f69edfc7e16ce709971cca773a1d5cf7f83"
+    },
+    "recovery_boot": {
+      "boot_image_bytes": 9105408,
+      "boot_image_sha256": "2a32dc832f22abad510a4779b1a3f1f1ecea2e00796c65af1caf9b2a0d1b4ede",
+      "kernel_sha256": "eb130c239662b9a83ca1630a2c896098a4175e32e190c641ac7ebcfba329816b",
+      "qcdt_sha256": "d01ab95d753d7893e2ab85b8ab10602e660d73b164364d4b08f1cafb09934a97",
+      "stock_components_byte_equal": {
+        "kernel": true,
+        "qcdt": true,
+        "raw_command_line_fields": true
+      }
+    },
+    "boot_tail": {
+      "partition_bytes": 33554432,
+      "offset_bytes": 31457280,
+      "size_bytes": 2097152,
+      "original_tail_all_zero": true,
+      "no_gpt_or_userdata_change": true,
+      "header_extent_and_installed_id_checked_before_kernel_writes": true
+    },
+    "storage_writes": "normal kernel console only, validated BOOT tail, synchronous ordinary-context block I/O",
+    "panic_safe_writer": false,
+    "early_log_limit": "requires initialized eMMC, worker progress and completed I/O; cannot guarantee pre-storage logs",
+    "image_id_identifies_boot_attempt": false,
+    "log_format_checksum_or_atomicity": false,
+    "reader_devices": "bounded primary GPT plus fixed BOOT header/tail; read-only verified block nodes",
+    "edl_collector_additional_device_reads": 0,
+    "edl_collector_device_writes": false,
+    "recovery_flash_preserves_tail": true,
+    "normal_flash_enforces_reserved_tail": true,
+    "python": {
+      "tests": 472,
+      "skipped": 0,
+      "suites": {
+        "alcatel": {
+          "tests": 359,
+          "skipped": 0,
+          "failures": 0,
+          "errors": 0
+        },
+        "mainline": {
+          "tests": 70,
+          "skipped": 0,
+          "failures": 0,
+          "errors": 0
+        },
+        "common-build": {
+          "tests": 31,
+          "skipped": 0,
+          "failures": 0,
+          "errors": 0
+        },
+        "release": {
+          "tests": 7,
+          "skipped": 0,
+          "failures": 0,
+          "errors": 0
+        },
+        "host-tools": {
+          "tests": 5,
+          "skipped": 0,
+          "failures": 0,
+          "errors": 0
+        }
+      }
+    },
+    "go": {
+      "standard": {
+        "passed_top_level": 170,
+        "passed_subtests": 269,
+        "exit_code": 0
+      },
+      "libusb": {
+        "passed_top_level": 171,
+        "passed_subtests": 269,
+        "exit_code": 0
+      },
+      "diagnostic-race": {
+        "passed_top_level": 28,
+        "passed_subtests": 96,
+        "exit_code": 0
+      }
+    },
+    "darwin_nocgo_compile": true,
+    "native_linux_libusb_build": true,
+    "actual_packaged_arm_help_executed_under_qemu": true,
+    "actual_cli_dry_runs": 3,
+    "protected_files_sha256_unchanged": 199,
+    "original_busybox_bytes_and_mode_preserved": true,
+    "j36_sources_changed": false,
+    "qdl_transport_changed": false,
+    "latest_r16_evidence_tail": "unavailable; zero header; no bootlog ID; no retroactive log bytes",
+    "hardware_boot_tested": false,
+    "hardware_log_persistence_tested": false,
+    "oem_acceptance_proven": false,
+    "black_screen_root_cause_proven": false,
+    "native_macos_usb_or_multipass_executed": false,
+    "diagnostic_assembly_header_preservation_regression_fixed": true,
+    "details": "VALIDATION.md"
+  },
+  "r18_validation": {
+    "scope": "r18 parent-MMC identity correction; source-kernel compile and focused software/offline validation",
+    "normal_revision": "r18",
+    "kernel_profile_build": "passed; production device/alcatel-9006w/mainline/build.py used by the shared build pipeline",
+    "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_source_version": "6.12.121",
+    "kernel_release": "6.12.121-diamond-pixi7-dirty",
+    "kernel_source_branch": "linux-6.12.y",
+    "kernel": {
+      "bytes": 3820568,
+      "path": "zImage",
+      "sha256": "82f55e3c2bf715a9f249f0de470fb74a7866cbc5b5cb085b095caad623c76476"
+    },
+    "dt_image": {
+      "bytes": 53248,
+      "path": "dt.img",
+      "sha256": "97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2"
+    },
+    "kernel_memory": {
+      "end_symbol": 3233532896,
+      "memory_size_bytes": 12274656,
+      "physical_end": 2159791072,
+      "physical_start": 2147516416,
+      "ramdisk_address": 2164260864,
+      "source": "vmlinux-symbols",
+      "text_symbol": 3221258240
+    },
+    "toolchain": {
+      "compiler_version": "arm-linux-gnueabihf-gcc-14 (Debian 14.2.0-19) 14.2.0",
+      "gcc_sha256": "c502a6d1d3e6105b02d1737dca36d4194984934fef5a19d298e1e06aee5da5a8",
+      "target": "arm-linux-gnueabihf"
+    },
+    "compiled_linked_driver_objects": 19,
+    "logger_object": {
+      "config_symbol": "CONFIG_DIAMOND_BOOTLOG",
+      "config_value": "y",
+      "linked_address": 3228742228,
+      "linked_symbol": "diamond_bootlog_init",
+      "name": "9006W bounded persistent console",
+      "object": {
+        "bytes": 9220,
+        "path": "fs/pstore/diamond-bootlog.o",
+        "sha256": "502f77463873c02d7a8d9e1a96a10b7224786f9cbc672ebff307cd49ff976a57"
+      },
+      "status": "compiled"
+    },
+    "kernel_build_warning_or_error_lines": 0,
+    "kernel_products_import": "passed",
+    "mmc_block_minors": 8,
+    "boot_partition_number": 23,
+    "parent_disk_major": 179,
+    "partition_major": 259,
+    "kernel_source_snapshot_included": false,
+    "prebuilt_kernel_included": false,
+    "python": {
+      "total": 102,
+      "suites": {
+        "mainline": {
+          "tests": 71,
+          "skips": 0,
+          "result": "passed"
+        },
+        "test_bootlog_build": {
+          "tests": 6,
+          "skips": 0,
+          "result": "passed"
+        },
+        "test_emmc_bootlog": {
+          "tests": 14,
+          "skips": 0,
+          "result": "passed"
+        },
+        "test_emmc_log_capture": {
+          "tests": 3,
+          "skips": 0,
+          "result": "passed"
+        },
+        "test_diagnostic_package": {
+          "tests": 8,
+          "skips": 0,
+          "result": "passed"
+        }
+      }
+    },
+    "target_go": {
+      "top_level_tests": 28,
+      "passing_test_events": 110,
+      "result": "passed"
+    },
+    "production_predicate_regression": {
+      "original_r17": "fails valid extended partition fixture",
+      "corrected_r18": "passes legacy and extended partitions; rejects 17 identity mismatches"
+    },
+    "unchanged_from_r17": {
+      "j36": {
+        "files": 163,
+        "byte_identical": true
+      },
+      "qdl": {
+        "files": 19,
+        "byte_identical": true
+      },
+      "target_production": {
+        "files": 9,
+        "byte_identical": true
+      }
+    },
+    "normal_full_apps_and_boot_pipeline_rerun": false,
+    "stock_recovery_package_rebuilt_this_revision": false,
+    "scope_limit": "The actual source kernel/DT/drivers were compiled and imported. Full apps/boot publication, native macOS/Multipass and physical hardware were not rerun locally in r18. Prior r17 complete-pipeline results are retained as historical records.",
+    "actual_device_writes_by_agent": false,
+    "r17_recovery_hardware_evidence": "USB shell and mixos-status GPT/BOOT reads confirmed in user supplied logs",
+    "r18_hardware_boot_tested": false,
+    "r18_hardware_log_persistence_tested": false,
+    "black_screen_root_cause_proven": false,
+    "details": "VALIDATION.md",
+    "evidence": "device/alcatel-9006w/mainline/bootlog-numbering-evidence.json"
+  },
+  "hardware_validation_scope": "Current r19 display/USB changes are host-validated only; the uploaded r18 capture confirms kernel/init/eMMC and persistent console on the tablet.",
+  "r19_validation": {
+    "scope": "r19 Alcatel MDP5 ARM32 DMA-domain handoff; bounded userspace startup snapshots; uploaded r18 hardware log analysis",
+    "normal_revision": "r19",
+    "kernel_profile_build": "passed; production device/alcatel-9006w/mainline/build.py used by the shared build pipeline",
+    "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "kernel_source_version": "6.12.121",
+    "kernel_source_branch": "linux-6.12.y",
+    "kernel_release": "6.12.121-diamond-pixi7-dirty",
+    "kernel": {
+      "bytes": 3820888,
+      "path": "zImage",
+      "sha256": "f93d60e72f1d7c1d62a175c64844bb598de0d1ae4ffb1f81dc13a9aa4c61406d"
+    },
+    "dt_image": {
+      "bytes": 53248,
+      "path": "dt.img",
+      "sha256": "97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2"
+    },
+    "kernel_memory": {
+      "end_symbol": 3233532896,
+      "memory_size_bytes": 12274656,
+      "physical_end": 2159791072,
+      "physical_start": 2147516416,
+      "ramdisk_address": 2164260864,
+      "source": "vmlinux-symbols",
+      "text_symbol": 3221258240
+    },
+    "toolchain": {
+      "compiler_version": "arm-linux-gnueabihf-gcc-14 (Debian 14.2.0-19) 14.2.0",
+      "gcc_sha256": "c502a6d1d3e6105b02d1737dca36d4194984934fef5a19d298e1e06aee5da5a8",
+      "target": "arm-linux-gnueabihf"
+    },
+    "kernel_build_warning_or_error_lines": 0,
+    "compiled_linked_driver_objects": 20,
+    "kernel_products_import": "passed",
+    "drm_iommu_object": {
+      "config_symbol": "CONFIG_DRM_MSM",
+      "config_value": "y",
+      "linked_address": 3224585340,
+      "linked_symbol": "calc_pgsize",
+      "name": "ARM32 display IOMMU ownership",
+      "object": {
+        "bytes": 8188,
+        "path": "drivers/gpu/drm/msm/msm_iommu.o",
+        "sha256": "9d19a0d04f3f0508f590df164a2eccdcc6f6003b83663dc4168d576cfca5ea99"
+      },
+      "status": "compiled"
+    },
+    "patch_receipt": {
+      "files": [
+        {
+          "path": "drivers/gpu/drm/msm/msm_iommu.c",
+          "sha256": "a4f1174ad2d1c164087b6a36da64128b57474864fcfb18ebe3fd4715cca29c2c"
+        },
+        {
+          "path": "drivers/gpu/drm/msm/msm_kms.c",
+          "sha256": "fa75b38ebfbe7745eee40e601aa7ab3e5d97dd4a27acd0557ed72eb1ae4a4d9b"
+        }
+      ],
+      "path": "mainline/drm-arm32-dma-domain.patch",
+      "sha256": "941286d4c9f57729db1be50340b3451894f3bc1c5f3e266e68b264b31084de52"
+    },
+    "python": {
+      "total_unique_tests": 104,
+      "suites": {
+        "mainline": {
+          "passed": 87,
+          "skips": 0,
+          "includes_drm_handoff_tests": 16
+        },
+        "test_startup_log": {
+          "passed": 6,
+          "skips": 0
+        },
+        "test_runtime_packaging": {
+          "passed": 11,
+          "skips": 0
+        }
+      }
+    },
+    "startup_snapshots": {
+      "schema": "diamond.alcatel.startup-log-validation.v1",
+      "helper_sha256": "930392b1f3e90f426561e6828974a613434762fba8994555a28b2ba02ccc2281",
+      "source_bytes_per_record_limit": 160,
+      "escaped_bytes_per_record_limit": 640,
+      "records_measured": 24,
+      "largest_measured_record_bytes_including_newline": 688,
+      "total_measured_output_bytes": 8597,
+      "kernel_record_limit": 1024,
+      "sleep_intervals_requested": [
+        "2",
+        "8",
+        "55"
+      ],
+      "test_suites": {
+        "test_startup_log": {
+          "passed": 6
+        },
+        "test_runtime_packaging": {
+          "passed": 11
+        }
+      },
+      "sink_type": "regular temporary test file; char-device identity simulated only in fake BusyBox",
+      "device_operations": [],
+      "scope": "Actual shell helper, host BusyBox applet stand-ins. No claim of target hardware execution."
+    },
+    "runtime_assembly": {
+      "schema": "diamond.r19.assembly-validation.v1",
+      "kernel_product_import": "passed",
+      "compiled_driver_entries": 20,
+      "runtime_binaries": "Existing static ARM binaries from verified evidence(7).zip; current r19 runtime scripts repackaged; no new UI/apps compilation claimed.",
+      "images": [
+        {
+          "name": "initramfs-mainline.cpio.gz",
+          "bytes": 2251754,
+          "sha256": "4b6e49449f09dd23310a2b85d025832f2ab6193cc6a34169411052aa54cd6ee9"
+        },
+        {
+          "name": "initramfs-recovery.cpio.gz",
+          "bytes": 1730754,
+          "sha256": "32ea220dc7d10b35ec4fb26e8a4e4b1471e0f43f614cfc214feff36daff168f5"
+        }
+      ],
+      "cpio_validation": {
+        "normal_members": 59,
+        "recovery_members": 40,
+        "current_init_and_startup_helper_match": true,
+        "mainline_only_snapshot_helper": true,
+        "recovery_uses_existing_absent_stack_marker_default": "android",
+        "existing_arm_binaries_preserved": true
+      }
+    },
+    "unchanged_from_r18": {
+      "j36": {
+        "files": 232,
+        "byte_identical": true
+      },
+      "qdl": {
+        "files": 20,
+        "byte_identical": true
+      },
+      "target_production": {
+        "files": 9,
+        "byte_identical": true
+      }
+    },
+    "unchanged_group_scope": {
+      "j36": "Paths containing j36 or under MVII/",
+      "qdl": "Paths containing /qdl/, including the existing command source",
+      "target_production": "Non-test Go files in device/alcatel-9006w/target-tools/"
+    },
+    "r18_hardware_evidence": {
+      "archive_sha256": "f0932332c9c86efef7fa7a136494d00c92c33abe533cbc2dba1d500cc2a54dbe",
+      "kernel_init_emmc_apps_mount_confirmed": true,
+      "persistent_console_recovered": true,
+      "logging_id_matches_installed_image": true,
+      "freshness": "matching-image-unknown-boot-attempt",
+      "direct_display_errno": -16,
+      "display_dma_domain_cause": "source-path inference corroborated by original-path regression and upstream maintainer report",
+      "hardware_report": "device/alcatel-9006w/mainline/r18-hardware-log-analysis.json"
+    },
+    "normal_full_apps_and_boot_pipeline_rerun": false,
+    "stock_recovery_package_rebuilt_this_revision": false,
+    "scope_limit": "The full source kernel/DT/drivers were compiled and imported. Normal and recovery initramfs were assembled using captured, validated ARM binaries and current scripts. New UI/apps compilation, complete release publication, native macOS/Multipass and r19 physical hardware were not run here. Earlier full-pipeline records remain historical.",
+    "actual_device_writes_by_agent": false,
+    "r19_hardware_display_tested": false,
+    "r19_hardware_usb_tested": false,
+    "hardware_logging_observation_revision": "r18",
+    "kernel_source_snapshot_included": false,
+    "prebuilt_kernel_included": false,
+    "scm_smp_edl_changed": false,
+    "display_and_usb_operational_claim": false,
+    "details": "VALIDATION.md",
+    "evidence": "device/alcatel-9006w/mainline/drm-dma-domain-evidence.json"
   }
 }

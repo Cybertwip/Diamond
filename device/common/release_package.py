@@ -152,6 +152,37 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
             keep.update(("boot.img", "mixos-apps.img", "MVIIFlash.bin", "mixos-lk.img", "update.ctw", "firmware-version.txt"))
         else:
             manifest["images"], manifest["loader"], manifest["layout"] = alcatel_details(args, staged)
+            boot_report = json_file(staged / (args.output_name + ".json"))
+            if "emmc_bootlog" in boot_report:
+                log = boot_report["emmc_bootlog"]
+                require(isinstance(log, dict) and isinstance(log.get("profile"), dict),
+                        "Alcatel persistent bootlog report is malformed")
+                profile, boot = log["profile"], manifest["images"]["diamond"]
+                require(type(log.get("image_limit_bytes")) is int
+                        and type(log.get("reserved_boot_tail_bytes")) is int
+                        and log["reserved_boot_tail_bytes"] == 2 * 1024 * 1024
+                        and profile.get("partition_name") == "boot"
+                        and profile.get("partition_start_sector") == boot["start_sector"]
+                        and profile.get("partition_num_sectors") == boot["partition_sectors"]
+                        and profile.get("tail_size_bytes") == log["reserved_boot_tail_bytes"]
+                        and profile.get("tail_offset_bytes") == log.get("image_limit_bytes")
+                        and log["image_limit_bytes"] + log["reserved_boot_tail_bytes"] == boot["partition_sectors"] * 512
+                        and boot["size_bytes"] <= log["image_limit_bytes"],
+                        "Alcatel boot image overlaps or disagrees with its reserved log tail")
+                identity = log.get("image_id")
+                require(log.get("compiled_logger") is True
+                        and type(log.get("kernel_logger_enabled")) is bool
+                        and log["kernel_logger_enabled"] is (identity is not None)
+                        and (identity is None or isinstance(identity, str)
+                             and bool(re.fullmatch(r"[0-9a-f]{32}", identity))
+                             and identity != "0" * 32)
+                        and profile.get("format") == "linux-pstore-zone-console-le32",
+                        "Alcatel persistent bootlog identity is invalid")
+                manifest["reserved_boot_tail_bytes"] = log["reserved_boot_tail_bytes"]
+                manifest["emmc_bootlog"] = {"image_id": log["image_id"],
+                                           "enabled": log["kernel_logger_enabled"],
+                                           "format": profile["format"],
+                                           "tail_offset_bytes": log["image_limit_bytes"]}
             keep.update((args.output_name, "mixos-apps.img", "prog_firehose.mbn", "firmware-version.txt"))
         for name in keep:
             file_record(staged, name)

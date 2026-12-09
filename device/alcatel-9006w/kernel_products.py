@@ -29,6 +29,9 @@ MAINLINE_RUNTIME_REQUIRED = (
 # Disabled bools may be omitted from the parsed list of enabled .config values.
 MAINLINE_RUNTIME_DISABLED = ("CONFIG_SERIAL_MSM_CONSOLE",)
 
+BOOTLOG_REQUIRED = ("CONFIG_DIAMOND_BOOTLOG", "CONFIG_PSTORE",
+                    "CONFIG_PSTORE_ZONE", "CONFIG_PSTORE_CONSOLE")
+
 
 def validate_mainline_runtime(config: dict[str, str]) -> None:
     missing = [f"{name}=y (resolved {config.get(name, 'unset')})"
@@ -82,7 +85,7 @@ def load_products(manifest: Path) -> tuple[dict, dict]:
         return path
 
     products = {name: file_record(report.get(name), name) for name in ("kernel", "dt_image", "config")}
-    for name in ("config_report", "dt_report", "vmlinux"):
+    for name in ("config_report", "dt_report", "vmlinux", "emmc_bootlog_report"):
         if name in report:
             products[name] = file_record(report[name], name)
     products["modules"] = None
@@ -132,4 +135,22 @@ def load_products(manifest: Path) -> tuple[dict, dict]:
         if path in objects:
             raise ValueError("compiled driver evidence repeats an object")
         objects.add(path)
+    if ("emmc_bootlog" in report or "emmc_bootlog_report" in report
+            or config.get("CONFIG_DIAMOND_BOOTLOG", "n") != "n"
+            or any(driver["config_symbol"] == "CONFIG_DIAMOND_BOOTLOG" for driver in drivers)):
+        log = report.get("emmc_bootlog")
+        if (report.get("profile") != "msm8916-mainline" or not isinstance(log, dict)
+                or log.get("enabled") is not True or log.get("compiled") is not True
+                or log.get("backend") != "diamond_bootlog"
+                or "emmc_bootlog_report" not in products):
+            raise ValueError("persistent bootlog requires its compiled mainline profile and hashed report")
+        missing = [name for name in BOOTLOG_REQUIRED if config.get(name) != "y"]
+        if missing:
+            raise ValueError("persistent bootlog lacks built-in support: " + ", ".join(missing))
+        if not any(driver["config_symbol"] == "CONFIG_DIAMOND_BOOTLOG"
+                   and driver["config_value"] == "y" for driver in drivers):
+            raise ValueError("persistent bootlog has no compiled driver object evidence")
+        log_path = products["emmc_bootlog_report"]
+        if log_path.stat().st_size > 64 * 1024 or json.loads(log_path.read_text()) != log:
+            raise ValueError("persistent bootlog report differs from its kernel manifest")
     return products, report

@@ -540,6 +540,7 @@ def main() -> int:
     p.add_argument("--apps-config", type=Path, help="Read-only Alcatel apps mount contract generated with the matching apps image")
     p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
     p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static mixos-target instead of cross-building; must match the kernel architecture")
+    p.add_argument("--bootlog-config", type=Path, help="Validated read-only recovery profile for the reserved BOOT log tail")
     p.add_argument("--go", default=os.environ.get("GO", "go"), help="Go compiler for --with-target-tools; no module downloads are needed")
     p.add_argument("--dt-image", type=Path, default=env_path("ALCATEL_DT_IMAGE"), help="Matching QCDT or raw .dtb; captured stock QCDT is reused with its stock kernel")
     p.add_argument("--partition-size", type=lambda x: int(x, 0), default=os.environ.get("ALCATEL_PARTITION_SIZE"), help="Verified boot partition byte capacity; defaults to validated capture.json")
@@ -565,7 +566,7 @@ def main() -> int:
         metadata_path = args.output.with_suffix(args.output.suffix + ".json")
         inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
                                     args.kernel_source, args.kernel_build_manifest, getattr(args, "source_config", None),
-                                    args.target_helper, args.dashboard, args.apps_config, HERE, HERE / "runtime/init",
+                                    args.target_helper, args.dashboard, args.apps_config, args.bootlog_config, HERE, HERE / "runtime/init",
                                     HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture,
                                     args.capture.parent if args.capture else None) if path is not None]
         package_outputs = [] if args.kernel_only else [args.output, metadata_path]
@@ -575,7 +576,7 @@ def main() -> int:
                 package_outputs.append(stage / "mixos-target")
         preflight_build_outputs(stage, inputs, bool(args.kernel_source),
                                 package_outputs)
-        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard, args.apps_config):
+        for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard, args.apps_config, args.bootlog_config):
             if not args.kernel_only and path is not None and not path.is_file():
                 raise ValueError(f"input is not a regular file: {path}")
         stage.mkdir(parents=True, exist_ok=True)
@@ -611,6 +612,10 @@ def main() -> int:
         if args.kernel_only:
             print(f"Kernel ready: {kernel}")
             return 0
+        from bootlog_build import prepare_config, command_line as bootlog_command_line, image_report as bootlog_image_report
+        bootlog_binding = prepare_config(args, stage, inputs + [kernel])
+        if bootlog_binding is not None and not args.busybox:
+            raise ValueError("bootlog recovery configuration requires the assembled BusyBox runtime")
         if args.busybox:
             if args.with_target_tools and args.target_helper is None:
                 args.target_helper = build_target_helper(args, inputs + [kernel])
@@ -629,14 +634,25 @@ def main() -> int:
                 runtime_command += ["--dashboard", str(args.dashboard)]
             if args.apps_config:
                 runtime_command += ["--apps-config", str(args.apps_config)]
+            if args.bootlog_config:
+                runtime_command += ["--bootlog-config", str(args.bootlog_config)]
             run(runtime_command)
         check_output_paths([args.output, metadata_path], inputs + [kernel, args.ramdisk] + ([args.dt_image] if args.dt_image else []))
         command_line = args.cmdline
         if command_line is None and getattr(args, "mainline_config_report", None):
             command_line = mainline_command_line(stock_meta["cmdline"])
+        bootlog_id = None
+        if bootlog_binding is not None and bootlog_binding["compiled_logger"]:
+            command_line, bootlog_id = bootlog_command_line(
+                stock_meta["cmdline"] if command_line is None else command_line,
+                automatic=args.cmdline is None,
+                compiled_logger=bootlog_binding["compiled_logger"])
         image, meta = build_image(stock, kernel.read_bytes(), args.ramdisk.read_bytes(),
                                  args.dt_image.read_bytes() if args.dt_image else b"", args.partition_size, command_line,
                                  kernel_memory_size=getattr(args, "kernel_memory_size", None))
+        bootlog_report = bootlog_image_report(bootlog_binding, len(image), bootlog_id)
+        if bootlog_report is not None:
+            meta["emmc_bootlog"] = bootlog_report
         meta["inputs"] = {"kernel": str(kernel), "ramdisk": str(args.ramdisk), "dt_image": str(args.dt_image),
                           "stock_boot": str(args.stock_boot), "stock_boot_sha256": hashlib.sha256(stock).hexdigest(),
                           "kernel_origin": origin,

@@ -55,6 +55,15 @@ cat /proc/fb 2>/dev/null || true
 echo 'Kernel block devices:'
 cat /proc/partitions 2>/dev/null || true
 
+# Keep finite userspace startup evidence alongside the kernel's saved console.
+# This runs independently of USB, apps discovery and the dashboard; a failed
+# diagnostic helper cannot delay or stop PID 1. Stock recovery stays unchanged.
+if [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ] &&
+   [ -f /sbin/mixos-startup-log ]; then
+    /bin/sh /sbin/mixos-startup-log </dev/null >/dev/null 2>&1 &
+    echo "Bounded userspace startup snapshots started (PID $!)."
+fi
+
 # Optional module list is explicit; the board defconfig supplies its real drivers.
 mixos_root=
 mixos_modules=

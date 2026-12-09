@@ -1,4 +1,4 @@
-# Alcatel OneTouch Pixi 7 4G / 9006W: r16 shared build and flash
+# Alcatel OneTouch Pixi 7 4G / 9006W: r19 display bring-up and recovery
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
@@ -6,12 +6,48 @@ DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is the Alcatel
 OneTouch Pixi 7 4G, model 9006W, with Qualcomm MSM8916 (observed SoC ID 206).
 
-## r16: preserve stock idle policy and capture startup evidence
+## r19: recorded KMS failure and persistent startup snapshots
+
+The uploaded r18 log proves mainline reaches `/init`, detects eMMC, registers
+the persistent console and mounts the apps filesystem. DRM/KMS initialization
+has a recorded `-16` failure in the same trace. The ARM32 DMA mapping already owns MDP5's
+IOMMU group before MSM attaches its private display domain. r19 adds a checked
+handoff for the known board/controller and validates failure cleanup. Physical
+display output after this correction still needs a tablet test.
+
+The kernel successfully probes USB's PHY, controller and gadget. Three finite
+userspace snapshots now save UDC, VBUS, gadget binding and RAM-log fragments to
+the persistent console so a later EDL capture can explain the missing host
+interface. See the numbered [current guide](../../ALCATEL_EMMC_LOGS.md) and
+[hardware evidence report](mainline/r18-hardware-log-analysis.json).
+
+## r17: persistent eMMC console and recovery
+
+Follow [ALCATEL_EMMC_LOGS.md](../../ALCATEL_EMMC_LOGS.md) for the complete current
+workflow. `make alcatel-pixi7` still compiles the mainline source kernel and
+matching Diamond apps; it now also builds a bounded pstore console logger and
+adds a per-image activation ID. The final 2 MiB of the validated 32 MiB BOOT
+partition is reserved, and image builders/flash reject overlap.
+
+`make alcatel-diagnostic` builds a separate stock-kernel BusyBox recovery in
+`build/package/arm/alcatel-pixi7-diagnostic`. Flash it with
+`./flash alcatel-pixi7 diagnostic --yes --reboot`, then run `mixos-status` at the
+tablet shell. The recovery prefix write preserves saved logs; the helper opens
+the verified disk/BOOT nodes read-only. `mixos-target edl` remains available.
+
+The EDL collector now decodes saved logs automatically from its existing full
+BOOT read. Logs require working eMMC and a completed flush; there is no claim
+of panic-safe or pre-storage persistence. Mainline execution and physical log
+recovery are now confirmed by the r18 capture; display and USB operation remain
+the active bring-up work.
+
+## Retained r16 idle policy and historical RAM reader
 
 The user confirmed r15 still produces a black screen and no tablet USB. The
 actual installed image has its intended panel fix, QCDT and BusyBox runtime.
 The OEM normal boot handoff and early memory ranges show no demonstrated image
-layout defect; there is still no live kernel trace identifying the failing stage.
+layout defect. At that revision no live kernel trace identified the failing
+stage; the newer r18 evidence above supersedes that limit.
 
 The captured stock `lpm_levels.sleep_disabled=1` forces WFI-only idle. Mainline
 has no handler for that parameter but can discover standalone power collapse
@@ -21,13 +57,11 @@ complete `--cmdline` overrides bypass adaptation. This does not bypass SPM
 probe or its SCM warm-boot-address setup, and is not proof of the boot cause.
 See [idle-policy-evidence.json](mainline/idle-policy-evidence.json).
 
-The optional `collect-boot-evidence.py --kernel-log` path verifies the installed
-kernel hash and then fixed RAM fingerprint/layout before reading the static
-printk ring. It returns one evidence ZIP and requests no storage writes or
-reset. Run it before flashing while the known uploaded kernel is installed;
-unknown kernels automatically skip RAM reads. DDR retention, record survival
-and freshness are not guaranteed. See the four-stage
-[Alcatel update guide](../../ALCATEL_UPDATE.md) and
+The older optional `collect-boot-evidence.py --kernel-log` path verifies the
+installed kernel hash and fixed RAM fingerprint/layout before reading the static
+printk ring. The tested programmer returned no kernel bytes. That historical
+attempt remains available, but r17 uses persistent eMMC logs with the normal
+collector invocation. See [the current guide](../../ALCATEL_EMMC_LOGS.md) and
 [validation record](../../VALIDATION.md).
 
 ## Retained r15 panel power and bias sequence
@@ -333,10 +367,13 @@ requires the exact registered ABI before issuing the syscall. The observed
 stock `3.10.49-gae251e7` path remains the narrow legacy exception. Readiness
 proves registration and software dependencies, not a physical EDL roundtrip.
 
-The user has tested r15 and reports a black screen with no tablet USB. The r16
-idle-policy correction has not been physically tested here. Panel power/bias
-sequencing is present; live execution and the no-USB boot failure remain unresolved. Charging and BMS
-drivers compile, but their DT nodes stay disabled pending battery/policy work.
+The latest r18 capture confirms kernel, init and eMMC operation. It reports
+`SCM EDLOAD call is unavailable; EDL stays disabled`, so mainline's EDL readiness
+ABI remains unavailable on this tested firmware. Use the working stock-kernel
+recovery shell or hardware EDL method. Secondary-CPU setup also fails early;
+r19 leaves these SCM/SMP paths unchanged while correcting the evidenced KMS
+obstruction and adding userspace startup logs. Charging and BMS drivers compile,
+but their DT nodes stay disabled pending battery/policy work.
 Goodix VDDIO is unspecified in the captured vendor description. These are
 concrete first-boot limits, not successful hardware claims.
 

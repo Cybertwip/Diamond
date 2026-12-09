@@ -1,8 +1,19 @@
 # Flash Diamond with one command
 
-For the r16 Alcatel black-screen investigation, the focused four-step rebuild
-and installation guide is [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md). It also
-documents the optional retained-log read before replacing the failed r15 image.
+## Current update: r19 display IOMMU handoff and startup evidence
+
+The cumulative archive is `Diamond_Dual_Board_r19.zip`. Follow
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
+EDL collection and BusyBox recovery commands. Normal Alcatel builds are r19.
+
+The uploaded r18 capture now proves that mainline runs `/init`, initializes
+eMMC, persists its console and mounts the apps filesystem. It also records
+DRM/KMS initialization failing with `-16` (`EBUSY`). r19 fixes the ARM32 DMA
+domain ownership handoff for this board's MDP5 display controller. Bounded
+userspace snapshots add USB binding, cable state and dashboard messages to
+the existing persistent console. The kernel/controller probes alone do not
+prove a working USB connection. Physical display and USB operation after r19
+still need a test on the tablet; J36 behavior is unchanged.
 
 The normal host tool is `flash`. Both `make j36-ultra` and
 `make alcatel-pixi7` build it for the host automatically, including Qualcomm USB
@@ -38,13 +49,11 @@ the matching boot write uses `diamond` with the same package directory. Omit
 This reuses the existing image size. To obtain the r14 content-sized apps image,
 run the normal board build and flash its newly generated boot/apps pair.
 
-For the Alcatel black-screen/no-USB failure confirmed on r15, first use the
-read-only `--kernel-log` evidence command in [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md).
-Its fixed profile matches the exact uploaded kernel and may recover retained
-startup messages. Then the normal r16 source build translates the captured
-shallow-idle policy to `cpuidle.off=1`. Reuse the existing capture and install its
-new matching apps/boot pair. Physical boot remains to be tested; the policy
-correction does not establish the cause of missing USB. J36 needs no new write.
+For the Alcatel black-screen/no-USB investigation, follow the r19 sequence in
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md): build the logging kernel and recovery,
+test the normal matching pair, then collect the saved eMMC log through EDL.
+The collector uses its normal invocation without `--kernel-log`. The separate
+diagnostic flash offers a BusyBox reader when needed. J36 needs no new write.
 
 Each board directory under `build/package/arm/` has `boot.img`, `mixos-apps.img`,
 `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus its necessary loader
@@ -144,6 +153,27 @@ the apps UUID, release identity and file manifest. A missing or mismatched apps
 image leaves the embedded dashboard and USB console available, and is reported
 in `/run/diagnostics/apps.log`.
 
+## Alcatel BusyBox log recovery
+
+Build the separate package using the original capture:
+
+```sh
+make alcatel-diagnostic
+./flash alcatel-pixi7 diagnostic --dry-run
+./flash alcatel-pixi7 diagnostic --yes --reboot
+```
+
+The diagnostic action selects `build/package/arm/alcatel-pixi7-diagnostic`.
+It verifies the recovery role, stock kernel/QCDT provenance, live GPT and image
+extent, then writes only BOOT's declared prefix. The final 2 MiB log area is
+preserved. It has no apps write and does not select an ARM64 or J36 recovery.
+Normal r17 and later Alcatel packages declare the same reserved-tail bound.
+
+After recovery boot, run `mixos-status` at the tablet shell for saved logs;
+`mixos-target edl` returns through the existing software EDL path. See
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for EDL evidence collection before
+recovery flashing and for the limits of persistent diagnostics.
+
 ## The remaining options
 
 | Command or option | Purpose |
@@ -170,7 +200,8 @@ ARM64 output namespace but rejects unsupported ARM64 builds before starting.
 Open the current USB console without local echo:
 
 ```sh
-python3 -m serial.tools.miniterm /dev/cu.usbmodem14301 115200 --eol LF
+ls /dev/cu.*
+python3 -m serial.tools.miniterm /dev/cu.usbmodem14101 115200 --eol LF
 ```
 
 Use the port assigned on your Mac if it changed. In the tablet shell:

@@ -18,7 +18,9 @@ from captured import dcs_commands, generate, qcdt_image, stock_tree, validate_pa
 build_spec = importlib.util.spec_from_file_location("diamond_mainline_build", Path(__file__).with_name("build.py"))
 kernel_build = importlib.util.module_from_spec(build_spec)
 build_spec.loader.exec_module(kernel_build)
-install_source = kernel_build.install_source
+def install_source(source, header, dtsi, **kwargs):
+    return kernel_build.install_source(source, header, dtsi,
+                                       "/* test generated boot-log profile */\n", **kwargs)
 kernel_memory_span = kernel_build.kernel_memory_span
 
 
@@ -111,7 +113,8 @@ class ManagedOverlay(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for name in ("drivers/gpu/drm/panel/Kconfig", "drivers/gpu/drm/panel/Makefile", "arch/arm/boot/dts/qcom/Makefile"):
+        for name in ("drivers/gpu/drm/panel/Kconfig", "drivers/gpu/drm/panel/Makefile", "arch/arm/boot/dts/qcom/Makefile",
+                     "fs/pstore/Kconfig", "fs/pstore/Makefile"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# upstream content\n")

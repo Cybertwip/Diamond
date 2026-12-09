@@ -115,7 +115,8 @@ def checked_partition(primary, name: str) -> dict:
 def make_archive(output: Path, records: dict, extra_files: tuple[str, ...] = ()) -> Path:
     if extra_files:
         from kernel_log_capture import ARCHIVE_NAMES
-        if len(set(extra_files)) != len(extra_files) or not set(extra_files) <= ARCHIVE_NAMES:
+        from emmc_log_capture import ARCHIVE_NAMES as EMMC_ARCHIVE_NAMES
+        if len(set(extra_files)) != len(extra_files) or not set(extra_files) <= ARCHIVE_NAMES | EMMC_ARCHIVE_NAMES:
             raise ValueError("unsupported additional diagnostic archive member")
     captured_names = (*EVIDENCE_FILES, *extra_files)
     names = (*captured_names, "evidence.json")
@@ -230,8 +231,12 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
         read_region("aboot.bin", aboot["start_sector"], aboot["num_sectors"], MAX_ABOOT_BYTES)
         stage = "current boot read"
         boot_path = read_region("boot-current.img", boot["start_sector"], boot["num_sectors"], MAX_BOOT_BYTES)
+        from emmc_log_capture import add_emmc_log
+        stage = "offline persistent boot log"
+        emmc_log_summary, emmc_additions = add_emmc_log(output, capture_path)
+        records.update(emmc_additions)
         kernel_log_summary = None
-        additional_files: tuple[str, ...] = ()
+        additional_files: tuple[str, ...] = tuple(emmc_additions)
         if kernel_log:
             from kernel_log_capture import add_kernel_log
             stage = "optional retained kernel log"
@@ -244,7 +249,7 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
             kernel_log_summary, additions = add_kernel_log(
                 output, flash, selected["id"], runner, recheck_identity)
             records.update(additions)
-            additional_files = tuple(additions)
+            additional_files += tuple(additions)
         stage = "final validation"
         if (any(file_sha256(path) != digest for path, digest in original_hashes.items()) or
                 load_capture(capture_path) != baseline):
@@ -254,7 +259,7 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
         with boot_path.open("rb") as source:
             boot_magic = source.read(8) == b"ANDROID!"
         summary = {
-            "schema": "diamond.alcatel.boot-evidence.v2" if kernel_log else "diamond.alcatel.boot-evidence.v1",
+            "schema": "diamond.alcatel.boot-evidence.v3",
             "status": "complete",
             "captured_utc": datetime.now(timezone.utc).isoformat(), "board": "alcatel-pixi7",
             "device": {key: selected[key] for key in IDENTITY_FIELDS},
@@ -269,6 +274,7 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
             "gpt_checks": ["header CRC32", "partition-array CRC32", "primary/backup agreement",
                            "partition bounds and non-overlap", "geometry", "full-copy SHA-256 identity"],
             "files": records, "boot_current_has_android_magic": boot_magic,
+            "emmc_bootlog": emmc_log_summary,
             "device_write_operations": [], "device_reset_requested": False,
             "scope": "Complete reads of current boot, OEM aboot and both GPT copies; no userdata, modem, key partitions or stock-backup replacement. This does not prove kernel entry or identify the boot failure by itself.",
         }

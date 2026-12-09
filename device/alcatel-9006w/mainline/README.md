@@ -21,8 +21,8 @@ diff, so a resolved upstream commit is not misrepresented as an untouched tree.
 
 ## Inputs and generated data
 
-`build.py` accepts `--source`, `--cross-compile`, `--output-dir`, `--stock-boot`
-and `--jobs`. Its `manifest.json` uses
+`build.py` accepts `--source`, `--cross-compile`, `--output-dir`, `--stock-boot`,
+the required original `--capture`, and `--jobs`. Its `manifest.json` uses
 `diamond.alcatel9006w.kernel-build.v1` with `profile: msm8916-mainline`, so the
 normal boot-image packager consumes its products. `--panel preferred` is the
 default. `--panel hx8279a` or `--panel txd-boe` selects another captured variant
@@ -43,6 +43,80 @@ The stock preferred-panel phandle selects the short HX8279A initialization
 sequence. The stock DT also contains a TXD/BOE variant. The bootloader can make a
 different live choice; a static stock boot dump does not prove that live choice.
 The selected variant and this uncertainty are recorded in `dt-report.json`.
+
+## Persistent console profile
+
+The normal r19 profile builds `CONFIG_DIAMOND_BOOTLOG`, `CONFIG_PSTORE`,
+`CONFIG_PSTORE_ZONE` and `CONFIG_PSTORE_CONSOLE` into the kernel. The generated
+header binds the fixed final 2 MiB BOOT tail to the validated original GPT.
+`emmc-bootlog.json` is hash-bound into the kernel manifest, and product import
+requires the enabled configuration, real driver object and matching report.
+
+The backend verifies the internal SDCC1 eMMC, exact partition identity and
+installed Android header, then uses ordinary-context synchronous I/O through
+pstore/zone. Its async worker starts at `fs_initcall_sync`; the board-conditional
+`pstore-init-early.patch` registers pstore at `fs_initcall` so a private mount can
+activate recovery and console replay without PID 1. Other board configurations
+retain upstream's late initcall. The original upstream cache stays shared;
+patches are applied to the owned Alcatel worktree and recorded in provenance.
+
+r18 corrects the MMC identity check to use the parent disk's device number.
+The actual r17 kernel uses `CONFIG_MMC_BLOCK_MINORS=8`, while the validated
+BOOT partition is number 23. Linux assigns such a partition the extended
+block major (259); the parent MMC disk retains major 179. Checking the child's
+major rejected the correct BOOT partition before logger registration. The
+new check retains the SDCC1, non-removable, UUID, name and geometry gates.
+The regression compiles and executes the actual production predicates with
+both legacy and extended partition numbers. The later r18 hardware capture
+confirms that this corrected backend activated, saved console messages and
+recovered them through EDL. That capture also shows `/init` and apps mounting.
+See [bootlog-numbering-evidence.json](bootlog-numbering-evidence.json).
+
+Automatic image assembly adds a unique canonical `diamond.bootlog_id=<32hex>`,
+initcall traces, timestamps and a 1 MiB printk ring. The stored-header gate
+conservatively requires an unquoted command line and canonical ID spelling.
+An explicit command line without an ID is kept verbatim with logging disabled;
+unsupported quoted/aliased activation forms fail during packaging. Images may
+end at the 30 MiB tail boundary but must not cross it.
+
+The console zone has no checksum or transactional guarantee. There is no raw
+panic MMC writer, and no promise of logs before storage or worker progress.
+The recovery/EDL readers report freshness and integrity limits separately.
+See [ALCATEL_EMMC_LOGS.md](../../../ALCATEL_EMMC_LOGS.md).
+
+## r19 display DMA ownership and userspace snapshots
+
+The r18 trace reports MDP5 v1.6 and then KMS failure with `-16` (`EBUSY`). The
+captured config enables `CONFIG_ARM_DMA_USE_IOMMU`. ARM DMA setup attaches its
+initial domain before DRM probes; the exact 6.12.121 MSM driver otherwise tries
+to attach a different private domain while that mapping still owns the group.
+The 16 ms source delay before address-space creation matches the trace.
+
+`drm-arm32-dma-domain.patch` checks the exact Alcatel/MDP5 identity, current ARM
+mapping and a single-device group before releasing the architecture mapping.
+It allocates the candidate domain/object first, retains normal IOMMU ownership
+checks and refuses unknown owners. KMS allocation failure detaches before
+freeing its newly attached domain. This relies on the static on-SoC group not
+changing during the separate public group-inspection and legacy detach calls.
+The production builder records both patched files and the compiled MSM IOMMU
+object. Sixteen tests execute the actual C paths, including the original
+`EBUSY` reproduction, references, group guards, failures and retries.
+See [drm-dma-domain-evidence.json](drm-dma-domain-evidence.json).
+
+The normal initramfs starts `mixos-startup-log` in the background. At scheduled
+delays of 2, 10 and 65 seconds it writes eight bounded records through one
+verified `/dev/kmsg` descriptor, preserving per-open rate limits. It includes
+USB binding, UDC/extcon/provider state and 160-byte fragments of runtime logs;
+control bytes are escaped. It exits after the third checkpoint, never opens
+storage and does not configure USB. The kernel's existing pstore console saves
+the records. Stock recovery images omit this helper. Leave a normal test boot
+running for about two minutes before EDL collection.
+
+The trace proves controller/gadget probes, not a functioning USB link. It also
+reports failed CPU boot-address setup and unavailable SCM EDL support. These
+are separate, unchanged issues; no force-legacy-SCM or speculative reset patch
+is part of r19. Physical display output after the handoff remains unverified.
+See [r18-hardware-log-analysis.json](r18-hardware-log-analysis.json).
 
 ## Hardware mapping and present limits
 
@@ -115,12 +189,12 @@ interfaces, not successful execution on this tablet.
 
 | Function | Mainline implementation | Validation boundary |
 | --- | --- | --- |
-| ARM32 CPU/SMP and clock | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM and A53 PLL | Compiled provider/link checks; this board's new kernel needs a physical boot test. |
+| ARM32 CPU/SMP and clock | Upstream `ARCH_QCOM`, MSM8916 SMP include, QCOM SPM and A53 PLL | r18 executes on the boot CPU; secondary-CPU setup reports failure and remains unresolved. |
 | Display | MSM DRM MDP5/DSI, 28 nm LP PHY, custom HX8279A panel, fbdev emulation | Commands/timing/reset come from the captured device; display output is not hardware verified. |
 | Backlight | PM8916 LPG/PWM, MPP4, `pwm-backlight` | Exposed through `/sys/class/backlight/backlight`; brightness operation needs hardware validation. |
-| Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | Captured wiring is checked. No VDDIO regulator reference was provided by the vendor DT. |
-| eMMC/SD | Upstream MSM SDHCI, PM8916 supplies | Board DT and driver compilation do not prove live storage I/O. |
-| USB console | ChipIdea UDC, captured USB PHY values, configfs ACM | Requires the mainline configfs runtime; the old Android gadget sysfs interface is unavailable. |
+| Touch | Upstream Goodix GT967, I2C5 address 0x5d, IRQ117/reset12, L17 | r18 registers the Goodix input device; touch events remain untested. The vendor DT provides no VDDIO regulator reference. |
+| eMMC/SD | Upstream MSM SDHCI, PM8916 supplies | r18 detects internal eMMC, saves the console and mounts apps; SD operation remains untested. |
+| USB console | ChipIdea UDC, captured USB PHY values, configfs ACM | r18 probes the controller/gadget; host enumeration still fails. r19 saves binding/cable/runtime state. |
 | Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Kernel transport only; firmware and userspace services are separate. |
 | Charging/battery | Upstream PM8916 LBC and BMS drivers compile | Their nodes remain disabled until a matching battery identity and mainline charging policy are established. |
 
@@ -142,8 +216,9 @@ builder can package it. Sleep-command failure does not skip physical shutdown.
 
 This completes an evidenced missing power sequence. It is not proof of the
 black screen's cause: stock continuous-splash/LP11 handling can retain the
-bootloader's setup, and no hardware log has yet established why r14 exposes no
-USB. The new sequence and mainline display output still require a device test.
+bootloader's setup. The later r18 log identifies a KMS/IOMMU failure rather
+than a printed DCS error. The r19 handoff correction still requires a physical
+display test, and userspace snapshots will help isolate USB state.
 
 The mode is 600×1024, four-lane RGB888, 60 Hz, with captured horizontal totals of
 760 pixels and vertical totals of 1056 lines. The derived pixel clock is

@@ -82,6 +82,7 @@ class RuntimePackagingTests(unittest.TestCase):
         self.assertEqual(content, (ROOT / "runtime/usb-console.sh").read_bytes())
         self.assertEqual(mode, stat.S_IFREG | 0o755)
         self.assertNotIn("sbin/mixos-target", entries)
+        self.assertNotIn("sbin/mixos-startup-log", entries)
         for applet in ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail"):
             self.assertEqual(entries[f"bin/{applet}"], (b"busybox", stat.S_IFLNK | 0o777))
 
@@ -102,6 +103,8 @@ class RuntimePackagingTests(unittest.TestCase):
         self.assertEqual(entries["etc/mixos-usb-stack"][0], b"configfs\n")
         self.assertEqual(entries["sbin/mixos-usb-console-mainline"],
                          ((ROOT / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755))
+        self.assertEqual(entries["sbin/mixos-startup-log"],
+                         ((ROOT / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755))
         self.assertIn("sbin/mixos-usb-console", entries)
         self.assertIn(b"/etc/mixos-usb-stack", entries["init"][0])
         self.assertIn(b"mixos_usb_helper=/sbin/mixos-usb-console-mainline", entries["init"][0])

@@ -23,6 +23,8 @@ import (
 )
 
 const alcatelProgrammerSHA256 = "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4"
+const alcatelStockBootSHA256 = "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90"
+const alcatelBootLogTailBytes uint64 = 2 * 1024 * 1024
 const boardMetadataLimit = 4 * 1024 * 1024
 const boardGPTLimit = 8 * 1024 * 1024
 
@@ -49,16 +51,22 @@ type boardGPTRecord struct {
 	SHA256      string `json:"sha256"`
 }
 type boardRelease struct {
-	KernelOnly   *bool  `json:"kernel_only"`
-	Schema       string `json:"schema"`
-	Board        string `json:"board"`
-	Architecture int    `json:"architecture"`
-	KernelArch   string `json:"kernel_arch"`
-	Kernel       struct {
-		URL     string `json:"url"`
-		Branch  string `json:"branch"`
-		Commit  string `json:"commit"`
-		Version string `json:"version"`
+	Role                  string `json:"role,omitempty"`
+	ReservedBootTailBytes uint64 `json:"reserved_boot_tail_bytes,omitempty"`
+	KernelOnly            *bool  `json:"kernel_only"`
+	Schema                string `json:"schema"`
+	Board                 string `json:"board"`
+	Architecture          int    `json:"architecture"`
+	KernelArch            string `json:"kernel_arch"`
+	Kernel                struct {
+		Origin           string `json:"origin,omitempty"`
+		StockBootSHA256  string `json:"stock_boot_sha256,omitempty"`
+		ImageSHA256      string `json:"image_sha256,omitempty"`
+		DeviceTreeSHA256 string `json:"device_tree_sha256,omitempty"`
+		URL              string `json:"url"`
+		Branch           string `json:"branch"`
+		Commit           string `json:"commit"`
+		Version          string `json:"version"`
 	} `json:"kernel"`
 	Images map[string]boardImageRecord `json:"images"`
 	Loader struct {
@@ -105,7 +113,7 @@ func printBoardHelp(out io.Writer) {
 Usage:
   flash j36-ultra diamond [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash j36-ultra apps    [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash alcatel-pixi7 diamond|apps [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
 Images come from build/package/arm/<board>. Each write checks its package,
@@ -116,6 +124,8 @@ default. Use --reboot on the last image to request normal boot after successful
 readback verification; otherwise power the device on manually after all writes.
 --dry-run never opens USB; list returns immediately. A failed write is not retried.
 Both board profiles currently use ARM32 packages.
+Alcatel diagnostic uses the separate alcatel-pixi7-diagnostic package, writes
+only the BOOT image prefix and preserves its final 2 MiB of persistent logs.
 On macOS, connect only one J36; its native USB path uses unique-device selection.`)
 }
 
@@ -191,15 +201,15 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 		}
 	} else {
 		if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]")
+			return o, errors.New("usage: flash <board> diamond|apps|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; diagnostic is Alcatel-only")
 		}
 		o.board, o.action = canonicalBoard(positional[0]), positional[1]
 	}
 	if o.board != "j36-ultra" && o.board != "alcatel-pixi7" && !(o.action == "list" && o.board == "") {
 		return o, fmt.Errorf("unsupported board %q; use j36-ultra or alcatel-pixi7", o.board)
 	}
-	if o.action != "list" && o.action != "diamond" && o.action != "apps" {
-		return o, fmt.Errorf("unsupported action %q; use diamond or apps", o.action)
+	if o.action != "list" && o.action != "diamond" && o.action != "apps" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
+		return o, fmt.Errorf("unsupported action %q; use diamond, apps or Alcatel diagnostic", o.action)
 	}
 	if runtime.GOOS == "darwin" && o.board == "j36-ultra" && o.device != "auto" {
 		return o, errors.New("J36 on macOS uses unique USB selection; connect only one J36 and omit --device")
@@ -544,6 +554,9 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	dir := o.packageDir
 	if dir == "" {
 		dir = filepath.Join(root, "build/package/arm", o.board)
+		if o.action == "diagnostic" {
+			dir += "-diagnostic"
+		}
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -551,7 +564,11 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
-		return nil, fmt.Errorf("package is unavailable; run make %s: %w", o.board, err)
+		target := o.board
+		if o.action == "diagnostic" {
+			target = "alcatel-diagnostic"
+		}
+		return nil, fmt.Errorf("package is unavailable; run make %s: %w", target, err)
 	}
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
@@ -581,7 +598,14 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	if err := validateBoardRelease(p.release, o.board); err != nil {
 		return nil, err
 	}
-	p.selected = p.release.Images[o.action]
+	if (o.action == "diagnostic") != (p.release.Role == "diagnostic") {
+		return nil, errors.New("diagnostic packages require the diagnostic action; normal Diamond/apps packages cannot be substituted")
+	}
+	var selectedOK bool
+	p.selected, selectedOK = p.release.Images[o.action]
+	if !selectedOK {
+		return nil, fmt.Errorf("package has no %s image", o.action)
+	}
 	p.capacity = p.selected.PartitionSectors * 512
 	p.image, p.imageInfo, err = p.requireFile(inventory, p.selected.Filename, p.capacity)
 	if err != nil {
@@ -598,6 +622,11 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		}
 	} else if err := validateBoardBoot(p.image, p.bytes, o.board); err != nil {
 		return nil, err
+	}
+	if o.action == "diagnostic" {
+		if err := validateDiagnosticBootComponents(p.image, p.release); err != nil {
+			return nil, err
+		}
 	}
 	loader, _, err := p.requireFile(inventory, p.release.Loader.Filename, 16*1024*1024)
 	if err != nil {
@@ -628,14 +657,28 @@ func validateBoardRelease(r boardRelease, board string) error {
 	if r.Schema != "diamond.flash-package.v1" || r.Board != board || r.Architecture != 32 || r.KernelArch != "arm" || r.KernelOnly == nil || *r.KernelOnly {
 		return errors.New("release.json is not an ARM32 package for the selected board; rebuild the board target")
 	}
-	commit, err := hex.DecodeString(r.Kernel.Commit)
-	if err != nil || len(commit) != 20 || r.Kernel.URL == "" || r.Kernel.Branch == "" || r.Kernel.Version == "" {
-		return errors.New("release kernel provenance is incomplete")
+	if r.ReservedBootTailBytes != 0 && (board != "alcatel-pixi7" || r.ReservedBootTailBytes != alcatelBootLogTailBytes) {
+		return errors.New("unsupported reserved BOOT tail geometry")
 	}
-	if len(r.Images) != 2 {
-		return errors.New("release must contain diamond and apps image records")
+	actions := []string{"diamond", "apps"}
+	if r.Role == "diagnostic" {
+		if board != "alcatel-pixi7" || r.ReservedBootTailBytes != alcatelBootLogTailBytes || r.Kernel.Origin != "captured-stock" || r.Kernel.StockBootSHA256 != alcatelStockBootSHA256 || !validBoardSHA(r.Kernel.ImageSHA256) || !validBoardSHA(r.Kernel.DeviceTreeSHA256) {
+			return errors.New("diagnostic release lacks the validated original stock kernel or protected BOOT log tail")
+		}
+		actions = []string{"diagnostic"}
+	} else {
+		if r.Role != "" && r.Role != "diamond" {
+			return errors.New("unsupported release role")
+		}
+		commit, err := hex.DecodeString(r.Kernel.Commit)
+		if err != nil || len(commit) != 20 || r.Kernel.URL == "" || r.Kernel.Branch == "" || r.Kernel.Version == "" {
+			return errors.New("release kernel provenance is incomplete")
+		}
 	}
-	for _, action := range []string{"diamond", "apps"} {
+	if len(r.Images) != len(actions) {
+		return errors.New("release must contain exactly the image records required by its role")
+	}
+	for _, action := range actions {
 		image, ok := r.Images[action]
 		if !ok {
 			return fmt.Errorf("release has no %s image record", action)
@@ -650,8 +693,11 @@ func validateBoardRelease(r boardRelease, board string) error {
 		if action == "apps" && (image.SizeBytes%(1024*1024) != 0 || image.SizeBytes > 2*1024*1024*1024) {
 			return errors.New("apps image must be whole MiB and at most 2 GiB")
 		}
-		if action == "diamond" && image.SizeBytes > 256*1024*1024 {
+		if action != "apps" && image.SizeBytes > 256*1024*1024 {
 			return errors.New("boot image exceeds supported capacity")
+		}
+		if action != "apps" && r.ReservedBootTailBytes != 0 && (image.PartitionSectors*512 <= r.ReservedBootTailBytes || image.SizeBytes > image.PartitionSectors*512-r.ReservedBootTailBytes) {
+			return errors.New("boot image overlaps the protected final 2 MiB of BOOT")
 		}
 		if board == "j36-ultra" {
 			offset, capacity, partition := j36UltraScatterBootImageOffset, j36UltraScatterBootImageSize, "BOOTIMG"
@@ -696,9 +742,11 @@ func validateBoardRelease(r boardRelease, board string) error {
 		if r.Layout.Primary.StartSector != 0 || r.Layout.Primary.NumSectors < 2 || r.Layout.Backup.StartSector+r.Layout.Backup.NumSectors != r.Layout.DiskSectors {
 			return errors.New("captured GPT pair does not cover the disk headers")
 		}
-		a, b := r.Images["diamond"], r.Images["apps"]
-		if a.StartSector < b.StartSector+b.PartitionSectors && b.StartSector < a.StartSector+a.PartitionSectors {
-			return errors.New("Alcatel boot and apps partitions overlap")
+		if r.Role != "diagnostic" {
+			a, b := r.Images["diamond"], r.Images["apps"]
+			if a.StartSector < b.StartSector+b.PartitionSectors && b.StartSector < a.StartSector+a.PartitionSectors {
+				return errors.New("Alcatel boot and apps partitions overlap")
+			}
 		}
 	}
 	return nil

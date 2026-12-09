@@ -1,3 +1,493 @@
+# Diamond r19 display and startup-log validation
+
+The cumulative source deliverable is `Diamond_Dual_Board_r19.zip`. Follow
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered commands.
+This revision corrects an ARM32 MDP5 DMA-domain ownership failure identified
+from the r18 console, and adds finite userspace snapshots to that saved log.
+No r19 display or USB hardware success is claimed.
+
+## What the attached hardware evidence now proves
+
+`evidence(7).zip` has SHA-256
+`f0932332c9c86efef7fa7a136494d00c92c33abe533cbc2dba1d500cc2a54dbe`.
+Its member hashes/lengths, Android image-header checksum and both GPT copies
+were independently checked. Offline decoding of the captured BOOT tail
+reproduces the attached `emmc-bootlog.txt` byte for byte. The original GPT and
+aboot bytes are unchanged. No hardware was accessed during this analysis.
+
+The installed image's ID and the backend activation ID both equal
+`e5b53bb042344b95993024cecaf1c017`. The console contains 66,796 decoded source
+bytes, including Linux 6.12.121, `/init` at 0.322 seconds, eMMC at 0.654 seconds,
+logger registration at 1.127 seconds and the apps mount at 1.559 seconds.
+This is hardware confirmation of the r18 corrected logger and mainline
+userspace startup. It supersedes the earlier zero-tail uncertainty.
+
+The ring is structurally valid and matches the installed build. It has no
+checksum/atomic-write guarantee and its ID is not a per-attempt identifier;
+freshness remains `matching-image-unknown-boot-attempt`. The full BOOT SHA-256
+is `4e2b942198cd660d0a21be7d35e15be26793aaa7832a3ebb395515ba8e79a624`.
+Raw captures and complete user logs are not bundled. The sanitized analysis is
+[r18-hardware-log-analysis.json](device/alcatel-9006w/mainline/r18-hardware-log-analysis.json).
+
+## Reproduced display obstruction and correction
+
+The printed failure is: MDP5 v1.6 at 0.468117 seconds, KMS failure at
+0.484708 seconds, then component bind `-16` and a propagated panel probe error.
+The exact source's 16 ms delay precedes private IOMMU address-space creation;
+this identifies a different stage from panel preparation/DCS writes.
+
+The captured kernel enables `CONFIG_ARM_DMA_USE_IOMMU`. ARM DMA setup already
+attaches an unmanaged domain to MDP5. The original MSM code attempts a second
+attachment without giving up that owner, and the IOMMU core returns `EBUSY`.
+The regression executes the original C function and reproduces this error.
+A primary upstream maintainer report describes the same MSM/ARM32 ownership
+mechanism on another board; it corroborates the source diagnosis without
+proving this tablet's post-correction display operation.
+
+The board-owned patch releases only the known ARM mapping for
+`alcatel,9006w` / `qcom,mdp5`, checks that it is still the current owner and that
+the group contains only this device, and retains ordinary IOMMU enforcement.
+It allocates the candidate before handoff and fixes detach-before-free ordering
+on KMS address-space allocation failure. The group is a static SoC group; the
+public membership check and legacy detach API are separate operations.
+
+Sixteen tests compile and execute the actual patched C functions. They cover
+reference ownership, original failure, foreign/shared groups, other boards,
+allocation/attach failures, retries, rebind, ARM-disabled builds and idempotent
+patch application. Independent review also checked the related upstream ARM
+detach-order hazard: this board uses `QCOM_IOMMU`, whose page tables use the
+IOMMU provider device and are freed after detach returns, rather than the
+legacy `MSM_IOMMU` client-device path affected by that separate problem.
+See [drm-dma-domain-evidence.json](device/alcatel-9006w/mainline/drm-dma-domain-evidence.json).
+
+## Saved userspace observations
+
+The old log shows successful USB PHY, ChipIdea and gadget probes. Those do not
+prove a host connection, and runtime USB/dashboard messages previously stayed
+in RAM. The r19 helper takes three background checkpoints after scheduled
+delays of 2, 10 and 65 seconds, with eight records each. It reads UDC, extcon,
+gadget binding, provider state and 160-byte log fragments, then exits.
+
+The helper retains one verified `/dev/kmsg` descriptor, preserving per-open
+rate limiting. Each message is escaped and bounded below the exact kernel's
+1024-byte write limit. The largest measured control-heavy test record is
+688 bytes; the calculated worst-case record is 728 bytes. Three checkpoints
+produce at most 24 records. The helper never opens storage or changes USB
+configuration, and is absent from stock recovery images. A stuck kernel sysfs
+read could stall the helper, but the background hook does not gate PID 1.
+
+The real captured BusyBox contains all required applets; its matching build
+configuration supports the used `head`, `tail` and `stat` forms. Six behavioral
+shell tests and eleven runtime packaging tests pass. The shell tests use host
+applet stand-ins and local files, not an actual ARM execution environment.
+
+## This revision's executed validation
+
+| Check | Result |
+| --- | --- |
+| Production source-kernel builder | Full ARM32 kernel, DT and modules build passed |
+| Upstream source | Linux 6.12.121, commit `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` |
+| Compiler | Debian GCC 14.2.0, ARM hard-float target |
+| Compiler warning/error lines | 0 |
+| Compiled and linked driver entries | 20, including the MSM IOMMU object |
+| Kernel product importer | All configuration, DT, object and provenance receipts accepted |
+| Mainline suite | 87 passed, including 16 display-domain tests |
+| Startup helper | 6 passed |
+| Runtime packaging | 11 passed |
+| Unique Python tests | 104 passed, no skips |
+| Normal/recovery ramdisk assembly | Current scripts assembled with actual captured static ARM assets |
+| Ramdisk inspection | Current helper in mainline only; current init and all expected ARM binaries match |
+
+The compiled validation kernel is 3,820,888 bytes, SHA-256
+`f93d60e72f1d7c1d62a175c64844bb598de0d1ae4ffb1f81dc13a9aa4c61406d`.
+The QCDT is 53,248 bytes and unchanged from r18, SHA-256
+`97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2`.
+The linked image/BSS memory span fits before the captured ramdisk address.
+The `6.12.121-diamond-pixi7-dirty` release identifies the source-owned board
+patches; no kernel snapshot or replacement kernel binary is delivered.
+
+The original r18 source archive was the cumulative baseline. All 232 paths
+containing J36 or under `MVII/`, all 20 paths containing `/qdl/`, and all nine
+Alcatel Go target-production files remain byte-identical. Shared orchestration,
+flash transports, panel sequencing, CPU policy, SCM/EDL paths, BOOT-tail bounds
+and the validated original stock recovery inputs are unchanged.
+
+The full kernel builder and ramdisk assembly were run here. The ramdisk check
+reuses validated target binaries from the hardware capture; it does not claim
+a fresh UI/apps compile. Full release publication, the stock diagnostic package,
+native macOS/Multipass and physical r19 testing were not rerun. The user guide
+builds the complete matching apps/boot pair on the user's existing environment.
+Historical r18/r17 validation records below remain labeled by revision.
+
+## Remaining hardware work
+
+Test the newly compiled pair. Successful display output would validate the
+handoff on hardware; a later failure can still occur in panel preparation or
+modesetting. The new userspace snapshots should distinguish USB binding,
+cable/UDC state and console startup failures. Allow about two minutes before
+returning to EDL for a new capture.
+
+The recorded early secondary-CPU setup failure and unavailable mainline SCM
+EDL call are separate unresolved limitations. r19 does not change them or
+promise cable-free EDL from normal Diamond. The earlier working stock-kernel
+BusyBox recovery retains `mixos-status` and its verified legacy EDL route.
+
+## Historical r18 validation
+
+The following records describe the previous r18 delivery before the latest
+hardware capture. Their hardware-pending statements reflect that earlier
+point in time; the confirmed persistence above supersedes them.
+
+---
+
+# Diamond r18 MMC logger correction validation
+
+The single cumulative deliverable is `Diamond_Dual_Board_r18.zip`. Follow
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered commands.
+This revision corrects the parent-device check in the Alcatel eMMC console
+backend. It does not claim a solved mainline black screen.
+
+## Actual uploaded evidence
+
+The new evidence archive has SHA-256
+`690f43b9c940c1f43db74f78d4499d7b804edba1fe62612e9739f6faedf34409`.
+Its normal BOOT image contains a 6.12.121 mainline kernel with
+`CONFIG_DIAMOND_BOOTLOG=y`, pstore/console/zone enabled and logging ID
+`4dd0dda15f3a4f8b961df4cd29164264`. The Android checksum verifies; both GPT
+header/array CRCs verify and the partition copies agree. The entire reserved
+2 MiB BOOT tail is zero.
+
+The uploaded kernel has `CONFIG_MMC_BLOCK_MINORS=8`; the verified BOOT partition
+number is 23. Linux assigns an extended major (259) to partitions outside the
+parent disk's consecutive minor range. The r17 code checked that child number
+against MMC major 179, rejecting the correct BOOT partition before logger
+registration. r18 checks `disk_devt(bdev->bd_disk)` instead. The controller,
+non-removable property, UUID, volume name, index, sector geometry, installed
+image/header ID and reserved-tail limits are retained.
+
+The two separate terminal logs show a functioning stock 3.10.49 diagnostic USB
+shell and `mixos-status` reaching saved-log decoding. The read-only recovery
+reader therefore works on this tablet. The captured normal BOOT image and the
+later recovery shell are different image roles; a missing recovery image ID
+is expected. Neither the zero tail nor successful recovery proves how far the
+mainline kernel ran.
+
+Source evidence and exact primary-source references are recorded in
+[bootlog-numbering-evidence.json](device/alcatel-9006w/mainline/bootlog-numbering-evidence.json).
+No private captures or pasted logs are bundled in the source archive.
+
+## Reproduced defect and regression
+
+The test extracts the actual production `diamond_bootlog_is_emmc()` and
+`diamond_bootlog_identity()` functions and compiles them with block-device and
+controller fixtures. With the original predicate restored in a temporary copy,
+it compiles but fails the first valid extended-MMC-partition assertion. With
+the correction, legacy and extended partition numbering pass and **17 identity
+mismatches** are rejected. These include a non-MMC parent even when the child
+reports major 179, the SD slot, removable media, wrong partition number,
+geometry, UUID, name and absent metadata. The fixture does not open storage.
+
+The existing Go reader also passes a new complete bounded-read regression with
+parent `179:0` and BOOT partition 23 at `259:17`, including GPT identity checks,
+console decoding and closure of both handles. Its production code is unchanged.
+
+## This revision's executed validation
+
+| Check | Result |
+| --- | --- |
+| Production Alcatel kernel builder | Full ARM32 kernel, DT and modules build passed |
+| Upstream source | Linux 6.12.121, commit `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` |
+| Cross compiler | Debian GCC 14.2.0, ARM hard-float target |
+| Compiler warning/error lines | 0 |
+| Compiled and linked driver entries | 19, including the corrected console backend |
+| Product importer | All generated kernel/config/DT/driver receipts accepted |
+| Mainline Python suite | 71 passed |
+| Boot-log build binding | 6 passed |
+| Log decoder | 14 passed |
+| Offline collector integration | 3 passed |
+| Diagnostic package guards | 8 passed |
+| Python total | 102 passed, no skips |
+| Target helper Go suite | 28 top-level tests; 110 passing test events including subtests |
+
+The actual validation kernel is 3,820,568 bytes, SHA-256
+`82f55e3c2bf715a9f249f0de470fb74a7866cbc5b5cb085b095caad623c76476`.
+Its build release string is `6.12.121-diamond-pixi7-dirty`, identifying the
+source-owned board patches on this full tagged checkout. This does not freeze
+the moving source branch or change the user's compiler selection.
+The compiled QCDT is byte-identical to r17:
+`97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2`.
+The final image/BSS memory-span check passes before the captured ramdisk start.
+Pstore still initializes at filesystem-init level and the async attach worker
+at the following synchronous filesystem-init level.
+
+All 163 existing J36 files, all 19 qdl-directory files and all nine Go target
+production files were compared with the delivered r17 ZIP and remain
+byte-identical. The single normal build-report revision field is now `r18`.
+There is no change to the mainline configuration, flash transport, log format,
+reserved tail, stock recovery kernel, panel sequence or CPU setup.
+
+The production kernel builder was run directly, as used by the shared board
+pipeline. Full apps/boot publication, diagnostic-package reconstruction,
+native macOS/Multipass execution and physical-device testing were not rerun
+locally in r18. The earlier r17 full-pipeline results below remain historical
+results, not new r18 claims. The numbered guide builds the complete matching
+apps/boot pair on the user's existing environment.
+
+## Remaining hardware question
+
+This corrects a deterministic logger rejection **if MMC initializes**. It does
+not establish that the failed mainline attempt reached storage. After building
+and attempting r18, another EDL capture can show whether the corrected logger
+saved messages. Storage, worker progress and completed writes are still needed;
+there is no pre-MMC or panic-safe persistence guarantee. The image ID identifies
+a build, not an individual boot attempt. No agent opened or flashed a tablet.
+
+## Historical r17 validation
+
+The following records describe the previously delivered r17 build. Their
+hardware-pending statements reflect the evidence available at that time.
+
+---
+
+# Diamond r17 persistent-log and recovery validation
+
+The single cumulative source deliverable is `Diamond_Dual_Board_r17.zip`.
+The numbered user workflow is [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md).
+All results in this section are host compilation, synthetic tests, offline
+evidence inspection or package preflight. No tablet was opened or flashed.
+
+## Implemented logging and recovery
+
+The Alcatel source profile builds a pstore/zone console backend bound to the
+original validated internal eMMC BOOT partition. Its final 2 MiB is reserved;
+the captured original tail contains only zero bytes. The BOOT image prefix must
+fit before byte 31,457,280. Normal and diagnostic package validation and flash
+plans enforce this bound without resizing the partition.
+
+The logger checks the actual SDCC1 eMMC, partition UUID/name/index/start/size,
+logical sector size, disk capacity, Android image extent and matching runtime /
+stored-header activation IDs before registering. It starts from an asynchronous
+`fs_initcall_sync` worker. A conditional board patch makes the pstore filesystem
+available at `fs_initcall`, and a private mount permits zone recovery without
+PID 1. This was checked against the selected Linux source and actual linked
+initcall symbols. J36 retains its normal behavior.
+
+The console replays buffered printk messages once storage becomes available.
+It writes through synchronous normal-context block I/O and refreshes Linux
+6.12's cached `f_iocb_flags` after setting `O_DSYNC`. Interrupt, atomic, panic
+and shutdown contexts refuse direct I/O; pstore's deferred worker can flush
+when execution is suitable. No panic-safe raw MMC write path is claimed.
+
+The diagnostic target builds a separate BusyBox ramdisk around the original
+stock kernel and QCDT. Independent inspection verifies byte equality of those
+components and both complete command-line fields, including vendor bytes after
+their NUL terminators. A final integration check caught and corrected an
+unintended field normalization; the new regression test rejects that case.
+
+Both actual images contain the current target helper and the `mixos-status`
+alias with the expected `diamond` or `recovery` profile role. The reader checks
+primary-GPT hash/CRC and exact disk/BOOT identity, uses verified read-only block
+nodes, and limits access to the GPT prefix plus BOOT header/tail. No write,
+mount, erase or generic path/offset interface is exposed. The EDL collector
+decodes the already-captured full BOOT file without extra device reads.
+
+## Final test results
+
+| Python suite | Tests | Result |
+| --- | ---: | --- |
+| alcatel | 359 | Passed |
+| mainline | 70 | Passed |
+| common-build | 31 | Passed |
+| release | 7 | Passed |
+| host-tools | 5 | Passed |
+| Total | 472 | No failures, errors or skips |
+
+The Python runs used the actual original capture, ARM BusyBox under QEMU, and
+the compiled r17 DTB/source/dtc fixtures. A stale shared Make test was updated
+to assert the separate diagnostic builder's actual dispatch. The final Alcatel
+suite was rerun after the header-preservation correction.
+
+| Host Go run | Passed cases | Result |
+| --- | ---: | --- |
+| standard | 170 top-level / 269 subtests | Passed |
+| libusb | 171 top-level / 269 subtests | Passed |
+| diagnostic-race | 28 top-level / 96 subtests | Passed |
+
+The reader's separate Go module also passed 27 top-level tests (109 test
+events), including retained status/EDL behavior. The actual packaged ARM helper
+was then executed under QEMU with `mixos-status --help`, exit 0. No device nodes
+were opened by that help-only execution.
+
+The normal shared build and `make alcatel-diagnostic` both passed. A complete
+ARM kernel, DT and modules compile had zero warnings; final normal publication
+passed all image/report inventories. The native Linux libusb host binary and
+Darwin amd64 no-CGO cross-build passed. The Darwin check is a compile check,
+not a native macOS USB or Multipass test.
+
+Independent review verified the actual Android header checksums, embedded
+configuration and helper, activation IDs, compiled driver/link receipts, package
+release IDs, read-only apps identity and all three final `flash --dry-run`
+preflights. All **199 protected baseline file hashes** matched afterward.
+The original BusyBox input retained its bytes and mode 0644; packaged BusyBox
+has executable mode 0755. The 17 previously validated qdl source files remained
+byte-identical to the trace1 baseline.
+
+## Measured validation builds
+
+The selected shared upstream cache was Linux 6.12.121, commit
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, branch `linux-6.12.y`.
+The source-built kernel has 19 checked compiled/link driver entries,
+including `fs/pstore/diamond-bootlog.o`. The logger's final initcall follows
+pstore filesystem initialization. These are resolved build records; the source
+ZIP contains no Linux checkout or prebuilt replacement kernel.
+
+| Local validation artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Normal `boot.img` | 6,127,616 | `3c0257c12eeae068ea2961daf373767ed22d9592e2768cbcd9be0e355ee62b0d` |
+| Normal `mixos-apps.img` | 6,291,456 | `5d837dfe89d1cd7bc623349446974f69edfc7e16ce709971cca773a1d5cf7f83` |
+| Diagnostic `boot.img` | 9,105,408 | `2a32dc832f22abad510a4779b1a3f1f1ecea2e00796c65af1caf9b2a0d1b4ede` |
+
+The normal activation ID in this local build is `32e666d1a863425995c6f293953af1c6`.
+The packager generates a new image ID and apps identity for later builds;
+your locally built file hashes are therefore not expected to equal this table.
+Both local image prefixes end well before the protected log tail.
+
+## Actual old evidence and limits
+
+The supplied `evidence(4).zip` has SHA-256
+`9053dfe6ba67901d0f181df4bfbddcfcd211beadc9d6ef1fd263693a66ed89d5`.
+Only its explicit BOOT member was extracted for the new decoder check. Its
+tail header is zero, the installed r16 image has no activation ID, and the
+result is `unavailable` with zero decoded console bytes. The archive stayed
+byte-identical. New r17 logs cannot be recovered retroactively from that boot.
+
+Persistence requires eMMC initialization, worker progress and completed I/O.
+Messages lost before that point, overwritten from RAM, or interrupted during
+a flush may be unavailable. This is an upstream console-zone format with no
+checksum or transactional guarantee. Length/cursor checks cannot exclude a
+torn payload. A matching ID identifies an image build, not its latest boot
+attempt; recovery without a normal image ID reports saved records as unbound.
+
+The black-screen cause, OEM acceptance, normal hardware boot and actual eMMC
+log persistence remain unverified. A future log should identify the last
+recorded startup stage; an empty log alone cannot prove Linux never ran.
+The added tracing and synchronous I/O also change timing. No new panel-power,
+CPU, modem or bootloader behavior is inferred from the absence of USB.
+
+## Historical r16 trace validation
+
+The sections below retain their original revision-specific results.
+
+---
+
+# Diamond r16 trace update validation
+
+The single cumulative deliverable is `Diamond_Dual_Board_r16_trace1.zip`.
+[ALCATEL_TRACE.md](ALCATEL_TRACE.md) contains the current four steps: extract,
+run `make tools`, enter EDL, and collect with `--kernel-log`. The installed
+image is retained for this attempt. Normal Alcatel image builds remain revision
+r16 and continue through the existing shared upstream-source pipeline.
+
+## Latest installed-image evidence
+
+The latest uploaded `evidence(3).zip` is 8,790,777 bytes, with SHA-256
+`060a8b4666acaa8ad52be1fa870354f80cd6d40f1468021e1dafab4bb6562aa2`.
+Its archive checks, manifest member lengths/hashes, both GPT CRCs, partition
+geometry and Android boot checksum pass. The GPTs and OEM aboot are unchanged
+from the preceding capture.
+
+| Item | Result |
+| --- | --- |
+| Installed command line | Exactly one `cpuidle.off=1`; the intended r16 idle option is present. |
+| Meaningful padded boot image | 5,771,264 bytes; SHA-256 `ca1f9fb2db6311b5f40af9cac01612b17f98e070d864fe590096bdd282b2ca00`. |
+| Earlier user-reported local file | SHA-256 `a99f4bdef7bae8c5c8bb2b69b5f94a6b57198907ae430b21bc7b8050fb3082ee`; different from the captured meaningful image. |
+| Kernel and QCDT | Byte-identical to the preceding capture. The zImage remains `fd44dfa96985ca3e91d9dd9556ed1fa9e21b3a2d391557dc9f93da779f3feaf1`. |
+| Initramfs | Same 56 entries, names and modes. Only `etc/mixos-apps.conf` and the dashboard contents changed. |
+| Dashboard difference | 2,077 bytes differ, all within `.rodata`; executable code and other sections are identical. Exact changed asset provenance was not established. |
+| BusyBox, init and USB helpers | Byte-identical to the preceding capture; BusyBox still matches the known-working binary. |
+| Installed apps partition | Not included; no installed-apps match or mismatch is established. |
+| Linux startup trace | Not present in this ordinary storage capture. |
+
+The checks establish the installed idle option and image integrity. They do
+not establish successful Linux execution or exact equality with the earlier
+`a99f4b...` local file. The different hash is not, by itself, evidence of
+corruption or a reason to flash again.
+
+The preceding two attachments were identical captures of the pre-r16 installed
+image, collected with the r16 host helper. Their optional diagnostic attempt
+timed out before a complete, ACK-terminated first fingerprint was saved. The
+old error did not retain response progress. That timeout does not establish
+zero USB bytes, empty DDR, an unsupported command or an authentication failure.
+
+## Scope of the host update
+
+Only `tools/internal/qdl/pixi7_printk.go` and its test file change executable
+source behavior from the delivered r16 archive. Failure reporting now records
+address-echo acceptance, ACK acceptance, decoded versus requested bytes,
+completed XML document/byte counts, newly received wire bytes, initial pending
+bytes, pending bytes at failure and a bounded hexadecimal prefix. The prefix
+contains at most 64 raw bytes, rendered as at most 128 hexadecimal characters.
+The error remains wrapped with `%w`, preserving timeout/cancellation identity.
+
+`xml_documents` and `xml_bytes` count completed framed envelopes, including
+ones subsequently rejected; they are not counts of accepted valid messages.
+`pending_prefix_hex` is the remaining buffer after existing padding/framing
+handling and need not be the start of the original USB response.
+
+All request bytes, fixed ranges, timeouts, identity gates, ACK requirements and
+save rules are unchanged. There are no additional device commands, reads or
+retries. A partial response is still an error and cannot become a successful
+saved fingerprint. Successful diagnostic output and normal public flash
+behavior are unchanged. The existing Python collector includes the richer
+error in the result JSON and evidence manifest.
+
+This is a diagnostic improvement. It is not a demonstrated fix for the black
+screen. No new kernel, device-tree, BusyBox, runtime, shared-build or J36 change
+is included. The native tool is rebuilt locally by `make tools`; that target
+does not start Multipass or compile a target image.
+
+## Additional source review
+
+Read-only comparison of the captured stock and installed mainline paths found
+matching CPU identities, ACC/SAW bases, secondary-CPU power sequencing and SPM
+initial values. ARM32 SCM convention selection and cold/warm boot flags were
+reviewed. The timer MMIO resources, 19.2 MHz rate, interrupt cells and SMEM/RPM
+memory locations also agree with the compared stock descriptions. Static
+differences in other timer properties did not demonstrate a hardware fault.
+
+Potential unbounded firmware/SPM waits are not evidence of an observed hang.
+`cpuidle.off=1` does not bypass every early firmware or SPM initialization call.
+No further boot change was justified by this review. The actual unmodified OEM
+programmer dispatches its ordinary `peek` handler with the field names and
+response shape used by the existing reader; static inspection does not prove
+that the live device completed that request.
+
+## Current validation
+
+| Check | Actual result |
+| --- | --- |
+| Standard affected Go suites | 165 top-level tests and 269 subtests passed; no skipped or failed tests. |
+| libusb affected Go suites | 166 top-level tests and 269 subtests passed; no skipped or failed tests. |
+| Diagnostic race detector | 16 top-level tests and 59 subtests passed. |
+| New failure cases | Silence, address echo only, partial data, missing ACK, incomplete XML, bounded binary prefix, cancellation, rejected trailing document and prebuffered input. |
+| Darwin cross-compile | amd64 without CGO passed; this is not a native macOS USB test. |
+| Native host build | Linux amd64 `make tools` with libusb passed; the public `./flash --help` command passed without opening USB. |
+| Independent review | Passed: unchanged device operations and strict success criteria; bounded progress record and preserved error identity. |
+| Source stability | All affected source hashes remained unchanged during testing. |
+| Protected files | All protected source, capture, prior package/report and immutable archive hashes are unchanged; original BusyBox mode remains 0644. |
+
+Kernel, Python and board-build code are unchanged. Their previous r16 test/build
+results are historical below and were not rerun for this host-only change.
+No physical device, native Mac USB session, live RAM capture or successful
+display/USB boot was tested in this workspace. DDR retention and log freshness
+remain uncertain. A failed diagnostic does not prove that Linux never ran.
+
+## Historical r16 validation record
+
+The following section records the previous source/image update. Its build and
+flash instructions are historical for this host-only diagnostic attempt; use
+[ALCATEL_TRACE.md](ALCATEL_TRACE.md) now.
+
 # Diamond shared pipeline r16 validation
 
 The single cumulative deliverable is `Diamond_Dual_Board_r16.zip`.

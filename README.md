@@ -1,24 +1,43 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
+## Current update: r19 display IOMMU handoff and startup evidence
+
+The cumulative archive is `Diamond_Dual_Board_r19.zip`. Follow
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
+EDL collection and BusyBox recovery commands. Normal Alcatel builds are r19.
+
+The uploaded r18 capture now proves that mainline runs `/init`, initializes
+eMMC, persists its console and mounts the apps filesystem. It also records
+DRM/KMS initialization failing with `-16` (`EBUSY`). r19 fixes the ARM32 DMA
+domain ownership handoff for this board's MDP5 display controller. Bounded
+userspace snapshots add USB binding, cable state and dashboard messages to
+the existing persistent console. The kernel/controller probes alone do not
+prove a working USB connection. Physical display and USB operation after r19
+still need a test on the tablet; J36 behavior is unchanged.
+
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r16.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r19.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
-r16 focuses on the Alcatel OneTouch Pixi 7 4G (9006W/MSM8916). The user confirmed
-that r15 still has a black screen and no tablet USB; the supplied installed-image
-capture verifies that its panel-power changes and expected runtime are present.
-The stock kernel's `lpm_levels.sleep_disabled=1` request has no mainline handler.
-The Alcatel adapter now translates that demonstrated shallow-idle policy into
-`cpuidle.off=1`. This corrects an identified compatibility gap; a physical boot
-and the actual cause of failure remain unconfirmed.
+r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
+(9006W/MSM8916). The r18 capture confirms kernel boot and persistence while the
+user still reports a black screen and no tablet USB.
+The logger is compiled and linked in the normal source kernel, replays buffered
+printk messages after storage is available, and writes only a validated 2 MiB
+BOOT tail. Each normal packed image has a distinct activation ID. The EDL
+evidence collector decodes this tail from its existing full BOOT read.
 
-The optional read-only evidence command can also try a bounded retained printk
-log, matched to the exact uploaded kernel. Run that before flashing if possible.
-Use the four-stage [Alcatel update guide](ALCATEL_UPDATE.md) and
-[VALIDATION.md](VALIDATION.md). J36, the shared kernel/build pipeline, public
-flash commands and the working Alcatel BusyBox/runtime are preserved.
+`make alcatel-diagnostic` creates a separate recovery package around the exact
+original captured kernel and QCDT. `./flash alcatel-pixi7 diagnostic --yes --reboot`
+writes its prefix while preserving the log tail. In the recovered tablet shell,
+`mixos-status` reads saved logs and `mixos-target edl` requests the existing EDL
+restart. The source-built normal target remains the shared upstream pipeline.
+
+Read [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the six stages and their
+limits. Storage must initialize and complete a flush; absent records do not
+prove Linux never ran. Existing J36 sources and behavior remain unchanged.
 
 The unified tool retains indefinite waiting, `--yes`, and explicit `--reboot`
 after successful write/readback verification. The default remains manual boot.

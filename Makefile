@@ -44,8 +44,7 @@ alcatel-pixi7: alcatel-9006w
 alcatel-kernel:
 	bash build-device.sh alcatel-pixi7 --architecture "$(ARCHITECTURE)" --kernel-only $(ALCATEL_ARGS)
 alcatel-diagnostic:
-	bash build-device.sh alcatel-pixi7 --architecture "$(ARCHITECTURE)" --check-architecture
-	DIAMOND_ARCHITECTURE="$(ARCHITECTURE)" GO="$(GO)" bash build-alcatel-9006w.sh --arch arm --runtime diagnostic --with-target-tools --output $(BOARD_REPORT_ROOT)/alcatel-pixi7/diagnostic/boot.img $(ALCATEL_ARGS)
+	$(PYTHON) device/alcatel-9006w/build-diagnostic.py --architecture "$(ARCHITECTURE)" --go "$(GO)" $(ALCATEL_DIAGNOSTIC_ARGS)
 alcatel-ui:
 	bash build-device.sh alcatel-pixi7 --architecture "$(ARCHITECTURE)" --check-architecture
 	DIAMOND_ARCHITECTURE="$(ARCHITECTURE)" $(PYTHON) device/alcatel-9006w/build-diamond-ui.py --prepare-toolchain --stage build/stage/alcatel-9006w-ui --output $(BOARD_REPORT_ROOT)/alcatel-pixi7/ui/dashboard $(ALCATEL_UI_ARGS)

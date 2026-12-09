@@ -1,0 +1,15 @@
+{
+  "schema": "diamond.alcatel.emmc-bootlog.v1",
+  "board": "alcatel-pixi7",
+  "format": "linux-pstore-zone-console-le32",
+  "sector_size": 512,
+  "partition_name": "boot",
+  "partition_num_sectors": 65536,
+  "partition_size_bytes": 33554432,
+  "tail_offset_bytes": 31457280,
+  "tail_size_bytes": 2097152,
+  "zone_header_bytes": 12,
+  "zone_signature": 1128743494,
+  "activation_marker": "DIAMOND_BOOTLOG_ACTIVE id=",
+  "boot_id_parameter": "diamond.bootlog_id"
+}

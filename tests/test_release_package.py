@@ -138,6 +138,65 @@ class ReleasePublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "programmer differs"):
             build.publish_release(args, staged)
 
+    def bootlog_fixture(self):
+        args, staged = self.fixture("alcatel-pixi7")
+        capture = json.loads(args.capture.read_text())
+        capture["disk_sectors"] = 200000
+        capture["partitions"][0].update(start_sector=100000, num_sectors=65536)
+        capture["gpt"]["backup"]["start_sector"] = 199967
+        args.capture.write_text(json.dumps(capture))
+        apps = json.loads((staged / "apps-build.json").read_text())
+        apps["capture_sha256"] = build.sha256(args.capture)
+        (staged / "apps-build.json").write_text(json.dumps(apps))
+        report = json.loads((staged / "boot.img.json").read_text())
+        report["emmc_bootlog"] = {
+            "reserved_boot_tail_bytes": 2 * 1024 * 1024,
+            "image_limit_bytes": 30 * 1024 * 1024,
+            "compiled_logger": True, "kernel_logger_enabled": True, "image_id": "a" * 32,
+            "profile": {"partition_name": "boot", "partition_start_sector": 100000,
+                        "partition_num_sectors": 65536, "tail_size_bytes": 2 * 1024 * 1024,
+                        "tail_offset_bytes": 30 * 1024 * 1024,
+                        "format": "linux-pstore-zone-console-le32"}}
+        (staged / "boot.img.json").write_text(json.dumps(report))
+        build.write_checksums(staged)
+        return args, staged, report
+
+    def test_bootlog_release_publishes_reserved_tail_and_image_identity(self):
+        args, staged, report = self.bootlog_fixture()
+        build.publish_release(args, staged)
+        manifest = json.loads((args.package_dir / "release.json").read_text())
+        self.assertEqual(manifest["reserved_boot_tail_bytes"], 2 * 1024 * 1024)
+        self.assertEqual(manifest["emmc_bootlog"], {
+            "image_id": "a" * 32, "enabled": True,
+            "format": "linux-pstore-zone-console-le32", "tail_offset_bytes": 30 * 1024 * 1024})
+        self.assertEqual(manifest["images"]["diamond"]["partition_sectors"], 65536)
+        self.assertEqual(manifest["images"]["diamond"]["size_bytes"], 512)
+
+    def test_bootlog_tail_overlap_or_malformed_identity_preserves_existing_release(self):
+        args, staged, report = self.bootlog_fixture()
+        args.package_dir.mkdir(parents=True)
+        (args.package_dir / "boot.img").write_bytes(b"previous image")
+        original = json.dumps(report)
+        for key, value in (("reserved_boot_tail_bytes", 1024), ("image_limit_bytes", "31457280"),
+                           ("image_id", "0" * 32), ("image_id", "bad"),
+                           ("image_id", None), ("kernel_logger_enabled", False),
+                           ("compiled_logger", False)):
+            with self.subTest(key=key, value=value):
+                report = json.loads(original)
+                report["emmc_bootlog"][key] = value
+                (staged / "boot.img.json").write_text(json.dumps(report))
+                build.write_checksums(staged)
+                with self.assertRaisesRegex(ValueError, "persistent bootlog identity|reserved log tail"):
+                    build.publish_release(args, staged)
+                self.assertEqual((args.package_dir / "boot.img").read_bytes(), b"previous image")
+        (staged / "boot.img.json").write_text(original)
+        with (staged / "boot.img").open("r+b") as image:
+            image.truncate(30 * 1024 * 1024 + 512)
+        build.write_checksums(staged)
+        with self.assertRaisesRegex(ValueError, "reserved log tail"):
+            build.publish_release(args, staged)
+        self.assertEqual((args.package_dir / "boot.img").read_bytes(), b"previous image")
+
     def test_kernel_only_release_has_no_flash_images_and_keeps_kernel_evidence_in_reports(self):
         args, staged = self.fixture("j36-ultra", kernel_only=True)
         args.package_dir.mkdir(parents=True)

@@ -1,0 +1,18 @@
+diff --git a/fs/pstore/platform.c b/fs/pstore/platform.c
+--- a/fs/pstore/platform.c
++++ b/fs/pstore/platform.c
+@@ -757,7 +757,14 @@ static int __init pstore_init(void)
+ 
+ 	return ret;
+ }
++#ifdef CONFIG_DIAMOND_BOOTLOG
++/* This board's kernel-owned console mount must not wait for PID 1 or
++ * late initcalls. fs_kobj is established by mnt_init before initcalls.
++ */
++fs_initcall(pstore_init);
++#else
+ late_initcall(pstore_init);
++#endif
+ 
+ static void __exit pstore_exit(void)
+ {

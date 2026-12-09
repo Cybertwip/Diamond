@@ -205,16 +205,17 @@ class CommonBuildTests(unittest.TestCase):
                                     cwd=self.repo, env=dict(os.environ), text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('--architecture "' + bits + '"', result.stdout)
-            self.assertIn("build/reports/" + kernel_arch + "/alcatel-pixi7/diagnostic/boot.img", result.stdout)
+            self.assertIn('device/alcatel-9006w/build-diagnostic.py --architecture "' + bits + '"', result.stdout)
             self.assertIn("build/reports/" + kernel_arch + "/alcatel-pixi7/ui/dashboard", result.stdout)
             self.assertIn("build/package/" + kernel_arch + "/j36-ultra/MVIIFlash.bin", result.stdout)
             self.assertIn("--check-architecture", result.stdout)
-        # Exercise each real Make recipe's first command. An incompatible
-        # board exits before its loader/UI/diagnostic scripts or output mkdir.
+        # Exercise each shared-build recipe's first command. The independent
+        # stock diagnostic builder validates architecture in its own parser;
+        # its dispatch is checked above and its guard has dedicated tests.
         guard = self.repo / "build-device.sh"
         guard.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GUARD_LOG\"\nexit 42\n")
         log = self.root / "make guard.log"
-        for target in targets:
+        for target in (name for name in targets if name != "alcatel-diagnostic"):
             log.unlink(missing_ok=True)
             result = subprocess.run(["make", "-f", str(REPO / "Makefile"), "ARCHITECTURE=64", target],
                                     cwd=self.repo, env=dict(os.environ, GUARD_LOG=str(log)), text=True, capture_output=True)

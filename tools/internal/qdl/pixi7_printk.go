@@ -282,13 +282,42 @@ type pixi7PeekElement struct {
 // readPixi7Range can select only a name in the compiled profile. The matching
 // OEM loader implements peek as a bounded sequence of log-value hex tokens,
 // followed by a non-raw ACK. No generic memory-read command is exposed.
-func (f *Firehose) readPixi7Range(ctx context.Context, p pixi7PrintkProfile, name string) ([]byte, error) {
+func (f *Firehose) readPixi7Range(ctx context.Context, p pixi7PrintkProfile, name string) (result []byte, resultErr error) {
 	r, err := p.namedRange(name)
 	if err != nil {
 		return nil, err
 	}
 	if r.Size <= 0 || r.Size > pixi7PrintkMaxFile {
 		return nil, errors.New("invalid fixed Pixi7 diagnostic size")
+	}
+	data := make([]byte, 0, r.Size)
+	headerSeen, ackSeen := false, false
+	documents, xmlBytes := 0, 0
+	initialWireBytes := f.w.readBytes
+	initialPendingBytes := len(f.w.pending)
+	// Keep the operation and its strict success rules unchanged. On failure,
+	// report only progress already observed during this request; no diagnostic
+	// retry or additional device read is needed. The pending prefix is bounded
+	// and hex-encoded so arbitrary target bytes cannot affect the terminal.
+	defer func() {
+		if resultErr == nil {
+			return
+		}
+		prefix := f.w.pending
+		if len(prefix) > 64 {
+			prefix = prefix[:64]
+		}
+		resultErr = fmt.Errorf("%w [diagnostic progress: address_echo_accepted=%t ack_accepted=%t decoded_bytes=%d requested_bytes=%d xml_documents=%d xml_bytes=%d wire_bytes=%d initial_pending_bytes=%d pending_bytes=%d pending_prefix_hex=%s]",
+			resultErr, headerSeen, ackSeen, len(data), r.Size, documents, xmlBytes,
+			f.w.readBytes-initialWireBytes, initialPendingBytes, len(f.w.pending), hex.EncodeToString(prefix))
+	}()
+	nextDocument := func(readCtx context.Context) ([]byte, error) {
+		doc, err := f.nextDocument(readCtx)
+		if err == nil {
+			documents++
+			xmlBytes += len(doc)
+		}
+		return doc, err
 	}
 	responseCtx, cancel := context.WithTimeout(ctx, f.w.duration())
 	defer cancel()
@@ -297,16 +326,12 @@ func (f *Firehose) readPixi7Range(ctx context.Context, p pixi7PrintkProfile, nam
 	}); err != nil {
 		return nil, err
 	}
-	data := make([]byte, 0, r.Size)
-	headerSeen, ackSeen := false, false
-	xmlBytes := 0
 	maxDocuments := (r.Size+pixi7PeekBatch-1)/pixi7PeekBatch + 2
-	for documents := 0; documents < maxDocuments; documents++ {
-		doc, err := f.nextDocument(responseCtx)
+	for documentIndex := 0; documentIndex < maxDocuments; documentIndex++ {
+		doc, err := nextDocument(responseCtx)
 		if err != nil {
 			return nil, fmt.Errorf("diagnostic response: %w", err)
 		}
-		xmlBytes += len(doc)
 		if len(doc) > pixi7PeekMaxXML || xmlBytes > r.Size*12+8192 {
 			return nil, errors.New("diagnostic XML byte limit exceeded")
 		}
@@ -385,7 +410,7 @@ func (f *Firehose) readPixi7Range(ctx context.Context, p pixi7PrintkProfile, nam
 			}
 		}
 		if ackSeen {
-			if err := f.finishPixi7Peek(responseCtx); err != nil {
+			if err := f.finishPixi7Peek(responseCtx, nextDocument); err != nil {
 				return nil, err
 			}
 			return data, nil
@@ -404,13 +429,13 @@ func parsePixi7PeekAddress(text string) (uint64, error) {
 	return strconv.ParseUint(text, 16, 64)
 }
 
-func (f *Firehose) finishPixi7Peek(ctx context.Context) error {
+func (f *Firehose) finishPixi7Peek(ctx context.Context, nextDocument func(context.Context) ([]byte, error)) error {
 	// The observed OEM handler emits no logs after its final ACK. Consume the
 	// normal XML padding, but reject every extra document or partial response.
 	// This also prevents a stale response from acknowledging the next command.
 	drainCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	_, err := f.nextDocument(drainCtx)
+	_, err := nextDocument(drainCtx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

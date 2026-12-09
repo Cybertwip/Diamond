@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import io
+import json
 import os
 import stat
 import struct
@@ -79,7 +80,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                     target_helper: Path | None = None,
                     dashboard: Path | None = None,
                     usb_stack: str = "android",
-                    apps_config: Path | None = None) -> list[tuple[str, bytes, int]]:
+                    apps_config: Path | None = None,
+                    bootlog_config: Path | None = None) -> list[tuple[str, bytes, int]]:
     if usb_stack not in ("android", "configfs"):
         raise ValueError("unknown USB gadget stack")
     binary = busybox.read_bytes()
@@ -103,8 +105,20 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["etc"] = b"", stat.S_IFDIR | 0o755
         entries["etc/mixos-usb-stack"] = b"configfs\n", stat.S_IFREG | 0o644
         entries["sbin/mixos-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/mixos-startup-log"] = (HERE / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755
     if helper_binary is not None:
         entries["sbin/mixos-target"] = helper_binary, stat.S_IFREG | 0o755
+        entries["sbin/mixos-status"] = b"mixos-target", stat.S_IFLNK | 0o777
+    if bootlog_config is not None:
+        if helper_binary is None:
+            raise ValueError("Persistent boot-log status requires the matching target helper")
+        if bootlog_config.is_symlink() or not bootlog_config.is_file() or bootlog_config.stat().st_size > 8192:
+            raise ValueError("boot-log configuration must be a bounded regular JSON file")
+        from emmc_bootlog import validate_profile
+        config_data = bootlog_config.read_bytes()
+        validate_profile(json.loads(config_data))
+        entries["etc"] = b"", stat.S_IFDIR | 0o755
+        entries["etc/diamond-bootlog.json"] = config_data, stat.S_IFREG | 0o644
     if dashboard is not None:
         dashboard_binary = dashboard.read_bytes()
         if require_static_arm(dashboard_binary, "Diamond dashboard") != arch:
@@ -164,19 +178,20 @@ def main() -> int:
     p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 mixos-target helper matching BusyBox and the actual kernel")
     p.add_argument("--dashboard", type=Path, help="Static ARM32 Diamond dashboard built with the alcatel-9006w feature")
     p.add_argument("--apps-config", type=Path, help="Validated read-only apps filesystem contract from this board build")
+    p.add_argument("--bootlog-config", type=Path, help="Validated BOOT-tail console-log geometry for mixos-status")
     p.add_argument("--usb-stack", choices=("android", "configfs"), default="android",
                    help="Gadget API selected by the verified kernel build profile")
     p.add_argument("--output", required=True, type=Path)
     args = p.parse_args()
     try:
         check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
-                           args.target_helper, args.dashboard, args.apps_config, HERE / "runtime/init", HERE / "runtime/usb-console.sh",
+                           args.target_helper, args.dashboard, args.apps_config, args.bootlog_config, HERE / "runtime/init", HERE / "runtime/usb-console.sh",
                            HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh",
-                           HERE / "runtime/apps-mount.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
+                           HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
-        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config)
+        entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config)
         buf = io.BytesIO()
         for inode, (name, data, mode) in enumerate(entries, 1):
             cpio_entry(buf, name, data, mode, inode)

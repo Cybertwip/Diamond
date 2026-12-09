@@ -1,3 +1,53 @@
+# Follow-up r17: persistent boot logs and BusyBox recovery
+
+One cumulative archive: `Diamond_Dual_Board_r17.zip`.
+Use [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered commands.
+
+The normal Alcatel kernel now compiles a capture-bound pstore/zone console
+backend. It logs into the unused final 2 MiB of the original 32 MiB BOOT
+partition, verifies the installed image ID and geometry, and replays buffered
+messages after the internal eMMC becomes usable. The EDL collector decodes
+that tail locally from its existing whole-BOOT read.
+
+`make alcatel-diagnostic` builds a separate BusyBox recovery with the original
+stock kernel/QCDT and current helper. Its flash action preserves the log tail.
+`mixos-status` verifies and reads saved logs; existing `mixos-target status`
+and `mixos-target edl` remain available. No userdata or modem logging partition
+is created. Normal J36 sources are unchanged.
+
+An image ID distinguishes builds, not repeated attempts. The saved ring has no
+checksum/transaction guarantee, and persistence requires eMMC and a completed
+ordinary-context flush. Pre-storage hangs can still leave no new log. This
+update adds diagnostics; it does not establish the black-screen root cause.
+See [VALIDATION.md](VALIDATION.md) for actual build and test results.
+
+## Historical r16 trace follow-up
+
+---
+
+# Follow-up: Alcatel r16 trace update
+
+The latest validated capture includes `cpuidle.off=1`; its kernel, QCDT,
+BusyBox and USB initialization match the preceding capture. The Android
+checksum validates. The complete meaningful image hash differs from the
+user's earlier local-file hash, so exact equality with that earlier file is
+not asserted. The initramfs changed its apps binding and 2,077 dashboard .rodata
+bytes; executable code is identical. Actual apps partition contents were not
+captured. There is still no Linux startup log.
+
+A read-only review of CPU identities, ACC/SAW addresses, secondary-CPU power
+sequences, SPM programming, timer resources and SCM conventions established no
+additional board correction. Potential blocking firmware/SPM calls are not
+proof of an observed hang and are left unchanged.
+
+The diagnostic error now preserves progress from the existing fixed fingerprint
+read: address echo, ACK, decoded bytes, XML and transport counts, and a bounded
+pending prefix. This needs only `make tools`; it adds no device operation or
+normal flash flag. See [ALCATEL_TRACE.md](ALCATEL_TRACE.md) for four commands and
+[VALIDATION.md](VALIDATION.md) for actual checks and limits.
+
+## Historical r16 build update
+
 # Follow-up r16: stock idle policy and retained kernel diagnostics
 
 The cumulative `Diamond_Dual_Board_r16.zip` contains both board targets. The

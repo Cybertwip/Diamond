@@ -1,0 +1,111 @@
+diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
+--- a/drivers/gpu/drm/msm/msm_iommu.c
++++ b/drivers/gpu/drm/msm/msm_iommu.c
+@@ -6,6 +6,10 @@
+ 
+ #include <linux/adreno-smmu-priv.h>
+ #include <linux/io-pgtable.h>
++#include <linux/of.h>
++#if IS_ENABLED(CONFIG_ARM_DMA_USE_IOMMU)
++#include <asm/dma-iommu.h>
++#endif
+ #include "msm_drv.h"
+ #include "msm_mmu.h"
+ 
+@@ -402,6 +406,58 @@
+ 		.resume_translation = msm_iommu_resume_translation,
+ };
+ 
++#if IS_ENABLED(CONFIG_ARM_DMA_USE_IOMMU)
++static int msm_iommu_group_is_device(struct device *group_dev, void *data)
++{
++	return group_dev == data ? 0 : -EBUSY;
++}
++#endif
++
++static int msm_iommu_detach_arm_dma(struct device *dev)
++{
++#if IS_ENABLED(CONFIG_ARM_DMA_USE_IOMMU)
++	struct dma_iommu_mapping *mapping;
++	struct iommu_group *group;
++	int ret;
++
++	/* This board's MDP5 caller stops its timing engines before this handoff. */
++	if (!of_machine_is_compatible("alcatel,9006w") ||
++	    !of_device_is_compatible(dev->of_node, "qcom,mdp5"))
++		return 0;
++
++	mapping = to_dma_iommu_mapping(dev);
++	if (!mapping)
++		return 0;
++	if (iommu_get_domain_for_dev(dev) != mapping->domain) {
++		dev_err(dev, "ARM DMA mapping is not current; refusing IOMMU handoff\n");
++		return -EBUSY;
++	}
++
++	/* The ARM detach API requires a single-device group and returns void. */
++	group = iommu_group_get(dev);
++	if (!group)
++		return -ENODEV;
++	ret = iommu_group_for_each_dev(group, dev, msm_iommu_group_is_device);
++	iommu_group_put(group);
++	if (ret) {
++		dev_err(dev, "ARM DMA mapping has other group devices; refusing IOMMU handoff\n");
++		return ret;
++	}
++
++	/*
++	 * ARM32 installed an UNMANAGED DMA-API domain before driver probe.
++	 * Drop its device and creation references, and clear its DMA ops,
++	 * before attaching MSM's private domain. Never replace another owner.
++	 */
++	arm_iommu_detach_device(dev);
++	arm_iommu_release_mapping(mapping);
++	dev_info(dev, "released ARM DMA mapping before private IOMMU attach\n");
++#else
++	(void)dev;
++#endif
++	return 0;
++}
++
+ struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
+ {
+ 	struct iommu_domain *domain;
+@@ -428,14 +484,22 @@
+ 
+ 	atomic_set(&iommu->pagetables, 0);
+ 
++	ret = msm_iommu_detach_arm_dma(dev);
++	if (ret)
++		goto fail;
++
+ 	ret = iommu_attach_device(iommu->domain, dev);
+ 	if (ret) {
+-		iommu_domain_free(domain);
+-		kfree(iommu);
+-		return ERR_PTR(ret);
++		dev_err(dev, "private IOMMU domain attach failed: %d\n", ret);
++		goto fail;
+ 	}
+ 
+ 	return &iommu->base;
++
++fail:
++	iommu_domain_free(domain);
++	kfree(iommu);
++	return ERR_PTR(ret);
+ }
+ 
+ struct msm_mmu *msm_iommu_gpu_new(struct device *dev, struct msm_gpu *gpu, unsigned long quirks)
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -194,6 +194,8 @@
+ 		0x1000, 0x100000000 - 0x1000);
+ 	if (IS_ERR(aspace)) {
+ 		dev_err(mdp_dev, "aspace create, error %pe\n", aspace);
++		/* The private domain was already attached by msm_iommu_new(). */
++		mmu->funcs->detach(mmu);
+ 		mmu->funcs->destroy(mmu);
+ 	}
+ 

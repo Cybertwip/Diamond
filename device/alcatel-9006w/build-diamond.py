@@ -38,6 +38,7 @@ GO_ARCHIVES = {
 PACKAGE_FILES = {"dashboard", "dashboard.json", "mixos-target", "driver-config-report.json",
                  "kernel-build-manifest.json", "kernel.config", "diamond-build.json",
                  "kernel-config-report.json", "kernel-dt-report.json",
+                 "emmc-bootlog.json",
                  "rawprogram0.xml", "rawprogram0.xml.json", "mixos-apps.img", "apps-image.json",
                  "apps-build.json", "apps-runtime.conf", "rawprogram-apps.xml", "rawprogram-apps.xml.json",
                  "prog_firehose.mbn", "firmware-version.txt"}
@@ -151,6 +152,7 @@ def linux_build(args, stock):
     kernel_work = (args.kernel_work or args.stage / "kernel-products").expanduser().resolve()
     run([sys.executable, HERE / "mainline/build.py", "--source", source, "--cross-compile", cross,
          "--output-dir", kernel_work, "--stock-boot", stock, "--jobs", str(args.jobs),
+         "--capture", args.capture,
          "--panel", getattr(args, "panel", "preferred")])
     kernel_manifest = kernel_work / "manifest.json"
     if args.kernel_only:
@@ -194,6 +196,8 @@ def linux_build(args, stock):
     exports["kernel.config"] = products["config"]
     exports["kernel-config-report.json"] = products["config_report"]
     exports["kernel-dt-report.json"] = products["dt_report"]
+    if "emmc_bootlog_report" in products:
+        exports["emmc-bootlog.json"] = products["emmc_bootlog_report"]
     check_output_paths([package / name for name in exports],
                        [stock, args.capture, args.busybox, HERE, REPO / "device/j36-ultra/rust"])
     for name, source_file in exports.items():
@@ -203,7 +207,7 @@ def linux_build(args, stock):
     xml = package / "rawprogram0.xml"
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
          "--image", args.output, "--output", xml])
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r16",
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r19",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
               "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
@@ -227,7 +231,7 @@ def export_kernel_products(manifest, package, protected):
     from kernel_products import load_products
     products, report = load_products(manifest)
     files = {}
-    for name in ("kernel", "dt_image", "config", "config_report", "dt_report", "vmlinux"):
+    for name in ("kernel", "dt_image", "config", "config_report", "dt_report", "vmlinux", "emmc_bootlog_report"):
         if name in report:
             files[report[name]["path"]] = products[name]
     for driver in report["compiled_drivers"]:

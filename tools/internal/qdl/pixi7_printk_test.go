@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -309,5 +310,170 @@ func TestPixi7PeekTimeoutCancellationAndUnconfiguredSession(t *testing.T) {
 	cancel()
 	if err := f.ReadPixi7Printk(ctx, func(string, []byte) error { return nil }); !errors.Is(err, context.Canceled) || wire.writes != 0 {
 		t.Fatal("canceled capture started diagnostics")
+	}
+}
+
+func pixi7ProgressFields(t *testing.T, err error) map[string]string {
+	t.Helper()
+	if err == nil {
+		t.Fatal("missing diagnostic failure")
+	}
+	const marker = "[diagnostic progress: "
+	message := err.Error()
+	if strings.Count(message, marker) != 1 {
+		t.Fatalf("missing or repeated progress record: %s", message)
+	}
+	start := strings.Index(message, marker) + len(marker)
+	if !strings.HasSuffix(message, "]") {
+		t.Fatalf("invalid progress record: %s", message)
+	}
+	fields := map[string]string{}
+	for _, token := range strings.Fields(message[start : len(message)-1]) {
+		parts := strings.SplitN(token, "=", 2)
+		if len(parts) != 2 {
+			t.Fatalf("invalid progress field %q", token)
+		}
+		if _, exists := fields[parts[0]]; exists {
+			t.Fatalf("duplicate progress field %s", parts[0])
+		}
+		fields[parts[0]] = parts[1]
+	}
+	return fields
+}
+
+type pixi7CancelAfterReply struct {
+	*transcriptTransport
+	cancel context.CancelFunc
+}
+
+func (t *pixi7CancelAfterReply) Read(ctx context.Context, data []byte) (int, error) {
+	if len(t.pending) == 0 {
+		t.cancel()
+		return 0, ctx.Err()
+	}
+	return t.transcriptTransport.Read(ctx, data)
+}
+
+func TestPixi7FailureProgressDistinguishesIncompleteResponses(t *testing.T) {
+	p, content := pixi7TestProfile(t)
+	r, _ := p.namedRange("fingerprint.bin")
+	header := xmlLog(fmt.Sprintf("Using address 0x%x", r.Address))
+	ack := xmlResponse(`value="ACK"`)
+	complete := pixi7PeekReply(r, content[r.Filename])
+	withoutACK := bytes.TrimSuffix(complete, ack)
+	firstBatch := bytes.TrimSuffix(pixi7PeekReply(r, content[r.Filename][:pixi7PeekBatch]), ack)
+	partialXML := []byte(`<data><log value="0x53`)
+	largePartialXML := append([]byte(`<data><log value="`), bytes.Repeat([]byte{0x1b, '\n', '\r', 0xff}, 100)...)
+	join := func(items ...[]byte) []byte { return bytes.Join(items, nil) }
+	for _, test := range []struct {
+		name                       string
+		reply, pending             []byte
+		echo, cancel               bool
+		decoded, documents, framed int
+	}{
+		{"no-response", nil, nil, false, false, 0, 0, 0},
+		{"echo-only", header, nil, true, false, 0, 1, len(header)},
+		{"one-valid-data-batch", firstBatch, nil, true, false, 51, 2, len(firstBatch)},
+		{"complete-data-without-ACK", withoutACK, nil, true, false, r.Size, 11, len(withoutACK)},
+		{"partial-XML-after-echo", join(header, partialXML), partialXML, true, false, 0, 1, len(header)},
+		{"bounded-hex-for-binary-pending", largePartialXML, largePartialXML, false, false, 0, 0, 0},
+		{"canceled-after-valid-data", firstBatch, nil, true, true, 51, 2, len(firstBatch)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire := &transcriptTransport{readLimit: 13, steps: []transcriptStep{{pixi7PeekXML(r), test.reply}}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var transport Transport = wire
+			if test.cancel {
+				transport = &pixi7CancelAfterReply{wire, cancel}
+			}
+			f := NewFirehose(transport, FirehoseOptions{})
+			// Configure and previous requests must not inflate this request's
+			// reported wire or framed-document counts.
+			f.w.readBytes = 123456
+			f.documents = 37
+			saved := 0
+			err := f.readPixi7Printk(ctx, p, func(string, []byte) error { saved++; return nil })
+			wantErr := context.DeadlineExceeded
+			if test.cancel {
+				wantErr = context.Canceled
+			}
+			if !errors.Is(err, wantErr) || saved != 0 || wire.step != 1 || !bytes.Equal(wire.written, pixi7PeekXML(r)) {
+				t.Fatalf("err=%v saved=%d requests=%d", err, saved, wire.step)
+			}
+			fields := pixi7ProgressFields(t, err)
+			prefix := test.pending
+			if len(prefix) > 64 {
+				prefix = prefix[:64]
+			}
+			want := map[string]string{
+				"address_echo_accepted": strconv.FormatBool(test.echo), "ack_accepted": "false",
+				"decoded_bytes": strconv.Itoa(test.decoded), "requested_bytes": strconv.Itoa(r.Size),
+				"xml_documents": strconv.Itoa(test.documents), "xml_bytes": strconv.Itoa(test.framed),
+				"wire_bytes": strconv.Itoa(len(test.reply)), "pending_bytes": strconv.Itoa(len(test.pending)),
+				"initial_pending_bytes": "0", "pending_prefix_hex": hex.EncodeToString(prefix),
+			}
+			if len(fields) != len(want) {
+				t.Fatalf("unexpected progress fields: %v", fields)
+			}
+			for name, value := range want {
+				if fields[name] != value {
+					t.Fatalf("%s=%q, want %q; error: %v", name, fields[name], value, err)
+				}
+			}
+			if len(fields["pending_prefix_hex"]) > 128 || len(err.Error()) > 1024 ||
+				strings.ContainsAny(err.Error(), "\x1b\r\n") {
+				t.Fatalf("diagnostic failure text is unbounded or unsafe: %q", err)
+			}
+		})
+	}
+}
+
+func TestPixi7FailureProgressIncludesRejectedTrailingDocument(t *testing.T) {
+	p, _ := pixi7TestProfile(t)
+	r, _ := p.namedRange("prb.bin")
+	reply := append(pixi7PeekReply(r, []byte{1, 2, 3, 4}), xmlResponse(`value="ACK"`)...)
+	wire := &transcriptTransport{steps: []transcriptStep{{pixi7PeekXML(r), reply}}}
+	f := NewFirehose(wire, FirehoseOptions{})
+	data, err := f.readPixi7Range(context.Background(), p, "prb.bin")
+	if err == nil || data != nil || wire.step != 1 || !strings.Contains(err.Error(), "extra diagnostic response after ACK") {
+		t.Fatalf("bytes=%x err=%v requests=%d", data, err, wire.step)
+	}
+	fields := pixi7ProgressFields(t, err)
+	for name, want := range map[string]string{
+		"address_echo_accepted": "true", "ack_accepted": "true", "decoded_bytes": "4",
+		"requested_bytes": "4", "xml_documents": "4", "xml_bytes": strconv.Itoa(len(reply)),
+		"wire_bytes": strconv.Itoa(len(reply)), "pending_bytes": "0", "pending_prefix_hex": "",
+		"initial_pending_bytes": "0",
+	} {
+		if fields[name] != want {
+			t.Fatalf("%s=%q, want %q", name, fields[name], want)
+		}
+	}
+}
+
+func TestPixi7FailureProgressSeparatesPrebufferedInput(t *testing.T) {
+	p, _ := pixi7TestProfile(t)
+	r, _ := p.namedRange("prb.bin")
+	header := xmlLog(fmt.Sprintf("Using address 0x%x", r.Address))
+	reply := xmlLog("0x01 0x02 0x03 0x04 ")
+	wire := &transcriptTransport{steps: []transcriptStep{{pixi7PeekXML(r), reply}}}
+	f := NewFirehose(wire, FirehoseOptions{})
+	f.w.pending = append([]byte(nil), header...)
+	f.w.readBytes = 123456
+	data, err := f.readPixi7Range(context.Background(), p, "prb.bin")
+	if !errors.Is(err, context.DeadlineExceeded) || data != nil || wire.step != 1 {
+		t.Fatalf("bytes=%x err=%v requests=%d", data, err, wire.step)
+	}
+	fields := pixi7ProgressFields(t, err)
+	for name, want := range map[string]string{
+		"address_echo_accepted": "true", "ack_accepted": "false", "decoded_bytes": "4",
+		"requested_bytes": "4", "xml_documents": "2", "xml_bytes": strconv.Itoa(len(header) + len(reply)),
+		"wire_bytes": strconv.Itoa(len(reply)), "initial_pending_bytes": strconv.Itoa(len(header)),
+		"pending_bytes": "0", "pending_prefix_hex": "",
+	} {
+		if fields[name] != want {
+			t.Fatalf("%s=%q, want %q", name, fields[name], want)
+		}
 	}
 }

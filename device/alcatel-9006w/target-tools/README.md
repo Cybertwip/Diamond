@@ -26,6 +26,35 @@ resume it, so this read-only inventory uses no framebuffer/evdev ioctls. Its
 sysfs output does **not** establish missing framebuffer color bitfields or
 touch axis ranges; those require a separate explicitly requested hardware probe.
 
+The packaged `mixos-status` alias adds the saved eMMC kernel console after that
+current-status snapshot:
+
+```sh
+mixos-status
+```
+
+It reads `/etc/diamond-bootlog.json`, generated from the validated original GPT,
+and requires one internal MMC partition whose BOOT name, index, start and size
+match. The old stock kernel need not export `PARTUUID`: the helper reads only
+the bounded primary-GPT prefix, verifies its captured hash and GPT checksums,
+then checks the BOOT UUID before opening the partition. Device nodes are opened
+read-only with their major/minor identity checked. The only partition ranges
+read are the legacy boot header and the fixed final 2 MiB console area; header
+and cursor stability are checked again afterward. It does not mount, write,
+erase, reboot, or accept a device path or raw-offset option.
+
+The decoder implements upstream pstore/zone's 12-byte ARM32 console header,
+validates signed lengths and ring cursors, restores wrapped byte order, and
+escapes terminal controls. A saved `DIAMOND_BOOTLOG_ACTIVE` marker is compared
+with the unique `diamond.bootlog_id` in the installed boot header. A recovery
+image without that ID reports the saved marker as unbound to the installed
+image. Even matching IDs do not identify a particular boot attempt. This
+upstream format has no checksum: valid structure cannot exclude torn or stale
+payload bytes, and an absent console does not prove that Linux never ran.
+
+`mixos-status --help` performs no reads. Existing `mixos-target status` and
+`mixos-target edl` behavior is unchanged.
+
 To request a return to EDL, invoke this separate command **on the tablet**:
 
 ```sh

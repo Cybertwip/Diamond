@@ -22,6 +22,8 @@ sys.path.insert(0, str(BOARD))
 from boot_image import kernel_architecture
 from kernel_config import extract_kernel_config
 from kernel_products import validate_mainline_runtime
+from emmc_bootlog import profile_for_capture, validate_profile
+from gpt import load_capture
 
 PANEL_KCONFIG = """\n# Diamond 9006W mainline panel begin
 config DRM_PANEL_DIAMOND_HX8279A
@@ -34,9 +36,22 @@ config DRM_PANEL_DIAMOND_HX8279A
 # Diamond 9006W mainline panel end
 """
 
+BOOTLOG_KCONFIG = """\n# Diamond 9006W persistent console begin
+config DIAMOND_BOOTLOG
+	bool "Alcatel 9006W bounded BOOT-tail console"
+	depends on ARM && ARCH_QCOM && OF && BLOCK && PSTORE=y && PSTORE_CONSOLE
+	select PSTORE_ZONE
+	help
+	  Persist console messages in a capture-bound 2 MiB BOOT tail only when
+	  a unique bootlog ID also matches the installed Android boot header.
+	  Normal process-context eMMC writes only; no panic-write guarantee.
+# Diamond 9006W persistent console end
+"""
+
 DRIVERS = [
     ("MSM8916 CPU PLL", "CONFIG_QCOM_A53PLL", "drivers/clk/qcom/a53-pll.o"),
     ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
+    ("ARM32 display IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
     ("GT967 touchscreen", "CONFIG_TOUCHSCREEN_GOODIX", "drivers/input/touchscreen/goodix.o"),
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
@@ -53,9 +68,12 @@ DRIVERS = [
     ("Qualcomm SoC identity", "CONFIG_QCOM_SOCINFO", "drivers/soc/qcom/socinfo.o"),
     ("9006W explicit EDL restart", "CONFIG_POWER_RESET_MSM_EDL", "drivers/power/reset/msm-poweroff.o"),
     ("Qualcomm secure-monitor EDL call", "CONFIG_QCOM_SCM", "drivers/firmware/qcom/qcom_scm.o"),
+    ("9006W bounded persistent console", "CONFIG_DIAMOND_BOOTLOG", "fs/pstore/diamond-bootlog.o"),
 ]
 
 FEATURES = {
+    "persistent_console": {"symbols": ["CONFIG_PSTORE", "CONFIG_PSTORE_CONSOLE", "CONFIG_PSTORE_ZONE", "CONFIG_DIAMOND_BOOTLOG"],
+                           "note": "Capture-bound BOOT-tail console via upstream pstore/zone; kernel-owned mount and deferred normal-context eMMC writes. Requires a valid matching boot ID, eMMC and worker progress; no panic or earliest-boot guarantee."},
     "kernel_logging": {"symbols": ["CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE"],
                        "note": "Kernel ring buffer and virtual console retained. The unverified physical MSM UART polling console and board UART2 activation are disabled; the configfs USB shell is independent."},
     "cpu_clock_provider": {"symbols": ["CONFIG_QCOM_A53PLL", "CONFIG_QCOM_CLK_APCS_MSM8916", "CONFIG_QCOM_APCS_IPC"],
@@ -171,7 +189,29 @@ def validate_console_dtb(dtb: bytes) -> dict:
             "usb_shell_independent": True, "physical_boot_verified": False}
 
 
-def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_only=False) -> list[dict]:
+def bootlog_header(profile: dict, page_size: int) -> str:
+    profile = validate_profile(profile)
+    if page_size not in (2048, 4096, 8192, 16384):
+        raise ValueError("unsupported captured BOOT page size for persistent console")
+    values = {
+        "PARTNO": profile["partition_number"],
+        "START_SECTOR": profile["partition_start_sector"],
+        "PART_SECTORS": profile["partition_num_sectors"],
+        "DISK_SECTORS": profile["disk_num_sectors"],
+        "TAIL_OFFSET": profile["tail_offset_bytes"],
+        "TAIL_SIZE": profile["tail_size_bytes"],
+        "ZONE_SIGNATURE": profile["zone_signature"],
+        "BOOT_PAGE_SIZE": page_size,
+    }
+    lines = ["/* SPDX-License-Identifier: GPL-2.0-only */",
+             "/* Generated from the validated original capture; no runtime address/path parameters. */",
+             "#ifndef DIAMOND_BOOTLOG_PROFILE_H", "#define DIAMOND_BOOTLOG_PROFILE_H",
+             '#define DIAMOND_BOOTLOG_PARTUUID "' + profile["partition_uuid"] + '"']
+    lines.extend(f"#define DIAMOND_BOOTLOG_{name} {value}ULL" for name, value in values.items())
+    return "\n".join(lines + ["#endif", ""])
+
+
+def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, *, preflight_only=False) -> list[dict]:
     """Update only absent, identical, or previously managed overlay content.
 
     All destinations are checked before any write. Managed Kconfig/Makefile
@@ -207,6 +247,9 @@ def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_o
         "arch/arm64/boot/dts/qcom/msm8916-alcatel-pixi7-captured.dtsi": captured_dtsi.encode(),
         "drivers/gpu/drm/panel/panel-diamond-hx8279a.c": (HERE / "panel-diamond-hx8279a.c").read_bytes(),
         "drivers/gpu/drm/panel/panel-diamond-hx8279a-data.h": header.encode(),
+        "fs/pstore/diamond-bootlog.c": (HERE / "diamond-bootlog.c").read_bytes(),
+        "fs/pstore/diamond-bootlog-validate.h": (HERE / "diamond-bootlog-validate.h").read_bytes(),
+        "fs/pstore/diamond-bootlog-profile.h": bootlog.encode(),
     }
     before = {}
     new_receipt = {}
@@ -223,6 +266,8 @@ def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_o
         "drivers/gpu/drm/panel/Kconfig": PANEL_KCONFIG,
         "drivers/gpu/drm/panel/Makefile": "\n# Diamond 9006W panel\nobj-$(CONFIG_DRM_PANEL_DIAMOND_HX8279A) += panel-diamond-hx8279a.o\n",
         "arch/arm/boot/dts/qcom/Makefile": "\n# Diamond 9006W ARM32 board\ndtb-$(CONFIG_ARCH_QCOM) += qcom-msm8916-alcatel-pixi7.dtb\n",
+        "fs/pstore/Kconfig": BOOTLOG_KCONFIG,
+        "fs/pstore/Makefile": "\n# Diamond 9006W persistent console\nobj-$(CONFIG_DIAMOND_BOOTLOG) += diamond-bootlog.o\n",
     }
     for relative, addition in additions.items():
         old_bytes = read_existing(relative)
@@ -236,7 +281,8 @@ def install_source(source: Path, header: str, captured_dtsi: str, *, preflight_o
             updated = old
         else:
             conflicting = ("CONFIG_DRM_PANEL_DIAMOND_HX8279A" in old or "qcom-msm8916-alcatel-pixi7.dtb" in old
-                           or "config DRM_PANEL_DIAMOND_HX8279A" in old)
+                           or "config DRM_PANEL_DIAMOND_HX8279A" in old
+                           or "CONFIG_DIAMOND_BOOTLOG" in old or "config DIAMOND_BOOTLOG" in old)
             record = previous.get(relative, {})
             if not isinstance(record, dict):
                 raise ValueError(f"invalid managed integration record: {relative}")
@@ -364,19 +410,27 @@ def compile_kernel(args):
     if not target.startswith("arm") or target.startswith("aarch64"):
         raise ValueError("cross compiler must target ARM32")
     stock = stock_path.read_bytes()
+    capture = load_capture(args.capture)
+    if sha(stock) != capture["boot"]["sha256"]:
+        raise ValueError("persistent console capture does not match the selected stock boot")
+    bootlog_profile = profile_for_capture(args.capture)
     header, captured_dtsi, capture_report, metadata, entries = generate(stock, args.panel)
+    generated_bootlog = bootlog_header(bootlog_profile, metadata["page_size"])
     output.mkdir(parents=True, exist_ok=True)
     # An old successful manifest must not survive a failed rebuild.
     (output / "manifest.json").unlink(missing_ok=True)
     # Preflight every overlay before applying even a separate source patch.
-    install_source(source, header, captured_dtsi, preflight_only=True)
-    patch_inputs = (("edl.patch", "EDL"), ("usb-phy-init-seq.patch", "USB PHY initialization"))
+    install_source(source, header, captured_dtsi, generated_bootlog, preflight_only=True)
+    patch_inputs = (("edl.patch", "EDL"), ("usb-phy-init-seq.patch", "USB PHY initialization"),
+                    ("pstore-init-early.patch", "board-gated early pstore filesystem"),
+                    ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"))
     for filename, description in patch_inputs:
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
-    installed = install_source(source, header, captured_dtsi)
+    installed = install_source(source, header, captured_dtsi, generated_bootlog)
     atomic(output / "generated" / "panel-diamond-hx8279a-data.h", header.encode())
     atomic(output / "generated" / "msm8916-alcatel-pixi7-captured.dtsi", captured_dtsi.encode())
+    atomic(output / "generated" / "diamond-bootlog-profile.h", generated_bootlog.encode())
     requested = settings((HERE / "pixi7.config").read_text())
     environment = dict(os.environ, LC_ALL="C", KBUILD_BUILD_USER="diamond", KBUILD_BUILD_HOST="builder",
                        KBUILD_BUILD_VERSION="1", KCONFIG_ALLCONFIG=str(HERE / "pixi7.config"))
@@ -482,6 +536,15 @@ def compile_kernel(args):
                            "console_policy": console_policy, "panel_power_gpio_validation": panel_power})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)
+    bootlog_report = {
+        **bootlog_profile, "enabled": True, "compiled": True,
+        "backend": "diamond_bootlog", "activation_requires": "diamond.bootlog_id",
+        "hardware_verified": False, "panic_safe": False,
+        "initcall": "fs_initcall_sync worker; pstore filesystem at fs_initcall when CONFIG_DIAMOND_BOOTLOG=y",
+        "attach_attempts": 120, "retry_seconds": 1,
+        "early_log_limit": "Only after eMMC and worker scheduling are available; printk console replay cannot recover messages already overwritten in RAM.",
+    }
+    write_json(output / "emmc-bootlog.json", bootlog_report)
     source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()
     tracked_diff = subprocess.check_output(["git", "-C", str(source), "diff", "--binary", "HEAD"])
     report = {
@@ -495,6 +558,8 @@ def compile_kernel(args):
         "modules": {"path": "modules", "files": module_files} if module_files else None,
         "stock_boot_sha256": sha(stock), "compiled_drivers": compiled,
         "kernel_memory": kernel_memory,
+        "emmc_bootlog": bootlog_report,
+        "emmc_bootlog_report": product("emmc-bootlog.json"),
         "toolchain": {"compiler_version": subprocess.check_output([str(compiler), "--version"], text=True).splitlines()[0],
                       "target": target, "gcc_sha256": file_hash(compiler)},
         "hardware_validation": "Build/link/DT checks only; mainline hardware boot, display, input, modem and charging are not verified.",
@@ -509,6 +574,7 @@ def main():
     parser.add_argument("--cross-compile", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--stock-boot", type=Path, required=True)
+    parser.add_argument("--capture", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"), default="preferred")
     args = parser.parse_args()

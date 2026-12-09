@@ -135,7 +135,8 @@ class BootEvidenceTests(unittest.TestCase):
         self.assertEqual(self.list_calls, 5)
         self.assertEqual(before, {path: gpt.file_sha256(path) for path in protected})
         with zipfile.ZipFile(archive) as bundle:
-            self.assertEqual(set(bundle.namelist()), {*evidence.EVIDENCE_FILES, "evidence.json"})
+            self.assertEqual(set(bundle.namelist()), {*evidence.EVIDENCE_FILES, "evidence.json", "emmc-bootlog.json"})
+            self.assertEqual(summary["emmc_bootlog"]["additional_device_reads"], 0)
             self.assertIsNone(bundle.testzip())
             self.assertEqual(bundle.read("boot-current.img"), self.disk[BOOT_START * SECTOR:(BOOT_START + BOOT_COUNT) * SECTOR])
         self.assertFalse((archive.parent / "stock-boot.img").exists())

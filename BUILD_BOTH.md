@@ -1,29 +1,37 @@
-# Build both boards from the single r16 source ZIP
+# Build both boards from the single r19 source ZIP
 
-For the current Alcatel-only black-screen correction, follow
-[ALCATEL_UPDATE.md](ALCATEL_UPDATE.md). It gives four numbered stages using
-your existing capture and Mac setup. J36 does not need a rebuild or flash.
-The complete shared setup and both board targets are documented below.
+## Current update: r19 display IOMMU handoff and startup evidence
 
-This cumulative ZIP contains the complete Diamond checkout with all earlier
+The cumulative archive is `Diamond_Dual_Board_r19.zip`. Follow
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the numbered build, flash,
+EDL collection and BusyBox recovery commands. Normal Alcatel builds are r19.
+
+The uploaded r18 capture now proves that mainline runs `/init`, initializes
+eMMC, persists its console and mounts the apps filesystem. It also records
+DRM/KMS initialization failing with `-16` (`EBUSY`). r19 fixes the ARM32 DMA
+domain ownership handoff for this board's MDP5 display controller. Bounded
+userspace snapshots add USB binding, cable state and dashboard messages to
+the existing persistent console. The kernel/controller probes alone do not
+prove a working USB connection. Physical display and USB operation after r19
+still need a test on the tablet; J36 behavior is unchanged.
+
+For the current Alcatel investigation, follow
+[ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md). It provides the complete numbered
+workflow using the existing capture and Mac setup. J36 is working and does not
+need rebuilding or flashing for this update.
+
+This cumulative ZIP contains the complete Diamond checkout with earlier
 Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
-runner. No earlier update ZIP is needed. It contains no kernel checkout or
-prebuilt replacement kernel. Keep your existing 9006W capture and J36 signing
-key: those are local inputs, not generic firmware supplied by this archive.
+runner. Keep your original 9006W capture and J36 signing key as local inputs.
+The normal pipeline still fetches/builds upstream source; no source-kernel
+snapshot or prebuilt replacement kernel is bundled.
 
-This update targets the Alcatel OneTouch Pixi 7 4G, model 9006W/MSM8916. The user
-confirmed r15 still has a black screen and no tablet USB. Its installed image
-contains the intended r15 changes. r16 preserves the demonstrated stock shallow
-CPU-idle policy with mainline's `cpuidle.off=1` and adds an optional exact-kernel
-retained-log read to the evidence helper. The four-stage Alcatel guide puts that
-read before flashing. The shared source-kernel pipeline, panel, ABI/PLL/PHY/console
-corrections and working BusyBox are retained. Physical boot and the failing
-runtime stage remain unconfirmed.
-
-J36 is reported working and its sources are unchanged. It does not need to be
-rebuilt or reflashed for this Alcatel correction. The full dual-board commands
-below remain available for a new checkout. The flash tool retains `--reboot`,
-indefinite waiting and `--yes`.
+The normal Alcatel kernel now includes a bounded persistent console backend.
+The separate diagnostic target uses the validated stock kernel specifically
+to recover the USB shell and saved eMMC logs. Previous panel, ABI, PLL, PHY,
+console and idle-policy corrections are retained. The r18 capture establishes kernel and init execution, persistent logs and
+apps mounting. Its KMS failure is the current r19 display correction; successful
+display output and USB communication still need hardware validation.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -37,6 +45,7 @@ newest Linux release series.
 | --- | --- | --- |
 | `make j36-ultra` or plain `make` | MediaTek MT6592, ARMv7, J36 board drivers and Mali/Lima runtime | `build/package/arm/j36-ultra/` |
 | `make alcatel-pixi7` | Qualcomm MSM8916, ARM32, Pixi 9006W board drivers and Diamond framebuffer/touch runtime | `build/package/arm/alcatel-pixi7/` |
+| `make alcatel-diagnostic` | Original 9006W ARM32 kernel/QCDT and current BusyBox recovery reader | `build/package/arm/alcatel-pixi7-diagnostic/` |
 | automatic native host tools | One `flash` binary with MediaTek and Qualcomm support | `build/package/tools/` |
 
 The targets share build orchestration and upstream source selection. Each
@@ -100,9 +109,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r16"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r16.zip" -d "$HOME/Projects/diamond-r16"
-cd "$HOME/Projects/diamond-r16/Diamond"
+mkdir -p "$HOME/Projects/diamond-r19"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r19.zip" -d "$HOME/Projects/diamond-r19"
+cd "$HOME/Projects/diamond-r19/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -274,9 +283,11 @@ apps are absent or mismatched. This does not add the J36 browser/media/game
 runtime or a telephony service stack to Alcatel.
 
 `make alcatel-kernel -j16` exports source-built kernel products into reports
-without claiming a flashable full release. The old stock-kernel diagnostic path
-is explicit: `make alcatel-diagnostic`, which writes under
-`build/reports/arm/alcatel-pixi7/diagnostic/`. It is not the normal Diamond target.
+without claiming a flashable full release. The explicit stock-kernel recovery
+target, `make alcatel-diagnostic`, publishes its separate boot-only package under
+`build/package/arm/alcatel-pixi7-diagnostic/` and its reports under
+`build/reports/arm/alcatel-pixi7-diagnostic/`. The normal Diamond package remains
+in `build/package/arm/alcatel-pixi7/`.
 
 ## 6. Check both packages
 
@@ -349,7 +360,7 @@ touch, charging and EDL behavior remain to be validated on the tablet.
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r16 workflow.
+`mvii-flash` flag recipes for the normal r19 workflow.
 
 ## Linux equivalent
 
