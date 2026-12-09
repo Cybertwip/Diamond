@@ -466,6 +466,17 @@ func qrtrServiceListed(data []byte, service uint64) bool {
 	return false
 }
 
+func isMsm8916ModemCompatible(data []byte) bool {
+	// Match one complete DT string, including the upstream PIL suffix. The
+	// same exact compatible identifies modem-start in mixos-firmware.sh.
+	for _, compatible := range strings.Split(string(data), "\x00") {
+		if compatible == "qcom,msm8916-mss-pil" {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *serviceManager) stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -476,7 +487,7 @@ func (m *serviceManager) stop() error {
 	paths, _ := filepath.Glob("/sys/class/remoteproc/remoteproc*/device/of_node/compatible")
 	for _, path := range paths {
 		data, _ := os.ReadFile(path)
-		if !strings.Contains(string(data), "qcom,msm8916-mss\x00") {
+		if !isMsm8916ModemCompatible(data) {
 			continue
 		}
 		// compatible is a file below device/of_node. Walk to remoteprocN,

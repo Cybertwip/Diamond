@@ -53,12 +53,21 @@ layouts use direct channel packing; other formats use small lookup tables.
 Padding, scanout offsets, opaque alpha and all four rotations remain checked.
 
 On first use, follow the five crosshairs and lift your finger after every tap.
-Three taps fit the transform and two further taps verify it before it is saved.
+The cross turns amber while a contact is held and the guide acknowledges the
+press before waiting for release. All five taps are collected before fitting;
+the third tap no longer triggers a premature fit rejection and restart. Each
+well-spread three-point candidate is checked against its two independent
+held-out points before the best valid transform is saved.
 Dragged, multiple-finger, degenerate or inconsistent samples do not complete
 setup. Volume **+** restarts the guide; Volume **-** skips it without overwriting
 an earlier calibration. **Settings → Calibrate touch** opens it again. The
 `--calibrate-touch` launch option forces the guide even with a saved transform.
 The guide never requires an already accurate touch mapping to reach a button.
+The actual `Diamond Pixi7 volume keys` input is accepted for the retry button.
+Per-point press/release and fit rejection diagnostics are recorded in
+`/run/diagnostics/diamond.log`. Changing a transform after every contact has
+released no longer consumes the next new tap; held contacts still require a
+release before they can operate a remapped control.
 
 The saved transform uses normalized controller coordinates before display
 rotation, so the same correction applies to taps and multitouch gamepad
@@ -233,3 +242,13 @@ The related source explains the interface behavior; it is not represented as
 the exact source revision of the user's stock `3.10.49-gae251e7` binary.
 
 SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later.
+
+## Early boot animation (r22.1)
+
+`dashboard --boot-splash` opens the queried framebuffer without changing the
+VT or clearing it before rendering. It starts before apps verification, renders
+the shared animated Diamond, and commits only fully prepared frames. A shared
+flock serializes its writes with dashboard presentation. Dashboard readiness
+is published under the lock after a successful first commit; the spinner
+checks readiness under the lock before every write. The rebuilt kernel supplies
+the preceding Microsoft frame and disables framebuffer console text.

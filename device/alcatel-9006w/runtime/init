@@ -46,6 +46,40 @@ if [ -w /proc/sys/kernel/hotplug ]; then
 fi
 /bin/busybox mdev -s || echo 'Initial device-node scan failed.'
 
+# Optional module list is explicit; the board defconfig supplies its real drivers.
+mixos_root=
+mixos_modules=
+mixos_usb_console=on
+mixos_ui=on
+mixos_rotation=
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        mixos.root=*) mixos_root=${arg#mixos.root=} ;;
+        mixos.modules=*) mixos_modules=${arg#mixos.modules=} ;;
+        mixos.usb_console=*) mixos_usb_console=${arg#mixos.usb_console=} ;;
+        mixos.ui=*) mixos_ui=${arg#mixos.ui=} ;;
+        mixos.rotation=*) mixos_rotation=${arg#mixos.rotation=} ;;
+    esac
+done
+# Start the prepared-frame spinner before app verification and storage setup.
+# It writes no pixels until fb0 is mapped and a complete frame is ready. The
+# dashboard publishes readiness under the same lock after its first commit.
+case "$mixos_ui" in
+    off|0|disabled) ;;
+    *)
+        if [ -z "$mixos_root" ] && [ -x /opt/mixos/bin/dashboard ]; then
+            case "$mixos_rotation" in
+                0|90) mixos_splash_rotation=90 ;;
+                180|270) mixos_splash_rotation=270 ;;
+                *) mixos_splash_rotation=90 ;;
+            esac
+            /opt/mixos/bin/dashboard --boot-splash --rotation "$mixos_splash_rotation" \
+                </dev/null >>/run/diagnostics/boot-splash.log 2>&1 &
+            echo "Diamond boot animator started (PID $!)."
+        fi
+        ;;
+esac
+
 # Observe native physical volume switches before application/data startup.
 # Holding both for two seconds and releasing both requests EDL once. Missing
 # hardware/readiness or a returned reset continues the ordinary boot path.
@@ -73,21 +107,6 @@ if [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ] &&
     echo "Bounded userspace startup snapshots started (PID $!)."
 fi
 
-# Optional module list is explicit; the board defconfig supplies its real drivers.
-mixos_root=
-mixos_modules=
-mixos_usb_console=on
-mixos_ui=on
-mixos_rotation=
-for arg in $(cat /proc/cmdline); do
-    case "$arg" in
-        mixos.root=*) mixos_root=${arg#mixos.root=} ;;
-        mixos.modules=*) mixos_modules=${arg#mixos.modules=} ;;
-        mixos.usb_console=*) mixos_usb_console=${arg#mixos.usb_console=} ;;
-        mixos.ui=*) mixos_ui=${arg#mixos.ui=} ;;
-        mixos.rotation=*) mixos_rotation=${arg#mixos.rotation=} ;;
-    esac
-done
 if [ -n "$mixos_modules" ]; then
     oldifs=$IFS
     IFS=,

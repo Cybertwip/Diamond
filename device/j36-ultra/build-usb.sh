@@ -4,6 +4,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 WORK="$1"
 ARTIFACTS="$2"
+# Reject stale kernel artifacts before the expensive application builds. The
+# complete build selects XZ in the kernel itself, while keeping the fixed
+# BOOTIMG limit and every recovery/UI component in the initial ramdisk.
+if ! grep -qx 'CONFIG_KERNEL_XZ=y' "$ARTIFACTS/kernel.config"; then
+    echo "J36 kernel artifacts use the old compression profile; run make j36-ultra to rebuild with CONFIG_KERNEL_XZ=y." >&2
+    exit 1
+fi
+initial_budget=$(python3 "$ROOT/create_boot_image.py" --kernel "$ARTIFACTS/zImage-j36-ultra" --ramdisk-budget)
+printf 'J36 BOOTIMG: fixed 9437184-byte partition; XZ kernel leaves %s bytes for the ramdisk\n' "$initial_budget"
 export PATH="$HOME/.cargo/bin:$PATH"
 TARGET=armv7-unknown-linux-musleabihf
 if ! command -v cargo >/dev/null || ! command -v rustup >/dev/null; then
@@ -268,7 +277,8 @@ grep -q '^CONFIG_RD_XZ=y$' "$ARTIFACTS/kernel.config"
 ramdisk="$stage/initramfs-j36-ultra.cpio.compressed"
 pack_boot() {
     python3 "$ROOT/create_boot_image.py" --kernel "$stage/release.zImage" \
-        --ramdisk "$ramdisk" --extra-cmdline "$cmdline" --output "$stage/boot.img"
+        --ramdisk "$ramdisk" --extra-cmdline "$cmdline" --output "$stage/boot.img" \
+        --layout-report "$stage/boot-layout.json"
 }
 budget=$(python3 "$ROOT/create_boot_image.py" --kernel "$stage/release.zImage" --ramdisk-budget)
 fit_ramdisk() {
@@ -299,7 +309,7 @@ pack_boot
 # filesystem bytes needed by this release. Legacy mode retains full-size
 # images for a device still using the original signed-update verifier.
 python3 "$ROOT/build-apps-image.py" --source "$stage/usb" --output "$stage/mixos-apps.img"
-files=(boot.img mixos-apps.img apps-image.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
+files=(boot.img boot-layout.json mixos-apps.img apps-image.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
 for file in "${files[@]}"; do
     mv "$stage/$file" "$ARTIFACTS/$file"
 done

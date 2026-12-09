@@ -1,12 +1,14 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
-## Current update: r22 Fixed — dashboard, touch, applications, audio and boot keys
+## Current update: r22.1 Fixed — splash handoff, touch and J36 boot size
 
-The cumulative archive is `Diamond_Dual_Board_r22_Fixed.zip`. Follow
+The cumulative archive is `Diamond_Dual_Board_r22_1_Fixed.zip`. Follow
 [QUICK_START_R22.md](QUICK_START_R22.md) for numbered build and flash commands.
 Read [R22_FIXED.md](R22_FIXED.md) for the changes based on the supplied
-`evidence(9).zip`, including guided touch calibration, reduced framebuffer
-work, Xvfb startup/error reporting and the missing ALSA proc interface.
+`evidence(9).zip` and the subsequent device log: Microsoft-to-Diamond animation
+handoff, calibration press/release and third-point fixes, exact modem device
+discovery, and J36 XZ kernel compression within the existing boot partition.
+The prior framebuffer, Xvfb and ALSA proc fixes are retained.
 The complete r21 runtime remains included. No earlier update ZIP is needed.
 
 r22 adds the held Volume Up + Volume Down shortcut for the Alcatel 9006W EDL
@@ -23,7 +25,7 @@ The separate `./flash BOARD splash` command checks the device-specific layout,
 preserves the full original partition and verifies the new image. Alcatel uses
 a raw dedicated splash partition; J36's earliest source splash is in LK.
 A J36 LK write requires live named PMT evidence, never a guessed scatter offset.
-See [SPLASH_R22.md](SPLASH_R22.md) and [VALIDATION_R22.json](VALIDATION_R22.json).
+See [SPLASH_R22.md](SPLASH_R22.md) and [VALIDATION_R22_1.json](VALIDATION_R22_1.json).
 
 The user confirmed r20 Diamond display and USB shell operation. Expanded r21
 radio/audio/power functions and r22 physical button/splash behavior remain
@@ -34,7 +36,7 @@ retains those runtime details.
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r22_Fixed.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r22_1_Fixed.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
@@ -56,7 +58,8 @@ The source-built normal target remains the shared upstream pipeline.
 
 Read [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the six stages and their
 limits. Storage must initialize and complete a flush; absent records do not
-prove Linux never ran. The r22 J36 changes are limited to the documented boot-key and splash paths.
+prove Linux never ran. The J36 changes also include the checked compression/budget update documented
+in [BOOT_BUDGET.md](device/j36-ultra/BOOT_BUDGET.md).
 
 The unified tool retains indefinite waiting, `--yes`, and explicit `--reboot`
 after successful write/readback verification. The default remains manual boot.

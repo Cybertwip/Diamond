@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
                                 for i in range(0, len(rgb), 3))
             self.assertEqual(output.read_bytes(), expected)
 
-    def test_rust_normal_renderer_matches_master_outside_caption_and_retains_diagnostics(self):
+    def test_rust_firmware_brand_matches_master_and_userspace_spinner_animates(self):
         compiler = shlex.split(os.environ.get("RUSTC", "rustc"))
         if not shutil.which(compiler[0]):
             self.skipTest("Rust compiler unavailable")
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
 fn actual_normal_boot_pixels_match_the_generated_master() {
     let expected = include_bytes!("''' + str(expected) + '''");
     let mut pixels = vec![0x12345678; 640*480+1];
-    boot_splash::render_frame(&mut pixels, 6, false, boot_splash::message(6,false), 0);
+    boot_splash::render_boot_brand(&mut pixels, 6, false, "", boot_splash::message(6,false), 0, boot_splash::Style::DEFAULT);
     for y in 0..480 { for x in 0..640 {
         if (365..408).contains(&y) { continue; }
         let at = (y*640+x)*3;

@@ -208,7 +208,7 @@ fn paint_status(stage: usize, failed: bool) {
     use core::sync::atomic::Ordering::Relaxed;
     let style = boot_splash::Style { zoom: ((SPLASH_ZOOM.load(Relaxed) + 50) / 100) as u32, tint: splash_tint() };
     let frame = unsafe { slice::from_raw_parts_mut(SPLASH_BACK as *mut u32, SPLASH_BYTES / 4) };
-    boot_splash::render_styled(frame, stage, failed, "", boot_splash::message(stage, failed), SPLASH_PHASE.load(Relaxed) as usize, style);
+    boot_splash::render_boot_brand(frame, stage, failed, "", boot_splash::message(stage, failed), SPLASH_PHASE.load(Relaxed) as usize, style);
     unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), FB as *mut u32, frame.len()); }
 }
 
@@ -474,7 +474,7 @@ fn prepare_boot_pmic() -> bool {
 #[cfg(feature = "logo")]
 fn paint_boot_key_prompt(message: &str) {
     let frame = unsafe { slice::from_raw_parts_mut(SPLASH_BACK as *mut u32, SPLASH_BYTES / 4) };
-    boot_splash::render_styled(frame, 1, false, "", message, 0, boot_splash::Style::DEFAULT);
+    boot_splash::render_boot_brand(frame, 1, false, "", message, 0, boot_splash::Style::DEFAULT);
     unsafe {
         core::ptr::copy_nonoverlapping(frame.as_ptr(), FB as *mut u32, frame.len());
         if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {

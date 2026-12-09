@@ -421,18 +421,26 @@ impl Screen {
             self.recover_framebuffer(error);
             return Ok(());
         }
-        let result = match &mut self.mapped {
-            Some(scanout) => scanout.write(0, &self.pixels),
-            None => self.file.write_all_at(&self.pixels, 0),
-        };
-        unsafe { flock(fd, 8); }
+        let result = (|| {
+            // The dashboard may win the first-frame race against the PID1
+            // spinner. It too must retire the old producer only with a ready
+            // frame and the scanout lock held.
+            if !self.dashboard_ready { mixos_j36::framebuffer::release_kernel_splash()?; }
+            match &mut self.mapped {
+                Some(scanout) => scanout.write(0, &self.pixels),
+                None => self.file.write_all_at(&self.pixels, 0),
+            }
+        })();
         let first_frame = result.is_ok() && !self.dashboard_ready;
         if first_frame {
+            // Publish ownership before unlocking, otherwise the spinner can
+            // acquire the lock and paint over this completed dashboard frame.
             self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
             if std::env::var("MIXOS_MEDIA").is_ok_and(|medium| matches!(medium.as_str(), "SD" | "USB" | "eMMC")) {
                 let _ = fs::write("/first-media-dashboard-frame", "1");
             }
         }
+        unsafe { flock(fd, 8); }
         match result {
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) || error.raw_os_error() == Some(16) => Ok(()),
             Err(error) => { self.recover_framebuffer(error); Ok(()) },

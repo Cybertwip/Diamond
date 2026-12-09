@@ -102,12 +102,21 @@ impl Decoder {
     }
 
     fn set_rotation(&mut self, rotation: Rotation) {
+        let held=self.suppress || self.contacts_suppressed || self.dropping || self.needs_resync
+            || self.pointer.is_some() || match self.protocol {
+                Protocol::Slots(_)=>self.slots.iter().any(|contact|contact.active),
+                Protocol::TypeA=>self.current.active || self.frame.iter().any(|contact|contact.active),
+                Protocol::Single=>self.button,
+            };
         self.rotation = rotation;
         self.pointer = None;
         self.pointer_id = None;
-        self.suppress = true;
+        // A held finger must release under the new transform. When all fingers
+        // have already released (the normal end of calibration), consuming the
+        // next new tap would make the corrected touchscreen seem unresponsive.
+        self.suppress = held;
         self.contacts.clear();
-        self.contacts_suppressed = true;
+        self.contacts_suppressed = held;
         self.contact_frames.clear();
     }
 
@@ -327,7 +336,7 @@ fn test_bit(bytes: &[u8], code: usize) -> bool {
 fn is_key_device(name: &str) -> bool {
     // The vendor PON device is qpnp_pon. Mainline's PM8916 power-key
     // driver exposes Power and RESIN (volume-down) as separate inputs.
-    matches!(name, "gpio-keys" | "qpnp_pon" | "pm8941_pwrkey" | "pm8941_resin")
+    matches!(name, "gpio-keys" | "Diamond Pixi7 volume keys" | "qpnp_pon" | "pm8941_pwrkey" | "pm8941_resin")
         || name.to_ascii_lowercase().contains("keyboard")
 }
 
@@ -520,7 +529,7 @@ mod tests {
     fn vendor_and_mainline_pmic_inputs_are_keys_without_accepting_other_inputs() {
         // These are the input names emitted by qpnp-power-on and the
         // upstream pm8941-pwrkey driver, not platform-device names.
-        for name in ["qpnp_pon", "pm8941_pwrkey", "pm8941_resin", "gpio-keys", "USB Keyboard"] {
+        for name in ["qpnp_pon", "pm8941_pwrkey", "pm8941_resin", "gpio-keys", "Diamond Pixi7 volume keys", "USB Keyboard"] {
             assert!(is_key_device(name), "key input was skipped: {name}");
         }
         for name in ["Goodix Capacitive TouchScreen", "pm8941-pwrkey", "Qualcomm modem", ""] {
@@ -571,6 +580,77 @@ mod tests {
         event(&mut d, EV_ABS, ABS_MT_POSITION_X, 620);
         // No repeated Y event: input core still has the same slot Y value.
         assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(599, 1023)));
+    }
+    #[test]
+    fn calibration_change_after_release_does_not_swallow_the_next_tap() {
+        let mut d=decoder(Protocol::Slots(1));
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,1);
+        event(&mut d,EV_ABS,ABS_MT_POSITION_X,20);event(&mut d,EV_ABS,ABS_MT_POSITION_Y,1014);
+        assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(0,1023)));
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);
+        assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Up(0,1023)));
+        d.set_calibration(Calibration::parse("v1,-1,0,1,0,1,0").unwrap());
+        assert!(!d.suppress);assert!(!d.contacts_suppressed);
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,2);
+        assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(599,1023)));
+        assert_eq!(d.contacts,vec![ContactPoint{id:2,x:599,y:1023}]);
+    }
+    #[test]
+    fn mapping_change_during_an_unsynchronized_contact_still_requires_release() {
+        let mut d=decoder(Protocol::Slots(1));
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,1);
+        event(&mut d,EV_ABS,ABS_MT_POSITION_X,20);event(&mut d,EV_ABS,ABS_MT_POSITION_Y,1014);
+        // A contact already collected before SYN_REPORT must not cross the
+        // transform change as a fresh touch on the new calibration/control.
+        d.set_rotation(Rotation::R90);
+        assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),None);
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);event(&mut d,EV_SYN,SYN_REPORT,0);
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,2);
+        assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(1023,599)));
+    }
+    #[test]
+    fn five_calibration_taps_accept_third_and_sparse_axes_through_real_event_layouts() {
+        use super::super::calibration::Guide;
+        for word_bytes in [4,8] {for rotation in [Rotation::R90,Rotation::R270] {
+            for swapped in [false,true] {for flip_x in [false,true] {for flip_y in [false,true] {
+                let mut decoder=Decoder::new(Protocol::Slots(10),Axis{minimum:0,maximum:599},
+                    Axis{minimum:0,maximum:1023},600,1024,rotation).unwrap();
+                let mut guide=Guide::new(1024,600,rotation);
+                let mut previous: Option<(i32,i32)>=None;
+                let mut result=None;
+                for step in 0..5 {
+                    let target=guide.target();
+                    let (x,y)=rotation.to_physical(target.0 as usize,target.1 as usize,600,1024);
+                    let(mut x,mut y)=(x as f64/599.,y as f64/1023.);
+                    if flip_x{x=1.-x;}if flip_y{y=1.-y;}if swapped{std::mem::swap(&mut x,&mut y);}
+                    let (x,y)=((x*599.).round() as i32,(y*1023.).round() as i32);
+                    let mut raw=vec![(EV_ABS,ABS_MT_TRACKING_ID,40+step as i32)];
+                    // Linux input core omits unchanged per-slot axes. In the
+                    // unrotated controller mapping, tap two only changes Y;
+                    // tap three only changes X, including across tracking IDs.
+                    if previous.is_none_or(|point|point.0!=x){raw.push((EV_ABS,ABS_MT_POSITION_X,x));}
+                    if previous.is_none_or(|point|point.1!=y){raw.push((EV_ABS,ABS_MT_POSITION_Y,y));}
+                    raw.extend([(EV_KEY,BTN_TOUCH,1),(EV_SYN,SYN_REPORT,0),
+                        (EV_ABS,ABS_MT_TRACKING_ID,-1),(EV_KEY,BTN_TOUCH,0),(EV_SYN,SYN_REPORT,0)]);
+                    let mut bytes=Vec::new();
+                    for (kind,code,value) in raw {
+                        bytes.resize(bytes.len()+word_bytes*2,0);
+                        bytes.extend_from_slice(&kind.to_ne_bytes());bytes.extend_from_slice(&code.to_ne_bytes());
+                        bytes.extend_from_slice(&value.to_ne_bytes());
+                    }
+                    let (events,resync)=decoder.batch(&bytes,word_bytes);assert!(!resync);
+                    assert_eq!(events.len(),2,"every complete tap must have down and up events");
+                    for event in events {if let Event::Touch(touch)=event{result=guide.touch(touch);}}
+                    if step<4 {assert_eq!(guide.step(),step+1,"cross {} did not advance",step+1);}
+                    previous=Some((x,y));
+                }
+                let calibration=result.expect("all five taps must validate");
+                let(mut x,mut y)=(0.28,0.72);
+                if flip_x{x=1.-x;}if flip_y{y=1.-y;}if swapped{std::mem::swap(&mut x,&mut y);}
+                let corrected=calibration.apply(x,y);
+                assert!((corrected.0-0.28).abs()<0.004 && (corrected.1-0.72).abs()<0.004);
+            }}}
+        }}
     }
     #[test]
     fn contact_identity_switch_without_release_frame_cancels_gesture() {

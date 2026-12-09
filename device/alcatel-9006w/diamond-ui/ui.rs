@@ -10,6 +10,7 @@ mod touch_controls;
 mod orientation;
 mod calibration;
 mod frame_clock;
+mod boot_animation;
 
 use super::{blend, fit_text, home_scene, icon, menu_card, text_width, Icon, Screen};
 use fbdev::{Framebuffer, Rotation};
@@ -39,13 +40,14 @@ struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
     preview_page: Page, preview_select: usize,
     calibrate_touch:bool,
+    boot_splash:bool,
 }
 
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600,
-        rotation: None, preview_page: Page::Home, preview_select: 0,calibrate_touch:false };
+        rotation: None, preview_page: Page::Home, preview_select: 0,calibrate_touch:false,boot_splash:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
@@ -54,6 +56,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             if args.len() != 1 { return Err(invalid("--help must be used alone")); }
             println!("Diamond dashboard — Alcatel 9006W\n\n\
                 dashboard [--rotation 90|270] [--calibrate-touch]\n\
+                dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                           [--preview-page home|settings|device|edl|power|calibration] [--preview-select 0..6]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
@@ -62,6 +65,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             return Ok(None);
         }
         if option=="--calibrate-touch" {value.calibrate_touch=true;at+=1;continue;}
+        if option=="--boot-splash" {value.boot_splash=true;at+=1;continue;}
         at += 1;
         let argument = args.get(at).ok_or_else(|| invalid("missing option value"))?;
         if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"){preview_arguments=true;}
@@ -91,6 +95,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         return Err(invalid("preview settings require --render-preview"));
     }
     if value.preview.is_some()&&value.calibrate_touch{return Err(invalid("--calibrate-touch is for the live dashboard; use --preview-page calibration for a preview"));}
+    if value.boot_splash&&(value.preview.is_some()||value.calibrate_touch){return Err(invalid("--boot-splash cannot be combined with preview or calibration"));}
     Ok(Some(value))
 }
 
@@ -656,9 +661,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delt
                 let message=fit_text(guide.message,1,w-40);
                 screen.text_case((w-text_width(message,1))/2,TITLE_HEIGHT+10,message,1,0xc6d6d0);
                 screen.text_case((w-text_width("Volume +: start again    Volume -: skip",1))/2,h-24,"Volume +: start again    Volume -: skip",1,0xabbcb5);
+                let color=if guide.contact_received(){0xffd074}else{0x7cffe0};
                 screen.rounded(x-22,y-22,45,45,22,0x25534a);
-                screen.rect(x-28,y-2,57,5,0x7cffe0);
-                screen.rect(x-2,y-28,5,57,0x7cffe0);
+                screen.rect(x-28,y-2,57,5,color);
+                screen.rect(x-2,y-28,5,57,color);
                 screen.rounded(x-4,y-4,9,9,4,0xffffff);
             }
         },
@@ -931,6 +937,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
 }
 
 fn run_live(options: Options) -> io::Result<()> {
+    let display_lock=boot_animation::DisplayLock::open()?;
     let mut app=App::new(false,Rotation::R90);load_preferences(&mut app);
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
     let mut framebuffer=Framebuffer::open(app.rotation)?;
@@ -1006,11 +1013,12 @@ fn run_live(options: Options) -> io::Result<()> {
         if frame_clock.due(now,animated) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
+            let _display_guard=display_lock.acquire()?;
             framebuffer.present(&screen.pixels)?;
             frame_clock.presented(now);
             if !ready{
                 eprintln!("Diamond: first framebuffer commit completed; dashboard UI running");
-                let _=fs::write("/run/mixos-ui-ready","fbdev-commit-completed\n");ready=true;
+                fs::write(boot_animation::READY,"fbdev-commit-completed\n")?;ready=true;
             }
         }
         // Input and application lifecycle checks continue while a static page
@@ -1022,7 +1030,8 @@ fn run_live(options: Options) -> io::Result<()> {
 pub fn run() -> io::Result<()> {
     let args=std::env::args().skip(1).collect::<Vec<_>>();
     let Some(options)=options(&args)? else {return Ok(());};
-    if let Some(path)=options.preview.clone() {preview(options,&path)} else {run_live(options)}
+    if options.boot_splash {boot_animation::run(options.rotation.unwrap_or(Rotation::R90))}
+    else if let Some(path)=options.preview.clone() {preview(options,&path)} else {run_live(options)}
 }
 
 #[cfg(test)]

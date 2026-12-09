@@ -43,6 +43,32 @@ impl Calibration {
         Self::checked([a,b,c,d,e,f])
     }
 
+    fn measured(raw: &[(f64,f64)], target: &[(f64,f64)]) -> Option<Self> {
+        if raw.len()!=5 || target.len()!=5 { return None; }
+        // Collect every cross before deciding that the mapping is invalid.
+        // In particular, the third release must never silently send the user
+        // back to cross one. Try each well-spread triple and independently
+        // validate its two held-out points; no guessed orientation is applied.
+        let mut best: Option<(f64,Self)>=None;
+        for a in 0..3 {for b in a+1..4 {for c in b+1..5 {
+            let Some(candidate)=Self::fit(&[raw[a],raw[b],raw[c]],&[target[a],target[b],target[c]]) else {continue;};
+            let mut maximum: f64=0.;
+            let mut total=0.;
+            for (point,expected) in raw.iter().zip(target) {
+                let [a,b,c,d,e,f]=candidate.coefficients;
+                // Validate the unbounded transform. Clipping a bad sample to
+                // an edge must not disguise a failed independent check.
+                let error=(a*point.0+b*point.1+c-expected.0)
+                    .hypot(d*point.0+e*point.1+f-expected.1);
+                maximum=maximum.max(error);total+=error*error;
+            }
+            if maximum<=0.045 && best.is_none_or(|(score,_)|total<score) {
+                best=Some((total,candidate));
+            }
+        }}}
+        best.map(|(_,candidate)|candidate)
+    }
+
     pub fn encode(self) -> String {
         let [a,b,c,d,e,f]=self.coefficients;
         format!("v1,{a:.8},{b:.8},{c:.8},{d:.8},{e:.8},{f:.8}")
@@ -63,7 +89,6 @@ pub struct Guide {
     raw: Vec<(f64,f64)>,
     physical: (usize,usize),
     rotation: Rotation,
-    candidate: Option<Calibration>,
     pressed: Option<(f64,f64)>,
     dragged: bool,
     pub message: &'static str,
@@ -76,17 +101,18 @@ impl Guide {
         let top=78+(h-78)/8;let bottom=h-(h-78)/8-1;
         Self { targets:[(left,top),(right,top),(right,bottom),(left,bottom),(w/2,(top+bottom)/2)],
             raw:Vec::with_capacity(5),physical:rotation.logical_size(width,height),rotation,
-            candidate:None,pressed:None,dragged:false,message:"Touch the cross, then lift your finger." }
+            pressed:None,dragged:false,message:"Touch the cross, then lift your finger." }
     }
     pub fn step(&self) -> usize { self.raw.len().min(4) }
     pub fn target(&self) -> (i32,i32) { self.targets[self.step()] }
+    pub fn contact_received(&self) -> bool { self.pressed.is_some() }
     fn physical_point(&self, point:(i32,i32)) -> (f64,f64) {
         let (w,h)=self.physical;
         let (x,y)=self.rotation.to_physical(point.0.max(0) as usize,point.1.max(0) as usize,w,h);
         (x as f64/(w-1) as f64,y as f64/(h-1) as f64)
     }
     pub fn restart(&mut self) {
-        self.raw.clear();self.pressed=None;self.dragged=false;self.candidate=None;
+        self.raw.clear();self.pressed=None;self.dragged=false;
         self.message="Touch the cross, then lift your finger.";
     }
     fn retry(&mut self) {
@@ -94,8 +120,18 @@ impl Guide {
     }
     pub fn touch(&mut self, touch:Touch) -> Option<Calibration> {
         match touch {
-            Touch::Cancel=>{self.pressed=None;self.dragged=false;},
-            Touch::Down(x,y)=>{self.pressed=Some(self.physical_point((x,y)));self.dragged=false;},
+            Touch::Cancel=>{
+                if self.pressed.is_some() {
+                    eprintln!("Diamond touch calibration: tap={}/5 canceled; release all fingers and repeat this cross",self.step()+1);
+                    self.message="Touch interrupted. Lift all fingers, then tap this cross again.";
+                }
+                self.pressed=None;self.dragged=false;
+            },
+            Touch::Down(x,y)=>{
+                self.pressed=Some(self.physical_point((x,y)));self.dragged=false;
+                eprintln!("Diamond touch calibration: tap={}/5 down raw={:?}; waiting for release",self.step()+1,self.pressed.unwrap());
+                self.message="Touch received. Lift your finger to accept this cross.";
+            },
             Touch::Move(x,y)=>if let Some(start)=self.pressed {
                 let point=self.physical_point((x,y));
                 self.dragged|=(point.0-start.0).hypot(point.1-start.1)>0.06;
@@ -104,21 +140,21 @@ impl Guide {
                 let Some(start)=self.pressed.take() else{return None;};
                 let end=self.physical_point((x,y));
                 if self.dragged||(start.0-end.0).hypot(start.1-end.1)>0.06 {
+                    eprintln!("Diamond touch calibration: tap={}/5 rejected drag; start={start:?} end={end:?}",self.step()+1);
                     self.message="Use one short tap on the cross, without dragging.";return None;
                 }
                 let point=((start.0+end.0)/2.,(start.1+end.1)/2.);
-                if let Some(candidate)=self.candidate {
-                    let mapped=candidate.apply(point.0,point.1);
-                    let expected=self.physical_point(self.target());
-                    if (mapped.0-expected.0).hypot(mapped.1-expected.1)>0.045 {self.retry();return None;}
-                }
+                eprintln!("Diamond touch calibration: tap={}/5 received raw={point:?} target={:?}",self.step()+1,self.physical_point(self.target()));
                 self.raw.push(point);
-                if self.raw.len()==3 {
-                    let targets:Vec<_>=self.targets[..3].iter().map(|&p|self.physical_point(p)).collect();
-                    self.candidate=Calibration::fit(&self.raw,&targets);
-                    if self.candidate.is_none(){self.retry();}
+                if self.raw.len()==5 {
+                    let targets:Vec<_>=self.targets.iter().map(|&p|self.physical_point(p)).collect();
+                    if let Some(candidate)=Calibration::measured(&self.raw,&targets) {
+                        eprintln!("Diamond touch calibration: all five samples validated; {}",candidate.encode());
+                        return Some(candidate);
+                    }
+                    eprintln!("Diamond touch calibration: five-point fit rejected; samples={:?}; targets={targets:?}; retrying all crosses",self.raw);
+                    self.retry();return None;
                 }
-                if self.raw.len()==5 {return self.candidate;}
                 if !self.raw.is_empty(){self.message="Good. Touch the next cross, then lift your finger.";}
             },
         }
@@ -156,15 +192,44 @@ mod tests {
     #[test]
     fn invalid_or_missed_crosses_never_persist_a_transform() {
         let mut guide=Guide::new(1024,600,Rotation::R90);
-        for _ in 0..3 {guide.touch(Touch::Down(500,300));assert_eq!(guide.touch(Touch::Up(500,300)),None);}
+        for step in 0..5 {
+            guide.touch(Touch::Down(500,300));assert_eq!(guide.touch(Touch::Up(500,300)),None);
+            assert_eq!(guide.step(),if step<4 {step+1}else{0});
+        }
         assert_eq!(guide.step(),0);
         for target in guide.targets[..3].to_vec(){guide.touch(Touch::Down(target.0,target.1));guide.touch(Touch::Up(target.0,target.1));}
         assert_eq!(guide.step(),3);
         guide.touch(Touch::Down(500,300));assert_eq!(guide.touch(Touch::Up(500,300)),None);
+        assert_eq!(guide.step(),4);
+        let last=guide.target();guide.touch(Touch::Down(last.0,last.1));assert_eq!(guide.touch(Touch::Up(last.0,last.1)),None);
         assert_eq!(guide.step(),0);
         for bad in ["v1,NaN,0,0,0,1,0","v1,0,0,0,0,0,0","v1,1,0,8,0,1,0","v1,1,0,0,0,1,0,9","v2,1,0,0,0,1,0"] {
             assert!(Calibration::parse(bad).is_none());
         }
+    }
+    #[test]
+    fn every_cross_waits_for_release_and_shows_contact_acknowledgement() {
+        let mut guide=Guide::new(1024,600,Rotation::R90);
+        for step in 0..5 {
+            let point=guide.target();
+            assert!(!guide.contact_received());
+            assert_eq!(guide.touch(Touch::Down(point.0,point.1)),None);
+            assert!(guide.contact_received());assert!(guide.message.contains("Lift"));
+            for _ in 0..4 {assert_eq!(guide.touch(Touch::Move(point.0,point.1)),None);assert_eq!(guide.step(),step);}
+            let result=guide.touch(Touch::Up(point.0,point.1));
+            assert!(!guide.contact_received());
+            if step<4 {assert_eq!(result,None);assert_eq!(guide.step(),step+1);}else{assert!(result.is_some());}
+        }
+    }
+    #[test]
+    fn fit_checks_every_sample_and_cannot_hide_bad_values_by_clipping() {
+        let targets=[(0.1,0.1),(0.9,0.1),(0.9,0.9),(0.1,0.9),(0.5,0.5)];
+        assert_eq!(Calibration::measured(&targets,&targets),Some(Calibration::default()));
+        for index in 0..5 {
+            let mut raw=targets;raw[index]=(0.03,0.05);
+            assert_eq!(Calibration::measured(&raw,&targets),None,"bad point {index}");
+        }
+        assert_eq!(Calibration::measured(&targets[..3],&targets[..3]),None);
     }
     #[test]
     fn dragging_multitouch_or_a_release_without_a_new_press_does_not_advance() {

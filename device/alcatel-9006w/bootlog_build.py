@@ -73,7 +73,9 @@ def command_line(value: str, *, automatic: bool, compiled_logger: bool) -> tuple
     trace_id = uuid.uuid4().hex
     replaced = {"diamond.bootlog_id", "initcall_debug", "printk.time", "ignore_loglevel", "log_buf_len"}
     kernel = [token for token in kernel if key(token) not in replaced]
-    kernel += ["initcall_debug", "printk.time=1", "ignore_loglevel", "log_buf_len=1M",
+    # Keep normal kernel evidence without tracing every initcall. The board
+    # profile disables fbcon, so persistent logging never paints the panel.
+    kernel += ["printk.time=1", "log_buf_len=1M",
                "diamond.bootlog_id=" + trace_id]
     return " ".join(kernel + init), trace_id
 

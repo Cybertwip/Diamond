@@ -123,5 +123,66 @@ class FirmwareView(unittest.TestCase):
                 self.assertIn("NV format bounds", result.stderr)
 
 
+class RemoteprocDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.devices = self.root / "remoteproc"
+        self.devices.mkdir()
+        shim = self.root / "busybox"
+        shim.write_text('#!/bin/sh\nexec "$@"\n')
+        shim.chmod(0o755)
+        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        source = source.split('\ncase "${1:-start}" in', 1)[0]
+        source = source.replace("/sys/class/remoteproc", str(self.devices))
+        source += f'\nBB={shlex.quote(str(shim))}\nremoteproc_path "$1"\n'
+        self.script = self.root / "discovery-test.sh"
+        self.script.write_text(source)
+
+    def device(self, index, compatible):
+        path = self.devices / f"remoteproc{index}"
+        (path / "device/of_node").mkdir(parents=True)
+        (path / "name").write_text("fixture remote processor\n")
+        (path / "device/of_node/compatible").write_bytes(compatible)
+        return path
+
+    def execute(self, family="modem"):
+        return subprocess.run(["sh", str(self.script), family], capture_output=True, text=True, timeout=10)
+
+    def test_exact_modem_pil_compatible_and_wifi_are_discovered_separately(self):
+        modem = self.device(0, b"qcom,msm8916-mss-pil\0")
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        for family, expected in (("modem", modem), ("wifi", wifi)):
+            result = self.execute(family)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(expected))
+
+    def test_old_missing_suffix_and_partial_names_do_not_match(self):
+        self.device(0, b"qcom,msm8916-mss\0")
+        self.device(1, b"other-qcom,msm8916-mss-pil\0")
+        self.device(2, b"qcom,msm8916-mss-pil-extra\0")
+        self.assertNotEqual(self.execute().returncode, 0)
+
+    def test_ambiguous_modem_devices_are_rejected(self):
+        self.device(0, b"qcom,msm8916-mss-pil\0")
+        self.device(1, b"qcom,msm8916-mss-pil\0")
+        result = self.execute()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ambiguous modem", result.stderr)
+
+    @unittest.skipUnless(os.environ.get("ALCATEL_TEST_MAINLINE_DTB"), "set ALCATEL_TEST_MAINLINE_DTB for actual compiled DT")
+    def test_actual_compiled_board_modem_is_discovered(self):
+        sys.path.insert(0, str(BOARD / "mainline"))
+        from captured import parse_fdt
+        nodes = parse_fdt(Path(os.environ["ALCATEL_TEST_MAINLINE_DTB"]).read_bytes())
+        compatible = nodes["/soc@0/remoteproc@4080000"]["compatible"]
+        self.assertIn(b"qcom,msm8916-mss-pil", compatible.split(b"\0"))
+        expected = self.device(0, compatible)
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(expected))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ import tempfile
 from captured import generate, parse_fdt, qcdt_image, sha, validate_panel_power_dtb
 from hardware import validate_hardware_dtb
 from boot_keys import validate_boot_recovery_dtb
+from splash_asset import header as splash_header
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
@@ -73,9 +74,22 @@ config POWER_RESET_DIAMOND_PM8916
 # Diamond 9006W verified PM8916 shutdown end
 """
 
+SPLASH_KCONFIG = """\n# Diamond 9006W initial display frame begin
+config DRM_DIAMOND_PIXI7_SPLASH
+	bool "Alcatel 9006W Microsoft to Diamond display handoff"
+	depends on OF && DRM_MSM=y && DRM_FBDEV_EMULATION && !FRAMEBUFFER_CONSOLE
+	select ZLIB_INFLATE
+	help
+	  Prepare the captured-size Microsoft artwork before the first fbdev
+	  modeset. Userspace starts the Diamond spinner and takes over that
+	  framebuffer. No background kernel painter runs after initialization.
+# Diamond 9006W initial display frame end
+"""
+
 DRIVERS = [
     ("MSM8916 CPU PLL", "CONFIG_QCOM_A53PLL", "drivers/clk/qcom/a53-pll.o"),
     ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
+    ("9006W Microsoft initial display frame", "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "drivers/gpu/drm/msm/diamond-pixi7-splash.o"),
     ("ARM32 display IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
     ("Framebuffer userspace character driver", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fb_chrdev.o"),
     ("Framebuffer device-node registration", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fbsysfs.o"),
@@ -124,8 +138,10 @@ FBDEV_LINK_PROOFS = {
 FEATURES = {
     "persistent_console": {"symbols": ["CONFIG_PSTORE", "CONFIG_PSTORE_CONSOLE", "CONFIG_PSTORE_ZONE", "CONFIG_DIAMOND_BOOTLOG"],
                            "note": "Capture-bound BOOT-tail console via upstream pstore/zone; kernel-owned mount and deferred normal-context eMMC writes. Requires a valid matching boot ID, eMMC and worker progress; no panic or earliest-boot guarantee."},
-    "kernel_logging": {"symbols": ["CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE"],
-                       "note": "Kernel ring buffer and virtual console retained. The unverified physical MSM UART polling console and board UART2 activation are disabled; the configfs USB shell is independent."},
+    "kernel_logging": {"symbols": ["CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE"],
+                       "note": "Kernel ring buffer, persistent logger and virtual-console ABI retained. Framebuffer text console and unverified UART polling are disabled; the configfs USB shell is independent."},
+    "initial_display": {"symbols": ["CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "CONFIG_ZLIB_INFLATE"],
+                        "note": "Same native Microsoft artwork prepared before initial DRM scanout. No repaint worker; userspace owns the later Diamond spinner. Physical handoff timing needs a device test."},
     "cpu_clock_provider": {"symbols": ["CONFIG_QCOM_A53PLL", "CONFIG_QCOM_CLK_APCS_MSM8916", "CONFIG_QCOM_APCS_IPC"],
                            "note": "The enabled A53 PLL supplies the APCS clock. Its omission can defer APCS mailbox/RPM supplier probing; compiling it does not establish hardware boot success."},
     "userspace_abi": {"symbols": ["CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"],
@@ -322,6 +338,7 @@ def validate_console_dtb(dtb: bytes) -> dict:
     return {"chosen_retained": True, "stdout_path": None, "serial0_alias": None,
             "uart2_node": path, "uart2_status": "disabled",
             "kernel_console": "tty0", "printk_ring_retained": True,
+            "framebuffer_console": False, "initial_frame": "Microsoft",
             "usb_shell_independent": True, "physical_boot_verified": False}
 
 
@@ -390,6 +407,10 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "drivers/power/reset/pm8916-diamond-poweroff.c": (HERE / "pm8916-diamond-poweroff.c").read_bytes(),
         "drivers/power/reset/pm8916-poweroff-sequence.h": (HERE / "pm8916-poweroff-sequence.h").read_bytes(),
         "drivers/firmware/qcom/msm8916-edl-policy.h": (HERE / "msm8916-edl-policy.h").read_bytes(),
+        "drivers/gpu/drm/msm/diamond-pixi7-splash.c": (HERE / "diamond-pixi7-splash.c").read_bytes(),
+        "drivers/gpu/drm/msm/diamond-pixi7-splash.h": (HERE / "diamond-pixi7-splash.h").read_bytes(),
+        "drivers/gpu/drm/msm/diamond-pixi7-splash-pixels.h": (HERE / "diamond-pixi7-splash-pixels.h").read_bytes(),
+        "drivers/gpu/drm/msm/diamond-pixi7-splash-data.h": splash_header().encode(),
     }
     before = {}
     new_receipt = {}
@@ -404,6 +425,8 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         new_receipt[relative] = {"sha256": sha(payload), "kind": "overlay"}
     additions = {
         "drivers/gpu/drm/panel/Kconfig": PANEL_KCONFIG,
+        "drivers/gpu/drm/msm/Kconfig": SPLASH_KCONFIG,
+        "drivers/gpu/drm/msm/Makefile": "\n# Diamond 9006W initial display frame\nmsm-$(CONFIG_DRM_DIAMOND_PIXI7_SPLASH) += diamond-pixi7-splash.o\n",
         "drivers/gpu/drm/panel/Makefile": "\n# Diamond 9006W panel\nobj-$(CONFIG_DRM_PANEL_DIAMOND_HX8279A) += panel-diamond-hx8279a.o\n",
         "arch/arm/boot/dts/qcom/Makefile": "\n# Diamond 9006W ARM32 board\ndtb-$(CONFIG_ARCH_QCOM) += qcom-msm8916-alcatel-pixi7.dtb\n",
         "fs/pstore/Kconfig": BOOTLOG_KCONFIG,
@@ -607,7 +630,8 @@ def compile_kernel(args):
                     ("usb-phy-init-seq.patch", "USB PHY initialization"),
                     ("vadc-vbat-processed.patch", "calibrated PM8916 battery voltage"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
-                    ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"))
+                    ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"),
+                    ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"))
     for filename, description in patch_inputs:
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]

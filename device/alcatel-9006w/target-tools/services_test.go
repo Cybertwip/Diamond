@@ -79,6 +79,29 @@ func TestRemoteprocMustConfirmStoppedBeforeRemovingStorage(t *testing.T) {
 	}
 }
 
+func TestModemDiscoveryUsesTheActualMainlinePILCompatible(t *testing.T) {
+	for _, data := range []string{"qcom,msm8916-mss-pil\x00", "board-specific-modem\x00qcom,msm8916-mss-pil\x00"} {
+		if !isMsm8916ModemCompatible([]byte(data)) {
+			t.Fatalf("actual MSM8916 PIL modem not identified: %q", data)
+		}
+	}
+	for _, data := range []string{"", "qcom,msm8916-mss\x00", "qcom,pronto-v2-pil\x00qcom,pronto\x00",
+		"qcom,msm8916-mss-pil-extra\x00", "other-qcom,msm8916-mss-pil\x00"} {
+		if isMsm8916ModemCompatible([]byte(data)) {
+			t.Fatalf("unrelated remote processor identified as MSM8916 modem: %q", data)
+		}
+	}
+	if path := os.Getenv("ALCATEL_TEST_MODEM_COMPATIBLE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !isMsm8916ModemCompatible(data) {
+			t.Fatalf("actual compiled DT compatible not recognized: %q", data)
+		}
+	}
+}
+
 func TestServiceTerminationMustAwaitEveryOwnedChild(t *testing.T) {
 	a, b := make(chan struct{}), make(chan struct{})
 	close(a)

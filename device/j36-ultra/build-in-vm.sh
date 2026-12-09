@@ -57,13 +57,13 @@ JOBS="${J36_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 mkdir -p "$WORK" "$ARTIFACTS"
 
-required_tools=(git python3 make gcc bc bison flex dtc fdtget readelf rsync gzip
+required_tools=(git python3 make gcc bc bison flex dtc fdtget readelf rsync gzip xz
                 arm-linux-gnueabihf-gcc arm-linux-gnueabihf-ld arm-linux-gnueabihf-objcopy)
 dependency_packages=(bc bison build-essential ccache device-tree-compiler flex
-                     gcc-arm-linux-gnueabihf git gzip libelf-dev libssl-dev python3 rsync)
+                     gcc-arm-linux-gnueabihf git gzip xz-utils libelf-dev libssl-dev python3 rsync)
 if [[ "${1:-}" != --kernel-only ]]; then
-    required_tools+=(arm-linux-gnueabihf-g++ modinfo mke2fs e2fsck resize2fs mkfs.fat zstd cmake cpio xz lz4)
-    dependency_packages+=(g++-arm-linux-gnueabihf kmod e2fsprogs dosfstools zstd cmake cpio xz-utils lz4)
+    required_tools+=(arm-linux-gnueabihf-g++ modinfo mke2fs e2fsck resize2fs mkfs.fat zstd cmake cpio lz4)
+    dependency_packages+=(g++-arm-linux-gnueabihf kmod e2fsprogs dosfstools zstd cmake cpio lz4)
 fi
 missing_tools=()
 for tool in "${required_tools[@]}"; do
@@ -277,6 +277,22 @@ done
 config_v SERIAL_8250_NR_UARTS 4
 config_v SERIAL_8250_RUNTIME_UARTS 4
 config_s LOCALVERSION "-j36"
+
+# BOOTIMG is a fixed 9 MiB partition shared by the kernel and the initramfs.
+# multi_v7_defconfig otherwise keeps KERNEL_GZIP, leaving only 1,316,352 bytes
+# for the reported r22 ramdisk (whose smallest attempt was 1,505,220 bytes).
+# ARM zImage contains its own decoder: LK still loads the same ARM zImage and
+# does not need XZ support. Keep all recovery/UI payloads and recover space in
+# the kernel instead of increasing the partition bound or dropping modules.
+for symbol in KERNEL_GZIP KERNEL_BZIP2 KERNEL_LZMA KERNEL_LZO KERNEL_LZ4 \
+              KERNEL_ZSTD KERNEL_UNCOMPRESSED; do
+    config_n "$symbol"
+done
+config_y KERNEL_XZ
+# The ramdisk packer still chooses the fastest supported codec that fits.
+for symbol in RD_GZIP RD_LZ4 RD_XZ RD_ZSTD XZ_DEC_ARM; do
+    config_y "$symbol"
+done
 
 # CRC32 is `default y' and would very probably be on anyway.  It is asked for
 # explicitly because j36_mt6592_wifi's firmware download puts a CRC-32 in every
@@ -1128,6 +1144,7 @@ make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
 #
 # DEVMEM is what mfgpower reaches the SPM through.
 for required in MACH_MT6592 ARM_APPENDED_DTB ARM_ATAG_DTB_COMPAT \
+                KERNEL_XZ RD_GZIP RD_LZ4 RD_XZ RD_ZSTD XZ_DEC_ARM \
                 FB_SIMPLE SERIAL_8250_MT6577 BLK_DEV_INITRD MODULES \
                 MMC MMC_BLOCK MMC_MTK REGULATOR_FIXED_VOLTAGE \
                 EXT2_FS EXT4_FS BTRFS_FS EXFAT_FS VFAT_FS \

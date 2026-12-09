@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 BOARDS = ("j36-ultra", "alcatel-pixi7")
 DEFAULT_MAX_JOBS = 8
 J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kernel.config")
-J36_RELEASE_FILES = ("boot.img", "mixos-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
+J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "mixos-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
                      "debug-hello", "firmware-version.txt")
 VM_ROOT = "/home/ubuntu/diamond-work"
 VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v3"
@@ -414,7 +414,7 @@ def j36_package(args, artifacts, destination):
     verify_j36_artifacts(artifacts)
     run([sys.executable, REPO / "device/j36-ultra/build-update.py", destination, artifacts,
          args.stage / "release-lk/mixos-lk.img", REPO / "tools/boot/MVIIFlash.bin"], cwd=REPO)
-    for name in (*J36_KERNEL_FILES, "initramfs-j36-ultra.cpio.compressed"):
+    for name in (*J36_KERNEL_FILES, "boot-layout.json", "initramfs-j36-ultra.cpio.compressed"):
         shutil.copy2(artifacts / name, destination / name)
     tools = destination / "tools"
     tools.mkdir()

@@ -1,0 +1,48 @@
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -93,6 +93,8 @@
+ };
+ 
+ struct msm_drm_private {
++	/* One complete initial frame; never a periodic framebuffer writer. */
++	bool diamond_splash_prepared;
+ 
+ 	struct drm_device *dev;
+ 
+--- a/drivers/gpu/drm/msm/msm_fbdev.c
++++ b/drivers/gpu/drm/msm/msm_fbdev.c
+@@ -16,6 +16,7 @@
+ #include "msm_drv.h"
+ #include "msm_gem.h"
+ #include "msm_kms.h"
++#include "diamond-pixi7-splash.h"
+ 
+ static bool fbdev = true;
+ MODULE_PARM_DESC(fbdev, "Enable fbdev compat layer");
+@@ -122,6 +123,9 @@
+ 	fbi->fix.smem_start = paddr;
+ 	fbi->fix.smem_len = bo->size;
+ 
++	/* Paint before register_framebuffer exposes this buffer to userspace. */
++	priv->diamond_splash_prepared = diamond_pixi7_splash_prepare(fbi);
++
+ 	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
+ 	DBG("allocated %dx%d fb", fb->width, fb->height);
+ 
+@@ -200,6 +204,16 @@
+ 	if (ret)
+ 		goto err_drm_fb_helper_fini;
+ 
++	/* With fbcon disabled no text console may initiate the first modeset.
++	 * Commit only after the complete branded frame has been prepared.
++	 * There is no timer or later kernel repaint to race the dashboard.
++	 */
++	if (((struct msm_drm_private *)dev->dev_private)->diamond_splash_prepared) {
++		ret = drm_fb_helper_restore_fbdev_mode_unlocked(fb_helper, false);
++		if (ret)
++			drm_warn(dev, "Microsoft initial scanout failed: %d\n", ret);
++	}
++
+ 	return 0;
+ 
+ err_drm_fb_helper_fini:

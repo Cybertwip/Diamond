@@ -11,6 +11,17 @@ extern "C" {
     fn munmap(addr: *mut c_void, len: usize) -> i32;
 }
 
+/// Stop the kernel's static Microsoft producer only after the caller has a
+/// complete replacement frame and owns the framebuffer lock. A kernel without
+/// this optional producer needs no handoff; a rejected handoff must not be
+/// followed by competing userspace writes.
+pub fn release_kernel_splash() -> io::Result<()> {
+    match std::fs::write("/sys/kernel/mixos_splash/handoff", "1") {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub struct Scanout {
     address: *mut u8,
     len: usize,

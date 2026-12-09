@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 // Shared, allocation-free XRGB8888 splash for LK and Linux.
 use super::font::glyph;
-// The 128 KiB display diagnostic retains its procedural calibration artwork.
-// Normal LK and Linux use the same supplied Microsoft master, decoded exactly.
+// LK holds the Microsoft master while Linux prepares the first spinner frame.
+// Keep this separate from the live Diamond renderer used by PID1/dashboard.
 #[cfg(not(all(target_os = "none", feature = "display-test")))]
 #[path = "../../../common/splash/j36_microsoft.rs"]
 mod microsoft;
@@ -226,20 +226,29 @@ pub fn render_titled(pixels: &mut [u32], stage: usize, failed: bool, title: &str
     render_styled(pixels, stage, failed, title, caption, phase, Style::DEFAULT);
 }
 
-pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &str, caption: &str, phase: usize, style: Style) {
+/// Static firmware screen. Only the LK producer calls this entry point; normal
+/// userspace deliberately uses render_styled(), which animates the Diamond.
+pub fn render_boot_brand(pixels: &mut [u32], stage: usize, failed: bool, title: &str, caption: &str, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
     #[cfg(not(all(target_os = "none", feature = "display-test")))]
     let branded = !failed && microsoft::draw(pixels);
     #[cfg(all(target_os = "none", feature = "display-test"))]
     let branded = false;
     if !branded {
-        for (y, row) in pixels[..WIDTH * HEIGHT].chunks_exact_mut(WIDTH).enumerate() {
-            row.fill(background(y));
-        }
-        diamond(pixels, stage, phase, style);
-    } else {
-        for y in 365..408 { pixels[y*WIDTH..(y+1)*WIDTH].fill(0xff000000); }
+        render_styled(pixels, stage, failed, title, caption, phase, style);
+        return;
     }
+    for y in 365..408 { pixels[y*WIDTH..(y+1)*WIDTH].fill(0xff000000); }
+    centered_text(pixels, caption, 365, 2, 0xfff1f2f4);
+    draw_progress(pixels, stage);
+}
+
+pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &str, caption: &str, phase: usize, style: Style) {
+    if pixels.len() < WIDTH * HEIGHT { return; }
+    for (y, row) in pixels[..WIDTH * HEIGHT].chunks_exact_mut(WIDTH).enumerate() {
+        row.fill(background(y));
+    }
+    diamond(pixels, stage, phase, style);
     centered_text(pixels, caption, 365, 2, if failed { 0xffef9191 } else { 0xfff1f2f4 });
     if !failed { draw_progress(pixels, stage); }
 }
@@ -274,16 +283,10 @@ pub fn animate(pixels: &mut [u32], stage: usize, phase: usize) {
 
 pub fn animate_styled(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
-    #[cfg(all(target_os = "none", feature = "display-test"))]
-    {
-        for y in ANIMATION_TOP..ANIMATION_BOTTOM {
-            pixels[y * WIDTH + ANIMATION_LEFT..y * WIDTH + ANIMATION_RIGHT].fill(background(y));
-        }
-        diamond(pixels, stage, phase, style);
+    for y in ANIMATION_TOP..ANIMATION_BOTTOM {
+        pixels[y * WIDTH + ANIMATION_LEFT..y * WIDTH + ANIMATION_RIGHT].fill(background(y));
     }
-    // Keep the established timer/input/handoff API alive while normal boot
-    // branding is static. Caption/progress updates use their separate path.
-    let _ = (pixels, stage, phase, style);
+    diamond(pixels, stage, phase, style);
 }
 
 #[cfg(test)]
@@ -298,18 +301,20 @@ mod tests {
         assert_eq!(spin_phase(3_141_593), 0);
     }
     #[test]
-    fn static_branding_is_unchanged_by_animation_callbacks() {
+    fn live_spinner_partial_frames_equal_complete_frames() {
         let mut partial = std::vec![0; WIDTH * HEIGHT];
         let mut full = partial.clone();
         render_titled(&mut partial, 8, false, "STARTING UP", "INITIALIZING DEVICES", 0);
+        let first = partial.clone();
         for phase in (0..1024).step_by(17) {
             animate(&mut partial, 8, phase);
             render_titled(&mut full, 8, false, "STARTING UP", "INITIALIZING DEVICES", phase);
             assert_eq!(partial, full, "phase {phase}");
         }
+        assert_ne!(partial, first, "normal userspace must advance the spinner");
     }
     #[test]
-    fn static_branding_preserves_pixels_across_legacy_style_inputs() {
+    fn live_spinner_partial_frames_preserve_caption_across_style_inputs() {
         let mut partial = std::vec![0; WIDTH * HEIGHT];
         let mut full = partial.clone();
         render_titled(&mut partial, 7, false, "", "STARTING KERNEL", 0);
@@ -333,7 +338,7 @@ mod tests {
         assert_ne!(first, pixels);
         let first = pixels.clone();
         render_frame(&mut pixels, 8, false, message(8, false), 48);
-        assert_eq!(first, pixels, "normal branding is static across animation phases");
+        assert_ne!(first, pixels, "normal userspace animates across phases");
         assert_eq!(pixels[WIDTH * HEIGHT], 0);
         render_frame(&mut pixels, 4, true, message(4, true), 48);
         assert_ne!(first, pixels, "failure has its established diagnostic frame");
@@ -347,10 +352,25 @@ mod tests {
     fn caption_update_keeps_the_master_pixels_and_progress() {
         let mut partial = std::vec![0; WIDTH * HEIGHT];
         let mut full = partial.clone();
-        render_frame(&mut partial, 1, false, message(1, false), 0);
+        render_boot_brand(&mut partial, 1, false, "", message(1, false), 0, Style::DEFAULT);
         update_boot_caption(&mut partial, 6);
-        render_frame(&mut full, 6, false, message(6, false), 0);
+        render_boot_brand(&mut full, 6, false, "", message(6, false), 0, Style::DEFAULT);
         assert_eq!(partial, full);
         update_boot_caption(&mut [], 6);
+    }
+    #[test]
+    fn firmware_brand_is_static_until_explicit_spinner_render() {
+        let mut pixels = std::vec![0; WIDTH * HEIGHT];
+        render_boot_brand(&mut pixels, 6, false, "", "STARTING KERNEL", 0, Style::DEFAULT);
+        let brand = pixels.clone();
+        for phase in (0..1024).step_by(63) {
+            render_boot_brand(&mut pixels, 6, false, "", "STARTING KERNEL", phase, Style::DEFAULT);
+            assert_eq!(pixels, brand);
+        }
+        render_frame(&mut pixels, 6, false, "STARTING KERNEL", 0);
+        assert_ne!(pixels, brand, "the ready userspace frame replaces the brand");
+        let first = pixels.clone();
+        animate(&mut pixels, 6, 256);
+        assert_ne!(pixels, first, "the replacement is a live spinner");
     }
 }

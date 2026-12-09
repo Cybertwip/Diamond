@@ -178,7 +178,7 @@ remoteproc_path() {
     family=$1; result=
     for path in /sys/class/remoteproc/remoteproc*; do
         [ -r "$path/name" ] && [ -r "$path/device/of_node/compatible" ] || continue
-        case "$family" in wifi) compatible=qcom,pronto-v2-pil;; modem) compatible=qcom,msm8916-mss;; esac
+        case "$family" in wifi) compatible=qcom,pronto-v2-pil;; modem) compatible=qcom,msm8916-mss-pil;; esac
         $BB tr '\000' '\n' < "$path/device/of_node/compatible" | $BB grep -qx "$compatible" || continue
         [ -z "$result" ] || fail "ambiguous $family remote processor"
         result=$path

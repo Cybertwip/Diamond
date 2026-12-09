@@ -62,6 +62,22 @@ landscape side of the OEM display has not yet been observed with this artwork;
 the report records it as unverified rather than inferring it from Linux's
 separate orientation code.
 
+## Alcatel kernel and userspace handoff (r22.1)
+
+The rebuilt kernel disables `CONFIG_FRAMEBUFFER_CONSOLE` while retaining
+printk, the persistent logger, and the independent USB shell. Its board-gated
+MSM fbdev path fills the first native scanout with the identical Microsoft
+asset before framebuffer registration and the initial modeset. The measured
+2,432-byte stride is respected; padding is untouched. No OEM framebuffer
+address is mapped and no background kernel painter runs.
+
+The early `dashboard --boot-splash` process starts before apps verification.
+It prepares a complete Diamond frame before presenting it. The main dashboard
+publishes `/run/mixos-ui-ready` under the shared display lock after its first
+successful commit. The spinner checks the marker under that same lock, so it
+cannot overwrite the completed dashboard. The physical panel-reset interval
+between OEM and DRM still requires hardware observation.
+
 ## J36: source LK and Linux handoff
 
 The normal J36 boot path renders through
@@ -70,8 +86,12 @@ The normal J36 boot path renders through
 so replacing that JPEG alone would not change normal boot.
 
 The 640×480 Microsoft artwork is encoded without color quantization into a
-bounded palette/row stream, reused by the source LK, kernel/decompressor and
-userspace splash. Status/error captions, progress indication, charging view
+bounded palette/row stream, reused by the source LK and kernel/decompressor.
+The r22.1 userspace renderer is a live Diamond spinner, with an explicit separate
+LK branding entry point. PID1 prepares the complete first frame and native
+pixel conversion before releasing the kernel splash. Readiness publication
+and frame presentation use the same lock through dashboard handoff.
+Status/error captions, progress indication, charging view
 and boot-key prompts remain functional. The bitmap changes no panel timing,
 scanout address or PMIC setting.
 

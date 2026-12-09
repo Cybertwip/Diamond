@@ -285,6 +285,16 @@ pub struct Framebuffer {
 
 impl Framebuffer {
     pub fn open(rotation: Rotation) -> io::Result<Self> {
+        Self::open_inner(rotation, true)
+    }
+
+    pub fn open_for_splash(rotation: Rotation) -> io::Result<Self> {
+        // The kernel already owns a complete Microsoft frame. Do not change
+        // VT mode or unblank anything before our first spinner frame is ready.
+        Self::open_inner(rotation, false)
+    }
+
+    fn open_inner(rotation: Rotation, take_console: bool) -> io::Result<Self> {
         let mut opened = None;
         for path in ["/dev/fb0", "/dev/graphics/fb0"] {
             match OpenOptions::new().read(true).write(true).open(path) {
@@ -314,7 +324,9 @@ impl Framebuffer {
         let mut framebuffer = Self { file, mapped, console: None, layout, var, path,
             id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation,
             previous:Vec::new(),previous_rotation:None };
-        framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
+        if take_console {
+            framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
+        }
         // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
         // the current scanout; upstream MSM's fbdev helper performs a DRM
         // modeset commit for FBIOPAN_DISPLAY.

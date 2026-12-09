@@ -1,4 +1,4 @@
-# Diamond r22 Fixed: one cumulative source ZIP
+# Diamond r22.1 Fixed: one cumulative source ZIP
 
 This archive contains the complete updated sources for **Alcatel OneTouch
 Pixi 7 4G / 9006W** and **J36 Ultra**. It includes r21's applications, touch
@@ -11,9 +11,9 @@ No earlier update ZIP needs to be applied.
 In Mac Terminal:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r22-fixed"
-ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_Fixed.zip" "$HOME/Projects/diamond-r22-fixed"
-cd "$HOME/Projects/diamond-r22-fixed/Diamond"
+mkdir -p "$HOME/Projects/diamond-r22-1-fixed"
+ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_1_Fixed.zip" "$HOME/Projects/diamond-r22-1-fixed"
+cd "$HOME/Projects/diamond-r22-1-fixed/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
 ```

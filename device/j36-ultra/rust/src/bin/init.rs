@@ -2206,6 +2206,7 @@ struct SplashFramebuffer {
     fb: fs::File, var: [u32; 40], stride: usize, pixels: Vec<u32>, frame: Vec<u8>,
     mapped: Option<mixos_j36::framebuffer::Scanout>,
     previous: Option<(usize, String, String, usize)>,
+    kernel_handed_off: bool,
 }
 impl SplashFramebuffer {
 fn open() -> io::Result<Self> {
@@ -2229,7 +2230,7 @@ fn open() -> io::Result<Self> {
     let mapped = if var[5] == 0 {
         mixos_j36::framebuffer::Scanout::map(&fb, frame_len, fix[5] as usize)
     } else { None };
-    Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None })
+    Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None, kernel_handed_off: false })
 }
 fn draw_title(&mut self, stage: usize, title: &str, caption: &str, phase: usize, style: boot_splash::Style) -> io::Result<()> {
     let language = mixos_j36::localization::current();
@@ -2244,6 +2245,9 @@ fn draw_title(&mut self, stage: usize, title: &str, caption: &str, phase: usize,
     self.present(animated)
 }
 fn present(&mut self, animated: bool) -> io::Result<()> {
+    self.present_with_handoff(animated, mixos_j36::framebuffer::release_kernel_splash)
+}
+fn present_with_handoff(&mut self, animated: bool, claim: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let var = &self.var;
     let (width, height, stride) = (var[0] as usize, var[1] as usize, self.stride);
     let bytes = (var[6] / 8) as usize;
@@ -2251,6 +2255,13 @@ fn present(&mut self, animated: bool) -> io::Result<()> {
     if width == boot_splash::WIDTH && height == boot_splash::HEIGHT && bytes == 4 &&
        var[4] == 0 && stride == width * 4 && var[8..10] == [16,8] && var[11..13] == [8,8] && var[14..16] == [0,8] {
         let data = unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), self.pixels.len()*4) };
+        // A full first Diamond frame exists in RAM and the caller holds flock.
+        // Opening/mapping/rendering failures have left the Microsoft scanout
+        // and its kernel producer untouched up to this point.
+        if !self.kernel_handed_off {
+            claim()?;
+            self.kernel_handed_off = true;
+        }
         if let Some(mapped) = &mut self.mapped {
             // Present completed rows only. A static background is never erased
             // in scanout while the next diamond is being rasterized.
@@ -2302,11 +2313,19 @@ fn present(&mut self, animated: bool) -> io::Result<()> {
             }
             destination.copy_from_slice(&packed.to_le_bytes()[..bytes]);
         }
-        if let Some(mapped) = &mut self.mapped {
-            mapped.write(offset, row)?;
-        }
     }
-    if self.mapped.is_none() {
+    // Convert the whole replacement in RAM before retiring the old producer.
+    // Never expose an erased background while conversion is still in flight.
+    if !self.kernel_handed_off {
+        claim()?;
+        self.kernel_handed_off = true;
+    }
+    if let Some(mapped) = &mut self.mapped {
+        for y in top..bottom {
+            let offset = y * stride + (var[4] as usize + left) * bytes;
+            mapped.write(offset, &frame[offset..offset+(right-left)*bytes])?;
+        }
+    } else {
         let start = top * stride;
         let end = bottom * stride;
         self.fb.write_all_at(&frame[start..end], offset + start as u64)?;
@@ -2316,15 +2335,109 @@ fn present(&mut self, animated: bool) -> io::Result<()> {
 
 }
 
+#[cfg(test)]
+mod splash_handoff_tests {
+    use super::*;
+    use std::os::unix::fs::FileExt;
+
+    fn fixture(bits: u32) -> (SplashFramebuffer, std::path::PathBuf) {
+        static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("diamond-splash-{}-{serial}", std::process::id()));
+        let mut var = [0; 40];
+        var[0] = 640; var[1] = 480; var[6] = bits;
+        if bits == 32 {
+            var[8..10].copy_from_slice(&[16, 8]);
+            var[11..13].copy_from_slice(&[8, 8]);
+            var[14..16].copy_from_slice(&[0, 8]);
+        } else {
+            var[8..10].copy_from_slice(&[11, 5]);
+            var[11..13].copy_from_slice(&[5, 6]);
+            var[14..16].copy_from_slice(&[0, 5]);
+        }
+        let stride = 640 * (bits as usize / 8);
+        let length = stride * 480;
+        fs::write(&path, vec![0x5a; length]).unwrap();
+        let fb = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        (SplashFramebuffer { fb, var, stride, pixels: vec![0; 640*480], frame: vec![0; length],
+            mapped: None, previous: None, kernel_handed_off: false }, path)
+    }
+
+    #[test]
+    fn rejected_handoff_preserves_firmware_pixels_and_can_retry() {
+        let (mut framebuffer, path) = fixture(32);
+        boot_splash::render_frame(&mut framebuffer.pixels, 7, false, "INITIALIZING DEVICES", 0);
+        let before = fs::read(&path).unwrap();
+        let error = framebuffer.present_with_handoff(false, || {
+            assert_eq!(fs::read(&path).unwrap(), before);
+            Err(io::ErrorKind::PermissionDenied.into())
+        }).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!framebuffer.kernel_handed_off);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        framebuffer.present_with_handoff(false, || Ok(())).unwrap();
+        assert!(framebuffer.kernel_handed_off);
+        assert_ne!(fs::read(&path).unwrap(), before);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn native_first_frame_claims_before_write_and_later_frames_do_not_reclaim() {
+        let (mut framebuffer, path) = fixture(32);
+        boot_splash::render_frame(&mut framebuffer.pixels, 7, false, "INITIALIZING DEVICES", 0);
+        framebuffer.present_with_handoff(false, || {
+            assert!(fs::read(&path).unwrap().iter().all(|byte| *byte == 0x5a));
+            Ok(())
+        }).unwrap();
+        let first = fs::read(&path).unwrap();
+        let expected: Vec<u8> = framebuffer.pixels.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
+        assert_eq!(first, expected);
+        boot_splash::animate(&mut framebuffer.pixels, 7, 256);
+        framebuffer.present_with_handoff(true, || panic!("already owned")).unwrap();
+        let second = fs::read(&path).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(&first[..80*640*4], &second[..80*640*4]);
+        assert_eq!(&first[360*640*4..], &second[360*640*4..]);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn converted_first_frame_is_complete_when_firmware_is_released() {
+        let (mut framebuffer, path) = fixture(16);
+        framebuffer.pixels.fill(0xffff0000);
+        framebuffer.present_with_handoff(false, || {
+            assert!(fs::read(&path).unwrap().iter().all(|byte| *byte == 0x5a));
+            Ok(())
+        }).unwrap();
+        assert!(fs::read(&path).unwrap().chunks_exact(2).all(|pixel| pixel == [0x00, 0xf8]));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn mapped_commit_keeps_firmware_until_claim_succeeds() {
+        let (mut framebuffer, path) = fixture(32);
+        let length = framebuffer.frame.len();
+        framebuffer.mapped = mixos_j36::framebuffer::Scanout::map(&framebuffer.fb, length, length);
+        assert!(framebuffer.mapped.is_some());
+        framebuffer.pixels.fill(0xff00ff00);
+        framebuffer.present_with_handoff(false, || {
+            let mut first = [0; 4];
+            fs::File::open(&path).unwrap().read_exact_at(&mut first, 0).unwrap();
+            assert_eq!(first, [0x5a; 4]);
+            Ok(())
+        }).unwrap();
+        assert!(fs::read(&path).unwrap().chunks_exact(4).all(|pixel| pixel == [0, 255, 0, 255]));
+        fs::remove_file(path).unwrap();
+    }
+}
+
 const BOOT_SPLASH_STYLE: boot_splash::Style = boot_splash::Style { zoom: 85, ..boot_splash::Style::DEFAULT };
 
-fn take_kernel_splash() -> Option<(boot_splash::Style, usize)> {
+fn kernel_splash_state() -> Option<(boot_splash::Style, usize)> {
     let path = Path::new("/sys/kernel/mixos_splash");
     if !path.exists() { return None; }
-    if let Err(error) = fs::write(path.join("handoff"), "1") {
-        eprintln!("MixOS: kernel splash handoff: {error}");
-        return None;
-    }
+    // Observe style without stopping the producer. The worker releases it only
+    // after preparing its first complete framebuffer replacement.
     let state = fs::read_to_string(path.join("style")).ok()?;
     let (zoom, tint) = state.trim().split_once(' ')?;
     let zoom = zoom.parse::<u32>().ok()?.clamp(45, 100);
@@ -2862,7 +2975,7 @@ fn main() {
     if let Some(language) = mixos_j36::localization::boot_language() {
         mixos_j36::localization::set(language);
     }
-    let mut splash = Some(Splash::boot(take_kernel_splash().unwrap_or((BOOT_SPLASH_STYLE, 0))));
+    let mut splash = Some(Splash::boot(kernel_splash_state().unwrap_or((BOOT_SPLASH_STYLE, 0))));
     // Preserve PMIC as the first hardware probe. The framebuffer worker only
     // accesses the existing scanout and runs concurrently with module loading.
     eprintln!("MixOS: initializing power");
