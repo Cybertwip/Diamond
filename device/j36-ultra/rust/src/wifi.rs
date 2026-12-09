@@ -592,19 +592,9 @@ impl Status {
     pub fn update_wifi(&mut self, wifi: &Wifi) {
         self.signal = wifi.state.signal; self.connected = wifi.state.connected;
     }
-    pub fn draw(&self, s: &mut super::Screen) {
-        let w = s.width as i32;
-        let level = self.signal.map(|r| if r >= -55 {4} else if r >= -67 {3} else if r >= -78 {2} else {1}).unwrap_or(0);
-        for i in 0..4 { s.rect(24+i*5,20-i*3,3,3+i*3,if i<level {0x71e6ba} else {0x55566f}); }
-        let clock = super::localization::translate(&self.clock);
-        let battery = super::localization::translate(&self.battery);
-        let connection = super::localization::translate(if self.connected {"WI-FI"} else {"OFFLINE"});
-        let scale = if super::text_width(clock, 2) + super::text_width(connection, 2) + super::text_width(battery, 2) + 96 <= w { 2 } else { 1 };
-        let battery_x = w - 24 - super::text_width(battery, scale);
-        let center = (w / 2 - super::text_width(clock, scale) / 2).max(56);
-        let y = 16 - 7 * scale / 2;
-        s.text_case(48,y,super::fit_text(connection,scale,center-56),scale,0xa3a4c8);
-        s.text_case(center,y,super::fit_text(clock,scale,battery_x-center-8),scale,0xf0efff);
-        s.text_case(battery_x,y,battery,scale,0x71e6ba);
+    pub fn draw(&self,s:&mut super::Screen) {
+        super::shared_dashboard::status_bar(s,super::shared_dashboard::StatusBar{
+            clock:&self.clock,battery:&self.battery,connected:self.connected,signal:self.signal,cellular:None,
+        });
     }
 }

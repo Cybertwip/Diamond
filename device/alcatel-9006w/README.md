@@ -403,9 +403,14 @@ New Wi-Fi, modem, audio and PMIC integrations need a tablet test. WCNSS uses
 only firmware/calibration found on this same tablet's protected OEM partitions.
 The Phone app performs real call/SMS/SIM operations only when ModemManager
 exposes the relevant capability; a two-way modem voice-audio route is not yet
-configured. The PMIC monitor reports measured voltage, presence, charging
-state and battery-ID resistance. Battery percentage and new charging limits
-are not guessed. See [TELEPHONY.md](TELEPHONY.md) for this distinction.
+configured. The PMIC driver reports measured voltage, temperature, presence,
+charging state and battery-ID resistance. The r22.2 charging policy uses the
+captured TCP032B2 cell limits only with matching live ID, valid sensors,
+host USB budget and verified hardware protections. Unknown conditions keep
+charging disabled; no battery percentage or measured USB input current is
+invented. Dedicated chargers without a USB gadget budget and deep-cell
+recovery are not covered. See [mainline/README.md](mainline/README.md) for
+the charging policy and [TELEPHONY.md](TELEPHONY.md) for the modem/audio scope.
 
 Use the matching package and the numbered commands in
 [BUILD_BOTH.md](../../BUILD_BOTH.md). Keep the original stock backups and the

@@ -39,6 +39,7 @@
 #define XVFB_LOG "/run/diagnostics/xvfb.log"
 #define INPUT_LOG "/run/diagnostics/app-input.log"
 #define BUS_LOG "/run/diagnostics/app-session-bus.log"
+#define SESSION_BUS_ADDRESS "unix:path=/tmp/session-bus"
 
 static volatile sig_atomic_t stop_requested;
 static pid_t outer_pid;
@@ -52,6 +53,7 @@ static void control_poll(void);
 static char display_name[16] = ":0";
 static char failure[256];
 static bool session_owned;
+static bool bus_started;
 
 static void fail_message(const char *format, ...) {
     va_list arguments;
@@ -106,11 +108,12 @@ static void save_failure(bool had_display, bool had_input) {
     if (fd < 0) return;
     struct stat st;
     if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || major(st.st_rdev) != 1 || minor(st.st_rdev) != 11) { close(fd); return; }
-    // At most eight escaped records per failed launch, on one description.
+    // At most ten escaped records per failed launch, on one description.
     // This catches post-startup failures without a continuous logging loop.
     kmsg_fragment(fd, "launch failed", (const unsigned char *)failure, strlen(failure));
     if (had_display) persist_log_tail(fd, XVFB_LOG, "Xvfb stderr tail", 480);
     if (had_input) persist_log_tail(fd, INPUT_LOG, "input stderr tail", 320);
+    if (bus_started) persist_log_tail(fd, BUS_LOG, "session bus stderr tail", 320);
     persist_log_tail(fd, "/run/diagnostics/apps-runtime.log", "app stderr tail", 320);
     close(fd);
 }
@@ -145,6 +148,21 @@ static int regular(const char *path, mode_t mode) {
     int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode);
     if (fd < 0) return -1;
     return close(fd);
+}
+static int private_basic_device(const char *name, unsigned expected_major, unsigned expected_minor) {
+    char source[64], target[PATH_MAX];
+    struct stat node;
+    snprintf(source, sizeof source, "/dev/%s", name);
+    snprintf(target, sizeof target, RUNTIME "/dev/%s", name);
+    if (lstat(source, &node)) return -1;
+    if (!S_ISCHR(node.st_mode) || major(node.st_rdev) != expected_major ||
+        minor(node.st_rdev) != expected_minor) { errno = ENODEV; return -1; }
+    // mdev scans may reset the host inode to root:root 0660. Binding that
+    // inode defeats a 0666 placeholder and makes dbus-daemon's mandatory
+    // /dev/null open fail after dropping uid. Give this private /dev its own
+    // verified basic nodes; later host scans cannot change their permissions.
+    return mknod(target, S_IFCHR | 0666, node.st_rdev) || chown(target, 0, 0) ||
+           chmod(target, 0666) ? -1 : 0;
 }
 static int copy_file(const char *source, const char *target, mode_t mode) {
     int in = open(source, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -249,13 +267,8 @@ static int shared_runtime(bool service) {
             bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
-        const char *nodes[] = {"null", "zero", "random", "urandom"};
-        for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++) {
-            char source[64], target[PATH_MAX];
-            snprintf(source, sizeof source, "/dev/%s", nodes[i]);
-            snprintf(target, sizeof target, RUNTIME "/dev/%s", nodes[i]);
-            if (regular(target, 0666) || bind_mount(source, target, false)) return -1;
-        }
+        if (private_basic_device("null", 1, 3) || private_basic_device("zero", 1, 5) ||
+            private_basic_device("random", 1, 8) || private_basic_device("urandom", 1, 9)) return -1;
         if (new_directory(RUNTIME "/dev/shm", 01777, 0) ||
             mount("tmpfs", RUNTIME "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m") ||
             new_directory(RUNTIME "/dev/input", 0755, 0)) return -1;
@@ -312,7 +325,7 @@ static void environment(uid_t uid) {
     char w[16], h[16]; snprintf(w, sizeof w, "%u", width); snprintf(h, sizeof h, "%u", height);
     setenv("DIAMOND_APP_WIDTH", w, 1); setenv("DIAMOND_APP_HEIGHT", h, 1);
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/dbus/system_bus_socket", 1);
-    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/session-bus", 1);
+    setenv("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS_ADDRESS, 1);
     setenv("FONTCONFIG_PATH", "/etc/fonts", 1);
     setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
     setenv("GALLIUM_DRIVER", "llvmpipe", 1);
@@ -417,6 +430,54 @@ static bool wait_display(int fd, pid_t xvfb) {
         }
     }
     if (!stop_requested) fail_message("Xvfb did not initialize within 20 seconds; see xvfb.log");
+    return false;
+}
+static bool bus_reply(const char *bytes, size_t count) {
+    const char prefix[] = SESSION_BUS_ADDRESS ",guid=";
+    const size_t prefix_length = sizeof prefix - 1;
+    if (count != prefix_length + 32 + 1 || memcmp(bytes, prefix, prefix_length) ||
+        bytes[count - 1] != '\n') return false;
+    for (size_t i = prefix_length; i < count - 1; i++) {
+        char value = bytes[i];
+        if (!((value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
+              (value >= 'A' && value <= 'F'))) return false;
+    }
+    return true;
+}
+static bool wait_session_bus(int fd, pid_t session_bus, pid_t xvfb, pid_t input) {
+    uint64_t deadline = now_ms() + 8000;
+    char reply[128]; size_t used = 0;
+    while (!stop_requested && now_ms() < deadline) {
+        control_poll();
+        if (!child_running(session_bus, "session bus") || !child_running(xvfb, "Xvfb") ||
+            !child_running(input, "input bridge")) return false;
+        struct pollfd event = {.fd = fd, .events = POLLIN};
+        int polled = poll(&event, 1, 20);
+        if (polled < 0 && errno != EINTR) {
+            fail_message("Session bus readiness poll failed: %s", strerror(errno)); return false;
+        }
+        if (polled > 0 && (event.revents & (POLLIN | POLLHUP | POLLERR))) {
+            ssize_t count = read(fd, reply + used, sizeof reply - used);
+            if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (count <= 0) {
+                fail_message("Session bus closed its readiness pipe before initializing; see app-session-bus.log"); return false;
+            }
+            used += (size_t)count;
+            if (memchr(reply, '\n', used)) {
+                struct stat bus;
+                uid_t owner = native_app() ? NATIVE_UID : APP_UID;
+                if (!bus_reply(reply, used) || lstat(SESSION "/tmp/session-bus", &bus) ||
+                    !S_ISSOCK(bus.st_mode) || bus.st_uid != owner) {
+                    fail_message("Session bus returned an invalid private address or socket"); return false;
+                }
+                return true;
+            }
+            if (used == sizeof reply) {
+                fail_message("Session bus returned an oversized readiness reply"); return false;
+            }
+        }
+    }
+    if (!stop_requested) fail_message("Session bus did not initialize within 8 seconds; see app-session-bus.log");
     return false;
 }
 static int prepare_session(void) {
@@ -542,21 +603,18 @@ static int launch(void) {
         if (!stop_requested) fail_message("Input bridge did not initialize within 10 seconds; see app-input.log");
         goto cleanup;
     }
-    char *bus_argv[] = {"/usr/bin/dbus-daemon", "--session", "--nofork", "--nopidfile", "--address=unix:path=/tmp/session-bus", NULL};
-    session_bus = child(bus_argv, native_app() ? NATIVE_UID : APP_UID, false, "session bus", BUS_LOG, -1);
-    deadline = now_ms() + 8000;
-    bool bus_ready = false;
-    while (!stop_requested && now_ms() < deadline) {
-        struct stat bus;
-        control_poll();
-        if (!child_running(session_bus, "session bus") || !child_running(xvfb, "Xvfb") || !child_running(input, "input bridge")) goto cleanup;
-        if (!lstat(SESSION "/tmp/session-bus", &bus) && S_ISSOCK(bus.st_mode)) { bus_ready = true; break; }
-        usleep(20000);
+    if (pipe2(notify, O_CLOEXEC | O_NONBLOCK)) {
+        fail_message("Session bus readiness pipe failed: %s", strerror(errno)); goto cleanup;
     }
-    if (!bus_ready) {
-        if (!stop_requested) fail_message("Session bus did not initialize within 8 seconds; see app-session-bus.log");
-        goto cleanup;
-    }
+    char print_address[40]; snprintf(print_address, sizeof print_address, "--print-address=%d", notify[1]);
+    char *bus_argv[] = {"/usr/bin/dbus-daemon", "--session", "--nofork", "--nopidfile",
+                        "--address=" SESSION_BUS_ADDRESS, print_address, NULL};
+    session_bus = child(bus_argv, native_app() ? NATIVE_UID : APP_UID, false, "session bus", BUS_LOG, notify[1]);
+    bus_started = session_bus > 0;
+    close(notify[1]);
+    bool bus_ready = wait_session_bus(notify[0], session_bus, xvfb, input);
+    close(notify[0]);
+    if (!bus_ready) goto cleanup;
     char *browser[] = {"/usr/lib/firefox-esr/firefox-esr", "--no-remote", "--profile", "/home/mixos/firefox", "--width", w, "--height", h, "about:home", NULL};
     char *xbox[] = {"/usr/bin/openxcloud", NULL};
     char *media[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};

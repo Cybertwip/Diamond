@@ -52,15 +52,16 @@ config DIAMOND_BOOTLOG
 # Diamond 9006W persistent console end
 """
 
-POWER_KCONFIG = """\n# Diamond 9006W read-only PM8916 monitor begin
+POWER_KCONFIG = """\n# Diamond 9006W captured-cell PM8916 policy begin
 config BATTERY_DIAMOND_PM8916_MONITOR
-	bool "Alcatel 9006W read-only PM8916 power telemetry"
+	bool "Alcatel 9006W captured-cell charging and power telemetry"
 	depends on OF && IIO && MFD_SPMI_PMIC
 	help
-	  Report measured battery voltage, battery presence, PMIC charge status,
-	  USB input, battery ID and power-on/off reasons. This monitor writes no
-	  charging registers and does not invent capacity from terminal voltage.
-# Diamond 9006W read-only PM8916 monitor end
+	  Report measured voltage, temperature, PMIC status and battery identity.
+	  Use only the captured TCP032B2 profile with checked thermistor, battery
+	  ID, USB current budget and protection register readback. Invalid inputs
+	  disable charging. No capacity is invented from terminal voltage.
+# Diamond 9006W captured-cell PM8916 policy end
 """
 
 POWEROFF_KCONFIG = """\n# Diamond 9006W verified PM8916 shutdown begin
@@ -98,6 +99,7 @@ DRIVERS = [
     ("9006W physical Volume Up", "CONFIG_KEYBOARD_GPIO", "drivers/input/keyboard/gpio_keys.o"),
     ("PM8916 physical Volume Down and initial held state", "CONFIG_INPUT_PM8941_PWRKEY", "drivers/input/misc/pm8941-pwrkey.o"),
     ("MPU6050 orientation sensor", "CONFIG_INV_MPU6050_I2C", "drivers/iio/imu/inv_mpu6050/inv_mpu_i2c.o"),
+    ("Kionix KXTJ9 orientation sensor", "CONFIG_KXCJK1013", "drivers/iio/accel/kxcjk-1013.o"),
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
     ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
     ("USB PHY", "CONFIG_PHY_QCOM_USB_HS", "drivers/phy/qualcomm/phy-qcom-usb-hs.o"),
@@ -105,7 +107,7 @@ DRIVERS = [
     ("PM8916 PWM", "CONFIG_LEDS_QCOM_LPG", "drivers/leds/rgb/leds-qcom-lpg.o"),
     ("PM8916 voltage monitor", "CONFIG_BATTERY_PM8916_BMS_VM", "drivers/power/supply/pm8916_bms_vm.o"),
     ("PM8916 charger", "CONFIG_CHARGER_PM8916_LBC", "drivers/power/supply/pm8916_lbc.o"),
-    ("PM8916 read-only power monitor", "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR", "drivers/power/supply/pm8916-diamond-monitor.o"),
+    ("PM8916 captured-cell charging and telemetry", "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR", "drivers/power/supply/pm8916-diamond-monitor.o"),
     ("PM8916 verified shutdown", "CONFIG_POWER_RESET_DIAMOND_PM8916", "drivers/power/reset/pm8916-diamond-poweroff.o"),
     ("PM8916 calibrated ADC", "CONFIG_QCOM_SPMI_VADC", "drivers/iio/adc/qcom-spmi-vadc.o"),
     ("Qualcomm WCNSS remoteproc", "CONFIG_QCOM_WCNSS_PIL", "drivers/remoteproc/qcom_wcnss.o"),
@@ -152,8 +154,8 @@ FEATURES = {
                            "note": "Built-in /dev/fb0 character-driver and device-node registration for the Diamond dashboard. The framebuffer console alone does not provide this userspace interface."},
     "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
               "note": "Upstream GT967 driver and captured GPIO117/12/I2C5 wiring; calibration and hardware input untested."},
-    "orientation": {"symbols": ["CONFIG_INV_MPU6050_I2C"],
-                    "note": "Captured MPU6050 I2C2/0x68, GPIO115, L17/L16/L6 and vendor P6 accelerometer mounting matrix. IIO axes remain raw with the matrix exported separately; physical orientation requires a live check."},
+    "orientation": {"symbols": ["CONFIG_INV_MPU6050_I2C", "CONFIG_KXCJK1013"],
+                    "note": "Both captured I2C2 alternatives: Kionix KXTJ9 at 0x0e and MPU6050 at 0x68. The Kionix path verifies the vendor-supported chip IDs before writes and uses the stock GPIO115 polarity, L17/L6 supplies and axis mapping. Only a successfully bound sensor can drive the two landscape orientations; physical axes require a live check."},
     "storage": {"symbols": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_BLOCK", "CONFIG_EXT4_FS"],
                 "note": "Upstream SDHCI with captured/reference-design PM8916 supplies; does not alter partition layout."},
     "media_audio": {"symbols": ["CONFIG_SND_SOC_APQ8016_SBC", "CONFIG_SND_SOC_QDSP6", "CONFIG_QCOM_APR", "CONFIG_SND_SOC_MSM8916_WCD_ANALOG", "CONFIG_SND_SOC_MSM8916_WCD_DIGITAL"],
@@ -165,7 +167,7 @@ FEATURES = {
     "usb_console": {"symbols": ["CONFIG_USB_CHIPIDEA_MSM", "CONFIG_PHY_QCOM_USB_HS", "CONFIG_USB_CONFIGFS_ACM"],
                     "note": "Upstream ChipIdea UDC and configfs ACM; legacy android_usb sysfs is not used."},
     "power": {"symbols": ["CONFIG_REGULATOR_QCOM_SMD_RPM", "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR", "CONFIG_QCOM_SPMI_VADC"],
-              "note": "Read-only VBAT/presence/charge status/USB input and captured BAT_ID. No capacity estimate or new charging policy; LBC/BMS policy nodes stay disabled."},
+              "note": "Measured VBAT/thermistor/BAT_ID and PMIC status, plus a board-scoped captured TCP032B2 charging policy gated by cell identity, temperature, protection readback and host USB budget. No capacity estimate. Generic LBC/BMS nodes remain disabled; actual charging requires a device check."},
     "wifi": {"symbols": ["CONFIG_WCN36XX", "CONFIG_QCOM_WCNSS_CTRL", "CONFIG_QCOM_WCNSS_PIL", "CONFIG_CFG80211", "CONFIG_MAC80211", "CONFIG_RFKILL"],
              "note": "Built-in WCNSS remoteproc and Wi-Fi with captured fixed carveout and supplies. Requires matching OEM firmware, board calibration and successful existing SCM/PAS authorization; hardware association remains unverified."},
     "poweroff": {"symbols": ["CONFIG_POWER_RESET_DIAMOND_PM8916", "CONFIG_POWER_RESET_MSM", "CONFIG_INPUT_PM8941_PWRKEY"],
@@ -404,6 +406,8 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "fs/pstore/diamond-bootlog-validate.h": (HERE / "diamond-bootlog-validate.h").read_bytes(),
         "fs/pstore/diamond-bootlog-profile.h": bootlog.encode(),
         "drivers/power/supply/pm8916-diamond-monitor.c": (HERE / "pm8916-diamond-monitor.c").read_bytes(),
+        "drivers/power/supply/pm8916-charge-policy.h": (HERE / "pm8916-charge-policy.h").read_bytes(),
+        "include/linux/power/diamond-pixi7-charger.h": (HERE / "diamond-pixi7-charger.h").read_bytes(),
         "drivers/power/reset/pm8916-diamond-poweroff.c": (HERE / "pm8916-diamond-poweroff.c").read_bytes(),
         "drivers/power/reset/pm8916-poweroff-sequence.h": (HERE / "pm8916-poweroff-sequence.h").read_bytes(),
         "drivers/firmware/qcom/msm8916-edl-policy.h": (HERE / "msm8916-edl-policy.h").read_bytes(),
@@ -432,7 +436,7 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "fs/pstore/Kconfig": BOOTLOG_KCONFIG,
         "fs/pstore/Makefile": "\n# Diamond 9006W persistent console\nobj-$(CONFIG_DIAMOND_BOOTLOG) += diamond-bootlog.o\n",
         "drivers/power/supply/Kconfig": POWER_KCONFIG,
-        "drivers/power/supply/Makefile": "\n# Diamond 9006W read-only power telemetry\nobj-$(CONFIG_BATTERY_DIAMOND_PM8916_MONITOR) += pm8916-diamond-monitor.o\n",
+        "drivers/power/supply/Makefile": "\n# Diamond 9006W captured-cell charging and telemetry\nobj-$(CONFIG_BATTERY_DIAMOND_PM8916_MONITOR) += pm8916-diamond-monitor.o\n",
         "drivers/power/reset/Kconfig": POWEROFF_KCONFIG,
         "drivers/power/reset/Makefile": "\n# Diamond 9006W verified PM8916 shutdown\nobj-$(CONFIG_POWER_RESET_DIAMOND_PM8916) += pm8916-diamond-poweroff.o\n",
     }
@@ -629,6 +633,9 @@ def compile_kernel(args):
     patch_inputs = (("edl.patch", "EDL"), ("pm8941-initial-key-state.patch", "already-held 9006W Volume Down"),
                     ("usb-phy-init-seq.patch", "USB PHY initialization"),
                     ("vadc-vbat-processed.patch", "calibrated PM8916 battery voltage"),
+                    ("vadc-batt-therm-processed.patch", "captured PM8916 thermistor voltage"),
+                    ("usb-pixi7-current-budget.patch", "9006W gadget current budget notifications"),
+                    ("kxtj9-iio.patch", "captured Kionix alternative accelerometer"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"),
                     ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"))
@@ -636,6 +643,12 @@ def compile_kernel(args):
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
     installed = install_source(source, header, captured_dtsi, generated_bootlog)
+    # Multiple independent board patches can touch different hunks of one
+    # upstream file (for example the VBAT and thermistor VADC channels). Record
+    # the final source compiled below, never an intermediate patch state.
+    for record in patches:
+        for item in record["files"]:
+            item["sha256"] = file_hash(source / item["path"])
     atomic(output / "generated" / "panel-diamond-hx8279a-data.h", header.encode())
     atomic(output / "generated" / "msm8916-alcatel-pixi7-captured.dtsi", captured_dtsi.encode())
     atomic(output / "generated" / "diamond-bootlog-profile.h", generated_bootlog.encode())

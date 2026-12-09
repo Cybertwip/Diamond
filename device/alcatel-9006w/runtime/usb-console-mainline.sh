@@ -230,7 +230,10 @@ configure() {
     write_attribute strings/0x409/product 'Diamond 9006W diagnostic' || return 1
     write_attribute configs/c.1/strings/0x409/configuration 'USB diagnostic console' || return 1
     write_attribute configs/c.1/bmAttributes 0x80 || return 1
-    write_attribute configs/c.1/MaxPower 100 || return 1
+    # Request a USB2 configuration budget. The charger receives 500mA only
+    # after the host selects this configuration; reset/suspend/disconnect
+    # callbacks reduce it to 100/2/0mA and the board policy rounds down.
+    write_attribute configs/c.1/MaxPower 500 || return 1
     # f_acm reports the actual allocated gserial port. An earlier consumer can
     # take port zero; refuse to offer a shell on a tty belonging to that gadget.
     port=$("$BUSYBOX" cat "$GADGET/functions/acm.usb0/port_num") || return 1

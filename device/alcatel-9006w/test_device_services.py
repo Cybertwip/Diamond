@@ -3,35 +3,50 @@
 """Protocol boundary tests. No hardware, cellular request or real bus is used."""
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("pixi7_device_api", HERE / "applications/device_api.py")
 api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api)
+service_spec = importlib.util.spec_from_file_location("pixi7_service_broker", HERE / "applications/services.py")
+services = importlib.util.module_from_spec(service_spec)
+with patch.dict(sys.modules, {"device_api": api}):
+    service_spec.loader.exec_module(services)
 
 
 class FakeBus:
     def __init__(self):
         self.calls = []
+        self.reads = []
+        self.wifi_properties = {"State":"disconnected","BSSs":[],"Ifname":"wlan0","CurrentBSS":"/"}
+        self.signal_poll = {"rssi": -65}
         self.managed = {api.MP+"/Modem/0": {
             api.MODEM:{"State":8,"UnlockRequired":1,"SignalQuality":(55,True),"Sim":api.MP+"/SIM/0"},
             api.MODEM+".Modem3gpp":{"OperatorName":"Test carrier"},
             api.MODEM+".Voice":{"Calls":[api.MP+"/Call/2"]},
             api.MODEM+".Messaging":{"Messages":[api.MP+"/SMS/3"]}}}
-    def objects(self): return self.managed
+    def objects(self, *, timeout=12):
+        self.reads.append(("objects", timeout))
+        return self.managed
     def dictionary(self,v): return v
     def byte_array(self,v): return v
     def object_path(self,v): return v
-    def props(self,s,p,i):
+    def props(self,s,p,i, *, timeout=12):
+        self.reads.append((i, timeout))
         if i==api.WPA:return {"Interfaces":[api.WP+"/Interfaces/0"]}
-        if i==api.WI:return {"State":"disconnected","BSSs":[],"Ifname":"wlan0"}
+        if i==api.WI:return self.wifi_properties
         if i==api.MM+".Call":return {"State":4,"Number":"12345","Direction":2}
         if i==api.MM+".Sms":return {"State":3,"Number":"12345","Text":"actual stored message","Timestamp":"2026-12-09"}
         return {}
     def call(self,s,p,i,m,*args,**kwargs):
         self.calls.append((s,p,i,m,args))
+        if m=="SignalPoll":
+            self.reads.append((m, kwargs.get("timeout", 12)))
+            return self.signal_poll
         if m=="CreateCall":return api.MP+"/Call/4"
         if m=="Create":return api.MP+"/SMS/4"
         if m=="AddNetwork":return api.WP+"/Interfaces/0/Networks/1"
@@ -134,6 +149,120 @@ class DeviceServicesTests(unittest.TestCase):
     def test_unknown_methods_cannot_execute_commands(self):
         with self.assertRaises(api.DeviceError):self.api.dispatch("exec",{"command":"reboot"})
         self.assertFalse(self.bus.calls)
+
+    def test_topbar_only_reports_recent_modem_measurements_and_registration(self):
+        result = self.api.radio_status()
+        self.assertEqual(result, {"available": True, "registered": True, "quality": 55,
+                                  "recent": True, "wifi_connected": False, "wifi_dbm": None})
+        self.assertEqual(self.bus.calls, [])
+        self.assertEqual(self.bus.reads, [("objects", 1), (api.WPA, 1), (api.WI, 1)])
+        self.assertNotIn("operator", result)
+        self.assertNotIn("messages", result)
+        for state in (0, 2, 3, 6, 7, 8, 9, 10, 11):
+            self.bus.managed[api.MP+"/Modem/0"][api.MODEM]["State"] = state
+            self.assertEqual(self.api.radio_status()["registered"], state in (8, 9, 10, 11))
+
+    def test_cached_missing_or_invalid_signal_is_unknown_not_zero_bars(self):
+        modem = self.bus.managed[api.MP+"/Modem/0"][api.MODEM]
+        for value in (None, (55, False), (101, True), (-1, True), (True, True),
+                      (55,), ("55", True), (55, "true"), (55.0, True)):
+            with self.subTest(value=value):
+                modem["SignalQuality"] = value
+                result = self.api.radio_status()
+                self.assertTrue(result["available"])
+                self.assertIsNone(result["quality"])
+                self.assertFalse(result["recent"])
+        modem["SignalQuality"] = (0, True)
+        self.assertEqual(self.api.radio_status()["quality"], 0, "measured zero is a valid reading")
+
+    def test_wifi_uses_current_signal_poll_and_survives_absent_modem(self):
+        self.bus.managed = {}
+        self.bus.wifi_properties.update({"State": "completed", "CurrentBSS": api.WP+"/Interfaces/0/BSSs/4",
+                                         "BSSs": [api.WP+"/Interfaces/0/BSSs/99"]})
+        self.bus.signal_poll = {"rssi": -71}
+        result = self.api.radio_status()
+        self.assertFalse(result["available"])
+        self.assertTrue(result["wifi_connected"])
+        self.assertEqual(result["wifi_dbm"], -71)
+        self.assertEqual([call[3] for call in self.bus.calls], ["SignalPoll"])
+        self.assertEqual(self.bus.reads, [("objects", 1), (api.WPA, 1), (api.WI, 1), ("SignalPoll", 1)])
+
+    def test_topbar_bus_failure_and_ambiguous_modems_do_not_invent_strength(self):
+        self.bus.managed[api.MP+"/Modem/1"] = {api.MODEM:{"SignalQuality":(100,True)}}
+        self.assertFalse(self.api.radio_status()["available"])
+        self.bus.wifi_properties.update({"State": "completed", "CurrentBSS": api.WP+"/Interfaces/0/BSSs/4"})
+        with patch.object(self.bus, "objects", side_effect=RuntimeError("modem not ready")):
+            result = self.api.radio_status()
+        self.assertFalse(result["available"])
+        self.assertTrue(result["wifi_connected"])
+        self.assertEqual(result["wifi_dbm"], -65)
+
+    def test_disconnected_or_invalid_wifi_reading_is_never_taken_from_scan_cache(self):
+        self.bus.wifi_properties["BSSs"] = [api.WP+"/Interfaces/0/BSSs/4"]
+        self.assertFalse(self.api.radio_status()["wifi_connected"])
+        self.assertFalse(self.bus.calls)
+        self.bus.wifi_properties["State"] = "completed"
+        self.assertFalse(self.api.radio_status()["wifi_connected"])
+        self.bus.wifi_properties["CurrentBSS"] = api.WP+"/Interfaces/0/BSSs/4"
+        for value in (None, -128, 1, True, "-60", -60.0):
+            with self.subTest(value=value):
+                self.bus.signal_poll = {"rssi": value}
+                result = self.api.radio_status()
+                self.assertTrue(result["wifi_connected"])
+                self.assertIsNone(result["wifi_dbm"])
+        with patch.object(self.bus, "call", side_effect=RuntimeError("SignalPoll unsupported")):
+            result = self.api.radio_status()
+        self.assertTrue(result["wifi_connected"])
+        self.assertIsNone(result["wifi_dbm"])
+
+
+class RadioSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.path = self.root / "mixos-radio-status"
+
+    def test_initial_unknown_snapshot_is_small_readable_and_boottime_stamped(self):
+        with patch.object(services.time, "clock_gettime_ns", return_value=123_456_000_000) as clock:
+            services.write_radio_status(self.path, api.empty_radio_status())
+        clock.assert_called_once_with(services.time.CLOCK_BOOTTIME)
+        self.assertEqual(self.path.read_text(),
+                         "version=1\navailable=0\nregistered=0\nquality=unknown\nrecent=0\n"
+                         "wifi_connected=0\nwifi_dbm=unknown\nupdated_boottime_ms=123456\n")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+        self.assertLess(self.path.stat().st_size, 256)
+
+    def test_snapshot_only_publishes_bounded_recent_measurements(self):
+        values = {"available": True, "registered": True, "quality": 75, "recent": True,
+                  "wifi_connected": True, "wifi_dbm": -60, "operator": "private carrier"}
+        services.write_radio_status(self.path, values, boottime_ms=1)
+        self.assertIn("quality=75\nrecent=1\n", self.path.read_text())
+        self.assertNotIn("private", self.path.read_text())
+        values.update({"quality": "100\nregistered=1", "wifi_dbm": "-60\noperator=private"})
+        services.write_radio_status(self.path, values, boottime_ms=2)
+        self.assertIn("quality=unknown\nrecent=0\n", self.path.read_text())
+        self.assertIn("wifi_dbm=unknown\n", self.path.read_text())
+        self.assertEqual(len(self.path.read_text().splitlines()), 8)
+        values.update({"available": False, "quality": 90, "wifi_connected": False, "wifi_dbm": -60})
+        services.write_radio_status(self.path, values, boottime_ms=3)
+        self.assertIn("registered=0\nquality=unknown\nrecent=0\n", self.path.read_text())
+
+    def test_failed_atomic_replace_preserves_whole_previous_snapshot_and_cleans_temp(self):
+        services.write_radio_status(self.path, api.empty_radio_status(), boottime_ms=1)
+        before = self.path.read_bytes()
+        with patch.object(services.os, "replace", side_effect=OSError("injected rename failure")), self.assertRaises(OSError):
+            services.write_radio_status(self.path, api.empty_radio_status(), boottime_ms=2)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+
+    def test_snapshot_replacement_does_not_follow_a_destination_symlink(self):
+        unrelated = self.root / "unrelated"
+        unrelated.write_text("unchanged")
+        self.path.symlink_to(unrelated)
+        services.write_radio_status(self.path, api.empty_radio_status(), boottime_ms=1)
+        self.assertFalse(self.path.is_symlink())
+        self.assertEqual(unrelated.read_text(), "unchanged")
 
 
 if __name__ == "__main__":unittest.main()

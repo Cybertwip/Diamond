@@ -115,6 +115,24 @@ func TestStatusFindsLiveConsoleBeyondOldTTYScanLimit(t *testing.T) {
 	}
 }
 
+func TestStatusReportsTheBoundAccelerometerAndCapturedAxisMatrix(t *testing.T) {
+	files := fstest.MapFS{
+		"sys/bus/iio/devices/iio:device1/name":                  {Data: []byte("kxtj9\n")},
+		"sys/bus/iio/devices/iio:device1/in_accel_y_raw":        {Data: []byte("1024\n")},
+		"sys/bus/iio/devices/iio:device1/in_accel_scale":        {Data: []byte("0.009582\n")},
+		"sys/bus/iio/devices/iio:device1/in_accel_mount_matrix": {Data: []byte("0, 1, 0; 1, 0, 0; 0, 0, -1\n")},
+	}
+	var output bytes.Buffer
+	if err := printStatus(&output, files); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"IIO orientation sensors", `name: "kxtj9"`, `in_accel_y_raw: "1024"`, "0, 1, 0; 1, 0, 0; 0, 0, -1"} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("missing bound sensor evidence: %s", expected)
+		}
+	}
+}
+
 func TestTruncatedClassDoesNotClaimDeviceAbsence(t *testing.T) {
 	files := fstest.MapFS{}
 	for n := 0; n < maxClassEntries+5; n++ {

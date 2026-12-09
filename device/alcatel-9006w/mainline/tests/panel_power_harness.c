@@ -12,6 +12,7 @@
 
 typedef uint8_t u8;
 typedef uint16_t u16;
+typedef uint64_t u64;
 #define GFP_KERNEL 0
 #define EPROBE_DEFER 517
 #define GPIOD_ASIS 0
@@ -27,6 +28,11 @@ typedef uint16_t u16;
 #define MIPI_DSI_MODE_VIDEO_BURST 2
 #define MIPI_DSI_MODE_VIDEO_HSE 4
 #define MIPI_DSI_MODE_LPM 8
+#define MIPI_DSI_DCS_POWER_MODE_DISPLAY (1 << 2)
+#define MIPI_DSI_DCS_POWER_MODE_NORMAL (1 << 3)
+#define MIPI_DSI_DCS_POWER_MODE_SLEEP (1 << 4)
+#define MIPI_DSI_DCS_POWER_MODE_PARTIAL (1 << 5)
+#define MIPI_DSI_DCS_POWER_MODE_IDLE (1 << 6)
 #define MODULE_DEVICE_TABLE(a, b)
 #define MODULE_DESCRIPTION(s)
 #define MODULE_LICENSE(s)
@@ -37,17 +43,22 @@ struct device { int unused; };
 struct gpio_desc { const char *name; int value; };
 struct regulator_bulk_data { const char *supply; };
 struct drm_device { int unused; };
-struct drm_connector { struct drm_device *dev; };
+struct drm_crtc { u64 count; };
+struct drm_connector_state { struct drm_crtc *crtc; };
+struct drm_connector { struct drm_device *dev; struct drm_connector_state *state; };
+struct backlight_device { int enabled; };
 struct drm_display_mode { int type; };
 struct drm_panel;
 struct drm_panel_funcs {
     int (*prepare)(struct drm_panel *);
+    int (*enable)(struct drm_panel *);
     int (*unprepare)(struct drm_panel *);
     int (*get_modes)(struct drm_panel *, struct drm_connector *);
 };
 struct drm_panel {
     struct device *dev;
     const struct drm_panel_funcs *funcs;
+    struct backlight_device *backlight;
     bool prepared, enabled, prepare_prev_first;
 };
 struct mipi_dsi_device {
@@ -75,6 +86,9 @@ static int get_failure = -1, get_count, gpio_calls, gpio_errors[64];
 static int enable_calls, disable_calls, regulator_refs;
 static int enable_failure, disable_failure;
 static int dcs_calls, dcs_failure, error_messages, detach_calls, remove_calls;
+static int power_read_result = -EIO, power_read_mode = 0x9c, power_reads;
+static int backlight_failure, gpio_read_failure, vblank_limit = 2, vblank_waits;
+static struct backlight_device backlight = { 1 };
 static void *allocated;
 
 static void event(const char *name, int value)
@@ -145,6 +159,32 @@ static int gpiod_direction_output(struct gpio_desc *gpio, int value)
     return 0;
 }
 
+static int gpiod_get_value_cansleep(struct gpio_desc *gpio)
+{
+    return gpio_read_failure ? -EIO : gpio->value;
+}
+
+static int backlight_disable(struct backlight_device *device)
+{
+    event("backlight-off", 0);
+    if (backlight_failure)
+        return backlight_failure;
+    device->enabled = 0;
+    return 0;
+}
+
+static u64 drm_crtc_vblank_count(struct drm_crtc *crtc)
+{
+    return crtc->count;
+}
+
+static void drm_crtc_wait_one_vblank(struct drm_crtc *crtc)
+{
+    vblank_waits++;
+    if (vblank_waits <= vblank_limit)
+        crtc->count++;
+}
+
 static int regulator_bulk_enable(size_t n, struct regulator_bulk_data *supplies)
 {
     (void)supplies; assert(n == 2);
@@ -195,6 +235,16 @@ static ssize_t mipi_dsi_dcs_write_buffer(struct mipi_dsi_device *dsi,
     return length;
 }
 
+static int mipi_dsi_dcs_get_power_mode(struct mipi_dsi_device *dsi, u8 *mode)
+{
+    (void)dsi;
+    assert(regulator_refs == 1);
+    power_reads++;
+    event("dcs-power-read", power_read_result);
+    *mode = power_read_mode;
+    return power_read_result;
+}
+
 static void mipi_dsi_set_drvdata(struct mipi_dsi_device *dsi, void *data)
 {
     dsi->private = data;
@@ -223,7 +273,7 @@ static void drm_panel_init(struct drm_panel *panel, struct device *dev,
 
 static int drm_panel_of_backlight(struct drm_panel *panel)
 {
-    (void)panel; return 0;
+    panel->backlight = &backlight; return 0;
 }
 
 static void drm_panel_add(struct drm_panel *panel)
@@ -384,6 +434,52 @@ int main(int argc, char **argv)
         assert(!ctx->panel.prepared && !ctx->prepared);
         goto done;
     }
+    if (!strcmp(argv[1], "live-handoff")) {
+        power_read_result = 0;
+        assert(!drm_panel_prepare(&ctx->panel));
+        assert(ctx->retained_bootloader_panel && ctx->prepared);
+        assert(power_reads == 1 && !gpio_calls && !dcs_calls);
+        assert(backlight.enabled && regulator_refs == 1);
+        assert(!diamond_hx8279a_enable(&ctx->panel));
+        assert(!vblank_waits);
+        assert(!drm_panel_unprepare(&ctx->panel));
+        expect_power_off_state(ctx);
+        before = gpio_calls;
+        assert(!drm_panel_prepare(&ctx->panel));
+        assert(!ctx->retained_bootloader_panel && power_reads == 1);
+        assert(gpio_calls == (int)before + 6 && !backlight.enabled);
+        assert(!drm_panel_unprepare(&ctx->panel));
+        expect_power_off_state(ctx);
+        goto done;
+    }
+    if (!strcmp(argv[1], "inactive-handoff")) {
+        power_read_result = 0;
+        power_read_mode = number;
+        assert(!drm_panel_prepare(&ctx->panel));
+        assert(power_reads == 1 && !ctx->retained_bootloader_panel);
+        assert(!backlight.enabled && gpio_calls == 6 && dcs_calls == 2);
+        assert(!drm_panel_unprepare(&ctx->panel));
+        expect_power_off_state(ctx);
+        goto done;
+    }
+    if (!strcmp(argv[1], "handoff-gpio-error")) {
+        gpio_read_failure = 1;
+        power_read_result = 0;
+        assert(!drm_panel_prepare(&ctx->panel));
+        assert(!power_reads && !ctx->retained_bootloader_panel);
+        assert(!backlight.enabled && gpio_calls == 6);
+        assert(!drm_panel_unprepare(&ctx->panel));
+        expect_power_off_state(ctx);
+        goto done;
+    }
+    if (!strcmp(argv[1], "backlight-failure")) {
+        backlight_failure = -EBUSY;
+        assert(drm_panel_prepare(&ctx->panel) == -EBUSY);
+        /* Only the reverse cleanup runs; never the reset/on sequence. */
+        assert(!dcs_calls && gpio_calls == 4);
+        expect_power_off_state(ctx);
+        goto done;
+    }
     if (!strcmp(argv[1], "prepare-gpio-failure")) {
         assert(number >= 1 && number <= 6);
         gpio_errors[number] = -EIO;
@@ -434,9 +530,27 @@ int main(int argc, char **argv)
     assert(drm_panel_prepare(&ctx->panel) == 0);
     assert(ctx->prepared && ctx->panel.prepared && ctx->power_active);
     assert(ctx->supplies_enabled && regulator_refs == 1);
+    if (!strcmp(argv[1], "cold-enable") || !strcmp(argv[1], "cold-no-vblank") ||
+        !strcmp(argv[1], "cold-one-vblank")) {
+        struct drm_crtc crtc = { 0 };
+        struct drm_connector_state state = { &crtc };
+        struct drm_connector connector = { .state = &state };
+        assert(diamond_hx8279a_enable(&ctx->panel) == -ENODEV);
+        ctx->connector = &connector;
+        if (!strcmp(argv[1], "cold-no-vblank")) vblank_limit = 0;
+        if (!strcmp(argv[1], "cold-one-vblank")) vblank_limit = 1;
+        ret = diamond_hx8279a_enable(&ctx->panel);
+        assert(ret == (vblank_limit == 2 ? 0 : -ETIMEDOUT));
+        assert(!backlight.enabled); /* Only DRM core enables after success. */
+        assert(vblank_waits == (vblank_limit == 0 ? 1 : 2));
+        assert(!drm_panel_unprepare(&ctx->panel));
+        expect_power_off_state(ctx);
+        goto done;
+    }
     if (!strcmp(argv[1], "normal")) {
         static const struct event expected[] = {
-            { "regulator-enable", 1 }, { "power", 1 }, { "usleep-min", 10000 },
+            { "regulator-enable", 1 }, { "dcs-power-read", -EIO },
+            { "backlight-off", 0 }, { "power", 1 }, { "usleep-min", 10000 },
             { "bias-positive", 1 }, { "bias-negative", 1 }, { "usleep-min", 10000 },
             { "reset", 1 }, { "msleep", 20 }, { "reset", 1 }, { "reset", 0 },
             { "msleep", 200 }, { "usleep-min", 50000 },

@@ -202,8 +202,10 @@ def route(index, headphones):
         ("RX2 MIX1 INP1", "RX2"),
         ("RX3 MIX1 INP1", "RX1"),
         ("RDAC2 MUX", "RX2"),
-        ("HPHL", "on" if headphones else "off"),
-        ("HPHR", "on" if headphones else "off"),
+        # msm8916-wcd-analog uses virtual enum muxes, not boolean switches.
+        # amixer rejects on/off here, which used to abort even speaker setup.
+        ("HPHL", "Switch" if headphones else "ZERO"),
+        ("HPHR", "Switch" if headphones else "ZERO"),
         ("SPK DAC", "off" if headphones else "on"),
     ]
     # Full DAPM control names include type suffixes; ask only the explicit
@@ -213,7 +215,15 @@ def route(index, headphones):
         alternatives = [name] if name.startswith("PRI_") else [name+" Mux", name+" Switch", name]
         for actual in alternatives:
             try:
-                previous = values(mixer(index,"cget",actual))
+                response = mixer(index,"cget",actual)
+                previous = values(response)
+                if value in ("on", "off"):
+                    if "type=BOOLEAN" not in response or previous not in ("on", "off", "0", "1"):
+                        raise RuntimeError("Media route switch differs from the verified kernel driver")
+                else:
+                    items = dict(re.findall(r"^\s*; Item #([0-9]+) '([^'\r\n]*)'\s*$", response, re.MULTILINE))
+                    if "type=ENUMERATED" not in response or value not in items.values() or previous not in items:
+                        raise RuntimeError("Media route mux differs from the verified kernel driver")
                 resolved.append((actual,value)); original.append((actual,previous)); break
             except RuntimeError: pass
         else: raise RuntimeError("Media route control unavailable: "+name)

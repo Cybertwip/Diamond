@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Measured board wiring for radio and read-only PM8916 telemetry."""
+"""Measured board wiring and capture-bound PM8916 charging prerequisites."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,7 @@ PMIC = "/soc/qcom,spmi@200f000/qcom,pm8916@0"
 VADC = PMIC + "/vadc@3100"
 BATTERY = "/qcom,battery-data"
 IMU = "/soc/i2c@78b6000/mpu6050@68"
+KIONIX = "/soc/i2c@78b6000/kionix@e"
 PON = PMIC + "/qcom,power-on@800"
 SOUND = "/soc/sound"
 CODEC = "/soc/qcom,spmi@200f000/qcom,pm8916@1/msm8x16_wcd_codec@f000"
@@ -38,7 +39,7 @@ def string(value: bytes) -> str:
 
 def capture_hardware(entries: list[dict]) -> dict:
     nodes = entries[0]["nodes"]
-    paths = [WLAN, PRONTO, IMU, VADC + "/chan@6", VADC + "/chan@31", BATTERY,
+    paths = [WLAN, PRONTO, IMU, KIONIX, VADC + "/chan@6", VADC + "/chan@30", VADC + "/chan@31", BATTERY,
              PON, PON + "/qcom,pon_1", SOUND, CODEC, CDC_PINS,
              PMIC + "/qcom,charger", PMIC + "/qcom,vmbms",
              "/memory/pheripheral_region@0"]
@@ -89,6 +90,18 @@ def capture_hardware(entries: list[dict]) -> dict:
         props = nodes.get(handles.get(one(imu, key + "-supply"), ""), {})
         if string(props.get("regulator-name", b"")) != regulator:
             raise ValueError("captured MPU6050 supply differs: " + key)
+    kionix = nodes[KIONIX]
+    if (string(kionix["compatible"]) != "kionix,kxtj9" or one(kionix, "reg") != 0x0e
+            or cells(kionix["interrupts"]) != [115, 2]
+            or [one(kionix, "kionix,axis-map-" + axis) for axis in "xyz"] != [1, 0, 2]
+            or "kionix,negate-z" not in kionix
+            or any("kionix,negate-" + axis in kionix for axis in "xy")
+            or "kionix,res-12bit" not in kionix or one(kionix, "kionix,g-range") != 2):
+        raise ValueError("captured Kionix wiring/orientation differs")
+    for key, regulator in (("vdd", "8916_l17"), ("vio", "8916_l6")):
+        props = nodes.get(handles.get(one(kionix, key + "-supply"), ""), {})
+        if string(props.get("regulator-name", b"")) != regulator:
+            raise ValueError("captured Kionix supply differs: " + key)
     wlan, pronto = nodes[WLAN], nodes[PRONTO]
     if (string(pronto["qcom,firmware-name"]) != "wcnss" or one(pronto, "qcom,pas-id") != 6
             or handles.get(one(pronto, "linux,contiguous-region")) != "/memory/pheripheral_region@0"
@@ -110,10 +123,12 @@ def capture_hardware(entries: list[dict]) -> dict:
         supplies[key] = {"regulator": expected,
                          "min_microvolt": one(regulator, "regulator-min-microvolt"),
                          "max_microvolt": one(regulator, "regulator-max-microvolt")}
-    for channel, divider, calibration, settle in ((6, 1, "absolute", 0), (0x31, 0, "ratiometric", 11)):
+    for channel, divider, calibration, settle, scale in ((6, 1, "absolute", 0, 0),
+                                                        (0x30, 0, "ratiometric", 11, 1),
+                                                        (0x31, 0, "ratiometric", 11, 0)):
         prop = nodes[VADC + f"/chan@{channel:x}"]
         if (one(prop, "reg") != channel or one(prop, "qcom,pre-div-channel-scaling") != divider
-                or one(prop, "qcom,scale-function") != 0 or one(prop, "qcom,decimation") != 0
+                or one(prop, "qcom,scale-function") != scale or one(prop, "qcom,decimation") != 0
                 or one(prop, "qcom,hw-settle-time") != settle or one(prop, "qcom,fast-avg-setup") != 0
                 or string(prop["qcom,calibration-type"]) != calibration):
             raise ValueError("captured PM8916 ADC channel differs: " + str(channel))
@@ -130,6 +145,28 @@ def capture_hardware(entries: list[dict]) -> dict:
                          "design_capacity_mah": one(prop, "qcom,fcc-mah")})
     if not profiles:
         raise ValueError("captured battery profiles are absent")
+    charger = nodes[PMIC + "/qcom,charger"]
+    charger_limits = {"qcom,vddmax-mv": 4225, "qcom,vddsafe-mv": 4225, "qcom,vinmin-mv": 4225,
+                      "qcom,ibatsafe-ma": 1440, "qcom,cool-bat-decidegc": 100,
+                      "qcom,warm-bat-decidegc": 450, "qcom,cold-bat-decidegc": 0,
+                      "qcom,overheat-bat-decidegc": 550, "qcom,cool-bat-mv": 4100,
+                      "qcom,warm-bat-mv": 4100, "qcom,ibatmax-warm-ma": 360,
+                      "qcom,ibatmax-cool-ma": 360, "qcom,batt-hot-percentage": 25,
+                      "qcom,batt-cold-percentage": 80, "qcom,tchg-mins": 232}
+    if (any(one(charger, key) != value for key, value in charger_limits.items())
+            or charger.get("qcom,bpd-detection") != b"bpd_id\0"
+            or any(key in charger for key in ("qcom,btc-disabled", "qcom,charging-disabled",
+                                              "qcom,float-charge", "qcom,use-external-charger"))):
+        raise ValueError("captured charger safety/thermal policy differs")
+    matching = [nodes[p["node"]] for p in profiles if p["type"] == "tcp032b2_3240mah"]
+    if len(matching) != 1:
+        raise ValueError("captured TCP032B2 charging profile is not unique")
+    profile = matching[0]
+    if (cells(profile["qcom,batt-id-kohm"]) != [100] or one(profile, "qcom,fcc-mah") != 3240
+            or one(profile, "qcom,max-voltage-uv") != 4200000
+            or one(profile, "qcom,v-cutoff-uv") != 3450000
+            or one(profile, "qcom,chg-term-ua") != 200000):
+        raise ValueError("captured TCP032B2 charging profile differs")
     return {
         "schema": "diamond.pixi7.hardware-wiring.v1",
         "poweroff": {"pmic_node": PON, "ps_hold_type": 4,
@@ -146,19 +183,39 @@ def capture_hardware(entries: list[dict]) -> dict:
                         "interrupt_gpio": 115, "stock_placement": "Portrait Down Back Side",
                         "accelerometer_mount_matrix": [1, 0, 0, 0, -1, 0, 0, 0, -1],
                         "evidence": "captured DT plus vendor mpu6050_accel_axis_remap_tab P6",
-                        "physical_axes_verified": False},
+                        "physical_axes_verified": False,
+                        "alternative": {"compatible": "kionix,kxtj9", "i2c_address": 0x0e,
+                                        "interrupt_gpio": 115, "supplies": ["8916_l17", "8916_l6"],
+                                        "accelerometer_mount_matrix": [0, 1, 0, 1, 0, 0, 0, 0, -1],
+                                        "evidence": "captured stock Kionix axis-map/negate properties",
+                                        "supported_who_am_i": [5, 7, 8]},
+                        "policy": "Use one successfully bound IIO sensor; permit only opposite landscape sides."},
         "wifi": {"firmware": "wcnss.mdt", "pas_id": 6, "five_wire_gpios": pins[1::3],
                  "supplies": supplies, "nv_firmware": "wlan/prima/WCNSS_qcom_wlan_nv.bin",
                  "iris_compatible": "qcom,wcn3620",
                  "iris_selection": "MSM8916 RF reference design and captured supply wiring; live RF chip ID not yet verified",
                  "hardware_verified": False},
-        "battery": {"monitor_only": True, "writes_charging_registers": False,
+        "battery": {"monitor_only": False, "writes_charging_registers": True,
                     "capacity_estimated": False, "selected_profile": None,
+                    "eligible_charging_profile": "tcp032b2_3240mah",
+                    "profile_selection": "Only when live measured battery ID is 95000..105000 ohms; unknown and other profiles stay disabled.",
+                    "stock_charger_limits": charger_limits,
+                    "native_policy": {"normal_target_microvolt": 4200000,
+                                      "maximum_programmed_ibat_microamp": 450000,
+                                      "host_usb_budget_required": True,
+                                      "usb_input_current_measured_or_proven": False,
+                                      "hardware_timer_minutes": 232,
+                                      "software_timeout_includes_suspended_time": True,
+                                      "below_profile_cutoff_recovery": "stock charging environment",
+                                      "physical_charging_verified": False},
                     "id_pullup_ohms": 100000, "id_reference_microvolt": 1800000,
                     "profiles": profiles,
                     "voltage_channel": {"number": 6, "prescale": [1, 3], "calibration": "absolute"},
                     "id_channel": {"number": 49, "prescale": [1, 1], "calibration": "ratiometric",
-                                   "settle_microseconds": 2000}},
+                                   "settle_microseconds": 2000},
+                    "thermistor_channel": {"number": 48, "prescale": [1, 1], "calibration": "ratiometric",
+                                           "settle_microseconds": 2000, "vendor_scale_function": 1,
+                                           "table": "qpnp-adc-common.c adcmap_btm_threshold"}},
     }
 
 
@@ -225,6 +282,15 @@ def validate_hardware_dtb(dtb: bytes, parse_fdt) -> dict:
     if (cells(imu.get("reg", b"")) != [0x68] or cells(imu.get("interrupts", b"")) != [115, 2]
             or imu.get("mount-matrix") != b"1\0" + b"0\0" * 3 + b"-1\0" + b"0\0" * 3 + b"-1\0"):
         raise ValueError("compiled IMU wiring/mounting matrix differs from captured board")
+    kionix_path, kionix = unique("kionix,kxtj9")
+    matrix = b"\0".join(str(v).encode() for v in [0, 1, 0, 1, 0, 0, 0, 0, -1]) + b"\0"
+    if (cells(kionix.get("reg", b"")) != [0x0e] or cells(kionix.get("interrupts", b"")) != [115, 2]
+            or kionix.get("mount-matrix") != matrix or kionix_path.rsplit("/", 1)[0] != imu_path.rsplit("/", 1)[0]):
+        raise ValueError("compiled Kionix wiring/mounting matrix differs from captured board")
+    for key, suffix in (("vdd-supply", "/l17"), ("vddio-supply", "/l6")):
+        supply_path, _ = handles.get(one(kionix, key), ("", {}))
+        if not supply_path.endswith(suffix):
+            raise ValueError("compiled Kionix supply differs from captured board")
     _, ctrl = unique("qcom,wcnss")
     if ctrl.get("firmware-name") != b"wlan/prima/WCNSS_qcom_wlan_nv.bin\0":
         raise ValueError("WCNSS board NV path changed")
@@ -234,23 +300,36 @@ def validate_hardware_dtb(dtb: bytes, parse_fdt) -> dict:
         raise ValueError("power-off and monitor must share the captured PM8916 parent")
     if one(monitor, "alcatel,battery-id-pullup-ohms") != 100000 or one(monitor, "alcatel,battery-id-reference-microvolt") != 1800000:
         raise ValueError("compiled battery-ID divider differs from the capture")
+    if monitor.get("alcatel,charging-profile") != b"tcp032b2_3240mah\0":
+        raise ValueError("compiled charging profile differs from captured TCP032B2")
     for compatible in ("qcom,pm8916-lbc", "qcom,pm8916-bms-vm"):
         _, prop = unique(compatible, enabled=False)
         if prop.get("status") != b"disabled\0":
             raise ValueError("unverified PM8916 charging/BMS policy was enabled")
     io = cells(monitor.get("io-channels", b""))
-    if len(io) != 4 or io[0] != io[2] or io[1::2] != [6, 49]:
-        raise ValueError("monitor needs captured VBAT and BAT_ID ADC channels")
+    if len(io) != 6 or len(set(io[0::2])) != 1 or io[1::2] != [6, 49, 48]:
+        raise ValueError("power policy needs captured VBAT, BAT_ID and BATT_THERM ADC channels")
+    if monitor.get("io-channel-names") != b"vbat\0battery-id\0battery-therm\0":
+        raise ValueError("power policy ADC channel names/order changed")
     adc_path, adc = handles.get(io[0], ("", {}))
     if b"qcom,spmi-vadc" not in adc.get("compatible", b"").split(b"\0"):
         raise ValueError("power monitor ADC is not the captured PM8916 VADC")
     vb = nodes.get(adc_path + "/channel@6", {})
     bi = nodes.get(adc_path + "/channel@31", {})
+    bt = nodes.get(adc_path + "/channel@30", {})
     if (cells(vb.get("qcom,pre-scaling", b"")) != [1, 3] or "qcom,ratiometric" in vb
             or cells(bi.get("qcom,pre-scaling", b"")) != [1, 1] or "qcom,ratiometric" not in bi
-            or one(bi, "qcom,hw-settle-time") != 2000):
+            or one(bi, "qcom,hw-settle-time") != 2000
+            or cells(bt.get("qcom,pre-scaling", b"")) != [1, 1] or "qcom,ratiometric" not in bt
+            or one(bt, "qcom,hw-settle-time") != 2000):
         raise ValueError("compiled ADC scaling/calibration differs from captured wiring")
+    for channel, number, settle in ((vb, 6, 0), (bi, 49, 2000), (bt, 48, 2000)):
+        if (one(channel, "reg") != number or one(channel, "qcom,decimation") != 512
+                or one(channel, "qcom,avg-samples") != 1
+                or one(channel, "qcom,hw-settle-time") != settle):
+            raise ValueError("compiled ADC scaling/calibration differs from captured wiring")
     return {"validated": True, "wcnss_node": wcn_path, "wcnss_memory": mem_path,
             "monitor_node": path, "poweroff_node": poweroff_path, "media_sound_node": sound_path,
-            "charging_policy_disabled": True,
+            "generic_charging_policy_disabled": True,
+            "board_charging_policy": "TCP032B2 only, runtime ID/thermistor/USB/protection gates",
             "dtb_sha256": hashlib.sha256(dtb).hexdigest()}

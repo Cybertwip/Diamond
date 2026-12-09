@@ -21,7 +21,7 @@ HEADERS = (
     "linux/backlight.h", "linux/delay.h", "linux/gpio/consumer.h",
     "linux/module.h", "linux/of.h", "linux/regulator/consumer.h",
     "drm/drm_connector.h", "drm/drm_mipi_dsi.h", "drm/drm_modes.h",
-    "drm/drm_panel.h",
+    "drm/drm_panel.h", "drm/drm_crtc.h", "drm/drm_vblank.h",
 )
 DATA = r'''
 #define DIAMOND_HX_PANEL_NAME "control-flow fixture"
@@ -75,6 +75,23 @@ class PanelPowerDriver(unittest.TestCase):
 
     def test_probe_preserves_levels_and_first_prepare_follows_stock_order(self):
         self.run_case("normal")
+
+    def test_confirmed_boot_panel_is_adopted_without_reset_or_dcs_replay(self):
+        self.run_case("live-handoff")
+
+    def test_inactive_or_unreadable_panel_uses_guarded_cold_start(self):
+        for mode in (0, 4, 0x18, 0x3c, 0x5c):
+            with self.subTest(mode=mode):
+                self.run_case("inactive-handoff", mode)
+        self.run_case("handoff-gpio-error")
+
+    def test_cold_start_requires_two_real_frame_boundaries(self):
+        self.run_case("cold-enable")
+        self.run_case("cold-no-vblank")
+        self.run_case("cold-one-vblank")
+
+    def test_failed_backlight_guard_cannot_start_panel_initialization(self):
+        self.run_case("backlight-failure")
 
     def test_probe_failure_never_drives_bootloader_gpios(self):
         for descriptor in range(4):

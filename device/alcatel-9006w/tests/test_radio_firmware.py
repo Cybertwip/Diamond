@@ -130,13 +130,33 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.devices = self.root / "remoteproc"
         self.devices.mkdir()
+        self.status = self.root / "status"
+        self.timeout_calls = self.root / "timeout-calls"
         shim = self.root / "busybox"
-        shim.write_text('#!/bin/sh\nexec "$@"\n')
+        busybox = os.environ.get("ALCATEL_TEST_BUSYBOX")
+        qemu = os.environ.get("ALCATEL_TEST_QEMU")
+        command = ([qemu] if qemu else []) + [busybox] if busybox else []
+        shim.write_text(
+            '#!/bin/sh\n'
+            # A regular file cannot implement the kernel state transition.
+            # Model only that acknowledgement; the production shell still
+            # performs discovery, timeout invocation and the actual write.
+            'if [ "$1" = cat ] && [ "$#" = 2 ]; then\n'
+            '  case "$2" in */state)\n'
+            '    if [ "$(/bin/cat "$2")" = start ]; then printf "running\\n"; exit 0; fi;;\n'
+            '  esac\n'
+            'fi\n'
+            'if [ "$1" = timeout ]; then\n'
+            f'  printf "%s\\n" "$@" >> {shlex.quote(str(self.timeout_calls))}\n'
+            # Match the captured 1.31 syntax even on hosts with GNU timeout.
+            '  for arg in "$@"; do [ "$arg" != -k ] || { echo "timeout: unrecognized option: k" >&2; exit 2; }; done\n'
+            'fi\n'
+            + 'exec ' + (shlex.join(command) + ' ' if command else '') + '"$@"\n')
         shim.chmod(0o755)
         source = (BOARD / "runtime/mixos-firmware.sh").read_text()
         source = source.split('\ncase "${1:-start}" in', 1)[0]
         source = source.replace("/sys/class/remoteproc", str(self.devices))
-        source += f'\nBB={shlex.quote(str(shim))}\nremoteproc_path "$1"\n'
+        source += f'\nBB={shlex.quote(str(shim))}\nSTATUS={shlex.quote(str(self.status))}\n"$2" "$1"\n'
         self.script = self.root / "discovery-test.sh"
         self.script.write_text(source)
 
@@ -145,10 +165,11 @@ class RemoteprocDiscovery(unittest.TestCase):
         (path / "device/of_node").mkdir(parents=True)
         (path / "name").write_text("fixture remote processor\n")
         (path / "device/of_node/compatible").write_bytes(compatible)
+        (path / "state").write_text("offline\n")
         return path
 
-    def execute(self, family="modem"):
-        return subprocess.run(["sh", str(self.script), family], capture_output=True, text=True, timeout=10)
+    def execute(self, family="modem", operation="remoteproc_path"):
+        return subprocess.run(["sh", str(self.script), family, operation], capture_output=True, text=True, timeout=10)
 
     def test_exact_modem_pil_compatible_and_wifi_are_discovered_separately(self):
         modem = self.device(0, b"qcom,msm8916-mss-pil\0")
@@ -170,6 +191,34 @@ class RemoteprocDiscovery(unittest.TestCase):
         result = self.execute()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ambiguous modem", result.stderr)
+
+    def test_start_reaches_both_processors_with_captured_busybox_timeout_syntax(self):
+        wifi = self.device(0, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        modem = self.device(1, b"qcom,msm8916-mss-pil\0")
+        for family, path, other in (("wifi", wifi, modem), ("modem", modem, wifi)):
+            with self.subTest(family=family):
+                (path / "state").write_text("offline\n")
+                (other / "state").write_text("offline\n")
+                result = self.execute(family, "start_remoteproc")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((path / "state").read_text(), "start\n")
+                self.assertEqual((other / "state").read_text(), "offline\n")
+                self.assertIn(f"{family} remoteproc running", self.status.read_text())
+        calls = self.timeout_calls.read_text().splitlines()
+        self.assertEqual(calls.count("timeout"), 2)
+        self.assertEqual(calls.count("KILL"), 2)
+        self.assertEqual(calls.count("30"), 2)
+        self.assertNotIn("-k", calls)
+
+    def test_running_processor_is_not_restarted_and_crashed_processor_is_reported(self):
+        modem = self.device(1, b"qcom,msm8916-mss-pil\0")
+        for state, code in (("running", 0), ("crashed", 1)):
+            with self.subTest(state=state):
+                (modem / "state").write_text(state + "\n")
+                result = self.execute("modem", "start_remoteproc")
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual((modem / "state").read_text(), state + "\n")
+                self.assertFalse(self.timeout_calls.exists())
 
     @unittest.skipUnless(os.environ.get("ALCATEL_TEST_MAINLINE_DTB"), "set ALCATEL_TEST_MAINLINE_DTB for actual compiled DT")
     def test_actual_compiled_board_modem_is_discovered(self):

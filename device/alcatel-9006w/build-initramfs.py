@@ -110,6 +110,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         ("run", 0o755), ("tmp", 0o1777), ("newroot", 0o755), ("lib", 0o755),
         ("lib/modules", 0o755), ("lib/firmware", 0o755))}
     entries["bin/busybox"] = binary, stat.S_IFREG | 0o755
+    entries["etc"] = b"", stat.S_IFDIR | 0o755
+    entries["etc/mdev.conf"] = (HERE / "runtime/mdev.conf").read_bytes(), stat.S_IFREG | 0o644
     entries["init"] = (HERE / "runtime/init").read_bytes(), stat.S_IFREG | 0o755
     entries["sbin/mixos-usb-console"] = (HERE / "runtime/usb-console.sh").read_bytes(), stat.S_IFREG | 0o755
     if usb_stack == "configfs":
@@ -226,7 +228,8 @@ def main() -> int:
                            args.application_supervisor, args.firmware_profile, args.storage_profile,
                            HERE / "runtime/init", HERE / "runtime/usb-console.sh",
                            HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh",
-                           HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh") if path is not None] + (FONT_LICENSES if args.dashboard else []))
+                           HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh",
+                           HERE / "runtime/mdev.conf") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")

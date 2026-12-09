@@ -96,6 +96,22 @@ class RuntimePackagingTests(unittest.TestCase):
         self.assertEqual(self.helper.stat().st_mode & 0o777, 0o644)
         self.assertEqual(entries["dev/console"][1], stat.S_IFCHR | 0o600)
 
+    def test_mdev_policy_preserves_basic_device_access_after_every_scan(self):
+        import re
+        entries = {name: (data, mode) for name, data, mode in packager.archive_entries(self.busybox, None, None)}
+        content, mode = entries["etc/mdev.conf"]
+        self.assertEqual(mode, stat.S_IFREG | 0o644)
+        rules = [line.split() for line in content.decode().splitlines() if line.strip() and not line.startswith("#")]
+        def applied(name):
+            return next(((owner, int(permissions, 8)) for pattern, owner, permissions in rules
+                         if re.fullmatch(pattern, name)), ("0:0", 0o660))
+        for name in ("null", "zero", "random", "urandom", "tty", "ptmx"):
+            self.assertEqual(applied(name), ("0:0", 0o666))
+        for name in ("console", "kmsg"):
+            self.assertEqual(applied(name), ("0:0", 0o600))
+        for name in ("input/event0", "mmcblk0", "fb0", "null-other"):
+            self.assertEqual(applied(name), ("0:0", 0o660))
+
     def test_mainline_profile_packages_configfs_adapter_and_explicit_dispatch(self):
         result = subprocess.run(self.command() + ["--usb-stack", "configfs"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)

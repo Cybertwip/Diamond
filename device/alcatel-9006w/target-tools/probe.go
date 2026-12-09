@@ -202,7 +202,7 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 
 func printStatus(output io.Writer, files fs.FS) error {
 	p := statusPrinter{out: output, files: files}
-	p.printf("Diamond Alcatel 9006W target status v5 (r22; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
+	p.printf("Diamond Alcatel 9006W target status v6 (r22.2; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
 	p.printf("Read-only procfs/sysfs snapshot; device nodes are not opened.\n")
 	p.section("Kernel and device tree", "proc/version", kernelReleasePath, "proc/uptime", "proc/cmdline", "proc/meminfo",
 		"sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible",
@@ -241,10 +241,15 @@ func printStatus(output io.Writer, files fs.FS) error {
 	p.class("Input event interfaces", "sys/class/input", "event", "dev", "device/name", "device/phys",
 		"device/id/bustype", "device/capabilities/ev", "device/capabilities/key", "device/capabilities/abs")
 	p.printf("  Capability bitmaps do not establish touch axis ranges or the bound controller's calibration.\n")
+	p.class("IIO orientation sensors", "sys/bus/iio/devices", "iio:device", "name",
+		"in_accel_x_raw", "in_accel_y_raw", "in_accel_z_raw", "in_accel_scale",
+		"in_accel_mount_matrix", "mount_matrix")
+	p.printf("  Only one bound sensor with its captured mount matrix can drive landscape auto-rotation.\n")
 	p.class("Backlight interfaces", "sys/class/backlight", "", "type", "brightness", "actual_brightness", "max_brightness", "bl_power")
 	p.class("LCD LED backlight", "sys/class/leds", "lcd-backlight", "brightness", "max_brightness")
-	p.class("Power supplies", "sys/class/power_supply", "", "type", "status", "present", "online", "capacity", "voltage_now", "temp",
-		"device/battery_id_microvolts", "device/battery_id_ohms", "device/boot_reasons", "device/ps_hold_control")
+	p.class("Power supplies", "sys/class/power_supply", "", "type", "status", "health", "present", "online", "capacity", "voltage_now", "temp",
+		"device/battery_id_microvolts", "device/battery_id_ohms", "device/battery_therm_millivolts",
+		"device/charging_policy", "device/charger_registers", "device/boot_reasons", "device/ps_hold_control")
 	p.section("Power-off preparation", poweroffReadyPath)
 	p.class("Real-time clocks", "sys/class/rtc", "rtc", "name", "date", "time", "since_epoch", "hctosys", "dev")
 	p.class("Network interfaces", "sys/class/net", "", "operstate", "carrier", "mtu")

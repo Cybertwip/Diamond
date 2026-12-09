@@ -193,7 +193,10 @@ start_remoteproc() {
     state=$($BB cat "$path/state")
     if [ "$state" = running ]; then record "$family remoteproc already running"; return 0; fi
     [ "$state" = offline ] || { record "$family remoteproc state=$state; automatic restart refused"; return 1; }
-    if ! $BB timeout -s TERM -k 2 30 $BB sh -c 'printf "start\n" > "$1/state"' sh "$path"; then
+    # The captured BusyBox 1.31 timeout supports -s but has no -k option.
+    # Use its supported hard deadline; an unsupported flag prevents the
+    # kernel's start write entirely, leaving both processors offline.
+    if ! $BB timeout -s KILL 30 $BB sh -c 'printf "start\n" > "$1/state"' sh "$path"; then
         record "$family remoteproc start failed; OEM authentication/firmware errors remain in dmesg"
         return 1
     fi

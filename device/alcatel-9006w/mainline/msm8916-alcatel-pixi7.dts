@@ -67,6 +67,24 @@
 
 &blsp_i2c2 {
 	status = "okay";
+	clock-frequency = <100000>;
+
+	/* The captured stock tree contains both fitted sensor alternatives.
+	 * Each driver verifies the responding chip before using it. The user's
+	 * r22 log has an I2C NACK at MPU6050/0x68; do not omit Kionix/0x0e.
+	 */
+	accelerometer@e {
+		compatible = "kionix,kxtj9";
+		reg = <0x0e>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <115 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&pm8916_l17>;
+		vddio-supply = <&pm8916_l6>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&imu_int_default>;
+		/* Stock axis-map-x=1, axis-map-y=0, axis-map-z=2, negate-z. */
+		mount-matrix = "0", "1", "0", "1", "0", "0", "0", "0", "-1";
+	};
 
 	imu@68 {
 		compatible = "invensense,mpu6050";
@@ -275,12 +293,16 @@
 		compatible = "alcatel,9006w-pm8916-poweroff";
 	};
 
-	/* A monitor only: no current/voltage limits, charge enable or timeout writes. */
+	/* Only this captured cell profile may charge; live ID/thermal/USB gating
+	 * remains mandatory in the board policy. Generic LBC/BMS stay disabled.
+	 */
 	power-monitor {
 		compatible = "alcatel,9006w-pm8916-power-monitor";
+		alcatel,charging-profile = "tcp032b2_3240mah";
 		io-channels = <&pm8916_vadc VADC_VBAT_SNS>,
-			      <&pm8916_vadc VADC_LR_MUX2_BAT_ID>;
-		io-channel-names = "vbat", "battery-id";
+			      <&pm8916_vadc VADC_LR_MUX2_BAT_ID>,
+			      <&pm8916_vadc VADC_LR_MUX1_BAT_THERM>;
+		io-channel-names = "vbat", "battery-id", "battery-therm";
 	};
 };
 
@@ -291,6 +313,18 @@
 		qcom,pre-scaling = <1 3>;
 		qcom,decimation = <512>;
 		qcom,hw-settle-time = <0>;
+		qcom,avg-samples = <1>;
+	};
+
+	/* Exact captured chan@30: calibrated ratiometric mV, vendor scale1
+	 * thermistor curve is applied by the board charging policy.
+	 */
+	channel@30 {
+		reg = <VADC_LR_MUX1_BAT_THERM>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,decimation = <512>;
+		qcom,hw-settle-time = <2000>;
 		qcom,avg-samples = <1>;
 	};
 

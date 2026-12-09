@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "r20 Diamond display and USB shell are user-confirmed. r21 builds the full ARMhf app/service runtime, touch/landscape UI, WCNSS/modem/audio integration, read-only PMIC telemetry and guarded power-off preparation. Current r21 physical validation is pending; voice-call audio and calibrated battery percentage are not implemented.",
+  "alcatel_status": "r22.2 common dashboard, raw-basis touch calibration, landscape transforms, BusyBox firmware startup, private app device permissions, preserved-panel handoff, captured Kionix support and captured-cell PM8916 charging policy. Current physical validation pending; SMP/GPU, in-call voice audio and battery percentage remain unresolved.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed. r20 mainline Diamond display, configfs USB shell, Goodix registration, apps activation and saved logging confirmed by the user. r21 expanded runtime is compiled/assembled; physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r21",
+  "revision": "diamond-shared-pipeline-r22.2",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -172,10 +172,10 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r21.zip",
+    "archive": "Diamond_Dual_Board_r22_2_Source.zip",
     "cumulative": true,
     "earlier_archives_required": false,
-    "numbered_guide": "QUICK_START_R21.md",
+    "numbered_guide": "QUICK_START_R22.md",
     "kernel_source_snapshot_included": false,
     "prebuilt_replacement_kernel_included": false,
     "private_captures_included": false,
@@ -1999,5 +1999,6 @@
     "j36_sources_unchanged": true,
     "voice_audio_configured": false,
     "battery_percentage_implemented": false
-  }
+  },
+  "current_validation": "VALIDATION_R22_2.json"
 }

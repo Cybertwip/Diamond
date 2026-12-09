@@ -39,6 +39,19 @@ def text(value, limit=512):
     return "".join(c for c in value if c >= " " or c in "\n\t")[:limit]
 
 
+def bounded_integer(value, minimum, maximum):
+    # dbus integer wrappers inherit int; strings/floats and Python booleans
+    # are not measurements. Keep unavailable values distinct from zero.
+    if isinstance(value, int) and not isinstance(value, bool) and minimum <= value <= maximum:
+        return int(value)
+    return None
+
+
+def empty_radio_status():
+    return {"available": False, "registered": False, "quality": None, "recent": False,
+            "wifi_connected": False, "wifi_dbm": None}
+
+
 def number(value):
     if not isinstance(value, str) or not re.fullmatch(r"\+?[0-9*#]{1,32}", value):
         raise DeviceError("Enter a phone number using digits, +, * and #.")
@@ -80,11 +93,11 @@ class BusTransport:
         obj = self.bus.get_object(service, path, introspect=False)
         return obj.get_dbus_method(method, interface)(*args, timeout=timeout)
 
-    def props(self, service, path, interface):
-        return self.call(service, path, PROPS, "GetAll", interface)
+    def props(self, service, path, interface, *, timeout=12):
+        return self.call(service, path, PROPS, "GetAll", interface, timeout=timeout)
 
-    def objects(self):
-        return self.call(MM, MP, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    def objects(self, *, timeout=12):
+        return self.call(MM, MP, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", timeout=timeout)
 
     def dictionary(self, values):
         return self.dbus.Dictionary(values, signature="sv")
@@ -147,6 +160,50 @@ class DeviceAPI:
                     values[name.removeprefix("device/")] = value
             if values:
                 result.append({"name": p.name, **values})
+        return result
+
+    def radio_status(self):
+        """Small read-only topbar snapshot; no scans, calls, SMS or addresses.
+
+        Each bus read has a one-second deadline and the two radios fail
+        independently. Only ModemManager's recent SignalQuality is exported;
+        Wi-Fi RSSI comes from SignalPoll on the current completed connection,
+        not an old BSS scan-cache entry.
+        """
+        result = empty_radio_status()
+        try:
+            objects = self.t.objects(timeout=1)
+            if len(objects) > 512:
+                raise DeviceError("Too many modem objects")
+            matches = [interfaces[MODEM] for interfaces in objects.values() if MODEM in interfaces]
+            if len(matches) == 1:
+                modem = matches[0]
+                result["available"] = True
+                # MM_MODEM_STATE_REGISTERED through CONNECTED. A powered
+                # modem that is merely enabled/searching is not registered.
+                state = bounded_integer(modem.get("State"), -1, 11)
+                result["registered"] = state in (8, 9, 10, 11)
+                signal = modem.get("SignalQuality")
+                if isinstance(signal, (tuple, list)) and len(signal) == 2:
+                    quality = bounded_integer(signal[0], 0, 100)
+                    recent = isinstance(signal[1], int) and signal[1] == 1
+                    if quality is not None and recent:
+                        result["quality"], result["recent"] = quality, True
+        except Exception:
+            pass
+        try:
+            paths = self.t.props(WPA, WP, WPA, timeout=1).get("Interfaces", [])
+            if len(paths) != 1:
+                return result
+            path = str(paths[0])
+            props = self.t.props(WPA, path, WI, timeout=1)
+            if str(props.get("State", "")) != "completed" or str(props.get("CurrentBSS", "/")) == "/":
+                return result
+            result["wifi_connected"] = True
+            measured = self.t.call(WPA, path, WI, "SignalPoll", timeout=1)
+            result["wifi_dbm"] = bounded_integer(measured.get("rssi"), -127, 0)
+        except Exception:
+            pass
         return result
 
     def network_status(self):

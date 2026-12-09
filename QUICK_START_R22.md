@@ -1,20 +1,20 @@
-# Diamond r22.1 Fixed: one cumulative source ZIP
+# Diamond r22.2: one cumulative source ZIP
 
 This archive contains the complete updated sources for **Alcatel OneTouch
 Pixi 7 4G / 9006W** and **J36 Ultra**. It includes r21's applications, touch
 interface and power-menu work, plus the boot-button shortcuts and Microsoft
 splash assets and the fixes described in [R22_FIXED.md](R22_FIXED.md).
-No earlier update ZIP needs to be applied.
+No earlier update ZIP needs to be applied. This delivery contains source and build assets; build the firmware locally with the commands below.
 
 ## 1. Extract and keep your original capture available
 
 In Mac Terminal:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r22-1-fixed"
-ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_1_Fixed.zip" "$HOME/Projects/diamond-r22-1-fixed"
-cd "$HOME/Projects/diamond-r22-1-fixed/Diamond"
-export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
+mkdir -p "$HOME/Projects/diamond-r22-2"
+ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_2_Source.zip" "$HOME/Projects/diamond-r22-2"
+cd "$HOME/Projects/diamond-r22-2/Diamond"
+export ALCATEL_INPUT_DIR="${ALCATEL_INPUT_DIR:-$HOME/Projects/Diamond/firmware/alcatel-9006w}"
 export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
 ```
 
@@ -160,7 +160,7 @@ From the Mac, use `./flash list alcatel-pixi7` or `./flash list j36-ultra` after
 the request. Do not infer the actual mode from a black display alone.
 
 [SPLASH_R22.md](SPLASH_R22.md) documents the formats, reproducible artwork and
-the untested physical landscape direction. [VALIDATION_R22.json](VALIDATION_R22.json)
-records the actual validation scope. [R22_FIXED.md](R22_FIXED.md) identifies
+the untested physical landscape direction. [VALIDATION_R22_2.json](VALIDATION_R22_2.json)
+records the current validation scope. [R22_FIXED.md](R22_FIXED.md) identifies
 which observed limitations remain. Earlier r21 hardware/runtime limitations
 remain documented in [ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md).

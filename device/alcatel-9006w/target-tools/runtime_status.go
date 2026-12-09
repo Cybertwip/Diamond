@@ -11,10 +11,13 @@ import (
 // Only public runtime summaries. Credentials, modem NV, SMS contents and
 // service logs are deliberately outside this status report.
 var runtimeStatusPaths = [...]string{
+	"run/diagnostics/boot-phase",
+	"run/mixos-ui-ready",
 	"run/diagnostics/services-state.json",
 	"run/mixos-data/status.json",
 	"run/mixos-audio/status.json",
 	"run/mixos-call-active",
+	"run/mixos-radio-status",
 }
 
 func printRuntimeStatus(output io.Writer, files fs.FS) error {

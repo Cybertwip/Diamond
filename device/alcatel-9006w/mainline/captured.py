@@ -258,7 +258,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         "touch_driver": "upstream goodix,gt967; captured AVDD28=L17; VDDIO wiring was not specified by vendor DT",
         "hardware_wiring": hardware,
         "boot_recovery": boot_recovery,
-        "battery_charging": "Read-only PM8916 VBAT/status/USB/BAT_ID monitor enabled. LBC/BMS policy nodes remain disabled; no guessed capacity or charging policy.",
+        "battery_charging": "Native TCP032B2-only PM8916 policy uses captured limits/thermistor curve, live ID/voltage/temperature, actual USB descriptor budget, hardware protections and232min timer. Generic LBC/BMS stay disabled; physical charging unverified; no capacity estimate.",
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
         "hardware_boot_tested": False,
     }

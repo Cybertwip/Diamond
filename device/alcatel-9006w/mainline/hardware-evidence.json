@@ -101,6 +101,7 @@
     },
     "battery": {
       "capacity_estimated": false,
+      "eligible_charging_profile": "tcp032b2_3240mah",
       "id_channel": {
         "calibration": "ratiometric",
         "number": 49,
@@ -112,7 +113,18 @@
       },
       "id_pullup_ohms": 100000,
       "id_reference_microvolt": 1800000,
-      "monitor_only": true,
+      "monitor_only": false,
+      "native_policy": {
+        "below_profile_cutoff_recovery": "stock charging environment",
+        "hardware_timer_minutes": 232,
+        "host_usb_budget_required": true,
+        "maximum_programmed_ibat_microamp": 450000,
+        "normal_target_microvolt": 4200000,
+        "physical_charging_verified": false,
+        "software_timeout_includes_suspended_time": true,
+        "usb_input_current_measured_or_proven": false
+      },
+      "profile_selection": "Only when live measured battery ID is 95000..105000 ohms; unknown and other profiles stay disabled.",
       "profiles": [
         {
           "design_capacity_mah": 3240,
@@ -148,6 +160,34 @@
         }
       ],
       "selected_profile": null,
+      "stock_charger_limits": {
+        "qcom,batt-cold-percentage": 80,
+        "qcom,batt-hot-percentage": 25,
+        "qcom,cold-bat-decidegc": 0,
+        "qcom,cool-bat-decidegc": 100,
+        "qcom,cool-bat-mv": 4100,
+        "qcom,ibatmax-cool-ma": 360,
+        "qcom,ibatmax-warm-ma": 360,
+        "qcom,ibatsafe-ma": 1440,
+        "qcom,overheat-bat-decidegc": 550,
+        "qcom,tchg-mins": 232,
+        "qcom,vddmax-mv": 4225,
+        "qcom,vddsafe-mv": 4225,
+        "qcom,vinmin-mv": 4225,
+        "qcom,warm-bat-decidegc": 450,
+        "qcom,warm-bat-mv": 4100
+      },
+      "thermistor_channel": {
+        "calibration": "ratiometric",
+        "number": 48,
+        "prescale": [
+          1,
+          1
+        ],
+        "settle_microseconds": 2000,
+        "table": "qpnp-adc-common.c adcmap_btm_threshold",
+        "vendor_scale_function": 1
+      },
       "voltage_channel": {
         "calibration": "absolute",
         "number": 6,
@@ -156,7 +196,7 @@
           3
         ]
       },
-      "writes_charging_registers": false
+      "writes_charging_registers": true
     },
     "orientation": {
       "accelerometer_mount_matrix": [
@@ -170,12 +210,51 @@
         0,
         -1
       ],
+      "alternative": {
+        "accelerometer_mount_matrix": [
+          0,
+          1,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          -1
+        ],
+        "compatible": "kionix,kxtj9",
+        "evidence": "captured stock Kionix axis-map/negate properties",
+        "i2c_address": 14,
+        "interrupt_gpio": 115,
+        "supplies": [
+          "8916_l17",
+          "8916_l6"
+        ],
+        "supported_who_am_i": [
+          5,
+          7,
+          8
+        ]
+      },
       "compatible": "invensense,mpu6050",
       "evidence": "captured DT plus vendor mpu6050_accel_axis_remap_tab P6",
       "i2c_address": 104,
       "interrupt_gpio": 115,
+      "live_evidence": "User r22 console: I2C 0-0068 probe did not find the MPU6050; Kionix 0x0e was omitted from that built device tree. No new sensor binding or physical axis validation has been observed.",
       "physical_axes_verified": false,
-      "stock_placement": "Portrait Down Back Side"
+      "policy": "Use one successfully bound IIO sensor; permit only opposite landscape sides.",
+      "stock_placement": "Portrait Down Back Side",
+      "vendor_kxtj9_reference": {
+        "sha256": "6fb3c2a5380b0274a67690e4907c1ded36da7a34022286a4ae9de30a5b3b54ce",
+        "size": 24711,
+        "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/input/misc/kxtj9.c",
+        "used_for": [
+          "accepted WHO_AM_I values",
+          "register layout",
+          "interrupt polarity",
+          "scale and axis wiring cross-check"
+        ]
+      }
     },
     "poweroff": {
       "hardware_long_hold": {
@@ -231,6 +310,7 @@
       }
     }
   },
+  "charging_evidence": "charging-policy-evidence.json",
   "hardware_runtime_verified": false,
   "nv_source": {
     "imported_android_tree_nv_used": false,

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Optional MPU6050 orientation. Missing/ambiguous sensors leave manual rotation
-// available. Only the board's documented mount matrix is accepted.
+// Captured Kionix/MPU6050 alternatives. Missing/ambiguous sensors leave manual
+// landscape rotation available. Each sensor has its own stock mount matrix.
 use super::fbdev::Rotation;
 use std::{fs,io,path::Path,time::{Duration,Instant}};
+
+const MPU_MATRIX:[f32;9]=[1.,0.,0.,0.,-1.,0.,0.,0.,-1.];
+const KIONIX_MATRIX:[f32;9]=[0.,1.,0.,1.,0.,0.,0.,0.,-1.];
+
+fn sensor_matrix(name:&str)->Option<[f32;9]> {
+    match name {"mpu6050"=>Some(MPU_MATRIX),"kxtj9"=>Some(KIONIX_MATRIX),_=>None}
+}
 
 fn text(path:&Path)->io::Result<String> {
     let data=fs::read(path)?;
@@ -14,7 +21,7 @@ fn parse_matrix(value:&str)->Option<[f32;9]> {
     let values=value.split(|character:char|character==','||character==';'||character.is_whitespace())
         .filter(|token|!token.is_empty()).map(str::parse::<f32>).collect::<Result<Vec<_>,_>>().ok()?;
     let matrix:[f32;9]=values.try_into().ok()?;
-    if matrix==[1.,0.,0.,0.,-1.,0.,0.,0.,-1.]{Some(matrix)}else{None}
+    if matrix==MPU_MATRIX||matrix==KIONIX_MATRIX{Some(matrix)}else{None}
 }
 
 fn gravity_side(raw:[f32;3],scale:f32,matrix:[f32;9])->Option<Rotation> {
@@ -33,17 +40,19 @@ pub fn read(root:&Path)->(Option<Rotation>,String) {
         let mut selected=None;
         for entry in fs::read_dir(root)?.take(64) {
             let path=entry?.path();
-            if text(&path.join("name")).ok().as_deref()!=Some("mpu6050"){continue;}
-            if selected.is_some(){return Err(io::Error::other("multiple MPU6050 devices"));}
-            selected=Some(path);
+            let name=text(&path.join("name")).unwrap_or_default();
+            let Some(expected)=sensor_matrix(&name)else{continue;};
+            if selected.is_some(){return Err(io::Error::other("multiple bound orientation sensors"));}
+            selected=Some((path,name,expected));
         }
-        let path=selected.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"MPU6050 unavailable"))?;
+        let (path,name,expected)=selected.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"Kionix/MPU6050 unavailable"))?;
         let matrix=text(&path.join("in_accel_mount_matrix")).or_else(|_|text(&path.join("mount_matrix")))?;
-        let matrix=parse_matrix(&matrix).ok_or_else(||io::Error::other("MPU6050 mount matrix is not the captured board orientation"))?;
+        let matrix=parse_matrix(&matrix).filter(|matrix|*matrix==expected)
+            .ok_or_else(||io::Error::other("sensor mount matrix is not the captured board orientation"))?;
         let number=|name:&str|->io::Result<f32>{text(&path.join(name))?.parse().map_err(|_|io::Error::other("invalid accelerometer value"))};
         let raw=[number("in_accel_x_raw")?,number("in_accel_y_raw")?,number("in_accel_z_raw")?];
         let side=gravity_side(raw,number("in_accel_scale")?,matrix);
-        Ok((side,if side.is_some(){"MPU6050: stable-side candidate"}else{"MPU6050: no landscape gravity direction"}.into()))
+        Ok((side,format!("{name}: {}",if side.is_some(){"stable landscape candidate"}else{"holding landscape orientation"})))
     })();
     result.unwrap_or_else(|error|(None,format!("Auto rotation unavailable: {error}")))
 }
@@ -78,6 +87,33 @@ mod tests {
         for point in [[0.,9.81,0.],[0.,0.,9.81],[0.,0.,0.],[20.,0.,0.],[f32::NAN,0.,0.]] {
             assert_eq!(gravity_side(point,1.,MATRIX),None);
         }
+    }
+    #[test]
+    fn kionix_stock_axis_swap_produces_the_same_logical_landscapes() {
+        assert_eq!(sensor_matrix("kxtj9"),Some(KIONIX_MATRIX));
+        assert_eq!(gravity_side([0.,9.81,0.],1.,KIONIX_MATRIX),Some(Rotation::R90));
+        assert_eq!(gravity_side([0.,-9.81,0.],1.,KIONIX_MATRIX),Some(Rotation::R270));
+        assert_eq!(gravity_side([9.81,0.,0.],1.,KIONIX_MATRIX),None);
+        assert_eq!(gravity_side([0.,0.,9.81],1.,KIONIX_MATRIX),None);
+        assert!(sensor_matrix("unidentified-accelerometer").is_none());
+    }
+    #[test]
+    fn bound_kionix_reads_its_own_matrix_and_rejects_ambiguous_devices() {
+        let root=std::env::temp_dir().join(format!("diamond-orientation-{}",std::process::id()));
+        let path=root.join("iio:device0");fs::create_dir_all(&path).unwrap();
+        for (key,value) in [("name","kxtj9"),("in_accel_mount_matrix","0,1,0;1,0,0;0,0,-1"),
+                            ("in_accel_scale","0.009582"),("in_accel_x_raw","0"),
+                            ("in_accel_y_raw","1024"),("in_accel_z_raw","0")] {
+            fs::write(path.join(key),value).unwrap();
+        }
+        assert_eq!(read(&root).0,Some(Rotation::R90));
+        fs::write(path.join("in_accel_mount_matrix"),"1,0,0;0,-1,0;0,0,-1").unwrap();
+        assert!(read(&root).1.contains("mount matrix"));
+        fs::write(path.join("in_accel_mount_matrix"),"0,1,0;1,0,0;0,0,-1").unwrap();
+        fs::create_dir_all(root.join("iio:device1")).unwrap();
+        fs::write(root.join("iio:device1/name"),"mpu6050").unwrap();
+        assert!(read(&root).1.contains("multiple bound"));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn side_must_hold_still_and_recent_changes_have_hysteresis() {

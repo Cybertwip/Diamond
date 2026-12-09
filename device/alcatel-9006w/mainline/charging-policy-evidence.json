@@ -1,0 +1,414 @@
+{
+  "captured_battery_and_charger": {
+    "capacity_estimated": false,
+    "eligible_charging_profile": "tcp032b2_3240mah",
+    "id_channel": {
+      "calibration": "ratiometric",
+      "number": 49,
+      "prescale": [
+        1,
+        1
+      ],
+      "settle_microseconds": 2000
+    },
+    "id_pullup_ohms": 100000,
+    "id_reference_microvolt": 1800000,
+    "monitor_only": false,
+    "native_policy": {
+      "below_profile_cutoff_recovery": "stock charging environment",
+      "hardware_timer_minutes": 232,
+      "host_usb_budget_required": true,
+      "maximum_programmed_ibat_microamp": 450000,
+      "normal_target_microvolt": 4200000,
+      "physical_charging_verified": false,
+      "software_timeout_includes_suspended_time": true,
+      "usb_input_current_measured_or_proven": false
+    },
+    "profile_selection": "Only when live measured battery ID is 95000..105000 ohms; unknown and other profiles stay disabled.",
+    "profiles": [
+      {
+        "design_capacity_mah": 3240,
+        "id_kohm": [
+          100
+        ],
+        "node": "/qcom,battery-data/qcom,scud-4v2-3240mAh-data",
+        "type": "tcp032b2_3240mah"
+      },
+      {
+        "design_capacity_mah": 1500,
+        "id_kohm": [
+          75
+        ],
+        "node": "/qcom,battery-data/qcom,palladium-batterydata",
+        "type": "palladium_1500mah"
+      },
+      {
+        "design_capacity_mah": 4600,
+        "id_kohm": [
+          200
+        ],
+        "node": "/qcom,battery-data/qcom,tcp046a2-1678260-vbms-data",
+        "type": "tcp045a2_4600mah"
+      },
+      {
+        "design_capacity_mah": 4600,
+        "id_kohm": [
+          21
+        ],
+        "node": "/qcom,battery-data/qcom,tcp046a1-1678261-vbms-data",
+        "type": "tcp045a1_4600mah"
+      }
+    ],
+    "selected_profile": null,
+    "stock_charger_limits": {
+      "qcom,batt-cold-percentage": 80,
+      "qcom,batt-hot-percentage": 25,
+      "qcom,cold-bat-decidegc": 0,
+      "qcom,cool-bat-decidegc": 100,
+      "qcom,cool-bat-mv": 4100,
+      "qcom,ibatmax-cool-ma": 360,
+      "qcom,ibatmax-warm-ma": 360,
+      "qcom,ibatsafe-ma": 1440,
+      "qcom,overheat-bat-decidegc": 550,
+      "qcom,tchg-mins": 232,
+      "qcom,vddmax-mv": 4225,
+      "qcom,vddsafe-mv": 4225,
+      "qcom,vinmin-mv": 4225,
+      "qcom,warm-bat-decidegc": 450,
+      "qcom,warm-bat-mv": 4100
+    },
+    "thermistor_channel": {
+      "calibration": "ratiometric",
+      "number": 48,
+      "prescale": [
+        1,
+        1
+      ],
+      "settle_microseconds": 2000,
+      "table": "qpnp-adc-common.c adcmap_btm_threshold",
+      "vendor_scale_function": 1
+    },
+    "voltage_channel": {
+      "calibration": "absolute",
+      "number": 6,
+      "prescale": [
+        1,
+        3
+      ]
+    },
+    "writes_charging_registers": true
+  },
+  "physical_charging_verified": false,
+  "register_policy": {
+    "active_verification": [
+      "VDD_SAFE",
+      "IBAT_SAFE",
+      "VIN_MIN",
+      "TIMER_EN",
+      "TIMER",
+      "BPD",
+      "VREF",
+      "BTC",
+      "BAT_OVERRIDE",
+      "VDD_MAX",
+      "IBAT_MAX",
+      "CHG_CTRL"
+    ],
+    "actual_vinmin_register_millivolt": 4200,
+    "captured_ibatsafe_milliamp": 1440,
+    "captured_vddsafe_millivolt": 4225,
+    "captured_vinmin_requested_millivolt": 4225,
+    "hardware_temperature": "BTC enabled, captured25%hot/80%cold thresholds; protected comparator override must be zero.",
+    "poll_interval_seconds": 1,
+    "preserved_protections": [
+      "No thermal comparator override written",
+      "No watchdog disable written",
+      "No EOC comparator disable written"
+    ],
+    "timer_behavior": "Configured once while charging disabled, verified without resetting each poll. Additional CLOCK_BOOTTIME timeout includes paused/suspended time.",
+    "timer_en_bit": 128,
+    "timer_minutes": 232,
+    "timer_register": 57,
+    "vinmin_encoding": "(4225-4200)/27 integer floor =0, per vendor qpnp_lbc_vinmin_set."
+  },
+  "runtime_eligibility": {
+    "cool_temperature_decicelsius": {
+      "maximum_exclusive": 100,
+      "minimum_exclusive": 0
+    },
+    "derated_maximum_programmed_ibat_milliamp": 360,
+    "derated_target_millivolt": 4100,
+    "fault_policy": "Unknown sensors, mismatched ID, absent input/cell, thermal/fault status, unknown or suspended USB budget disable. Register I/O/readback errors latch disabled; cannot claim confirmed disable when I/O fails.",
+    "id_ohms_inclusive": [
+      95000,
+      105000
+    ],
+    "id_tolerance_basis": "Conservative +/-5% software eligibility; not an OEM tolerance specification.",
+    "normal_maximum_programmed_ibat_milliamp": 450,
+    "normal_target_millivolt": 4200,
+    "normal_temperature_decicelsius": {
+      "maximum_exclusive": 450,
+      "minimum_inclusive": 100
+    },
+    "profile": "tcp032b2_3240mah",
+    "programmed_ibat_step_milliamp": 90,
+    "required_live_inputs": [
+      "battery presence",
+      "USB presence",
+      "calibrated VBAT",
+      "calibrated BAT_ID",
+      "calibrated BATT_THERM",
+      "PMIC thermal comparator status",
+      "PMIC charger fault status",
+      "actual USB gadget budget"
+    ],
+    "suspend": "Clear USB budget, cancel worker, confirm disable; require a new actual USB callback before re-enabling.",
+    "voltage_below_which_policy_disables_microvolt": 3450000,
+    "voltage_hold": "Target reached disables until real unplug; transition out of cool/warm zone can permit higher normal target.",
+    "warm_temperature_decicelsius": {
+      "maximum_exclusive": 550,
+      "minimum_inclusive": 450
+    }
+  },
+  "schema": "diamond.pixi7.charging-policy-evidence.v1",
+  "source_files": [
+    {
+      "path": "mainline/pm8916-charge-policy.h",
+      "sha256": "7d1adbcfaece59c5b3ca0e257d7d06f8a640db05080ac61c1e0636cadfa6e9fe"
+    },
+    {
+      "path": "mainline/pm8916-diamond-monitor.c",
+      "sha256": "8b2a5fb3c1632661a55d4b9f1ed561bea9fe607b15e1a1deba2e1ec1a12b07c4"
+    },
+    {
+      "path": "mainline/diamond-pixi7-charger.h",
+      "sha256": "d3f21480e85e10a953135e86e6c2ee665e2dfa2b783c1df062add7ba2a8bedb7"
+    },
+    {
+      "path": "mainline/usb-pixi7-current-budget.patch",
+      "sha256": "d207bcda997b88273620ce663a0f6bb14d725190b9a39bbe6845c130d858d564"
+    },
+    {
+      "path": "mainline/vadc-batt-therm-processed.patch",
+      "sha256": "2ef9b5700f04407f8a4a6066fffb7e6749fc29f2ddd475de6ce115caff7f29be"
+    },
+    {
+      "path": "mainline/msm8916-alcatel-pixi7.dts",
+      "sha256": "c0415c61a04cc55ad10c4912dc2311c61058edbb50541dd1e42f3dc2ae5ef7d3"
+    },
+    {
+      "path": "mainline/hardware.py",
+      "sha256": "80077d9767cc1faede439eaa14c4da1e2d3e5ff2c05326b7b2c078271d19be27"
+    },
+    {
+      "path": "mainline/captured.py",
+      "sha256": "3b8c600093e068ce70b9775af442003d0940c680a0331b15c49624b04fc98cfd"
+    },
+    {
+      "path": "mainline/tests/pm8916_charge_harness.c",
+      "sha256": "dde1e8e820ac5f614bc758d2c68161f2514f1c6b09ff9ea50585e953a81aaa10"
+    },
+    {
+      "path": "mainline/test_charging.py",
+      "sha256": "55f3e41727d13597b1d0a7a8225929c9eb957eff68e4d89a4c48ba931a8f03b5"
+    },
+    {
+      "path": "mainline/test_hardware.py",
+      "sha256": "c24f2c7305c1326892f71d2581611ba7696f6a979e54ebf347e100ac857ab2dd"
+    },
+    {
+      "path": "runtime/usb-console-mainline.sh",
+      "sha256": "50779cfaff9cc3a628b75c6e6c6cc00ec0bf91e5ffe86ba8bfe204e027d64da0"
+    },
+    {
+      "path": "tests/test_runtime_console_mainline.py",
+      "sha256": "a6d1403c45c28ccde67cee747368d9c0e7c135668641459d69c8b0a13bc05aec"
+    }
+  ],
+  "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+  "stock_dt_entries_compared": 4,
+  "thermistor": {
+    "channel": 48,
+    "input_units": "calibrated ratiometric millivolts",
+    "out_of_table_behavior": "unknown and disable; no endpoint clamping",
+    "output_units": "deci-Celsius",
+    "points": 83,
+    "samples": [
+      {
+        "decicelsius": 0,
+        "millivolt": 1260
+      },
+      {
+        "decicelsius": 100,
+        "millivolt": 1097
+      },
+      {
+        "decicelsius": 250,
+        "millivolt": 866
+      },
+      {
+        "decicelsius": 450,
+        "millivolt": 631
+      },
+      {
+        "decicelsius": 550,
+        "millivolt": 548
+      }
+    ],
+    "table": "adcmap_btm_threshold",
+    "table_discontinuity": "The exact vendor table has485mV at65C and281mV at66C. Those temperatures are outside the policy enable range and are preserved as source evidence rather than silently changed.",
+    "vendor_function": "qpnp_adc_scale_batt_therm",
+    "vendor_scale_function": 1
+  },
+  "usb_budget": {
+    "board_binding": "exact alcatel,9006w compatible, generic PHY branch only",
+    "configuration_requested_milliamp": 500,
+    "default_milliamp": 0,
+    "disconnect_milliamp": 0,
+    "early_callback": "Latest real callback and generation retained across ADC probe deferral; suspend/remove clear budget.",
+    "ibat_meaning": "Vendor qpnp_lbc_ibatmax_set describes system plus charging demand; operational IBAT follows its USB-budget cap approach. This does not prove an electrical total USB input-current limit.",
+    "not_implemented": [
+      "BC1.2/DCP charger detection",
+      "measured total input current",
+      "deeply discharged cell recovery"
+    ],
+    "primary_sources": [
+      {
+        "path": "drivers/usb/chipidea/udc.c",
+        "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+        "symbols": [
+          "ci_udc_vbus_draw"
+        ],
+        "version": "v6.12.121"
+      },
+      {
+        "path": "drivers/usb/gadget/composite.c",
+        "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+        "symbols": [
+          "set_config",
+          "composite_suspend",
+          "composite_resume",
+          "composite_disconnect"
+        ],
+        "version": "v6.12.121"
+      },
+      {
+        "path": "drivers/usb/gadget/configfs.c",
+        "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+        "symbols": [
+          "gadget_config_desc_MaxPower_store"
+        ],
+        "version": "v6.12.121"
+      }
+    ],
+    "reset_milliamp": 100,
+    "source_callback": "ChipIdea ci_udc_vbus_draw via composite USB gadget core",
+    "suspend_milliamp": 2
+  },
+  "usb_input_current_measured_or_proven": false,
+  "user_reported_battery_id_ohms": 100000,
+  "validation": {
+    "captured_hardware_tests_passed": 9,
+    "combined_actual_capture_and_rebuilt_dtb_tests_passed": 22,
+    "compiled_hardware_tests_passed": 13,
+    "host_c_harness_stdout": [
+      "all 37 configure and 31 enable I/O failure positions, before/after writes, disabled safely",
+      "readback corruption and all 12 live protection/target/control mutations rejected",
+      "83 exact thermistor points, bounded interpolation, 1092091 temperature/current decisions passed"
+    ],
+    "independent_review": {
+      "findings_closed": 2,
+      "hardware_tested": false,
+      "remaining_concrete_findings": 0,
+      "sha256": "ce4159b4321b1ec3c3cbd7461b3e06fdcf79714f1480aff5a59d4725517d7326"
+    },
+    "kernel_compile": {
+      "build_result_sha256": "8904d687abf97c65af1db9cd79edb168c2879369f8d2c81ca6d3925542636fb0",
+      "driver_proofs": [
+        {
+          "config_symbol": "CONFIG_USB_CHIPIDEA_MSM",
+          "config_value": "y",
+          "linked_address": 3231067092,
+          "linked_symbol": "ci_hdrc_msm_driver_init",
+          "name": "MSM USB controller",
+          "object": {
+            "bytes": 7512,
+            "path": "drivers/usb/chipidea/ci_hdrc_msm.o",
+            "sha256": "ec3540cd1a5b98821411b0276353f39853b91a219bc7a0710b7d453d28f49400"
+          },
+          "status": "compiled"
+        },
+        {
+          "config_symbol": "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR",
+          "config_value": "y",
+          "linked_address": 3231068244,
+          "linked_symbol": "diamond_power_driver_init",
+          "name": "PM8916 captured-cell charging and telemetry",
+          "object": {
+            "bytes": 21516,
+            "path": "drivers/power/supply/pm8916-diamond-monitor.o",
+            "sha256": "815cc0b020be5d62cc31751d7887bf3ccfea0b10b506729403c277088674baff"
+          },
+          "status": "compiled"
+        },
+        {
+          "config_symbol": "CONFIG_QCOM_SPMI_VADC",
+          "config_value": "y",
+          "linked_address": 3231086644,
+          "linked_symbol": "vadc_driver_init",
+          "name": "PM8916 calibrated ADC",
+          "object": {
+            "bytes": 19440,
+            "path": "drivers/iio/adc/qcom-spmi-vadc.o",
+            "sha256": "96f08e9338cab42780079283621dbc5eded21194b7b5c58900ceffcc79178e72"
+          },
+          "status": "compiled"
+        }
+      ],
+      "dt_image": {
+        "bytes": 57344,
+        "path": "dt.img",
+        "sha256": "a8a4f02eec6c522e294fced79d2aab88bb9f80d33bb3ce4bb9aec0a24b22c7ba"
+      },
+      "kernel": {
+        "bytes": 5014800,
+        "path": "zImage",
+        "sha256": "743d0d80b9c8145459dce024a03320cc7f0d297d0d5bc04a76143cc3818ff5d5"
+      },
+      "kernel_release": "6.12.121-diamond-pixi7+",
+      "physical_hardware_verified": false,
+      "upstream_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+    },
+    "physical_pmic_exercised": false,
+    "pristine_and_vbat_patched_thermistor_patch_preflight": "passed on Linux6.12.121",
+    "usb_budget_patch_preflight": "passed on Linux6.12.121",
+    "usb_console_tests_passed": 20,
+    "vendor_table_exact_match": true
+  },
+  "vendor_reference": {
+    "commit": "9f357467cef16b34bae36692f20cc6d51d555a67",
+    "files": [
+      {
+        "path": "drivers/power/qpnp-linear-charger.c",
+        "sha256": "b77d448a2d9af91d802cb213f7eb23c9d5753c3d8596cabb0c75e1077e4d9d24",
+        "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/power/qpnp-linear-charger.c"
+      },
+      {
+        "path": "drivers/hwmon/qpnp-adc-common.c",
+        "sha256": "fb820a88df8be58402334bd3d9f649eb39446485359338e40508fdc7a727d421",
+        "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/hwmon/qpnp-adc-common.c"
+      },
+      {
+        "path": "include/linux/qpnp/qpnp-adc.h",
+        "sha256": "80930bf4f07e461905980899758e7ef9aa0d23c6435889bc99cc6724401657e3",
+        "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/include/linux/qpnp/qpnp-adc.h"
+      },
+      {
+        "path": "drivers/power/qpnp-vm-bms.c",
+        "sha256": "8b7029aeb4d73097a51c09455a39d2d9f8d389b52e1e684357c774a075bfef4c",
+        "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/power/qpnp-vm-bms.c"
+      }
+    ],
+    "repository": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916"
+  }
+}

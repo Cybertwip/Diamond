@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #![cfg_attr(not(feature = "alcatel-9006w"), deny(warnings))]
-// The Qualcomm entry point reuses rendering primitives and artwork from this
-// file, while the J36-only service implementations remain unreachable.
+// Both boards use shared_dashboard for page layout, chrome and controls.
+// The Qualcomm adapter supplies touch/phone capabilities and board services;
+// J36-only hardware initialization remains unreachable in that build.
 #![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
+#[path = "../shared_dashboard.rs"]
+mod shared_dashboard;
 #[path = "../wifi.rs"]
 mod wifi;
 #[cfg(target_os="linux")]
@@ -500,32 +503,8 @@ enum FileMenu {
     ConfirmDelete(storage::Selection),
 }
 
-fn button_hints(s: &mut Screen, mut x: i32, y: i32, width: i32, hints: &[(&str, &str)]) {
-    if hints.is_empty() { return; }
-    let badge = |key: &str| if key == "MENU" { 40 } else { 24 };
-    let fixed: i32 = hints.iter().map(|(key,_)| badge(key)+18).sum();
-    let scale = if fixed + hints.iter().map(|(_,label)| text_width(localization::translate(label),2)).sum::<i32>() <= width { 2 } else { 1 };
-    let mut room = width;
-    for (i, &(key,label)) in hints.iter().enumerate() {
-        let cap = badge(key);
-        let label = localization::translate(label);
-        let remaining = &hints[i+1..];
-        let reserved: i32 = remaining.iter().map(|(k,l)| badge(k)+18+text_width(localization::translate(l),scale)).sum();
-        let label = fit_text(label,scale,(room-reserved-cap-12).max(0));
-        let fill = match key { "A"=>0x81e2b3, "B"=>0xffa2a0, "X"=>0x9bc6ff, "Y"=>0xf7ce7b, _=>0xc4cddd };
-        s.rounded_colors(x,y,cap,24,if key=="PAD" { 6 } else { 12 },fill,blend(fill,0x334858,0.16));
-        if key=="PAD" {
-            s.rect(x+10,y+4,4,16,0x243443);
-            s.rect(x+4,y+10,16,4,0x243443);
-        } else {
-            let glyph = if key=="MENU" {1} else {2};
-            s.text_case(x+(cap-text_width(key,glyph))/2,y+(24-7*glyph)/2,key,glyph,0x162537);
-        }
-        s.text_case(x+cap+6,y+(24-7*scale)/2,label,scale,0xe5edf5);
-        let used = cap+18+text_width(label,scale);
-        x+=used;
-        room-=used;
-    }
+fn button_hints(s: &mut Screen, x: i32, y: i32, width: i32, hints: &[(&str, &str)]) {
+    shared_dashboard::hints(s,x,y,width,hints);
 }
 
 struct FileBrowser {
@@ -739,68 +718,36 @@ impl FileBrowser {
         None
     }
     fn draw(&self, screen: &mut Screen, pc_mode: bool, local_ready: bool, usb_status: &str, operation_busy: bool) {
-        let (w,h) = (screen.width as i32,screen.height as i32);
-        let games = self.root == Path::new(library::GAMES);
-        let storage_root = !self.media && !games && self.directory == self.root;
-        let show_usb_status = storage_root && !usb_status.is_empty();
-        let location = if self.directory == self.root {
-            String::new()
-        } else if self.directory == Path::new("/storage/Library") {
-            "VIRTUA".to_owned()
-        } else {
-            self.volume_labels.get(&self.directory).cloned().unwrap_or_else(|| self.directory.file_name().unwrap_or_default().to_string_lossy().into_owned())
-        };
-        if !location.is_empty() { screen.text_case(26,80,fit_text(&location,2,w-52),2,0xb8d5eb); }
-        if storage_root { screen.text(26,80,if pc_mode { "PC MODE" } else { "STANDARD MODE" },2,0xb8d5eb); }
-        if self.entries.is_empty() && self.scan.is_none() {
-            let kind = if games { Icon::Games } else if self.media { Icon::Media } else { Icon::Storage };
-            icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
-            let message = if self.scan_failed { "DIRECTORY UNAVAILABLE" } else if !local_ready && storage_root {
-                if pc_mode { "SWITCH TO STANDARD MODE" } else { "LOCAL STORAGE UNAVAILABLE" }
-            } else { "NO FILES / ADD VIA STORAGE" };
-            let caption = localization::translate(message);
-            let scale = if text_width(caption,2)<=w-48 {2} else {1};
-            screen.text_case((w-text_width(caption,scale))/2,h/2+8,caption,scale,0xd1dfeb);
-        } else {
-            let row = if storage_root { 62 } else { 44 };
-            let list_bottom = if show_usb_status { h-91 } else { h-57 };
-            let count = ((list_bottom-106)/row).max(1) as usize;
-            let start = self.selected.saturating_sub(count-1);
-            for (i,(path,is_dir)) in self.entries.iter().enumerate().skip(start).take(count) {
-                let y = 106+(i-start) as i32*row;
-                let active = i == self.selected;
-                let library = path == Path::new("/storage/Library");
-                let name = if library { std::borrow::Cow::Borrowed("VIRTUA") } else if path == Path::new(library::DOWNLOADS) { std::borrow::Cow::Borrowed("Downloads") } else if let Some(label) = self.volume_labels.get(path) { std::borrow::Cow::Borrowed(label.as_str()) } else { path.file_name().unwrap_or_default().to_string_lossy() };
-                let accent = if storage_root {0x6fd6bd} else if *is_dir {0xffce7d} else {0x9ec9ff};
-                let accent = if screen.light { blend(accent,0x153959,0.55) } else { accent };
-                screen.rounded(24,y,w-48,row-5,10,if active {0x8397ad} else {0x263846});
-                screen.rounded_gradient(25,y+1,w-50,row-7,9,if active {0x344c61} else {0x1e2b39},if active {0x253b4d} else {0x17232f});
-                if active { screen.rounded_colors(26,y+10,3,row-25,2,accent,accent); }
-                if storage_root {
-                    icon(screen,38,y+10,35,Icon::Storage,accent);
-                    let origin = if library { if local_ready { "LOCAL STORAGE" } else if pc_mode { "SHARED WITH COMPUTER / READ ONLY" } else { "LOCAL STORAGE UNAVAILABLE" } }
-                        else if path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"mmcblk")) { "SD" } else { "USB" };
-                    screen.text(86,y+33,origin,1,0xb4c6d3);
-                } else if *is_dir {
-                    screen.rounded_colors(39,y+8,13,8,3,accent,accent);
-                    screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
-                } else if self.media || games {
-                    icon(screen,39,y+5,27,if games {Icon::Games} else {Icon::Media},accent);
-                } else {
-                    screen.rounded_colors(42,y+6,19,26,3,accent,blend(accent,0x546e93,0.2));
-                    screen.rect(46,y+14,11,2,0x385578);
-                    screen.rect(46,y+20,8,2,0x385578);
-                }
-                let tx=if storage_root {86} else {80};
-                screen.text_case(tx,y+12,fit_text(&name,2,w-tx-58),2,0xf2f6fc);
-                if *is_dir {
-                    let mx=w-46;
-                    let my=y+(row-5)/2;
-                    screen.triangle((mx as f32,(my-4) as f32),((mx+5) as f32,my as f32),(mx as f32,(my+4) as f32),accent);
-                }
-            }
-        }
-        if show_usb_status { screen.text(26,h-82,usb_status,2,0xb7c4d9); }
+        let(w,h)=(screen.width as i32,screen.height as i32);
+        let games=self.root==Path::new(library::GAMES);
+        let storage_root=!self.media&&!games&&self.directory==self.root;
+        let show_usb_status=storage_root&&!usb_status.is_empty();
+        let location=if self.directory==self.root {String::new()}
+            else if self.directory==Path::new("/storage/Library") {"VIRTUA".to_owned()}
+            else {self.volume_labels.get(&self.directory).cloned().unwrap_or_else(||self.directory.file_name().unwrap_or_default().to_string_lossy().into_owned())};
+        let visible=shared_dashboard::file_visible(h,storage_root,show_usb_status);
+        let start=self.selected.saturating_sub(visible-1);
+        let names:Vec<String>=self.entries.iter().skip(start).take(visible).map(|(path,_)| {
+            if path==Path::new("/storage/Library") {"VIRTUA".into()}
+            else if path==Path::new(library::DOWNLOADS) {"Downloads".into()}
+            else {self.volume_labels.get(path).cloned().unwrap_or_else(||path.file_name().unwrap_or_default().to_string_lossy().into_owned())}
+        }).collect();
+        let entries:Vec<_>=self.entries.iter().skip(start).take(visible).zip(&names).map(|((path,directory),name)|shared_dashboard::FileEntry{
+            name,directory:*directory,
+            origin:if path==Path::new("/storage/Library") {
+                if local_ready {"LOCAL STORAGE"} else if pc_mode {"SHARED WITH COMPUTER / READ ONLY"} else {"LOCAL STORAGE UNAVAILABLE"}
+            }else if path.file_name().is_some_and(|n|n.as_encoded_bytes().starts_with(b"mmcblk")) {"SD"}else{"USB"},
+        }).collect();
+        let empty_message=if self.entries.is_empty()&&self.scan.is_none() {Some(
+            if self.scan_failed {"DIRECTORY UNAVAILABLE"}
+            else if !local_ready&&storage_root {if pc_mode {"SWITCH TO STANDARD MODE"} else {"LOCAL STORAGE UNAVAILABLE"}}
+            else {"NO FILES / ADD VIA STORAGE"})} else {None};
+        shared_dashboard::files(screen,shared_dashboard::Files{
+            kind:if games {shared_dashboard::FileKind::Games} else if self.media {shared_dashboard::FileKind::Media} else {shared_dashboard::FileKind::Storage},
+            location:&location,volume_root:storage_root,pc_mode,entries:&entries,
+            start:0,selected:self.selected-start,empty_message,
+            usb_status:if show_usb_status {usb_status} else {""},
+        });
         let hints: &[(&str,&str)] = match &self.menu {
             Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
             Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
@@ -1248,14 +1195,13 @@ fn draw_language_picker(s: &mut Screen, selected: usize) {
     let w = s.width as i32;
     let h = s.height as i32;
     s.text(24,88,"CHOOSE LANGUAGE",2,0xffffff);
-    let cell = (w-64)/3;
-    let height = ((h-180)/3).max(56);
+
     // Flag artwork from Flagcdn, in language order: GB ES FR IT PT DE JP KR CN.
     const FLAGS: &[u8; 9 * 48 * 30 * 4] = include_bytes!("../../../assets/ui/language-flags.rgba");
     for (i,name) in localization::NAMES.iter().enumerate() {
-        let x=24+(i%3) as i32*(cell+8);
-        let y=120+(i/3) as i32*height;
-        s.rounded(x,y,cell,height-8,12,if i==selected {0x438ed8} else {0x273b58});
+        let rect=shared_dashboard::language_rect(w,h,i);
+        let(x,y)=(rect.x,rect.y);
+        s.rounded(x,y,rect.w,rect.h,12,if i==selected {0x438ed8} else {0x273b58});
         let fx=x+12; let fy=y+10;
         let flag = &FLAGS[i*48*30*4..(i+1)*48*30*4];
         for row in 0..30 {
@@ -1881,29 +1827,9 @@ impl Drop for BackgroundApp {
 }
 
 fn power_overlay(screen: &mut Screen, selected: usize, game: bool) -> io::Result<()> {
-    let x = screen.width as i32 / 2 - 148;
-    let y = screen.height as i32 / 2 - 106;
-    screen.rounded(x,y,296,212,18,0x111e34);
-    screen.text(x+16,y+12,"POWER",3,0xf6f5ff);
-    for (i,label) in ["SHUTDOWN","REBOOT","SUSPEND"].iter().enumerate() {
-        let top = y+44+i as i32*42;
-        let background = if selected==i {0x2469ac} else {0x243855};
-        screen.rounded(x+12,top,272,37,9,background);
-        let (cx,cy) = (x+33,top+18);
-        for dy in -11i32..=11 {
-            for dx in -11i32..=11 {
-                let r = dx*dx+dy*dy;
-                let on = match i {
-                    0 => (64..=121).contains(&r) && !(dy < -3 && dx.abs()<5) || dx.abs()<=1 && (-12..=0).contains(&dy),
-                    1 => (64..=121).contains(&r) && !(dy < 0 && dx>2) || dx>=3 && dx<=11 && dy>=-7 && dy<=-3 && dx+dy<=7,
-                    _ => r<=110 && (dx-5)*(dx-5)+(dy+5)*(dy+5)>81,
-                };
-                if on { screen.rect(cx+dx,cy+dy,1,1,0x9f92ff); }
-            }
-        }
-        screen.text(x+56,top+10,label,2,0xf6f5ff);
-    }
-    screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);
+    shared_dashboard::power(screen,selected);
+    let panel=shared_dashboard::power_layout(screen.width as i32,screen.height as i32).panel;
+    let(x,y)=(panel.x,panel.y);
     if game {
         for row in y as usize..(y+212) as usize {
             let start = row*screen.stride+x as usize*4;
@@ -3785,9 +3711,7 @@ fn main() -> io::Result<()> {
         let progress = (page_started.elapsed().as_secs_f32()*4.5).min(1.);
         let slide = ((1.-progress).powi(3)*22.) as i32;
         let phase = animation_start.elapsed().as_secs_f32();
-        screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
-        let drift = (phase*0.5).sin()*20.;
-        screen.rounded_gradient(w-180+drift as i32,-90,300,240,100,0x252525,0x151515);
+        shared_dashboard::background(&mut screen,phase);
         carousel_position = (carousel_position + home_scene::offset(home_selected,carousel_position)*easing).rem_euclid(home_scene::COUNT as f32);
         for (i, focus) in home_focus.iter_mut().enumerate() {
             if home && i == home_selected {
@@ -3802,7 +3726,7 @@ fn main() -> io::Result<()> {
             *focus += ((i == setting_row) as u8 as f32 - *focus)*easing;
         }
         status.draw(&mut screen);
-        screen.rect(24,35,w-48,1,0x383838);
+        shared_dashboard::divider(&mut screen);
         if pad_controls {
             screen.text(24,49,usb_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
             if pad_mode==Some("gip") {
@@ -3818,7 +3742,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
             continue;
         }
-        if !wifi.active() { screen.text(24,49,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" },2,0xb7c4d9); }
+        if !wifi.active() { shared_dashboard::title(&mut screen,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" }); }
         if language_picker {
             draw_language_picker(&mut screen,language_selected);
             notifications.draw(&mut screen, true);
@@ -3841,19 +3765,9 @@ fn main() -> io::Result<()> {
             continue;
         }
         if device_info_open {
-            let row_height = 42;
-            let visible = ((h-150)/row_height).max(1) as usize;
-            info_scroll = info_scroll.min(info_rows.len().saturating_sub(visible));
-            if info_rows.is_empty() { screen.text(36,96,"READING DEVICE INFORMATION",2,0xb7c4d9); }
-            for (i,(label,value)) in info_rows.iter().skip(info_scroll).take(visible).enumerate() {
-                let y=82+i as i32*row_height;
-                screen.rounded(24,y,w-48,row_height-5,9,0x263b5a);
-                screen.text(36,y+5,label,1,0xb7c4d9);
-                let value = localization::translate(value);
-                let scale = if value.chars().count() as i32 * 12 <= w-76 { 2 } else { 1 };
-                let value: String = value.chars().take(((w-76)/(6*scale)).max(1) as usize).collect();
-                screen.text_case(36,y+18,&value,scale,0xf0efff);
-            }
+            let visible=shared_dashboard::info_visible(h);
+            info_scroll=info_scroll.min(info_rows.len().saturating_sub(visible));
+            shared_dashboard::device_info(&mut screen,&info_rows,info_scroll);
             button_hints(&mut screen,24,h-45,w-48,&[("PAD","SCROLL"),("B","BACK")]);
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
@@ -3888,12 +3802,7 @@ fn main() -> io::Result<()> {
                 (Icon::Settings,"POWER",String::new()),
                 (Icon::Settings,"RESTORE",String::new()),
             ];
-            let width=(w-56)/2;
-            let row_height=((h-154)/7).max(28);
-            for (i,(kind,label,value)) in rows.iter().enumerate() {
-                let card_width = width;
-                menu_card(&mut screen,24+(i%2) as i32*(width+8),82+slide+(i/2) as i32*row_height,card_width,row_height-8,settings_focus[i],*kind,label,value);
-            }
+            shared_dashboard::settings(&mut screen,&rows,&settings_focus,slide);
             if let Some(menu)=&restore_menu {
                 menu.draw(&mut screen);
                 screen.present()?;
@@ -3954,19 +3863,10 @@ fn main() -> io::Result<()> {
             let storage_status = if link.is_empty() { mode.into() } else {
                 format!("{} / {}", localization::translate(mode), localization::translate(link))
             };
-            let cards = [
-                (Icon::Games,"GAMES",String::new()),
-                (Icon::Media,"MEDIA",String::new()),
-                (Icon::Browser,"Firefox",String::new()),
-                (Icon::Storage,"STORAGE",storage_status),
-                (Icon::Settings,"SETTINGS",String::new()),
-                (Icon::Xbox,"Xbox",String::new()),
-            ];
-            for (i,(kind,label,value)) in cards.iter().enumerate() {
-                let (x,y,width,height) = home_scene::bounds(w,h,i,carousel_position);
-                home_scene::tile(&mut screen, &home_meshes[i], (x,y+slide,width,height),
-                    if matches!(kind,Icon::Xbox) {phase} else {home_angles[i]}, home_focus[i], *kind, label, value);
-            }
+            shared_dashboard::home(&mut screen,shared_dashboard::Home{
+                models:&home_meshes,carousel:carousel_position,angles:&home_angles,focus:&home_focus,
+                phase,slide,storage:&storage_status,
+            });
             button_hints(&mut screen,24,h-45,w-48,if background.is_empty() { &[("PAD","SELECT"),("A","OPEN")] } else { &[("A","OPEN"),("MENU","RECENT APPS")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }

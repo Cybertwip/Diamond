@@ -1,0 +1,24 @@
+diff --git a/drivers/usb/chipidea/udc.c b/drivers/usb/chipidea/udc.c
+--- a/drivers/usb/chipidea/udc.c
++++ b/drivers/usb/chipidea/udc.c
+@@ -19,6 +19,8 @@
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/usb/ch9.h>
+ #include <linux/usb/gadget.h>
++#include <linux/of.h>
++#include <linux/power/diamond-pixi7-charger.h>
+ #include <linux/usb/otg-fsm.h>
+ #include <linux/usb/chipidea.h>
+ 
+@@ -1930,6 +1932,11 @@
+ 
+ 	if (ci->usb_phy)
+ 		return usb_phy_set_power(ci->usb_phy, ma);
++	/* The captured board uses a generic PHY. Forward the actual USB
++	 * configuration budget, never an inferred charger type/current.
++	 */
++	if (of_machine_is_compatible("alcatel,9006w"))
++		return diamond_pixi7_usb_current(ma);
+ 	return -ENOTSUPP;
+ }
+ 

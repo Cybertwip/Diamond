@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// A measured touch transform, independent of framebuffer size and rotation.
+// A measured raw-normalized evdev -> native-panel transform. Display rotation
+// is applied only after this transform. Guide samples bypass both operations.
 // Axis ranges identify resolution, not the panel's physical orientation.
 use super::{fbdev::Rotation, input::Touch};
+
+pub const SAMPLE_MAX:i32=1_000_000;
+const ENCODING:&str="v2-raw-normalized-to-native-panel";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Calibration { coefficients: [f64; 6] }
@@ -71,12 +75,12 @@ impl Calibration {
 
     pub fn encode(self) -> String {
         let [a,b,c,d,e,f]=self.coefficients;
-        format!("v1,{a:.8},{b:.8},{c:.8},{d:.8},{e:.8},{f:.8}")
+        format!("{ENCODING},{a:.8},{b:.8},{c:.8},{d:.8},{e:.8},{f:.8}")
     }
 
     pub fn parse(text: &str) -> Option<Self> {
         let mut values=text.split(',');
-        if values.next()!=Some("v1") { return None; }
+        if values.next()!=Some(ENCODING) { return None; }
         let mut coefficients=[0.;6];
         for value in &mut coefficients { *value=values.next()?.parse().ok()?; }
         if values.next().is_some() { return None; }
@@ -118,7 +122,10 @@ impl Guide {
     fn retry(&mut self) {
         self.restart();self.message="The taps did not line up. Please try all five crosses again.";
     }
-    pub fn touch(&mut self, touch:Touch) -> Option<Calibration> {
+    // Coordinates are normalized controller samples in 0..=SAMPLE_MAX,
+    // explicitly NOT mapped dashboard points. Only targets use physical_point.
+    pub fn touch_raw(&mut self, touch:Touch) -> Option<Calibration> {
+        let raw_point=|x:i32,y:i32| ((x as f64/SAMPLE_MAX as f64),(y as f64/SAMPLE_MAX as f64));
         match touch {
             Touch::Cancel=>{
                 if self.pressed.is_some() {
@@ -128,17 +135,17 @@ impl Guide {
                 self.pressed=None;self.dragged=false;
             },
             Touch::Down(x,y)=>{
-                self.pressed=Some(self.physical_point((x,y)));self.dragged=false;
+                self.pressed=Some(raw_point(x,y));self.dragged=false;
                 eprintln!("Diamond touch calibration: tap={}/5 down raw={:?}; waiting for release",self.step()+1,self.pressed.unwrap());
                 self.message="Touch received. Lift your finger to accept this cross.";
             },
             Touch::Move(x,y)=>if let Some(start)=self.pressed {
-                let point=self.physical_point((x,y));
+                let point=raw_point(x,y);
                 self.dragged|=(point.0-start.0).hypot(point.1-start.1)>0.06;
             },
             Touch::Up(x,y)=>{
                 let Some(start)=self.pressed.take() else{return None;};
-                let end=self.physical_point((x,y));
+                let end=raw_point(x,y);
                 if self.dragged||(start.0-end.0).hypot(start.1-end.1)>0.06 {
                     eprintln!("Diamond touch calibration: tap={}/5 rejected drag; start={start:?} end={end:?}",self.step()+1);
                     self.message="Use one short tap on the cross, without dragging.";return None;
@@ -165,6 +172,7 @@ impl Guide {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sample(guide:&Guide,point:(i32,i32))->(i32,i32){let(x,y)=guide.physical_point(point);((x*SAMPLE_MAX as f64).round() as i32,(y*SAMPLE_MAX as f64).round() as i32)}
     #[test]
     fn five_taps_recover_each_axis_swap_and_inversion_in_both_landscapes() {
         for rotation in [Rotation::R90,Rotation::R270] {
@@ -174,10 +182,9 @@ mod tests {
                 for target in guide.targets {
                     let (mut x,mut y)=guide.physical_point(target);
                     if flip_x{x=1.-x;}if flip_y{y=1.-y;}if swapped{std::mem::swap(&mut x,&mut y);}
-                    let physical=((x*599.).round() as usize,(y*1023.).round() as usize);
-                    let (lx,ly)=rotation.from_physical(physical.0,physical.1,600,1024);
-                    assert!(guide.touch(Touch::Down(lx as i32,ly as i32)).is_none());
-                    result=guide.touch(Touch::Up(lx as i32,ly as i32));
+                    let(x,y)=((x*SAMPLE_MAX as f64).round() as i32,(y*SAMPLE_MAX as f64).round() as i32);
+                    assert!(guide.touch_raw(Touch::Down(x,y)).is_none());
+                    result=guide.touch_raw(Touch::Up(x,y));
                 }
                 let calibration=result.expect("five measured taps must complete");
                 let (mut x,mut y)=(0.31,0.68);
@@ -193,17 +200,17 @@ mod tests {
     fn invalid_or_missed_crosses_never_persist_a_transform() {
         let mut guide=Guide::new(1024,600,Rotation::R90);
         for step in 0..5 {
-            guide.touch(Touch::Down(500,300));assert_eq!(guide.touch(Touch::Up(500,300)),None);
+            guide.touch_raw(Touch::Down(500,300));assert_eq!(guide.touch_raw(Touch::Up(500,300)),None);
             assert_eq!(guide.step(),if step<4 {step+1}else{0});
         }
         assert_eq!(guide.step(),0);
-        for target in guide.targets[..3].to_vec(){guide.touch(Touch::Down(target.0,target.1));guide.touch(Touch::Up(target.0,target.1));}
+        for target in guide.targets[..3].to_vec(){let target=sample(&guide,target);guide.touch_raw(Touch::Down(target.0,target.1));guide.touch_raw(Touch::Up(target.0,target.1));}
         assert_eq!(guide.step(),3);
-        guide.touch(Touch::Down(500,300));assert_eq!(guide.touch(Touch::Up(500,300)),None);
+        guide.touch_raw(Touch::Down(500,300));assert_eq!(guide.touch_raw(Touch::Up(500,300)),None);
         assert_eq!(guide.step(),4);
-        let last=guide.target();guide.touch(Touch::Down(last.0,last.1));assert_eq!(guide.touch(Touch::Up(last.0,last.1)),None);
+        let last=sample(&guide,guide.target());guide.touch_raw(Touch::Down(last.0,last.1));assert_eq!(guide.touch_raw(Touch::Up(last.0,last.1)),None);
         assert_eq!(guide.step(),0);
-        for bad in ["v1,NaN,0,0,0,1,0","v1,0,0,0,0,0,0","v1,1,0,8,0,1,0","v1,1,0,0,0,1,0,9","v2,1,0,0,0,1,0"] {
+        for bad in ["v2-raw-normalized-to-native-panel,NaN,0,0,0,1,0","v2-raw-normalized-to-native-panel,0,0,0,0,0,0","v2-raw-normalized-to-native-panel,1,0,8,0,1,0","v2-raw-normalized-to-native-panel,1,0,0,0,1,0,9","v1,1,0,0,0,1,0","v2,1,0,0,0,1,0"] {
             assert!(Calibration::parse(bad).is_none());
         }
     }
@@ -211,12 +218,12 @@ mod tests {
     fn every_cross_waits_for_release_and_shows_contact_acknowledgement() {
         let mut guide=Guide::new(1024,600,Rotation::R90);
         for step in 0..5 {
-            let point=guide.target();
+            let point=sample(&guide,guide.target());
             assert!(!guide.contact_received());
-            assert_eq!(guide.touch(Touch::Down(point.0,point.1)),None);
+            assert_eq!(guide.touch_raw(Touch::Down(point.0,point.1)),None);
             assert!(guide.contact_received());assert!(guide.message.contains("Lift"));
-            for _ in 0..4 {assert_eq!(guide.touch(Touch::Move(point.0,point.1)),None);assert_eq!(guide.step(),step);}
-            let result=guide.touch(Touch::Up(point.0,point.1));
+            for _ in 0..4 {assert_eq!(guide.touch_raw(Touch::Move(point.0,point.1)),None);assert_eq!(guide.step(),step);}
+            let result=guide.touch_raw(Touch::Up(point.0,point.1));
             assert!(!guide.contact_received());
             if step<4 {assert_eq!(result,None);assert_eq!(guide.step(),step+1);}else{assert!(result.is_some());}
         }
@@ -234,10 +241,10 @@ mod tests {
     #[test]
     fn dragging_multitouch_or_a_release_without_a_new_press_does_not_advance() {
         let mut guide=Guide::new(1024,600,Rotation::R90);
-        assert_eq!(guide.touch(Touch::Up(128,143)),None);
-        guide.touch(Touch::Down(128,143));guide.touch(Touch::Move(900,500));guide.touch(Touch::Up(128,143));
+        assert_eq!(guide.touch_raw(Touch::Up(128,143)),None);
+        guide.touch_raw(Touch::Down(128,143));guide.touch_raw(Touch::Move(900000,500000));guide.touch_raw(Touch::Up(128,143));
         assert_eq!(guide.step(),0);
-        guide.touch(Touch::Down(128,143));guide.touch(Touch::Cancel);guide.touch(Touch::Up(128,143));
+        guide.touch_raw(Touch::Down(128,143));guide.touch_raw(Touch::Cancel);guide.touch_raw(Touch::Up(128,143));
         assert_eq!(guide.step(),0);
     }
 }

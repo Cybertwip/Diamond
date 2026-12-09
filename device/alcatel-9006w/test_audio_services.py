@@ -15,6 +15,7 @@ class Mixer:
     def __init__(self):
         self.controls = {name: ["INTEGER", 60] for name in audio.DIGITAL}
         self.controls.update({name: ["BOOLEAN", "off"] for name in audio.MUTE})
+        self.enums = {}
         self.writes = []
         self.fail = None
         self.maximum = 124
@@ -27,10 +28,39 @@ class Mixer:
             if name == self.fail:
                 self.fail = None
                 raise RuntimeError("injected I/O failure")
+            if kind == "ENUMERATED":
+                choices = self.enums[name]
+                if value in choices:
+                    stored = str(choices.index(value))
+                elif str(value).isdecimal() and 0 <= int(value) < len(choices):
+                    stored = str(value)
+                else:
+                    raise RuntimeError("invalid ALSA enum: " + str(value))
+            elif kind == "BOOLEAN":
+                if value not in ("on", "off", "0", "1"):
+                    raise RuntimeError("invalid ALSA boolean: " + str(value))
+                stored = value
+            else:
+                stored = value
             self.writes.append((name, value))
-            self.controls[name][1] = value
+            self.controls[name][1] = stored
         bounds = f",min=0,max={self.maximum},step=0" if kind == "INTEGER" else ""
-        return f"numid=1,iface=MIXER,name='{name}'\n  ; type={kind},access=rw---R--,values=1{bounds}\n  : values={self.controls[name][1]}\n"
+        items = "".join(f"  ; Item #{i} '{v}'\n" for i, v in enumerate(self.enums.get(name, [])))
+        return f"numid=1,iface=MIXER,name='{name}'\n  ; type={kind},access=rw---R--,values=1{bounds}\n{items}  : values={self.controls[name][1]}\n"
+
+    def media_controls(self):
+        # Linux 6.12 msm8916-wcd-digital/analog and q6routing controls. Real
+        # amixer cget returns enum indices; cset accepts the displayed items.
+        for name in ("RX1 MIX1 INP1", "RX2 MIX1 INP1", "RX3 MIX1 INP1"):
+            self.enums[name] = ["ZERO", "IIR1", "IIR2", "RX1", "RX2", "RX3"]
+        self.enums["RDAC2 MUX"] = ["RX1", "RX2"]
+        for name in ("HPHL", "HPHR"):
+            self.enums[name] = ["ZERO", "Switch"]
+        for name in self.enums:
+            self.controls[name] = ["ENUMERATED", "0"]
+        for name in ("PRI_MI2S_RX Audio Mixer MultiMedia1", "SPK DAC Switch"):
+            self.controls[name] = ["BOOLEAN", "off"]
+        return self
 
 
 class AudioPolicyTests(unittest.TestCase):
@@ -108,19 +138,38 @@ class AudioPolicyTests(unittest.TestCase):
         self.assertEqual(mixer.controls, before)
 
     def test_real_dapm_names_select_speaker_and_headphones(self):
-        mixer = Mixer()
-        for name in ("RX1 MIX1 INP1", "RX2 MIX1 INP1", "RX3 MIX1 INP1", "RDAC2 MUX"):
-            mixer.controls[name] = ["ENUMERATED", "ZERO"]
-        for name in ("PRI_MI2S_RX Audio Mixer MultiMedia1", "HPHL", "HPHR", "SPK DAC Switch"):
-            mixer.controls[name] = ["BOOLEAN", "off"]
+        mixer = Mixer().media_controls()
         with patch.object(audio, "mixer", mixer):
             audio.route(0, False)
             self.assertEqual(mixer.controls["SPK DAC Switch"][1], "on")
-            self.assertEqual(mixer.controls["HPHL"][1], "off")
+            self.assertEqual(mixer.controls["HPHL"][1], "0")
             audio.route(0, True)
         self.assertEqual(mixer.controls["SPK DAC Switch"][1], "off")
-        self.assertEqual(mixer.controls["HPHL"][1], "on")
-        self.assertEqual(mixer.controls["HPHR"][1], "on")
+        self.assertEqual(mixer.controls["HPHL"][1], "1")
+        self.assertEqual(mixer.controls["HPHR"][1], "1")
+        self.assertIn(("HPHL", "ZERO"), mixer.writes)
+        self.assertIn(("HPHR", "Switch"), mixer.writes)
+
+    def test_headphone_boolean_words_are_rejected_by_native_enum_fixture(self):
+        mixer = Mixer().media_controls()
+        for value in ("on", "off"):
+            with self.assertRaisesRegex(RuntimeError, "invalid ALSA enum"):
+                mixer(0, "cset", "HPHL", value)
+
+    def test_changed_route_schema_causes_no_partial_writes(self):
+        mixer = Mixer().media_controls()
+        mixer.controls["HPHL"] = ["BOOLEAN", "off"]
+        with patch.object(audio, "mixer", mixer), self.assertRaisesRegex(RuntimeError, "HPHL"):
+            audio.route(0, False)
+        self.assertEqual(mixer.writes, [])
+
+    def test_route_write_error_restores_real_numeric_enum_values(self):
+        mixer = Mixer().media_controls()
+        mixer.fail = "SPK DAC Switch"
+        before = {name: list(value) for name, value in mixer.controls.items()}
+        with patch.object(audio, "mixer", mixer), self.assertRaisesRegex(RuntimeError, "I/O failure"):
+            audio.route(0, True)
+        self.assertEqual(mixer.controls, before)
 
     def test_media_snapshot_does_not_claim_voice_route(self):
         with patch.object(audio, "mixer", Mixer()):

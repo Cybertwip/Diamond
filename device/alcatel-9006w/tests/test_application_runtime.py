@@ -182,6 +182,37 @@ int main(int argc, char **argv) {
             if (display_reply(invalid[i], strlen(invalid[i]), &value)) return 1;
         return 0;
     }
+    if (!strcmp(argv[1], "bus-parse")) {
+        const char valid[] = SESSION_BUS_ADDRESS ",guid=0123456789abcdef0123456789ABCDEF\n";
+        if (!bus_reply(valid, sizeof valid - 1)) return 1;
+        const char *invalid[] = {
+            "", SESSION_BUS_ADDRESS, SESSION_BUS_ADDRESS "\n",
+            "unix:path=/tmp/other,guid=0123456789abcdef0123456789abcdef\n",
+            SESSION_BUS_ADDRESS ",guid=0123456789abcdef0123456789abcdeg\n",
+            SESSION_BUS_ADDRESS ",guid=0123456789abcdef0123456789abcdef\r\n",
+            SESSION_BUS_ADDRESS ",guid=0123456789abcdef0123456789abcdef\nextra\n"
+        };
+        for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; i++)
+            if (bus_reply(invalid[i], strlen(invalid[i]))) return 1;
+        for (size_t i = 0; i < sizeof valid - 1; i++)
+            if (bus_reply(valid, i)) return 1;
+        return 0;
+    }
+    if (!strcmp(argv[1], "bus-exit")) {
+        int pipes[2];
+        if (pipe2(pipes, O_CLOEXEC | O_NONBLOCK)) return 2;
+        pid_t peers[3];
+        for (int i = 0; i < 3; i++) {
+            peers[i] = fork();
+            if (peers[i] < 0) return 2;
+            if (!peers[i]) { usleep(i == 0 ? 40000 : 500000); _exit(i == 0 ? 42 : 0); }
+        }
+        uint64_t started = now_ms();
+        bool ready = wait_session_bus(pipes[0], peers[0], peers[1], peers[2]);
+        for (int i = 0; i < 3; i++) { kill(peers[i], SIGTERM); waitpid(peers[i], NULL, 0); }
+        close(pipes[0]); close(pipes[1]);
+        return ready || now_ms() - started > 2000 || !strstr(failure, "session bus exited with status 42");
+    }
     if (!strcmp(argv[1], "exit")) {
         int pipes[2];
         if (pipe2(pipes, O_CLOEXEC | O_NONBLOCK)) return 2;
@@ -204,6 +235,59 @@ int main(int argc, char **argv) {
         cls.readiness = Path(cls.temporary.name) / "readiness"
         subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
                         str(readiness), "-o", str(cls.readiness)], check=True)
+        nodes = Path(cls.temporary.name) / "nodes.c"
+        nodes.write_text('#define main supervisor_main\n'
+                         '#define lstat fixture_lstat\n#define mknod fixture_mknod\n'
+                         '#define chown fixture_chown\n#define chmod fixture_chmod\n#include ' +
+                         json.dumps(str(BOARD / "runtime/app-supervisor.c")) + r'''
+#undef main
+#undef lstat
+#undef mknod
+#undef chown
+#undef chmod
+static int created, ownership, permissions, source_kind;
+static unsigned source_minor = 3;
+static mode_t source_permissions;
+int fixture_lstat(const char *path, struct stat *st) {
+    if (strcmp(path, "/dev/null")) { errno = ENOENT; return -1; }
+    memset(st, 0, sizeof *st);
+    st->st_mode = source_kind | source_permissions;
+    st->st_rdev = makedev(1, source_minor);
+    return 0;
+}
+int fixture_mknod(const char *path, mode_t mode, dev_t device) {
+    if (strcmp(path, RUNTIME "/dev/null") || mode != (S_IFCHR | 0666) || device != makedev(1, 3)) return -1;
+    created++; return 0;
+}
+int fixture_chown(const char *path, uid_t user, gid_t group) {
+    if (strcmp(path, RUNTIME "/dev/null") || user || group) return -1;
+    ownership++; return 0;
+}
+int fixture_chmod(const char *path, mode_t mode) {
+    if (strcmp(path, RUNTIME "/dev/null") || mode != 0666) return -1;
+    permissions++; return 0;
+}
+int main(void) {
+    source_kind = S_IFCHR;
+    // Coldplug may change the source to 0660 or 0600. Private application
+    // nodes must still receive 0666, independent of source permissions/umask.
+    mode_t modes[] = {0666, 0660, 0600};
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        created = ownership = permissions = 0; source_permissions = modes[i];
+        if (private_basic_device("null", 1, 3) || created != 1 || ownership != 1 || permissions != 1) return 1;
+    }
+    created = 0; source_minor = 5;
+    if (private_basic_device("null", 1, 3) != -1 || errno != ENODEV || created) return 1;
+    source_minor = 3; source_kind = S_IFREG;
+    if (private_basic_device("null", 1, 3) != -1 || errno != ENODEV || created) return 1;
+    source_kind = S_IFLNK;
+    if (private_basic_device("null", 1, 3) != -1 || errno != ENODEV || created) return 1;
+    return 0;
+}
+''')
+        cls.nodes = Path(cls.temporary.name) / "nodes"
+        subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
+                        str(nodes), "-o", str(cls.nodes)], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -220,6 +304,16 @@ int main(int argc, char **argv) {
 
     def test_xserver_display_number_parser_rejects_partial_and_invalid_protocol(self):
         self.assertEqual(subprocess.run([str(self.readiness), "parse"]).returncode, 0)
+
+    def test_session_bus_requires_complete_private_address_and_guid(self):
+        self.assertEqual(subprocess.run([str(self.readiness), "bus-parse"]).returncode, 0)
+
+    def test_session_bus_exit_is_reported_before_startup_timeout(self):
+        result = subprocess.run([str(self.readiness), "bus-exit"], capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_private_basic_devices_do_not_inherit_mdev_permissions_or_wrong_identity(self):
+        self.assertEqual(subprocess.run([str(self.nodes)]).returncode, 0)
 
     def test_exited_xserver_is_reaped_and_reported_without_waiting_for_startup_timeout(self):
         result = subprocess.run([str(self.readiness), "exit"], capture_output=True, text=True, timeout=3)

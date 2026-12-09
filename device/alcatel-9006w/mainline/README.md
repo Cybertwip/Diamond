@@ -32,6 +32,10 @@ r21 adds source-built WCNSS Wi-Fi support, read-only PM8916 power telemetry,
 verified PMIC shutdown preparation, MPU6050 orientation, QDSP6 media audio,
 RTC interfaces and the kernel facilities required by the full application
 runtime. Compiling these additions does not establish their physical operation.
+The r22.2 profile also includes the stock Kionix KXTJ9 alternative on I2C2 at
+0x0e: the supplied live log shows that the MPU6050 at 0x68 does not answer.
+Both captured variants are described; the UI uses only a successfully bound,
+recognized IIO sensor and retains manual landscape selection otherwise.
 The original stock DT and the vendor reference source are recorded in
 [hardware-evidence.json](hardware-evidence.json); the generated capture and
 compiled-DT reports check those facts for each build.
@@ -279,9 +283,9 @@ interfaces, not successful execution on this tablet.
 | USB console | ChipIdea UDC, captured USB PHY values, PM8916 extcon, configfs ACM | Working r20 shell and configured high-speed UDC observed; retained in r21. |
 | Wi-Fi | Pronto remoteproc, WCNSS control and WCN36xx/mac80211 | Enabled with captured supplies, GPIOs and fixed memory; same-device signed firmware/NV are staged read-only. Association/DHCP remain device tests. |
 | Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Full runtime stages matching firmware and starts rmtfs with private NV copies before modem startup and ModemManager. Radio registration, calls/SMS/data and voice audio are separate device checks. |
-| Battery telemetry | Board-scoped PM8916 read-only power-supply driver and calibrated VADC | Exposes real voltage, presence, thermal comparator and charge/input state; no invented percentage. Charging-policy nodes remain disabled. |
+| Battery and charging | Board-scoped PM8916 policy, captured TCP032B2 limits and calibrated VADC | Exposes measured voltage, ID, temperature and PMIC charge state. Enables charging only with matching live ID, valid sensors, host USB budget and verified protections. No capacity estimate; physical charging requires a device check. |
 | Power-off | Board-scoped PM8916 prepare/readback handler plus upstream PS_HOLD | Programs shutdown type 4 with the OEM delay and readback before permitting PS_HOLD deassertion. No EDL dependency; actual shutdown/USB-connected behavior needs testing. |
-| Orientation | Upstream MPU6050 I2C driver, captured I2C2/0x68, GPIO115, L17/L16/L6 | Exports raw IIO axes and the captured/vendor P6 mount matrix. Physical opposite-landscape selection needs a device check. |
+| Orientation | MPU6050 at I2C2/0x68 or stock Kionix KXTJ9 at I2C2/0x0e, using upstream IIO drivers with a checked KXTJ9 alias | Each exports its own captured mount matrix. Exactly one recognized, bound sensor may select the two landscape sides; physical operation still needs a device check. |
 | Media audio | Upstream QDSP6/APR PCM, primary/tertiary MI2S and internal MSM8916/PM8916 codecs | Enabled card model `Diamond-Pixi7`; requires running OEM modem/APR. Playback/capture and in-call voice routing are not inferred from a successful build. |
 | RTC | Existing PM8916 RTC, sysfs/device/proc interfaces and `RTC_HCTOSYS` | Reads valid rtc0 time at boot; unset hardware time still needs network synchronization. |
 
@@ -339,22 +343,81 @@ MSM8916 RF reference selection consistent with those supplies; live RF chip
 identity still requires hardware evidence. Bluetooth and camera bring-up are
 not implemented by this profile.
 
-### Read-only battery telemetry and power-off
+### Captured-cell charging, battery telemetry and power-off
 
-The monitor creates `pm8916-battery` and `pm8916-usb` under
-`/sys/class/power_supply`. `voltage_now` is measured in microvolts. Battery
-presence, charging/USB state and thermal health come from the existing PMIC
-status bits. It exposes battery-ID voltage/resistance and boot/reset reasons
-on the parent device, for example
-`/sys/class/power_supply/pm8916-battery/device/battery_id_ohms`.
+The board driver creates `pm8916-battery` and `pm8916-usb` under
+`/sys/class/power_supply`. `voltage_now` is measured in microvolts and `temp`
+is measured in tenths of a degree Celsius. Battery presence, charging/USB
+state and thermal health come from PMIC status bits. The parent device
+exposes `battery_id_microvolts`, `battery_id_ohms`,
+`battery_therm_millivolts`, `charging_policy`, `charger_registers`, and
+boot/reset reasons. For example:
 
-The captured battery tree contains four profiles with different capacities
-and voltage limits. No fitted profile has yet been selected from live
-battery-ID evidence. The monitor does not publish `capacity`, infer percent
-from terminal voltage, or change charging limits. The compiled upstream LBC
-and VM-BMS policy drivers remain disabled in the board DT. The VADC patch
-enables the captured absolute VBAT scaling; battery-ID uses its ratiometric
-channel with the measured 100 kΩ/1.8 V divider and 2000 µs settling interval.
+```sh
+cat /sys/class/power_supply/pm8916-battery/device/charging_policy
+cat /sys/class/power_supply/pm8916-battery/device/charger_registers
+cat /sys/class/power_supply/pm8916-battery/temp
+cat /sys/class/power_supply/pm8916-battery/status
+```
+
+The previous implementation only monitored these peripherals; it could not
+start charging. The r22.2 policy accepts the captured `tcp032b2_3240mah`
+profile only when the **live** ID is 95,000–105,000 Ω. The user's reported
+100,000 Ω matches its nominal ID. This ±5% eligibility window is a
+conservative software choice, not a claim about OEM resistor tolerance.
+The three other captured profiles remain available as evidence and never
+select this policy. The generic LBC and VM-BMS drivers remain disabled so
+there is one charging owner. No voltage-to-percentage estimate or synthetic
+`capacity` is exported.
+
+All four captured stock DT entries must agree on the profile, charger
+limits and ADC wiring before the build accepts them. VBAT uses absolute
+microvolts with a 1:3 prescale. BAT_ID and BATT_THERM use ratiometric
+millivolts with a 1:1 prescale and 2000 µs settling. The thermistor channel
+has the captured vendor scale-function 1: the board policy interpolates
+the exact 83-point `adcmap_btm_threshold` from the device's GPL ADC driver.
+Out-of-table voltages produce unknown temperature and disable charging.
+The table and register evidence are recorded in
+[charging-policy-evidence.json](charging-policy-evidence.json).
+
+| Policy condition | Result |
+| --- | --- |
+| Valid profile, 10°C ≤ temperature < 45°C | At most 4.20 V target and 450 mA programmed IBAT setting |
+| 0°C < temperature < 10°C, or 45°C ≤ temperature < 55°C | Captured cool/warm limits: 4.10 V and at most 360 mA |
+| Temperature ≤ 0°C or ≥ 55°C, invalid sensor/ID, absent USB/battery, PMIC thermal/charge fault, or unverified register state | Disable charging; show the reason |
+| Cell voltage below captured 3.45 V cutoff | Disable charging; deep-cell recovery is left to the stock charging environment |
+| Cell voltage reaches the current target | Disable and hold until a real unplug; leaving a derated zone may allow the normal target |
+| 232 minutes since first successful enable in the USB session | Disable; the software timeout includes paused and suspended time |
+
+The host-selected USB gadget configuration requests 500 mA. The ChipIdea
+callback supplies the actual accepted budget; reset, suspend and disconnect
+replace it with their corresponding lower budget. An initial or unknown
+budget is zero. IBAT is rounded down in 90 mA steps, bounded by that budget
+and the temperature limits above. A dedicated charger with no USB gadget
+budget cannot enable this policy; BC1.2/DCP detection is not implemented.
+The vendor driver treats IBAT as covering system plus battery demand, but
+this update does **not** establish or measure a total USB input-current
+limit. `programmed_ibat_ma` describes the register setting only. A busy
+tablet can consume available power without increasing battery charge.
+
+Before any ADC dependency can defer probe, the driver confirms charging is
+disabled. It then programs the captured 4.225 V safety ceiling, 1.44 A
+hardware IBAT ceiling, enabled hot/cold protection, BAT_ID presence
+detection, VIN_MIN and the 232-minute hardware timer. The captured VIN_MIN
+request of 4225 mV quantizes to 4200 mV using the vendor register formula.
+The operational target stays below those ceilings. It does not disable
+thermal comparators, watchdog or end-of-charge protection, and refuses a
+preexisting comparator override. Every active poll verifies the protection,
+target-current, target-voltage and control registers. It does not restart
+the hardware timer on each poll. A register error latches charging off;
+the diagnostic state distinguishes confirmed disable from unknown control.
+USB callbacks only update a budget and queue work; sleeping ADC/SPMI
+operations remain in the worker. Suspend and removal cancel that worker
+and confirm disable.
+
+These source checks, fault-injection tests and ARM compilation do not prove
+physical charging or total USB draw. Confirm the measured temperature,
+policy reason, live register values and actual battery status on the tablet.
 
 The power-off handler is independent from the optional SCM EDL path. On a
 real `POWER_OFF` request it clears the PM8916 PS_HOLD enable bit, waits the
@@ -374,11 +437,22 @@ are written.
 
 ### Orientation, media audio and runtime facilities
 
-The MPU6050 raw axes use the exported `in_accel_mount_matrix`:
-`1,0,0; 0,-1,0; 0,0,-1`, derived from the captured `Portrait Down Back Side`
-placement and the vendor P6 accelerometer transform. Raw samples are not
-pre-rotated. Userspace applies the matrix and restricts automatic rotation to
-the two landscape sides, retaining explicit control when the sensor is absent.
+All four stock DT entries describe two possible accelerometers. The MPU6050
+at 0x68 uses the exported mount matrix `1,0,0; 0,-1,0; 0,0,-1`, derived from
+the captured `Portrait Down Back Side` placement and the vendor P6 transform.
+The Kionix KXTJ9 at 0x0e uses `0,1,0; 1,0,0; 0,0,-1`, directly derived from
+the stock axis-map and negate properties. Its VDD/VIO supplies are L17/L6,
+and its falling-edge interrupt is GPIO115. The new upstream IIO alias checks
+WHO_AM_I against the stock driver's supported IDs 0x05, 0x07 and 0x08 before
+writing configuration registers; unrelated parts are rejected.
+
+Raw samples remain unrotated. Userspace verifies the matching exported matrix,
+converts measured axes to gravity, and permits only the two landscape sides.
+Flat, portrait, inconsistent, missing or ambiguous sensor readings retain the
+current landscape; they never force a portrait layout. A stable reading is
+required before changing sides. This provides driver and userspace support;
+the supplied log only proves that the old MPU6050-only probe failed, not which
+sensor will bind on this tablet. Manual landscape selection remains available.
 
 The stock sound card specifies the internal codec and primary MI2S, with
 9.6 MHz master clock and the PM8916 microphone paths. r21 uses the upstream
@@ -430,8 +504,8 @@ read-only `method` attribute names `boot-call` or `tcsr-io-write`. The target
 command checks readiness. This means the software path registered; an EDL
 roundtrip still requires a physical tablet test. Failed explicit EDL arming
 stops the restart chain instead of silently converting the request to an
-ordinary reboot. The r21 PMIC poweroff preparation and charging policy are
-unchanged.
+ordinary reboot. The r21 PMIC poweroff preparation is retained; the r22.2
+captured-cell charging policy is documented above.
 
 The r19 hardware log reports `SCM EDLOAD call is unavailable; EDL stays disabled`,
 and r21 retained that single-method implementation. r22 addresses the

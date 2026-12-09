@@ -15,9 +15,11 @@
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 #include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
+#include <drm/drm_vblank.h>
 
 struct diamond_hx_command {
 	u8 length;
@@ -41,9 +43,12 @@ struct diamond_hx8279a {
 	struct gpio_desc *bias_positive;
 	struct gpio_desc *bias_negative;
 	struct regulator_bulk_data supplies[2];
+	struct drm_connector *connector;
 	bool prepared;
 	bool supplies_enabled;
 	bool power_active;
+	bool handoff_checked;
+	bool retained_bootloader_panel;
 };
 
 static inline struct diamond_hx8279a *to_diamond(struct drm_panel *panel)
@@ -92,6 +97,7 @@ static int diamond_hx_power_off(struct diamond_hx8279a *ctx)
 		return 0;
 
 	ctx->prepared = false;
+	ctx->retained_bootloader_panel = false;
 	/* Stock power-off: assert reset, bias-negative, bias-positive, power. */
 	err = diamond_hx_output(ctx, ctx->reset, 1, "reset");
 	if (!ret)
@@ -119,6 +125,38 @@ static int diamond_hx_power_off(struct diamond_hx8279a *ctx)
 	return ret;
 }
 
+static bool diamond_hx_retain_bootloader(struct diamond_hx8279a *ctx)
+{
+	u8 mode;
+	const u8 expected = MIPI_DSI_DCS_POWER_MODE_DISPLAY |
+		MIPI_DSI_DCS_POWER_MODE_NORMAL | MIPI_DSI_DCS_POWER_MODE_SLEEP;
+	int ret;
+
+	/* Only the first prepare may adopt the firmware's running panel. Never
+	 * infer a live panel from a splash memory address or a GPIO alone.
+	 */
+	if (ctx->handoff_checked)
+		return false;
+	ctx->handoff_checked = true;
+	if (gpiod_get_value_cansleep(ctx->reset) != 0 ||
+	    gpiod_get_value_cansleep(ctx->power) != 1 ||
+	    gpiod_get_value_cansleep(ctx->bias_positive) != 1 ||
+	    gpiod_get_value_cansleep(ctx->bias_negative) != 1)
+		return false;
+	ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode);
+	if (ret < 0 || (mode & (expected | MIPI_DSI_DCS_POWER_MODE_PARTIAL |
+				MIPI_DSI_DCS_POWER_MODE_IDLE)) != expected) {
+		dev_info(&ctx->dsi->dev,
+			 "boot panel not confirmed active; using guarded cold start\n");
+		return false;
+	}
+	ctx->retained_bootloader_panel = true;
+	ctx->prepared = true;
+	dev_info(&ctx->dsi->dev,
+		 "retained active boot panel; no reset or display-on replay\n");
+	return true;
+}
+
 static int diamond_hx8279a_prepare(struct drm_panel *panel)
 {
 	struct diamond_hx8279a *ctx = to_diamond(panel);
@@ -136,6 +174,17 @@ static int diamond_hx8279a_prepare(struct drm_panel *panel)
 		return ret;
 	ctx->supplies_enabled = true;
 	ctx->power_active = true;
+	if (diamond_hx_retain_bootloader(ctx))
+		return 0;
+
+	/* A reset/sleep-out exposes an uninitialized white panel if the OEM
+	 * backlight remains lit. DRM restores it only after enable below has
+	 * observed complete scanout. Do not replace a valid retained splash
+	 * with this cold-start fallback.
+	 */
+	ret = backlight_disable(panel->backlight);
+	if (ret)
+		goto power_off;
 
 	/* Stock: power high, 10 ms, positive then negative bias high, 10 ms. */
 	ret = diamond_hx_output(ctx, ctx->power, 1, "power");
@@ -175,6 +224,35 @@ power_off:
 	return ret;
 }
 
+static int diamond_hx8279a_enable(struct drm_panel *panel)
+{
+	struct diamond_hx8279a *ctx = to_diamond(panel);
+	struct drm_crtc *crtc;
+	u64 before;
+
+	if (!ctx->prepared)
+		return -EINVAL;
+	if (ctx->retained_bootloader_panel)
+		return 0;
+	if (!ctx->connector || !ctx->connector->state ||
+	    !ctx->connector->state->crtc)
+		return -ENODEV;
+	crtc = ctx->connector->state->crtc;
+	/* Two observed vblanks include one whole newly initialized frame.
+	 * A missing scanout leaves the backlight off instead of exposing white.
+	 * The DRM helper bounds each wait; no background painter is installed.
+	 */
+	before = drm_crtc_vblank_count(crtc);
+	drm_crtc_wait_one_vblank(crtc);
+	if (drm_crtc_vblank_count(crtc) == before)
+		return -ETIMEDOUT;
+	before = drm_crtc_vblank_count(crtc);
+	drm_crtc_wait_one_vblank(crtc);
+	if (drm_crtc_vblank_count(crtc) == before)
+		return -ETIMEDOUT;
+	return 0;
+}
+
 static int diamond_hx8279a_unprepare(struct drm_panel *panel)
 {
 	struct diamond_hx8279a *ctx = to_diamond(panel);
@@ -194,8 +272,10 @@ static int diamond_hx8279a_unprepare(struct drm_panel *panel)
 static int diamond_hx8279a_get_modes(struct drm_panel *panel,
 				    struct drm_connector *connector)
 {
+	struct diamond_hx8279a *ctx = to_diamond(panel);
 	struct drm_display_mode *mode;
 
+	ctx->connector = connector;
 	mode = drm_mode_duplicate(connector->dev, &diamond_hx_mode);
 	if (!mode)
 		return -ENOMEM;
@@ -207,6 +287,7 @@ static int diamond_hx8279a_get_modes(struct drm_panel *panel,
 
 static const struct drm_panel_funcs diamond_hx8279a_funcs = {
 	.prepare = diamond_hx8279a_prepare,
+	.enable = diamond_hx8279a_enable,
 	.unprepare = diamond_hx8279a_unprepare,
 	.get_modes = diamond_hx8279a_get_modes,
 };

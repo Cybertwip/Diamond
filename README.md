@@ -1,15 +1,18 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
-## Current update: r22.1 Fixed — splash handoff, touch and J36 boot size
+## Current update: r22.2 — shared dashboard and landscape touch
 
-The cumulative archive is `Diamond_Dual_Board_r22_1_Fixed.zip`. Follow
-[QUICK_START_R22.md](QUICK_START_R22.md) for numbered build and flash commands.
-Read [R22_FIXED.md](R22_FIXED.md) for the changes based on the supplied
-`evidence(9).zip` and the subsequent device log: Microsoft-to-Diamond animation
-handoff, calibration press/release and third-point fixes, exact modem device
-discovery, and J36 XZ kernel compression within the existing boot partition.
-The prior framebuffer, Xvfb and ALSA proc fixes are retained.
-The complete r21 runtime remains included. No earlier update ZIP is needed.
+The cumulative source archive is `Diamond_Dual_Board_r22_2_Source.zip`.
+It includes both boards and all earlier changes; no previous ZIP is required.
+Follow [QUICK_START_R22.md](QUICK_START_R22.md) to build locally, then flash
+from your own generated package. No built boot/apps firmware is attached.
+
+[R22_FIXED.md](R22_FIXED.md) describes the common J36/Alcatel dashboard,
+raw touch calibration and landscape gesture fixes, preserved-panel splash
+handoff, BusyBox-compatible firmware startup, D-Bus device-permission fix,
+stock Kionix sensor support and the measured PM8916 charging policy.
+The source paths and validation limits are recorded in
+[VALIDATION_R22_2.json](VALIDATION_R22_2.json).
 
 r22 adds the held Volume Up + Volume Down shortcut for the Alcatel 9006W EDL
 path and J36 Ultra BROM path. The gesture arms after two continuous seconds and
@@ -25,7 +28,7 @@ The separate `./flash BOARD splash` command checks the device-specific layout,
 preserves the full original partition and verifies the new image. Alcatel uses
 a raw dedicated splash partition; J36's earliest source splash is in LK.
 A J36 LK write requires live named PMT evidence, never a guessed scatter offset.
-See [SPLASH_R22.md](SPLASH_R22.md) and [VALIDATION_R22_1.json](VALIDATION_R22_1.json).
+See [SPLASH_R22.md](SPLASH_R22.md) and [VALIDATION_R22_2.json](VALIDATION_R22_2.json).
 
 The user confirmed r20 Diamond display and USB shell operation. Expanded r21
 radio/audio/power functions and r22 physical button/splash behavior remain
@@ -36,7 +39,7 @@ retains those runtime details.
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r22_1_Fixed.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r22_2_Source.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
