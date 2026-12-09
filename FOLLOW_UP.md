@@ -1,3 +1,41 @@
+# Follow-up r15: Alcatel panel power and bias sequencing
+
+The single cumulative `Diamond_Dual_Board_r15.zip` contains both board targets
+and all earlier changes. This update targets the Alcatel OneTouch Pixi 7 4G
+(9006W/MSM8916). The user confirmed that J36 works and that the actual r14
+Alcatel build still has a black screen and no tablet USB. Rebuild and flash only
+Alcatel for this correction; the J36 implementation is unchanged.
+
+The captured stock kernel establishes an external panel power sequence absent
+from the mainline port: GPIO119 high, 10 ms, GPIO113 high, GPIO114 high, another
+10 ms, then reset and initialization. Shutdown asserts reset and disables
+GPIO114, GPIO113 and GPIO119. The mainline panel driver now manages these lines,
+preserves their bootloader levels until preparation, and handles partial
+initialization and cleanup failures. The compiled device tree is checked against
+the captured GPIO identities and polarity. Source evidence is included in
+`device/alcatel-9006w/mainline/panel-power-evidence.json`.
+
+This is a verified missing driver lifecycle. Stock continuous-splash and LP11
+conditions can skip part of the original takeover sequence, so it does not
+prove why r14 failed before exposing USB. The build still compiles the shared
+upstream kernel; it retains the working BusyBox binary and all prior ARM ABI,
+PLL, PHY, console and compact-image corrections. A source build or simulated
+driver test cannot confirm physical boot, panel output or USB enumeration.
+
+Use [BUILD_BOTH.md](BUILD_BOTH.md) for the build commands and
+[FLASHING.md](FLASHING.md) for the Alcatel installation and read-only evidence
+collection commands. [VALIDATION.md](VALIDATION.md) records the tests and their
+limits. The package remains a matching `boot.img` / `mixos-apps.img` pair.
+
+## Historical r14 changes
+
+The following record predates the user's failed r14 hardware test. The user
+confirmed kernel `6.12.121`, commit
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`, `hx8279a` panel selection and
+`console=tty0`; the r14 boot image was 5,771,264 bytes with SHA-256
+`c97d1d880caa8b61363bc6a9ad41f3f6303c221bdd457ed0c4804643872d4c36`.
+Its local build/test results did not establish a successful physical boot.
+
 # Follow-up r14: content-sized apps, optional reboot and boot-console correction
 
 The single cumulative `Diamond_Dual_Board_r14.zip` contains both board targets

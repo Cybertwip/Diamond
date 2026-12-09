@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "The user confirmed r13 still produced backlight with a black screen and no tablet USB on the OneTouch Pixi 7 4G / 9006W / MSM8916. The working stock-kernel BusyBox console remains the baseline. r14 removes the unverified physical UART console newly enabled by the mainline port while preserving printk, VT/framebuffer and USB console support. This removes a demonstrated blocking source-code path but is not a confirmed diagnosis of the hardware failure. Physical r14 boot remains untested.",
+  "alcatel_status": "The user confirmed r14 still has a black screen and no tablet USB on the Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916, with the expected 6.12.121 source commit, hx8279a profile and console=tty0. r15 implements the previously missing external panel power/bias lifecycle recovered from the actual stock kernel. The normal shared source build and 343 relevant Python tests pass, including actual-C failure scenarios and compiled DT checks. Missing USB and physical boot remain unconfirmed; this is not a proven diagnosis of the r14 failure. J36 and shared/flash/runtime implementation remain unchanged from r14.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "Actual capture and r6 stock-kernel BusyBox USB shell confirmed; user-reported r13 mainline boot has backlight, black screen and no tablet USB; r14 physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r14",
+  "revision": "diamond-shared-pipeline-r15",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -147,7 +147,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r14.zip",
+    "archive": "Diamond_Dual_Board_r15.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -155,7 +155,8 @@
     "prebuilt_replacement_kernel_included": false,
     "private_captures_included": false,
     "private_signing_keys_included": false,
-    "flash_guide": "FLASHING.md"
+    "flash_guide": "FLASHING.md",
+    "alcatel_update_guide": "ALCATEL_UPDATE.md"
   },
   "r9_validation": {
     "build_host": "Linux x86_64",
@@ -967,6 +968,206 @@
     "physical_device_flashed": false,
     "physical_boot_tested": false,
     "boot_failure_cause_confirmed": false,
+    "details": "VALIDATION.md",
+    "subsequent_user_hardware_result": {
+      "source": "User confirmation in current conversation",
+      "board": "alcatel-pixi7",
+      "model": "Alcatel OneTouch Pixi 7 4G / 9006W",
+      "soc": "MSM8916",
+      "revision": "r14",
+      "reported_result": "r14 boot/apps pair built and flashed; still black screen and no tablet USB",
+      "j36_status": "User confirms MediaTek J36 is okay and is not the target of this investigation",
+      "actual_mac_build_reports_received": true,
+      "hardware_access_by_assistant": false,
+      "actual_mac_build_reports": {
+        "diamond-build.json": {
+          "revision": "r14"
+        },
+        "kernel-source.json": {
+          "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+          "version": "6.12.121"
+        },
+        "boot.img.json": {
+          "sha256": "c97d1d880caa8b61363bc6a9ad41f3f6303c221bdd457ed0c4804643872d4c36",
+          "image_size": 5771264,
+          "cmdline": "androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 androidboot.bootloader=L3B3I0I0BQ00 console=tty0"
+        },
+        "kernel-dt-report.json": {
+          "panel_variant": "hx8279a",
+          "panel_name": "HX8279A wsvga video mode dsi panel"
+        }
+      },
+      "interpretation": "Confirmed r14 source revision and UART-console policy, hx8279a profile. No runtime kernel log available; no source revision drift identified."
+    }
+  },
+  "r15_validation": {
+    "build_host": "Linux x86_64",
+    "scope": "Alcatel panel driver/DT validation and a read-only boot evidence helper; J36 is unchanged",
+    "user_r14_report": {
+      "diamond-build.json": {
+        "revision": "r14"
+      },
+      "kernel-source.json": {
+        "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+        "version": "6.12.121"
+      },
+      "boot.img.json": {
+        "sha256": "c97d1d880caa8b61363bc6a9ad41f3f6303c221bdd457ed0c4804643872d4c36",
+        "image_size": 5771264,
+        "cmdline": "androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 androidboot.bootloader=L3B3I0I0BQ00 console=tty0"
+      },
+      "kernel-dt-report.json": {
+        "panel_variant": "hx8279a",
+        "panel_name": "HX8279A wsvga video mode dsi panel"
+      }
+    },
+    "python_suites": {
+      "alcatel": {
+        "tests": 277,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "status": "passed"
+      },
+      "mainline": {
+        "tests": 66,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "status": "passed"
+      }
+    },
+    "python_tests_passed": 343,
+    "unchanged_common_and_go_suites_repeated": false,
+    "actual_panel_c_fixture": {
+      "test_methods": 11,
+      "isolated_scenarios": 24,
+      "full_production_driver_compiled": true,
+      "physical_io_simulated": true
+    },
+    "read_only_evidence_helper_tests": 19,
+    "normal_alcatel_shared_build": {
+      "passed": true,
+      "elapsed_seconds": 16.296,
+      "kernel_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+      "kernel_version": "6.12.121",
+      "source_cache_reused": true,
+      "normal_tools_and_busybox_preparation": true
+    },
+    "panel_power_sequence": {
+      "disable_after_reset_before_regulators": [
+        {
+          "gpio": 114,
+          "physical_level": 0
+        },
+        {
+          "gpio": 113,
+          "physical_level": 0
+        },
+        {
+          "gpio": 119,
+          "physical_level": 0
+        }
+      ],
+      "enable_after_regulators": [
+        {
+          "gpio": 119,
+          "physical_level": 1
+        },
+        {
+          "minimum_delay_us": 10000
+        },
+        {
+          "gpio": 113,
+          "physical_level": 1
+        },
+        {
+          "gpio": 114,
+          "physical_level": 1
+        },
+        {
+          "minimum_delay_us": 10000
+        }
+      ],
+      "evidence_sha256": "52700d71d10e25abbcd82e5d95c2a2e92ea8ba849b568c2a6742060b90090663",
+      "evidence_stock_boot_matches_input": true,
+      "evidence_stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+      "hardware_validated": false,
+      "probe_policy": "GPIOD_ASIS; no probe-time change to bootloader-active levels",
+      "r14_black_screen_cause_proven": false,
+      "source": "Recovered mdss_dsi_panel_power_ctrl in the actual captured stock kernel; see panel-power-evidence.json."
+    },
+    "panel_power_evidence": "device/alcatel-9006w/mainline/panel-power-evidence.json",
+    "compiled_qcdt_entries": 4,
+    "only_dt_changes_from_r14": [
+      "panel power-gpios: TLMM 119 active high",
+      "panel bias-positive-gpios: TLMM 113 active high",
+      "panel bias-negative-gpios: TLMM 114 active high"
+    ],
+    "kernel_config_unchanged_from_r14": true,
+    "compiled_driver_objects_compared": 18,
+    "changed_compiled_driver_objects": [
+      "9006W HX8279A panel"
+    ],
+    "boot_header_fields_unchanged": [
+      "kernel_address",
+      "ramdisk_address",
+      "tags_address",
+      "second_address",
+      "page_size",
+      "board_name",
+      "cmdline",
+      "kernel_arch",
+      "dt_layout",
+      "dt_version"
+    ],
+    "kernel": {
+      "bytes": 3805640,
+      "path": "zImage",
+      "sha256": "06670b2f83a40d0a0e12b648df0a65422700d88da1c1242fb8bc4e7d7e0a8682"
+    },
+    "images": {
+      "apps": {
+        "file": "mixos-apps.img",
+        "bytes": 5242880,
+        "sha256": "dc0ff9c13beea96e9a9cc808d18b8ef99e5720ffff83fb4a672d5216ceb006e9"
+      },
+      "diamond": {
+        "file": "boot.img",
+        "bytes": 5783552,
+        "sha256": "d877494416b7ca24dfa10b5e2fbff90eacaee66e471d20bc79a66ec0f1387c08"
+      }
+    },
+    "ramdisk_files_changed": [
+      "etc/mixos-apps.conf"
+    ],
+    "busybox_sha256": "cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064",
+    "busybox_input_preserved": true,
+    "portable_flash_dry_runs_passed": 2,
+    "protected_capture_busybox_prior_packages_unchanged": true,
+    "j36_common_flash_runtime_source_unchanged_from_r14": true,
+    "evidence_helper": {
+      "path": "device/alcatel-9006w/collect-boot-evidence.py",
+      "sha256": "4dae8b13288416f5869b258f75d681feb9e8a4c1915617ed79d2c631168c6723",
+      "requires_fresh_edl": true,
+      "reads": [
+        "validated primary GPT",
+        "validated backup GPT",
+        "named aboot partition",
+        "named boot partition as boot-current.img"
+      ],
+      "persistent_device_writes": false,
+      "reset_requested": false,
+      "baseline_overwritten": false,
+      "completed_archive": "build/diagnostics/alcatel-pixi7/<timestamp-random>/evidence.zip",
+      "device_transport_tested": false
+    },
+    "physical_flash_performed": false,
+    "physical_boot_tested": false,
+    "missing_usb_cause_confirmed": false,
+    "macos_multipass_executed": false,
+    "native_macos_usb_runtime_tested": false,
+    "full_j36_release_rebuilt": false,
     "details": "VALIDATION.md"
   }
 }

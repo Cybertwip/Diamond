@@ -1,15 +1,14 @@
 # Qualcomm / Alcatel 9006W adaptation
 
-## Current r14 workflow
+## Current r15 workflow
 
 Use [BUILD_BOTH.md](BUILD_BOTH.md) for the single cumulative source archive and
 [FLASHING.md](FLASHING.md) for the normal flash commands. Both board builds
 prepare the native `flash` tool automatically; Alcatel also prepares BusyBox.
 
 ```sh
-make j36-ultra -j16
 make alcatel-pixi7 -j16
-./flash list
+./flash list alcatel-pixi7
 ./flash alcatel-pixi7 apps --yes
 ./flash alcatel-pixi7 diamond --yes --reboot
 ```
@@ -30,13 +29,14 @@ The Alcatel apps filesystem contains the currently implemented compiled Diamond
 dashboard, target helper, BusyBox and utilities. Its matching boot image verifies
 and mounts it read-only, retaining an embedded UI/USB fallback. J36 browser,
 media/game ports and a telephony service stack remain outside this Alcatel payload.
-The shared moving kernel pipeline and board-specific drivers are unchanged.
+The shared moving kernel pipeline is retained. r15 completes the Alcatel panel
+power/bias GPIO lifecycle from actual captured-stock evidence. J36 is unchanged.
 See [VALIDATION.md](VALIDATION.md) for actual build/test results and hardware limits.
 
 ## Historical protocol and low-level interface reference (through r10)
 
 The material below records the original port and developer interfaces. Its
-standalone qdl/mvii-flash recipes and flags are not the normal r14 user interface.
+standalone qdl/mvii-flash recipes and flags are not the normal r15 user interface.
 Use the compact `flash` commands above for current releases.
 
 

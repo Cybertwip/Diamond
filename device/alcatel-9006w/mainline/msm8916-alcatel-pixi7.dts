@@ -10,9 +10,8 @@
  * Alcatel 9006W / Pixi2_7_TMO, translated to upstream bindings.
  * build.py verifies wiring and generates panel/memory/selector data from the
  * actual captured stock boot image before compiling this file.
- * GPIO119 (panel power), GPIO113/114 (bias) are deliberately not requested:
- * their transition sequencing is absent from the available vendor sources.
- * The first display port depends on the bootloader leaving these rails on.
+ * GPIO119 (panel power), GPIO113/114 (bias) use the sequence recovered from
+ * this device's captured stock kernel; see panel-power-evidence.json.
  */
 / {
 	model = "Alcatel 9006W (Diamond Pixi7 mainline port)";
@@ -80,6 +79,9 @@
 		vdd-supply = <&pm8916_l17>;
 		vddio-supply = <&pm8916_l6>;
 		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+		power-gpios = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		bias-positive-gpios = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		bias-negative-gpios = <&tlmm 114 GPIO_ACTIVE_HIGH>;
 		backlight = <&backlight>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&panel_reset_default>;

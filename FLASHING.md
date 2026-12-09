@@ -1,5 +1,9 @@
 # Flash Diamond with one command
 
+For the r15 Alcatel black-screen investigation, the focused four-step rebuild
+and installation guide is [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md). It also
+documents the read-only evidence command if display and USB remain absent.
+
 The normal host tool is `flash`. Both `make j36-ultra` and
 `make alcatel-pixi7` build it for the host automatically, including Qualcomm USB
 support. Run the `./flash` launcher from this checkout. It builds the native
@@ -20,7 +24,7 @@ Building never flashes a device.
 For a host-tool update with already built packages, `make tools` rebuilds only
 the native tool. Both normal board targets also do this automatically.
 
-For a host-tool-only update from a fresh r14 checkout, use an existing complete
+For a host-tool-only update from a fresh checkout, use an existing complete
 J36 release with `--package`:
 
 ```sh
@@ -34,11 +38,13 @@ the matching boot write uses `diamond` with the same package directory. Omit
 This reuses the existing image size. To obtain the r14 content-sized apps image,
 run the normal board build and flash its newly generated boot/apps pair.
 
-For the reported Alcatel black-screen/no-USB failure, rebuild from r14 before
-the next write. This removes the unverified UART console introduced by the
-mainline port, using the working stock-kernel BusyBox image as the comparison
-baseline. Reuse the existing capture and install the new matching apps/boot
-pair. The prior ABI/PLL/PHY fixes remain. Physical boot/display still need testing.
+For the Alcatel black-screen/no-USB failure confirmed on r14, rebuild from r15
+before testing the panel-power correction. It adds the three external panel
+power/bias GPIOs and sequence established from the captured stock kernel.
+Reuse the existing capture and install the new matching apps/boot pair. The
+prior ABI/PLL/PHY/console fixes remain. Physical boot/display still need testing;
+this is not a confirmed explanation for missing USB. J36 needs no new write
+for this Alcatel-only correction.
 
 Each board directory under `build/package/arm/` has `boot.img`, `mixos-apps.img`,
 `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus its necessary loader

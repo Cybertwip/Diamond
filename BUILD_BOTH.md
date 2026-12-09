@@ -1,4 +1,9 @@
-# Build both boards from the single r14 source ZIP
+# Build both boards from the single r15 source ZIP
+
+For the current Alcatel-only black-screen correction, follow
+[ALCATEL_UPDATE.md](ALCATEL_UPDATE.md). It gives four numbered stages using
+your existing capture and Mac setup. J36 does not need a rebuild or flash.
+The complete shared setup and both board targets are documented below.
 
 This cumulative ZIP contains the complete Diamond checkout with all earlier
 Qualcomm tool fixes, the OEM programmer, both board ports and the shared build
@@ -6,13 +11,18 @@ runner. No earlier update ZIP is needed. It contains no kernel checkout or
 prebuilt replacement kernel. Keep your existing 9006W capture and J36 signing
 key: those are local inputs, not generic firmware supplied by this archive.
 
-The target is the Alcatel OneTouch Pixi 7 4G, model 9006W/MSM8916. Its earlier
-stock-kernel BusyBox USB shell worked; the r13 mainline test still showed a lit
-black screen and no tablet USB. r14 removes an unverified UART console enabled
-only by the new port, while retaining the ABI/PLL/PHY corrections and the same
-BusyBox runtime. Rebuild with `make alcatel-pixi7` and use the matching apps/boot
-pair. A successful physical boot remains unverified. The flash tool now accepts
-`--reboot` after verification, in addition to indefinite waiting and `--yes`.
+This update targets the Alcatel OneTouch Pixi 7 4G, model 9006W/MSM8916. The user
+confirmed r14 still has a black screen and no tablet USB. The captured stock
+kernel establishes a power/bias GPIO sequence omitted by the earlier mainline
+panel port; r15 implements that lifecycle. The ABI/PLL/PHY/console corrections
+and the same working BusyBox runtime are retained. Rebuild Alcatel and use its
+matching apps/boot pair. Physical boot is still to be tested, and a display-only
+correction does not establish the cause of absent USB.
+
+J36 is reported working and its sources are unchanged. It does not need to be
+rebuilt or reflashed for this Alcatel correction. The full dual-board commands
+below remain available for a new checkout. The flash tool retains `--reboot`,
+indefinite waiting and `--yes`.
 
 Both targets enter `build-device.sh` → `device/common/build.py`, use one
 upstream Git cache, and build in separate board worktrees. The default remains
@@ -89,9 +99,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r14"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r14.zip" -d "$HOME/Projects/diamond-r14"
-cd "$HOME/Projects/diamond-r14/Diamond"
+mkdir -p "$HOME/Projects/diamond-r15"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r15.zip" -d "$HOME/Projects/diamond-r15"
+cd "$HOME/Projects/diamond-r15/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -338,7 +348,7 @@ touch, charging and EDL behavior remain to be validated on the tablet.
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r14 workflow.
+`mvii-flash` flag recipes for the normal r15 workflow.
 
 ## Linux equivalent
 

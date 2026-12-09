@@ -1,4 +1,4 @@
-# Alcatel OneTouch Pixi 7 4G / 9006W: r14 shared build and flash
+# Alcatel OneTouch Pixi 7 4G / 9006W: r15 shared build and flash
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
@@ -6,7 +6,30 @@ DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is the Alcatel
 OneTouch Pixi 7 4G, model 9006W, with Qualcomm MSM8916 (observed SoC ID 206).
 
-## r14: retain the working BusyBox baseline without an unverified UART console
+## r15: complete the captured panel power and bias sequence
+
+The user confirmed that r14, using kernel commit
+`9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` / `6.12.121`, the `hx8279a` panel
+profile and `console=tty0`, still produces a black screen and no tablet USB.
+The MediaTek J36 is working and is not the target of this correction.
+
+The actual captured stock kernel maps panel power to GPIO119, positive bias to
+GPIO113 and negative bias to GPIO114, all active high. Its power-on path enables
+119, waits 10 ms, enables 113 then 114, waits 10 ms, then proceeds to reset.
+Its power-off path disables 114, 113 and 119 after reset. r15 implements this
+previously missing lifecycle without changing the J36 profile or replacing the
+source-built kernel. GPIO acquisition preserves the bootloader's initial levels
+until the panel preparation path takes control.
+
+The stock continuous-splash/LP11 conditions can skip part of the original
+takeover path. Therefore the missing implementation is established, but it is
+not proof of the observed first-boot failure or absent USB. Live panel selection
+and physical startup remain to be tested. The known-working BusyBox is retained.
+The four-step [Alcatel update guide](../../ALCATEL_UPDATE.md) includes the exact
+build/flash commands and a read-only `collect-boot-evidence.py` command to
+capture the installed boot image and OEM aboot if display and USB remain absent.
+
+## Retained r14 console correction
 
 The earlier stock-kernel BusyBox diagnostic image booted and exposed a working
 USB shell. The user reports that the new r13 mainline build still leaves the
@@ -70,14 +93,16 @@ observed defects from those remaining hardware questions.
 Start with [the numbered build guide](../../BUILD_BOTH.md). The single cumulative
 source ZIP contains both board targets and the unified Go `flash` tool. There is
 no complete kernel checkout or prebuilt kernel in it. The normal target consumes
-the moving `linux-6.12.y` branch already used by the J36 pipeline. Refresh it
-once before rebuilding both boards:
+the moving `linux-6.12.y` branch already used by the J36 pipeline. Apply this
+Alcatel correction through the normal target:
 
 ```sh
-make kernel-refresh
-make j36-ultra -j16
 make alcatel-pixi7 ARCHITECTURE=32 -j16
 ```
+
+No J36 rebuild is needed for this Alcatel-only update. `make kernel-refresh`
+remains available when deliberately advancing the shared upstream source;
+the exact resolved commit is recorded in the build reports.
 
 The default packages are `build/package/arm/j36-ultra/` and
 `build/package/arm/alcatel-pixi7/`. Detailed evidence is published separately in
@@ -284,9 +309,9 @@ requires the exact registered ABI before issuing the syscall. The observed
 stock `3.10.49-gae251e7` path remains the narrow legacy exception. Readiness
 proves registration and software dependencies, not a physical EDL roundtrip.
 
-The new upstream port has not been physically boot-tested here. Panel power
-and bias GPIO sequencing is not established by the available source, so the
-current panel depends on bootloader-enabled external rails. Charging and BMS
+The r15 update has not been physically boot-tested here. Panel power/bias GPIO
+sequencing is now implemented from the actual captured stock kernel; live panel
+selection and the no-USB boot failure remain unresolved hardware questions. Charging and BMS
 drivers compile, but their DT nodes stay disabled pending battery/policy work.
 Goodix VDDIO is unspecified in the captured vendor description. These are
 concrete first-boot limits, not successful hardware claims.

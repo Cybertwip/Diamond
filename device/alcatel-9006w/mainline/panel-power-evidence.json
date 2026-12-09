@@ -1,0 +1,84 @@
+{
+  "schema": "diamond.alcatel9006w.panel-power-evidence.v1",
+  "board": "Alcatel OneTouch Pixi 7 4G / 9006W / Pixi2_7_TMO / MSM8916",
+  "scope": "Derived display power behavior only; no stock kernel or device dump is included in this evidence file.",
+  "captured_inputs": {
+    "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+    "decompressed_kernel_sha256": "6e6d2ff5f34b3c281afe3281e22c69f2fb251db9ee09f71be7bcb73a1d09e899",
+    "kernel_release": "3.10.49-gae251e7",
+    "kernel_config": {"CONFIG_TCT_8X16_PIXI2_7_TMO": "y", "CONFIG_HZ": 100},
+    "stock_qcdt_chip_ids": [206, 248, 249, 250],
+    "stock_qcdt_board_id": 8
+  },
+  "symbol_recovery": {
+    "method": "Read-only decoding of the captured kernel's embedded ARM32 kallsyms; addresses, name records, markers and 256-token dictionary validated together.",
+    "text_virtual_base": "0xc0008000",
+    "symbol_count": 107025,
+    "addresses_file_offset": 11351376,
+    "num_symbols_file_offset": 11779488,
+    "names_file_offset": 11779504,
+    "markers_file_offset": 13035056,
+    "token_table_file_offset": 13036736,
+    "token_index_file_offset": 13037696
+  },
+  "gpio_mapping": [
+    {"purpose": "power", "pin": 119, "active_level": 1, "stock_dt_property": "qcom,platform-power-en-gpio", "stock_global": "lcd_power_en", "stock_global_address": "0xc1196ee8", "upstream_property": "power-gpios"},
+    {"purpose": "bias-positive", "pin": 113, "active_level": 1, "stock_dt_property": "qcom,platform-bias-enp-gpio", "stock_global": "lcd_bias_enp", "stock_global_address": "0xc1196eec", "upstream_property": "bias-positive-gpios"},
+    {"purpose": "bias-negative", "pin": 114, "active_level": 1, "stock_dt_property": "qcom,platform-bias-enn-gpio", "stock_global": "lcd_bias_enn", "stock_global_address": "0xc1196ef0", "upstream_property": "bias-negative-gpios"}
+  ],
+  "stock_mapping_proof": {
+    "function": "dsi_panel_device_register",
+    "function_address": "0xc038c594",
+    "property_string_pointer_locations": ["0xc038d040", "0xc038d04c", "0xc038d058"],
+    "gpio_value_stores": ["0xc038caa8", "0xc038cae0", "0xc038cb18"],
+    "controller": "TLMM / pinctrl@1000000",
+    "gpio_flags": 0,
+    "all_four_captured_qcdt_entries_agree": true
+  },
+  "stock_power_on": {
+    "function": "mdss_dsi_panel_power_ctrl",
+    "function_address": "0xc038a820",
+    "sequence": [
+      {"operation": "enable panel regulators", "before": "external GPIO operations"},
+      {"operation": "gpio_direction_output", "pin": 119, "physical_level": 1, "call_address": "0xc038abcc"},
+      {"operation": "delay", "minimum_us": 10000, "loop_address": "0xc038abd8"},
+      {"operation": "gpio_direction_output", "pin": 113, "physical_level": 1, "call_address": "0xc038abf8"},
+      {"operation": "gpio_direction_output", "pin": 114, "physical_level": 1, "call_address": "0xc038ac08"},
+      {"operation": "delay", "minimum_us": 10000, "loop_address": "0xc038ac10"},
+      {"operation": "active pinctrl and captured reset sequence", "after": "external GPIO operations"}
+    ],
+    "delay_proof": {
+      "arm_delay_ops_address": "0xc103a008",
+      "function_pointer_byte_offset": 4,
+      "constant_literal": "0x066665b0",
+      "udelay_multiplier_expression": "(2199023 * CONFIG_HZ) >> 11",
+      "udelay_multiplier": 107374,
+      "constant_divided_by_multiplier_us": 1000,
+      "iterations_per_delay": 10,
+      "reference": "Linux ARM arch/arm/include/asm/delay.h, UDELAY_MULT and struct arm_delay_ops, in the related 3.10 vendor source. The actual calls, constants, loop count and CONFIG_HZ are independently read from the captured kernel."
+    }
+  },
+  "stock_power_off": {
+    "sequence": [
+      {"operation": "assert panel reset", "physical_level": 0, "call_address": "0xc038a8c4"},
+      {"operation": "gpio_direction_output", "pin": 114, "physical_level": 0, "call_address": "0xc038a978"},
+      {"operation": "gpio_direction_output", "pin": 113, "physical_level": 0, "call_address": "0xc038a998"},
+      {"operation": "gpio_direction_output", "pin": 119, "physical_level": 0, "call_address": "0xc038a9b8"},
+      {"operation": "disable panel regulators", "after": "external GPIO operations"}
+    ],
+    "inter_gpio_delays_present": false
+  },
+  "mainline_implementation_policy": {
+    "probe": "Acquire reset and all three external GPIOs with GPIOD_ASIS. Do not lower a bootloader-active rail during acquisition.",
+    "prepare": "After regulator enable succeeds, use checked gpiod_direction_output calls in the recovered order, two delays with a 10000us minimum, then the existing captured reset/init/DCS sequence.",
+    "unprepare": "Attempt sleep commands, assert reset, lower negative bias then positive bias then power, and release regulator references. A DCS error cannot skip physical cleanup. Log shutdown errors and return success to clear DRM's prepared flag while retaining pending cleanup, so the next prepare callback can retry it.",
+    "failure": "Attempt every shutdown step after partial prepare. Preserve the original prepare error. Keep failed cleanup pending and avoid duplicate regulator enable/disable references.",
+    "live_panel_variant_changed": false,
+    "stock_kernel_reused_for_boot": false
+  },
+  "limits": [
+    "Stock continuous-splash and LP11 conditions can bypass initial power/reset work when the bootloader has already configured the panel; this sequence is not proof of the r14 first-boot failure's cause.",
+    "The captured preferred HX8279A phandle is not a measurement of the physical panel variant selected by the live bootloader.",
+    "This corrects a demonstrated missing display lifecycle sequence. It does not establish why USB was absent, that the mainline kernel reached init, or that the new build boots on hardware."
+  ]
+}

@@ -14,7 +14,7 @@ import struct
 import subprocess
 import sys
 
-from captured import generate, parse_fdt, qcdt_image, sha
+from captured import generate, parse_fdt, qcdt_image, sha, validate_panel_power_dtb
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
@@ -29,8 +29,8 @@ config DRM_PANEL_DIAMOND_HX8279A
 	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
 	help
 	  Build the 9006W panel port using commands and timings generated from
-	  this device's captured stock boot. External bias rails remain under
-	  bootloader control until their sequencing has been established.
+	  this device's captured stock boot, including its recovered external
+	  power/bias GPIO sequence.
 # Diamond 9006W mainline panel end
 """
 
@@ -63,7 +63,7 @@ FEATURES = {
     "userspace_abi": {"symbols": ["CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"],
                       "note": "Thumb-2 dashboard and standard ARM helper ABI; legacy ARM time/futex syscalls required by BusyBox and the Go helper. Linked time32 handlers must not resolve to ENOSYS."},
     "display": {"symbols": ["CONFIG_DRM_MSM", "CONFIG_DRM_MSM_MDP5", "CONFIG_DRM_MSM_DSI", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "CONFIG_DRM_FBDEV_EMULATION"],
-                "note": "DRM/KMS with fbdev emulation; captured panel commands; external power/bias rails depend on bootloader state; hardware not tested."},
+                "note": "DRM/KMS with fbdev emulation; captured panel commands and recovered stock power/bias sequence; hardware not tested."},
     "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
               "note": "Upstream GT967 driver and captured GPIO117/12/I2C5 wiring; calibration and hardware input untested."},
     "storage": {"symbols": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_BLOCK", "CONFIG_EXT4_FS"],
@@ -419,6 +419,7 @@ def compile_kernel(args):
     dtb = dtb_path.read_bytes()
     usb_phy = validate_usb_phy_dtb(dtb)
     console_policy = validate_console_dtb(dtb)
+    panel_power = validate_panel_power_dtb(dtb)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
     atomic(output / "zImage", image.read_bytes())
     atomic(output / "dt.img", dt_image)
@@ -478,7 +479,7 @@ def compile_kernel(args):
     capture_report.update({"compiled_dtb_sha256": sha(dtb), "compiled_dtb_bytes": len(dtb),
                            "compiled_qcdt_sha256": sha(dt_image), "selection_ids_match_stock": True,
                            "old_vendor_dt_reused": False, "usb_phy": usb_phy,
-                           "console_policy": console_policy})
+                           "console_policy": console_policy, "panel_power_gpio_validation": panel_power})
     write_json(output / "config-report.json", config_report)
     write_json(output / "dt-report.json", capture_report)
     source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()

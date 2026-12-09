@@ -1,3 +1,138 @@
+# Diamond shared pipeline r15 validation
+
+The single cumulative deliverable is `Diamond_Dual_Board_r15.zip`.
+[ALCATEL_UPDATE.md](ALCATEL_UPDATE.md) contains four numbered stages for the
+current Alcatel-only rebuild and test. The complete shared setup remains in
+[BUILD_BOTH.md](BUILD_BOTH.md). No kernel source snapshot, replacement prebuilt
+kernel, private capture or signing key is bundled.
+
+## Confirmed r14 result
+
+The user confirmed that the **Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916**
+still has a black screen and no tablet USB after testing r14. J36 works and is
+not the target of this correction. The actual Mac reports identify:
+
+| Field | User's r14 value |
+| --- | --- |
+| Kernel version | `6.12.121` |
+| Source commit | `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` |
+| Panel profile | `hx8279a`, HX8279A wsvga video mode dsi panel |
+| Kernel console selection | `console=tty0` |
+| Boot image bytes | 5,771,264 |
+| Boot SHA-256 | `c97d1d880caa8b61363bc6a9ad41f3f6303c221bdd457ed0c4804643872d4c36` |
+
+These reports establish the expected r14 source and console policy. They do not
+identify whether execution reached the mainline kernel, PID 1 or USB setup.
+The earlier stock-kernel BusyBox shell remains the working comparison baseline.
+
+## Verified missing panel lifecycle and r15 correction
+
+Read-only analysis of the actual captured stock kernel recovered its symbol
+table and the `dsi_panel_device_register` / `mdss_dsi_panel_power_ctrl` paths.
+The GPIO property-to-global assignments and all four captured DT entries agree:
+
+| Function | GPIO | Active level |
+| --- | ---: | --- |
+| External panel power | 119 | High |
+| Positive bias | 113 | High |
+| Negative bias | 114 | High |
+
+After enabling its regulators, stock drives 119 high, waits 10 ms, drives 113
+then 114 high, waits another 10 ms and proceeds to reset/initialization. The
+two delays are established from the actual call constants, loop counts and
+captured `CONFIG_HZ=100`. Shutdown asserts reset, then lowers 114, 113 and 119
+before releasing regulators. The previous mainline panel port left those three
+external control lines unmanaged.
+
+r15 implements this sequence. It acquires reset and power/bias descriptors with
+`GPIOD_ASIS`, preserving bootloader levels until preparation. Checked GPIO
+direction changes establish the ordered outputs. Partial initialization failure
+attempts every reverse cleanup step and preserves the original error. Regulator
+references are tracked across cleanup failures. Remove/shutdown retry pending
+cleanup even when DRM skipped unprepare after a failed prepare. Unprepare logs
+errors and clears the DRM prepared state so the next prepare can retry pending
+cleanup before taking another regulator reference.
+
+The compiled DT validator rejects missing GPIOs, wrong controllers, changed pin
+numbers or reversed polarity. The report includes the sequence and the hash of
+`device/alcatel-9006w/mainline/panel-power-evidence.json`. That small source
+evidence file records the derivation; it contains no captured binary.
+
+**This proves a missing driver lifecycle, not the cause of the r14 no-USB
+failure.** Stock continuous-splash and LP11 conditions can retain an existing
+bootloader configuration. Live panel selection, actual kernel entry and physical
+display/USB output remain unobserved. The runtime, shared providers and a public
+bootloader reference were audited without finding another demonstrated defect.
+No speculative memory, SMP, CMA or firmware-call change was added.
+
+## Current r15 validation
+
+| Check | Result and scope |
+| --- | --- |
+| Relevant Python suites | **343 passed, zero skips, failures or errors:** Alcatel 277 and mainline 66. The unchanged common and Go suites were not rerun; their r14 results remain below. |
+| Actual panel C driver | **11 test methods / 24 isolated scenarios** compile the complete production driver with simulated GPIO/regulator/DSI and DRM-core behavior. Covers acquisition, exact ordering, each prepare/cleanup GPIO failure, DCS and regulator failures, retries and removal/shutdown. Included in the 66 mainline tests. |
+| Capture and DT tests | **36 passed**, including the protected actual stock image and newly compiled full board DT. Included in the mainline suite. |
+| Evidence helper | **19 tests passed**, with real GPT parsing/CRC validation and simulated transport. Covers identity ambiguity/change, GPT mismatch, partial failures, output preservation and bounded read-only operations. Included in the Alcatel suite. |
+| Normal shared Alcatel build | Passed on Linux: native tools, existing BusyBox validation, source kernel/driver/DT compilation, dashboard/helper, initramfs, compact apps and paired publication. The incremental run reused the shared source cache. |
+| Compiled DT comparison | All four QCDTv3 selector IDs retained. Each embedded DT differs from local r14 by exactly the three panel power/bias properties; no other node/property changes. |
+| Kernel comparison | Configuration is byte-identical to local r14. Among 18 recorded compiled driver objects, only the panel object changed. Boot load fields and command line are unchanged. Embedded kernel/QCDT match their build manifest. |
+| Runtime preservation | Known-working BusyBox retained exactly. `/init`, target helper and USB supervisor are byte-identical to r14. Only `etc/mixos-apps.conf` changes inside the ramdisk, binding the newly generated apps release. |
+| Portable flash dry runs | Both new-image checks passed: apps with `--yes --dry-run`, Diamond with `--yes --reboot --dry-run`. A freshly built CGO-disabled tool performs no USB access. |
+| Source scope | Every existing J36 board/build, shared build, flash/host tool and Alcatel runtime/target-tool file compared with the delivered r14 ZIP is byte-identical. All 165 entries in the pre-task J36 inventory also match. |
+| Protected inputs | Original capture, BusyBox and earlier published image/report pairs retained their hashes through the build. |
+
+### Measured local Alcatel package
+
+| Product | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `boot.img` | 5,783,552 | `d877494416b7ca24dfa10b5e2fbff90eacaee66e471d20bc79a66ec0f1387c08` |
+| `mixos-apps.img` | 5,242,880 | `dc0ff9c13beea96e9a9cc808d18b8ef99e5720ffff83fb4a672d5216ceb006e9` |
+| Source-built zImage | 3,805,640 | `06670b2f83a40d0a0e12b648df0a65422700d88da1c1242fb8bc4e7d7e0a8682` |
+
+The shared moving source selector resolved to the same `6.12.121` commit shown
+above. This is the validation run's identity, not a new hard-coded source pin or
+a promise that a later refreshed build produces the same hashes. The 5 MiB apps
+size describes this local Alcatel dashboard/helper/BusyBox payload; it is not a
+measurement of the user's complete J36 applications. Apps UUID/release binding
+changes in this pair, so install newly built boot and apps together.
+
+## Read-only evidence collection if USB remains absent
+
+The new `device/alcatel-9006w/collect-boot-evidence.py` accepts the existing
+capture directory and an optional exact device ID. From fresh Qualcomm EDL it
+uses the restricted private read adapter and verified bundled OEM programmer.
+It pins the selected USB identity and rechecks it before every read.
+
+Its only reads are the bounded primary and backup GPT extents, then the exact
+live named `aboot` and `boot` partitions. Both GPTs must pass CRC, pair,
+geometry and complete-hash equality with the original validated capture before
+either partition read. It uses eMMC USER, LUN 0 and 512-byte sectors; no storage
+write, erase, reset or bootloader replacement operation is available.
+
+The current image is named `boot-current.img`, never `stock-boot.img`. Each
+collection uses a new directory. A completed `evidence.zip` includes both GPT
+copies, `aboot.bin`, `boot-current.img` and `evidence.json`. It verifies archive
+member hashes and publishes without replacing an existing file. Partial data
+and an incomplete record remain on failure; baseline files are revalidated and
+never replaced. The helper has been tested with simulated transport, not a live
+tablet. Its output supports investigation; collection alone does not prove the
+cause of a boot failure.
+
+### Remaining limits
+
+No physical Alcatel flash, boot, panel transition, USB enumeration or reboot
+roundtrip was performed here. A Mac/Multipass execution was not performed in
+this workspace. The user must test the new pair on the actual tablet. If it
+still produces no tablet USB, the focused guide gives the evidence command for
+the actual OEM handoff and installed-image investigation. J36 is unchanged and
+does not need a rebuild or write. The existing Ladybird/application-parity and
+telephony-userspace limitations are unchanged.
+
+## Historical r14 validation
+
+The following record predates the user's confirmed r14 failure above. Its
+successful local build/tests did not establish a successful physical boot.
+
 # Diamond shared pipeline r14 validation
 
 This record describes the source and checks delivered in the one cumulative

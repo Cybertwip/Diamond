@@ -22,6 +22,7 @@ PANEL_PATHS = {
 }
 CTRL_PATH = "/soc/qcom,mdss_dsi@1a98000"
 TOUCH_PATH = "/soc/i2c@78b9000/goodix@5d"
+PANEL_POWER_GPIOS = {"power-gpios": 119, "bias-positive-gpios": 113, "bias-negative-gpios": 114}
 
 
 def sha(data: bytes) -> str:
@@ -210,6 +211,8 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
                  "\t\t\tno-map;", "\t\t};"]
     dtsi += ["\t};", "};", "&mpss_mem {",
              f"\treg = <0 0x{memory['modem']['base']:x} 0 0x{memory['modem']['size']:x}>;", "};"]
+    power_evidence_bytes = Path(__file__).with_name("panel-power-evidence.json").read_bytes()
+    power_evidence = json.loads(power_evidence_bytes)
     report = {
         "schema": "diamond.alcatel9006w.mainline-captured.v1", "stock_boot_sha256": sha(stock),
         "stock_qcdt_sha256": sha(qcdt), "selection_ids": [list(entry["ids"]) for entry in entries],
@@ -221,14 +224,52 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         "panel_command_counts": {key: len(value) for key, value in commands.items()},
         "panel_command_sha256": {state: sha(panel[f"qcom,mdss-dsi-{state}-command"]) for state in commands},
         "panel_reset_physical_levels_ms": reset, "gpios": gpios, "memory": memory,
-        "unmanaged_panel_power_bias_pins": [119, 113, 114],
-        "panel_power_dependency": "Bootloader must retain external power/bias rails; sequencing is not established.",
+        "unmanaged_panel_power_bias_pins": [],
+        "panel_power_sequence": {
+            "source": "Recovered mdss_dsi_panel_power_ctrl in the actual captured stock kernel; see panel-power-evidence.json.",
+            "evidence_sha256": sha(power_evidence_bytes),
+            "evidence_stock_boot_sha256": power_evidence["captured_inputs"]["stock_boot_sha256"],
+            "evidence_stock_boot_matches_input": sha(stock) == power_evidence["captured_inputs"]["stock_boot_sha256"],
+            "probe_policy": "GPIOD_ASIS; no probe-time change to bootloader-active levels",
+            "enable_after_regulators": [
+                {"gpio": 119, "physical_level": 1}, {"minimum_delay_us": 10000},
+                {"gpio": 113, "physical_level": 1}, {"gpio": 114, "physical_level": 1},
+                {"minimum_delay_us": 10000}],
+            "disable_after_reset_before_regulators": [
+                {"gpio": 114, "physical_level": 0}, {"gpio": 113, "physical_level": 0},
+                {"gpio": 119, "physical_level": 0}],
+            "hardware_validated": False,
+            "r14_black_screen_cause_proven": False,
+        },
         "touch_driver": "upstream goodix,gt967; captured AVDD28=L17; VDDIO wiring was not specified by vendor DT",
         "battery_charging": "Drivers compile; battery identity and a mainline charging policy are not established; nodes remain disabled.",
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
         "hardware_boot_tested": False,
     }
     return "\n".join(header) + "\n", "\n".join(dtsi) + "\n", report, meta, entries
+
+
+def validate_panel_power_dtb(dtb: bytes) -> dict:
+    """Require the compiled panel's three active-high pins on MSM8916 TLMM."""
+    nodes = parse_fdt(dtb)
+    panels = [(path, props) for path, props in nodes.items()
+              if b"alcatel,9006w-hx8279a" in props.get("compatible", b"").split(b"\0")]
+    if len(panels) != 1:
+        raise ValueError("compiled DT must contain exactly one 9006W panel")
+    path, panel = panels[0]
+    handles = {scalar(props, "phandle"): props for props in nodes.values() if "phandle" in props}
+    validated = {}
+    for name, pin in PANEL_POWER_GPIOS.items():
+        cells = u32(panel.get(name, b""))
+        if len(cells) != 3 or cells[1:] != [pin, 0]:
+            raise ValueError(f"compiled panel {name} must be active-high TLMM GPIO{pin}")
+        controller = handles.get(cells[0], {})
+        if (b"qcom,msm8916-pinctrl" not in controller.get("compatible", b"").split(b"\0")
+                or "gpio-controller" not in controller
+                or controller.get("#gpio-cells") != struct.pack(">I", 2)):
+            raise ValueError(f"compiled panel {name} must reference the MSM8916 TLMM GPIO controller")
+        validated[name] = {"pin": pin, "flags": 0}
+    return {"panel_path": path, "gpio_properties": validated, "validated": True}
 
 
 def qcdt_image(dtb: bytes, page: int, entries: list[dict]) -> bytes:
@@ -250,6 +291,7 @@ def qcdt_image(dtb: bytes, page: int, entries: list[dict]) -> bytes:
     for required in (b"goodix,gt967\0", b"alcatel,9006w-hx8279a\0", b"qcom,ci-hdrc\0"):
         if not any(required in value for value in compatibles):
             raise ValueError(f"compiled DT lacks required mainline device {required!r}")
+    validate_panel_power_dtb(dtb)
     offset = align(12 + len(ids) * 40, page)
     image = bytearray(offset)
     struct.pack_into("<4sII", image, 0, b"QCDT", 3, len(ids))

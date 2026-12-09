@@ -6,11 +6,14 @@ from __future__ import annotations
 import os
 import importlib.util
 from pathlib import Path
+import re
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 
-from captured import dcs_commands, generate, qcdt_image, stock_tree
+from captured import dcs_commands, generate, qcdt_image, stock_tree, validate_panel_power_dtb
 
 build_spec = importlib.util.spec_from_file_location("diamond_mainline_build", Path(__file__).with_name("build.py"))
 kernel_build = importlib.util.module_from_spec(build_spec)
@@ -226,7 +229,14 @@ class RealCapture(unittest.TestCase):
         self.assertEqual(len(entries), 4)
         self.assertIn(".clock = 48154", header)
         self.assertIn("0x5500000", dtsi)
-        self.assertEqual(report["unmanaged_panel_power_bias_pins"], [119, 113, 114])
+        self.assertEqual(report["unmanaged_panel_power_bias_pins"], [])
+        self.assertEqual(report["panel_power_sequence"]["enable_after_regulators"], [
+            {"gpio": 119, "physical_level": 1}, {"minimum_delay_us": 10000},
+            {"gpio": 113, "physical_level": 1}, {"gpio": 114, "physical_level": 1},
+            {"minimum_delay_us": 10000}])
+        self.assertFalse(report["panel_power_sequence"]["hardware_validated"])
+        self.assertFalse(report["panel_power_sequence"]["r14_black_screen_cause_proven"])
+        self.assertTrue(report["panel_power_sequence"]["evidence_stock_boot_matches_input"])
 
     def test_boe_is_a_separate_captured_sequence(self):
         header, _, report, _, _ = generate(self.stock, "txd-boe")
@@ -253,6 +263,69 @@ class RealCapture(unittest.TestCase):
         self.assertEqual(image[:12], b"QCDT" + struct.pack("<II", 3, 4))
         selectors = [struct.unpack_from("<10I", image, 12 + index * 40)[:8] for index in range(4)]
         self.assertEqual(selectors, sorted(entry["ids"] for entry in entries))
+
+
+class CompiledPanelPower(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dtc = os.environ.get("ALCATEL_TEST_DTC") or shutil.which("dtc")
+        cls.cpp = shutil.which("cpp")
+        if not cls.dtc or not cls.cpp:
+            raise unittest.SkipTest("provide cpp and set ALCATEL_TEST_DTC or install dtc")
+
+    def compile(self, properties=None, *, copies=1, controller="qcom,msm8916-pinctrl"):
+        if properties is None:
+            properties = ("power-gpios = <&tlmm 119 0>;\n"
+                          "bias-positive-gpios = <&tlmm 113 0>;\n"
+                          "bias-negative-gpios = <&tlmm 114 0>;")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "fixture.dts"
+            expanded = root / "fixture.expanded.dts"
+            output = root / "fixture.dtb"
+            panels = "\n".join('panel%d { compatible = "alcatel,9006w-hx8279a"; %s };'
+                               % (index, properties) for index in range(copies))
+            source.write_text('#define GPIO_ACTIVE_HIGH 0\n#define GPIO_ACTIVE_LOW 1\n'
+                              '/dts-v1/; / { tlmm: gpio { compatible = "' + controller
+                              + '"; gpio-controller; #gpio-cells = <2>; }; ' + panels + ' };\n')
+            with expanded.open("wb") as stream:
+                subprocess.run([self.cpp, "-P", "-x", "assembler-with-cpp", str(source)],
+                               check=True, stdout=stream, stderr=subprocess.PIPE)
+            subprocess.run([self.dtc, "-q", "-I", "dts", "-O", "dtb", "-o", str(output), str(expanded)],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return output.read_bytes()
+
+    def test_actual_board_expressions_have_the_captured_active_high_wiring(self):
+        source = Path(__file__).with_name("msm8916-alcatel-pixi7.dts").read_text()
+        properties = []
+        for name in ("power-gpios", "bias-positive-gpios", "bias-negative-gpios"):
+            expression = re.search(r"^\s*" + re.escape(name) + r"\s*=\s*[^;]+;", source, re.M)
+            self.assertIsNotNone(expression, name)
+            properties.append(expression.group(0))
+        report = validate_panel_power_dtb(self.compile("\n".join(properties)))
+        self.assertTrue(report["validated"])
+        self.assertEqual(report["gpio_properties"], {
+            "power-gpios": {"pin": 119, "flags": 0},
+            "bias-positive-gpios": {"pin": 113, "flags": 0},
+            "bias-negative-gpios": {"pin": 114, "flags": 0}})
+
+    def test_missing_rail_inverted_polarity_or_wrong_pin_is_rejected(self):
+        for name, pin in (("power-gpios", 119), ("bias-positive-gpios", 113), ("bias-negative-gpios", 114)):
+            for replacement in ("", f"{name} = <&tlmm {pin} 1>;", f"{name} = <&tlmm 118 0>;"):
+                properties = []
+                for candidate, number in (("power-gpios", 119), ("bias-positive-gpios", 113), ("bias-negative-gpios", 114)):
+                    properties.append(replacement if candidate == name else f"{candidate} = <&tlmm {number} 0>;")
+                with self.subTest(name=name, replacement=replacement), self.assertRaisesRegex(ValueError, name):
+                    validate_panel_power_dtb(self.compile("\n".join(properties)))
+
+    def test_gpio_numbers_on_another_controller_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "TLMM GPIO controller"):
+            validate_panel_power_dtb(self.compile(controller="qcom,pm8916-gpio"))
+
+    def test_panel_selection_must_be_unique(self):
+        for copies in (0, 2):
+            with self.subTest(copies=copies), self.assertRaisesRegex(ValueError, "exactly one"):
+                validate_panel_power_dtb(self.compile(copies=copies))
 
 
 if __name__ == "__main__":

@@ -124,11 +124,26 @@ interfaces, not successful execution on this tablet.
 | Modem | Q6V5 MSS, SMD/RPMSG, QRTR, BAM-DMUX, remote filesystem memory | Kernel transport only; firmware and userspace services are separate. |
 | Charging/battery | Upstream PM8916 LBC and BMS drivers compile | Their nodes remain disabled until a matching battery identity and mainline charging policy are established. |
 
-Panel GPIO119 (power), GPIO113 (positive bias) and GPIO114 (negative bias) are
-present in the capture. The available vendor driver sources do not establish
-their on/off transition sequence. The port leaves those pins untouched and
-depends on the bootloader leaving the external rails powered. It does not
-invent a sequence or claim a complete cold-power/suspend/resume panel port.
+The r15 panel driver manages GPIO119 (power), GPIO113 (positive bias), and
+GPIO114 (negative bias). A read-only analysis of the actual captured stock
+kernel recovered the missing sequence: enable the panel regulators, raise
+GPIO119, wait at least 10 ms, raise GPIO113 then GPIO114, wait at least 10 ms,
+and perform the existing captured reset and DCS initialization. On power-off,
+it asserts reset, lowers GPIO114, GPIO113, then GPIO119, and releases the
+regulator references. The source proof, hashes, decoded call addresses and
+delay calculation are recorded in `panel-power-evidence.json`.
+
+All four GPIO descriptors are acquired with `GPIOD_ASIS`, so probing does not
+lower rails that the bootloader left active. Direction changes are checked;
+partial initialization errors trigger reverse cleanup, and failed cleanup is
+retried without taking duplicate regulator references. The compiled DT must
+contain all three active-high GPIOs on the MSM8916 TLMM controller before the
+builder can package it. Sleep-command failure does not skip physical shutdown.
+
+This completes an evidenced missing power sequence. It is not proof of the
+black screen's cause: stock continuous-splash/LP11 handling can retain the
+bootloader's setup, and no hardware log has yet established why r14 exposes no
+USB. The new sequence and mainline display output still require a device test.
 
 The mode is 600×1024, four-lane RGB888, 60 Hz, with captured horizontal totals of
 760 pixels and vertical totals of 1056 lines. The derived pixel clock is
@@ -186,6 +201,11 @@ python3 device/alcatel-9006w/mainline/test_captured.py -v
 
 Set `ALCATEL_TEST_MAINLINE_DTB` to the build's `board.dtb` to add the compiled-DT
 wrapping check. No tests communicate with a tablet or flash storage.
+
+`python3 device/alcatel-9006w/mainline/test_panel_power.py -v` compiles the
+actual panel driver against a host-side GPIO/regulator/DSI fixture and injects
+failures to check transition order, cleanup and reference accounting. This
+checks software behavior; it does not simulate the physical display.
 
 ## Source references
 

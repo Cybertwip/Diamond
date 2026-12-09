@@ -4,9 +4,9 @@
  * Register commands, delays and timings are generated from the user's stock
  * DT, not from a similarly named panel on a different device.
  *
- * External power/bias GPIO sequencing is not established. This driver does
- * not acquire GPIO119/113/114 or invent power transitions for those lines.
- * The current board port relies on the bootloader leaving these rails on.
+ * The external power/bias sequence was recovered from the same captured
+ * stock kernel; see panel-power-evidence.json. GPIO acquisition preserves
+ * the bootloader's levels until prepare takes over in the measured order.
  */
 #include <linux/backlight.h>
 #include <linux/delay.h>
@@ -37,8 +37,13 @@ struct diamond_hx8279a {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct gpio_desc *reset;
+	struct gpio_desc *power;
+	struct gpio_desc *bias_positive;
+	struct gpio_desc *bias_negative;
 	struct regulator_bulk_data supplies[2];
 	bool prepared;
+	bool supplies_enabled;
+	bool power_active;
 };
 
 static inline struct diamond_hx8279a *to_diamond(struct drm_panel *panel)
@@ -67,6 +72,53 @@ static int diamond_hx_commands(struct diamond_hx8279a *ctx,
 	return 0;
 }
 
+static int diamond_hx_output(struct diamond_hx8279a *ctx,
+			     struct gpio_desc *gpio, int value,
+			     const char *name)
+{
+	int ret = gpiod_direction_output(gpio, value);
+
+	if (ret)
+		dev_err(&ctx->dsi->dev, "panel %s output %d failed: %d\n",
+			name, value, ret);
+	return ret;
+}
+
+static int diamond_hx_power_off(struct diamond_hx8279a *ctx)
+{
+	int ret = 0, err;
+
+	if (!ctx->power_active && !ctx->supplies_enabled)
+		return 0;
+
+	ctx->prepared = false;
+	/* Stock power-off: assert reset, bias-negative, bias-positive, power. */
+	err = diamond_hx_output(ctx, ctx->reset, 1, "reset");
+	if (!ret)
+		ret = err;
+	err = diamond_hx_output(ctx, ctx->bias_negative, 0, "bias-negative");
+	if (!ret)
+		ret = err;
+	err = diamond_hx_output(ctx, ctx->bias_positive, 0, "bias-positive");
+	if (!ret)
+		ret = err;
+	err = diamond_hx_output(ctx, ctx->power, 0, "power");
+	if (!ret)
+		ret = err;
+	if (ctx->supplies_enabled) {
+		err = regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		if (err)
+			dev_err(&ctx->dsi->dev, "panel regulator disable failed: %d\n", err);
+		else
+			ctx->supplies_enabled = false;
+		if (!ret)
+			ret = err;
+	}
+	/* Retain failed cleanup, without double-disabling regulator references. */
+	ctx->power_active = ret != 0;
+	return ret;
+}
+
 static int diamond_hx8279a_prepare(struct drm_panel *panel)
 {
 	struct diamond_hx8279a *ctx = to_diamond(panel);
@@ -75,16 +127,35 @@ static int diamond_hx8279a_prepare(struct drm_panel *panel)
 
 	if (ctx->prepared)
 		return 0;
+	/* Finish a failed teardown before taking another regulator reference. */
+	ret = diamond_hx_power_off(ctx);
+	if (ret)
+		return ret;
 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	if (ret)
 		return ret;
+	ctx->supplies_enabled = true;
+	ctx->power_active = true;
+
+	/* Stock: power high, 10 ms, positive then negative bias high, 10 ms. */
+	ret = diamond_hx_output(ctx, ctx->power, 1, "power");
+	if (ret)
+		goto power_off;
+	usleep_range(10000, 11000);
+	ret = diamond_hx_output(ctx, ctx->bias_positive, 1, "bias-positive");
+	if (ret)
+		goto power_off;
+	ret = diamond_hx_output(ctx, ctx->bias_negative, 1, "bias-negative");
+	if (ret)
+		goto power_off;
+	usleep_range(10000, 11000);
 
 	/* reset-gpios is ACTIVE_LOW; captured values are physical levels. */
 	for (i = 0; i < ARRAY_SIZE(diamond_hx_reset_sequence); ++i) {
-		ret = gpiod_direction_output(ctx->reset,
-			!diamond_hx_reset_sequence[i].physical_level);
+		ret = diamond_hx_output(ctx, ctx->reset,
+			!diamond_hx_reset_sequence[i].physical_level, "reset");
 		if (ret)
-			goto disable_regulators;
+			goto power_off;
 		if (diamond_hx_reset_sequence[i].delay_ms)
 			msleep(diamond_hx_reset_sequence[i].delay_ms);
 	}
@@ -94,14 +165,13 @@ static int diamond_hx8279a_prepare(struct drm_panel *panel)
 
 	ret = diamond_hx_commands(ctx, diamond_hx_on, ARRAY_SIZE(diamond_hx_on));
 	if (ret)
-		goto reset_panel;
+		goto power_off;
 	ctx->prepared = true;
 	return 0;
 
-reset_panel:
-	gpiod_set_value_cansleep(ctx->reset, 1);
-disable_regulators:
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+power_off:
+	/* Cleanup reports its own errors; keep the original prepare failure. */
+	diamond_hx_power_off(ctx);
 	return ret;
 }
 
@@ -109,12 +179,15 @@ static int diamond_hx8279a_unprepare(struct drm_panel *panel)
 {
 	struct diamond_hx8279a *ctx = to_diamond(panel);
 
-	if (!ctx->prepared)
-		return 0;
-	diamond_hx_commands(ctx, diamond_hx_off, ARRAY_SIZE(diamond_hx_off));
-	gpiod_set_value_cansleep(ctx->reset, 1);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	ctx->prepared = false;
+	/* A failed sleep command must not prevent the physical power-off. */
+	if (ctx->prepared)
+		diamond_hx_commands(ctx, diamond_hx_off, ARRAY_SIZE(diamond_hx_off));
+	diamond_hx_power_off(ctx);
+	/*
+	 * Errors are logged and remain pending in power_active. Let DRM clear
+	 * its prepared flag so the next prepare can retry that cleanup; an
+	 * error return here would leave DRM skipping our prepare callback.
+	 */
 	return 0;
 }
 
@@ -156,6 +229,15 @@ static int diamond_hx8279a_probe(struct mipi_dsi_device *dsi)
 	ctx->reset = devm_gpiod_get(&dsi->dev, "reset", GPIOD_ASIS);
 	if (IS_ERR(ctx->reset))
 		return dev_err_probe(&dsi->dev, PTR_ERR(ctx->reset), "panel reset unavailable\n");
+	ctx->power = devm_gpiod_get(&dsi->dev, "power", GPIOD_ASIS);
+	if (IS_ERR(ctx->power))
+		return dev_err_probe(&dsi->dev, PTR_ERR(ctx->power), "panel power unavailable\n");
+	ctx->bias_positive = devm_gpiod_get(&dsi->dev, "bias-positive", GPIOD_ASIS);
+	if (IS_ERR(ctx->bias_positive))
+		return dev_err_probe(&dsi->dev, PTR_ERR(ctx->bias_positive), "panel positive bias unavailable\n");
+	ctx->bias_negative = devm_gpiod_get(&dsi->dev, "bias-negative", GPIOD_ASIS);
+	if (IS_ERR(ctx->bias_negative))
+		return dev_err_probe(&dsi->dev, PTR_ERR(ctx->bias_negative), "panel negative bias unavailable\n");
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
@@ -174,7 +256,7 @@ static int diamond_hx8279a_probe(struct mipi_dsi_device *dsi)
 		drm_panel_remove(&ctx->panel);
 		return ret;
 	}
-	dev_info(&dsi->dev, "captured %s; external power/bias rails retained from bootloader\n",
+	dev_info(&dsi->dev, "captured %s; stock power/bias sequencing enabled\n",
 		 DIAMOND_HX_PANEL_NAME);
 	return 0;
 }
@@ -185,6 +267,9 @@ static void diamond_hx8279a_remove(struct mipi_dsi_device *dsi)
 
 	drm_panel_disable(&ctx->panel);
 	drm_panel_unprepare(&ctx->panel);
+	/* DRM skips unprepare if prepare failed before it marked the panel ready. */
+	if (ctx->power_active || ctx->supplies_enabled)
+		diamond_hx_power_off(ctx);
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
 }
@@ -195,6 +280,8 @@ static void diamond_hx8279a_shutdown(struct mipi_dsi_device *dsi)
 
 	drm_panel_disable(&ctx->panel);
 	drm_panel_unprepare(&ctx->panel);
+	if (ctx->power_active || ctx->supplies_enabled)
+		diamond_hx_power_off(ctx);
 }
 
 static const struct of_device_id diamond_hx8279a_of_match[] = {

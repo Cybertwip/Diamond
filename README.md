@@ -3,18 +3,22 @@
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r14.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r15.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
-r14 adds explicit `--reboot` after successful write/readback verification,
-while retaining indefinite host waiting and `--yes`. The default still leaves
-the device in download mode. For the Alcatel OneTouch Pixi 7 4G (9006W/MSM8916),
-the earlier working BusyBox USB shell is the comparison baseline. The r13 test
-still produced a lit black screen and no tablet USB. This revision removes the
-newly activated, unverified UART kernel console, whose synchronous write loop
-can block boot. Kernel logging, the framebuffer console and independent USB
-shell remain available. This removes a potential blocker; a successful physical
-boot is not established. See [VALIDATION.md](VALIDATION.md) for the evidence.
+r15 focuses on the Alcatel OneTouch Pixi 7 4G (9006W/MSM8916). The user confirmed
+that r14 still has a black screen and no tablet USB, and that J36 is working.
+The captured stock kernel establishes the panel's external power/bias sequence,
+which the earlier mainline port left unmanaged. This revision implements that
+verified GPIO lifecycle and keeps the source-built kernel pipeline. The working
+BusyBox binary is retained. This repairs an identified display-port omission;
+physical boot and the reason for missing USB remain unconfirmed. J36 sources
+and behavior remain unchanged from r14. Use the four-step
+[Alcatel update guide](ALCATEL_UPDATE.md); see [VALIDATION.md](VALIDATION.md)
+for the evidence and test limits.
+
+The unified tool retains indefinite waiting, `--yes`, and explicit `--reboot`
+after successful write/readback verification. The default remains manual boot.
 
 ```sh
 make kernel-refresh       # fetch the current head of the shared linux-6.12.y branch
