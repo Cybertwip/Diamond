@@ -112,14 +112,19 @@ def checked_partition(primary, name: str) -> dict:
     return parts[0]
 
 
-def make_archive(output: Path, records: dict) -> Path:
-    names = (*EVIDENCE_FILES, "evidence.json")
-    for name in EVIDENCE_FILES:
+def make_archive(output: Path, records: dict, extra_files: tuple[str, ...] = ()) -> Path:
+    if extra_files:
+        from kernel_log_capture import ARCHIVE_NAMES
+        if len(set(extra_files)) != len(extra_files) or not set(extra_files) <= ARCHIVE_NAMES:
+            raise ValueError("unsupported additional diagnostic archive member")
+    captured_names = (*EVIDENCE_FILES, *extra_files)
+    names = (*captured_names, "evidence.json")
+    for name in captured_names:
         path = regular_file(output / name, "evidence")
         if path.stat().st_size != records[name]["size_bytes"] or file_sha256(path) != records[name]["sha256"]:
             raise ValueError(f"evidence changed before archive creation: {name}")
     manifest = regular_file(output / "evidence.json", "evidence manifest")
-    expected_hashes = {name: records[name]["sha256"] for name in EVIDENCE_FILES}
+    expected_hashes = {name: records[name]["sha256"] for name in captured_names}
     expected_hashes["evidence.json"] = file_sha256(manifest)
     partial, archive = output / "evidence.zip.partial", output / "evidence.zip"
     with partial.open("xb") as destination:
@@ -142,8 +147,9 @@ def make_archive(output: Path, records: dict) -> Path:
     return archive
 
 
-def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=None) -> Path:
-    """Read exactly both GPT copies, aboot and boot; never program, erase or reset."""
+def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=None,
+                          kernel_log: bool = False) -> Path:
+    """Read both GPTs, aboot, boot and optional fixed log; never flash or reset."""
     if device is not None and not re.fullmatch(r"usb:\d{3}:\d{3}:\d+", device):
         raise ValueError("--device must be the exact usb:BUS:ADDR:IFACE from ./flash list alcatel-pixi7")
     baseline_dir = input_dir.expanduser().resolve(strict=True)
@@ -224,6 +230,21 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
         read_region("aboot.bin", aboot["start_sector"], aboot["num_sectors"], MAX_ABOOT_BYTES)
         stage = "current boot read"
         boot_path = read_region("boot-current.img", boot["start_sector"], boot["num_sectors"], MAX_BOOT_BYTES)
+        kernel_log_summary = None
+        additional_files: tuple[str, ...] = ()
+        if kernel_log:
+            from kernel_log_capture import add_kernel_log
+            stage = "optional retained kernel log"
+
+            def recheck_identity():
+                observed = select_device(list_devices(flash, runner), selected["id"])
+                if any(selected[key] != observed[key] for key in IDENTITY_FIELDS):
+                    raise ValueError("selected EDL identity changed before the diagnostic read")
+
+            kernel_log_summary, additions = add_kernel_log(
+                output, flash, selected["id"], runner, recheck_identity)
+            records.update(additions)
+            additional_files = tuple(additions)
         stage = "final validation"
         if (any(file_sha256(path) != digest for path, digest in original_hashes.items()) or
                 load_capture(capture_path) != baseline):
@@ -233,7 +254,8 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
         with boot_path.open("rb") as source:
             boot_magic = source.read(8) == b"ANDROID!"
         summary = {
-            "schema": "diamond.alcatel.boot-evidence.v1", "status": "complete",
+            "schema": "diamond.alcatel.boot-evidence.v2" if kernel_log else "diamond.alcatel.boot-evidence.v1",
+            "status": "complete",
             "captured_utc": datetime.now(timezone.utc).isoformat(), "board": "alcatel-pixi7",
             "device": {key: selected[key] for key in IDENTITY_FIELDS},
             "device_identity_checked": "selection and before every read; no automatic reselection",
@@ -250,9 +272,11 @@ def collect_boot_evidence(input_dir: Path, device: str | None = None, *, run=Non
             "device_write_operations": [], "device_reset_requested": False,
             "scope": "Complete reads of current boot, OEM aboot and both GPT copies; no userdata, modem, key partitions or stock-backup replacement. This does not prove kernel entry or identify the boot failure by itself.",
         }
+        if kernel_log:
+            summary["kernel_log"] = kernel_log_summary
         write_new(output / "evidence.json", (json.dumps(summary, indent=2) + "\n").encode())
         stage = "archive creation"
-        archive = make_archive(output, records)
+        archive = make_archive(output, records, additional_files)
     except (OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile,
             subprocess.SubprocessError, KeyboardInterrupt) as exc:
         failure = {"schema": "diamond.alcatel.boot-evidence.v1", "status": "incomplete",
@@ -278,9 +302,12 @@ def main() -> int:
                         default=Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w")),
                         help="Existing validated capture directory (default: ALCATEL_INPUT_DIR or firmware/alcatel-9006w)")
     parser.add_argument("--device", help="Exact EDL USB ID; otherwise exactly one connected EDL interface is required")
+    parser.add_argument("--kernel-log", action="store_true",
+                        help="Also try the exact known kernel's bounded retained printk log; no storage write or reboot")
     args = parser.parse_args()
     try:
-        collect_boot_evidence(args.input_dir, args.device)
+        options = {"kernel_log": True} if args.kernel_log else {}
+        collect_boot_evidence(args.input_dir, args.device, **options)
         return 0
     except KeyboardInterrupt:
         return 130

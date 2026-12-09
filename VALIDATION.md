@@ -1,3 +1,171 @@
+# Diamond shared pipeline r16 validation
+
+The single cumulative deliverable is `Diamond_Dual_Board_r16.zip`.
+[ALCATEL_UPDATE.md](ALCATEL_UPDATE.md) has four numbered stages: extract, try
+read-only startup-log capture, build Alcatel, and write the matching pair if
+proceeding with a hardware test. J36 is working and needs no rebuild or flash.
+No kernel tree, replacement prebuilt kernel, device capture or signing key is
+bundled. The configured shared upstream source pipeline is retained.
+
+## Confirmed r15 failure and actual installed image
+
+The user confirmed that **Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916** still
+has a black screen and no tablet USB after r15. The supplied `evidence.zip`
+was validated independently: member lengths/hashes, both GPT CRCs and their
+agreement, and actual boot/aboot partition bounds all match the capture.
+
+| Captured item | Verified result |
+| --- | --- |
+| Installed boot partition | 33,554,432 bytes; meaningful padded Android image is 5,771,264 bytes |
+| Meaningful boot-image SHA-256 | `bb6d8473b1000303d7fa8495bc003e4a44b62e42e9c9eebb12b8f782a0b3a8f6` |
+| Android boot checksum | Matches the declared kernel, ramdisk and QCDT components |
+| Installed kernel | `6.12.121-diamond-pixi7+`; ARM32; Ubuntu GCC 13.3/binutils 2.42 |
+| Installed zImage SHA-256 | `fd44dfa96985ca3e91d9dd9556ed1fa9e21b3a2d391557dc9f93da779f3feaf1` |
+| Panel/DT | All four QCDT selector IDs match r15; actual compiled code contains its ASIS acquisition and power/bias sequence |
+| BusyBox/runtime | Known BusyBox SHA matches; all 56 ramdisk entries match local r15 except the expected separate-build apps identity |
+| ARM32 ABI | Required options and real linked time32 handlers are present |
+| Installed apps | Not included in this evidence; no matching-apps or mismatching-apps claim is made |
+
+This rules out a stale r14 panel implementation in the supplied installed
+image. It does not establish that the tablet reached Linux, PID 1 or USB setup.
+Differences from the local GCC 14.2 kernel match the observed toolchain changes;
+the binary alone does not establish an exact Git commit. Earlier build reports
+and the reference source identify the compared `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4`
+revision. Partition bytes after the header-declared image can retain old data;
+their nonzero content is not a corrupt-image diagnosis.
+
+The actual OEM `aboot`, inspected read-only, supports the ARM32 QCDTv3 path and
+relocates the DT to `0x81e00000` and initrd to `0x82000000`, with the kernel at
+`0x80008000`. The nominal header tag address is not its effective DT address.
+The captured image's decompressor workspace ends below those regions. Its
+normal libfdt lookup accepts omitted unit addresses, and command-line append
+preserves all arguments. No demonstrated handoff/address defect justifies a
+bootloader replacement or speculative RAM/SMP/CMA change. Derived observations
+are in [boot-audit-evidence.json](device/alcatel-9006w/mainline/boot-audit-evidence.json).
+
+## Demonstrated idle-policy gap and r16 correction
+
+The actual stock kernel receives `lpm_levels.sleep_disabled=1`. Its bound
+boolean and branch in `lpm_cpuidle_enter` force index zero, whose captured
+idle-state description is WFI. The installed mainline kernel has no handler
+for that downstream parameter. Its CPU power-domain phandles still lead to
+`qcom,idle-state-spc`; that lookup can supply standalone power-collapse states
+to qcom-spm-cpuidle even with the PSCI driver disabled.
+
+The Alcatel stock-command-line adapter now translates the demonstrated
+shallow-idle request into exactly one effective **`cpuidle.off=1`**. The installed
+mainline implementation recognizes this parameter and uses the architecture's
+normal WFI fallback. It does not busy-poll. It also does not skip SPM probing,
+the cpuidle probe's earlier SCM warm-boot-address call, hotplug or every suspend
+path. Deeper-idle power saving is unavailable while this compatibility policy
+is selected.
+
+The adapter follows the actual vendor boolean parser, handles duplicate and
+quoted arguments, and preserves the `--` PID1 argument boundary. A complete
+explicit `--cmdline` override, including an empty one, is kept verbatim. False
+or absent legacy policy does not inject the new override. The change is only
+in the Alcatel boot command line; the source kernel, configuration, DT and
+BusyBox/runtime are retained. The derivation and source references are in
+[idle-policy-evidence.json](device/alcatel-9006w/mainline/idle-policy-evidence.json).
+
+**This corrects a verified policy mismatch. It does not prove that deeper idle
+caused the black screen or that r16 boots.** There is still no live startup trace.
+
+## Optional retained printk evidence
+
+The existing evidence helper now accepts `--kernel-log`. The default command
+still reads only both GPT copies and the validated named `aboot`/`boot`
+partitions. The optional path first hashes the installed zImage. Only the exact
+known image above can invoke the compiled diagnostic reader.
+
+The reader uses the unchanged, hash-checked OEM programmer's ordinary `peek`
+handler. It first checks 492 bytes of known kernel code and three small metadata
+regions. Only if the code hash, static pointers, sizes and ring bounds match
+does it read the fixed descriptor/info and text arrays. It then repeats the
+control reads and requires equality. The nine files total **541,276 bytes**.
+The profile is compiled into the native tool and also used by the offline
+decoder; it is not a caller-selected address map. Changed pointers are never
+followed, and no RAM scan or fallback address range is attempted.
+
+Actual OEM disassembly confirms the expected address echo, 51-byte hexadecimal
+log batches and final ACK. The parser rejects malformed, missing or excess
+bytes, unexpected XML, NAK, authorization-related responses, raw mode, and
+extra ACKs. Each accepted XML document is at most 4 KiB after framing; the
+inherited wire receive buffer has its separate 2 MiB cap. A snapshot has a
+180-second deadline, initialization plus snapshot 270 seconds, and the Python
+subprocess 300 seconds. The operation requests no storage writes or reset.
+
+The offline decoder checks the fixed fingerprint and metadata again. It renders
+only bounded finalized records with matching IDs, sequences and text ownership.
+Reserved, committed, reusable, lost or inconsistent records are omitted with
+explicit counts; terminal control bytes are escaped. Raw files are preserved.
+The decoder and fixed profile derive from this actual uploaded kernel, not a
+System.map from the differently compiled local kernel.
+
+A completed collection publishes one `evidence.zip`, with the normal storage
+files, manifest, bounded raw snapshot files and `kernel-log-result.json`.
+A valid snapshot also produces `kernel-log.txt`; a valid empty ring is explicitly
+`no-finalized-records`. Optional transport/decoder failure still permits the
+completed storage archive. Unsafe optional paths/files are preserved locally
+but excluded. A failure to publish the optional result is recorded in the main
+manifest; existing files are never overwritten. Normal protected-input and
+archive-hash validation remain mandatory.
+
+**Limits:** EDL entry or power loss may clear DDR. Missing/invalid data does not
+prove Linux never executed. Stable controls do not prove all records survived,
+and retained data may be from an earlier boot of the same image. This command
+has not been exercised on the tablet. Run it before replacing r15 if possible;
+a different kernel hash automatically skips RAM reads and still yields storage
+evidence for independent profiling.
+
+## Current r16 validation
+
+| Check | Result and scope |
+| --- | --- |
+| Relevant Python suites | **392 passed, zero skipped/failed:** 326 Alcatel and 66 mainline. |
+| Command-line integration | 20 focused tests, including real boot packing and explicit overrides; included above. |
+| Offline printk decoder | 22 synthetic tests covering exact file bounds, identity/layout, empty/torn/lost states, ID/sequence/text wraps and safe output; included above. |
+| Evidence integration | 18 new tests plus 19 existing storage-helper tests; real GPT/archive validation with simulated transport. Includes optional failure, identity change, input preservation, one ZIP and stale output rejection. |
+| Standard Go suites | 162 top-level tests and 262 subtests passed for the affected qdl/flash packages. |
+| libusb Go suites | 163 top-level tests and 262 subtests passed for those packages. |
+| Diagnostic race run | 13 top-level tests and 52 subtests passed under the race detector. |
+| Cross-platform compile | Darwin amd64 without CGO compiled; this is not a native Mac USB test. |
+| Normal shared Alcatel build | Passed on Linux with native tools/libusb, source-cache/kernel validation, real runtime build, initramfs, compact apps and paired publication. This was an incremental source build, not a fresh whole-kernel rebuild. |
+| Source preservation | J36, shared builders and Alcatel runtime/target tools match delivered r15. The only modified existing Go file adds a private diagnostic dispatch; normal public flash behavior is unchanged. |
+| Protected inputs | Original capture, actual BusyBox, uploaded evidence, previous delivered ZIP and prior image/report packages retained their hashes. |
+
+### Measured local r16 package
+
+| Product | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `boot.img` | 5,783,552 | `3b1cb7af28a233f449048dece79cf13519d67e2c5b947072d8bdfa2a19e80bfa` |
+| `mixos-apps.img` | 5,242,880 | `5b92afd8af16a051b458132b3cb7cb56fbada2f7acdf85a6bbe5a70f424f1129` |
+
+The boot report contains exactly one `cpuidle.off=1`; the source-built kernel,
+DT and configuration are unchanged from local r15. Local validation uses GCC
+14.2; the user's captured kernel used GCC 13.3, so their kernel hashes differ.
+The shared source selector remains the moving `linux-6.12.y` branch, with
+`make kernel-refresh` as its deliberate refresh command. The recorded validation
+revision is not a hard-coded new source pin. Each package has a new apps binding;
+install its apps/boot pair together. The 5 MiB apps image describes this local
+Alcatel dashboard/helper/BusyBox payload, not full J36 application parity.
+
+### Hardware and remaining limits
+
+No device was attached, flashed or booted in this workspace. No native
+Mac/Multipass execution, live RAM diagnostic read, physical display transition,
+USB enumeration or EDL reboot roundtrip was tested here. The stock-kernel
+BusyBox shell remains the user's known-working baseline; normal r16 builds
+continue using upstream source. The existing Ladybird/application-parity,
+radio userspace, charging and other hardware limitations remain documented in
+the board guides. Successful local tests and readback do not establish a
+successful physical boot.
+
+## Historical r15 validation
+
+The following record preceded the user's confirmed failed r15 hardware test.
+Its successful build and driver checks did not establish a working tablet.
+
 # Diamond shared pipeline r15 validation
 
 The single cumulative deliverable is `Diamond_Dual_Board_r15.zip`.

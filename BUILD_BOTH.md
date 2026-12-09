@@ -1,4 +1,4 @@
-# Build both boards from the single r15 source ZIP
+# Build both boards from the single r16 source ZIP
 
 For the current Alcatel-only black-screen correction, follow
 [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md). It gives four numbered stages using
@@ -12,12 +12,13 @@ prebuilt replacement kernel. Keep your existing 9006W capture and J36 signing
 key: those are local inputs, not generic firmware supplied by this archive.
 
 This update targets the Alcatel OneTouch Pixi 7 4G, model 9006W/MSM8916. The user
-confirmed r14 still has a black screen and no tablet USB. The captured stock
-kernel establishes a power/bias GPIO sequence omitted by the earlier mainline
-panel port; r15 implements that lifecycle. The ABI/PLL/PHY/console corrections
-and the same working BusyBox runtime are retained. Rebuild Alcatel and use its
-matching apps/boot pair. Physical boot is still to be tested, and a display-only
-correction does not establish the cause of absent USB.
+confirmed r15 still has a black screen and no tablet USB. Its installed image
+contains the intended r15 changes. r16 preserves the demonstrated stock shallow
+CPU-idle policy with mainline's `cpuidle.off=1` and adds an optional exact-kernel
+retained-log read to the evidence helper. The four-stage Alcatel guide puts that
+read before flashing. The shared source-kernel pipeline, panel, ABI/PLL/PHY/console
+corrections and working BusyBox are retained. Physical boot and the failing
+runtime stage remain unconfirmed.
 
 J36 is reported working and its sources are unchanged. It does not need to be
 rebuilt or reflashed for this Alcatel correction. The full dual-board commands
@@ -99,9 +100,9 @@ On your Mac, extract into a fresh directory so local edits in the old checkout
 remain available:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r15"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r15.zip" -d "$HOME/Projects/diamond-r15"
-cd "$HOME/Projects/diamond-r15/Diamond"
+mkdir -p "$HOME/Projects/diamond-r16"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r16.zip" -d "$HOME/Projects/diamond-r16"
+cd "$HOME/Projects/diamond-r16/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
@@ -348,7 +349,7 @@ touch, charging and EDL behavior remain to be validated on the tablet.
 
 See [FLASHING.md](FLASHING.md) for the complete four-step guide, optional device
 selection, copied packages and first-boot checks. Do not use old `qdl` or
-`mvii-flash` flag recipes for the normal r15 workflow.
+`mvii-flash` flag recipes for the normal r16 workflow.
 
 ## Linux equivalent
 

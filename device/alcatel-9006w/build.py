@@ -232,7 +232,7 @@ def config_values(text: str) -> dict[str, str]:
 
 
 def mainline_command_line(stock_command_line: str) -> str:
-    """Retain captured boot arguments without activating an unverified UART.
+    """Adapt captured console and CPU-idle policy for this mainline board.
 
     The working stock kernel compiled neither the MSM nor HSL console driver.
     Translating its otherwise inert ttyHSL0 token into an active ttyMSM0 console
@@ -240,14 +240,56 @@ def mainline_command_line(stock_command_line: str) -> str:
     the printk ring and separately configured USB shell do not require a UART.
     Double-quoted argument values are kept together and retain their contents.
     Explicit --cmdline inputs bypass this stock-to-mainline adaptation.
+
+    The captured vendor kernel's lpm_levels.sleep_disabled=1 selects WFI.
+    Mainline has no such parameter; cpuidle.off=1 preserves that shallow-idle
+    policy. Match the vendor bool parser (bare flag, or first byte y/Y/1 and
+    n/N/0), using the last value. Reject invalid values instead of guessing.
+    An effective true takes precedence over every captured cpuidle.off token;
+    false or absence leaves any existing upstream idle policy untouched.
+    This does not bypass SPM probe or SCM warm-boot initialization.
     """
+    def parameter(argument: str) -> tuple[str, str | None]:
+        # Interpret only for matching; keep the original spelling/quotes in
+        # the output. Linux supports quotes around a whole argument or value.
+        if argument.startswith('"') and argument.endswith('"'):
+            argument = argument[1:-1]
+        name, separator, value = argument.partition("=")
+        if separator and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        return name, value if separator else None
+
     arguments = re.findall(r'(?:[^\s"]|"[^"]*"|")+', stock_command_line)
+    separator = next((i for i, argument in enumerate(arguments)
+                      if parameter(argument) == ("--", None)), len(arguments))
+    init_arguments = arguments[separator:]
+    arguments = arguments[:separator]
     arguments = [argument for argument in arguments
                  if not re.fullmatch(r"console=tty(?:HSL|MSM)[0-9]+(?:,[^\s]*)?", argument)
                  and not re.fullmatch(r"early(?:printk|con)(?:=.*)?", argument)]
     if not any(argument.startswith("console=") for argument in arguments):
         arguments.append("console=tty0")
-    return " ".join(arguments)
+
+    sleep_disabled = False
+    for argument in arguments:
+        name, value = parameter(argument)
+        if name.replace("-", "_") != "lpm_levels.sleep_disabled":
+            continue
+        if value is None:
+            sleep_disabled = True
+        elif value[:1] in ("y", "Y", "1"):
+            sleep_disabled = True
+        elif value[:1] in ("n", "N", "0"):
+            sleep_disabled = False
+        else:
+            raise ValueError("invalid captured lpm_levels.sleep_disabled value: "
+                             f"{value!r}; the stock kernel accepts a bare flag or "
+                             "values starting with y/Y/1 or n/N/0")
+    if sleep_disabled:
+        arguments = [argument for argument in arguments
+                     if parameter(argument)[0] != "cpuidle.off"]
+        arguments.append("cpuidle.off=1")
+    return " ".join(arguments + init_arguments)
 
 
 def merge_config(config: Path, fragment: Path) -> dict[str, str]:

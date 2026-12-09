@@ -1,4 +1,4 @@
-# Alcatel OneTouch Pixi 7 4G / 9006W: r15 shared build and flash
+# Alcatel OneTouch Pixi 7 4G / 9006W: r16 shared build and flash
 
 `make alcatel-pixi7` uses the same host/VM, upstream-source and publication
 pipeline as `make j36-ultra`. It compiles an ARM32 MSM8916 kernel, the board
@@ -6,7 +6,31 @@ DT and drivers, the Diamond dashboard and the USB/EDL helper, then packages
 `boot.img` and a separate `mixos-apps.img`. The actual tablet is the Alcatel
 OneTouch Pixi 7 4G, model 9006W, with Qualcomm MSM8916 (observed SoC ID 206).
 
-## r15: complete the captured panel power and bias sequence
+## r16: preserve stock idle policy and capture startup evidence
+
+The user confirmed r15 still produces a black screen and no tablet USB. The
+actual installed image has its intended panel fix, QCDT and BusyBox runtime.
+The OEM normal boot handoff and early memory ranges show no demonstrated image
+layout defect; there is still no live kernel trace identifying the failing stage.
+
+The captured stock `lpm_levels.sleep_disabled=1` forces WFI-only idle. Mainline
+has no handler for that parameter but can discover standalone power collapse
+through CPU power-domain idle-state phandles. The normal Alcatel command-line
+adapter now adds one effective `cpuidle.off=1` for this stock policy. Explicit
+complete `--cmdline` overrides bypass adaptation. This does not bypass SPM
+probe or its SCM warm-boot-address setup, and is not proof of the boot cause.
+See [idle-policy-evidence.json](mainline/idle-policy-evidence.json).
+
+The optional `collect-boot-evidence.py --kernel-log` path verifies the installed
+kernel hash and then fixed RAM fingerprint/layout before reading the static
+printk ring. It returns one evidence ZIP and requests no storage writes or
+reset. Run it before flashing while the known uploaded kernel is installed;
+unknown kernels automatically skip RAM reads. DDR retention, record survival
+and freshness are not guaranteed. See the four-stage
+[Alcatel update guide](../../ALCATEL_UPDATE.md) and
+[validation record](../../VALIDATION.md).
+
+## Retained r15 panel power and bias sequence
 
 The user confirmed that r14, using kernel commit
 `9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4` / `6.12.121`, the `hx8279a` panel
@@ -309,9 +333,9 @@ requires the exact registered ABI before issuing the syscall. The observed
 stock `3.10.49-gae251e7` path remains the narrow legacy exception. Readiness
 proves registration and software dependencies, not a physical EDL roundtrip.
 
-The r15 update has not been physically boot-tested here. Panel power/bias GPIO
-sequencing is now implemented from the actual captured stock kernel; live panel
-selection and the no-USB boot failure remain unresolved hardware questions. Charging and BMS
+The user has tested r15 and reports a black screen with no tablet USB. The r16
+idle-policy correction has not been physically tested here. Panel power/bias
+sequencing is present; live execution and the no-USB boot failure remain unresolved. Charging and BMS
 drivers compile, but their DT nodes stay disabled pending battery/policy work.
 Goodix VDDIO is unspecified in the captured vendor description. These are
 concrete first-boot limits, not successful hardware claims.

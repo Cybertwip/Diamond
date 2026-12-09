@@ -3,19 +3,22 @@
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r15.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r16.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
-r15 focuses on the Alcatel OneTouch Pixi 7 4G (9006W/MSM8916). The user confirmed
-that r14 still has a black screen and no tablet USB, and that J36 is working.
-The captured stock kernel establishes the panel's external power/bias sequence,
-which the earlier mainline port left unmanaged. This revision implements that
-verified GPIO lifecycle and keeps the source-built kernel pipeline. The working
-BusyBox binary is retained. This repairs an identified display-port omission;
-physical boot and the reason for missing USB remain unconfirmed. J36 sources
-and behavior remain unchanged from r14. Use the four-step
-[Alcatel update guide](ALCATEL_UPDATE.md); see [VALIDATION.md](VALIDATION.md)
-for the evidence and test limits.
+r16 focuses on the Alcatel OneTouch Pixi 7 4G (9006W/MSM8916). The user confirmed
+that r15 still has a black screen and no tablet USB; the supplied installed-image
+capture verifies that its panel-power changes and expected runtime are present.
+The stock kernel's `lpm_levels.sleep_disabled=1` request has no mainline handler.
+The Alcatel adapter now translates that demonstrated shallow-idle policy into
+`cpuidle.off=1`. This corrects an identified compatibility gap; a physical boot
+and the actual cause of failure remain unconfirmed.
+
+The optional read-only evidence command can also try a bounded retained printk
+log, matched to the exact uploaded kernel. Run that before flashing if possible.
+Use the four-stage [Alcatel update guide](ALCATEL_UPDATE.md) and
+[VALIDATION.md](VALIDATION.md). J36, the shared kernel/build pipeline, public
+flash commands and the working Alcatel BusyBox/runtime are preserved.
 
 The unified tool retains indefinite waiting, `--yes`, and explicit `--reboot`
 after successful write/readback verification. The default remains manual boot.

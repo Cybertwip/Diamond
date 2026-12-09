@@ -21,6 +21,12 @@ import (
 func runBoardCapture(args []string, in io.Reader, out, stderr io.Writer) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	if len(args) == 0 {
+		return errors.New("missing private capture operation")
+	}
+	if args[0] == "_capture-pixi7-log" {
+		return runPixi7LogCapture(ctx, args[1:], out)
+	}
 	if args[0] == "_capture-list" {
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
 			return errors.New("invalid private capture-list options")

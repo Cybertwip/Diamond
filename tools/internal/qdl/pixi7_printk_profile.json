@@ -1,0 +1,135 @@
+{
+  "schema": "diamond.alcatel.printk-profile.v1",
+  "profile_id": "alcatel-9006w-r15-mac-6.12.121-fd44dfa96985",
+  "image": {
+    "zimage_sha256": "fd44dfa96985ca3e91d9dd9556ed1fa9e21b3a2d391557dc9f93da779f3feaf1",
+    "image_sha256": "66d7918811950ecc1667523d2475db73edbc6c16acc45754fc39e9e648123d69",
+    "embedded_config_sha256": "a805e408c0100dc77d230821ababc00e466e8a4359696f4fe408cb9745ec5418",
+    "kernel_release": "6.12.121-diamond-pixi7+"
+  },
+  "architecture": {
+    "endianness": "little",
+    "word_bytes": 4,
+    "page_offset": 3221225472,
+    "physical_base": 2147483648
+  },
+  "fingerprint": {
+    "filename": "fingerprint.bin",
+    "physical_address": 2151034000,
+    "size_bytes": 492,
+    "sha256": "0f993ba0d18cb2ec4f8f93d6241dc984f257c43b22f6304a7d809a02777a8782",
+    "symbol": "diamond_hx8279a_probe",
+    "virtual_address": 3224775824
+  },
+  "ranges": [
+    {
+      "filename": "prb.bin",
+      "physical_address": 2155158344,
+      "size_bytes": 4
+    },
+    {
+      "filename": "length.bin",
+      "physical_address": 2155158408,
+      "size_bytes": 4
+    },
+    {
+      "filename": "ring.bin",
+      "physical_address": 2155158492,
+      "size_bytes": 48
+    },
+    {
+      "filename": "records.bin",
+      "physical_address": 2155158560,
+      "size_bytes": 409600
+    },
+    {
+      "filename": "text.bin",
+      "physical_address": 2155778364,
+      "size_bytes": 131072
+    }
+  ],
+  "repeated_ranges": [
+    {
+      "filename": "prb-after.bin",
+      "repeat_of": "prb.bin"
+    },
+    {
+      "filename": "length-after.bin",
+      "repeat_of": "length.bin"
+    },
+    {
+      "filename": "ring-after.bin",
+      "repeat_of": "ring.bin"
+    }
+  ],
+  "expected": {
+    "prb": 3228900320,
+    "log_buf_len": 131072,
+    "log_buf": 3229520188,
+    "desc_count_bits": 12,
+    "descs": 3229260832,
+    "infos": 3228900384,
+    "text_size_bits": 17,
+    "text_data": 3229520188
+  },
+  "layout": {
+    "descriptor_bytes": 12,
+    "info_bytes": 88,
+    "descriptor_count": 4096,
+    "text_bytes": 131072,
+    "info_array_bytes": 360448,
+    "descriptor_id_mask": 1073741823,
+    "descriptor_state_shift": 30,
+    "ring_field_names": [
+      "log_buf",
+      "desc_count_bits",
+      "descs",
+      "infos",
+      "head_id",
+      "tail_id",
+      "last_finalized_seq",
+      "text_size_bits",
+      "text_data",
+      "text_head_lpos",
+      "text_tail_lpos",
+      "fail"
+    ],
+    "descriptor_field_offsets": {
+      "state_var": 0,
+      "begin_lpos": 4,
+      "next_lpos": 8
+    },
+    "info_field_offsets": {
+      "sequence": 0,
+      "timestamp_ns": 8,
+      "text_len": 16,
+      "facility": 18,
+      "flags_level": 19,
+      "caller_id": 20,
+      "device_subsystem": 24,
+      "device_name": 40
+    }
+  },
+  "provenance": {
+    "method": "Derived from the exact uploaded boot-current.img: validated kallsyms, ARM getter/store instructions, initialized ring metadata and source ABI. No different-build System.map.",
+    "source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "sources": [
+      "kernel/printk/printk.c",
+      "kernel/printk/printk_ringbuffer.h",
+      "kernel/printk/printk_ringbuffer.c",
+      "include/linux/dev_printk.h",
+      "arch/arm/include/asm/memory.h"
+    ],
+    "fingerprint_basis": "Whole installed diamond_hx8279a_probe ARM function and final literal. FTRACE, KPROBES and JUMP_LABEL disabled; no ARM phys/virt patch site in this function.",
+    "pointer_policy": "Only fixed static printk storage. A changed pointer, size, fingerprint or repeated control ends this profile attempt; do not follow pointers or search RAM.",
+    "maximum_snapshot_bytes": 541276
+  },
+  "limitations": [
+    "Only this exact zImage is supported. Another build must be independently profiled before any read.",
+    "The code fingerprint is a bounded consistency check, not a full in-memory kernel hash; preflight also binds the installed zImage hash.",
+    "DDR may be cleared or corrupted during EDL entry. Missing or invalid data does not prove Linux never executed.",
+    "A retained log may belong to an earlier boot attempt of this same image. The ring has no per-attempt nonce.",
+    "Stable repeated controls do not prove every byte survived. Only finalized records that pass bounds, ID and sequence checks are decoded.",
+    "Reserved, committed, reusable, missing, torn and invalid records are omitted with explicit counts. No dynamic ring or other memory is searched."
+  ]
+}

@@ -1,8 +1,8 @@
 # Flash Diamond with one command
 
-For the r15 Alcatel black-screen investigation, the focused four-step rebuild
+For the r16 Alcatel black-screen investigation, the focused four-step rebuild
 and installation guide is [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md). It also
-documents the read-only evidence command if display and USB remain absent.
+documents the optional retained-log read before replacing the failed r15 image.
 
 The normal host tool is `flash`. Both `make j36-ultra` and
 `make alcatel-pixi7` build it for the host automatically, including Qualcomm USB
@@ -38,13 +38,13 @@ the matching boot write uses `diamond` with the same package directory. Omit
 This reuses the existing image size. To obtain the r14 content-sized apps image,
 run the normal board build and flash its newly generated boot/apps pair.
 
-For the Alcatel black-screen/no-USB failure confirmed on r14, rebuild from r15
-before testing the panel-power correction. It adds the three external panel
-power/bias GPIOs and sequence established from the captured stock kernel.
-Reuse the existing capture and install the new matching apps/boot pair. The
-prior ABI/PLL/PHY/console fixes remain. Physical boot/display still need testing;
-this is not a confirmed explanation for missing USB. J36 needs no new write
-for this Alcatel-only correction.
+For the Alcatel black-screen/no-USB failure confirmed on r15, first use the
+read-only `--kernel-log` evidence command in [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md).
+Its fixed profile matches the exact uploaded kernel and may recover retained
+startup messages. Then the normal r16 source build translates the captured
+shallow-idle policy to `cpuidle.off=1`. Reuse the existing capture and install its
+new matching apps/boot pair. Physical boot remains to be tested; the policy
+correction does not establish the cause of missing USB. J36 needs no new write.
 
 Each board directory under `build/package/arm/` has `boot.img`, `mixos-apps.img`,
 `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus its necessary loader

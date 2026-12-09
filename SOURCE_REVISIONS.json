@@ -75,7 +75,7 @@
   },
   "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
   "hardware_validation": false,
-  "alcatel_status": "The user confirmed r14 still has a black screen and no tablet USB on the Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916, with the expected 6.12.121 source commit, hx8279a profile and console=tty0. r15 implements the previously missing external panel power/bias lifecycle recovered from the actual stock kernel. The normal shared source build and 343 relevant Python tests pass, including actual-C failure scenarios and compiled DT checks. Missing USB and physical boot remain unconfirmed; this is not a proven diagnosis of the r14 failure. J36 and shared/flash/runtime implementation remain unchanged from r14.",
+  "alcatel_status": "The user confirmed r15 still has a black screen and no tablet USB. Actual uploaded boot/aboot/GPT evidence validates the installed r15 changes and normal OEM handoff without locating live execution failure. r16 translates captured stock WFI-only idle policy to cpuidle.off=1 and adds optional exact-kernel retained printk evidence. 392 relevant Python tests, affected Go suites, focused race tests and the normal incremental shared build pass. Physical boot and live RAM capture remain untested. J36 and the shared build/runtime/public flash behavior are preserved.",
   "imported_device_tree_files": 236,
   "user_reported_usb_enumeration": {
     "host": "macOS",
@@ -91,9 +91,9 @@
     "host": "macOS",
     "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
-    "fixed_source_hardware_retest": "Actual capture and r6 stock-kernel BusyBox USB shell confirmed; user-reported r13 mainline boot has backlight, black screen and no tablet USB; r14 physical test pending."
+    "fixed_source_hardware_retest": "Actual stock capture and BusyBox USB shell confirmed; mainline r12 through r15 reported black screen/no tablet USB. r15 installed-image evidence was independently validated. r16 hardware result is pending."
   },
-  "revision": "diamond-shared-pipeline-r15",
+  "revision": "diamond-shared-pipeline-r16",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -126,7 +126,11 @@
     "retail_device": "Alcatel OneTouch Pixi 7 4G",
     "model": "9006W",
     "r13_mainline_boot_success_observed": false,
-    "r14_mainline_hardware_boot_tested": false
+    "r14_mainline_hardware_boot_tested": true,
+    "r14_mainline_boot_success_observed": false,
+    "r15_mainline_hardware_boot_tested": true,
+    "r15_mainline_boot_success_observed": false,
+    "r16_mainline_hardware_boot_tested": false
   },
   "r8_validation": {
     "full_make_target": "alcatel-pixi7 -j16",
@@ -147,7 +151,7 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r15.zip",
+    "archive": "Diamond_Dual_Board_r16.zip",
     "cumulative": true,
     "earlier_archives_required": false,
     "numbered_guide": "BUILD_BOTH.md",
@@ -1169,5 +1173,64 @@
     "native_macos_usb_runtime_tested": false,
     "full_j36_release_rebuilt": false,
     "details": "VALIDATION.md"
+  },
+  "r16_validation": {
+    "observed_prior_hardware_result": "r15: black screen and no tablet USB",
+    "evidence_attachment_sha256": "4f4e89b4236c64f91ea75374c045450d62f869b90756c1b14fa4cde350228959",
+    "installed_zimage_sha256": "fd44dfa96985ca3e91d9dd9556ed1fa9e21b3a2d391557dc9f93da779f3feaf1",
+    "installed_source_commit_proven_from_binary": false,
+    "installed_boot_integrity_checked": true,
+    "installed_panel_fix_present": true,
+    "idle_policy_evidence": "device/alcatel-9006w/mainline/idle-policy-evidence.json",
+    "boot_audit_evidence": "device/alcatel-9006w/mainline/boot-audit-evidence.json",
+    "default_alcatel_cmdline": "androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 androidboot.bootloader=L3B3I0I0BQ00 console=tty0 cpuidle.off=1",
+    "policy_gap_is_proven_black_screen_cause": false,
+    "retained_log_profile": "tools/internal/qdl/pixi7_printk_profile.json",
+    "retained_log_snapshot_bytes": 541276,
+    "retained_log_hardware_tested": false,
+    "relevant_python_tests": 392,
+    "python_suites": {
+      "alcatel": 326,
+      "mainline": 66
+    },
+    "go_suites": {
+      "standard": {
+        "exit_code": 0,
+        "passed_top_level": 162,
+        "passed_subtests": 262
+      },
+      "libusb": {
+        "exit_code": 0,
+        "passed_top_level": 163,
+        "passed_subtests": 262
+      },
+      "diagnostic-race": {
+        "exit_code": 0,
+        "passed_top_level": 13,
+        "passed_subtests": 52
+      }
+    },
+    "shared_alcatel_build": {
+      "result": "pass",
+      "incremental": true,
+      "elapsed_seconds": 11.057,
+      "protected_inputs_unchanged": true
+    },
+    "local_products": {
+      "boot.img": {
+        "bytes": 5783552,
+        "sha256": "3b1cb7af28a233f449048dece79cf13519d67e2c5b947072d8bdfa2a19e80bfa"
+      },
+      "mixos-apps.img": {
+        "bytes": 5242880,
+        "sha256": "5b92afd8af16a051b458132b3cb7cb56fbada2f7acdf85a6bbe5a70f424f1129"
+      }
+    },
+    "j36_implementation_changed": false,
+    "shared_build_changed": false,
+    "alcatel_kernel_config_dt_runtime_changed": false,
+    "normal_public_flash_behavior_changed": false,
+    "native_macos_usb_or_multipass_executed": false,
+    "hardware_boot_tested": false
   }
 }

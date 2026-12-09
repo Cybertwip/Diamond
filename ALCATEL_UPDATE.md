@@ -1,107 +1,134 @@
-# r15 Alcatel-only update: four stages
+# r16 Alcatel update: four stages
 
-This update targets the **Alcatel OneTouch Pixi 7 4G, model 9006W, MSM8916**.
-The user confirmed that r14 still has a black screen and no tablet USB. J36 is
-working; it does not need rebuilding or reflashing for this update.
+For the **Alcatel OneTouch Pixi 7 4G, model 9006W, Qualcomm MSM8916**.
+The user confirmed r15 still has a black screen and no tablet USB. The uploaded
+capture contains the real r15 panel changes and the expected BusyBox runtime;
+it does not reveal where execution stopped. J36 is working and needs no update.
 
-r15 adds the missing panel power/bias sequence established from the actual
-captured stock kernel. The normal build still compiles the upstream kernel,
-drivers and device tree through the shared J36 host/VM pipeline. The known
-working BusyBox is retained. This source correction has compiled and passed
-driver tests; physical boot and the cause of missing USB remain unconfirmed.
-See [VALIDATION.md](VALIDATION.md) for the measured evidence and limits.
+r16 preserves the stock kernel's shallow CPU-idle policy with the mainline
+`cpuidle.off=1` option. The old `lpm_levels.sleep_disabled=1` was carried into
+mainline but has no handler there. This is a verified compatibility correction,
+not proof that CPU idle caused the failed boot. The shared source-kernel build,
+drivers, device tree, panel changes and BusyBox remain in use.
 
-## 1. Extract the cumulative ZIP and reuse the existing capture
+**Run stage 2 before replacing the installed r15 images.** The optional log
+reader is matched to the exact kernel in the uploaded capture. It may recover
+startup messages from retained RAM without another image write. A different
+kernel automatically skips that RAM read. Details and limits are in
+[VALIDATION.md](VALIDATION.md).
+
+## 1. Extract the one cumulative ZIP and select the existing capture
 
 Run in Mac Terminal:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r15"
-unzip -q "$HOME/Downloads/Diamond_Dual_Board_r15.zip" -d "$HOME/Projects/diamond-r15"
-cd "$HOME/Projects/diamond-r15/Diamond"
+mkdir -p "$HOME/Projects/diamond-r16"
+unzip -q "$HOME/Downloads/Diamond_Dual_Board_r16.zip" -d "$HOME/Projects/diamond-r16"
+cd "$HOME/Projects/diamond-r16/Diamond"
 export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
-Use the existing capture path from your earlier checkout. If you moved that
-checkout, adjust only the exported path. Keep `capture.json`, both referenced
-GPT dumps and the original `stock-boot.img` together. There is no need to
-recapture the tablet or apply any earlier ZIP.
+Keep the original `capture.json`, its two GPT dumps and `stock-boot.img`
+together. Adjust the exported path only if that earlier checkout moved. No
+earlier source ZIP needs applying. A new extraction preserves the older source
+and its build products.
 
-## 2. Build Alcatel
+## 2. Try the read-only kernel-log capture before flashing
+
+Build the updated native host tool:
 
 ```sh
-make alcatel-pixi7 ARCHITECTURE=32 -j16
+make tools
 ```
 
-This prepares the native host tools and matching BusyBox and starts Multipass
-when required. It publishes the matching pair at:
-
-- `build/package/arm/alcatel-pixi7/boot.img`
-- `build/package/arm/alcatel-pixi7/mixos-apps.img`
-
-The same directory includes `prog_firehose.mbn`, `firmware-version.txt`,
-`release.json` and `SHA256SUMS`. Reports are separate under
-`build/reports/arm/alcatel-pixi7/`. Its `diamond-build.json` must say `r15`.
-
-The existing moving `linux-6.12.y` source selector is retained. `make
-kernel-refresh` remains an optional deliberate source refresh; it is not
-required to apply this board-driver change. There is no replacement prebuilt
-kernel in the source ZIP. Keep the existing Mac/VM setup; the longer
-[shared build guide](BUILD_BOTH.md) covers a fresh setup.
-
-## 3. Enter EDL and write apps
-
-With a black screen and no tablet USB console, use the hardware EDL route that
-previously worked. A running Diamond shell is required for `mixos-target edl`.
-Confirm that the Alcatel appears as Qualcomm `05c6:9008`, then write apps:
+Enter a **fresh hardware EDL session** using the method that already worked on
+this tablet. If practical, enter EDL immediately after the failed r15 boot;
+power loss or EDL initialization may clear the RAM that would contain a log.
+Then run:
 
 ```sh
 ./flash list alcatel-pixi7
-./flash alcatel-pixi7 apps --yes
+python3 device/alcatel-9006w/collect-boot-evidence.py --kernel-log
 ```
 
-Wait for successful readback verification before proceeding. This writes the
-Alcatel system/apps partition. The original captured inputs are retained.
-The write command waits indefinitely for a connection; Ctrl+C cancels waiting.
+The helper reads and validates both GPT copies, the OEM `aboot` and current
+`boot` partition. It verifies the installed kernel hash before trying a fixed,
+bounded printk snapshot through the unchanged OEM programmer. A code
+fingerprint and log layout must match before the larger log arrays are read.
+It does not write storage, change boot firmware, or request a reset.
 
-## 4. Write the matching Diamond boot image and request normal boot
-
-```sh
-./flash alcatel-pixi7 diamond --yes --reboot
-```
-
-`diamond` selects the newly built `boot.img`. The explicit reboot request comes
-after readback verification. Omit `--reboot` if you prefer manual power-on.
-Install this newly built pair together: boot pins the apps UUID, release and
-manifest. Flash success establishes a verified write, not a successful OS boot.
-
-## If r15 still has a black screen and no tablet USB
-
-Do not replace the original stock capture with the installed Diamond image.
-Re-enter a **fresh hardware EDL session**, then run from this same checkout and
-Terminal session:
-
-```sh
-./flash list alcatel-pixi7
-python3 device/alcatel-9006w/collect-boot-evidence.py
-```
-
-The command reads both GPT copies, validates their CRCs, geometry and hashes
-against the existing capture, then reads only the named `aboot` and `boot`
-partitions. It uses the bundled programmer, stays on the selected USB identity
-and does not write storage or request a reboot. It names the installed image
-`boot-current.img`, never `stock-boot.img`.
-
-On success it prints a unique path under:
+On success it prints the path to **one** archive:
 
 ```text
 build/diagnostics/alcatel-pixi7/<timestamp-random>/evidence.zip
 ```
 
-Attach that one evidence ZIP with the result of the r15 boot test. This provides
-the actual installed image and OEM bootloader for the next investigation.
-If collection fails, paste its error; partial data and earlier captures are
-preserved. It requires fresh EDL for each attempt. If more than one EDL device
-is connected, disconnect the others or pass `--device` with the current exact
-ID. `--input-dir PATH` can select the existing capture explicitly in a new
-Terminal where `ALCATEL_INPUT_DIR` is unset.
+Attach that file even when it says the retained log is unavailable. Unsupported,
+cleared, incomplete or inconsistent RAM is recorded in `kernel-log-result.json`;
+the completed storage evidence is still included. Valid finalized records also
+produce `kernel-log.txt`. Empty or unavailable logs do not prove Linux never
+ran, and retained data cannot independently identify which boot attempt created
+it. The optional RAM reader is bounded to five minutes; Ctrl+C interrupts it.
+If the overall storage collection fails, paste the error; partial evidence is
+preserved.
+
+This stage can be run on its own before deciding whether to test r16. If
+multiple EDL devices are connected, disconnect the others or supply the exact
+current `--device usb:BUS:ADDR:IFACE`. Use `--input-dir PATH` instead of the
+environment variable if preferred. Each new collection requires fresh EDL.
+
+## 3. Build the Alcatel idle-policy correction
+
+```sh
+make alcatel-pixi7 ARCHITECTURE=32 -j16
+```
+
+The normal target builds host tools, prepares/validates BusyBox, starts the
+existing Multipass service/VM when needed, and uses the shared upstream kernel
+pipeline. No stock kernel is substituted. `make kernel-refresh` remains an
+optional deliberate source refresh; it is not required for this correction.
+
+The matching outputs are:
+
+- `build/package/arm/alcatel-pixi7/boot.img`
+- `build/package/arm/alcatel-pixi7/mixos-apps.img`
+
+The directory also contains the programmer, `firmware-version.txt`,
+`release.json` and `SHA256SUMS`. Reports stay under
+`build/reports/arm/alcatel-pixi7/`. Check the revision and effective command line:
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+r = Path('build/reports/arm/alcatel-pixi7')
+print('Revision:', json.loads((r / 'diamond-build.json').read_text())['revision'])
+print('Command line:', json.loads((r / 'boot.img.json').read_text())['cmdline'])
+PY
+```
+
+For the supplied capture and the default command line, expect `r16` and exactly
+one `cpuidle.off=1`. A complete explicit `--cmdline` override is honored as-is;
+it bypasses stock-command-line adaptation. Keep the default for this test.
+
+## 4. Write the new pair and request normal boot
+
+Use a fresh EDL session, then run:
+
+```sh
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes --reboot
+```
+
+Run the second command only after the first reports successful verification.
+The commands wait indefinitely for the matching download connection; Ctrl+C
+cancels waiting. `diamond` selects the newly built `boot.img`. The explicit
+reboot happens after its write/readback verification. Omit `--reboot` for manual
+power-on. Install the pair together because boot pins the apps UUID and release.
+
+A verified flash is not a boot test. Report whether this Alcatel now shows the
+Diamond UI or exposes a tablet USB interface. If it still fails, the same
+evidence command collects its new installed image. If the rebuilt kernel hash
+differs from the current fixed log profile, RAM reads are skipped until that
+exact build has been independently profiled; ordinary storage capture still
+works. Keep the original stock capture unchanged.

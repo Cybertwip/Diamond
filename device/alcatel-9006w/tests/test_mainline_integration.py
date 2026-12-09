@@ -2,11 +2,15 @@
 """Validate kernel-profile boundaries and portable kernel-only exports."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from test_build import builder, kernel
+from test_build import builder, kernel, arm_stock
+from boot_image import parse_stock
 from test_diamond_build import builder as full_builder
 from kernel_products import load_products
 
@@ -102,6 +106,128 @@ class MainlineIntegrationTests(unittest.TestCase):
                          'label="two  words" mixos.ui=off console=tty0')
         self.assertEqual(builder.mainline_command_line('earlyprintk=serial earlycon console=tty0'),
                          'console=tty0')
+
+    def test_mainline_translates_the_captured_shallow_idle_policy(self):
+        source = ('console=ttyHSL0,115200,n8 androidboot.hardware=qcom '
+                  'lpm_levels.sleep_disabled=1 androidboot.bootloader=L3B3I0I0BQ00')
+        self.assertEqual(builder.mainline_command_line(source),
+                         'androidboot.hardware=qcom lpm_levels.sleep_disabled=1 '
+                         'androidboot.bootloader=L3B3I0I0BQ00 console=tty0 cpuidle.off=1')
+
+    def test_mainline_accepts_the_actual_stock_bool_spellings_and_quotes(self):
+        for argument in ('lpm_levels.sleep_disabled', 'lpm_levels.sleep_disabled=1',
+                         'lpm_levels.sleep_disabled=y', 'lpm_levels.sleep_disabled=Y',
+                         'lpm_levels.sleep_disabled=yes', 'lpm_levels.sleep_disabled=YES',
+                         'lpm_levels.sleep_disabled="1"', '"lpm_levels.sleep_disabled=Y"',
+                         'lpm-levels.sleep-disabled=1'):
+            with self.subTest(argument=argument):
+                self.assertEqual(builder.mainline_command_line(argument),
+                                 argument + ' console=tty0 cpuidle.off=1')
+
+    def test_mainline_does_not_disable_idle_for_false_or_absent_stock_policy(self):
+        for source in ('quiet', 'lpm_levels.sleep_disabled=0', 'lpm_levels.sleep_disabled=n',
+                       'lpm_levels.sleep_disabled=N', 'lpm_levels.sleep_disabled=no',
+                       'lpm_levels.sleep_disabled=NO', 'lpm_levels.sleep_disabled="0"'):
+            with self.subTest(source=source):
+                self.assertEqual(builder.mainline_command_line(source), source + ' console=tty0')
+
+    def test_mainline_uses_the_last_effective_stock_idle_value(self):
+        false_last = 'lpm_levels.sleep_disabled=1 lpm_levels.sleep_disabled=0'
+        true_last = 'lpm_levels.sleep_disabled=0 lpm_levels.sleep_disabled="yes"'
+        self.assertEqual(builder.mainline_command_line(false_last), false_last + ' console=tty0')
+        self.assertEqual(builder.mainline_command_line(true_last),
+                         true_last + ' console=tty0 cpuidle.off=1')
+        # The recovered vendor parser reads the first byte, not a generic
+        # Python/shell boolean vocabulary or a complete string comparison.
+        self.assertEqual(builder.mainline_command_line('lpm_levels.sleep_disabled=1suffix'),
+                         'lpm_levels.sleep_disabled=1suffix console=tty0 cpuidle.off=1')
+        self.assertEqual(builder.mainline_command_line('lpm_levels.sleep_disabled=0suffix'),
+                         'lpm_levels.sleep_disabled=0suffix console=tty0')
+
+    def test_mainline_rejects_ambiguous_stock_idle_values(self):
+        for value in ('', '2', 'true', 'false', 'on', 'off', '""', '" 1"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'stock kernel accepts'):
+                builder.mainline_command_line('lpm_levels.sleep_disabled=' + value)
+        with self.assertRaisesRegex(ValueError, 'stock kernel accepts'):
+            builder.mainline_command_line('lpm_levels.sleep_disabled=1 '
+                                         'lpm_levels.sleep_disabled=maybe '
+                                         'lpm_levels.sleep_disabled=0')
+
+    def test_mainline_captured_shallow_policy_resolves_conflicting_upstream_tokens(self):
+        source = ('cpuidle.off=0 lpm_levels.sleep_disabled=1 cpuidle.off="0" '
+                  '"cpuidle.off=1" label="two  words"')
+        expected = ('lpm_levels.sleep_disabled=1 label="two  words" '
+                    'console=tty0 cpuidle.off=1')
+        self.assertEqual(builder.mainline_command_line(source), expected)
+        self.assertEqual(builder.mainline_command_line(expected), expected)
+
+    def test_mainline_false_policy_preserves_existing_upstream_idle_selection(self):
+        for source in ('cpuidle.off=0', 'cpuidle.off=1',
+                       'lpm_levels.sleep_disabled=0 cpuidle.off=1',
+                       'cpuidle.off=0 lpm_levels.sleep_disabled=1 lpm_levels.sleep_disabled=n'):
+            with self.subTest(source=source):
+                self.assertEqual(builder.mainline_command_line(source), source + ' console=tty0')
+
+    def test_mainline_idle_translation_preserves_unrelated_values_and_init_arguments(self):
+        source = 'label="lpm_levels.sleep_disabled=1 and two  words" unknown.flag=keep'
+        self.assertEqual(builder.mainline_command_line(source), source + ' console=tty0')
+        self.assertEqual(builder.mainline_command_line('quiet -- lpm_levels.sleep_disabled=1'),
+                         'quiet console=tty0 -- lpm_levels.sleep_disabled=1')
+        self.assertEqual(builder.mainline_command_line('lpm_levels.sleep_disabled=1 -- '
+                                                     'cpuidle.off=0 console=ttyMSM0 earlycon'),
+                         'lpm_levels.sleep_disabled=1 console=tty0 cpuidle.off=1 -- '
+                         'cpuidle.off=0 console=ttyMSM0 earlycon')
+
+    def test_mainline_packaging_adapts_defaults_but_preserves_complete_cmdline_overrides(self):
+        inputs = self.root / 'inputs'
+        inputs.mkdir()
+        stock = bytearray(arm_stock())
+        captured = 'console=ttyHSL0,115200,n8 lpm_levels.sleep_disabled=1'
+        stock[64:576] = captured.encode().ljust(512, b'\0')
+        stock = bytes(stock)
+        (inputs / 'stock-boot.img').write_bytes(stock)
+        metadata = parse_stock(stock)
+        products = self.root / 'products'
+        products.mkdir()
+        def record(name, data):
+            (products / name).write_bytes(data)
+            return {'path': name, 'sha256': hashlib.sha256(data).hexdigest()}
+        manifest = {'schema': 'diamond.alcatel9006w.kernel-build.v1', 'arch': 'arm',
+                    'profile': 'msm8916-mainline', 'source': {'commit': '1' * 40},
+                    'stock_boot_sha256': hashlib.sha256(stock).hexdigest(),
+                    'kernel': record('zImage', stock[2048:2176]),
+                    'dt_image': record('dt.img', stock[metadata['dt_offset']:
+                                                     metadata['dt_offset'] + metadata['dt_size']]),
+                    'config': record('kernel.config', self.config.read_bytes()),
+                    'config_report': record('config-report.json', self.profile.read_bytes()),
+                    'kernel_memory': {'source': 'vmlinux-symbols', 'memory_size_bytes': 128,
+                                      'physical_start': metadata['kernel_address'],
+                                      'physical_end': metadata['kernel_address'] + 128,
+                                      'ramdisk_address': metadata['ramdisk_address']},
+                    'compiled_drivers': [{'name': 'display', 'config_symbol': 'CONFIG_DRM_MSM',
+                                          'config_value': 'y', 'status': 'compiled',
+                                          'object': record('drm.o', b'synthetic object fixture')}],
+                    'modules': None}
+        (products / 'manifest.json').write_text(json.dumps(manifest))
+        ramdisk = self.root / 'ramdisk'
+        ramdisk.write_bytes(b'synthetic prepared ramdisk fixture')
+        environment = {key: value for key, value in os.environ.items() if not key.startswith('ALCATEL_')}
+        cases = ((None, 'lpm_levels.sleep_disabled=1 console=tty0 cpuidle.off=1'),
+                 ('console=ttyMSM0 cpuidle.off=0 lpm_levels.sleep_disabled=invalid',
+                  'console=ttyMSM0 cpuidle.off=0 lpm_levels.sleep_disabled=invalid'),
+                 ('', ''))
+        for index, (override, expected) in enumerate(cases):
+            with self.subTest(override=override):
+                output = self.root / f'case-{index}/boot.img'
+                command = [sys.executable, str(builder.HERE / 'build.py'),
+                           '--input-dir', str(inputs), '--kernel-build-manifest', str(products / 'manifest.json'),
+                           '--ramdisk', str(ramdisk), '--partition-size', '32768',
+                           '--stage', str(self.root / f'stage-{index}'), '--output', str(output)]
+                if override is not None:
+                    command += ['--cmdline', override]
+                result = subprocess.run(command, capture_output=True, text=True, env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(parse_stock(output.read_bytes())['cmdline'], expected)
 
     def test_receipt_cannot_restore_the_hardware_uart_console(self):
         self.config.write_text(self.config.read_text() + "CONFIG_SERIAL_MSM_CONSOLE=y\n")

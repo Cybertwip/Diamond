@@ -1,0 +1,74 @@
+{
+  "schema": "diamond.alcatel9006w.idle-policy-evidence.v1",
+  "board": "Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916",
+  "scope": "Derived CPU-idle policy and command-line compatibility evidence; no captured firmware binary is included.",
+  "captured_inputs": {
+    "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+    "stock_decompressed_kernel_sha256": "6e6d2ff5f34b3c281afe3281e22c69f2fb251db9ee09f71be7bcb73a1d09e899",
+    "stock_kernel_release": "3.10.49-gae251e7",
+    "stock_command_line_argument": "lpm_levels.sleep_disabled=1",
+    "oem_aboot_sha256": "e6c9f7d46e9202279e6086c65109037a4132537423ec7c62021432a4c9639d79",
+    "installed_boot_partition_sha256": "1689a2a747083008370750556ba109421bb95754ab88ed9bcdab7804a5ce84cb",
+    "installed_zimage_sha256": "fd44dfa96985ca3e91d9dd9556ed1fa9e21b3a2d391557dc9f93da779f3feaf1",
+    "installed_decompressed_kernel_sha256": "66d7918811950ecc1667523d2475db73edbc6c16acc45754fc39e9e648123d69",
+    "installed_kernel_version": "6.12.121",
+    "reference_source_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "exact_installed_source_commit_proven": false
+  },
+  "stock_semantic_proof": {
+    "method": "Read-only ARM disassembly and embedded kallsyms from the captured stock kernel, checked against its captured DT.",
+    "parameter_entry": "0xc0e3257c",
+    "parameter_name_pointer": "0xc0a7007e",
+    "parameter_name": "lpm_levels.sleep_disabled",
+    "parameter_ops": "0xc1028f24 (param_ops_bool)",
+    "parameter_argument": "0xc133b53d (sleep_disabled)",
+    "param_set_bool": "0xc0136e48 supplies string 1 for a bare flag and calls strtobool.",
+    "strtobool": "0xc03314e4 reads the first value byte: y/Y/1 sets true; n/N/0 sets false; any other first byte returns -EINVAL. The later on/off or true/false convenience vocabulary is not accepted by this captured kernel.",
+    "idle_selection": "lpm_cpuidle_enter at 0xc06b4690 reads the bound byte at 0xc06b4700..0xc06b4710 and forces idle index 0 when nonzero.",
+    "captured_dt_state_zero": "/soc/qcom,lpm-levels/qcom,pm-cluster@0/qcom,pm-cpu/qcom,pm-cpu-level@0 has qcom,spm-cpu-mode=wfi.",
+    "captured_cluster_constraints": "The deeper l2-gdhs and l2-pc states require child idle indices 1 and 2, respectively."
+  },
+  "installed_mainline_semantic_proof": {
+    "legacy_parameter_present": false,
+    "upstream_parameter": "cpuidle.off",
+    "parameter_entry": "0xc06eb5b8",
+    "parameter_argument": "0xc074c8a8 (off)",
+    "parameter_type": "int",
+    "cpuidle_disabled": "0xc03dc778 reads the same off variable.",
+    "cpuidle_not_available": "0xc03dc79c returns true immediately when off is nonzero.",
+    "fallback": "The scheduler calls default_idle_call, then arch_cpu_idle and the CPU idle operator. The installed cpu_v7_do_idle at 0xc0019c40 contains DSB, WFI, return.",
+    "remaining_deep_state_path": "The installed CPUs reference power-domains whose domain-idle-states include qcom,idle-state-spc. of_get_cpu_state_node follows these phandles for qcom-spm-cpuidle even though CONFIG_ARM_PSCI is disabled.",
+    "source_references": [
+      "drivers/cpuidle/cpuidle.c",
+      "drivers/cpuidle/driver.c",
+      "drivers/cpuidle/cpuidle-qcom-spm.c",
+      "drivers/of/cpu.c",
+      "kernel/sched/idle.c",
+      "arch/arm/kernel/process.c",
+      "arch/arm/mm/proc-v7.S",
+      "drivers/soc/qcom/spm.c"
+    ]
+  },
+  "oem_command_line_delivery": {
+    "helper": "0x8f62855c in the captured aboot",
+    "behavior": "Creates bootargs if absent; otherwise replaces the old trailing NUL with a space at 0x8f628634..0x8f628638 before appending the full boot command line.",
+    "significance": "The captured stock idle flag is not hidden behind the stock DT's sched_enable_hmp=1 terminator. The same normal path delivers the new mainline parameter."
+  },
+  "adaptation_policy": {
+    "location": "device/alcatel-9006w/build.py: mainline_command_line",
+    "default_mainline_only": true,
+    "legacy_parsing": "Keep original argument text and quotes. Interpret bare flags and first-byte vendor bool semantics; the last valid occurrence determines the requested policy. Reject an invalid value rather than infer a policy.",
+    "legacy_true": "Remove every preexisting cpuidle.off token and append exactly one cpuidle.off=1 before any -- init-argument separator. The demonstrated captured shallow-idle request wins over a contradictory cpuidle.off=0.",
+    "legacy_false_or_absent": "Do not add or alter cpuidle.off.",
+    "explicit_cmdline": "A complete --cmdline override bypasses this adaptation, including an explicitly empty command line.",
+    "j36_changed": false,
+    "kernel_config_changed": false,
+    "device_tree_changed": false
+  },
+  "limits": [
+    "This corrects a demonstrated difference in idle policy. It does not establish that deeper CPU idle caused the failed boot or that the corrected image boots on hardware.",
+    "cpuidle.off=1 prevents cpuidle registration/state selection; it does not bypass SPM platform probe or the SCM warm-boot-address call made before cpuidle registration.",
+    "The mainline fallback uses WFI rather than busy polling. Preserving shallow idle can consume more power than validated deeper states.",
+    "The source build remains the configured mainline pipeline; no captured stock kernel is substituted."
+  ]
+}

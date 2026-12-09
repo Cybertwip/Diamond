@@ -1,3 +1,38 @@
+# Follow-up r16: stock idle policy and retained kernel diagnostics
+
+The cumulative `Diamond_Dual_Board_r16.zip` contains both board targets. The
+active repair remains the **Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916**; J36
+works and its implementation is preserved.
+
+The user confirmed r15 still fails with a black screen and no tablet USB. The
+uploaded capture has a valid Android boot checksum, the actual r15 panel code
+and DT, and the expected static BusyBox/dashboard/helper runtime. Inspection
+of the actual OEM bootloader's normal handoff found no demonstrated DT/load
+address incompatibility. Static evidence cannot locate the execution failure.
+
+A concrete policy gap remains: stock `lpm_levels.sleep_disabled=1` forces WFI,
+while the installed mainline kernel ignores that old parameter. The normal
+Alcatel build now translates the captured policy to `cpuidle.off=1`. It keeps
+the shared upstream build, kernel configuration, DT and runtime. Explicit
+complete command-line overrides are still honored without adaptation.
+
+`collect-boot-evidence.py --kernel-log` adds a fixed, read-only diagnostic
+attempt to the existing storage evidence capture. It requires the exact known
+installed kernel hash, then a matching RAM code fingerprint and static printk
+layout before larger reads. It follows no dynamic pointers and requests no
+storage writes or reboot. Failed RAM capture is recorded without discarding the
+completed storage evidence. Raw files, decoded valid finalized records and the
+manifest share one evidence ZIP. DDR retention and log freshness are not assured.
+
+Follow [ALCATEL_UPDATE.md](ALCATEL_UPDATE.md): extract, capture the current log,
+build Alcatel, then write the new pair if proceeding with the hardware test.
+[VALIDATION.md](VALIDATION.md) records actual checks and remaining limits.
+
+## Historical r15 update
+
+The following record preceded the user's failed r15 hardware test. Its successful
+source tests did not establish a working physical boot.
+
 # Follow-up r15: Alcatel panel power and bias sequencing
 
 The single cumulative `Diamond_Dual_Board_r15.zip` contains both board targets

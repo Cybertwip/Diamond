@@ -1,0 +1,65 @@
+{
+  "schema": "diamond.alcatel9006w.boot-audit-evidence.v1",
+  "board": "Alcatel OneTouch Pixi 7 4G / 9006W / MSM8916",
+  "reported_hardware_result": "r15: black screen, no tablet USB",
+  "attachment_sha256": "4f4e89b4236c64f91ea75374c045450d62f869b90756c1b14fa4cde350228959",
+  "installed_boot": {
+    "partition_bytes": 33554432,
+    "partition_sha256": "1689a2a747083008370750556ba109421bb95754ab88ed9bcdab7804a5ce84cb",
+    "declared_padded_image_bytes": 5771264,
+    "declared_padded_image_sha256": "bb6d8473b1000303d7fa8495bc003e4a44b62e42e9c9eebb12b8f782a0b3a8f6",
+    "android_sha1_matches": true,
+    "zimage": {
+      "bytes": 3793520,
+      "sha256": "fd44dfa96985ca3e91d9dd9556ed1fa9e21b3a2d391557dc9f93da779f3feaf1"
+    },
+    "dt": {
+      "bytes": 53248,
+      "sha256": "97021b8f29505288b1533d2fd657322de198b6803f282a0a95243ed53c5375b2"
+    },
+    "kernel_release": "6.12.121-diamond-pixi7+",
+    "exact_source_commit_recoverable": false,
+    "all_r15_requested_config_options_match": true,
+    "compiled_panel_power_fix_present": true,
+    "qcdt_matches_r15": true,
+    "initramfs_differences_vs_r15": [
+      "etc/mixos-apps.conf: separate-build apps binding"
+    ],
+    "busybox_sha256": "cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064",
+    "installed_apps_bytes_in_attachment": false,
+    "tail_interpretation": "Partition bytes beyond the boot header-declared image are not part of its Android checksum or meaningful-prefix hash. Their nonzero content is not evidence of a corrupt short image."
+  },
+  "oem_normal_boot_audit": {
+    "aboot_sha256": "e6c9f7d46e9202279e6086c65109037a4132537423ec7c62021432a4c9639d79",
+    "kernel_physical_address": "0x80008000",
+    "device_tree_physical_address": "0x81e00000",
+    "initrd_physical_address": "0x82000000",
+    "arm32_call_registers": {
+      "r0": 0,
+      "r1": "machine type",
+      "r2": "relocated DT"
+    },
+    "qcdt_v3_40_byte_entries_supported": true,
+    "libfdt_unit_address_omission_supported": true,
+    "command_line_append_preserves_full_arguments": true,
+    "audit_scope": "Read-only inspection of normal boot handoff in the actual OEM aboot. No authentication change, replacement bootloader, or on-device modification."
+  },
+  "early_memory": {
+    "kernel_plus_bss_end": "0x8081aba0",
+    "decompressor_highest_workspace_end": "0x80b952c8",
+    "device_tree_start": "0x81e00000",
+    "initrd_start": "0x82000000",
+    "demonstrated_overlap": false,
+    "limit": "Static ranges do not establish that Linux entry or any hardware initialization executed."
+  },
+  "identified_policy_gap": "Captured lpm_levels.sleep_disabled=1 forces WFI in stock; no handler exists in the installed mainline kernel. See idle-policy-evidence.json.",
+  "diagnostic_profile": "tools/internal/qdl/pixi7_printk_profile.json",
+  "limits": [
+    "The attachment has no kernel startup trace and does not locate the failing stage.",
+    "Image and DT consistency do not demonstrate physical boot or working display/USB.",
+    "The source commit is known from build reports used for comparison, not cryptographically reconstructed from this kernel binary.",
+    "No bootloader, RAM layout, SMP, CMA or clock change is justified by the normal-handoff audit.",
+    "The optional retained printk profile is exact-kernel-specific and cannot establish freshness of a boot attempt."
+  ],
+  "captured_binary_included": false
+}
