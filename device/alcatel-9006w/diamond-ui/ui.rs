@@ -372,9 +372,7 @@ impl App {
     fn animate(&mut self) {self.animation_until=Instant::now()+Duration::from_millis(450);}
     fn animating(&self,now:Instant)->bool {
         match self.page {
-            Page::Home=>now<self.animation_until||self.gesture.as_ref().is_some_and(|g|g.band)
-                ||carousel_offset(self.selected,self.carousel).abs()>0.002
-                ||self.focus.iter().enumerate().any(|(i,&v)|(v-if i==self.selected{1.}else{0.}).abs()>0.01),
+            Page::Home=>true,
             Page::Settings=>now<self.animation_until&&self.setting_focus.iter().enumerate().any(|(i,&v)|(v-if i==self.setting_selected{1.}else{0.}).abs()>0.01),
             _=>false,
         }
@@ -716,10 +714,12 @@ fn setting_action(index:usize,change:i32)->Action {
     }
 }
 
-fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delta: f32) {
+fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
     app.hits.clear();screen.light=app.light;
     let (w,h)=(screen.width as i32,screen.height as i32);
-    assets.paint_background(screen);
+    if let Some(gpu)=&mut screen.gpu {
+        gpu.vertices.clear();view::background(screen,phase);
+    }else{assets.paint_background(screen);}
     let page=if app.page==Page::Power {app.power_return}else{app.page};
     let easing=(delta*10.).clamp(0.,1.);
     if !app.gesture.as_ref().is_some_and(|gesture|gesture.band&&gesture.max.0>18) {
@@ -727,16 +727,19 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delt
     }
     for n in 0..TILE_COUNT {
         app.focus[n]+=(if page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
-        if n==app.selected {if Instant::now()<app.animation_until{app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}}
-        else {app.angles[n]*=1.-easing;}
+        if page==Page::Home&&n==app.selected {app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}
+        else {let rest=(app.angles[n]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;app.angles[n]=rest*(1.-easing);}
     }
     for(i,focus)in app.setting_focus.iter_mut().enumerate(){*focus+=((i==app.setting_selected) as u8 as f32-*focus)*easing;}
     match page {
         Page::Home=>{
             let storage=if app.preview {"STANDARD MODE"}else if app.status.usb.eq_ignore_ascii_case("configured"){ "STANDARD MODE / CONNECTED" }else{"STANDARD MODE"};
             let areas=view::home(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
-                focus:&app.focus,phase:app.angles[5],slide:0,storage});
-            for(index,rect)in areas {app.hit(touch_rect(rect),Action::Activate(index));}
+                focus:&app.focus,phase,slide:0,storage});
+            for(index,rect)in areas {
+                let action=if rect.y>=h-67{Action::Select(index)}else{Action::Activate(index)};
+                app.hit(touch_rect(rect),action);
+            }
             footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
         },
         Page::Settings=>{
@@ -1429,10 +1432,10 @@ mod tests {
         }
     }
     #[test]
-    fn static_home_stops_animating_after_the_selection_transition() {
+    fn home_keeps_animating_after_the_selection_transition() {
         let mut app=App::new(true,Rotation::R90);let now=Instant::now();
         app.animation_until=now;app.carousel=0.;app.focus[0]=1.;
-        assert!(!app.animating(now+Duration::from_secs(10)));
+        assert!(app.animating(now+Duration::from_secs(10)));
         app.selected=1;assert!(app.animating(now+Duration::from_secs(10)));
     }
     struct SysfsFixture(PathBuf);
@@ -1614,6 +1617,7 @@ mod tests {
         assert!(app.hits.iter().any(|hit|hit.action==Action::Launch("phone")&&hit.rect.y==40));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Select(7)),"Phone remains accessible without modem");
     }
     #[test]
     fn footer_controls_are_touchable_with_and_without_a_controller(){

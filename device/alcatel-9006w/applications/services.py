@@ -104,6 +104,7 @@ def main():
     p.parse_args()
     if os.getuid() != 0 or os.geteuid() != 0:
         raise SystemExit("The Diamond service broker must run as root, without setuid.")
+    print("Diamond broker: loading runtime dependencies", flush=True)
     import dbus
     import dbus.service
     from dbus.mainloop.glib import DBusGMainLoop, threads_init
@@ -161,6 +162,7 @@ def main():
                 return
             requests.submit(str(method), args, reply)
 
+    print("Diamond broker: acquiring system bus name", flush=True)
     name = dbus.service.BusName(BUS, bus=bus, do_not_queue=True)
     broker = Broker(name, OBJECT)
     ready = Path("/run/mixos-services/broker-ready")
@@ -172,6 +174,7 @@ def main():
     contacts.start()
     requests.thread.start()
     ready.write_text(str(os.getpid()) + "\n")
+    print("Diamond broker: D-Bus and private socket ready; radio workers running", flush=True)
 
     def changed(*_args, **_kwargs):
         notifications.wake.set()

@@ -224,7 +224,8 @@ class DeviceAPI:
         path = self.wifi(timeout=1)
         props = self.t.props(WPA, path, WI, timeout=1)
         deadline = time.monotonic() + 2
-        bsss, seen = [], set()
+        bsss, seen = [], {}
+        current_bss = str(props.get("CurrentBSS", "/"))
         for bp in list(props.get("BSSs", []))[:128]:
             if time.monotonic() >= deadline:
                 break
@@ -241,12 +242,20 @@ class DeviceAPI:
                 else:
                     security = "unsupported"
                 key = (ssid, security)
-                if key in seen:
+                connected = str(bp) == current_bss and str(props.get("State")) == "completed"
+                signal = bounded_integer(b.get("Signal"), -127, 0)
+                if signal is None:
                     continue
-                seen.add(key)
-                bsss.append({"ssid": text(ssid.decode("utf-8", "replace"), 64),
-                             "ssid_hex": ssid.hex(), "signal_dbm": int(b.get("Signal", -127)),
-                             "security": security})
+                if key in seen:
+                    previous = bsss[seen[key]]
+                    previous["connected"] |= connected
+                    previous["signal_dbm"] = max(previous["signal_dbm"], signal)
+                    continue
+                seen[key] = len(bsss)
+                label = "".join(c if c.isprintable() else "?" for c in ssid.decode("utf-8", "replace"))
+                bsss.append({"ssid": text(label, 64),
+                             "ssid_hex": ssid.hex(), "signal_dbm": signal,
+                             "security": security, "connected": connected})
             except Exception:
                 continue
         bsss.sort(key=lambda b: b["signal_dbm"], reverse=True)
@@ -268,23 +277,47 @@ class DeviceAPI:
     def phone_status(self):
         path, objects = self.modem()
         modem, radio = objects[MODEM], objects.get(MODEM + ".Modem3gpp", {})
+        # ModemManager properties are live capabilities, not assumptions from the board.
+        quality = modem.get("SignalQuality", (0, False))
+        recent = len(quality) == 2 and bool(quality[1])
+        signal = bounded_integer(quality[0], 0, 100) if recent else None
+        # MMModemCapability flags, including combined capability masks.
+        capability_flags = ((1, "POTS"), (2, "CDMA/EVDO"), (4, "GSM/UMTS"),
+                            (8, "LTE"), (16, "LTE Advanced"), (32, "Iridium"), (64, "5G NR"))
+        def describe(mask):
+            return [label for bit, label in capability_flags if mask & bit]
+        current = int(modem.get("CurrentCapabilities", 0))
+        supported = [int(v) for v in list(modem.get("SupportedCapabilities", []))[:32]]
         # The 3GPP interface name is Modem.Modem3gpp, not Modem.3gpp.
         status = {"available": True, "state": STATES.get(int(modem.get("State", 0)), "unknown"),
                   "state_code": int(modem.get("State", 0)), "unlock_required": int(modem.get("UnlockRequired", 0)),
-                  "signal_percent": int(modem.get("SignalQuality", (0, False))[0]),
+                  "signal_percent": signal, "signal_recent": signal is not None,
+                  "manufacturer": text(modem.get("Manufacturer", ""), 64),
+                  "model": text(modem.get("Model", ""), 64),
+                  "current_capabilities": current, "supported_capabilities": supported,
+                  "capability_names": describe(current),
+                  "supported_capability_names": sorted({name for mask in supported for name in describe(mask)}),
+                  "access_technologies": int(modem.get("AccessTechnologies", 0)),
+                  "registration_state": int(radio.get("RegistrationState", 0)),
+                  "sim_present": str(modem.get("Sim", "/")) != "/",
+                  "data_supported": MODEM + ".Simple" in objects,
                   "operator": text(radio.get("OperatorName", ""), 128),
                   "voice_supported": MODEM + ".Voice" in objects,
                   "sms_supported": MODEM + ".Messaging" in objects,
                   "calls": [], "messages": [],
                   "audio_route_ready": self._read(self.run / "mixos-audio/voice-ready", 64) == "ready"}
         for cp in list(objects.get(MODEM + ".Voice", {}).get("Calls", []))[:16]:
-            c = self.t.props(MM, str(cp), MM + ".Call")
-            status["calls"].append({"path": str(cp), "number": text(c.get("Number", ""), 64),
-                                    "state": CALL_STATES.get(int(c.get("State", 0)), "unknown"),
-                                    "state_code": int(c.get("State", 0)), "direction": int(c.get("Direction", 0))})
+            try:
+                c = self.t.props(MM, str(cp), MM + ".Call", timeout=1)
+                status["calls"].append({"path": str(cp), "number": text(c.get("Number", ""), 64),
+                                        "state": CALL_STATES.get(int(c.get("State", 0)), "unknown"),
+                                        "state_code": int(c.get("State", 0)), "direction": int(c.get("Direction", 0))})
+            except Exception:
+                # A call can disappear between GetManagedObjects and GetAll.
+                continue
         for sp in list(objects.get(MODEM + ".Messaging", {}).get("Messages", []))[-64:]:
             try:
-                s = self.t.props(MM, str(sp), MM + ".Sms")
+                s = self.t.props(MM, str(sp), MM + ".Sms", timeout=1)
                 status["messages"].append({"path": str(sp), "number": text(s.get("Number", ""), 64),
                                            "text": text(s.get("Text", ""), 4096), "state": int(s.get("State", 0)),
                                            "timestamp": text(s.get("Timestamp", ""), 64)})
@@ -302,8 +335,10 @@ class DeviceAPI:
         for key, fn in (("wifi", self.network_status), ("phone", self.phone_status)):
             try:
                 result[key] = fn()
-            except Exception as e:
+            except DeviceError as e:
                 result[key] = {"available": False, "error": text(e)}
+            except Exception:
+                result[key] = {"available": False, "error": "Service temporarily unavailable. See Diagnostics."}
         try:
             result["storage"] = json.loads(self._read(self.run / "mixos-data/status.json", 2048))
         except ValueError:

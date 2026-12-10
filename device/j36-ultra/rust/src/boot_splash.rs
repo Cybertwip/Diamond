@@ -107,6 +107,7 @@ pub struct Style {
 }
 impl Style {
     pub const DEFAULT: Self = Self { zoom: 100, tint: [248, 255, 255] };
+    pub const BOOT: Self = Self { zoom: 85, ..Self::DEFAULT };
 }
 
 /// Painter-ordered vector facets in the original design coordinate system.
@@ -158,6 +159,19 @@ fn diamond(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
     for facet in facets(stage, phase, style) {
         let [a,b,c]=facet.points;
         triangle(pixels,a,b,c,facet.light,facet.opacity,style.tint);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn all_boot_facets_fit_the_dirty_region_through_a_full_rotation(){
+    for phase in 0..1024 {
+        for facet in facets(8,phase,Style::BOOT){
+            for (x,y) in facet.points {
+                assert!(x>=ANIMATION_LEFT as i32*SUBPIXEL&&x<ANIMATION_RIGHT as i32*SUBPIXEL);
+                assert!(y>=ANIMATION_TOP as i32*SUBPIXEL&&y<ANIMATION_BOTTOM as i32*SUBPIXEL);
+            }
+        }
     }
 }
 

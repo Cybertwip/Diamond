@@ -4,15 +4,15 @@
 use super::{input::Touch,view,Screen};
 use super::super::keyboard::{Keyboard,Outcome};
 use serde_json::{json,Value};
-use std::{collections::{BTreeSet,VecDeque},io::{self,Read,Write},os::unix::net::UnixStream,
+use std::{collections::{BTreeSet,VecDeque},io::{self,BufRead,BufReader,Read,Write},os::unix::net::UnixStream,
     sync::{mpsc,Arc,Mutex},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 const SOCKET:&str="/run/mixos-services/notifications.sock";
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct Network{ssid:String,hex:String,security:String,signal:i32}
+struct Network{ssid:String,hex:String,security:String,signal:i32,connected:bool}
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Operation{id:String,state:String,message:String}
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct Snapshot{updated:u64,available:bool,state:String,scanning:bool,networks:Vec<Network>,addresses:Vec<String>,operations:Vec<Operation>}
+struct Snapshot{updated:u64,available:bool,state:String,message:String,scanning:bool,networks:Vec<Network>,addresses:Vec<String>,operations:Vec<Operation>}
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Invalid Wi-Fi service response")}
 fn text(value:&Value,key:&str,limit:usize)->io::Result<String>{
     let s=value.get(key).and_then(Value::as_str).ok_or_else(invalid)?;
@@ -30,7 +30,7 @@ fn parse(value:Value)->io::Result<Snapshot>{
         if hex.is_empty()||hex.len()%2!=0||!hex.bytes().all(|c|c.is_ascii_hexdigit())
             ||!matches!(security.as_str(),"open"|"wpa-psk"|"unsupported")||!seen.insert((hex.clone(),security.clone())){return Err(invalid());}
         let signal=v.get("signal_dbm").and_then(Value::as_i64).filter(|v|(-127..=0).contains(v)).ok_or_else(invalid)? as i32;
-        networks.push(Network{ssid:text(v,"ssid",256)?,hex,security,signal});
+        networks.push(Network{ssid:text(v,"ssid",256)?,hex,security,signal,connected:v.get("connected").and_then(Value::as_bool).unwrap_or(false)});
     }
     let mut ops=Vec::new();
     for v in operations{
@@ -39,29 +39,35 @@ fn parse(value:Value)->io::Result<Snapshot>{
     }
     let addresses=addresses.iter().map(|v|v.as_str().filter(|s|s.len()<=64&&!s.chars().any(char::is_control)).map(str::to_owned).ok_or_else(invalid)).collect::<io::Result<Vec<_>>>()?;
     Ok(Snapshot{updated:value.get("updated_boottime_ms").and_then(Value::as_u64).ok_or_else(invalid)?,available:value.get("available").and_then(Value::as_bool).ok_or_else(invalid)?,state:text(&value,"state",64)?,
-        scanning:value.get("scanning").and_then(Value::as_bool).ok_or_else(invalid)?,networks,addresses,operations:ops})
+        message:if value.get("message").is_some(){text(&value,"message",512)?}else{String::new()},scanning:value.get("scanning").and_then(Value::as_bool).ok_or_else(invalid)?,networks,addresses,operations:ops})
 }
 fn exchange(mut socket:UnixStream,method:&str,args:Value)->io::Result<Value>{
-    socket.set_read_timeout(Some(Duration::from_millis(350)))?;socket.set_write_timeout(Some(Duration::from_millis(350)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut request=serde_json::to_vec(&json!({"method":method,"args":args})).map_err(|_|invalid())?;
     if request.len()>8191{return Err(invalid());}request.push(b'\n');socket.write_all(&request)?;
-    let mut reply=Vec::new();socket.take(65537).read_to_end(&mut reply)?;
+    let mut reply=Vec::new();BufReader::new(socket.take(65537)).read_until(b'\n',&mut reply)?;
     if reply.len()>65536||!reply.ends_with(b"\n"){return Err(invalid());}
     let value:Value=serde_json::from_slice(&reply).map_err(|_|invalid())?;
-    if value.get("ok").and_then(Value::as_bool)!=Some(true){return Err(invalid());}value.get("result").cloned().ok_or_else(invalid)
+    match value.get("ok").and_then(Value::as_bool) {
+        Some(true)=>value.get("result").cloned().ok_or_else(invalid),
+        Some(false)=>Err(io::Error::new(io::ErrorKind::PermissionDenied,text(&value,"error",512)?)),
+        None=>Err(invalid()),
+    }
 }
 fn request(method:&str,args:Value)->io::Result<Value>{exchange(UnixStream::connect(SOCKET)?,method,args)}
 struct Job{id:String,args:Value}
 #[derive(Default)]
-struct Mailbox{snapshot:Option<(Snapshot,Instant)>,failed:VecDeque<String>}
+struct Mailbox{snapshot:Option<(Snapshot,Instant)>,failed:VecDeque<(String,Option<String>)>}
 pub struct Client{send:mpsc::SyncSender<Job>,mail:Arc<Mutex<Mailbox>>}
 impl Client{
     pub fn new()->Self{
         let(send,receive)=mpsc::sync_channel::<Job>(4);let mail=Arc::new(Mutex::new(Mailbox::default()));let shared=mail.clone();
         thread::spawn(move||{let mut poll=Instant::now();loop{
             match receive.recv_timeout(poll.saturating_duration_since(Instant::now())){
-                Ok(job)=>{let accepted=request("wifi.action",job.args).ok().is_some_and(|v|v.get("accepted").and_then(Value::as_bool)==Some(true)&&v.get("operation_id").and_then(Value::as_str)==Some(job.id.as_str()));
-                    if !accepted{if let Ok(mut m)=shared.lock(){if m.failed.len()<8{m.failed.push_back(job.id);}}}poll=Instant::now();},
+                Ok(job)=>{let response=request("wifi.action",job.args);
+                    let accepted=response.as_ref().ok().is_some_and(|v|v.get("accepted").and_then(Value::as_bool)==Some(true)&&v.get("operation_id").and_then(Value::as_str)==Some(job.id.as_str()));
+                    if !accepted{let rejected=response.err().filter(|e|e.kind()==io::ErrorKind::PermissionDenied).map(|e|e.to_string());
+                        if let Ok(mut m)=shared.lock(){if m.failed.len()<8{m.failed.push_back((job.id,rejected));}}}poll=Instant::now();},
                 Err(mpsc::RecvTimeoutError::Disconnected)=>break,Err(mpsc::RecvTimeoutError::Timeout)=>{},
             }
             if Instant::now()>=poll{
@@ -79,7 +85,13 @@ impl Client{
         let before=panel.revision;
         if let Ok(mut m)=self.mail.try_lock(){
             if let Some((snapshot,received))=m.snapshot.take(){panel.apply(snapshot,received);}
-            while let Some(id)=m.failed.pop_front(){if panel.pending.as_deref()==Some(&id){panel.message="Request not confirmed. Check Wi-Fi state before retrying.".into();panel.pending=None;panel.revision+=1;}}
+            while let Some((id,rejected))=m.failed.pop_front(){if panel.pending.as_deref()==Some(id.as_str()){
+                if let Some(reason)=rejected{panel.message=format!("Wi-Fi action failed: {reason}");panel.pending=None;panel.pending_since=None;}
+                else {panel.message="Waiting for Wi-Fi acknowledgement; checking operation status".into();}
+                // Transport ambiguity is not rejection. Reconcile the original
+                // request ID; never submit a second mutating action automatically.
+                panel.revision+=1;
+            }}
         }
         if panel.received.is_some_and(|t|now.saturating_duration_since(t)>Duration::from_secs(8)){
             panel.received=None;panel.state.available=false;panel.state.networks.clear();panel.message="Wi-Fi service unavailable".into();panel.revision+=1;
@@ -98,26 +110,32 @@ enum Button{Network(usize),Scan,Disconnect,Forget,ConfirmForget,CancelForget,Bac
 pub struct Panel{
     state:Snapshot,selected:usize,message:String,received:Option<Instant>,revision:u64,sequence:u64,prefix:String,
     pending:Option<String>,pending_since:Option<Instant>,outbox:VecDeque<Job>,keyboard:Option<(Network,Keyboard)>,forget_confirm:bool,
-    hits:Vec<(view::Rect,Button)>,gesture:Option<(i32,i32,i32,usize)>,preview:bool,
+    hits:Vec<(view::Rect,Button)>,gesture:Option<(i32,i32,i32,usize)>,preview:bool,scan_when_ready:bool,
 }
 impl Panel{
-    pub fn new(preview:bool)->Self{Self{state:Snapshot{updated:0,available:false,state:"unavailable".into(),scanning:false,networks:Vec::new(),addresses:Vec::new(),operations:Vec::new()},
+    pub fn new(preview:bool)->Self{Self{state:Snapshot{updated:0,available:false,state:"unavailable".into(),message:String::new(),scanning:false,networks:Vec::new(),addresses:Vec::new(),operations:Vec::new()},
         selected:0,message:if preview{"Wi-Fi not probed in preview"}else{"Waiting for Wi-Fi service"}.into(),received:None,revision:0,sequence:0,
         prefix:format!("wifi-{}-{:x}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros()),
-        pending:None,pending_since:None,outbox:VecDeque::new(),keyboard:None,forget_confirm:false,hits:Vec::new(),gesture:None,preview}}
+        pending:None,pending_since:None,outbox:VecDeque::new(),keyboard:None,forget_confirm:false,hits:Vec::new(),gesture:None,preview,scan_when_ready:false}}
     fn apply(&mut self,state:Snapshot,at:Instant){
         if let Some(selected)=self.state.networks.get(self.selected){if let Some(index)=state.networks.iter().position(|n|n.hex==selected.hex&&n.security==selected.security){self.selected=index;}}
         self.selected=self.selected.min(state.networks.len().saturating_sub(1));
         if let Some(id)=&self.pending{if let Some(op)=state.operations.iter().find(|o|&o.id==id){self.message=op.message.clone();if matches!(op.state.as_str(),"succeeded"|"failed"){self.pending=None;self.pending_since=None;if op.state=="failed"{self.message=format!("Wi-Fi action failed: {}",op.message);}}}}
         self.received=Some(at);if self.state!=state{self.state=state;self.revision+=1;}
+        if self.scan_when_ready&&self.state.available&&self.pending.is_none(){self.scan_when_ready=false;self.queue("scan",None);}
     }
     pub fn open(&mut self){self.gesture=None;self.forget_confirm=false;if !self.preview&&self.pending.is_none(){self.queue("scan",None);}}
     pub fn editing(&self)->bool{self.keyboard.is_some()}
-    pub fn close(&mut self){self.keyboard=None;self.gesture=None;self.forget_confirm=false;}
+    pub fn close(&mut self){self.keyboard=None;self.gesture=None;self.forget_confirm=false;self.scan_when_ready=false;}
     pub fn navigate(&mut self,delta:i32){self.selected=(self.selected as i32+delta).clamp(0,self.state.networks.len().saturating_sub(1) as i32) as usize;self.revision+=1;}
     fn queue(&mut self,action:&str,network:Option<(Network,String)>){
         if self.preview{self.message="Preview: no network action sent".into();return;}
         if self.pending.is_some(){self.message="Waiting for current Wi-Fi action".into();return;}
+        if !self.state.available {
+            if action=="scan"{self.scan_when_ready=true;}
+            self.message="Waiting for Wi-Fi service to become ready".into();self.revision+=1;return;
+        }
+        if action=="scan"&&self.state.scanning{self.message="Scan already running".into();self.revision+=1;return;}
         self.sequence+=1;let id=format!("{}-{:x}",self.prefix,self.sequence);
         let mut args=json!({"action":action,"request_id":id});if let Some((n,password))=network{args["ssid_hex"]=json!(n.hex);args["security"]=json!(n.security);args["password"]=json!(password);}
         self.pending=Some(id.clone());self.pending_since=Some(Instant::now());self.outbox.push_back(Job{id,args});self.message="Waiting for Wi-Fi".into();self.revision+=1;
@@ -161,9 +179,9 @@ impl Panel{
             let buttons=[("B","CANCEL",Button::Back),("","CONNECT",Button::Connect),("Y","SHOW/HIDE",Button::Show)];self.buttons(screen,&buttons,controller);
             if !self.message.is_empty(){screen.text_case(24,180,super::super::fit_text(&self.message,1,w-48),1,0xffb899);}
         }else{
-            let status=if !self.state.available{"Wi-Fi service unavailable".to_owned()}else if self.state.scanning{"Scanning…".to_owned()}else if self.state.state=="completed"{format!("CONNECTED{}",self.state.addresses.first().map(|a|format!(" / {a}")).unwrap_or_default())}else{self.state.state.to_uppercase()};
+            let status=if !self.state.available{if self.state.message.is_empty(){"Waiting for Wi-Fi service".to_owned()}else{self.state.message.clone()}}else if self.state.scanning{"Scanning…".to_owned()}else if self.state.state=="completed"{format!("CONNECTED{}",self.state.addresses.first().map(|a|format!(" / {a}")).unwrap_or_default())}else{self.state.state.to_uppercase()};
             let message=if self.pending.is_some()||self.message.starts_with("Request not")||self.message.starts_with("This network")||self.message.starts_with("Wi-Fi action failed"){self.message.clone()}else{status};
-            let networks=self.state.networks.iter().map(|n|view::WifiNetwork{ssid:&n.ssid,secure:n.security!="open",supported:n.security!="unsupported",signal:n.signal,connected:false}).collect::<Vec<_>>();
+            let networks=self.state.networks.iter().map(|n|view::WifiNetwork{ssid:&n.ssid,secure:n.security!="open",supported:n.security!="unsupported",signal:n.signal,connected:n.connected}).collect::<Vec<_>>();
             for(i,r)in view::wifi_panel(screen,&message,&networks,self.selected){self.hits.push((r,Button::Network(i)));}
             self.buttons(screen,&[("Y","SCAN",Button::Scan),("","DISCONNECT",Button::Disconnect),("","FORGET",Button::Forget),("B","BACK",Button::Back)],controller);
         }
@@ -187,6 +205,12 @@ impl Panel{
 mod tests{
     use super::*;
     fn fixture()->Value{json!({"version":1,"updated_boottime_ms":12000,"available":true,"state":"disconnected","scanning":false,"addresses":[],"operations":[],"networks":[{"ssid":"Example","ssid_hex":"4578616d706c65","security":"wpa-psk","signal_dbm":-63}]})}
+    #[test]fn opening_before_service_readiness_defers_one_scan(){
+        let mut p=Panel::new(false);p.open();assert!(p.outbox.is_empty());assert!(p.scan_when_ready);
+        p.apply(parse(fixture()).unwrap(),Instant::now());assert_eq!(p.outbox.len(),1);
+        p.apply(parse(fixture()).unwrap(),Instant::now());assert_eq!(p.outbox.len(),1);
+        p.close();assert!(!p.scan_when_ready);
+    }
     #[test]fn malformed_and_unbounded_networks_never_reach_the_panel(){
         let valid=parse(fixture()).unwrap();assert_eq!(valid.networks[0].signal,-63);
         for(key,value)in [("ssid_hex",json!("odd")),("security",json!("invented")),("signal_dbm",json!(1)),("ssid",json!("bad\nname"))]{let mut v=fixture();v["networks"][0][key]=value;assert!(parse(v).is_err());}

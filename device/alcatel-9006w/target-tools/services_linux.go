@@ -242,13 +242,6 @@ func (m *serviceManager) startup() {
 	// MSM8916 PRNG is not a credited TRNG in this kernel. A real timing-entropy
 	// daemon seeds the kernel; do not fabricate entropy or bypass getrandom.
 	m.startObserved("jitterentropy-rngd", "-v")
-	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/mixos-firmware", "start")
-	_ = os.WriteFile("/run/diagnostics/firmware.log", out, 0600)
-	if radioErr != nil {
-		m.state("firmware", radioErr.Error())
-	} else {
-		m.state("firmware", "WCNSS started")
-	}
 	var machine [16]byte
 	if err := randomWithContext(m.ctx, machine[:]); err != nil {
 		m.state("startup", err.Error())
@@ -264,9 +257,14 @@ func (m *serviceManager) startup() {
 		m.state("dbus-daemon", err.Error())
 		return
 	}
-	m.startPolicyKit()
+	// Publish the broker before slow firmware, Wi-Fi and modem bring-up.
+	// Its clients can now distinguish a missing radio from a missing service.
 	if broker, err := m.start("diamond-services"); err == nil {
-		if err := m.ready(broker, func() bool { return m.busNameOwned("org.diamond.Services1") }, 10*time.Second); err != nil {
+		if err := m.ready(broker, func() bool {
+			data, err := os.ReadFile(serviceRoot + "/broker-ready")
+			return err == nil && strings.TrimSpace(string(data)) == strconv.Itoa(broker.cmd.Process.Pid) &&
+				isSocket(serviceRoot+"/notifications.sock") && m.busNameOwned("org.diamond.Services1")
+		}, 20*time.Second); err != nil {
 			m.state("diamond-services", err.Error())
 		}
 	}
@@ -275,6 +273,15 @@ func (m *serviceManager) startup() {
 	if err := os.WriteFile(serviceRoot+"/chrony.conf", []byte(chrony), 0600); err == nil {
 		m.startObserved("chronyd", "-d", "-u", "root", "-f", serviceRoot+"/chrony.conf")
 	}
+	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/mixos-firmware", "start")
+	_ = os.WriteFile("/run/diagnostics/firmware.log", out, 0600)
+	if radioErr != nil {
+		m.state("firmware", radioErr.Error())
+	} else {
+		m.state("firmware", "WCNSS started")
+	}
+	// PolicyKit is required by ModemManager, not by the independent broker.
+	m.startPolicyKit()
 	m.startWifi()
 	m.startModem()
 }

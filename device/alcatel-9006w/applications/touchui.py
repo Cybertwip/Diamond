@@ -25,7 +25,11 @@ class Client:
         import dbus
         if self.bus is None:
             self.bus = dbus.SystemBus()
-        obj = self.bus.get_object("org.diamond.Services1", "/org/diamond/Services1", introspect=False)
+        try:
+            owner = str(self.bus.get_name_owner("org.diamond.Services1"))
+        except dbus.DBusException:
+            raise RuntimeError("Device services are starting or unavailable. See Diagnostics / diamond-services.log.") from None
+        obj = self.bus.get_object(owner, "/org/diamond/Services1", introspect=False)
         response = obj.get_dbus_method("Request", "org.diamond.Services1")(
             method, json.dumps(args), timeout=60)
         if len(response) > 512 * 1024:

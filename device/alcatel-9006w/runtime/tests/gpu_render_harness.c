@@ -147,6 +147,8 @@ static int eglDestroyContext(int d,int c) { assert(d==1 && c==1);operation('X');
 static int eglTerminate(int d) { assert(d==1);operation('T');return 1; }
 #define close mock_close
 
+static void startup_report(const char *role,const char *stage,int result,unsigned long frames) { (void)role;(void)stage;(void)result;(void)frames; }
+
 static int cleanup(int shown,int result,struct gbm_bo *front,struct gbm_bo *pending_bo) {
     int fd=7,owner=8,samples=4,preservation_failed=0;
     uint32_t connector=80;
@@ -155,7 +157,7 @@ static int cleanup(int shown,int result,struct gbm_bo *front,struct gbm_bo *pend
     struct gbm_surface surface_value={0};struct gbm_surface *surface=&surface_value;
     struct gbm_device device_value={0};struct gbm_device *gbm=&device_value;
     int display=1,window=1,context=1;
-    const char *renderer="FD307",*role="dashboard";
+    const char *renderer="FD307",*role="dashboard",*stage="frame-present";
     long width=1024,height=600;unsigned long frames=1;double started=0;
     void *vertices=NULL,*atlas=NULL;
     cleanup_front=front;cleanup_pending=pending_bo;
@@ -197,7 +199,7 @@ int main(int argc,char **argv) {
     assert(argc==2);reset();
     const char *name=argv[1];
     if (!strcmp(name,"renderers")) {
-        const char *good[]={"FD307","FD308","Adreno (TM) 306","Adreno 307"};
+        const char *good[]={"FD306","FD307","FD308","Adreno (TM) 306","Adreno 307","Adreno 308"};
         const char *bad[]={NULL,"llvmpipe (LLVM 19.1, 128 bits)","softpipe","swrast",
                            "FD307 LLVM","Adreno 306 softpipe","Mali-450","Apple M2",""};
         for (size_t i=0;i<sizeof(good)/sizeof(*good);i++) assert(hardware_renderer(good[i]));

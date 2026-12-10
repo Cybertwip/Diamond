@@ -6,7 +6,7 @@
 use super::fbdev::{Framebuffer, Rotation};
 use mixos_j36::boot_splash;
 use std::{fs::{self, File, OpenOptions}, io, os::fd::AsRawFd,
-    path::Path, thread, time::{Duration, Instant}};
+    path::Path, sync::mpsc, thread, time::{Duration, Instant}};
 
 pub const READY: &str = "/run/mixos-ui-ready";
 pub const RELEASE: &str = "/run/mixos-splash-release";
@@ -80,6 +80,10 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
     // Do not keep the user on a static Microsoft screen for the old 30 s wait.
     // Keep the static frame only until the first complete spinner commit.
     let mut gpu_attempted=false;
+    let mut gpu_pending=None;
+    let viewport=boot_splash::Viewport::new(width,height).expect("validated display geometry");
+    let(top,bottom,left,right)=viewport.animation_bounds();
+    let dirty=(left.saturating_sub(2),top.saturating_sub(2),(right+2).min(width),(bottom+2).min(height));
     let start=Instant::now();let mut ready=false;
     loop {
         let frame=Instant::now();
@@ -87,9 +91,17 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
             && !Path::new("/run/mixos-shutdown").exists()
             && Path::new("/run/mixos-gpu-firmware-ready").is_file() {
             gpu_attempted=true;
-            match super::super::Gpu::open_alcatel(width,height,framebuffer.rotation.degrees(),"spinner") {
-                Ok(gpu)=>{screen.gpu=Some(gpu);eprintln!("Diamond spinner: native vector rendering on Adreno; KMS page-flip pacing");},
-                Err(error)=>eprintln!("Diamond spinner: hardware path unavailable ({error}); continuing native CPU fallback"),
+            let (tx,rx)=mpsc::sync_channel(1);
+            let rotation=framebuffer.rotation.degrees();
+            thread::spawn(move||{let _=tx.send(super::super::Gpu::open_alcatel(width,height,rotation,"spinner"));});
+            gpu_pending=Some(rx);
+        }
+        if let Some(rx)=&gpu_pending {
+            match rx.try_recv() {
+                Ok(Ok(gpu))=>{framebuffer.invalidate();screen.gpu=Some(gpu);gpu_pending=None;eprintln!("Diamond spinner: native vector rendering on Adreno; KMS page-flip pacing");},
+                Ok(Err(error))=>{gpu_pending=None;eprintln!("Diamond spinner: hardware path unavailable ({error}); continuing native CPU fallback");},
+                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;eprintln!("Diamond spinner: hardware startup worker stopped");},
+                Err(mpsc::TryRecvError::Empty)=>{},
             }
         }
         scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
@@ -99,6 +111,8 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
             // never overwrite a dashboard that just declared itself ready.
             if Path::new(READY).exists() || Path::new("/run/mixos-shutdown").exists() {
                 drop(_guard);
+                // A pending opener has not rendered. Retire it before acknowledging display release.
+                if let Some(rx)=gpu_pending.take(){if let Ok(Ok(gpu))=rx.recv(){let _=gpu.finish();}}
                 let confirmed=if let Some(gpu)=screen.gpu.take(){gpu.finish()}
                     else if let Some(retiring)=screen.retiring.take(){retiring.finish()}
                     else{!screen.gpu_scanout_unconfirmed};
@@ -110,12 +124,12 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
                     Ok(())=>true,
                     Err(error)=>{
                         eprintln!("Diamond spinner GPU frame failed: {error}; preparing CPU fallback");
-                        screen.retire_gpu();scene.invalidate();scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
+                        screen.retire_gpu();framebuffer.invalidate();scene.invalidate();scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
                         false
                     },
                 }
             }else if screen.gpu_released()&&!screen.gpu_scanout_unconfirmed{
-                framebuffer.present(&screen.pixels)?;true
+                framebuffer.present_region(&screen.pixels,dirty)?;true
             }else{false};
             if !ready && committed {
                 fs::write("/run/mixos-splash-ready","diamond-first-frame-committed\n")?;

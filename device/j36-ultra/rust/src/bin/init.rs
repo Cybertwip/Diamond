@@ -2529,7 +2529,7 @@ mod splash_handoff_tests {
     }
 }
 
-const BOOT_SPLASH_STYLE: boot_splash::Style = boot_splash::Style { zoom: 85, ..boot_splash::Style::DEFAULT };
+const BOOT_SPLASH_STYLE: boot_splash::Style = boot_splash::Style::BOOT;
 
 fn kernel_splash_state() -> Option<(boot_splash::Style, usize)> {
     let path = Path::new("/sys/kernel/mixos_splash");

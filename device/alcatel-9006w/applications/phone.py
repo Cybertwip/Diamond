@@ -189,7 +189,9 @@ class Phone(Window):
             self.state_label.configure(text="Phone · modem unavailable")
             note = p.get("error","Waiting for modem service…")
         else:
-            self.state_label.configure(text=f"{p.get('operator') or 'Phone'} · {p.get('state')} · {p.get('signal_percent',0)}%")
+            quality = p.get("signal_percent")
+            signal = f"{quality}%" if p.get("signal_recent") and quality is not None else "Signal unknown"
+            self.state_label.configure(text=f"{p.get('operator') or 'Phone'} · {p.get('state')} · {signal}")
             note = "Voice service available." if p.get("voice_supported") else "Modem has not exposed voice service."
             if not p.get("audio_route_ready"):
                 note += " Host call audio has not been configured; call control alone does not establish two-way audio."
@@ -209,7 +211,14 @@ class Phone(Window):
                 for item in messages:
                     self.message_list.insert("end",(item.get("display_name") or item["number"])+" · "+item["text"].replace("\n"," ")[:65])
         else:
-            self.sim_status.configure(text=note+f"\nSIM lock code: {p.get('unlock_required','unknown')}\nNetwork state: {p.get('state','unavailable')}")
+            enabled = ", ".join(p.get("capability_names", [])) or "Unknown"
+            supported = ", ".join(p.get("supported_capability_names", [])) or "Unknown"
+            features = " / ".join(label + (": yes" if p.get(key) else ": not exposed") for label,key in
+                                  (("Voice","voice_supported"),("SMS","sms_supported"),("Data","data_supported"))) if p.get("available") else "Capabilities unavailable"
+            self.sim_status.configure(text=note+f"\n{p.get('manufacturer','')} {p.get('model','')}\n"
+                f"SIM: {'Present' if p.get('sim_present') else 'Not reported'} · Lock: {p.get('unlock_required','unknown')}\n"
+                f"Network: {p.get('state','unavailable')} · Registration: {p.get('registration_state','unknown')}\n"
+                f"Active: {enabled} · Supported: {supported}\n{features}")
 
 
 if __name__ == "__main__":

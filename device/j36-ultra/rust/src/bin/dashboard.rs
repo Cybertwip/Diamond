@@ -159,6 +159,7 @@ impl Gpu {
         command.args(["--library-path",&libraries,&format!("{root}/usr/bin/diamond-gpu-render")])
             .arg(width.to_string()).arg(height.to_string()).arg(rotation.to_string()).arg(role)
             .env("LIBGL_DRIVERS_PATH",format!("{root}/usr/lib/arm-linux-gnueabihf/dri"))
+            .env("GBM_BACKENDS_PATH",format!("{root}/usr/lib/arm-linux-gnueabihf/gbm"))
             .env("__EGL_VENDOR_LIBRARY_FILENAMES",format!("{root}/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
             .env("MESA_LOADER_DRIVER_OVERRIDE","msm").env("GALLIUM_DRIVER","freedreno")
             .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/mixos-gpu-cache")
@@ -167,8 +168,11 @@ impl Gpu {
     }
     fn spawn(mut command: Command, protocol: u8) -> io::Result<Self> {
         let (channel, worker) = UnixStream::pair()?;
-        channel.set_read_timeout(Some(Duration::from_secs(10)))?;
-        channel.set_write_timeout(Some(Duration::from_secs(3)))?;
+        // The Alcatel starts this handshake on a background worker. A cold
+        // GPU may take longer to initialize than the socket's old 3s write budget.
+        let startup_timeout=if protocol==6{Duration::from_secs(15)}else{Duration::from_secs(10)};
+        channel.set_read_timeout(Some(startup_timeout))?;
+        channel.set_write_timeout(Some(if protocol==6{startup_timeout}else{Duration::from_secs(3)}))?;
         let input = OwnedFd::from(worker.try_clone()?);
         let output = OwnedFd::from(worker);
         let child = command.stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
@@ -187,6 +191,7 @@ impl Gpu {
             return Err(error);
         }
         channel.set_read_timeout(Some(Duration::from_secs(2)))?;
+        channel.set_write_timeout(Some(Duration::from_secs(3)))?;
         let (frames, incoming) = mpsc::sync_channel::<Vec<u8>>(1);
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
@@ -195,7 +200,7 @@ impl Gpu {
                     channel.write_all(&((vertices.len() / 40) as u32).to_le_bytes())?;
                     channel.write_all(&vertices)?;
                     channel.read_exact(&mut status)?;
-                    if status[0] == 1 { Ok(()) } else { Err(io::Error::other("Mali frame failed")) }
+                    if status[0] == 1 { Ok(()) } else { Err(io::Error::other("GPU frame failed")) }
                 })();
                 let failed = result.is_err();
                 if done.send(result).is_err() || failed { break; }

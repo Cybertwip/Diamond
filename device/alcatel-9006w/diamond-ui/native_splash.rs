@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 // Rasterize vector facets at the actual output dimensions. The CPU fallback
 // caches its static background and uses four coverage samples only at edges.
-use super::super::{Screen,text_width};
+use super::super::Screen;
 use mixos_j36::boot_splash::{self,Viewport,Facet,Style,VECTOR_SUBPIXEL};
 
 pub struct Scene {viewport:Viewport,base:Vec<u8>,width:usize,height:usize,first:bool}
@@ -31,7 +31,7 @@ impl Scene {
                 screen.pixels[start..end].copy_from_slice(&self.base[start..end]);
             }
         }
-        for facet in boot_splash::facets(8,phase,Style::DEFAULT) {
+        for facet in boot_splash::facets(8,phase,Style::BOOT) {
             draw_facet(screen,self.viewport,facet);
         }
         self.first=false;
@@ -60,11 +60,28 @@ fn background(screen:&mut Screen,viewport:Viewport) {
     }
 }
 fn caption(screen:&mut Screen,viewport:Viewport) {
+    // Use the same 5x7/Unicode boot glyphs and two-design-pixel sizing as
+    // J36, scaled from their original logical positions rather than UI font.
     let(_,bottom,_,_)=viewport.artwork_bounds();
-    let (_,y)=point(viewport,(0,365*16));
-    let scale=(screen.height as i32/240).clamp(1,4);
-    let text="STARTING DIAMOND";
-    screen.text_case((screen.width as i32-text_width(text,scale))/2,y/16,text,scale,0xfff1f2f4);
+    let label=mixos_j36::localization::translate(boot_splash::message(8,false));
+    let scale=2usize.min((640/(6*label.chars().count().max(1))).max(1));
+    let count=label.chars().count().min(640/(6*scale));
+    let start=(640-count*6*scale)/2;
+    for (i,ch) in label.chars().take(count).enumerate(){
+        let unicode=mixos_j36::font::unicode_glyph(ch);
+        let glyph=mixos_j36::font::glyph(ch);
+        for dy in 0..7*scale {
+            for dx in 0..6*scale {
+                let set=if let Some(rows)=&unicode{rows[dy*16/(7*scale)]&(1<<(15-dx*16/(6*scale)))!=0}
+                    else{dx/scale<5&&glyph[dy/scale]&(1<<(4-dx/scale))!=0};
+                if !set{continue;}
+                let x=start+i*6*scale+dx;let y=365+dy;
+                let(a,b)=point(viewport,(x as i32*16,y as i32*16));
+                let(c,d)=point(viewport,((x+1) as i32*16,(y+1) as i32*16));
+                if c/16>a/16&&d/16>b/16{screen.rect(a/16,b/16,c/16-a/16,d/16-b/16,0xfff1f2f4);}
+            }
+        }
+    }
     for i in 0..8 {
         let(a,b)=point(viewport,((269+i*14)*16,404*16));
         let(c,d)=point(viewport,((277+i*14)*16,408*16));
@@ -80,9 +97,30 @@ fn color(light:u32,source_y:i32)->u32 {
 fn draw_facet(screen:&mut Screen,viewport:Viewport,facet:Facet) {
     let p=facet.points.map(|p|point(viewport,p));
     if let Some(gpu)=&mut screen.gpu {
-        for (native,source) in p.into_iter().zip(facet.points) {
-            gpu.vertex((native.0 as f32/16.,native.1 as f32/16.),color(facet.light,source.1/VECTOR_SUBPIXEL),
-                (-1.,-1.),facet.opacity as f32/256.,screen.width,screen.height);
+        // The same L1 edge rim as the J36 rasterizer, expressed as an inset
+        // triangle and three nonoverlapping rim quads. MSAA handles its edges.
+        let src=facet.points.map(|(x,y)|(x as f32/16.,y as f32/16.));
+        let area=((src[1].0-src[0].0)*(src[2].1-src[0].1)-(src[1].1-src[0].1)*(src[2].0-src[0].0)).abs();
+        if area<0.0001{return;}
+        let weights:[f32;3]=std::array::from_fn(|i|{let a=src[(i+1)%3];let b=src[(i+2)%3];((a.0-b.0).abs()+(a.1-b.1).abs())/area});
+        let remaining=1.-weights.iter().sum::<f32>();
+        let outer=p.map(|(x,y)|(x as f32/16.,y as f32/16.));
+        let rim_alpha=(facet.opacity+62).min(240) as f32/256.;
+        if remaining<=0. {
+            for point in outer{gpu.vertex(point,0xeaf3ff,(-1.,-1.),rim_alpha,screen.width,screen.height);}
+            return;
+        }
+        let base=(outer.iter().zip(weights).map(|(p,w)|p.0*w).sum::<f32>(),outer.iter().zip(weights).map(|(p,w)|p.1*w).sum::<f32>());
+        let inner=outer.map(|(x,y)|(base.0+remaining*x,base.1+remaining*y));
+        for i in 0..3 {let j=(i+1)%3;
+            for point in [outer[i],outer[j],inner[j],outer[i],inner[j],inner[i]] {
+                gpu.vertex(point,0xeaf3ff,(-1.,-1.),rim_alpha,screen.width,screen.height);
+            }
+        }
+        let(top,bottom,_,_)=viewport.artwork_bounds();
+        for point in inner {
+            let y=((point.1-top as f32)*480./(bottom-top) as f32) as i32;
+            gpu.vertex(point,color(facet.light,y),(-1.,-1.),facet.opacity as f32/256.,screen.width,screen.height);
         }
         return;
     }
@@ -106,11 +144,14 @@ fn draw_facet(screen:&mut Screen,viewport:Viewport,facet:Facet) {
         }
         (lo<=hi).then_some((left+lo as i32,left+hi as i32+1))
     };
-    let(vtop,vbottom,_,_)=viewport.artwork_bounds();
+    let(vtop,vbottom,vleft,vright)=viewport.artwork_bounds();
+    let rim_width=((vright-vleft) as i64*16/640).max(1);
+    let rim_limits=edges.map(|(a,b)|(a.0.abs_diff(b.0)+a.1.abs_diff(b.1)) as i64*rim_width);
     for y in top..=bottom {
         let values=edges.map(|(a,b)|edge(a,b,(left*16+8,y*16+8))*sign);
         let Some((start,end))=span(values,rim.map(|n|-n)) else {continue;};
         let inner=span(values,rim);
+        let inside_rim=span(values,rim_limits);
         let native_y=(y as usize).saturating_sub(vtop)*480/(vbottom-vtop);
         let shade=color(facet.light,native_y as i32);
         for x in start..end {
@@ -120,7 +161,9 @@ fn draw_facet(screen:&mut Screen,viewport:Viewport,facet:Facet) {
                     edges.iter().all(|&(a,b)|edge(a,b,(x*16+dx,y*16+dy))*sign>=0)).count() as u32
             };
             if coverage==0 {continue;}
-            let alpha=facet.opacity*coverage/4;let inv=256-alpha;
+            let near_edge=!inside_rim.is_some_and(|(a,b)|x>=a&&x<b);
+            let (shade,opacity)=if near_edge{(0xeaf3ff,(facet.opacity+62).min(240))}else{(shade,facet.opacity)};
+            let alpha=opacity*coverage/4;let inv=256-alpha;
             let at=y as usize*screen.stride+x as usize*4;
             let old=u32::from_le_bytes(screen.pixels[at..at+4].try_into().unwrap());
             let rb=(((old&0xff00ff)*inv+(shade&0xff00ff)*alpha)>>8)&0xff00ff;

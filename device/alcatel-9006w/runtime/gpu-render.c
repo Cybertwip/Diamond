@@ -71,8 +71,8 @@ static GLuint shader(GLenum type,const char *source) {
 }
 static int hardware_renderer(const char *name) {
     if (!name || strstr(name,"llvmpipe") || strstr(name,"softpipe") || strstr(name,"swrast") || strstr(name,"LLVM")) return 0;
-    return strstr(name,"FD307") || strstr(name,"FD308") ||
-           (strstr(name,"Adreno") && (strstr(name,"306") || strstr(name,"307")));
+    return strstr(name,"FD306") || strstr(name,"FD307") || strstr(name,"FD308") ||
+           (strstr(name,"Adreno") && (strstr(name,"306") || strstr(name,"307") || strstr(name,"308")));
 }
 struct scanout { int fd; uint32_t id; };
 static int close_framebuffer(int fd,uint32_t id) {
@@ -190,6 +190,22 @@ static int find_panel(int fd,int physical_w,int physical_h,uint32_t *connector,d
     }
     drmModeFreeResources(res); return matches==1?0:-1;
 }
+static void startup_report(const char *role,const char *stage,int result,unsigned long frames) {
+    if (result) {
+        int saved_errno=errno; EGLint egl_error=eglGetError();
+        char path[128],temp[160];
+        snprintf(path,sizeof(path),"/run/diagnostics/gpu-%s-startup.json",role);
+        snprintf(temp,sizeof(temp),"%s.%ld.tmp",path,(long)getpid());
+        FILE *f=fopen(temp,"w");
+        if (f) {
+            fprintf(f,"{\"stage\":\"%s\",\"errno\":%d,\"egl_error\":%d,\"completed_frames\":%lu}\n",stage,saved_errno,(int)egl_error,frames);
+            if (fclose(f)==0) {if (rename(temp,path)) unlink(temp);} else unlink(temp);
+        }
+        fprintf(stderr,"Diamond Adreno: %s failed at %s (errno=%d, EGL=0x%x)\n",role,stage,saved_errno,egl_error);
+    } else {
+        char path[128];snprintf(path,sizeof(path),"/run/diagnostics/gpu-%s-startup.json",role);unlink(path);
+    }
+}
 int main(int argc,char **argv) {
     if (argc!=5) return 2;
     char *end; long width=strtol(argv[1],&end,10); if (*end || width<320 || width>2048) return 2;
@@ -203,9 +219,10 @@ int main(int argc,char **argv) {
     struct gbm_device *gbm=NULL; struct gbm_surface *surface=NULL; struct gbm_bo *front=NULL,*pending_bo=NULL;
     EGLDisplay display=EGL_NO_DISPLAY; EGLSurface window=EGL_NO_SURFACE; EGLContext context=EGL_NO_CONTEXT;
     unsigned char *atlas=NULL; float *vertices=NULL; size_t capacity=0;
-    const char *renderer=NULL; double started=seconds(),last_report=started; unsigned long frames=0;
+    const char *renderer=NULL,*stage="ownership"; double started=seconds(),last_report=started; unsigned long frames=0;
     owner=open("/run/mixos-gpu-owner.lock",O_RDWR|O_CREAT|O_CLOEXEC,0600);
     if (owner<0 || flock(owner,LOCK_EX|LOCK_NB)) { fprintf(stderr,"Diamond Adreno: previous presenter still owns scanout\n");goto out; }
+    stage="find-native-panel";
     for (int i=0;i<16;i++) {
         char path[64];snprintf(path,sizeof(path),"/dev/dri/card%d",i);
         int candidate=open(path,O_RDWR|O_CLOEXEC);if (candidate<0) continue;
@@ -217,19 +234,25 @@ int main(int argc,char **argv) {
         close(candidate);
     }
     if (fd<0) {fprintf(stderr,"Diamond Adreno: active native DSI scanout unavailable\n");goto out;}
+    stage="drm-master";
     if (!drmIsMaster(fd) && drmSetMaster(fd)) {perror("Diamond Adreno DRM master");goto out;}
     /* Object zero is never a valid framebuffer. ENOENT proves the non-removing
      * CLOSEFB ioctl exists without altering a framebuffer owned by fbdev. */
+    stage="closefb";
     if (!closefb_supported(fd)) {
         fprintf(stderr,"Diamond Adreno: non-disruptive CLOSEFB support unavailable\n");goto out;
     }
+    stage="gbm-device";
     gbm=gbm_create_device(fd);if (!gbm) goto out;
+    stage="gbm-surface";
     surface=gbm_surface_create(gbm,(uint32_t)height,(uint32_t)width,GBM_FORMAT_XRGB8888,
                               GBM_BO_USE_SCANOUT|GBM_BO_USE_RENDERING|GBM_BO_USE_LINEAR);
     if (!surface) goto out;
     PFNEGLGETPLATFORMDISPLAYEXTPROC platform=(PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     display=platform?platform(EGL_PLATFORM_GBM_KHR,gbm,NULL):eglGetDisplay((EGLNativeDisplayType)gbm);
+    stage="egl-initialize";
     if (!eglInitialize(display,NULL,NULL) || !eglBindAPI(EGL_OPENGL_ES_API)) goto out;
+    stage="egl-config";
     EGLConfig config=NULL;
     for (int requested=4;requested>=0;requested-=2) {
         EGLint attributes[]={EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
@@ -244,10 +267,12 @@ int main(int argc,char **argv) {
         if (config) break;
     }
     if (!config) goto out;
+    stage="egl-context";
     EGLint context_attributes[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     context=eglCreateContext(display,config,EGL_NO_CONTEXT,context_attributes);
     window=eglCreateWindowSurface(display,config,(EGLNativeWindowType)surface,NULL);
     if (context==EGL_NO_CONTEXT || window==EGL_NO_SURFACE || !eglMakeCurrent(display,window,window,context)) goto out;
+    stage="native-dimensions";
     EGLint surface_width=0,surface_height=0,minimum_swap=0;
     if (!eglQuerySurface(display,window,EGL_WIDTH,&surface_width) ||
         !eglQuerySurface(display,window,EGL_HEIGHT,&surface_height) ||
@@ -257,12 +282,15 @@ int main(int argc,char **argv) {
     /* The DRM page flip below owns vblank pacing. Do not add EGL's default
      * swap interval on top; report implementations that clamp it to >0. */
     eglGetConfigAttrib(display,config,EGL_MIN_SWAP_INTERVAL,&minimum_swap);
+    stage="swap-interval";
     if (!eglSwapInterval(display,0)) goto out;
     if (minimum_swap>0) fprintf(stderr,"Diamond Adreno: EGL minimum swap interval=%d; KMS remains authoritative\n",minimum_swap);
+    stage="hardware-renderer-identity";
     renderer=(const char *)glGetString(GL_RENDERER);
     if (!hardware_renderer(renderer)) {fprintf(stderr,"Diamond Adreno: rejected renderer %s\n",renderer?renderer:"none");goto out;}
     EGLint actual_samples=0;eglGetConfigAttrib(display,config,EGL_SAMPLES,&actual_samples);samples=actual_samples;
     fprintf(stderr,"Diamond renderer: %s; native %ldx%ld; %d samples; GBM/KMS vblank page flips; no readback\n",renderer,height,width,samples);
+    stage="shader-and-texture-setup";
     GLuint vs=shader(GL_VERTEX_SHADER,"attribute vec4 pos;attribute vec3 color;attribute vec2 uv;attribute float opacity;uniform int turn;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){gl_Position=turn==1?vec4(pos.y,-pos.x,pos.z,pos.w):vec4(-pos.y,pos.x,pos.z,pos.w);rgb=color;tex=uv;alpha=opacity;}");
     GLuint fs=shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}");
     if (!vs || !fs) goto out;
@@ -297,6 +325,7 @@ int main(int argc,char **argv) {
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
     if (glGetError()!=GL_NO_ERROR || reply(1)) goto out;
     report(renderer,role,(int)width,(int)height,samples,0,started,"ready-before-first-frame");
+    stage="frame-present";
     while (!stopping) {
         uint32_t n=0;if (exact(STDIN_FILENO,&n,sizeof(n),0)) {result=0;break;}
         if (!n) {result=0;break;}
@@ -329,6 +358,7 @@ int main(int argc,char **argv) {
         if (reply(1)) goto out;
     }
 out:
+    startup_report(role,stage,result,frames);
     if (shown && saved) {
         /* The parent prepares fb0 before handing ownership back. A page flip
          * restores that complete frame, without reinitializing the panel. */

@@ -77,9 +77,12 @@ class WifiBackend:
         self.outcome(rid, "running", "Waiting for Wi-Fi.")
         try:
             api.dispatch("wifi." + action, {key: args[key] for key in ("ssid_hex", "security", "password") if key in args})
+        except DeviceError as error:
+            # DeviceError carries application-authored validation/readiness messages.
+            self.outcome(rid, "failed", str(error))
         except Exception:
-            # Supplicant errors may repeat an SSID/PSK. Never export them.
-            self.outcome(rid, "failed", "Wi-Fi did not complete the request; check its current state.")
+            # Supplicant transport errors may repeat an SSID/PSK. Never export them.
+            self.outcome(rid, "failed", "Wi-Fi driver rejected the request. See wpa_supplicant.log.")
         else:
             message = {"scan": "Scan requested; networks update when it completes.",
                        "connect": "Connection requested; association and address status update below.",
@@ -133,9 +136,10 @@ class WifiBackend:
                     if api is None:
                         api = self.api_factory()
                     status = api.network_status()
-                except Exception:
+                except Exception as error:
                     status = {"available": False, "state": "unavailable", "scanning": False,
-                              "networks": [], "addresses": [], "interface": ""}
+                              "networks": [], "addresses": [], "interface": "",
+                              "message": str(error) if isinstance(error, DeviceError) else "Wi-Fi driver is unavailable. See wpa_supplicant.log."}
                 with self.lock:
                     self.status = {**status, "updated_boottime_ms": stamp}
                     self.revision += 1

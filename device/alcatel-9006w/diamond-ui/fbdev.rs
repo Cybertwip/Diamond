@@ -207,7 +207,21 @@ impl Layout {
     }
 
     pub fn copy_rgb(&self, target: &mut [u8], source: &[u8], rotation: Rotation) -> io::Result<()> {
-        let (width, height) = rotation.logical_size(self.width, self.height);
+        let (width,height)=rotation.logical_size(self.width,self.height);
+        self.copy_rgb_region(target,source,rotation,(0,0,width,height))
+    }
+
+    // Rectangle in logical display coordinates, exclusive right/bottom.
+    pub fn copy_rgb_region(&self,target:&mut[u8],source:&[u8],rotation:Rotation,
+                           (left,top,right,bottom):(usize,usize,usize,usize))->io::Result<()> {
+        let (width,height)=rotation.logical_size(self.width,self.height);
+        if left>=right||top>=bottom||right>width||bottom>height {
+            return Err(invalid("dirty rectangle exceeds logical display"));
+        }
+        let corners=[rotation.to_physical(left,top,self.width,self.height),
+                     rotation.to_physical(right-1,bottom-1,self.width,self.height)];
+        let region=(corners[0].0.min(corners[1].0),corners[0].1.min(corners[1].1),
+                    corners[0].0.max(corners[1].0)+1,corners[0].1.max(corners[1].1)+1);
         if target.len() < self.mapped_len || source.len() != width * height * 4 {
             return Err(invalid("renderer buffer length differs from validated framebuffer geometry"));
         }
@@ -215,11 +229,11 @@ impl Layout {
         if self.bytes_per_pixel==4 && self.red.length==8 && self.green.length==8 && self.blue.length==8 {
             match (self.red.offset,self.green.offset,self.blue.offset) {
                 (16,8,0)=>{
-                    self.copy_converted::<4,_>(target,source,rotation,|rgb|(rgb&0x00ff_ffff)|opaque);
+                    self.copy_converted::<4,_>(target,source,rotation,region,|rgb|(rgb&0x00ff_ffff)|opaque);
                     return Ok(());
                 },
                 (0,8,16)=>{
-                    self.copy_converted::<4,_>(target,source,rotation,|rgb|
+                    self.copy_converted::<4,_>(target,source,rotation,region,|rgb|
                         ((rgb&0xff)<<16)|(rgb&0xff00)|((rgb>>16)&0xff)|opaque);
                     return Ok(());
                 },_=>{},
@@ -232,24 +246,25 @@ impl Layout {
         let blue:[u32;256]=std::array::from_fn(|n|self.pack(n as u32));
         let pack=|rgb:u32|red[((rgb>>16)&255) as usize]|green[((rgb>>8)&255) as usize]|blue[(rgb&255) as usize];
         match self.bytes_per_pixel {
-            2=>self.copy_converted::<2,_>(target,source,rotation,pack),
-            3=>self.copy_converted::<3,_>(target,source,rotation,pack),
-            4=>self.copy_converted::<4,_>(target,source,rotation,pack),
+            2=>self.copy_converted::<2,_>(target,source,rotation,region,pack),
+            3=>self.copy_converted::<3,_>(target,source,rotation,region,pack),
+            4=>self.copy_converted::<4,_>(target,source,rotation,region,pack),
             _=>return Err(invalid("unsupported validated pixel size")),
         }
         Ok(())
     }
 
-    fn copy_converted<const N:usize,F:Fn(u32)->u32>(&self,target:&mut[u8],source:&[u8],rotation:Rotation,pack:F) {
+    fn copy_converted<const N:usize,F:Fn(u32)->u32>(&self,target:&mut[u8],source:&[u8],rotation:Rotation,
+        (left,top,right,bottom):(usize,usize,usize,usize),pack:F) {
         let (width,_)=rotation.logical_size(self.width,self.height);
         // Write contiguous physical rows, in small tiles. The old 90/270 path
         // jumped one framebuffer stride per pixel into write-combined memory.
         // A tiled transpose also bounds the working set of the source columns.
         const TILE:usize=32;
-        for by in (0..self.height).step_by(TILE) {
-            for bx in (0..self.width).step_by(TILE) {
-                let count=TILE.min(self.width-bx);
-                for py in by..(by+TILE).min(self.height) {
+        for by in (top..bottom).step_by(TILE) {
+            for bx in (left..right).step_by(TILE) {
+                let count=TILE.min(right-bx);
+                for py in by..(by+TILE).min(bottom) {
                     let (start,step)=match rotation {
                         Rotation::R0=>((py*width+bx)*4,4isize),
                         Rotation::R180=>(((self.height-1-py)*width+self.width-1-bx)*4,-4),
@@ -347,6 +362,21 @@ impl Framebuffer {
         Ok(())
     }
 
+    pub fn invalidate(&mut self){self.previous_rotation=None;}
+
+    pub fn present_region(&mut self,pixels:&[u8],region:(usize,usize,usize,usize))->io::Result<()> {
+        // A first frame, orientation change or GPU fallback must replace every
+        // visible pixel; only subsequent spinner frames use the dirty bounds.
+        if self.previous_rotation!=Some(self.rotation)||self.previous.len()!=pixels.len(){return self.present(pixels);}
+        let target=unsafe{std::slice::from_raw_parts_mut(self.mapped.as_ptr(),self.layout.mapped_len)};
+        self.layout.copy_rgb_region(target,pixels,self.rotation,region)?;
+        fence(Ordering::SeqCst);
+        if unsafe{ioctl(self.file.as_raw_fd(),FBIOPAN_DISPLAY,&mut self.var)}<0{return Err(io::Error::last_os_error());}
+        let width=self.dimensions().0;let(left,top,right,bottom)=region;
+        for y in top..bottom{let a=(y*width+left)*4;let b=(y*width+right)*4;self.previous[a..b].copy_from_slice(&pixels[a..b]);}
+        Ok(())
+    }
+
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
         // Static X11 pages may be sampled more often than they change. Do not
         // transpose/write/commit an identical frame to the display again.
@@ -399,6 +429,19 @@ mod tests {
                 }}
                 layout.copy_rgb(&mut actual,&source,rotation).unwrap();
                 assert_eq!(actual,expected,"{bpp}bpp {rotation:?}: tiled conversion changed colors, padding or offsets");
+                let region=(17,9,w-11,h-13);
+                let mut partial=vec![0xa5;fix.smem_len as usize];
+                let mut partial_expected=partial.clone();
+                for y in region.1..region.3 {for x in region.0..region.2 {
+                    let (px,py)=rotation.to_physical(x,y,layout.width,layout.height);
+                    let dest=(py+layout.yoffset)*layout.stride+(px+layout.xoffset)*layout.bytes_per_pixel;
+                    partial_expected[dest..dest+layout.bytes_per_pixel].copy_from_slice(&expected[dest..dest+layout.bytes_per_pixel]);
+                }}
+                layout.copy_rgb_region(&mut partial,&source,rotation,region).unwrap();
+                assert_eq!(partial,partial_expected,"{bpp}bpp {rotation:?}: dirty region differs from scalar reference");
+                assert!(layout.copy_rgb_region(&mut partial,&source,rotation,(0,0,w+1,h)).is_err());
+                assert_eq!(partial,partial_expected);
+
             }
         }
     }

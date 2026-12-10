@@ -89,8 +89,14 @@ impl Model {
         match icon {
             Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
             Icon::Phone => {
-                m.tube(32,0x32ac86,2.7,|t| {let (s,c)=(PI*t).sin_cos();[-8.*s,10.*c,0.]});
-                for y in [-10.,10.] {m.shell([1.,y,0.],[4.8,3.4,3.3],0x73e2bc,0.7);}
+                // Recognizable sculpted telephone receiver, not a flat icon.
+                let rotate=|x:f32,y:f32|{let (s,c)=(-0.58f32).sin_cos();[x*c-y*s,x*s+y*c,0.]};
+                m.tube(32,0x32ac86,2.7,|t| {let (s,c)=(PI*t).sin_cos();rotate(-8.*s,10.*c)});
+                for y in [-10.,10.] {
+                    let p=rotate(1.,y);
+                    m.shell(p,[4.8,3.4,3.3],0x73e2bc,0.7);
+                    m.shell([p[0],p[1],2.9],[2.9,2.1,0.85],0x195b49,0.8);
+                }
             }
             Icon::Games => {
                 m.shell([0.,-1.,0.],[14.,7.2,4.5],0x259c91,0.78);
@@ -302,7 +308,7 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
     let (x,y,w,h)=bounds;
     let tint=match kind {
         Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xeb629c, Icon::Browser => 0x47aafa,
-        Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, _ => 0xbac0c5,
+        Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, Icon::Phone => 0x73e2bc, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }
     let cx=x+w/2;
@@ -347,7 +353,7 @@ mod tests {
         assert_ne!(lit,screen.pixels);
         assert_eq!(offset(COUNT-1,0.),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32),1.);
-        for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings,Icon::Alice] {
+        for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings,Icon::Alice,Icon::Phone] {
             let model=Model::new(icon);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);
