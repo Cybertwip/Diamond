@@ -184,11 +184,13 @@ def capture_hardware(entries: list[dict]) -> dict:
                         "accelerometer_mount_matrix": [1, 0, 0, 0, -1, 0, 0, 0, -1],
                         "evidence": "captured DT plus vendor mpu6050_accel_axis_remap_tab P6",
                         "physical_axes_verified": False,
-                        "alternative": {"compatible": "kionix,kxtj9", "i2c_address": 0x0e,
+                        "alternative": {"compatible": "kionix,kxtj21009", "stock_compatible": "kionix,kxtj9",
+                                        "i2c_address": 0x0e,
                                         "interrupt_gpio": 115, "supplies": ["8916_l17", "8916_l6"],
                                         "accelerometer_mount_matrix": [0, 1, 0, 1, 0, 0, 0, 0, -1],
-                                        "evidence": "captured stock Kionix axis-map/negate properties",
-                                        "supported_who_am_i": [5, 7, 8]},
+                                        "evidence": "captured stock Kionix wiring/matrix; live WHO_AM_I 0x09 matches KXTJ2-1009 specification rev. 9 p. 21",
+                                        "supported_who_am_i": [9],
+                                        "physical_axes_verified": False},
                         "policy": "Use one successfully bound IIO sensor; permit only opposite landscape sides."},
         "wifi": {"firmware": "wcnss.mdt", "pas_id": 6, "five_wire_gpios": pins[1::3],
                  "supplies": supplies, "nv_firmware": "wlan/prima/WCNSS_qcom_wlan_nv.bin",
@@ -282,7 +284,7 @@ def validate_hardware_dtb(dtb: bytes, parse_fdt) -> dict:
     if (cells(imu.get("reg", b"")) != [0x68] or cells(imu.get("interrupts", b"")) != [115, 2]
             or imu.get("mount-matrix") != b"1\0" + b"0\0" * 3 + b"-1\0" + b"0\0" * 3 + b"-1\0"):
         raise ValueError("compiled IMU wiring/mounting matrix differs from captured board")
-    kionix_path, kionix = unique("kionix,kxtj9")
+    kionix_path, kionix = unique("kionix,kxtj21009")
     matrix = b"\0".join(str(v).encode() for v in [0, 1, 0, 1, 0, 0, 0, 0, -1]) + b"\0"
     if (cells(kionix.get("reg", b"")) != [0x0e] or cells(kionix.get("interrupts", b"")) != [115, 2]
             or kionix.get("mount-matrix") != matrix or kionix_path.rsplit("/", 1)[0] != imu_path.rsplit("/", 1)[0]):

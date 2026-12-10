@@ -8,7 +8,7 @@ const MPU_MATRIX:[f32;9]=[1.,0.,0.,0.,-1.,0.,0.,0.,-1.];
 const KIONIX_MATRIX:[f32;9]=[0.,1.,0.,1.,0.,0.,0.,0.,-1.];
 
 fn sensor_matrix(name:&str)->Option<[f32;9]> {
-    match name {"mpu6050"=>Some(MPU_MATRIX),"kxtj9"=>Some(KIONIX_MATRIX),_=>None}
+    match name {"mpu6050"=>Some(MPU_MATRIX),"kxtj21009"|"kxtj9"=>Some(KIONIX_MATRIX),_=>None}
 }
 
 fn text(path:&Path)->io::Result<String> {
@@ -90,6 +90,7 @@ mod tests {
     }
     #[test]
     fn kionix_stock_axis_swap_produces_the_same_logical_landscapes() {
+        assert_eq!(sensor_matrix("kxtj21009"),Some(KIONIX_MATRIX));
         assert_eq!(sensor_matrix("kxtj9"),Some(KIONIX_MATRIX));
         assert_eq!(gravity_side([0.,9.81,0.],1.,KIONIX_MATRIX),Some(Rotation::R90));
         assert_eq!(gravity_side([0.,-9.81,0.],1.,KIONIX_MATRIX),Some(Rotation::R270));
@@ -101,12 +102,19 @@ mod tests {
     fn bound_kionix_reads_its_own_matrix_and_rejects_ambiguous_devices() {
         let root=std::env::temp_dir().join(format!("diamond-orientation-{}",std::process::id()));
         let path=root.join("iio:device0");fs::create_dir_all(&path).unwrap();
-        for (key,value) in [("name","kxtj9"),("in_accel_mount_matrix","0,1,0;1,0,0;0,0,-1"),
+        for (key,value) in [("name","kxtj21009"),("in_accel_mount_matrix","0,1,0;1,0,0;0,0,-1"),
                             ("in_accel_scale","0.009582"),("in_accel_x_raw","0"),
                             ("in_accel_y_raw","1024"),("in_accel_z_raw","0")] {
             fs::write(path.join(key),value).unwrap();
         }
         assert_eq!(read(&root).0,Some(Rotation::R90));
+        fs::write(path.join("in_accel_y_raw"),"-1024").unwrap();
+        assert_eq!(read(&root).0,Some(Rotation::R270));
+        fs::write(path.join("in_accel_y_raw"),"0").unwrap();
+        fs::write(path.join("in_accel_x_raw"),"1024").unwrap();
+        assert_eq!(read(&root).0,None);
+        fs::write(path.join("in_accel_x_raw"),"0").unwrap();
+        fs::write(path.join("in_accel_y_raw"),"1024").unwrap();
         fs::write(path.join("in_accel_mount_matrix"),"1,0,0;0,-1,0;0,0,-1").unwrap();
         assert!(read(&root).1.contains("mount matrix"));
         fs::write(path.join("in_accel_mount_matrix"),"0,1,0;1,0,0;0,0,-1").unwrap();

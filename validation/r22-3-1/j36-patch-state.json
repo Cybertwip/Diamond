@@ -1,0 +1,165 @@
+{
+  "schema": "diamond.j36.patch-state-validation.v1",
+  "revision": "r22.3.1",
+  "status": "passed",
+  "created_utc": "2026-12-10T01:28:24.197474+00:00",
+  "hardware_tested": false,
+  "firmware_images_included": false,
+  "scope": "Worker patch-state recognition only; watchdog patch bytes and runtime behavior unchanged",
+  "root_cause": "Patch 0012 changes the context introduced by patch 0007; the completed stack fails a standalone reverse check of 0007.",
+  "source_sha256": {
+    "device/j36-ultra/build-in-vm.sh": "7d368f8d68e6478f5cb1927966ad3fb8d5889978505f2396cdbc32e9c9a4dfd9",
+    "device/j36-ultra/kernel_patch_state.py": "d9d8aa8ca2696ad93068a09bd96fef53a4fe4afbd516044219b2d4e22beeca7c",
+    "tests/test_j36_patch_state.py": "3373e257762600930be1cb5dca6f6df7869e049fb1dee237c3e2bcd24ad7ae3d",
+    "tests/test_j36_worker_guards.py": "c0966757b95efec461e1ca23af940db4ecd14c957be9561ff94ab714626e4528",
+    "J36_PATCH_STACK_R22_3_1.md": "9243a31be4f9ff857a49143a57229ddc2b1c2bc815ff438fe70a294b6b1a0658"
+  },
+  "sources_unchanged_during_validation": true,
+  "kernel_source": {
+    "path": "/workspace/scratch/9523c5e9ee24/validation/r22-boot-keys/kernel-source",
+    "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "version": [
+      "# SPDX-License-Identifier: GPL-2.0",
+      "VERSION = 6",
+      "PATCHLEVEL = 12",
+      "SUBLEVEL = 121",
+      "EXTRAVERSION =",
+      "NAME = Baby Opossum Posse"
+    ]
+  },
+  "ordered_patch_sources": [
+    {
+      "path": "device/j36-ultra/linux/0001-mtk-sd-mt6592.patch",
+      "sha256": "ed6a6360ad6f82788589f94f5145fbe14fc530976260905007acd66431b9e528"
+    },
+    {
+      "path": "device/j36-ultra/linux/0002-drm-mediatek-mt6592.patch",
+      "sha256": "7bebf8558a984184e2501310bde365b9384a0d524a60dfe12fd841cce093143b"
+    },
+    {
+      "path": "device/j36-ultra/linux/0003-musb-mediatek-mt6592.patch",
+      "sha256": "fb56eab71cb06b22634cd8b71e41acbc6f0d93dc913262dae51a51c9a78c1dcd"
+    },
+    {
+      "path": "device/j36-ultra/linux/0004-usb-phy-generic-no-node-no-vbus.patch",
+      "sha256": "bf0c644a554bf835c9888ca55b1231e0682f8b2a51bf328e84622810135640b4"
+    },
+    {
+      "path": "device/j36-ultra/linux/0005-arm-mediatek-mt6592-smp.patch",
+      "sha256": "4b529cda7c6f7032b6db5693e8a2151a7afbe0738ed52f5ee139d1d8524c6e46"
+    },
+    {
+      "path": "device/j36-ultra/linux/0011-mt6592-cross-cluster-tlb.patch",
+      "sha256": "82ed8ee36df781ebabb69224bdbbab57600aeed8ee82123bd3af2ac746a94ac9"
+    },
+    {
+      "path": "device/j36-ultra/linux/0006-musb-mt6592-charger-detection.patch",
+      "sha256": "f93ede7069c303ca2c596828ad717026fc7da441214c86975a5952b9bbcf0264"
+    },
+    {
+      "path": "device/j36-ultra/linux/0007-watchdog-mt6592-preloader-handshake.patch",
+      "sha256": "3d1eb0ab9c800c6a787376380004eba9582e9d52954b861dd29c52cb6b6a0252"
+    },
+    {
+      "path": "device/j36-ultra/linux/0012-watchdog-mt6592-brom.patch",
+      "sha256": "e9efc3c68df3dccf5cfff3ef224c6324c76868721f0b3904f8f0bce09e435e50"
+    },
+    {
+      "path": "device/j36-ultra/linux/0008-mt6592-gpt-delay.patch",
+      "sha256": "d7a66219d2c3e30a2fc77dab61bbdf22359c80a146d770b6d1fac84b7bdead92"
+    },
+    {
+      "path": "device/j36-ultra/linux/0010-xpad-virtua-gip.patch",
+      "sha256": "4210c8d100a41bfaa50f456f34619589a963ba56f415b3841a590c04c13a9a2f"
+    },
+    {
+      "path": "device/j36-ultra/linux/0009-j36-decompress-splash.patch",
+      "sha256": "2774cf1c980dc8389c2346bfc5a0287b51d48b7761f3a8b968410bcca0a675de"
+    }
+  ],
+  "results": [
+    {
+      "name": "patch-state",
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_j36_patch_state.py",
+        "-v"
+      ],
+      "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond",
+      "environment": {
+        "J36_TEST_KERNEL_SOURCE": "/workspace/scratch/9523c5e9ee24/validation/r22-boot-keys/kernel-source"
+      },
+      "exit_code": 0,
+      "tests_passed": 16,
+      "elapsed_seconds": 1.481,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/j36-patch-state-r22-3-1/patch-state.log",
+      "log_sha256": "1499097f2368e43740ccd3e9d83da55d750260d397b321bb3e8a3ac3459d0fd7"
+    },
+    {
+      "name": "worker-guards",
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_j36_worker_guards.py",
+        "-v"
+      ],
+      "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond",
+      "environment": {
+        "J36_TEST_KERNEL_SOURCE": "/workspace/scratch/9523c5e9ee24/validation/r22-boot-keys/kernel-source"
+      },
+      "exit_code": 0,
+      "tests_passed": 2,
+      "elapsed_seconds": 0.073,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/j36-patch-state-r22-3-1/worker-guards.log",
+      "log_sha256": "49028ffb02cc8e782a72f69b4608d59dfc2d88ea2d6164f782f0d9d00420744b"
+    },
+    {
+      "name": "worker-shell-syntax",
+      "command": [
+        "bash",
+        "-n",
+        "device/j36-ultra/build-in-vm.sh"
+      ],
+      "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond",
+      "environment": {
+        "J36_TEST_KERNEL_SOURCE": "/workspace/scratch/9523c5e9ee24/validation/r22-boot-keys/kernel-source"
+      },
+      "exit_code": 0,
+      "tests_passed": null,
+      "elapsed_seconds": 0.003,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/j36-patch-state-r22-3-1/worker-shell-syntax.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "safety_properties": [
+    "The original kernel checkout, index and unrelated edits remain unchanged during the dependent proof.",
+    "Only the private copy is unwound; no marker, stamp, fuzzy application or reset fallback is used.",
+    "Missing predecessor hunks and partial dependent patches are rejected.",
+    "Copied targets are bounded regular files opened without symlink traversal.",
+    "Inherited GIT_* variables and global/system Git configuration do not control scratch commands.",
+    "Original target bytes and modes are rechecked after the proof."
+  ],
+  "integration_cases": [
+    "The clean 12-patch stack applies.",
+    "A second pass over the complete 12-patch stack leaves source and index bytes unchanged.",
+    "A starting point with only 0007 completes.",
+    "Unrelated watchdog and other driver edits are preserved.",
+    "A damaged 0007 hunk with 0012 present is rejected without writes.",
+    "A partial 0012 installation is rejected without writes."
+  ],
+  "limits": [
+    "Actual patch application was tested against the exact Linux 6.12.121 commit. A complete J36 firmware build was not run for this orchestration-only change.",
+    "No physical device execution was performed."
+  ]
+}

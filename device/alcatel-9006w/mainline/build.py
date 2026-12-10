@@ -18,7 +18,7 @@ import tempfile
 from captured import generate, parse_fdt, qcdt_image, sha, validate_panel_power_dtb
 from hardware import validate_hardware_dtb
 from boot_keys import validate_boot_recovery_dtb
-from gpu import validate_gpu_dtb
+from gpu import validate_gpu_dtb, validate_gpu_config
 from touch import validate_touch_dtb
 from radio_memory import validate_radio_memory_dtb
 from splash_asset import header as splash_header
@@ -94,8 +94,11 @@ config DRM_DIAMOND_PIXI7_SPLASH
 DRIVERS = [
     ("MSM8916 CPU PLL", "CONFIG_QCOM_A53PLL", "drivers/clk/qcom/a53-pll.o"),
     ("MSM8916 display", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_drv.o"),
+    ("Adreno GPU devfreq", "CONFIG_PM_DEVFREQ", "drivers/devfreq/devfreq.o"),
+    ("Adreno GPU ondemand governor", "CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND", "drivers/devfreq/governor_simpleondemand.o"),
+    ("Adreno GPU thermal cooling", "CONFIG_DEVFREQ_THERMAL", "drivers/thermal/devfreq_cooling.o"),
     ("9006W Microsoft initial display frame", "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "drivers/gpu/drm/msm/diamond-pixi7-splash.o"),
-    ("ARM32 display IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
+    ("ARM32 display and GPU IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
     ("Framebuffer userspace character driver", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fb_chrdev.o"),
     ("Framebuffer device-node registration", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fbsysfs.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
@@ -103,7 +106,7 @@ DRIVERS = [
     ("9006W physical Volume Up", "CONFIG_KEYBOARD_GPIO", "drivers/input/keyboard/gpio_keys.o"),
     ("PM8916 physical Volume Down and initial held state", "CONFIG_INPUT_PM8941_PWRKEY", "drivers/input/misc/pm8941-pwrkey.o"),
     ("MPU6050 orientation sensor", "CONFIG_INV_MPU6050_I2C", "drivers/iio/imu/inv_mpu6050/inv_mpu_i2c.o"),
-    ("Kionix KXTJ9 orientation sensor", "CONFIG_KXCJK1013", "drivers/iio/accel/kxcjk-1013.o"),
+    ("Kionix KXTJ2-1009 orientation sensor (live chip ID 0x09)", "CONFIG_KXCJK1013", "drivers/iio/accel/kxcjk-1013.o"),
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
     ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
     ("USB PHY", "CONFIG_PHY_QCOM_USB_HS", "drivers/phy/qualcomm/phy-qcom-usb-hs.o"),
@@ -155,12 +158,14 @@ FEATURES = {
                       "note": "Thumb-2 dashboard and standard ARM helper ABI; legacy ARM time/futex syscalls required by BusyBox and the Go helper. Linked time32 handlers must not resolve to ENOSYS."},
     "display": {"symbols": ["CONFIG_DRM_MSM", "CONFIG_DRM_MSM_MDP5", "CONFIG_DRM_MSM_DSI", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "CONFIG_DRM_FBDEV_EMULATION"],
                 "note": "DRM/KMS with fbdev emulation; captured panel commands and recovered stock power/bias sequence; hardware not tested."},
+    "gpu_devfreq": {"symbols": ["CONFIG_PM_DEVFREQ", "CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND", "CONFIG_DEVFREQ_THERMAL"],
+                    "note": "Upstream Adreno devfreq and thermal cooling, using the existing MSM8916 OPPs and OXILI GDSC. Configuration and linked objects are checked; physical acceleration and sustained thermal behavior need device validation."},
     "framebuffer_device": {"symbols": list(MAINLINE_FBDEV_REQUIRED),
                            "note": "Built-in /dev/fb0 character-driver and device-node registration for the Diamond dashboard. The framebuffer console alone does not provide this userspace interface."},
     "touch": {"symbols": ["CONFIG_I2C_QUP", "CONFIG_TOUCHSCREEN_GOODIX", "CONFIG_INPUT_EVDEV"],
               "note": "Upstream GT967 driver and captured GPIO117/12/I2C5 wiring; calibration and hardware input untested."},
     "orientation": {"symbols": ["CONFIG_INV_MPU6050_I2C", "CONFIG_KXCJK1013"],
-                    "note": "Both captured I2C2 alternatives: Kionix KXTJ9 at 0x0e and MPU6050 at 0x68. The Kionix path verifies the vendor-supported chip IDs before writes and uses the stock GPIO115 polarity, L17/L6 supplies and axis mapping. Only a successfully bound sensor can drive the two landscape orientations; physical axes require a live check."},
+                    "note": "Live Kionix WHO_AM_I 0x09 identifies KXTJ2-1009 at 0x0e; the captured MPU6050 alternative at 0x68 remains supported. The Kionix path verifies the vendor-supported chip IDs before writes and uses the stock GPIO115 polarity, L17/L6 supplies and axis mapping. Only a successfully bound sensor can drive the two landscape orientations; physical axes require a live check."},
     "storage": {"symbols": ["CONFIG_MMC_SDHCI_MSM", "CONFIG_MMC_BLOCK", "CONFIG_EXT4_FS"],
                 "note": "Upstream SDHCI with captured/reference-design PM8916 supplies; does not alter partition layout."},
     "media_audio": {"symbols": ["CONFIG_SND_SOC_APQ8016_SBC", "CONFIG_SND_SOC_QDSP6", "CONFIG_QCOM_APR", "CONFIG_SND_SOC_MSM8916_WCD_ANALOG", "CONFIG_SND_SOC_MSM8916_WCD_DIGITAL"],
@@ -500,11 +505,16 @@ def install_kernel_patch(source: Path, filename: str, description: str, *, prefl
     if reversed_check.returncode:
         check = subprocess.run(command + ["--check", str(patch)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if check.returncode:
-            # Upgrade only the recognized previous EDL implementation. Both
-            # the fresh-tree and migration diffs are checked before mutation;
-            # unrelated or conflicting edits remain an explicit build error.
-            migration = HERE / "edl-v1-to-v2.patch"
-            if filename == "edl.patch":
+            # Upgrade only explicitly recognized previous implementations.
+            # A migration must produce the complete canonical patch in an
+            # isolated copy before any existing checkout is modified.
+            migration_name = {
+                "edl.patch": "edl-v1-to-v2.patch",
+                "drm-arm32-dma-domain.patch": "drm-arm32-dma-domain-r22.3-to-r22.3.1.patch",
+                "kxtj9-iio.patch": "kxtj9-iio-v1-to-v2.patch",
+            }.get(filename)
+            if migration_name is not None:
+                migration = HERE / migration_name
                 migrated = subprocess.run(command + ["--check", str(migration)],
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 if not migrated.returncode:
@@ -512,7 +522,7 @@ def install_kernel_patch(source: Path, filename: str, description: str, *, prefl
                     before = {path: (source / path).read_bytes() for path in paths}
                     # Check the complete canonical result in an isolated copy
                     # before touching an existing source checkout.
-                    with tempfile.TemporaryDirectory(prefix="edl-migration-") as tmp:
+                    with tempfile.TemporaryDirectory(prefix="diamond-patch-migration-") as tmp:
                         preview = Path(tmp)
                         for path, data in before.items():
                             destination = preview / path
@@ -524,19 +534,19 @@ def install_kernel_patch(source: Path, filename: str, description: str, *, prefl
                         verified = subprocess.run(preview_cmd + ["--reverse", "--check", str(patch)],
                                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                         if staged.returncode or verified.returncode:
-                            raise ValueError("EDL migration cannot produce canonical v2; existing source preserved")
+                            raise ValueError(description + " migration cannot produce the canonical patch; existing source preserved")
                     if preflight_only:
                         return None
                     if any((source / path).read_bytes() != data for path, data in before.items()):
-                        raise ValueError("EDL source changed during migration preflight; preserved")
+                        raise ValueError(description + " source changed during migration preflight; preserved")
                     subprocess.run(command + [str(migration)], check=True)
                     verified = subprocess.run(command + ["--reverse", "--check", str(patch)],
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     if verified.returncode:
-                        raise ValueError("EDL migration did not produce the canonical v2 patch")
+                        raise ValueError(description + " migration did not produce the canonical patch")
                     return {"path": "mainline/" + filename, "sha256": file_hash(patch),
                             "files": [{"path": path, "sha256": file_hash(source / path)} for path in paths]}
-            raise ValueError(description + " source patch does not match this moving kernel revision: " + check.stderr.decode(errors="replace"))
+            raise ValueError(description + " source patch does not match this moving kernel revision; existing source preserved: " + check.stderr.decode(errors="replace"))
         if preflight_only:
             return None
         subprocess.run(command + [str(patch)], check=True)
@@ -643,7 +653,7 @@ def compile_kernel(args):
                     ("usb-pixi7-current-budget.patch", "9006W gadget current budget notifications"),
                     ("kxtj9-iio.patch", "captured Kionix alternative accelerometer"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
-                    ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"),
+                    ("drm-arm32-dma-domain.patch", "ARM32 display and GPU IOMMU ownership"),
                     ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"),
                     ("drm-takeover-backlight.patch", "9006W backlight guard before MDP/DSI takeover"))
     for filename, description in patch_inputs:
@@ -692,6 +702,7 @@ def compile_kernel(args):
         validate_userspace_abi(actual)
         validate_framebuffer_device(actual)
         validate_mainline_runtime(actual)
+        gpu_configuration = validate_gpu_config(actual)
         atomic(fingerprint_path, (fingerprint + "\n").encode())
         stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", "zImage", "qcom/qcom-msm8916-alcatel-pixi7.dtb", "modules"])
     image = output / "arch/arm/boot/zImage"
@@ -768,6 +779,7 @@ def compile_kernel(args):
         "features": FEATURES,
         "userspace_abi": userspace_abi,
         "framebuffer_device": framebuffer_device,
+        "gpu_configuration": gpu_configuration,
         "console_policy": console_policy,
         "telephony": {"kernel_transport_compiled": True, "firmware_included_by_kernel_build": False,
                       "userspace_included_by_kernel_build": False, "calls_sms_data_verified": False},

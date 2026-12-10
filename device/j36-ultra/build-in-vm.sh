@@ -189,13 +189,14 @@ fi
 # Applied idempotently rather than from a stamp file, because this checkout
 # persists across runs and a stamp can outlive the tree it describes --
 # selecting another upstream revision creates a fresh tree but could leave a stamp
-# claiming otherwise.  `apply --reverse --check' succeeds only when the change is
-# already present, so the tree is asked instead of a bookkeeping file.
+# claiming otherwise. Direct reverse checks recognize independent changes. A
+# later dependent patch can alter an earlier patch's context, so the watchdog
+# pair additionally proves the earlier state in an independent temporary copy.
 #
 # A conflict can also contain developer changes. Preserve the tree and stop;
 # refreshing a patch or selecting a new board source container is explicit.
 apply_kernel_patch() {
-    local patch="$ROOT/device/j36-ultra/linux/$1" what="$2"
+    local patch="$ROOT/device/j36-ultra/linux/$1" what="$2" dependent="${3:-}"
     [[ -f "$patch" ]] || die "missing kernel patch: $patch"
 
     if git -C "$KERNEL_SRC" apply --reverse --check "$patch" 2>/dev/null; then
@@ -204,6 +205,12 @@ apply_kernel_patch() {
     fi
 
     if ! git -C "$KERNEL_SRC" apply --check "$patch" 2>/dev/null; then
+        if [[ -n "$dependent" ]] && python3 "$ROOT/device/j36-ultra/kernel_patch_state.py" \
+            --source "$KERNEL_SRC" --patch "$patch" \
+            --patch "$ROOT/device/j36-ultra/linux/$dependent"; then
+            log "The $what patch is already applied beneath $dependent (read-only chain check)"
+            return
+        fi
         die "$1 neither applies to nor is applied in $KERNEL_SRC; existing changes were preserved. Refresh the patch against $KERNEL_BRANCH or select a new board work directory."
     fi
 
@@ -218,7 +225,7 @@ apply_kernel_patch 0005-arm-mediatek-mt6592-smp.patch "MT6592 SMP"
 apply_kernel_patch 0011-mt6592-cross-cluster-tlb.patch "MT6592 cross-cluster TLB shootdown"
 install -m 644 "$ROOT/device/j36-ultra/linux/mt6592-secondary.S" "$KERNEL_SRC/arch/arm/mach-mediatek/"
 apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection"
-apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchdog boot status"
+apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchdog boot status" 0012-watchdog-mt6592-brom.patch
 install -m 644 "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
 apply_kernel_patch 0012-watchdog-mt6592-brom.patch "J36 verified BROM restart"
 install -m 644 "$ROOT/device/j36-ultra/linux/j36_brom.h" "$KERNEL_SRC/drivers/watchdog/j36_brom.h"

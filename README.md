@@ -1,294 +1,230 @@
-# Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
+# Diamond — general guide
 
-## Current update: r22.3 — Alcatel graphics, touch, radio and display handoff
+One source tree supports **J36 Ultra (MediaTek MT6592)** and **Alcatel OneTouch
+Pixi 7 4G / 9006W (Qualcomm MSM8916)**. Both current board profiles use ARM32.
+This is the maintained guide for normal use, implementation structure and
+remaining work. License notices and imported upstream documentation are retained.
 
-The cumulative source archive is `Diamond_Dual_Board_r22_3_Source.zip`.
-It includes both boards and all earlier changes; no previous ZIP is required.
-Follow [QUICK_START_R22.md](QUICK_START_R22.md) to build locally, then flash
-from your own generated package. No built boot/apps firmware is attached.
+## Current source: r22.3.1
 
-[R22_FIXED.md](R22_FIXED.md) describes the current update and local build steps.
-The Alcatel dashboard/spinner now have a native-resolution Freedreno EGL/GBM/KMS
-path, with completed page flips and measured renderer diagnostics. The stock
-GT967 mounting transform, captured RMTFS memory size, factory Wi-Fi MAC setup,
-PolicyKit/device discovery and display handoff are included. The shared spinner
-still clears the entire display on both boards. Applications retain their
-existing Xvfb software bridge; this is not a claim that every application is
-hardware accelerated.
+`Diamond_Dual_Board_r22_3_1_Source.zip` is the complete cumulative source for
+both boards. It is an early source delivery: focused tests and the Alcatel
+dashboard ARM build passed; the combined updated kernel build and physical
+device tests are pending at packaging time. `VALIDATION_R22_3_1.json` records
+the exact scope. Earlier JSON receipts describe their respective revisions.
 
-[GRAPHICS_R22_3.md](GRAPHICS_R22_3.md),
-[device/alcatel-9006w/TOUCH_R22_3.md](device/alcatel-9006w/TOUCH_R22_3.md), and
-[device/alcatel-9006w/mainline/TAKEOVER_R22_3.md](device/alcatel-9006w/mainline/TAKEOVER_R22_3.md)
-record the implementation and physical validation limits.
-[REBOOT_ONLY_R22_3.md](REBOOT_ONLY_R22_3.md) describes standalone
-`./flash alcatel-pixi7 --reboot` and `./flash j36-ultra --reboot`.
-[VALIDATION_R22_3.json](VALIDATION_R22_3.json) records the current source checks;
-older receipts describe their respective earlier revisions.
+This update addresses the supplied logs:
 
-r22 adds the held Volume Up + Volume Down shortcut for the Alcatel 9006W EDL
-path and J36 Ultra BROM path. The gesture arms after two continuous seconds and
-requires release before one reset request. See [BOOT_KEYS_R22.md](BOOT_KEYS_R22.md)
-for startup timing, native-key identities and the limits before Linux/LK runs.
-The Alcatel SCM fallback is based on its captured stock kernel; physical mode
-entry is still a device test.
+- **J36 cached builds:** patch `0012` changes context introduced by `0007`.
+  The worker now proves their installed relationship on a temporary copy.
+  Repeated builds preserve unrelated edits and still reject damaged or
+  partially applied changes. No kernel-cache deletion is required.
+- **Alcatel missing graphics:** A306 initialization retained an ARM DMA mapping,
+  so private IOMMU attachment returned `-16` and display registration stopped
+  before `/dev/fb0`. The narrow Alcatel handoff now covers both MDP5 and A306,
+  retaining ownership checks and failure cleanup. A checked migration supports
+  existing r22.3 kernel trees and repeated builds.
+- **GPU configuration and rotation:** GPU devfreq support is required. The
+  accelerometer uses the KXTJ2-1009 binding and checks observed chip ID `0x09`
+  before configuration. Captured wiring/mounting are preserved; the dashboard
+  accepts its `kxtj21009` IIO name and keeps landscape-only rotation.
 
-Microsoft splash artwork is integrated into the normal build for both boards.
-The actual original 8 MiB Alcatel splash has now been captured and decoded;
-its 512-byte header and 600×1024 raw image match the release packer.
-The separate `./flash BOARD splash` command checks the device-specific layout,
-preserves the full original partition and verifies the new image. Alcatel uses
-a raw dedicated splash partition; J36's earliest source splash is in LK.
-A J36 LK write requires live named PMT evidence, never a guessed scatter offset.
-See [SPLASH_R22.md](SPLASH_R22.md) and [VALIDATION_R22_2.json](VALIDATION_R22_2.json).
+The remaining brief **white bar during splash/handoff is under investigation**.
+This early ZIP does not claim to resolve that symptom or establish physical
+GPU performance, touch accuracy, rotation or service readiness.
 
-The user confirmed r20 Diamond display and USB shell operation. Expanded r21
-radio/audio/power functions and r22 physical button/splash behavior remain
-hardware tests. Two-way cellular call audio is not configured and battery
-percentage is not fabricated. [ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md)
-retains those runtime details.
+## 1. Extract and retain your local inputs
 
-## One source package, one shared build pipeline
-
-Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r22_3_Source.zip` is cumulative and contains the complete source
-checkout; no earlier update ZIP or kernel source archive is needed.
-
-r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G
-(9006W/MSM8916). The r18 capture confirmed kernel boot and persistence; r19
-additionally confirms display initialization and exposes the dashboard's
-missing framebuffer interface separately from the USB connection problem.
-The logger is compiled and linked in the normal source kernel, replays buffered
-printk messages after storage is available, and writes only a validated 2 MiB
-BOOT tail. Each normal packed image has a distinct activation ID. The EDL
-evidence collector decodes this tail from its existing full BOOT read.
-
-`make alcatel-diagnostic` creates a separate recovery package around the exact
-original captured kernel and QCDT. `./flash alcatel-pixi7 diagnostic --yes --reboot`
-writes its prefix while preserving the log tail. In the recovered tablet shell,
-`mixos-status` reads saved logs and `mixos-target edl` requests the existing
-stock-kernel EDL restart. The user-tested r20 mainline handler was unavailable. r22 adds the captured
-SCM fallback; keep the stock recovery/hardware route until its physical test passes.
-The source-built normal target remains the shared upstream pipeline.
-
-Read [ALCATEL_EMMC_LOGS.md](ALCATEL_EMMC_LOGS.md) for the six stages and their
-limits. Storage must initialize and complete a flush; absent records do not
-prove Linux never ran. The J36 changes also include the checked compression/budget update documented
-in [BOOT_BUDGET.md](device/j36-ultra/BOOT_BUDGET.md).
-
-The unified tool retains indefinite waiting, `--yes`, and explicit `--reboot`
-after successful write/readback verification. The default remains manual boot.
+Extract into a new directory so retired guides are not left behind. Keep your
+old checkout for local changes and rollback. On macOS, for example:
 
 ```sh
-make kernel-refresh       # fetch the current head of the shared linux-6.12.y branch
-make j36-ultra -j16        # MediaTek MT6592 + the existing J36 runtime
-make alcatel-pixi7 -j16    # Qualcomm MSM8916 + the Alcatel Diamond runtime
+mkdir -p "$HOME/Projects/diamond-r22-3-1"
+ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_3_1_Source.zip" "$HOME/Projects/diamond-r22-3-1"
+cd "$HOME/Projects/diamond-r22-3-1/Diamond"
+export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
+export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
 ```
 
-Both targets enter `build-device.sh` and `device/common/build.py`. Linux builds
-locally; macOS uses the existing J36-style Multipass Ubuntu builder, default
-`darkos-r36`. Set `DIAMOND_VM` to select another shared VM. The pipeline shares
-kernel acquisition, host/VM orchestration, checksums and package publication.
-Board configurations, drivers, device trees and image formats remain separate.
-Make uses `ARCHITECTURE=32|64`; the shared runner uses `--architecture 32|64`.
-The default ARM32 profiles publish under `build/package/arm/BOARD/`, and ARM64
-has a separate `build/package/arm64/BOARD/` namespace. Both currently supported
-board profiles reject `64` before starting work: J36 is ARMv7-only, and the
-Alcatel ARM64 boot port has not been implemented. GNU Make does not accept a
-custom `--architecture` option directly.
-Both normal board targets build native host tools automatically. Alcatel also
-prepares or validates its matching static BusyBox. The macOS runner starts the
-installed Multipass service and selected VM when needed. It uses the native sudo prompt only for starting the system service;
-there is no separate manual startup step. See
-[automatic Multipass startup](device/common/MULTIPASS.md).
-The current head of the existing J36 `linux-6.12.y` branch is selected on the
-first fetch or explicit refresh. Each build records the resolved commit;
-no complete kernel tree is bundled in this ZIP.
+Use the actual location of your Alcatel `capture.json`, partition evidence and
+`stock-boot.img`. Preserve your existing J36 signing-key configuration
+(`J36_UPDATE_KEY`) and ARMhf sysroot (`J36_ARM_SYSROOT` overrides its location
+inside the Linux builder). Captures and private keys are not distributed.
 
-| Target | Output |
-| --- | --- |
-| `make j36-ultra` / plain `make` | `build/package/arm/j36-ultra/` |
-| `make alcatel-pixi7` / `make alcatel-9006w` | `build/package/arm/alcatel-pixi7/` |
-| automatic native `flash` tool | `build/package/tools/` |
+Keep the existing Multipass VM and board work directories; this update does
+not require a fresh kernel checkout. Linux runs the same workers locally.
+The ZIP contains sources, artwork and existing reference inputs, with no newly
+built boot/apps images or replacement firmware.
 
-The J36 release retains its LK, Mali/Lima runtime, apps filesystem and signed
-update stages. Its existing ARMhf build sysroot and matching private update key
-remain required. See [BUILD_BOTH.md](BUILD_BOTH.md) and the
-[J36 documentation](device/j36-ultra/README.md).
+## 2. Build
 
-Both boards' compact apps images are sized from their staged content. Their
-physical partition layouts are unchanged; J36's apps slot remains 1,200 MiB.
-The signed updater supports both
-legacy full-size and compact packages. Existing verifiers need the migration
-described in [APPS_PACKAGING.md](device/j36-ultra/APPS_PACKAGING.md).
-Both boards now carry actual browser/media/application payloads, with board-specific
-display and service integration. Image sizes follow the staged bytes and are
-not forced to match. Compact images omit the journal for their read-only apps
-mount and add no default growth headroom. The old small Alcatel dashboard-only
-image is not a measurement of the new complete application payload.
-Current Ladybird requires a separate ARM32 engine port; Firefox remains the
-working J36 browser. The [source audit](device/j36-ultra/LADYBIRD_COMPATIBILITY.md)
-records the blocker rather than claiming an unbuildable replacement.
-
-The Alcatel target now compiles an upstream ARM32 kernel, new board DT/QCDT,
-HX8279A DRM panel driver, upstream Goodix/storage/USB/modem transport drivers,
-and the real Diamond dashboard. The initramfs starts the UI alongside an
-independent configfs USB shell. `mixos-target edl` checks that the matching
-kernel handler is registered before requesting software EDL. The old vendor
-3.10 kernel and stock binary are not normal-target fallbacks.
-
-Keep the existing `firmware/alcatel-9006w/` capture, or select it with
-`ALCATEL_INPUT_DIR`. Both board packages now contain `boot.img`,
-`mixos-apps.img`, `firmware-version.txt`, `release.json` and `SHA256SUMS`, plus
-board-specific loader/update assets. Configs, standalone runtime executables
-and detailed build reports go under `build/reports/arm/BOARD/`.
-
-Alcatel's apps filesystem includes the compiled dashboard, target helper,
-BusyBox, isolated ARMhf application runtime and system services. Boot validates
-the complete regular-file and internal-link inventories before activating it
-read-only. The embedded dashboard and independent USB console remain available
-if the matching apps image cannot be activated. Persistent application data
-uses a marked Diamond directory on the verified existing userdata filesystem,
-with an explicitly reported RAM fallback; no filesystem is formatted.
-
-Use the unified host tool after building:
+Run either or both commands from the source root:
 
 ```sh
-./flash j36-ultra apps --yes
-./flash j36-ultra diamond --yes --reboot
+DIAMOND_JOBS=16 make j36-ultra
+DIAMOND_JOBS=16 make alcatel-pixi7
+```
+
+Plain `make` selects J36; `make alcatel-9006w` is the Alcatel alias. Normal
+builds prepare host tools and board runtime inputs. macOS starts the selected
+Multipass VM when necessary. Run as your normal user. Building never flashes.
+
+| Board | Flash package | Reports |
+|---|---|---|
+| J36 Ultra | `build/package/arm/j36-ultra/` | `build/reports/arm/j36-ultra/` |
+| Alcatel 9006W | `build/package/arm/alcatel-pixi7/` | `build/reports/arm/alcatel-pixi7/` |
+
+Each package contains matching `boot.img`, `mixos-apps.img`, `release.json` and
+`SHA256SUMS`, plus board-specific assets. The splash outputs are `splash.img`
+for Alcatel and `mixos-lk.img` for J36. Both use the shared `linux-6.12.y`
+acquisition pipeline, with the resolved commit recorded in reports.
+`make kernel-refresh` intentionally advances that selection; it is unnecessary
+for this fix. `ARCHITECTURE=32` is supported; the `64` selector rejects these
+profiles until their ARM64 boot path exists. `make tools` rebuilds host tools.
+
+## 3. Flash matching apps and boot
+
+Start a command, wait for its device-wait message, then connect the selected
+board in its working download mode. Ctrl+C cancels the wait. Run the pair for
+your board, waiting for successful verification after each command:
+
+```sh
 ./flash alcatel-pixi7 apps --yes
 ./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
-Start the command and wait for `Waiting for ...`, then connect the board in
-download mode. It waits until the device can be opened; Ctrl+C cancels the wait.
-`--yes` skips typing `FLASH`.
-Omit it for a confirmation before waiting. Run the pair for your board, using
-`--reboot` only on the last write. It requests a normal boot after verified
-success. Omit `--reboot` to power on manually. `diamond` selects `boot.img`.
-The tool handles loaders and partition geometry; errors and cancellation do not
-request a reboot. `--dry-run`
-validates local files without USB access. See [FLASHING.md](FLASHING.md).
-
-Building never flashes. The user's r20 test confirms Diamond rendering and a
-working USB shell, with Goodix input registered. r21's full application,
-network, sound, orientation and shutdown integration is built and checked
-offline; those new paths still need a tablet test. Phone control is connected
-to the modem service, but two-way call audio and calibrated battery percentage
-are not implemented. Mainline software EDL remains unavailable on the tested
-secure firmware. See the
-[board guide](device/alcatel-9006w/README.md),
-[mainline port notes](device/alcatel-9006w/mainline/README.md),
-[telephony boundary](device/alcatel-9006w/TELEPHONY.md), and
-[validation record](VALIDATION.md).
-
-## Existing J36 Ultra target
-
-MixOS is a compact Linux-based gaming operating system for the MediaTek MT6592
-J36 Ultra (ARMv7). Linux supplies the board drivers. A small, static Rust init
-process launches the Rust dashboard from BOOTIMG and mounts the internal apps runtime.
-
-## Build
-
-On macOS install Multipass. The builder reuses its default Linux VM; set
-`DIAMOND_VM` to select the same existing VM for both boards.
-On Linux, install the kernel build dependencies listed in
-`device/j36-ultra/build-in-vm.sh`. For the complete image, install Rust with
-rustup in the Linux build environment, using the minimal profile.
-
 ```sh
-make kernel       # ARMv7 Linux zImage, board DTB and kernel configuration
-make              # default: the J36 Ultra release with Mali graphics
-make j36-ultra     # kernel + LK + boot image + eMMC apps + signed USB update
-make tools        # optional explicit rebuild of the unified native flash tool
-make firmware     # compile the local MVIIFlash source
-make lk           # compile the Microsoft MVII LK port with Rust and faceted diamond splash
-LK_HEADLESS=1 make lk # optional UART-only diagnostic loader
+./flash j36-ultra apps --yes
+./flash j36-ultra diamond --yes --reboot
 ```
 
-J36 release images are published under `build/package/`:
+`diamond` selects `boot.img`. Use boot and apps from the same build. `--yes`
+skips only the typing prompt; validation and readback remain mandatory.
+`--reboot` requests normal restart after the final successful write. Omit it
+for manual boot. `--dry-run` checks local inputs without USB access.
+`./flash list alcatel-pixi7` and `./flash list j36-ultra` list matching devices.
 
-| File | Purpose |
-| --- | --- |
-| `arm/j36-ultra/boot.img` | MTK LK-compatible BOOTIMG with Standard storage mode and Rust initramfs |
-| `arm/j36-ultra/mixos-lk.img` | Source-built Microsoft MVII LK port, Rust Linux handoff and faceted diamond splash |
-| `arm/j36-ultra/mixos-apps.img` | Internal apps runtime for the stock 1,200 MiB ANDROID partition |
-| `arm/j36-ultra/release.json` | Portable board, image, loader and partition manifest |
-| `arm/j36-ultra/firmware-version.txt` | Firmware version |
-| `arm/j36-ultra/SHA256SUMS` | Checksums of the release files |
-| `arm/j36-ultra/MVIIFlash.bin` | SRAM payload used by the serial flasher |
-| `arm/j36-ultra/update.ctw` | Signed J36 pendrive update containing the boot and apps images |
-
-Published components and `SHA256SUMS` are in `build/package/arm/j36-ultra/`; detailed reports such as `apps-image.json` are in `build/reports/arm/j36-ultra/`. The Linux builder retains intermediate artifacts in its board work directory; optional host LK diagnostics are in `build/stage/j36-ultra/diagnostics/`. The normal build verifies the checksums before publishing the images. Linux initializes all detected MT6592 CPUs through its SMP entry point. LK secondary-cluster pre-powering is experimental and requires the `mixos.lk_smp=prepare` kernel argument. Startup and applications can use all online CPUs, with adaptive power management after dashboard initialization.
-
-The apps image contains networking, Lima, graphics libraries and packaged applications. A removable microSD supplies the public library. Insert an ext4 card or initialize an unsupported card on the handheld. After two confirmations, MixOS overwrites the entire card, removes every partition and creates one ext4 filesystem across the card. MixOS stores the PC-readable VIRTUA share inside ext4 for transfer to macOS and Windows.
-
-The dashboard opens to Home in both USB modes, with animated focus, page transitions and controller-navigable Games, Media, Browser, Storage and Settings icon menus (Wi-Fi is under Settings), with rotating 3D home icons, a game file browser, a compact status bar and CPU or Mali GLES2 rendering. On first use (or after losing the clock), date/time setup in UTC is required before entering the menus or launching a game. Text entry for secure Wi-Fi automatically opens a QWERTY keyboard with Shift, numbers, symbols, space and delete. Audio output supports automatic routing when Linux exposes a headphone insertion switch. The J36 input driver accepts an optional `j36,headphone-detect-pad` property on `gamepad-input`, with `j36,headphone-detect-active-low` for inverted polarity. It debounces the already configured input without driving it. The actual J36 jack wiring is pending verification; manual speaker/headphone selection remains available. Input is read from nonblocking evdev descriptors; settings, audio, power polling and media discovery run in independent workers. Add
-executable, statically linked ARMv7 Linux games to the public USB share's `games/` directory.
-Select with the D-pad, launch with A or Start, and return to the library when
-the game exits.
-
-## Internal apps installation
-
-For a first installation, flash both `arm/j36-ultra/boot.img` and `arm/j36-ultra/mixos-apps.img`. The dashboard is embedded in the boot ramdisk. For dashboard-only changes, flash just `boot.img`. The installed apps must support the same runtime layout and kernel modules. The apps image replaces the contents of the stock Android system partition. It leaves the partition table, userdata and recovery intact. To retain a copy of Android, back up its system partition before installation. Start the command, complete its confirmation and wait for `Waiting for ...`, then connect the handheld in download mode:
+Reboot without image selection or a partition write:
 
 ```sh
-./flash j36-ultra apps
+./flash alcatel-pixi7 --reboot
+./flash j36-ultra --reboot
 ```
 
-The tool validates the package and asks for confirmation before waiting. Once
-connected, it checks the live apps partition layout and handles the payload.
-An interrupted write stops; rerunning the same command compares existing ranges
-and writes the remaining differences. It leaves the device in download mode
-unless `--reboot` was requested and verification succeeds.
-The apps image fits within the unchanged stock slot; its length follows the
-staged content. The matching boot firmware loads apps from eMMC even with the card removed. An ext4 microSD supplies the public Games, Media and Downloads folders. Existing MixOS ext4 cards with a VIRTUA share image also work.
+Reboot-only still uses the supported board download transport and its
+programmer/feed prerequisites; it does not require a completed image package.
 
-Linux uses compressed RAM first, then a private swapfile on the verified userdata filesystem. It leaves 256 MiB free at allocation and caps disk swap at 3 GiB. The physical stock layout generally permits substantially less. The normal release brings both CPU clusters online after power telemetry is ready. `mixos-debug status` reports the kernel’s present and online CPU lists.
+## 4. Microsoft splash and startup keys
 
-### Flash a dashboard update
-
-With compatible apps installed, start this command and complete its confirmation.
-Wait for `Waiting for ...`, then connect the handheld in download mode:
+Install splash separately when its artwork or LK implementation changes:
 
 ```sh
-./flash j36-ultra diamond
+./flash alcatel-pixi7 splash --yes --reboot
+./flash j36-ultra splash --yes --reboot
 ```
 
-The tool selects `boot.img` and handles a resident payload automatically. Add
-`--reboot` to request normal boot after verification, or manually power it on
-after the intended writes finish. No raw offset, payload or reuse switches are
-needed.
+Run only the command for the connected board. Alcatel uses its dedicated
+splash partition; J36 updates source LK/UBOOT. The tool saves the original
+partition under `build/backups/<board>/` and requires verified live geometry.
+Keep those backups. A refused layout check needs corrected evidence, not a
+guessed offset. Normal boot/apps writes do not write splash or LK. Reflashing
+splash artwork alone cannot fix Linux GPU initialization.
 
-## USB connection to macOS or Windows
+After installing matching boot code, hold **Volume Up and Volume Down** for
+two continuous seconds during startup, then release both when prompted.
+Alcatel requests EDL from early Linux; J36 requests BROM from source LK with
+an early Linux fallback. The detector makes one request after release and
+cancels an unreleased chord. If boot fails before the detector runs, use the
+established hardware recovery method. Ordinary USB is needed for the computer
+to communicate after mode entry.
 
-MixOS keeps its native ext4 filesystem private. Fresh installations boot into Standard mode. Select PC Mode in the powered USB attachment dialog to export the public library. The Storage card reports CONNECTED when the PC configures the USB gadget. Unplugging returns the device to Standard mode. Reconnecting opens a new selection dialog. Standard mounts the public Library locally and detects drives connected through an OTG host adapter. The Library contains `games/`, `media/` and `downloads/`. See the [PC transfer instructions](device/j36-ultra/README.md#sd-library-and-pc-transfer-mode).
+## 5. Device checks
 
-Tap Power to blank the screen and pause the game. Tap Power again to resume. Hold Power for one second to open the shutdown, reboot and suspend menu. Hardware suspend-to-RAM and PC charging/enumeration require device testing.
+Use the actual enumerated Alcatel USB port on macOS:
 
-If the handheld repeatedly loses power during startup, use a charged fitted battery and disconnect OTG accessories. Essential PMIC initialization begins independently of the first dashboard frame, with a bounded initial telemetry wait. Optional GPU/Wi-Fi probes are deferred if telemetry is unavailable. Automatic PC export waits for the optional hardware stage and retries transient connection failures in the background. For further isolation, the archived `boot-novbus.img` supports microSD boot without sourcing OTG power or starting Wi-Fi or Mali. PMIC initialization precedes optional services. Red indicates charging or an unconfirmed battery state in the Dashboard, and blue requires a confirmed Full status.
+```sh
+python3 -m serial.tools.miniterm --filter direct --eol LF --dtr 1 /dev/cu.usbmodem14301 115200
+```
 
-A USB wake after shutdown or a crash opens the charging screen in LK. Restart boots directly into MixOS. A power-button start opens MixOS on battery or with DC attached. A short Power press wakes the parked display. To start from the charging screen, release Power and hold it for two seconds. A confirmed charge below 15% keeps the device charging. Charging and boot reason detection require physical validation. See the device README for BOOTIMG recovery.
+The port suffix may differ; Ctrl+] exits. In the device shell, start with:
 
-## Install on the J36 Ultra
+```sh
+cat /proc/fb
+cat /run/diagnostics/boot-phase
+cat /run/diagnostics/renderer.json
+cat /sys/bus/iio/devices/iio:device*/name
+cat /run/diagnostics/services-state.json
+cat /run/mixos-radio-status
+cat /proc/asound/cards
+```
 
-1. Run `make` or `make j36-ultra` for the accelerated release and native host flasher.
-2. Install the matching BOOTIMG and apps image on eMMC. The [board flashing guide](device/j36-ultra/README.md#flash-the-j36-ultra) covers the stock BOOTIMG slot and loader.
-3. Boot the handheld. Insert a microSD for games, media and downloads.
+Display registration should expose `msmdrmfb`; renderer diagnostics should
+report completed frames. The updated sensor name is `kxtj21009`. Missing files
+during application-image verification do not establish later service failure;
+check again when that stage completes. `mixos-status` gives the larger snapshot,
+saved kernel console and installed image identity when needed.
 
-## Pendrive updates and recovery
+For display failure, retain GPU/IOMMU/panel binding messages. For services,
+collect the specific `/run/diagnostics/<service>.log`: useful names include
+`wpa_supplicant.log`, `ModemManager.log`, `firmware.log`, `modem-start.log`,
+`app-session-bus.log` and `diamond-audio.log`. Use `/bin/busybox COMMAND` if an
+applet link is missing.
 
-After installing firmware with the matching update verifier, copy `build/package/arm/j36-ultra/update.ctw` to the root of a USB storage volume and plug it into OTG. An original/r9 verifier needs one full-size migration package built with `J36_APPS_IMAGE_MODE=legacy make j36-ultra` before it can accept compact CTW02 updates; see [the migration steps](device/j36-ultra/APPS_PACKAGING.md). On the Dashboard, press **A** to restart and install. Keep the drive attached and power stable through the second restart. The release directory also contains the matching raw `boot.img` and `mixos-apps.img`.
+Touch, taps and horizontal swipes share the landscape drawing coordinates.
+Install both updated kernel/DT and apps before testing. Release between
+calibration targets; Settings can restart calibration. Rotation accepts only
+two landscape orientations after stable readings; portrait, flat or ambiguous
+readings retain the current landscape orientation.
 
-Hold **both volume buttons during power-on** to open recovery, including when the internal apps filesystem is damaged. Use D-pad Up/Down and A to choose Pendrive Update, Restore Settings, Factory Reset Device or Restart. The two reset operations ask for confirmation separately from installation. Recovery resides in BOOTIMG. An interrupted BOOTIMG write may require the existing serial flasher.
+## 6. Implementation map and maintenance
 
-The package is a Linux ROMFS with an Ed25519-signed J36 manifest appended. Recovery pins the public key from `device/j36-ultra/resources/update-public.pem`, verifies the complete ROMFS and checks signed SHA-256 block hashes during each slot write and readback. The apps slot is verified before BOOTIMG is written. USB updates target only these two stock slots. Pairings, dashboard preferences and internal Files reside in userdata. Build signing uses `~/Library/Application Support/PowerEngine/Licensing/keys/diamond-j36-update.pem`, or the path specified by `J36_UPDATE_KEY`. Keep a private backup of that key. Only its public half belongs in the source tree.
+| Area | Source |
+|---|---|
+| Shared build, VM and kernel acquisition | `device/common/build.py` |
+| Shared dashboard and spinner | `device/j36-ultra/rust/`, `device/common/splash/` |
+| J36 worker and patch state | `device/j36-ultra/build-in-vm.sh`, `device/j36-ultra/kernel_patch_state.py` |
+| Alcatel kernel, DT and hardware validation | `device/alcatel-9006w/mainline/` |
+| Alcatel UI, touch and rotation | `device/alcatel-9006w/diamond-ui/` |
+| Alcatel renderer and startup scripts | `device/alcatel-9006w/runtime/` |
+| Alcatel diagnostics and services | `device/alcatel-9006w/target-tools/` |
+| Unified flash CLI and transports | `tools/` |
+| Provenance, inventories and test receipts | `SOURCE_REVISIONS.json`, `ARCHIVE_MANIFEST.json`, `VALIDATION*.json`, `validation/` |
 
-See [host tools](tools/README.md) for the utility source and firmware details.
-The earlier Mali build passed ARM dynamic-loader dependency checks under QEMU and was confirmed on hardware; the revised dashboard, USB recovery and power controls still require physical validation. See the device README for build
-dependencies and GPU bring-up.
+Layout and power-menu code are shared; capabilities add touch/telephony
+controls. The spinner clears the entire active display on both boards.
+Alcatel's dashboard/spinner have a native-resolution Freedreno path. Ordinary
+applications still use the existing Xvfb software bridge; application GPU
+acceleration is separate work.
 
-## Credits and licensing
+Kernel overlays must support clean, known previous and repeatedly built trees.
+Preserve unrelated edits and reject unknown conflicts. Run focused regression
+tests and the relevant cross-build. Share an early source ZIP before long
+builds so hardware testing can proceed in parallel; record its actual validation
+state. Subsequent fixes get a distinct archive name.
 
-See [LICENSES.md](LICENSES.md) and [device/j36-ultra/LICENSE](device/j36-ultra/LICENSE).
-The J36 port uses Linux, Rust, musl and vendored MVII board data, with their
-respective licenses and attribution.
+For existing J36 compact signed updates, the installed boot verifier must
+understand the compact format. Flashing a matching new boot/apps pair is the
+direct upgrade path. `J36_APPS_IMAGE_MODE=legacy` can build the legacy-size
+update when migrating an older installed verifier. Preserve the original LK
+reference used by `LK_STOCK_RECOVERY=1 make lk`; its packer verifies its digest.
+
+## 7. Remaining work
+
+| Area | Next evidence or implementation |
+|---|---|
+| Missing Alcatel graphics | Build the updated combined kernel and confirm the `-16` bind failure is gone and framebuffer/DRM registers. |
+| Remaining white bar | Isolate splash memory ownership, console/cursor writes and handoff timing; compare separately with the GPU initialization fix. |
+| GPU smoothness | Measure actual renderer selection, completed page flips, frame timing and native resolution on hardware. |
+| Touch/rotation | Verify corners, repeated taps and left/right swipes in both landscape orientations; confirm physical sensor axes. |
+| Wi-Fi | Existing source prepares a valid factory/local MAC before `wlan0` goes up; verify scan and connection after services are ready. |
+| Modem/audio | Verify stable modem after the captured RMTFS layout correction, actual registration/signal, and the unresolved ALSA CPU-DAI dependency. Two-way call audio remains unfinished. |
+| Battery | Present/charging, voltage and temperature were observed. A calibrated capacity percentage is unavailable; preserve honest unknown-capacity presentation. |
+| CPU/apps | Alcatel secondary CPUs remain a separate SCM issue. Verify session bus and application startup after services are ready; ordinary application acceleration remains separate. |
+| Boot/recovery | Physically confirm splash continuity, full-screen clearing and installed volume-key mode entry on both boards. |
+
+The Alcatel device-tree reference is
+<https://github.com/pixi7-lineage/android_device_alcatel_9006W>; exact imported
+files are recorded in `device/alcatel-9006w/SOURCE-MANIFEST.json`. Stock capture
+and source checks constrain changes but do not replace device tests.
+Retired release/how-to guides are removed. Update this guide as normal use or
+remaining work changes; retain JSON test and provenance records as evidence.

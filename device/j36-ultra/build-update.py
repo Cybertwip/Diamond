@@ -100,7 +100,7 @@ def main():
     print("Signed USB update:", dest / "update.ctw")
     print(f"Apps image: {apps // CHUNK} MiB / 1200 MiB partition capacity; {manifest_magic.decode()}")
     if manifest_magic == b"J36CTW02":
-        print("Compact update requires a v2-aware installed boot verifier; see APPS_PACKAGING.md.")
+        print("Compact update requires a v2-aware installed boot verifier; see README.md in the source root.")
 
 
 if __name__ == "__main__":

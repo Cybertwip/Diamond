@@ -1,0 +1,17 @@
+--- a/drivers/iio/accel/kxcjk-1013.c
++++ b/drivers/iio/accel/kxcjk-1013.c
+@@ -530,6 +530,14 @@
+ 		return ret;
+ 	}
+ 
++	/* KXTJ2-1009 WHO_AM_I is 0x09 (Kionix specification rev. 9, p. 21).
++	 * The 9006W reports this identity at the captured I2C address 0x0e.
++	 * Check the exact upstream binding before any configuration write.
++	 */
++	if (!strcmp(data->client->name, "kxtj21009") && ret != 0x09)
++		return dev_err_probe(&data->client->dev, -ENODEV,
++				     "Unsupported KXTJ2-1009 chip ID: 0x%x\n", ret);
++
+ 	/* The 9006W stock kxtj9 driver accepts these three register-compatible
+ 	 * Kionix variants. Reject other silicon before the first register write.
+ 	 */

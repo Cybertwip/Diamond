@@ -64,6 +64,6 @@
     "kernel_transport_profile": "msm8916-modem.config",
     "userspace_stack_included": false,
     "calls_sms_mobile_data_hardware_validated": false,
-    "guide": "../TELEPHONY.md"
+    "guide": "../../../README.md#7-remaining-work"
   }
 }

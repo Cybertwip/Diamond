@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Execute the patched upstream MSM IOMMU handoff and KMS failure cleanup.
+"""Execute the patched upstream MSM display/GPU handoff and failure cleanup.
 
 Set ALCATEL_TEST_KERNEL_SOURCE to the resolved kernel tree. Only copies of its
-two C files are patched. The actual C functions run against a host fixture of
+three C files are patched. The actual C functions run against a host fixture of
 the ARM mapping reference counts, DMA ops and IOMMU domain-ownership rules.
 These tests do not open hardware or modify the source kernel checkout.
 """
@@ -21,6 +21,9 @@ HERE = Path(__file__).resolve().parent
 PATCH = "drm-arm32-dma-domain.patch"
 DRIVER = "drivers/gpu/drm/msm/msm_iommu.c"
 KMS = "drivers/gpu/drm/msm/msm_kms.c"
+ADRENO = "drivers/gpu/drm/msm/adreno/adreno_gpu.c"
+SOURCES = (DRIVER, KMS, ADRENO)
+LEGACY_PATCH = HERE / "tests/fixtures/drm-arm32-dma-domain-r22.3.patch"
 spec = importlib.util.spec_from_file_location("diamond_drm_domain_build", HERE / "build.py")
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
@@ -37,7 +40,7 @@ def block(source: str, marker: str) -> str:
     return source[start:pos] + (";\n" if marker.startswith("struct msm_iommu {") else "\n")
 
 
-def production_header(driver: str, kms: str) -> str:
+def production_header(driver: str, kms: str, adreno: str) -> str:
     header = block(driver, "struct msm_iommu {")
     header += "#define to_msm_iommu(x) ((struct msm_iommu *)(x))\n"
     header += block(driver, "static void msm_iommu_detach(")
@@ -49,7 +52,10 @@ def production_header(driver: str, kms: str) -> str:
         end = driver.index("struct msm_mmu *msm_iommu_new(")
         header += driver[begin:end]
     header += block(driver, "struct msm_mmu *msm_iommu_new(")
+    header += block(driver, "struct msm_mmu *msm_iommu_gpu_new(")
+    header += block(driver, "struct iommu_domain_geometry *msm_iommu_get_geometry(")
     header += block(kms, "struct msm_gem_address_space *msm_kms_init_aspace(")
+    header += block(adreno, "struct msm_gem_address_space *\nadreno_iommu_create_address_space(")
     return header
 
 
@@ -63,24 +69,29 @@ class PatchedDRMDomainTests(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.root = Path(cls.temporary.name)
-        for name in (DRIVER, KMS):
+        # Use this exact checkout's upstream revision as the clean baseline.
+        # The r22.3 patch is a frozen fixture, independent of the new migration.
+        cls.original = {name: subprocess.check_output(
+            ["git", "-C", source, "show", "HEAD:" + name], text=True)
+            for name in SOURCES}
+        for name, data in cls.original.items():
             destination = cls.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes((Path(source) / name).read_bytes())
-        # The input may be the already patched build worktree. Undo only the
-        # copied files so the negative baseline always uses the original path.
-        command = ["git", "-C", str(cls.root), "apply"]
-        reverse = subprocess.run(command + ["--reverse", "--check", str(HERE / PATCH)],
-                                 capture_output=True)
-        if reverse.returncode == 0:
-            subprocess.run(command + ["--reverse", str(HERE / PATCH)], check=True)
-        cls.original = {name: (cls.root / name).read_text() for name in (DRIVER, KMS)}
+            destination.write_text(data)
+        legacy = cls.root / "legacy-source"
+        for name, data in cls.original.items():
+            destination = legacy / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(data)
+        subprocess.run(["git", "-C", str(legacy), "apply", str(LEGACY_PATCH)], check=True)
+        cls.legacy = {name: (legacy / name).read_text() for name in SOURCES}
+        cls.legacy_executable = cls.compile_fixture("r22.3", cls.legacy, arm=True)
         cls.original_executable = cls.compile_fixture("original", cls.original, arm=True)
-        before = {name: (cls.root / name).read_bytes() for name in (DRIVER, KMS)}
+        before = {name: (cls.root / name).read_bytes() for name in SOURCES}
         builder.install_kernel_patch(cls.root, PATCH, "ARM32 DRM domain handoff", preflight_only=True)
-        assert before == {name: (cls.root / name).read_bytes() for name in (DRIVER, KMS)}
+        assert before == {name: (cls.root / name).read_bytes() for name in SOURCES}
         cls.receipt = builder.install_kernel_patch(cls.root, PATCH, "ARM32 DRM domain handoff")
-        cls.patched = {name: (cls.root / name).read_text() for name in (DRIVER, KMS)}
+        cls.patched = {name: (cls.root / name).read_text() for name in SOURCES}
         cls.arm_executable = cls.compile_fixture("arm", cls.patched, arm=True)
         cls.nonarm_executable = cls.compile_fixture("nonarm", cls.patched, arm=False)
 
@@ -88,10 +99,10 @@ class PatchedDRMDomainTests(unittest.TestCase):
     def compile_fixture(cls, name, sources, *, arm):
         directory = cls.root / name
         directory.mkdir()
-        (directory / "drm-domain-production.h").write_text(production_header(sources[DRIVER], sources[KMS]))
+        (directory / "drm-domain-production.h").write_text(production_header(sources[DRIVER], sources[KMS], sources[ADRENO]))
         executable = directory / "check"
         subprocess.run([cls.compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-Wno-unused-function", "-DCONFIG_ARM_DMA_USE_IOMMU=" + str(int(arm)),
+                        "-Wno-unused-function", "-Wno-unused-parameter", "-DCONFIG_ARM_DMA_USE_IOMMU=" + str(int(arm)),
                         "-I", str(directory), str(HERE / "tests/drm_arm32_dma_domain_harness.c"),
                         "-o", str(executable)], check=True, capture_output=True, text=True)
         return executable
@@ -102,6 +113,24 @@ class PatchedDRMDomainTests(unittest.TestCase):
 
     def test_original_function_reproduces_the_busy_domain_failure(self):
         self.run_case("original-bug", self.original_executable)
+
+    def test_r22_3_mdp_fix_still_reproduces_gpu_busy_domain_failure(self):
+        self.run_case("legacy", self.legacy_executable)
+        self.run_case("gpu-original-bug", self.legacy_executable)
+
+    def test_gpu_paths_use_the_same_checked_handoff_and_failure_lifetimes(self):
+        cases = ("legacy", "no-mapping", "no-iommu", "aspace-no-iommu",
+                 "foreign-with-mapping", "foreign-without-mapping", "shared-group",
+                 "missing-group", "other-board", "other-device",
+                 "domain-allocation-failure", "object-allocation-failure",
+                 "attach-failure-retry", "repeat-bind", "aspace-allocation-failure")
+        for case in cases:
+            with self.subTest(case=case):
+                self.run_case("gpu-" + case)
+
+    def test_gpu_non_arm_behavior_is_unchanged(self):
+        self.run_case("gpu-non-arm-legacy", self.nonarm_executable)
+        self.run_case("gpu-no-mapping", self.nonarm_executable)
 
     def test_known_arm_dma_owner_releases_both_references_before_attach(self):
         self.run_case("legacy")
@@ -151,8 +180,56 @@ class PatchedDRMDomainTests(unittest.TestCase):
     def test_patch_is_idempotent_and_changes_only_owned_driver_files(self):
         again = builder.install_kernel_patch(self.root, PATCH, "ARM32 DRM domain handoff")
         self.assertEqual(again, self.receipt)
-        self.assertEqual({entry["path"] for entry in again["files"]}, {DRIVER, KMS})
-        self.assertEqual(self.patched, {name: (self.root / name).read_text() for name in (DRIVER, KMS)})
+        self.assertEqual({entry["path"] for entry in again["files"]}, set(SOURCES))
+        self.assertEqual(self.patched, {name: (self.root / name).read_text() for name in SOURCES})
+
+    def migration_tree(self, directory, sources):
+        for name, data in sources.items():
+            destination = directory / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(data)
+
+    def snapshot(self, directory):
+        return {name: (directory / name).read_text() for name in SOURCES}
+
+    def test_frozen_r22_3_cache_migrates_to_canonical_and_repeats_without_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.migration_tree(root, self.legacy)
+            before = self.snapshot(root)
+            builder.install_kernel_patch(root, PATCH, "GPU domain handoff", preflight_only=True)
+            self.assertEqual(before, self.snapshot(root))
+            receipt = builder.install_kernel_patch(root, PATCH, "GPU domain handoff")
+            self.assertEqual(self.patched, self.snapshot(root))
+            builder.install_kernel_patch(root, PATCH, "GPU domain handoff", preflight_only=True)
+            self.assertEqual(receipt, builder.install_kernel_patch(root, PATCH, "GPU domain handoff"))
+            self.assertEqual(self.patched, self.snapshot(root))
+
+    def test_conflicting_r22_3_helper_is_preserved_before_migration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.migration_tree(root, self.legacy)
+            path = root / DRIVER
+            path.write_text(path.read_text().replace(
+                "return group_dev == data ? 0 : -EBUSY;", "return 0; /* local owner policy */"))
+            before = self.snapshot(root)
+            for preflight in (True, False):
+                with self.assertRaisesRegex(ValueError, "preserved"):
+                    builder.install_kernel_patch(root, PATCH, "GPU domain handoff", preflight_only=preflight)
+                self.assertEqual(before, self.snapshot(root))
+
+    def test_unrelated_local_change_survives_checked_cache_migration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.migration_tree(root, self.legacy)
+            path = root / ADRENO
+            suffix = "\n/* unrelated local review note */\n"
+            path.write_text(path.read_text() + suffix)
+            builder.install_kernel_patch(root, PATCH, "GPU domain handoff")
+            self.assertEqual(self.patched[ADRENO] + suffix, path.read_text())
+            installed = self.snapshot(root)
+            builder.install_kernel_patch(root, PATCH, "GPU domain handoff")
+            self.assertEqual(installed, self.snapshot(root))
 
 
 if __name__ == "__main__":

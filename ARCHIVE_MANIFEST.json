@@ -2,11 +2,11 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-shared-pipeline-r22.3",
+  "revision": "diamond-shared-pipeline-r22.3.1",
   "delivery": "One complete cumulative source ZIP for both boards; optional shared-dashboard source subset; no built boot/apps images.",
-  "build_guide": "QUICK_START_R22.md",
-  "flash_guide": "FLASHING.md",
-  "alcatel_update_guide": "QUICK_START_R22.md",
+  "build_guide": "README.md",
+  "flash_guide": "README.md",
+  "alcatel_update_guide": "README.md",
   "normal_image_build_revision": "r22.3",
   "normal_package_namespace": "build/package/arm/{j36-ultra|alcatel-pixi7}",
   "normal_clean_release_files": [
@@ -53,7 +53,7 @@
   "private_signing_key_bundled": false,
   "hardware_boot_or_log_persistence_tested": false,
   "black_screen_root_cause_proven": false,
-  "note": "Hashes cover all packaged project sources, assets, vendored dependencies and existing board reference files except this manifest. Generated build outputs, boot/apps images, private captures, keys, toolchains and validation scratch are excluded. Existing reference binaries/assets remain unchanged project inputs, not newly built firmware packages.",
+  "note": "Source snapshot before the combined kernel build, including both boards. Existing reference assets are unchanged; newly generated firmware, toolchains, private captures and keys are excluded. Retired guides are consolidated into README.md; historical JSON receipts retain their original context.",
   "files": [
     {
       "path": ".gitignore",
@@ -65,66 +65,6 @@
       "path": ".gitmodules",
       "sha256": "840c343e897b7e4cfac0b4c204a233bb9bfcbf6cc048ff3aa7b1e5ad3f05c7df",
       "size_bytes": 97,
-      "mode": "0o644"
-    },
-    {
-      "path": "ALCATEL_EMMC_LOGS.md",
-      "sha256": "76a4be89da0af7cda9b44e6ce09dad99a1bf09b2a7ed5a21d8619bf941c0b026",
-      "size_bytes": 15431,
-      "mode": "0o644"
-    },
-    {
-      "path": "ALCATEL_RUNTIME_R21.md",
-      "sha256": "547a80360c9c62309b8e67dbeb1ec72fff1330c0e81547fbd2c03e71338b99d4",
-      "size_bytes": 8029,
-      "mode": "0o644"
-    },
-    {
-      "path": "ALCATEL_TRACE.md",
-      "sha256": "9c6304266a3323835ed597e75222e26d84227224dc8f6e27d30a08c8b479f2c3",
-      "size_bytes": 4798,
-      "mode": "0o644"
-    },
-    {
-      "path": "ALCATEL_UPDATE.md",
-      "sha256": "cf257b469d7063df79a8f56bfa8244b4764d7c5b8f4cbcde3d36d38fc5335f72",
-      "size_bytes": 2185,
-      "mode": "0o644"
-    },
-    {
-      "path": "BOOT_KEYS_R22.md",
-      "sha256": "a0e4a6a7ceeb418bba9731fee904ca75821e43cc5f6ce685bd8e4040f7310324",
-      "size_bytes": 4600,
-      "mode": "0o644"
-    },
-    {
-      "path": "BUILD_BOTH.md",
-      "sha256": "1937e6cf6bc5738b65f289e74ba7e671c7c6bf68a139f906048faae3f5a1dbf3",
-      "size_bytes": 18445,
-      "mode": "0o644"
-    },
-    {
-      "path": "FLASHING.md",
-      "sha256": "cf89cd31d09b72f39cec743dcfe6b142adfcc87a84fd9f79b15de69258c4c796",
-      "size_bytes": 10797,
-      "mode": "0o644"
-    },
-    {
-      "path": "FOLLOW_UP.md",
-      "sha256": "8798c9bfb5d976d69f0ada887a3e42498f9069f0b2c9cdf09f32296b7f2bc409",
-      "size_bytes": 34745,
-      "mode": "0o644"
-    },
-    {
-      "path": "FULLSCREEN_SPINNER_R22_2.md",
-      "sha256": "3842466b7678afbd0b14f9ee525e375bc2951e9fa8ea8953bef3e9223c639fb2",
-      "size_bytes": 3782,
-      "mode": "0o644"
-    },
-    {
-      "path": "GRAPHICS_R22_3.md",
-      "sha256": "3203bf917477459a30a17d4bf338471feb33213acae3c7a057b282cfab5570b5",
-      "size_bytes": 6801,
       "mode": "0o644"
     },
     {
@@ -404,15 +344,9 @@
       "mode": "0o644"
     },
     {
-      "path": "MVII/lk/stock/README.md",
-      "sha256": "48b4f024404661934a7ad8ac4709831a172e6db855ba3a513228615678e5991b",
-      "size_bytes": 965,
-      "mode": "0o644"
-    },
-    {
       "path": "MVII/lk/stock_image.py",
-      "sha256": "2996f048c6f9ad8d52325fcc57f12f4b999bc1302be52ca593c85b26ee2abc0a",
-      "size_bytes": 1170,
+      "sha256": "c79755fd4d338fc2c070564ae215e272e25bbd6299014472ea81141629c55d3e",
+      "size_bytes": 1175,
       "mode": "0o644"
     },
     {
@@ -452,81 +386,15 @@
       "mode": "0o644"
     },
     {
-      "path": "QUALCOMM_ADAPTATION.md",
-      "sha256": "c8c9f5ccd92bcdc7ef067fbf4cbf48b5576648a13a140d813b5a528dae089d79",
-      "size_bytes": 15310,
-      "mode": "0o644"
-    },
-    {
-      "path": "QUICK_START_R21.md",
-      "sha256": "37944acf41aa02c906ca976c052224f8cf79e81089b90a56ad7ecfc710415444",
-      "size_bytes": 5265,
-      "mode": "0o644"
-    },
-    {
-      "path": "QUICK_START_R22.md",
-      "sha256": "1c2c05da68091628620ee3c8f95b7d35b6f01d4e876755f9dc31ac8f0cbc6159",
-      "size_bytes": 8111,
-      "mode": "0o644"
-    },
-    {
-      "path": "R22_1_FIXED.md",
-      "sha256": "bd34f7d8389e652cad79dc4e2a8992bdc322669b16d40343b9d3cada3a170862",
-      "size_bytes": 12337,
-      "mode": "0o644"
-    },
-    {
-      "path": "R22_FIXED.md",
-      "sha256": "5c6658d7f50ae2cc7af5a67d2fa5f7f5a769101d37526f734bda47a6e4cfafa1",
-      "size_bytes": 12081,
-      "mode": "0o644"
-    },
-    {
       "path": "README.md",
-      "sha256": "6aaf8a9ac672cacaf7513c8873689083235eee5d89c3e38cbe15e2c76cf6f6dd",
-      "size_bytes": 22024,
-      "mode": "0o644"
-    },
-    {
-      "path": "REBOOT_ONLY_R22_3.md",
-      "sha256": "39910aa7085ed32bc6be3b43e47bd602546c95d44e273280c4475081528aa4f2",
-      "size_bytes": 2778,
-      "mode": "0o644"
-    },
-    {
-      "path": "RELEASE_NOTES.md",
-      "sha256": "e53d848e335dea0d8e515e93b28bcd5d6c08b523e91f53b585252e22891b0c22",
-      "size_bytes": 653,
-      "mode": "0o644"
-    },
-    {
-      "path": "SHARED_DASHBOARDS_R22_3.md",
-      "sha256": "e368322a686127b2586f6fcb1b85895ed136be2c62d233f54564969d4e6e8ad8",
-      "size_bytes": 2830,
+      "sha256": "515c843c764592e13eeecfec92f01f14d759b1fd7328b74c9387ee2a0a2b5f83",
+      "size_bytes": 11745,
       "mode": "0o644"
     },
     {
       "path": "SOURCE_REVISIONS.json",
-      "sha256": "867ec9e2f177b32db11f45b9cf0eb8dacc159c7613eed092aac5c7dc41cf931e",
-      "size_bytes": 82219,
-      "mode": "0o644"
-    },
-    {
-      "path": "SPLASH_CAPTURE_R22.md",
-      "sha256": "8a7dc3a9c764e0ab4a57844984cf21938b7e4b1e905e7d83e09e1dc4416795b5",
-      "size_bytes": 4029,
-      "mode": "0o644"
-    },
-    {
-      "path": "SPLASH_R22.md",
-      "sha256": "ccb74a908a3529cc3459e66c80dbef90855b3510d80c285e54f9d84b9c41754f",
-      "size_bytes": 7418,
-      "mode": "0o644"
-    },
-    {
-      "path": "VALIDATION.md",
-      "sha256": "3c2f09ef58b3a6fdf4c01dc5f8620b7419a80fb0e826db4ffe9efb38bd5ade42",
-      "size_bytes": 145467,
+      "sha256": "0742e7f8ae43b2ffcdfb325f09e4d32847e4418aef23e3b693fe1c1e1d626217",
+      "size_bytes": 82404,
       "mode": "0o644"
     },
     {
@@ -569,6 +437,12 @@
       "path": "VALIDATION_R22_3.json",
       "sha256": "1a7b48a7d304565affe6721910c7ee3389541a62033c2091614c1cd47f679cd8",
       "size_bytes": 35422,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_1.json",
+      "sha256": "82554bd478e55c06c8111ee98d5ad704a72f831998ba1a0ef6a6d1b979e7fd3c",
+      "size_bytes": 8466,
       "mode": "0o644"
     },
     {
@@ -1598,51 +1472,15 @@
       "mode": "0o755"
     },
     {
-      "path": "device/alcatel-9006w/BRINGUP.md",
-      "sha256": "87df9244acb69366925034a248e92194c5d6961b873f1130c6e381fe7536e166",
-      "size_bytes": 12708,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/DIAMOND_R8.md",
-      "sha256": "1d85d5c80d48c391e14f5a8d9dbff06458b8c2e4167141401b900d23966461c3",
-      "size_bytes": 11725,
-      "mode": "0o644"
-    },
-    {
       "path": "device/alcatel-9006w/LICENSE",
       "sha256": "45e7c6b6e94d16663f4267eabea1645b01ab81debb11b9a7d3cef015ad9a0e9f",
       "size_bytes": 810,
       "mode": "0o644"
     },
     {
-      "path": "device/alcatel-9006w/README.md",
-      "sha256": "f1694de3bbc51443d056325540dc4e79eb69a9c28a1b05e182d29d24f3571a4a",
-      "size_bytes": 23833,
-      "mode": "0o644"
-    },
-    {
       "path": "device/alcatel-9006w/SOURCE-MANIFEST.json",
       "sha256": "4441b3a739e91f19bbc5977d3f3bf06ead98e0465bb3f2cffaf3a30754788337",
       "size_bytes": 41554,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/TELEPHONY.md",
-      "sha256": "7f3943df8675be9b7192758528dfcabdd35bbe73deaf5de0a58feb9d793ae074",
-      "size_bytes": 5630,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/TELEPHONY_VENDOR_R8.md",
-      "sha256": "9d608be1529496b180ec5c17ec2b93cd1deca151b7953ccc1630d59ac2ac24dd",
-      "size_bytes": 9742,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/TOUCH_R22_3.md",
-      "sha256": "486645c85464409e9b1acba3ff194ab64946ac314c5386b8c82a4abd3b2ba0f9",
-      "size_bytes": 5739,
       "mode": "0o644"
     },
     {
@@ -1737,8 +1575,8 @@
     },
     {
       "path": "device/alcatel-9006w/build-diamond.py",
-      "sha256": "753b8cb1977108f9365886ce52266e4ebc9a81cd3995c166e8b4831fe3bdc903",
-      "size_bytes": 25428,
+      "sha256": "94a85b2d72773b7e166e0aee6d7bb21322f56cd297242c8bca805f728e07bf17",
+      "size_bytes": 25430,
       "mode": "0o644"
     },
     {
@@ -1749,8 +1587,8 @@
     },
     {
       "path": "device/alcatel-9006w/build.py",
-      "sha256": "4865bba481781db2bd3d9d3f2b32a5c41efe995ab29c9637a65d2bdaa65c7aa7",
-      "size_bytes": 46381,
+      "sha256": "79614b12b751a26d5f9f7af6365bef2c6f1e14b8d540ba0b118b72f0df6a0879",
+      "size_bytes": 46365,
       "mode": "0o755"
     },
     {
@@ -1776,12 +1614,6 @@
       "sha256": "6f36cfef6a09592c9e448e79b4dfc8a54b1ae0c60da0df994af5a92b77e43a69",
       "size_bytes": 3674,
       "mode": "0o755"
-    },
-    {
-      "path": "device/alcatel-9006w/diamond-ui/README.md",
-      "sha256": "deaf7016c2762fa70559b627c3cff27777878bf98a8f06e8aa0cdb2deb3e643c",
-      "size_bytes": 4655,
-      "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/app_bridge.rs",
@@ -1833,8 +1665,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/orientation.rs",
-      "sha256": "89991c9d73ec6e8ca6e923db5c2bd1fed1773a72e56f289f840f41ed8856729c",
-      "size_bytes": 7473,
+      "sha256": "623b3c60d5e973059bf26022c6a71cadd54b18b50f68e8de6c54c51c85594b54",
+      "size_bytes": 7968,
       "mode": "0o644"
     },
     {
@@ -1868,21 +1700,9 @@
       "mode": "0o644"
     },
     {
-      "path": "device/alcatel-9006w/firehose/README.md",
-      "sha256": "79be2d3c0a8caba9176d7f11e8ba03ff3782c75fb9edbba78fd044ac0a843c1b",
-      "size_bytes": 2734,
-      "mode": "0o644"
-    },
-    {
       "path": "device/alcatel-9006w/firehose/SHA256SUMS",
       "sha256": "89bc6eea1152d6408eaf2372019aa29f5eb1391484cb264bad483dbb5b5257bf",
       "size_bytes": 84,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/firehose/VALIDATION.md",
-      "sha256": "198ad1e586db93fe59bc50ed3f3f9aa67c4bd886b9ff12f4763a00000c374bff",
-      "size_bytes": 4563,
       "mode": "0o644"
     },
     {
@@ -1925,12 +1745,6 @@
       "path": "device/alcatel-9006w/install-target-helper.py",
       "sha256": "0803b8eecfeb0db9301088818c592959b87e44262eba4520d030f382af7ef106",
       "size_bytes": 17888,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/kernel/README.md",
-      "sha256": "36e46d4f31f0c532c30462d3f5959c58d7f0e6611f73a6f031d97aeb63a36aad",
-      "size_bytes": 9395,
       "mode": "0o644"
     },
     {
@@ -2007,14 +1821,8 @@
     },
     {
       "path": "device/alcatel-9006w/kernel_products.py",
-      "sha256": "1fc09e77dc523063ca5a86890220dc821189d5f4a1f6dc1682753b914d2fc49c",
-      "size_bytes": 9655,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/keys/README.md",
-      "sha256": "228d13ba1a7535f6fe1d6237782c33e96cd265c77bb001d6569237e96c30fe82",
-      "size_bytes": 917,
+      "sha256": "ffefe4b5c7642517fd718b369a26b98abe2352696be01abb9bc5ce46b558c478",
+      "size_bytes": 9744,
       "mode": "0o644"
     },
     {
@@ -2043,8 +1851,8 @@
     },
     {
       "path": "device/alcatel-9006w/linux/driver-map.json",
-      "sha256": "ba21e80bf08dfcbabafc0382b487fe67d21df2deecf226bd4c223c182aeb6689",
-      "size_bytes": 4224,
+      "sha256": "978516ce0ced75eca629857cc41fe2bf6edf569e2796baff69e2f8c369efca2d",
+      "size_bytes": 4244,
       "mode": "0o644"
     },
     {
@@ -2063,18 +1871,6 @@
       "path": "device/alcatel-9006w/linux/msm8916-modem.config",
       "sha256": "fd771f16afd9308a62838d15a49cc3eaf12fe30e9594397de2ff80462ee64abf",
       "size_bytes": 1341,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/mainline/README.md",
-      "sha256": "03470cd9005be20dfa76d506e4b1630eb343fe93154f07000b121e24683ef1d2",
-      "size_bytes": 38011,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/alcatel-9006w/mainline/TAKEOVER_R22_3.md",
-      "sha256": "9139271f858cc7bffe7bcba41e7001cc50d4c77b9d874a012166652cff6c0ed1",
-      "size_bytes": 2574,
       "mode": "0o644"
     },
     {
@@ -2109,8 +1905,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/build.py",
-      "sha256": "be49ef68cdb817ef7e6cd0cf821472ffcd57ec910d1dedb29441ec7aacb6f63b",
-      "size_bytes": 53491,
+      "sha256": "e675e48741b9a58d78fc2c746a57bf085d3da295f03fd2945bbda7f7a9bb301c",
+      "size_bytes": 54692,
       "mode": "0o644"
     },
     {
@@ -2162,15 +1958,27 @@
       "mode": "0o644"
     },
     {
+      "path": "device/alcatel-9006w/mainline/drm-arm32-dma-domain-r22.3-to-r22.3.1.patch",
+      "sha256": "38e234f98f4dc04a154ddbc73ec47e5a92dcc30f0e0045dc1dd82ce317c4636f",
+      "size_bytes": 2051,
+      "mode": "0o644"
+    },
+    {
       "path": "device/alcatel-9006w/mainline/drm-arm32-dma-domain.patch",
-      "sha256": "941286d4c9f57729db1be50340b3451894f3bc1c5f3e266e68b264b31084de52",
-      "size_bytes": 3106,
+      "sha256": "e9a7cdd49801aaf8d3884f70d644cf54dc68a36efacc18bd8c1e12e0501beaa9",
+      "size_bytes": 4267,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/mainline/drm-dma-domain-evidence.json",
       "sha256": "6f0345b88ea0ce672e051dcd4df47d9ba6a2c10953c95d79e5e5e11e19f957ec",
       "size_bytes": 12894,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/drm-gpu-iommu-r22.3.1-evidence.json",
+      "sha256": "044cbdf12f864c4c1d7178790385ac0227113c2250bcd76cfbe722c68ae53e5d",
+      "size_bytes": 10408,
       "mode": "0o644"
     },
     {
@@ -2205,20 +2013,20 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/gpu.py",
-      "sha256": "e77a3ab4e950097f31fa422a48e28fc0853266b7f8f04b7bfe9ce1ba80d97329",
-      "size_bytes": 3139,
+      "sha256": "feddb3d3379efce7644747b39a5c66effe114239e6a490d5f1993cf931e65599",
+      "size_bytes": 5487,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/mainline/hardware-evidence.json",
-      "sha256": "df1296509dde56da3de6eeb804ae93109576eddefad13efb3356ac1880f93bbc",
-      "size_bytes": 12007,
+      "sha256": "ba476565a2f0c7172fbe7e03fcf8c00a241c5bf1f45c86f0d63365bc8942a0d6",
+      "size_bytes": 12299,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/mainline/hardware.py",
-      "sha256": "80077d9767cc1faede439eaa14c4da1e2d3e5ff2c05326b7b2c078271d19be27",
-      "size_bytes": 21989,
+      "sha256": "488d89a5c7eff22f5f0f8190df133905318d3241f141001207571a45491c1168",
+      "size_bytes": 22193,
       "mode": "0o644"
     },
     {
@@ -2228,15 +2036,21 @@
       "mode": "0o644"
     },
     {
+      "path": "device/alcatel-9006w/mainline/kxtj9-iio-v1-to-v2.patch",
+      "sha256": "401827bf5e8f2f614d2e3be90d4593d7cafaa8ecb86c3b1e457925e20c230aed",
+      "size_bytes": 666,
+      "mode": "0o644"
+    },
+    {
       "path": "device/alcatel-9006w/mainline/kxtj9-iio.patch",
-      "sha256": "c3e239f1601694e945346d722f426b15592b6b03fd1bee1f7b405f18744e8ccb",
-      "size_bytes": 2360,
+      "sha256": "1185b9b1369e58468c8a19eebd56c01ce96eaaa335141fb15db76562bdf34df6",
+      "size_bytes": 2754,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/mainline/msm8916-alcatel-pixi7.dts",
-      "sha256": "021720e13dd95434e1039cc2686388718669fcd69fc10c4551316e5edcbbbfe0",
-      "size_bytes": 9839,
+      "sha256": "fd2883a4e32b60f18068c7afebf9853c98302859feccb7720a498ec07fa4091e",
+      "size_bytes": 9918,
       "mode": "0o644"
     },
     {
@@ -2259,8 +2073,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/pixi7.config",
-      "sha256": "cc392a8622d92d1b25460a8822df4268cb33a337599c36579d2349670b96a6d7",
-      "size_bytes": 7211,
+      "sha256": "f33f53378fd7eb6cdb2b26d4e99ab33c36a1e2f19faea09f6d75cd386be9d6f0",
+      "size_bytes": 7439,
       "mode": "0o644"
     },
     {
@@ -2373,8 +2187,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/test_drm_dma_domain.py",
-      "sha256": "1ee0a58230ea158a5fe861eb45dd1a3be65f09bd60c4359f41d0d67d46fcdd3a",
-      "size_bytes": 7384,
+      "sha256": "04e4dd7f796a2fc5998aa99bb55f9867356f846f8574d4dd77292dcbb43ac5ee",
+      "size_bytes": 11643,
       "mode": "0o644"
     },
     {
@@ -2385,20 +2199,32 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/test_gpu.py",
-      "sha256": "2d035b96dc1ce86835fb92ac3ea5301b029aad666e87197229c846d3ea496b50",
-      "size_bytes": 2898,
+      "sha256": "9b21401b7824197c2d5aefca303b06a3869202afbdf4f115daa00ce5dc826058",
+      "size_bytes": 5008,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/mainline/test_hardware.py",
-      "sha256": "c24f2c7305c1326892f71d2581611ba7696f6a979e54ebf347e100ac857ab2dd",
-      "size_bytes": 11411,
+      "sha256": "5ce0b958650c9114f1cd68d1eabc26cce9de5165d4ea8b483dd8c21f358eb3ea",
+      "size_bytes": 11937,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/mainline/test_initial_splash.py",
       "sha256": "f0fce50d09b473fc4bacd88716ae0239e28471193e8933d73263a4b57f4bb3f4",
       "size_bytes": 5951,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_kernel_patch_migrations.py",
+      "sha256": "20be1167d1492cb66b5861ae08aa601eb7848e7418a6c9da84cf85a39e933d8c",
+      "size_bytes": 5833,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_kionix_identity.py",
+      "sha256": "5c22ada153d1fdf4516ee0c4574880e1568bb90af4b081af595b421128d01157",
+      "size_bytes": 4442,
       "mode": "0o644"
     },
     {
@@ -2457,8 +2283,20 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/tests/drm_arm32_dma_domain_harness.c",
-      "sha256": "5a94267da2d7bef78412b4e8714004830960bc6e7b3389f1b832b6594c3e4c9f",
-      "size_bytes": 10717,
+      "sha256": "5377a1e5c643b850b27cfb0b1e1197044fd4cc756e4129a58e2d2e650e71cc1a",
+      "size_bytes": 12995,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/tests/fixtures/drm-arm32-dma-domain-r22.3.patch",
+      "sha256": "941286d4c9f57729db1be50340b3451894f3bc1c5f3e266e68b264b31084de52",
+      "size_bytes": 3106,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/tests/fixtures/kxtj9-iio-r22.3.patch",
+      "sha256": "c3e239f1601694e945346d722f426b15592b6b03fd1bee1f7b405f18744e8ccb",
+      "size_bytes": 2360,
       "mode": "0o644"
     },
     {
@@ -2696,12 +2534,6 @@
       "mode": "0o644"
     },
     {
-      "path": "device/alcatel-9006w/target-tools/README.md",
-      "sha256": "89a3e35cfe358dd62533736247a8d3aef9fb5a6ed674495701782ebd6e403f70",
-      "size_bytes": 12372,
-      "mode": "0o644"
-    },
-    {
       "path": "device/alcatel-9006w/target-tools/boot_keys.go",
       "sha256": "22a699e6d021fe3b82372852011dd9a5e66198994c4bb672ff90c1de68352829",
       "size_bytes": 5760,
@@ -2793,8 +2625,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/probe.go",
-      "sha256": "b814a66d70031debf5e4d3af8f03856cd63ae066b0dd73dc9b36e43eb8c08fc3",
-      "size_bytes": 10043,
+      "sha256": "3fd09f226f0c4c3259fc2317fbe3cc56373489f874062382c5ec9e05087c1c21",
+      "size_bytes": 10045,
       "mode": "0o644"
     },
     {
@@ -2805,8 +2637,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/reboot_linux_arm.go",
-      "sha256": "83316813e544b6b68924918296ec59db7d56ed9588925458659d23a693bda653",
-      "size_bytes": 1957,
+      "sha256": "51af4b139f1c7004ead22cb964b5d684a8539a18757b1441baa20fa618eb68d7",
+      "size_bytes": 1968,
       "mode": "0o644"
     },
     {
@@ -3045,8 +2877,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_mainline_integration.py",
-      "sha256": "416f7985162e0af92535090b2e6606f891775ceeab69d6debb20265779f6af0e",
-      "size_bytes": 20177,
+      "sha256": "6ee8dbfe77192c29636eb5e149654da41c5711b5a6e550c85d6cb9052c9fd262",
+      "size_bytes": 21161,
       "mode": "0o644"
     },
     {
@@ -4532,12 +4364,6 @@
       "mode": "0o644"
     },
     {
-      "path": "device/common/MULTIPASS.md",
-      "sha256": "8ce970ed176d5e2f270902def85112586603dcc366b976bae3d12fdc67422b3d",
-      "size_bytes": 3335,
-      "mode": "0o644"
-    },
-    {
       "path": "device/common/build.py",
       "sha256": "11e2dda0ae47740623d5ca8709c3b52489a9431303bbdc6d4bce0d3d4c814bf4",
       "size_bytes": 41974,
@@ -4634,24 +4460,6 @@
       "mode": "0o644"
     },
     {
-      "path": "device/j36-ultra/APPS_PACKAGING.md",
-      "sha256": "44f8d87c2568c3afbbff677e97190897b14ce1c6dfcf151e695aabb8692c7b5a",
-      "size_bytes": 7939,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/j36-ultra/BOOT_BUDGET.md",
-      "sha256": "9c0365149cfa2bbbffb84207d03e4ef4f0f6262cbe62170f56f778aec33b8d59",
-      "size_bytes": 2076,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/j36-ultra/LADYBIRD_COMPATIBILITY.md",
-      "sha256": "2276299d9dc2fb5ad8ad90e14fa14eca5175f2f94024acdfb13b81a154f3e3e9",
-      "size_bytes": 4623,
-      "mode": "0o644"
-    },
-    {
       "path": "device/j36-ultra/LICENSE",
       "sha256": "e00ebb77495f6675637ff43c8c9e36a8ece73cf7bd06d7442eefbc5bfe30205d",
       "size_bytes": 8290,
@@ -4667,12 +4475,6 @@
       "path": "device/j36-ultra/LICENSE.MPL-2.0",
       "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
       "size_bytes": 16726,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/j36-ultra/README.md",
-      "sha256": "6d890754e294b31d3cf02c44bba903ab4771e2a2d4c61101344e165f78cba656",
-      "size_bytes": 36779,
       "mode": "0o644"
     },
     {
@@ -4809,8 +4611,8 @@
     },
     {
       "path": "device/j36-ultra/build-in-vm.sh",
-      "sha256": "1978e8ecf22b55d92b04a8536f6aef2dbd4821ec240829809e77ab3e2d1aff29",
-      "size_bytes": 91474,
+      "sha256": "7d368f8d68e6478f5cb1927966ad3fb8d5889978505f2396cdbc32e9c9a4dfd9",
+      "size_bytes": 91947,
       "mode": "0o755"
     },
     {
@@ -4827,8 +4629,8 @@
     },
     {
       "path": "device/j36-ultra/build-update.py",
-      "sha256": "26bf7524c1fe9f9ce77f1ebdc75d75d55707fae433e95ab50d2d2d90dcc29f2f",
-      "size_bytes": 4888,
+      "sha256": "cbd5c7d0bc25df9d888495bf44be125369c83ffd8d69d9d5817dd268f2a2cb01",
+      "size_bytes": 4899,
       "mode": "0o644"
     },
     {
@@ -4859,12 +4661,6 @@
       "path": "device/j36-ultra/examples/usb-debug/message.txt",
       "sha256": "742a35b517dd704eb39a540992e4e098c9e3a190020c160bff6728092fed2ea0",
       "size_bytes": 29,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/j36-ultra/firmware/README.md",
-      "sha256": "930f5dde6d43f1ef91b015f6a21434914cd2f7c61ac3344a52a131cc2afe917a",
-      "size_bytes": 2596,
       "mode": "0o644"
     },
     {
@@ -4914,6 +4710,12 @@
       "sha256": "332b8738d74a2bd8ef20dc0d96376de033c9961d3a0f86501a6d161e892dc9b7",
       "size_bytes": 84586,
       "mode": "0o755"
+    },
+    {
+      "path": "device/j36-ultra/kernel_patch_state.py",
+      "sha256": "d9d8aa8ca2696ad93068a09bd96fef53a4fe4afbd516044219b2d4e22beeca7c",
+      "size_bytes": 9125,
+      "mode": "0o644"
     },
     {
       "path": "device/j36-ultra/linux/0001-mtk-sd-mt6592.patch",
@@ -4991,12 +4793,6 @@
       "path": "device/j36-ultra/linux/Makefile",
       "sha256": "bf1e828a1aaef568af63638d42b7526c35a4768202190f2e481f2989b97152df",
       "size_bytes": 369,
-      "mode": "0o644"
-    },
-    {
-      "path": "device/j36-ultra/linux/README.md",
-      "sha256": "115246be13633b26c2ba39484f5fb57ab088350f825b72b28005e9aad93df88d",
-      "size_bytes": 2349,
       "mode": "0o644"
     },
     {
@@ -7076,6 +6872,12 @@
       "mode": "0o644"
     },
     {
+      "path": "tests/test_j36_patch_state.py",
+      "sha256": "3373e257762600930be1cb5dca6f6df7869e049fb1dee237c3e2bcd24ad7ae3d",
+      "size_bytes": 13033,
+      "mode": "0o644"
+    },
+    {
       "path": "tests/test_j36_worker_guards.py",
       "sha256": "c0966757b95efec461e1ca23af940db4ecd14c957be9561ff94ab714626e4528",
       "size_bytes": 3799,
@@ -7100,22 +6902,10 @@
       "mode": "0o644"
     },
     {
-      "path": "tools/README.md",
-      "sha256": "7b66151dd1c90b0a0e9148efeb5f1668bb543ea4e3784d125f2d6cb80b4b4643",
-      "size_bytes": 5895,
-      "mode": "0o644"
-    },
-    {
       "path": "tools/boot/MVIIFlash.bin",
       "sha256": "b67d19a0d903b2931839f79753ec487a248da0467e0139145079d8c5e2459942",
       "size_bytes": 25608,
       "mode": "0o755"
-    },
-    {
-      "path": "tools/boot/README.md",
-      "sha256": "c7b146354ab7b83c81eacd7652e8085d256ebde1423a568b14719eeeffacdec5",
-      "size_bytes": 1070,
-      "mode": "0o644"
     },
     {
       "path": "tools/cmd/mvii-boot/main.go",
@@ -7496,15 +7286,9 @@
       "mode": "0o644"
     },
     {
-      "path": "tools/internal/qdl/PORTING.md",
-      "sha256": "71844fd1aa1a7db1691e4ccb79141c4160377ffc44280b1835ca679259570fb0",
-      "size_bytes": 8529,
-      "mode": "0o644"
-    },
-    {
       "path": "tools/internal/qdl/doc.go",
-      "sha256": "30238f9ce014170abb53f892699865b37cf877eb4eb9bded46039aa96b6f00e3",
-      "size_bytes": 858,
+      "sha256": "a355ee82561dde77eece0181fa5fba780579828c24ce1c9646161f60016f90bd",
+      "size_bytes": 867,
       "mode": "0o644"
     },
     {
@@ -7632,6 +7416,30 @@
       "sha256": "bcd3e1f31672f4b8139cc7bd2690f46e655d14a8eb317e5b1fdfd2982e2059c6",
       "size_bytes": 2945,
       "mode": "0o755"
+    },
+    {
+      "path": "validation/r22-3-1/gpu-iommu.json",
+      "sha256": "044cbdf12f864c4c1d7178790385ac0227113c2250bcd76cfbe722c68ae53e5d",
+      "size_bytes": 10408,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3-1/gpu-sensor.json",
+      "sha256": "0218b803438f0b82721aa379b80bd98078a5a464db7e66f0f91033cfa3f2f27a",
+      "size_bytes": 3832,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3-1/j36-patch-state.json",
+      "sha256": "f6451d67bdbe90e13ebb4e2a099470bcd9f9edd7c367cefedf717c5ec9df3c1c",
+      "size_bytes": 6796,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3-1/orientation.json",
+      "sha256": "8501885f1d80452b8b9a84d4fdf77f360866f3ded26e53f3f573340e9343116f",
+      "size_bytes": 2653,
+      "mode": "0o644"
     },
     {
       "path": "validation/r22-3/arm-dashboards.json",
@@ -8015,7 +7823,7 @@
   "r21_hardware_tested": false,
   "j36_sources_changed_from_r20": true,
   "qdl_transport_changed_from_r20": false,
-  "current_validation": "VALIDATION_R22_3.json",
+  "current_validation": "VALIDATION_R22_3_1.json",
   "historical_r21_validation": {
     "normal_revision": "r21",
     "record": "VALIDATION_R21.json",
@@ -8033,5 +7841,65 @@
     "firmware_images_delivered": false
   },
   "baseline_validation": "VALIDATION_R22_2.json",
-  "follow_up_scope": "Stock-correct landscape touch; native Adreno spinner/dashboard; confirmed display ownership and backlight takeover; exact stock RMTFS reservation; Wi-Fi factory MAC initialization; PolicyKit and bounded modem discovery; truthful battery and signal display; full-screen shared splash; standalone board reboot."
+  "follow_up_scope": [
+    "J36 repeated patch-stack recognition",
+    "Alcatel A306 ARM DMA handoff and cleanup",
+    "GPU devfreq",
+    "KXTJ2-1009 ID and dashboard recognition",
+    "Consolidated normal-use and remaining-work guide"
+  ],
+  "release_state": "early-source-before-combined-kernel-build",
+  "maintained_guide": "README.md",
+  "r22_3_1_full_kernel_build_complete_at_delivery": false,
+  "r22_3_1_hardware_tested": false,
+  "documentation_removed": [
+    "ALCATEL_EMMC_LOGS.md",
+    "ALCATEL_RUNTIME_R21.md",
+    "ALCATEL_TRACE.md",
+    "ALCATEL_UPDATE.md",
+    "BOOT_KEYS_R22.md",
+    "BUILD_BOTH.md",
+    "FLASHING.md",
+    "FOLLOW_UP.md",
+    "FULLSCREEN_SPINNER_R22_2.md",
+    "GRAPHICS_R22_3.md",
+    "J36_PATCH_STACK_R22_3_1.md",
+    "MVII/lk/stock/README.md",
+    "QUALCOMM_ADAPTATION.md",
+    "QUICK_START_R21.md",
+    "QUICK_START_R22.md",
+    "R22_1_FIXED.md",
+    "R22_3_1_BUILD_AND_DISPLAY.md",
+    "R22_FIXED.md",
+    "REBOOT_ONLY_R22_3.md",
+    "RELEASE_NOTES.md",
+    "SHARED_DASHBOARDS_R22_3.md",
+    "SPLASH_CAPTURE_R22.md",
+    "SPLASH_R22.md",
+    "VALIDATION.md",
+    "device/alcatel-9006w/BRINGUP.md",
+    "device/alcatel-9006w/DIAMOND_R8.md",
+    "device/alcatel-9006w/README.md",
+    "device/alcatel-9006w/TELEPHONY.md",
+    "device/alcatel-9006w/TELEPHONY_VENDOR_R8.md",
+    "device/alcatel-9006w/TOUCH_R22_3.md",
+    "device/alcatel-9006w/diamond-ui/README.md",
+    "device/alcatel-9006w/firehose/README.md",
+    "device/alcatel-9006w/firehose/VALIDATION.md",
+    "device/alcatel-9006w/kernel/README.md",
+    "device/alcatel-9006w/keys/README.md",
+    "device/alcatel-9006w/mainline/README.md",
+    "device/alcatel-9006w/mainline/TAKEOVER_R22_3.md",
+    "device/alcatel-9006w/target-tools/README.md",
+    "device/common/MULTIPASS.md",
+    "device/j36-ultra/APPS_PACKAGING.md",
+    "device/j36-ultra/BOOT_BUDGET.md",
+    "device/j36-ultra/LADYBIRD_COMPATIBILITY.md",
+    "device/j36-ultra/README.md",
+    "device/j36-ultra/firmware/README.md",
+    "device/j36-ultra/linux/README.md",
+    "tools/README.md",
+    "tools/boot/README.md",
+    "tools/internal/qdl/PORTING.md"
+  ]
 }

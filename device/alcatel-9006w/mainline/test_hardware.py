@@ -80,6 +80,9 @@ class CapturedHardware(unittest.TestCase):
 
     def test_kionix_candidate_and_its_stock_axis_mapping_are_preserved(self):
         report = capture_hardware(self.entries)["orientation"]["alternative"]
+        self.assertEqual(report["compatible"], "kionix,kxtj21009")
+        self.assertEqual(report["stock_compatible"], "kionix,kxtj9")
+        self.assertEqual(report["supported_who_am_i"], [9])
         self.assertEqual(report["i2c_address"], 0x0e)
         self.assertEqual(report["accelerometer_mount_matrix"], [0, 1, 0, 1, 0, 0, 0, 0, -1])
         entries = deepcopy(self.entries)
@@ -201,13 +204,20 @@ class CompiledHardware(unittest.TestCase):
     def test_wrong_kionix_supply_and_axis_mapping_are_rejected(self):
         for mutation in ("supply", "matrix"):
             nodes = deepcopy(self.nodes)
-            _, sensor = self.compatible(nodes, "kionix,kxtj9")
+            _, sensor = self.compatible(nodes, "kionix,kxtj21009")
             if mutation == "matrix":
                 sensor["mount-matrix"] = b"1\0" * 9
             else:
                 sensor["vddio-supply"] = sensor["vdd-supply"]
             with self.assertRaisesRegex(ValueError, "Kionix"):
                 self.validate(nodes)
+
+    def test_generic_kxtj9_alias_cannot_replace_the_measured_kxtj2(self):
+        nodes = deepcopy(self.nodes)
+        _, sensor = self.compatible(nodes, "kionix,kxtj21009")
+        sensor["compatible"] = b"kionix,kxtj9\0"
+        with self.assertRaisesRegex(ValueError, "kionix,kxtj21009"):
+            self.validate(nodes)
 
     def test_media_dsp_and_direct_cpu_cannot_both_own_lpass(self):
         nodes = deepcopy(self.nodes)

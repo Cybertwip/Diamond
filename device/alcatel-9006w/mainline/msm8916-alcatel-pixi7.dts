@@ -71,10 +71,11 @@
 
 	/* The captured stock tree contains both fitted sensor alternatives.
 	 * Each driver verifies the responding chip before using it. The user's
-	 * r22 log has an I2C NACK at MPU6050/0x68; do not omit Kionix/0x0e.
+	 * The live 0x0e response is WHO_AM_I=0x09: KXTJ2-1009, although the
+	 * stock DT used the older kxtj9 alias. MPU6050/0x68 returns an I2C NACK.
 	 */
 	accelerometer@e {
-		compatible = "kionix,kxtj9";
+		compatible = "kionix,kxtj21009";
 		reg = <0x0e>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <115 IRQ_TYPE_EDGE_FALLING>;

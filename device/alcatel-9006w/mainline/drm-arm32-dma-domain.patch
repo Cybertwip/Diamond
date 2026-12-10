@@ -12,7 +12,7 @@ diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
  #include "msm_drv.h"
  #include "msm_mmu.h"
  
-@@ -402,6 +406,58 @@
+@@ -402,6 +406,65 @@
  		.resume_translation = msm_iommu_resume_translation,
  };
  
@@ -30,9 +30,14 @@ diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
 +	struct iommu_group *group;
 +	int ret;
 +
-+	/* This board's MDP5 caller stops its timing engines before this handoff. */
++	/*
++	 * Only the board's MDP5 and A306 clients need this handoff. MDP5 has
++	 * stopped its timing engines; A306 gets its domain before allocating
++	 * memptrs/ringbuffers and before adreno_load_gpu() starts execution.
++	 */
 +	if (!of_machine_is_compatible("alcatel,9006w") ||
-+	    !of_device_is_compatible(dev->of_node, "qcom,mdp5"))
++	    (!of_device_is_compatible(dev->of_node, "qcom,mdp5") &&
++	     !of_device_is_compatible(dev->of_node, "qcom,adreno-306.0")))
 +		return 0;
 +
 +	mapping = to_dma_iommu_mapping(dev);
@@ -45,8 +50,10 @@ diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
 +
 +	/* The ARM detach API requires a single-device group and returns void. */
 +	group = iommu_group_get(dev);
-+	if (!group)
++	if (!group) {
++		dev_err(dev, "ARM DMA mapping has no IOMMU group; refusing handoff\n");
 +		return -ENODEV;
++	}
 +	ret = iommu_group_for_each_dev(group, dev, msm_iommu_group_is_device);
 +	iommu_group_put(group);
 +	if (ret) {
@@ -71,7 +78,7 @@ diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
  struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
  {
  	struct iommu_domain *domain;
-@@ -428,14 +484,22 @@
+@@ -428,14 +491,22 @@
  
  	atomic_set(&iommu->pagetables, 0);
  
@@ -108,4 +115,37 @@ diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
 +		mmu->funcs->detach(mmu);
  		mmu->funcs->destroy(mmu);
  	}
+ 
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -213,8 +213,10 @@
+ 		return ERR_CAST(mmu);
+ 
+ 	geometry = msm_iommu_get_geometry(mmu);
+-	if (IS_ERR(geometry))
+-		return ERR_CAST(geometry);
++	if (IS_ERR(geometry)) {
++		aspace = ERR_CAST(geometry);
++		goto fail;
++	}
+ 
+ 	/*
+ 	 * Use the aperture start or SZ_16M, whichever is greater. This will
+@@ -227,9 +229,13 @@
+ 	aspace = msm_gem_address_space_create(mmu, "gpu",
+ 		start & GENMASK_ULL(48, 0), size);
+ 
+-	if (IS_ERR(aspace) && !IS_ERR(mmu))
+-		mmu->funcs->destroy(mmu);
+-
++	if (!IS_ERR(aspace))
++		return aspace;
++
++fail:
++	/* msm_iommu_gpu_new() already attached this private domain. */
++	mmu->funcs->detach(mmu);
++	mmu->funcs->destroy(mmu);
+ 	return aspace;
+ }
  

@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed. r20 mainline Diamond display, configfs USB shell, Goodix registration, apps activation and saved logging confirmed by the user. r21 expanded runtime is compiled/assembled; physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r22.3",
+  "revision": "diamond-shared-pipeline-r22.3.1",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -2000,7 +2000,17 @@
     "voice_audio_configured": false,
     "battery_percentage_implemented": false
   },
-  "current_validation": "VALIDATION_R22_3.json",
+  "current_validation": "VALIDATION_R22_3_1.json",
   "baseline_validation": "VALIDATION_R22_2.json",
-  "follow_up_scope": "Native Alcatel Adreno presentation; stock GT967 transform; full-screen shared spinner; guarded panel takeover; exact stock RMTFS memory; factory Wi-Fi MAC; modem discovery and PolicyKit; measured battery status; standalone reboot"
+  "follow_up_scope": [
+    "J36 repeated patch-stack recognition",
+    "Alcatel A306 ARM DMA handoff and cleanup",
+    "GPU devfreq",
+    "KXTJ2-1009 ID and dashboard recognition",
+    "Consolidated normal-use and remaining-work guide"
+  ],
+  "release_state": "early-source-before-combined-kernel-build",
+  "maintained_guide": "README.md",
+  "r22_3_1_full_kernel_build_complete_at_delivery": false,
+  "r22_3_1_hardware_tested": false
 }

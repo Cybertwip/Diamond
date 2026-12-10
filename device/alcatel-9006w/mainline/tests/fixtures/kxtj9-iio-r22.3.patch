@@ -1,0 +1,70 @@
+--- a/drivers/iio/accel/kxcjk-1013.c
++++ b/drivers/iio/accel/kxcjk-1013.c
+@@ -7,6 +7,7 @@
+ #include <linux/module.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
++#include <linux/irq.h>
+ #include <linux/delay.h>
+ #include <linux/bitops.h>
+ #include <linux/slab.h>
+@@ -529,6 +530,14 @@
+ 		return ret;
+ 	}
+ 
++	/* The 9006W stock kxtj9 driver accepts these three register-compatible
++	 * Kionix variants. Reject other silicon before the first register write.
++	 */
++	if (!strcmp(data->client->name, "kxtj9") &&
++	    ret != 0x05 && ret != 0x07 && ret != 0x08)
++		return dev_err_probe(&data->client->dev, -ENODEV,
++				     "Unsupported KXTJ9 chip ID: 0x%x\n", ret);
++
+ 	dev_dbg(&data->client->dev, "KXCJK1013 Chip Id %x\n", ret);
+ 
+ 	ret = kxcjk1013_set_mode(data, STANDBY);
+@@ -1466,6 +1475,9 @@
+ 		data->orientation = pdata->orientation;
+ 	} else {
+ 		data->active_high_intr = true; /* default polarity */
++		if (client->irq > 0 &&
++		    irq_get_trigger_type(client->irq) == IRQ_TYPE_EDGE_FALLING)
++			data->active_high_intr = false;
+ 
+ 		if (!iio_read_acpi_mount_matrix(&client->dev, &data->orientation, "ROTM")) {
+ 			ret = iio_read_mount_matrix(&client->dev, &data->orientation);
+@@ -1533,7 +1545,7 @@
+ 		ret = devm_request_threaded_irq(&client->dev, client->irq,
+ 						kxcjk1013_data_rdy_trig_poll,
+ 						kxcjk1013_event_handler,
+-						IRQF_TRIGGER_RISING,
++						data->active_high_intr ? IRQF_TRIGGER_RISING : IRQF_TRIGGER_FALLING,
+ 						KXCJK1013_IRQ_NAME,
+ 						indio_dev);
+ 		if (ret)
+@@ -1714,6 +1726,7 @@
+ 	{"kxcjk1013", KXCJK1013},
+ 	{"kxcj91008", KXCJ91008},
+ 	{"kxtj21009", KXTJ21009},
++	{"kxtj9", KXTJ21009},
+ 	{"kxtf9",     KXTF9},
+ 	{"kx022-1020", KX0221020},
+ 	{"kx023-1025", KX0231025},
+@@ -1727,6 +1740,7 @@
+ 	{ .compatible = "kionix,kxcjk1013", },
+ 	{ .compatible = "kionix,kxcj91008", },
+ 	{ .compatible = "kionix,kxtj21009", },
++	{ .compatible = "kionix,kxtj9", },
+ 	{ .compatible = "kionix,kxtf9", },
+ 	{ .compatible = "kionix,kx022-1020", },
+ 	{ .compatible = "kionix,kx023-1025", },
+--- a/Documentation/devicetree/bindings/iio/accel/kionix,kxcjk1013.yaml
++++ b/Documentation/devicetree/bindings/iio/accel/kionix,kxcjk1013.yaml
+@@ -15,6 +15,7 @@
+       - kionix,kxcjk1013
+       - kionix,kxcj91008
+       - kionix,kxtj21009
++      - kionix,kxtj9
+       - kionix,kxtf9
+       - kionix,kx022-1020
+       - kionix,kx023-1025

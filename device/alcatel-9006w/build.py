@@ -195,7 +195,7 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
                          "After capture, run `make alcatel-busybox` to prepare the matching static runtime, then `make alcatel-pixi7`.\n"
                          "Use --input-dir PATH (or ALCATEL_INPUT_DIR) for another capture directory.\n"
                          "The Android device-tree snapshot alone contains no usable boot kernel. "
-                         "See device/alcatel-9006w/README.md for manual/source build inputs.")
+                         "See README.md in the source root for build inputs.")
     if args.partition_size is not None and args.partition_size <= 0:
         raise ValueError("--partition-size must be a positive measured byte capacity")
     return stock, meta, capture

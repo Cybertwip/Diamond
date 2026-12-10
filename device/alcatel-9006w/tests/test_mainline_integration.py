@@ -31,6 +31,7 @@ class MainlineIntegrationTests(unittest.TestCase):
                  "USB_CHIPIDEA_UDC", "QCOM_A53PLL", "DRM_MSM", "QCOM_Q6V5_MSS",
                  "SOUND", "SND", "SND_PROC_FS", "IIO", "INV_MPU6050_I2C", "KXCJK1013",
                  "PRINTK", "VT", "VT_CONSOLE", "DRM_DIAMOND_PIXI7_SPLASH", "ZLIB_INFLATE",
+                 "PM_DEVFREQ", "DEVFREQ_GOV_SIMPLE_ONDEMAND", "DEVFREQ_THERMAL",
                  "FB_CORE", "FB_DEVICE", "DRM_FBDEV_EMULATION")
         self.values = {"CONFIG_" + name: "y" for name in names}
         # Keep the virtual console and kernel log ring without allowing fbcon
@@ -81,6 +82,21 @@ class MainlineIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, symbol):
                     self.report()
                 self.assertFalse((self.stage / "driver-config-report.json").exists())
+
+    def test_receipt_cannot_import_the_broken_gpu_devfreq_configuration(self):
+        for symbol in ("CONFIG_PM_DEVFREQ", "CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND", "CONFIG_DEVFREQ_THERMAL"):
+            for setting in (None, "n", "m"):
+                with self.subTest(symbol=symbol, setting=setting):
+                    actual = dict(self.values)
+                    if setting is None:
+                        actual.pop(symbol)
+                    else:
+                        actual[symbol] = setting
+                    self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))
+                    self.profile.write_text(json.dumps({**self.evidence, "required": actual}))
+                    with self.assertRaisesRegex(ValueError, symbol):
+                        self.report()
+                    self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_mainline_report_cannot_describe_an_observed_stock_kernel(self):
         with self.assertRaisesRegex(ValueError, "source-built"):

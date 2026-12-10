@@ -1,0 +1,70 @@
+{
+  "schema": "diamond.alcatel.r22.3.1.orientation-validation.v1",
+  "toolchain": "rustc 1.85.1 (4eb161250 2025-03-15)",
+  "records": [
+    {
+      "name": "host-tests",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--no-default-features",
+        "--features",
+        "alcatel-9006w",
+        "--bin",
+        "dashboard",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/ui/host-target"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 8.137,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/gpu-sensor/host-tests.log",
+      "log_sha256": "1e680dc713a038f81524a95dee7bdc9fdd40962c302bed350d721531615893b0",
+      "passed_tests": 115
+    },
+    {
+      "name": "arm-build",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--no-default-features",
+        "--features",
+        "alcatel-9006w",
+        "--bin",
+        "dashboard",
+        "--release",
+        "--target",
+        "armv7-unknown-linux-musleabihf",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/alcatel-dashboard-target"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 16.446,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/gpu-sensor/arm-build.log",
+      "log_sha256": "a99ff22ba6e63c6d6fd57758d0aa996774de3cb191456af6be3df10753b4562a"
+    }
+  ],
+  "source_orientation_sha256": "623b3c60d5e973059bf26022c6a71cadd54b18b50f68e8de6c54c51c85594b54",
+  "hardware_tested": false,
+  "source_archives_include_binaries": false,
+  "binary": {
+    "path": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/alcatel-dashboard-target/armv7-unknown-linux-musleabihf/release/dashboard",
+    "bytes": 2078068,
+    "sha256": "30af615ef7bd6769ace5619e40c4f17ab4f30fb7bb6931ced75c072f15cb9f10",
+    "elf": {
+      "class": "ELF32",
+      "machine": "ARM",
+      "abi": "EABI5 hard-float",
+      "type": "EXEC",
+      "static": true
+    }
+  },
+  "receipt_note": "Both cargo commands succeeded; the initial receipt writer needed its Python module path corrected before ELF validation."
+}

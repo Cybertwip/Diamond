@@ -222,39 +222,27 @@
           0,
           -1
         ],
-        "compatible": "kionix,kxtj9",
-        "evidence": "captured stock Kionix axis-map/negate properties",
+        "compatible": "kionix,kxtj21009",
+        "evidence": "captured stock Kionix wiring/matrix; live WHO_AM_I 0x09 matches KXTJ2-1009 specification rev. 9 p. 21",
         "i2c_address": 14,
         "interrupt_gpio": 115,
+        "physical_axes_verified": false,
+        "stock_compatible": "kionix,kxtj9",
         "supplies": [
           "8916_l17",
           "8916_l6"
         ],
         "supported_who_am_i": [
-          5,
-          7,
-          8
+          9
         ]
       },
       "compatible": "invensense,mpu6050",
       "evidence": "captured DT plus vendor mpu6050_accel_axis_remap_tab P6",
       "i2c_address": 104,
       "interrupt_gpio": 115,
-      "live_evidence": "User r22 console: I2C 0-0068 probe did not find the MPU6050; Kionix 0x0e was omitted from that built device tree. No new sensor binding or physical axis validation has been observed.",
       "physical_axes_verified": false,
       "policy": "Use one successfully bound IIO sensor; permit only opposite landscape sides.",
-      "stock_placement": "Portrait Down Back Side",
-      "vendor_kxtj9_reference": {
-        "sha256": "6fb3c2a5380b0274a67690e4907c1ded36da7a34022286a4ae9de30a5b3b54ce",
-        "size": 24711,
-        "url": "https://github.com/pixi7-lineage/android_kernel_alcatel_msm8916/blob/9f357467cef16b34bae36692f20cc6d51d555a67/drivers/input/misc/kxtj9.c",
-        "used_for": [
-          "accepted WHO_AM_I values",
-          "register layout",
-          "interrupt polarity",
-          "scale and axis wiring cross-check"
-        ]
-      }
+      "stock_placement": "Portrait Down Back Side"
     },
     "poweroff": {
       "hardware_long_hold": {
@@ -311,7 +299,25 @@
     }
   },
   "charging_evidence": "charging-policy-evidence.json",
+  "gpu_power": {
+    "stock_vdd_kind": "OXILI GDSC",
+    "stock_vdd_node": "/soc/qcom,gdsc@185901c",
+    "upstream": "GCC OXILI_GDSC power domain",
+    "voltage_override": null
+  },
   "hardware_runtime_verified": false,
+  "kionix_live_identity": {
+    "bound_driver_and_physical_axes_verified": false,
+    "i2c_address": 14,
+    "inference": "The observed WHO_AM_I matches KXTJ2-1009; the stock DT alias does not identify the fitted variant accurately.",
+    "manufacturer_document": "Kionix KXTJ2-1009 specification Rev. 9, June 2015, page 21",
+    "manufacturer_document_url": "https://datasheet.octopart.com/KXTJ2-1009-Kionix-datasheet-114749827.pdf#page=21",
+    "observed_who_am_i": 9,
+    "source": "user-supplied Pasted text(8).txt",
+    "source_sha256": "284c79e77fa432c70a61167540e6119d605b73303d07a90c302dc6c10ce77cf8",
+    "upstream_binding": "kionix,kxtj21009",
+    "who_am_i_register": 15
+  },
   "nv_source": {
     "imported_android_tree_nv_used": false,
     "reason": "Imported device tree contains copied Idol3/MSM8939 artifacts; file presence is not proof of 9006W RF calibration. Loader accepts only same-device persist/modem NV."

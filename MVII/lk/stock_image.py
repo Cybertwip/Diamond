@@ -11,7 +11,7 @@ STOCK_SHA256 = "91bb0d3512ac150ddf7a816a34117f215b9444a8983135d76025ce80f93a4e06
 def main():
     source, output = map(Path, sys.argv[1:])
     if not source.is_file():
-        raise SystemExit(f"Missing original J36 LK: {source}; see MVII/lk/stock/README.md")
+        raise SystemExit(f"Missing original J36 LK: {source}; see README.md in the source root")
     image = source.read_bytes()
     if hashlib.sha256(image).hexdigest() != STOCK_SHA256:
         raise SystemExit("Original J36 LK SHA-256 mismatch")

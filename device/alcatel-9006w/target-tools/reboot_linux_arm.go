@@ -32,7 +32,7 @@ func systemShutdown(action string) error {
 // restart path handles RESTART2("edl"); mainline requires the separately
 // registered Diamond EDL handler checked by identifyEDLHandler first. No
 // physical registers or device blocks are accessed by this userspace helper.
-// See README.md for the pinned source and the limits of this evidence.
+// See the source-root README.md and the source provenance JSON for this evidence.
 // Call only for an explicit command or the verified early physical-key chord.
 // Never call from status/help, a watchdog, or an automatic retry.
 func rebootEDL() error {
