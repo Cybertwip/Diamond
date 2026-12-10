@@ -478,6 +478,7 @@ def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
                             ("crates/xcloud-app/src/main.rs", "openxcloud-handheld.patch")):
         run(["patch", "--silent", "--fuzz=0", source / filename, HERE.parent / "j36-ultra" / patch])
     run(["patch", "--silent", "--fuzz=0", "-p1", "-i", HERE / "openxcloud-device-code.patch"], cwd=source)
+    run(["patch", "--silent", "--fuzz=0", "-p1", "-i", HERE.parent / "common/openxcloud-session-lifecycle.patch"], cwd=source)
     toolchain = re.search(r'^channel\s*=\s*"([^"]+)"', (source / "rust-toolchain.toml").read_text(), re.M).group(1)
     env = rust_environment(work)
     run(["rustup", "toolchain", "install", toolchain, "--profile", "minimal", "--target", TARGET], env=env)
@@ -511,6 +512,7 @@ def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
     return binary, {"toolchain": toolchain, "target": TARGET, "cargo_lock_sha256": sha256(source / "Cargo.lock"),
                     "source_manifest_sha256": sha256(source / "Cargo.toml"), "features": "ffmpeg,eframe/glow",
                     "alcatel_device_code_patch_sha256": sha256(HERE / "openxcloud-device-code.patch"),
+                    "common_session_patch_sha256": sha256(HERE.parent / "common/openxcloud-session-lifecycle.patch"),
                     "j36_portable_patches": {p: sha256(HERE.parent / "j36-ultra" / p) for p in ("openxcloud-gl.patch", "openxcloud-handheld.patch")}}
 
 

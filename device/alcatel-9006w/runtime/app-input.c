@@ -48,6 +48,7 @@ struct state {
     int axes[8];
     char event_path[128];
     Atom wm_state, fullscreen;
+    bool window_ready;
 };
 
 static int window_error(Display *display, XErrorEvent *event) {
@@ -67,6 +68,13 @@ static void fit_window(struct state *state, Window window) {
     if (attributes.x || attributes.y || attributes.width != state->width || attributes.height != state->height)
         XMoveResizeWindow(state->display, window, 0, 0, (unsigned)state->width, (unsigned)state->height);
     XSetInputFocus(state->display, window, RevertToPointerRoot, CurrentTime);
+    if (!state->window_ready && attributes.width>100 && attributes.height>100) {
+        XSync(state->display,False);
+        int fd=open("/tmp/bridge/window-ready",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+        if(fd>=0){char pid[32];int n=snprintf(pid,sizeof pid,"%ld\n",(long)getpid());
+            bool ok=write(fd,pid,(size_t)n)==n;close(fd);
+            if(ok)state->window_ready=true;else unlink("/tmp/bridge/window-ready");}
+    }
 }
 
 static void window_events(struct state *state) {
@@ -386,6 +394,7 @@ cleanup:
     if (socket_owned) unlink(socket_path);
     if (state.event_path[0]) unlink(state.event_path);
     if (state.pad >= 0) { (void)ioctl(state.pad, UI_DEV_DESTROY); close(state.pad); }
+    if (state.window_ready) unlink("/tmp/bridge/window-ready");
     if (ready_owned) unlink(ready_path);
     XCloseDisplay(state.display);
     return result;

@@ -436,7 +436,7 @@ impl App {
         self.pointer=Pointer::new();self.gesture=None;self.edge_gesture=None;self.app_menu=false;
         if self.preview {return;}
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-TITLE_HEIGHT as usize) {
-            Ok(session)=>self.session=Some(session),Err(error)=>self.app_error=Some(format!("Could not start {id}: {error}")),
+            Ok(session)=>self.session=Some(session),Err(error)=>{eprintln!("Diamond: could not start {id}: {error}");self.app_error=Some("Application startup failed".into());},
         }
     }
     fn send(&mut self,commands:Vec<String>) {
@@ -467,6 +467,7 @@ impl App {
             Ok(Some(status))=>{
                 let session=self.session.take().unwrap();
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
+                if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
                 if self.pending_system.is_none() {
                     if let Some(page)=self.closing_to.take() {self.page=page;self.app_error=None;}
                     else if self.app_error.is_none() {self.page=self.app_return;}
@@ -852,11 +853,15 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             };
             if !presented {
                 let message=app.app_error.clone().or_else(||app.session.as_ref().and_then(|session|session.error.clone()));
-                let title=if message.is_some(){"Application could not continue"}else if app.preview{"Application preview"}else{"Starting application..."};
-                screen.text_case(40,TITLE_HEIGHT+65,title,2,0xe1f1eb);
-                if let Some(error)=message {wrapped(screen,40,TITLE_HEIGHT+110,&error,2,w-80,0xdfc0ac);
-                    if app.session.is_none() {button(screen,app,Rect{x:40,y:h-105,w:170,h:50},"Try again",Action::Retry,true);}}
-                else {wrapped(screen,40,TITLE_HEIGHT+110,"The title-bar Back button stays available while the application starts.",2,w-80,0xa8bcb6);}
+                if message.is_some() {
+                    screen.text_case(40,TITLE_HEIGHT+65,"Application could not continue",2,0xe1f1eb);
+                    wrapped(screen,40,TITLE_HEIGHT+110,"The application did not start or stopped unexpectedly. Go back or try again.",2,w-80,0xdfc0ac);
+                    if app.session.is_none() {button(screen,app,Rect{x:40,y:h-105,w:170,h:50},"Try again",Action::Retry,true);}
+                } else if app.preview {
+                    screen.text_case(40,TITLE_HEIGHT+65,"Application preview",2,0xe1f1eb);
+                } else {
+                    native_splash::draw_application_spinner(screen,phase);
+                }
             }
             if app.gamepad.visible&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
                 for (cx,cy,r) in Gamepad::sticks(w,h) {screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);screen.rounded(cx-12,cy-12,24,24,12,0x8bb4a8);}

@@ -40,6 +40,7 @@
 #include "app-input-proxy.h"
 #include "notification-overlay.h"
 #include "video-scanout.h"
+#include "../../common/xbox-credentials.h"
 #define ROOT "/usb/system/apps"
 static volatile sig_atomic_t resumed;
 static int volume_level = -1;
@@ -60,6 +61,7 @@ static char *keyboard_pixels;
 static Window browser_window, browser_focus;
 static const char browser_dir[] = "/opt/firefox";
 static char render_node[64];
+static bool xbox_credentials;
 static unsigned keyboard_top, browser_width, browser_height;
 
 static bool read_exact_at(int fd, void *data, size_t size, off_t offset)
@@ -303,8 +305,7 @@ static void refresh_resolver(int directory, const char *target) {
     if (!complete || rename(next,target) < 0) unlink(next);
 }
 /* The preferences service has already verified the internal userdata layout.
- * Keep only app settings/history/catalog here; OPENXCLOUD_MEMORY_TOKENS stays
- * enabled until the device has a working protected credential-store service. */
+ * Settings/history and credentials are separate private mounts. */
 static void bind_xbox_profile(void) {
     if (access("/run/mixos-preferences-ready",F_OK)!=0) return;
     int parent=open("/run/mixos-userdata/mixos",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -325,7 +326,7 @@ static void bind_xbox_profile(void) {
             int error=errno;
             if (umount2(ROOT "/tmp/home",MNT_DETACH)<0) {perror("Xbox profile detach");exit(1);}
             errno=error;perror("Xbox profile protection");
-        } else {fprintf(stderr,"Xbox: internal settings and catalog profile mounted (tokens in memory)\n");}
+        } else {fprintf(stderr,"Xbox: internal settings and catalog profile mounted\n");}
     } else {perror("Xbox profile mount");}
     close(dir);
 }
@@ -397,7 +398,13 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     if (mkdir(ROOT "/dev/shm",01777)<0 ||
         mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
-    if (xbox) bind_xbox_profile();
+    if (xbox) {
+        bind_xbox_profile();
+        if (mkdir(ROOT "/tmp/xbox-credentials",0700)<0) return -1;
+        if (access("/run/mixos-preferences-ready",F_OK)==0)
+            xbox_credentials=diamond_bind_xbox_credentials("/run/mixos-userdata/mixos",ROOT "/tmp/xbox-credentials",65534,true);
+        fprintf(stderr,"Xbox: %s\n",xbox_credentials?"private internal credential storage ready":"verified credential storage unavailable; temporary sign-in only");
+    }
     if (browser) {
         const char *const private_dirs[][2] = {
             {"/usb/storage/browser-cache", ROOT "/tmp/home/cache"},
@@ -856,6 +863,7 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
     while((received=read(STDIN_FILENO,&byte,1))==1) {
         if(byte=='\n') {
             line[length]=0;
+            if (length==1 && line[0]=='Q') return CONTROL_CLOSED;
             if (length==9 && (line[0]=='P' || line[0]=='R')) {
                 bool pause=line[0]=='P';
                 if (pause != *paused) {
@@ -1333,7 +1341,7 @@ int main(int argc,char **argv) {
     }
     if(server<0) { perror("Xvfb fork"); return 1; }
     Display *display=NULL;
-    bool paused=false, has_frame=false;
+    bool paused=false, has_frame=false, presented=false;
     uint64_t last_heartbeat = 0;
     for(int i=0;i<200 && !display;) {
         enum control_status control = control_input(NULL,0,inputs,count,&paused,fb,has_frame);
@@ -1426,7 +1434,10 @@ int main(int argc,char **argv) {
             } else if (*executable) argv[2]=executable;
             fexecve(program,argv+2,environ);
         } else if (xbox) {
-            setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
+            unsetenv("OPENXCLOUD_DIAMOND_CREDENTIALS");
+            unsetenv("OPENXCLOUD_MEMORY_TOKENS");
+            if (xbox_credentials) setenv("OPENXCLOUD_DIAMOND_CREDENTIALS","/tmp/xbox-credentials",1);
+            else setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
             setenv("XDG_CONFIG_HOME","/tmp/home/config",1);
             setenv("XDG_DATA_HOME","/tmp/home/data",1);
             /* The client lays out its desktop UI at a minimum of 900x560. */
@@ -1490,7 +1501,7 @@ int main(int argc,char **argv) {
     }
     uint64_t next_window_check = 0;
     uint64_t next_startup_sample = 0;
-    unsigned startup_samples = 0;
+    uint64_t startup_deadline = monotonic_ms() + 75000;
     unsigned long resident_high_water = 0;
     uint64_t next_resolver_check = 0;
     int result=1,status;
@@ -1499,6 +1510,10 @@ int main(int argc,char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &previous_time);
     unsigned input_frames = 0;
     if(app>0) for(;;) {
+        if (!presented && !paused && monotonic_ms() >= startup_deadline) {
+            fprintf(stderr,"Application startup timed out before its first presented frame\n");
+            break;
+        }
         if (resolver_directory >= 0 && monotonic_ms() >= next_resolver_check) {
             refresh_resolver(resolver_directory,"/tmp/resolv.conf");
             next_resolver_check = monotonic_ms() + 1000;
@@ -1512,20 +1527,21 @@ int main(int argc,char **argv) {
         previous_time = now;
         if (dt > 0.05f) dt = 0.05f;
         if(waitpid(app,&status,WNOHANG)==app) {
+            app=-1; /* reaped: do not signal a recycled PID during cleanup */
             result=WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):1;
             if (WIFSIGNALED(status)) fprintf(stderr,"Application terminated by signal %d\n",WTERMSIG(status));
             else fprintf(stderr,"Application exit code %d\n",result);
             break;
         }
-        if(terminated(server)) { fprintf(stderr,"Xvfb exited while application was running\n"); server=-1; terminate_child(app,SIGKILL); break; }
+        if(terminated(server)) { fprintf(stderr,"Xvfb exited while application was running\n"); server=-1; break; }
         enum control_status control = control_input(display,app,inputs,count,&paused,fb,has_frame);
         if (control != CONTROL_READY) {
             if (control == CONTROL_CLOSED) result = 0;
             else fprintf(stderr,"Application control or scanout handoff failed\n");
-            terminate_child(app, control == CONTROL_CLOSED ? SIGTERM : SIGKILL);
             break;
         }
         if (paused) {
+            if (!presented) startup_deadline=monotonic_ms()+75000;
             struct input_event ignored;
             for (unsigned i=0; i<count; i++)
                 for (unsigned n=0; n<512 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; n++) {}
@@ -1573,11 +1589,6 @@ int main(int argc,char **argv) {
                     resident_high_water = pages;
                     (void)send(STDIN_FILENO,"L\n",2,MSG_NOSIGNAL|MSG_DONTWAIT);
                 }
-                if (++startup_samples >= 150) {
-                    fprintf(stderr,"%s startup timed out before a window appeared\n",browser ? "Firefox" : "Xbox");
-                    terminate_child(app,SIGTERM);
-                    break;
-                }
             }
             usleep(16000);
             continue;
@@ -1585,7 +1596,7 @@ int main(int argc,char **argv) {
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
                 if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }
-                perror("Application scanout lock"); terminate_child(app,SIGTERM); break;
+                perror("Application scanout lock"); break;
             }
             has_frame=true;
         }
@@ -1594,7 +1605,7 @@ int main(int argc,char **argv) {
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
         bool cursor_moved=browser && (mx!=last_x || my!=last_y);
-        if ((damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
+        if (presented && (damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
             usleep(8000);
             continue;
@@ -1602,6 +1613,7 @@ int main(int argc,char **argv) {
         XImage *image=overlay;
         if (video_active && !active_overlay) {
             if (present_frame(fb,mapped,(const char *)video_slot(video,video_front,video_bytes),var.xres*4,&var,&fix)) {
+                presented=true;
                 heartbeat(&last_heartbeat);
                 last_overlay=false;
                 redraw=false;
@@ -1634,6 +1646,7 @@ int main(int argc,char **argv) {
                 draw_volume(image);
                 draw_notification(image);
                 if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) {
+                    presented=true;
                     heartbeat(&last_heartbeat);
                     redraw=false;
                     last_overlay=active_overlay;
@@ -1649,6 +1662,8 @@ int main(int argc,char **argv) {
         int64_t spent=(end.tv_sec-now.tv_sec)*1000000LL+(end.tv_nsec-now.tv_nsec)/1000;
         if (spent<16667) usleep((useconds_t)(16667-spent));
     }
+    /* Every exit path reaps its application before releasing the X server. */
+    if(app>0) terminate_child(app,SIGTERM);
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);

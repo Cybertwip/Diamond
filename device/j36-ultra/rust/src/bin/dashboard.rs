@@ -2037,8 +2037,20 @@ fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c
 }
 
 fn request_app_exit(child: &Child) -> Instant {
+    // For detached/background groups the caller still needs immediate termination.
     unsafe { kill(-(child.id() as c_int), 9); }
     Instant::now()
+}
+fn request_foreground_exit(child: &Child, control: &mut Option<AppControl>) -> Instant {
+    let group=-(child.id() as c_int);
+    if let Some(control)=control {
+        // A launch may have been stopped as a group. Let its supervisor reap Xvfb
+        // and the app and release input/scanout before the next run.
+        unsafe { kill(group,18); }
+        if control.channel.write_all(b"Q\n").is_ok() {return Instant::now()+Duration::from_secs(4);}
+    }
+    unsafe {kill(group,15);kill(group,18);}
+    Instant::now()+Duration::from_secs(3)
 }
 
 // Native games own their display directly. Stop drawing the loading screen as
@@ -2710,6 +2722,8 @@ fn main() -> io::Result<()> {
     let mut power_exit_started = None;
     let mut power_pixels = Vec::new();
     let mut launch_splash: Option<(AppIdentity, Instant, Vec<u32>)> = None;
+    let mut xbox_start_retried=false;
+    let mut launch_timed_out=false;
     let debug_launcher = (|| -> io::Result<std::os::unix::net::UnixDatagram> {
         use std::os::unix::fs::PermissionsExt;
         let path = "/run/j36/debug-launch";
@@ -2842,7 +2856,7 @@ fn main() -> io::Result<()> {
                     save.submit(generation, &settings);
                 }
                 if standby { display.submit(Some(settings.clone())); }
-                app_exiting = child.as_ref().map(|child| request_app_exit(child));
+                app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
                 wifi.stop();
                 screen.retire_gpu();
                 power_exit_started = Some(frame);
@@ -3117,7 +3131,7 @@ fn main() -> io::Result<()> {
                         let parked=background.iter().position(|app| debug_app_id(&app.identity)==Some(id));
                         if action=="STOP" {
                             if active && app_exiting.is_none() {
-                                app_exiting=child.as_ref().map(|c| request_app_exit(c));
+                                app_exiting=child.as_ref().map(|c| request_foreground_exit(c,&mut app_control));
                             } else if let Some(pos)=parked { background.remove(pos); }
                             else if pending {
                                 launch_pending=None;
@@ -3176,7 +3190,7 @@ fn main() -> io::Result<()> {
                                 Ok(token) => {
                                     if let Some(log) = previous_log { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch superseded")); }
                                     if restarting && app_exiting.is_none() {
-                                        app_exiting = child.as_ref().map(|c| request_app_exit(c));
+                                        app_exiting = child.as_ref().map(|c| request_foreground_exit(c,&mut app_control));
                                     }
                                     background.retain(|app| debug_app_id(&app.identity) != Some(id));
                                     paused = None;
@@ -3232,6 +3246,7 @@ fn main() -> io::Result<()> {
                 }
                 let identity = (game.clone(), args.clone());
                 active_identity = Some(identity.clone());
+                launch_timed_out=false;
                 browser_running = launches_browser;
                 app_control = None;
                 app_exiting = None;
@@ -3454,8 +3469,10 @@ fn main() -> io::Result<()> {
                     eprintln!("MixOS: application control polling: {error}");
                     unsafe { kill(-(game.id() as c_int), 9); }
                 }
-                if !control.suspended && control.last_progress.elapsed() >= timeout {
+                if !control.suspended && (control.last_progress.elapsed() >= timeout ||
+                    (!control.ready&&launch_splash.as_ref().is_some_and(|(_,start,_)|start.elapsed()>=Duration::from_secs(90)))) {
                     eprintln!("MixOS: application renderer stalled; stopping process group");
+                    launch_timed_out=!control.ready;
                     unsafe { kill(-(game.id() as c_int), 9); }
                 }
             }
@@ -3466,12 +3483,23 @@ fn main() -> io::Result<()> {
                         output.exited(status.code().unwrap_or_else(|| 128+status.signal().unwrap_or(0)));
                     }
                     unsafe { kill(-(game.id() as c_int), 9); }
-                    notice = if status.success() || app_exiting.is_some() { String::new() }
+                    notice = if launch_timed_out { "APPLICATION STARTUP TIMED OUT".into() } else if status.success() || app_exiting.is_some() { String::new() }
                     else if browser_running { eprintln!("MixOS: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
                     else { eprintln!("MixOS: application exited: {status}"); "APPLICATION EXITED".into() };
                     let retry = browser_running && app_control.as_ref().is_some_and(|c| c.ready)
                         && app_exiting.is_none() && !status.success() && !browser_start_retried
                         && !standby && !power_menu && paused.is_none() && exit_pending.is_none();
+                    let retry_xbox=active_identity.as_ref().is_some_and(|(path,args)|path==Path::new(layout::app_runner())&&args.first().is_some_and(|a|a==Path::new("xbox")))
+                        && app_control.as_ref().is_some_and(|c|!c.ready)&&!status.success()&&!xbox_start_retried&&!launch_timed_out
+                        && app_exiting.is_none()&&!standby&&!power_menu&&paused.is_none()&&exit_pending.is_none();
+                    if retry_xbox {
+                        xbox_start_retried=true;
+                        launch_pending=active_identity.clone();
+                        launch_splash=None;
+                        browser_retry_at=Instant::now()+Duration::from_secs(1);
+                        notice.clear();
+                        eprintln!("MixOS: Xbox exited before first frame; one clean retry: {status}");
+                    }
                     if retry {
                         browser_start_retried = true;
                         launch_pending = active_identity.clone();
@@ -3673,7 +3701,7 @@ fn main() -> io::Result<()> {
         }
         let gip = pad_controls && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
         if gip { gip_view.discover(frame,&devices); }
-        let app_owns_keyboard = (child.is_some() || launch_pending.is_some()) && paused.is_none()
+        let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
             && !(alerts.visible() && (child.is_none() || app_control.as_ref().is_some_and(|control|control.notification.runner.is_some())));
         let pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard);
@@ -3709,6 +3737,12 @@ fn main() -> io::Result<()> {
                 continue;
             }
             if exit_pending.is_some() || app_exiting.is_some() { continue; }
+            if paused.is_none()&&!power_menu&&matches!(key,1|0x131)&&
+                (launch_pending.is_some()&&child.is_none() || child.is_some()&&app_control.as_ref().is_some_and(|c|!c.ready)) {
+                launch_pending=None;launch_splash=None;
+                app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control));
+                home=true;notice.clear();break;
+            }
             if child.is_none() && launch_pending.is_some() && paused.is_none() && !matches!(key,0x13c|88) { continue; }
             if child.is_none() && launch_pending.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
                 && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
@@ -3808,10 +3842,10 @@ fn main() -> io::Result<()> {
                                         browser_keyboard = None;
                                         let _ = keys(&mut devices);
                                     } else {
-                                        app_exiting = child.as_ref().map(|child| request_app_exit(child));
+                                        app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
                                     }
                                 } else {
-                                    app_exiting = child.as_ref().map(|child| request_app_exit(child));
+                                    app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
                                 }
                                 home = true;
                                 browsing = None;
@@ -4074,6 +4108,7 @@ fn main() -> io::Result<()> {
                                 let _=fs::write("/app-gpu-request","1");
                                 screen.retire_gpu();
                                 browser_start_retried = false;
+                                xbox_start_retried=false;
                                 browser_retry_at = Instant::now();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==5 { "xbox" } else { "browser" })]));
                             }
@@ -4123,6 +4158,11 @@ fn main() -> io::Result<()> {
                 native_display = None;
             }
         }
+        if child.is_none()&&launch_pending.is_some()&&paused.is_none()&&
+            launch_splash.as_ref().is_some_and(|(_,start,_)|start.elapsed()>=Duration::from_secs(90)) {
+            launch_pending=None;launch_splash=None;active_identity=None;
+            notice="APPLICATION STARTUP TIMED OUT".into();home=true;
+        }
         let opening = if child.is_none() { launch_pending.as_ref() }
             else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
@@ -4130,7 +4170,7 @@ fn main() -> io::Result<()> {
         if let Some(identity) = opening.filter(|_| !power_menu && paused.is_none() && exit_pending.is_none()) {
             screen.retire_gpu();
             if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
-                let label = app_label(identity);
+                let label = format!("{}  -  B: CANCEL",app_label(identity));
                 let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
                 boot_splash::render_frame(&mut pixels, 6, false, &label, 0);
                 launch_splash = Some((identity.clone(), frame, pixels));

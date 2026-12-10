@@ -1,0 +1,497 @@
+diff --git a/crates/xcloud-api/src/token_store.rs b/crates/xcloud-api/src/token_store.rs
+index 326edc5..1faeb5d 100644
+--- a/crates/xcloud-api/src/token_store.rs
++++ b/crates/xcloud-api/src/token_store.rs
+@@ -206,6 +206,71 @@ impl OsCredentials {
+     }
+ }
+ 
++// Linux handhelds without a desktop keyring receive an isolated directory
++// from the root-owned supervisor. No password or token is logged. This store
++// uses restrictive permissions and atomic replacement, not disk encryption.
++#[cfg(target_os = "linux")]
++struct DiamondCredentials { dir: std::path::PathBuf }
++#[cfg(target_os = "linux")]
++impl DiamondCredentials {
++    fn validate(&self) -> Result<std::fs::Metadata> {
++        use std::os::unix::fs::MetadataExt;
++        unsafe extern "C" { fn geteuid() -> u32; }
++        let meta=std::fs::symlink_metadata(&self.dir).map_err(|_| Error::TokenStore("private credential directory unavailable".into()))?;
++        if !meta.is_dir()||meta.uid()!=unsafe {geteuid()}||meta.mode()&0o077!=0 {
++            return Err(Error::TokenStore("unsafe private credential directory".into()));
++        }
++        Ok(meta)
++    }
++    fn path(&self,key:&str)->Result<std::path::PathBuf>{
++        if key!=KEY_BUNDLE {return Err(Error::TokenStore("unsupported private credential key".into()));}
++        self.validate()?;Ok(self.dir.join("credentials-v1"))
++    }
++    fn sync(&self)->Result<()> {
++        std::fs::File::open(&self.dir).and_then(|f|f.sync_all()).map_err(|_|Error::TokenStore("credential directory sync failed".into()))
++    }
++}
++#[cfg(target_os = "linux")]
++impl CredentialBackend for DiamondCredentials {
++    fn read(&self,key:&str)->Result<String> {
++        use std::{io::Read,os::unix::fs::{MetadataExt,OpenOptionsExt}};
++        let owner=self.validate()?.uid();let path=self.path(key)?;
++        let nofollow=if cfg!(any(target_arch="arm",target_arch="aarch64")){0x8000}else{0x20000};
++        let file=match std::fs::OpenOptions::new().read(true).custom_flags(nofollow|0x800).open(path){
++            Ok(file)=>file,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(String::new()),
++            Err(_)=>return Err(Error::TokenStore("credential read failed".into())),
++        };
++        let meta=file.metadata().map_err(|_|Error::TokenStore("credential metadata failed".into()))?;
++        if !meta.is_file()||meta.nlink()!=1||meta.uid()!=owner||meta.mode()&0o077!=0||meta.len()>1_048_576 {
++            return Err(Error::TokenStore("unsafe credential file".into()));
++        }
++        let mut text=String::new();file.take(1_048_577).read_to_string(&mut text).map_err(|_|Error::TokenStore("credential read failed".into()))?;
++        if text.len()>1_048_576{return Err(Error::TokenStore("credential file too large".into()));}
++        Ok(text)
++    }
++    fn write(&self,key:&str,value:&str)->Result<()> {
++        use std::{io::Write,os::unix::fs::OpenOptionsExt};
++        let target=self.path(key)?;
++        if value.len()>1_048_576{return Err(Error::TokenStore("credential file too large".into()));}
++        // Same filesystem, a unique mode-0600 temporary, and rename only
++        // after the complete bundle has reached storage.
++        let tmp=self.dir.join(format!(".credentials-{}",uuid::Uuid::new_v4()));
++        let result=(|| -> std::io::Result<()> {
++            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
++            file.write_all(value.as_bytes())?;file.sync_all()?;
++            std::fs::rename(&tmp,&target)
++        })();
++        if result.is_err(){let _=std::fs::remove_file(&tmp);return Err(Error::TokenStore("credential commit failed".into()));}
++        self.sync()
++    }
++    fn remove(&self,key:&str)->Result<()> {
++        match std::fs::remove_file(self.path(key)?) {
++            Ok(())=>self.sync(),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
++            Err(_)=>Err(Error::TokenStore("credential removal failed".into())),
++        }
++    }
++}
++
+ impl CredentialBackend for OsCredentials {
+     fn read(&self, key: &str) -> Result<String> {
+         match self.entry(key)?.get_password() {
+@@ -270,6 +335,12 @@ impl KeyringTokenStore {
+         }
+     }
+ 
++    #[cfg(target_os = "linux")]
++    pub fn with_diamond_directory(dir:std::path::PathBuf)->Self {
++        Self {service:"diamond-private".into(),backend:Arc::new(DiamondCredentials{dir}),
++            max_item_units:usize::MAX,cache:Arc::new(Mutex::new(None))}
++    }
++
+     pub fn service(&self) -> &str {
+         &self.service
+     }
+@@ -457,6 +528,24 @@ mod tests {
+     use super::*;
+     use chrono::Duration;
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn diamond_credentials_survive_new_process_store_and_signout() {
++        use std::os::unix::fs::{DirBuilderExt,MetadataExt,PermissionsExt};
++        let dir=std::env::temp_dir().join(format!("diamond-token-test-{}",uuid::Uuid::new_v4()));
++        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
++        let first=KeyringTokenStore::with_diamond_directory(dir.clone());
++        first.save_refresh_token("test-only-refresh").unwrap();drop(first);
++        let second=KeyringTokenStore::with_diamond_directory(dir.clone());
++        assert_eq!(second.load_refresh_token().unwrap(),"test-only-refresh");
++        let path=dir.join("credentials-v1");assert_eq!(std::fs::metadata(&path).unwrap().mode()&0o777,0o600);
++        second.clear_all().unwrap();assert!(!path.exists());
++        let third=KeyringTokenStore::with_diamond_directory(dir.clone());assert!(!third.has_session().unwrap());
++        std::fs::set_permissions(&dir,std::fs::Permissions::from_mode(0o755)).unwrap();
++        assert!(KeyringTokenStore::with_diamond_directory(dir.clone()).save_refresh_token("test").is_err());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[derive(Default)]
+     struct FakeCredentials {
+         values: Mutex<Credentials>,
+diff --git a/crates/xcloud-app/src/app.rs b/crates/xcloud-app/src/app.rs
+index 4afe40f..3d1c564 100644
+--- a/crates/xcloud-app/src/app.rs
++++ b/crates/xcloud-app/src/app.rs
+@@ -512,10 +512,25 @@ impl App {
+         self.system_gestures
+             .update(stream_active, std::time::Instant::now());
+         if stream_active {
++            if !self.stream_was_active {
++                self.last_presented_error.clear();
++                self.service_error_dialog = None;
++            }
+             self.stream_was_active = true;
+-            self.stream_view.show(ui, self.artwork.as_ref());
+             let error = self.controllers.stream.with(|s| s.error.clone());
+-            self.show_service_error(&ctx, &error);
++            if error.is_empty() {
++                self.stream_view.show(ui, self.artwork.as_ref());
++                self.show_service_error(&ctx, "");
++            } else {
++                // Do not draw provisioning/error text behind the modal. The
++                // failed launch is dismissed back to the game library.
++                ui.painter().rect_filled(ui.max_rect(),0.0,theme::BACKGROUND);
++                if self.show_service_error(&ctx,&error) {
++                    self.controllers.stream.send(StreamCommand::ReleaseAll);
++                    self.controllers.stream.send(StreamCommand::StopStreaming);
++                }
++            }
++            focus_nav::end_frame(&ctx);
+             return;
+         }
+         if self.stream_was_active {
+@@ -544,6 +559,12 @@ impl App {
+                         .then(|| s.status_text.clone())
+                 });
+                 loading_screen(ui, note.as_deref());
++                let cancel=egui::Area::new(egui::Id::new("cancel-restore-session"))
++                    .anchor(egui::Align2::CENTER_BOTTOM,vec2(0.,-16.))
++                    .show(&ctx,|ui|ui.button("Back / Cancel")).inner;
++                if cancel.clicked()||ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,Key::Escape)) {
++                    self.controllers.session.send(SessionCommand::CancelSignIn);
++                }
+             }
+             Route::SignIn => self.sign_in.show(
+                 ui,
+@@ -587,29 +608,34 @@ impl App {
+         focus_nav::end_frame(&ctx);
+     }
+ 
+-    fn show_service_error(&mut self, ctx: &egui::Context, raw: &str) {
++    fn show_service_error(&mut self, ctx: &egui::Context, raw: &str) -> bool {
+         if raw.is_empty() {
+             self.last_presented_error.clear();
+             self.service_error_dialog = None;
+-            return;
++            return false;
+         }
+         // Compare the safe category rather than a potentially changing JSON body.
+         let message = crate::service_error::message(raw);
+-        if self.last_presented_error != message {
++        let new_dialog=self.last_presented_error != message;
++        if new_dialog {
+             self.last_presented_error = message.to_owned();
+             self.service_error_dialog = Some(message);
+         }
+         if let Some(message) = self.service_error_dialog {
+-            let modal = egui::Modal::new(egui::Id::unique("diamond-xbox-service-error")).show(ctx, |ui| {
++            let dismiss=ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,Key::Escape)||i.consume_key(egui::Modifiers::NONE,Key::Enter));
++            let modal = egui::Modal::new(egui::Id::new("diamond-xbox-service-error")).show(ctx, |ui| {
+                 ui.set_max_width(420.0);
+                 ui.heading("Xbox Cloud Gaming");
+                 ui.add_space(8.0);
+                 ui.label(message);
+                 ui.add_space(12.0);
+-                ui.button("OK").clicked()
++                let ok=ui.button("Back / OK");
++                if new_dialog {ok.request_focus();}
++                ok.clicked()
+             });
+-            if modal.inner || modal.should_close() { self.service_error_dialog = None; }
++            if dismiss || modal.inner || modal.should_close() { self.service_error_dialog = None;return true; }
+         }
++        false
+     }
+ 
+     /// Hands the controller state to the sheet's controller test while it is on screen.
+@@ -669,7 +695,7 @@ impl App {
+         sample: &xcloud_input::source::NativeGamepadSample,
+     ) {
+         // A stream reads the controller itself; an unfocused window must not react.
+-        let stream_active = self.controllers.stream.with(|s| s.active);
++        let stream_active = self.controllers.stream.with(|s| s.active&&s.error.is_empty());
+         if stream_active || !raw_input.focused || !sample.connected {
+             self.pad_nav.suspend();
+             return;
+@@ -761,7 +787,7 @@ impl eframe::App for App {
+     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+         self.keyboard_navigation(ctx, raw_input);
+         if let Some(poller) = &self.pad_poller {
+-            poller.set_paused(self.controllers.stream.with(|s| s.active));
++            poller.set_paused(self.controllers.stream.with(|s| s.active && s.error.is_empty()));
+             let sample = poller.sample();
+             self.controller_input(ctx, raw_input, &sample);
+         }
+diff --git a/crates/xcloud-app/src/services.rs b/crates/xcloud-app/src/services.rs
+index e5b12bc..b31de6d 100644
+--- a/crates/xcloud-app/src/services.rs
++++ b/crates/xcloud-app/src/services.rs
+@@ -183,6 +183,17 @@ pub fn token_store_from_env() -> Arc<dyn TokenStore> {
+         tracing::info!(target: LOG, "using the in-memory token store");
+         Arc::new(MemoryTokenStore::new())
+     } else {
++        #[cfg(target_os = "linux")]
++        if let Some(dir)=std::env::var_os("OPENXCLOUD_DIAMOND_CREDENTIALS") {
++            // Prevent other processes sharing the historical app UID from
++            // reading this process's memory or mount namespace via procfs.
++            unsafe extern "C" {fn prctl(option:i32, ...)->i32;}
++            if unsafe{prctl(4,0usize,0usize,0usize,0usize)}==0 {
++                return Arc::new(KeyringTokenStore::with_diamond_directory(dir.into()));
++            }
++            tracing::warn!(target:LOG,"private credential protection unavailable; using temporary sign-in");
++            return Arc::new(MemoryTokenStore::new());
++        }
+         Arc::new(KeyringTokenStore::new())
+     }
+ }
+diff --git a/crates/xcloud-app/src/session.rs b/crates/xcloud-app/src/session.rs
+index a33e077..4d9b2cf 100644
+--- a/crates/xcloud-app/src/session.rs
++++ b/crates/xcloud-app/src/session.rs
+@@ -70,6 +70,14 @@ const FRESH_MARGIN_SECS: i64 = 10 * 60;
+ /// Status while the stored login cannot be renewed because the network does not answer.
+ pub const STATUS_WAITING_FOR_NETWORK: &str = "Waiting for the network\u{2026}";
+ 
++fn refresh_grant_rejected(error: &ApiError) -> bool {
++    let ApiError::Auth(text) = error else { return false; };
++    let Some(body) = text.strip_prefix("Refresh HTTP 400: ")
++        .or_else(|| text.strip_prefix("Refresh HTTP 401: ")) else { return false; };
++    let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else { return false; };
++    matches!(body.get("error").and_then(|v| v.as_str()), Some("invalid_grant" | "interaction_required"))
++}
++
+ /// First and longest pause between attempts to renew the login without a network.
+ const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+ const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+@@ -304,6 +312,7 @@ impl SessionController {
+     /// runs behind the library instead of in front of it; otherwise the "Starting"
+     /// screen stays up until the renewal is through, as the C++ always did.
+     async fn restore_session(self: Arc<Self>) {
++        self.set_error("");
+         let tokens = self.tokens.lock().clone();
+         self.emit(SessionEvent::TokensRestored(Box::new(tokens.clone())));
+         let has_session = self.auth.has_stored_session().unwrap_or_else(|error| {
+@@ -336,19 +345,22 @@ impl SessionController {
+         // No answer from the network says nothing about the stored login: keep it and
+         // keep trying, instead of signing the user out over a bad connection.
+         let mut retry_in = RETRY_FIRST;
++        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+         let result = loop {
+-            match self.auth.refresh_stream_tokens().await {
+-                Err(error @ (ApiError::Http(_) | ApiError::Timeout(_))) => {
++            let attempt = tokio::time::timeout_at(deadline, self.auth.refresh_stream_tokens()).await;
++            match attempt {
++                Err(_) => break Err(ApiError::Timeout("Saved session renewal timed out".into())),
++                Ok(Err(error @ (ApiError::Http(_) | ApiError::Timeout(_)))) if tokio::time::Instant::now() < deadline => {
+                     tracing::warn!(
+                         target: LOG,
+                         retry_in_s = retry_in.as_secs(),
+                         "cannot reach the sign-in service: {error}"
+                     );
+                     self.set_status(STATUS_WAITING_FOR_NETWORK);
+-                    tokio::time::sleep(retry_in).await;
++                    tokio::time::sleep_until((tokio::time::Instant::now() + retry_in).min(deadline)).await;
+                     retry_in = (retry_in * 2).min(RETRY_MAX);
+                 }
+-                result => break result,
++                Ok(result) => break result,
+             }
+         };
+         tracing::info!(
+@@ -365,8 +377,8 @@ impl SessionController {
+                 self.emit(SessionEvent::Authenticated(Box::new(tokens)));
+                 self.set_state(AuthState::Authenticated);
+             }
+-            Err(error) => {
+-                tracing::warn!(target: LOG, "Session restore failed: {error}");
++            Err(error) if refresh_grant_rejected(&error) => {
++                tracing::warn!(target: LOG, "Stored OAuth grant was rejected");
+                 if let Err(clear_error) = self.auth.clear_session() {
+                     tracing::warn!(target: LOG, "clearing the stale session failed: {clear_error}");
+                 }
+@@ -375,6 +387,11 @@ impl SessionController {
+                 self.emit(SessionEvent::SignedOut);
+                 self.set_state(AuthState::Unauthenticated);
+             }
++            Err(error) => {
++                tracing::warn!(target: LOG,"Session renewal failed; saved login retained");
++                self.set_error(&error.to_string());
++                self.set_state(AuthState::Error);
++            }
+         }
+     }
+ 
+@@ -399,8 +416,8 @@ impl SessionController {
+                 tracing::warn!(target: LOG, "background token renewal failed, keeping the stored tokens: {error}");
+             }
+             // The service refused the stored login: it is over.
+-            Err(error) => {
+-                tracing::warn!(target: LOG, "Session restore failed: {error}");
++            Err(error) if refresh_grant_rejected(&error) => {
++                tracing::warn!(target: LOG, "Stored OAuth grant was rejected");
+                 if let Err(clear_error) = self.auth.clear_session() {
+                     tracing::warn!(target: LOG, "clearing the stale session failed: {clear_error}");
+                 }
+@@ -408,6 +425,7 @@ impl SessionController {
+                 self.emit(SessionEvent::SignedOut);
+                 self.set_state(AuthState::Unauthenticated);
+             }
++            Err(_) => { tracing::warn!(target:LOG,"Background service renewal failed; saved login retained"); }
+         }
+     }
+ 
+@@ -924,6 +942,18 @@ mod tests {
+         assert_eq!(count_requests(&h.transport, "oauth2/v2.0/token"), 3);
+     }
+ 
++    #[tokio::test(start_paused = true)]
++    async fn restore_service_failure_retains_session() {
++        let store = Arc::new(MemoryTokenStore::new());
++        store.save_refresh_token("R1").unwrap();
++        let h = harness_with_store(store);
++        h.transport.enqueue_json("oauth2/v2.0/token", r#"{"error":"temporarily_unavailable"}"#, 503);
++        h.session.send(SessionCommand::RestoreSession);
++        wait_until(&h.session, |s| s.state == AuthState::Error).await;
++        assert_eq!(h.store.load_refresh_token().unwrap(), "R1");
++        assert!(!h.session.read().is_busy);
++    }
++
+     #[tokio::test(start_paused = true)]
+     async fn restore_failure_clears_the_session() {
+         let store = Arc::new(MemoryTokenStore::new());
+diff --git a/crates/xcloud-app/src/ui/signin.rs b/crates/xcloud-app/src/ui/signin.rs
+index 08cbaee..a196999 100644
+--- a/crates/xcloud-app/src/ui/signin.rs
++++ b/crates/xcloud-app/src/ui/signin.rs
+@@ -18,6 +18,8 @@ use crate::ui::widgets;
+ fn credential_store_name() -> &'static str {
+     if crate::services::memory_tokens_requested() {
+         "temporary memory (sign-in is not saved on this device)"
++    } else if std::env::var_os("OPENXCLOUD_DIAMOND_CREDENTIALS").is_some() {
++        "Diamond’s private local credential directory"
+     } else if cfg!(target_os = "macos") {
+         "the macOS Keychain"
+     } else if cfg!(windows) {
+@@ -212,6 +214,9 @@ impl SignInView {
+                 ui.add_space(18.0);
+                 message(ui, crate::service_error::message(&snapshot.last_error), theme::DANGER);
+             }
++            if !snapshot.is_busy && ui.button("Retry saved sign-in").clicked() {
++                session.send(crate::state::SessionCommand::RestoreSession);
++            }
+             if !streaming_available {
+                 ui.add_space(14.0);
+                 message(
+diff --git a/crates/xcloud-app/src/ui/stream_view.rs b/crates/xcloud-app/src/ui/stream_view.rs
+index 4867d30..f44ad2a 100644
+--- a/crates/xcloud-app/src/ui/stream_view.rs
++++ b/crates/xcloud-app/src/ui/stream_view.rs
+@@ -917,7 +917,7 @@ impl StreamView {
+ 
+         self.show_video(ui, area, &settings);
+ 
+-        if !connected {
++        if !connected && snapshot.error.is_empty() {
+             self.show_placeholder(ui, area, &snapshot, artwork);
+         }
+ 
+@@ -1172,7 +1172,7 @@ impl StreamView {
+     }
+ 
+     /// The launch screen: the game's hero art full-bleed, its name, a spinner with the
+-    /// status text, a four-step progress bar and any error.
++    /// status text and a four-step progress bar. Errors belong in the app modal.
+     fn show_placeholder(
+         &self,
+         ui: &mut egui::Ui,
+@@ -1229,19 +1229,8 @@ impl StreamView {
+             theme::font_w(16.0, theme::Weight::Medium),
+             theme::TEXT_PRIMARY,
+         );
+-        let error = (!s.error.is_empty()).then(|| {
+-            widgets::layout_font(
+-                ui,
+-                crate::service_error::message(&s.error),
+-                theme::font(14.0),
+-                theme::TEXT_PRIMARY,
+-                width - 48.0,
+-                6,
+-            )
+-        });
+         let title_h = title.as_ref().map_or(0.0, |g| g.size().y + 22.0);
+-        let error_h = error.as_ref().map_or(0.0, |g| g.size().y + 24.0 + 22.0);
+-        let total = title_h + 24.0 + 26.0 + 40.0 + error_h;
++        let total = title_h + 24.0 + 26.0 + 40.0;
+         let mut y = area.center().y - total / 2.0;
+ 
+         if let Some(title) = title {
+@@ -1311,24 +1300,7 @@ impl StreamView {
+             ui.ctx()
+                 .request_repaint_after(std::time::Duration::from_millis(33));
+         }
+-        y += 40.0;
+ 
+-        if let Some(error) = error {
+-            y += 22.0;
+-            let box_rect = Rect::from_min_size(
+-                pos2(cx - width / 2.0, y),
+-                vec2(width, error.size().y + 24.0),
+-            );
+-            ui.painter().rect_filled(
+-                box_rect,
+-                CornerRadius::same(12),
+-                theme::DANGER.gamma_multiply(0.16),
+-            );
+-            let pos = pos2(box_rect.left() + 24.0, box_rect.top() + 12.0);
+-            let rect = Rect::from_min_size(pos, error.size());
+-            ui.painter().galley(pos, error, theme::TEXT_PRIMARY);
+-            label_rect(ui, rect, self.id.with("error"), crate::service_error::message(&s.error));
+-        }
+     }
+ 
+     /// The two control rows (`z: 2`).
+@@ -1931,7 +1903,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn placeholder_shows_status_and_error_until_connected() {
++    fn failed_stream_does_not_render_status_or_raw_error_on_splash() {
+         let initial = StreamSnapshot {
+             lifecycle: StreamLifecycleState::Provisioning,
+             status_text: "Provisioning…".into(),
+@@ -1944,8 +1916,8 @@ mod tests {
+         let mut h = harness(&mut view);
+         // The busy indicator repaints every frame, so step instead of `run`.
+         h.run_steps(2);
+-        h.get_by_label("Provisioning…");
+-        h.get_by_label("Region unavailable");
++        assert!(h.query_by_label("Provisioning…").is_none());
++        assert!(h.query_by_label("Region unavailable").is_none());
+         h.get_by_label(CLOSE_LABEL);
+         // HUD / fullscreen / title only once connected.
+         assert!(h.query_by_label(HUD_LABEL).is_none());
+diff --git a/crates/xcloud-stream/src/orchestrator.rs b/crates/xcloud-stream/src/orchestrator.rs
+index 2e65847..db1541f 100644
+--- a/crates/xcloud-stream/src/orchestrator.rs
++++ b/crates/xcloud-stream/src/orchestrator.rs
+@@ -1616,7 +1616,7 @@ impl StreamController {
+             StreamLifecycleState::Disconnecting | StreamLifecycleState::Disconnected => {
+                 "Disconnected".to_owned()
+             }
+-            StreamLifecycleState::Failed => format!("Stream failed: {}", state.error),
++            StreamLifecycleState::Failed => "Stream failed".to_owned(),
+         };
+         state.status_text = text;
+     }
+@@ -2100,7 +2100,7 @@ mod tests {
+         assert_eq!(controller.lifecycle(), "failed");
+         assert_eq!(
+             controller.status_text(),
+-            "Stream failed: unsupported: Streaming is not configured"
++            "Stream failed"
+         );
+         assert!(!controller.input_active());
+     }
+@@ -2132,7 +2132,7 @@ mod tests {
+         assert_eq!(controller.error(), "Authentication service unavailable");
+         assert_eq!(
+             controller.status_text(),
+-            "Stream failed: Authentication service unavailable"
++            "Stream failed"
+         );
+         assert_eq!(controller.title_name(), "Halo");
+         // A second start while active is ignored.

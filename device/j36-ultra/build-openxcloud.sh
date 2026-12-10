@@ -27,6 +27,7 @@ if ! cmp -s "$patched" "$cache/source/$main"; then
     install -m 644 "$patched" "$cache/source/$main"
 fi
 cd "$cache/source"
+patch --silent --fuzz=0 -p1 -i "$board/../common/openxcloud-session-lifecycle.patch"
 export PATH="$HOME/.cargo/bin:$PATH"
 toolchain=$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)
 rustup toolchain install "$toolchain" --profile minimal --target "$target"

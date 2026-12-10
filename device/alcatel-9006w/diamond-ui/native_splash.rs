@@ -9,7 +9,7 @@ impl Scene {
     pub fn new(screen:&mut Screen)->Self {
         let viewport=Viewport::new(screen.width,screen.height).expect("validated display dimensions");
         let gpu=screen.gpu.take();
-        background(screen,viewport);caption(screen,viewport);
+        background(screen,viewport);caption(screen,viewport,boot_splash::message(8,false));
         for pixel in screen.pixels.chunks_exact_mut(4){pixel[3]=255;}
         screen.gpu=gpu;
         Self{viewport,base:screen.pixels.clone(),width:screen.width,height:screen.height,first:true}
@@ -20,7 +20,7 @@ impl Scene {
             // Scene::new may have produced an unused first batch. Every frame
             // starts with a complete opaque background in native coordinates.
             screen.gpu.as_mut().unwrap().vertices.clear();
-            background(screen,self.viewport);caption(screen,self.viewport);
+            background(screen,self.viewport);caption(screen,self.viewport,boot_splash::message(8,false));
         } else if self.first {
             screen.pixels.copy_from_slice(&self.base);
         } else {
@@ -37,6 +37,15 @@ impl Scene {
         self.first=false;
     }
     pub fn invalidate(&mut self){self.first=true;}
+}
+
+/// Same artwork on both boards. Keep the application title bar and its
+/// cancel action in the dashboard's ordinary input/overlay path.
+pub fn draw_application_spinner(screen:&mut Screen,elapsed_seconds:f32) {
+    let viewport=Viewport::new(screen.width,screen.height).expect("validated dimensions");
+    let phase=boot_splash::spin_phase((elapsed_seconds.max(0.)*1_000_000.) as u128);
+    background(screen,viewport);caption(screen,viewport,"STARTING APPLICATION");
+    for facet in boot_splash::facets(6,phase,Style {zoom:85,tint:[248,255,255]}) {draw_facet(screen,viewport,facet);}
 }
 
 fn point(viewport:Viewport,(x,y):(i32,i32))->(i32,i32) {
@@ -59,11 +68,11 @@ fn background(screen:&mut Screen,viewport:Viewport) {
         first=end;
     }
 }
-fn caption(screen:&mut Screen,viewport:Viewport) {
+fn caption(screen:&mut Screen,viewport:Viewport,text:&str) {
     // Use the same 5x7/Unicode boot glyphs and two-design-pixel sizing as
     // J36, scaled from their original logical positions rather than UI font.
     let(_,bottom,_,_)=viewport.artwork_bounds();
-    let label=mixos_j36::localization::translate(boot_splash::message(8,false));
+    let label=mixos_j36::localization::translate(text);
     let scale=2usize.min((640/(6*label.chars().count().max(1))).max(1));
     let count=label.chars().count().min(640/(6*scale));
     let start=(640-count*6*scale)/2;

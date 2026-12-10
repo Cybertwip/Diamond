@@ -1,0 +1,19 @@
+{
+  "revision": "r22.3.20",
+  "scope": "Xbox session persistence, recoverable stream errors, bounded application lifecycle, touch application spinner",
+  "base": "Recovered source with r22.3.19 GPU lifecycle changes in the dashboard files",
+  "confirmed_source_causes": ["Both app launchers forced in-memory tokens", "Stream status included raw service errors", "Application readiness could be announced before the first frame or mapped window"],
+  "checks": {
+    "source_patch_chain_j36": "passed against recovered pinned OpenXCloud source; zero fuzz",
+    "source_patch_chain_alcatel": "passed against recovered pinned OpenXCloud source; zero fuzz",
+    "host_c_supervisor_syntax": "passed with -Wall -Wextra -Werror",
+    "host_python_and_shell_syntax": "passed",
+    "focused_host_tests": 33,
+    "focused_subtests": 3,
+    "excluded_mount_fixtures": 4,
+    "broader_mount_fixture": "one timed out; not counted as passed"
+  },
+  "not_verified": ["Rust compilation and new Rust regression tests", "X11 C runner/input compilation", "full ARM firmware and apps builds", "first-run crash root cause", "physical controller/touch tests", "live Xbox sign-in, entitlement, and repeated launch tests"],
+  "credential_storage": "Atomic mode-0600 bundle in private supervisor-mounted local storage, not encrypted at rest. Memory fallback when protection is unavailable; Alcatel RAM storage survives app restarts only until power off. Sign out removes the bundle.",
+  "unchanged": ["Existing r22.3.19 GPU ownership fixes", "Phone/Alice UI", "J13 firmware and recovery transport"]
+}

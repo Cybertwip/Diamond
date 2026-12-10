@@ -164,8 +164,8 @@ impl Session {
                 Err(error) if error.kind() == io::ErrorKind::NotFound || error.kind() == io::ErrorKind::ConnectionRefused => {},
                 Err(error) => self.fail(format!("Application display: {error}")),
             }
-            if !self.ready() && self.started.elapsed() > Duration::from_secs(60) {
-                self.fail("Application display did not become ready within 60 seconds; see apps-runtime.log");
+            if !self.ready() && self.started.elapsed() > Duration::from_secs(90) {
+                self.fail("Application display did not become ready within 90 seconds; see apps-runtime.log");
             }
         }
         Ok(None)
@@ -186,6 +186,7 @@ impl Session {
     }
 
     pub fn present(&mut self, pixels: &mut [u8], stride: usize, top: usize) -> io::Result<bool> {
+        if self.closing() { return Ok(false); }
         if let Some(frame) = &mut self.frame { frame.copy_into(pixels, stride, top)?; Ok(true) } else { Ok(false) }
     }
 

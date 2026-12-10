@@ -28,6 +28,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../common/xbox-credentials.h"
 
 #ifndef DIAMOND_RUNTIME_ROOT
 #define DIAMOND_RUNTIME_ROOT "/opt/mixos/runtime"
@@ -49,6 +50,7 @@ static unsigned width, height;
 static char selected[PATH_MAX], selected_name[NAME_MAX + 1];
 static int selected_fd = -1;
 static bool gamepad;
+static bool xbox_credentials;
 static int control_fd = -1;
 static void control_poll(void);
 static char display_name[16] = ":0";
@@ -270,6 +272,20 @@ static int shared_runtime(bool service) {
             bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
+        if (!strcmp(app_id,"xbox")) {
+            if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;
+            if (storage_ready("/run/mixos-storage-kind",0)) {
+                char kind[8]={0};
+                int marker=open("/run/mixos-storage-kind",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+                ssize_t count=marker<0?-1:read(marker,kind,sizeof kind-1);
+                if(marker>=0)close(marker);
+                if(count==5&&!memcmp(kind,"emmc\n",5))
+                    xbox_credentials=diamond_bind_xbox_credentials("/run/mixos-data/system",RUNTIME "/tmp/xbox-credentials",APP_UID,true);
+                else if(count==4&&!memcmp(kind,"ram\n",4))
+                    xbox_credentials=diamond_bind_xbox_credentials("/run/mixos-data/system",RUNTIME "/tmp/xbox-credentials",APP_UID,false);
+            }
+            fprintf(stderr,"Xbox: %s\n",xbox_credentials?"private credential storage ready":"verified credential storage unavailable; temporary sign-in only");
+        }
         if (private_basic_device("null", 1, 3) || private_basic_device("zero", 1, 5) ||
             private_basic_device("random", 1, 8) || private_basic_device("urandom", 1, 9)) return -1;
         if (new_directory(RUNTIME "/dev/shm", 01777, 0) ||
@@ -360,7 +376,8 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     environment(uid);
     if (app && !strcmp(app_id, "xbox")) {
         setenv("GILRS_DISABLE_UDEV", "1", 1);
-        setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
+        if (xbox_credentials) setenv("OPENXCLOUD_DIAMOND_CREDENTIALS", "/tmp/xbox-credentials", 1);
+        else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
     if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) child_error(role, "identity setup");
     if (app && !strcmp(app_id, "browser")) {
@@ -628,6 +645,21 @@ static int launch(void) {
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }
+    deadline=now_ms()+60000;
+    while(!stop_requested&&now_ms()<deadline){
+        int fd=open(SESSION "/bridge/window-ready",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        bool matched=false;
+        if(fd>=0){struct stat st;char actual[32]={0},expected[32];
+            int n=snprintf(expected,sizeof expected,"%ld\n",(long)input);
+            matched=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==0&&!(st.st_mode&022)&&
+                st.st_size==n&&read(fd,actual,sizeof actual)==n&&!memcmp(actual,expected,(size_t)n);
+            close(fd);}
+        if(matched)break;
+        control_poll();
+        if(!child_running(application,app_id)||!child_running(input,"input bridge")||!child_running(xvfb,"Xvfb")||!child_running(session_bus,"session bus"))goto cleanup;
+        usleep(20000);
+    }
+    if(stop_requested||now_ms()>=deadline){if(!stop_requested)fail_message("Application window did not appear within 60 seconds");goto cleanup;}
     FILE *ready = fopen(SESSION "/ready", "wx");
     if (!ready) { fail_message("Application readiness marker failed: %s", strerror(errno)); goto cleanup; }
     fprintf(ready, "%ld\n", (long)outer_pid); fclose(ready);
