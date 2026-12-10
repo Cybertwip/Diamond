@@ -395,8 +395,20 @@ func (m *serviceManager) startWifi() {
 	// authentication failure and must not be reported as a generic timeout.
 	// WCN36xx HAL transactions may each wait 10 seconds. A five-second
 	// userspace timeout killed ip before the kernel could report the result.
-	// Do not retry a failed or timed-out operation with uncertain completion.
-	if out, err := m.run(wifiLinkDeadline, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up"); err != nil {
+	// Only retry a definite kernel ETIME after checking that the same
+	// interface is still down and its WCNSS processor is still running.
+	// A killed command, unknown completion or crashed DSP is never retried.
+	index, _ := os.ReadFile(filepath.Join("/sys/class/net", iface, "ifindex"))
+	out, err := wifiLinkBringup(m.ctx, func() ([]byte, error) {
+		return m.run(wifiLinkDeadline, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up")
+	}, func() bool {
+		return wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) && wifiInterface() == iface
+	}, func(ctx context.Context) error {
+		m.state("wifi", "WCNSS returned ETIME; waiting for one confirmed-down link retry")
+		m.captureRadioKernel("wifi-link")
+		return waitWifiFirmware(ctx, 5*time.Second)
+	})
+	if err != nil {
 		m.state("wifi", wifiLinkFailure(err, out))
 		m.captureRadioKernel("wifi-link")
 		return
@@ -592,14 +604,10 @@ func (m *serviceManager) startModem() {
 		m.state("modem", "NV preparation failed: "+err.Error())
 		return
 	}
-	ns, err := m.start("qrtr-ns", "-f")
-	if err != nil {
-		return
-	}
-	if err = m.ready(ns, func() bool { return true }, time.Second); err != nil {
-		m.state("modem", err.Error())
-		return
-	}
+	// Linux 6.12 supplies the QRTR name service in the kernel. Do not
+	// start the obsolete userspace name server (kernel integration since 5.7).
+	// RMTFS is still required and its actual service registration is checked.
+	m.state("qrtr-ns", "kernel name service; RMTFS registration required")
 	rmt, err := m.start("rmtfs", "-o", "/run/mixos-data/system/rmtfs")
 	if err != nil {
 		return

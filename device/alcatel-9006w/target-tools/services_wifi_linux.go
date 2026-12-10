@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,6 +29,93 @@ func wifiLinkIsUp(data []byte) bool {
 	}
 	flags, err := strconv.ParseUint(strings.TrimSpace(string(data)), 0, 32)
 	return err == nil && flags&syscall.IFF_UP != 0
+}
+
+// A missing or malformed flag is not evidence of a down interface.
+func wifiLinkIsDown(data []byte) bool {
+	if len(data) > 32 {
+		return false
+	}
+	flags, err := strconv.ParseUint(strings.TrimSpace(string(data)), 0, 32)
+	return err == nil && flags&syscall.IFF_UP == 0
+}
+
+func wifiKernelTimerExpired(err error, output []byte) bool {
+	var exit *exec.ExitError
+	return !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) &&
+		errors.As(err, &exit) && exit.ExitCode() == 2 &&
+		strings.TrimSpace(string(output)) == "RTNETLINK answers: Timer expired"
+}
+
+// Never retry against a replacement netdev or a stopped/ambiguous DSP.
+func wifiRetryState(netRoot, remoteRoot, iface string, originalIndex []byte) bool {
+	if iface == "" || filepath.Base(iface) != iface || iface == "." || iface == ".." || len(originalIndex) > 32 {
+		return false
+	}
+	index, err := strconv.ParseUint(strings.TrimSpace(string(originalIndex)), 10, 32)
+	if err != nil || index == 0 {
+		return false
+	}
+	current, err := os.ReadFile(filepath.Join(netRoot, iface, "ifindex"))
+	if err != nil || strings.TrimSpace(string(current)) != strings.TrimSpace(string(originalIndex)) {
+		return false
+	}
+	flags, err := os.ReadFile(filepath.Join(netRoot, iface, "flags"))
+	if err != nil || !wifiLinkIsDown(flags) {
+		return false
+	}
+	paths, err := filepath.Glob(filepath.Join(remoteRoot, "remoteproc*", "device", "of_node", "compatible"))
+	if err != nil {
+		return false
+	}
+	matches := 0
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		for _, compatible := range strings.Split(string(data), "\x00") {
+			if compatible == "qcom,pronto-v2-pil" {
+				matches++
+				state, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(p))), "state"))
+				if err != nil || strings.TrimSpace(string(state)) != "running" {
+					return false
+				}
+				break
+			}
+		}
+	}
+	return matches == 1
+}
+
+func waitWifiFirmware(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
+// One bounded retry after a definitive kernel rejection; the regular
+// preflight still verifies IFF_UP before starting any supplicant.
+func wifiLinkBringup(ctx context.Context, start func() ([]byte, error), safe func() bool, wait func(context.Context) error) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := start()
+	if err == nil || ctx.Err() != nil || !wifiKernelTimerExpired(err, out) || !safe() {
+		return out, err
+	}
+	if waitErr := wait(ctx); waitErr != nil {
+		return out, waitErr
+	}
+	if ctx.Err() != nil || !safe() {
+		return out, err
+	}
+	return start()
 }
 
 // The link preflight contains no credentials. Keep the kernel/ip diagnostic

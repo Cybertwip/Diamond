@@ -51,7 +51,7 @@ REQUIRED_ELF = (
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
     "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli",
     "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli", "usr/sbin/iw", "usr/sbin/ip",
-    "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-ns", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
+    "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
     "usr/bin/diamond-gpu-render",
 )
 GPU_FIRMWARE_FILES = ("a300_pfp.fw", "a300_pm4.fw")

@@ -220,7 +220,7 @@ static const char *service_binary(const char *name) {
         {"iw", "/usr/sbin/iw"}, {"ip", "/usr/sbin/ip"},
         {"amixer", "/usr/bin/amixer"}, {"diamond-audio", "/usr/bin/python3"},
         {"dhcpcd", "/usr/sbin/dhcpcd"}, {"chronyd", "/usr/sbin/chronyd"}, {"jitterentropy-rngd", "/usr/sbin/jitterentropy-rngd"}, {"diamond-services", "/usr/bin/python3"},
-        {"qrtr-ns", "/usr/bin/qrtr-ns"}, {"qrtr-lookup", "/usr/bin/qrtr-lookup"}, {"rmtfs", "/usr/bin/rmtfs"},
+        {"qrtr-lookup", "/usr/bin/qrtr-lookup"}, {"rmtfs", "/usr/bin/rmtfs"},
     };
     for (unsigned i = 0; i < sizeof services / sizeof services[0]; i++)
         if (!strcmp(name, services[i][0])) return services[i][1];
