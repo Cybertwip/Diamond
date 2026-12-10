@@ -11,6 +11,7 @@ mod orientation;
 mod calibration;
 mod frame_clock;
 mod boot_animation;
+mod native_splash;
 mod radio_status;
 
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -58,6 +59,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard [--rotation 90|270] [--calibrate-touch]\n\
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
+                          [--boot-splash]\n\
                           [--preview-page home|settings|device|edl|power|calibration|touch|language] [--preview-select 0..5]\n\
                           [--preview-theme dark|light] [--preview-phone on|off]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
@@ -98,13 +100,13 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         return Err(invalid("preview settings require --render-preview"));
     }
     if value.preview.is_some()&&value.calibrate_touch{return Err(invalid("--calibrate-touch is for the live dashboard; use --preview-page calibration for a preview"));}
-    if value.boot_splash&&(value.preview.is_some()||value.calibrate_touch){return Err(invalid("--boot-splash cannot be combined with preview or calibration"));}
+    if value.boot_splash&&value.calibrate_touch{return Err(invalid("--boot-splash cannot be combined with calibration"));}
     Ok(Some(value))
 }
 
 fn new_screen(file: File, width: usize, height: usize) -> Screen {
     Screen { file, mapped: None, width, height, stride: width * 4,
-        pixels: vec![0; width * height * 4], gpu: None, retiring: None, gpu_failed: false,
+        pixels: vec![0; width * height * 4], gpu: None, retiring: None, gpu_scanout_unconfirmed:false, gpu_failed: false,
         framebuffer_retry: Instant::now(), dashboard_ready: true, light: false }
 }
 
@@ -167,8 +169,19 @@ fn usb_state(sysfs: &Path) -> io::Result<String> {
     bounded_text(sysfs.join("class/udc").join(controller).join("state"), 128)
 }
 
-struct Battery {description:String,capacity:Option<u32>,charging:bool}
-impl Battery {fn meter(&self)->String{self.capacity.map(|v|format!("{}{v}%",if self.charging{"+"}else{""})).unwrap_or_else(||if self.charging{"+BAT ?".into()}else{"BAT ?".into()})}}
+struct Battery {description:String,capacity:Option<u32>,voltage:Option<u32>,present:Option<bool>,charging:bool}
+impl Battery {
+    fn meter(&self)->String {
+        if self.present==Some(false) {return "NO BAT".into();}
+        let charging=if self.charging{"+"}else{""};
+        if let Some(value)=self.capacity {return format!("{charging}{value}%");}
+        // A PM8916 voltage/status monitor is a detected battery even when it
+        // does not provide a state-of-charge gauge. Show the actual reading;
+        // voltage alone is not a percentage estimate.
+        if let Some(value)=self.voltage {return format!("{charging}{:.2}V",value as f32/1_000_000.);}
+        if self.present==Some(true) {format!("{charging}BAT")}else{"BAT ?".into()}
+    }
+}
 fn battery_read(class: &Path) -> io::Result<Battery> {
     let mut selected = None;
     for entry in fs::read_dir(class)? {
@@ -178,7 +191,8 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
         selected=Some(path);
     }
     let path=selected.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"Battery monitor unavailable"))?;
-    if bounded_text(path.join("present"),16).ok().as_deref()==Some("0") {return Ok(Battery{description:"No battery".into(),capacity:None,charging:false});}
+    let present=match bounded_text(path.join("present"),16).ok().as_deref(){Some("0")=>Some(false),Some("1")=>Some(true),_=>None};
+    if present==Some(false) {return Ok(Battery{description:"No battery".into(),capacity:None,voltage:None,present,charging:false});}
     let status=bounded_text(path.join("status"),64).unwrap_or_else(|_|"Status unknown".into());
     let capacity=bounded_text(path.join("capacity"),16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=100);
     let voltage=bounded_text(path.join("voltage_now"),32).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|(1_000_000..=6_000_000).contains(value));
@@ -187,7 +201,7 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
     if let Some(value)=capacity {result.push_str(&format!(" {value}%"));}
     else {result.push_str(" --%");}
     if let Some(value)=voltage {result.push_str(&format!(" {:.2}V",value as f32/1_000_000.));}
-    Ok(Battery{description:result,capacity,charging})
+    Ok(Battery{description:result,capacity,voltage,present,charging})
 }
 #[cfg(test)]
 fn battery_state(class:&Path)->io::Result<String>{battery_read(class).map(|value|value.description)}
@@ -247,6 +261,11 @@ struct Assets { models: [home_scene::Model; 6],background:RefCell<Option<Backgro
 impl Assets {
     fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new),background:RefCell::new(None) } }
     fn paint_background(&self,screen:&mut Screen) {
+        if let Some(gpu)=&mut screen.gpu {
+            gpu.vertices.clear();
+            view::background(screen,0.);
+            return;
+        }
         let mut cache=self.background.borrow_mut();
         if let Some(background)=cache.as_ref().filter(|b|(b.width,b.height,b.stride,b.light)==(screen.width,screen.height,screen.stride,screen.light)) {
             screen.pixels.copy_from_slice(&background.pixels);return;
@@ -546,7 +565,7 @@ fn save_preferences(app: &App) -> io::Result<()> {
 
 fn load_preferences(app: &mut App) {
     let Ok(text) = bounded_text(SETTINGS, 512) else { return; };
-    if text.lines().any(|line|line.starts_with("touch_calibration=v1,")){eprintln!("Diamond: legacy v1 touch basis ignored; raw controller-to-native-panel calibration required");}
+    if text.lines().filter_map(|line|line.strip_prefix("touch_calibration=")).any(|value|Calibration::parse(value).is_none()){eprintln!("Diamond: earlier touch calibration ignored after the stock GT967 mounting correction; repeat the five crosses once");}
     apply_preferences(app,&text);
 }
 
@@ -825,6 +844,10 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     // The only opened path is the explicitly requested output file.
     let mut output=File::create(path)?;
     let mut screen=new_screen(output.try_clone()?,options.width,options.height);
+    if options.boot_splash {
+        native_splash::Scene::new(&mut screen).draw(&mut screen,93);
+        return write_ppm(&mut output,&screen);
+    }
     let mut app=App::new(true,options.rotation.unwrap_or(Rotation::R90));
     app.page=options.preview_page; app.selected=options.preview_select;app.light=options.preview_light;app.phone_capable=options.preview_phone;
     app.setting_focus[app.setting_selected]=1.;
@@ -989,30 +1012,54 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
     Ok(())
 }
 
-fn present_frame(framebuffer:&mut Framebuffer,screen:&Screen,display_lock:&boot_animation::DisplayLock,
+fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&boot_animation::DisplayLock,
                  frame_clock:&mut FrameClock,ready:&mut bool,now:Instant)->io::Result<()> {
+    if !screen.gpu_released()||screen.gpu_scanout_unconfirmed {
+        frame_clock.invalidate();return Ok(());
+    }
     let _display_guard=display_lock.acquire()?;
-    framebuffer.present(&screen.pixels)?;
+    if let Some(gpu)=&mut screen.gpu {
+        if let Err(error)=gpu.present_completed() {
+            eprintln!("Diamond: Adreno page flip failed: {error}; redrawing the next full frame on CPU");
+            screen.gpu_failed=true;screen.retire_gpu();
+            frame_clock.hardware_pacing(false);frame_clock.invalidate();
+            return Ok(());
+        }
+    }else{framebuffer.present(&screen.pixels)?;}
     frame_clock.presented(now);
     if !*ready {
-        eprintln!("Diamond: first framebuffer commit completed; dashboard UI running");
-        fs::write(boot_animation::READY,"fbdev-commit-completed\n")?;*ready=true;
+        eprintln!("Diamond: complete dashboard framebuffer prepared; releasing the boot presenter");
+        fs::write(boot_animation::READY,"dashboard-fb-prepared\n")?;*ready=true;
     }
     Ok(())
 }
 
+fn accepts_display_input(ready:bool,splash_released:bool,requested:Rotation,displayed:Rotation,
+                         retiring:bool,unconfirmed:bool)->bool {
+    ready&&splash_released&&requested==displayed&&!retiring&&!unconfirmed
+}
+
 fn synchronize_landscape(app:&mut App,framebuffer:&mut Framebuffer,inputs:&mut input::Input,
                          screen:&mut Screen,assets:&Assets,display_lock:&boot_animation::DisplayLock,
-                         frame_clock:&mut FrameClock,ready:&mut bool)->io::Result<bool> {
+                         frame_clock:&mut FrameClock,ready:&mut bool,gpu_starting:bool,splash_released:bool)->io::Result<bool> {
     if app.rotation==framebuffer.rotation{return Ok(false);}
     // A rotation is one display/input transaction. Finish the new scanout
     // before accepting events in that coordinate system; discard queued old
     // events and require any held finger to release through Input's resync.
-    framebuffer.rotation=app.rotation;
-    let(width,height)=framebuffer.dimensions();
+    // Initialization may already own DRM master even though no Gpu has been
+    // delivered yet. Keep polling services/keys while all old owners retire.
+    screen.retire_gpu();
+    if gpu_starting||!splash_released||!screen.gpu_released()||screen.gpu_scanout_unconfirmed{return Ok(false);}
+    let previous_rotation=framebuffer.rotation;
+    let(width,height)=app.rotation.logical_size(framebuffer.layout.width,framebuffer.layout.height);
+    let gpu_failed=screen.gpu_failed;
     *screen=new_screen(framebuffer.file_clone()?,width,height);
+    screen.gpu_failed=gpu_failed;frame_clock.hardware_pacing(false);
     render(screen,app,assets,0.,0.);
-    present_frame(framebuffer,screen,display_lock,frame_clock,ready,Instant::now())?;
+    framebuffer.rotation=app.rotation;
+    if let Err(error)=present_frame(framebuffer,screen,display_lock,frame_clock,ready,Instant::now()) {
+        framebuffer.rotation=previous_rotation;return Err(error);
+    }
     inputs.set_rotation(app.rotation);app.gesture=None;
     Ok(true)
 }
@@ -1026,6 +1073,7 @@ fn run_live(options: Options) -> io::Result<()> {
     framebuffer.rotation=app.rotation;
     let (width,height)=framebuffer.dimensions();
     let mut screen=new_screen(framebuffer.file_clone()?,width,height);
+    screen.gpu_scanout_unconfirmed=Path::new(super::GPU_SCANOUT_UNCONFIRMED).is_file();
     let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
     if options.calibrate_touch||!app.calibrated{app.start_calibration(width,height);}
     else{inputs.set_calibration(app.calibration);}
@@ -1033,7 +1081,7 @@ fn run_live(options: Options) -> io::Result<()> {
         framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
     eprintln!("Diamond Alcatel UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
-    eprintln!("Diamond: touch {}; input polling 8 ms; changed/animated frames limited to 33 ms",if app.calibrated{"calibration restored"}else{"first-use setup"});
+    eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank, CPU fallback has a 33 ms ceiling",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let assets=Assets::new();let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || loop {
         if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
@@ -1041,8 +1089,60 @@ fn run_live(options: Options) -> io::Result<()> {
     });
     let (work,result)=action_worker();let started=Instant::now();let mut previous=started;let mut ready=false;
     let mut frame_clock=FrameClock::new(started);let mut notice_visible=false;
+    let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
+    let mut gpu_retry=started;
+    let mut splash_released=false;let mut ownership_block_reported=false;let mut input_enabled=false;
     loop {
         let polled=Instant::now();
+        if !splash_released {
+            match boot_animation::release_state() {
+                boot_animation::Release::Confirmed=>{splash_released=true;frame_clock.invalidate();},
+                boot_animation::Release::Unconfirmed=>{screen.gpu_scanout_unconfirmed=true;screen.gpu_failed=true;},
+                boot_animation::Release::Pending=>{},
+            }
+        }
+        if screen.gpu_scanout_unconfirmed&&!ownership_block_reported {
+            eprintln!("Diamond: display ownership unconfirmed; preserving input orientation and inhibiting target actions. USB diagnostics/reboot remain available.");
+            ownership_block_reported=true;
+        }
+        // External applications currently use the Xvfb/XWD bridge. Prepare
+        // their CPU frame before the worker restores fb0; never discard it
+        // into an unpresented buffer while UI triangles use GPU scanout.
+        if app.session.is_some()&&screen.gpu.is_some() {
+            screen.retire_gpu();frame_clock.hardware_pacing(false);frame_clock.invalidate();
+        }
+        let was_retiring=screen.retiring.is_some();
+        let _=screen.gpu_released();
+        if let Some((rotation,receiver))=&gpu_pending {
+            match receiver.try_recv() {
+                Ok(Ok(gpu))=>{
+                    if *rotation==app.rotation&&*rotation==framebuffer.rotation&&app.session.is_none()
+                        &&splash_released&&!screen.gpu_scanout_unconfirmed {
+                        screen.gpu=Some(gpu);frame_clock.hardware_pacing(true);frame_clock.invalidate();
+                        eprintln!("Diamond dashboard: native Adreno EGL/GBM/KMS renderer active");
+                    }else{screen.retiring=gpu.retire();}
+                    gpu_pending=None;
+                },
+                Ok(Err(error))=>{
+                    eprintln!("Diamond dashboard: GPU not ready ({error}); CPU remains available");
+                    gpu_pending=None;gpu_retry=polled+Duration::from_secs(5);
+                },
+                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;gpu_retry=polled+Duration::from_secs(5);},
+                Err(mpsc::TryRecvError::Empty)=>{},
+            }
+        }
+        // Re-evaluate after a stale initialization result may have entered
+        // retirement. A cached true value could create two DRM owners.
+        let had_retiring_owner=was_retiring||screen.retiring.is_some();
+        let gpu_released=screen.gpu_released();
+        if ready&&splash_released&&app.rotation==framebuffer.rotation&&app.session.is_none()
+            &&screen.gpu.is_none()&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed&&gpu_released
+            &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/mixos-gpu-firmware-ready").is_file() {
+            let(tx,rx)=mpsc::sync_channel(1);let rotation=app.rotation;
+            let(width,height)=(screen.width,screen.height);
+            thread::spawn(move||{let _=tx.send(super::Gpu::open_alcatel(width,height,rotation.degrees(),"dashboard"));});
+            gpu_pending=Some((rotation,rx));
+        }
         while let Ok(status)=status_rx.try_recv(){
             frame_clock.invalidate();
             if app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!app.busy
@@ -1064,10 +1164,27 @@ fn run_live(options: Options) -> io::Result<()> {
         }}
         inputs.set_calibration_capture(app.page==Page::Calibration);
         inputs.set_calibration(app.calibration);
-        if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready)? {previous=Instant::now();}
+        if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
+        if had_retiring_owner&&gpu_released&&splash_released&&!screen.gpu_scanout_unconfirmed
+            &&app.rotation==framebuffer.rotation&&screen.gpu.is_none() {
+            // App/CPU fallback also needs its complete prepared frame visible
+            // before a tap can act on the newly exposed application controls.
+            render(&mut screen,&mut app,&assets,0.,0.);
+            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
+        }
+        let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
+            screen.retiring.is_some(),screen.gpu_scanout_unconfirmed);
+        if input_enabled!=accept_actions {
+            inputs.discard_pending_contacts();app.gesture=None;
+            if let Some(guide)=&mut app.calibration_guide {let _=guide.touch_raw(Touch::Cancel);}
+            let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
+            let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
+            input_enabled=accept_actions;
+        }
         let mut calibration_transition=false;
         for event in inputs.poll(){
             frame_clock.invalidate();
+            if !accept_actions&&!matches!(event,Event::Power(_)){continue;}
             if app.busy{continue;}
             let was_calibrating=app.page==Page::Calibration;let event_rotation=app.rotation;
             if let Event::Touch(touch)=event{if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}}
@@ -1082,12 +1199,14 @@ fn run_live(options: Options) -> io::Result<()> {
             // use its new raw/mapped event basis. No extra touch is consumed.
             inputs.set_calibration_capture(app.page==Page::Calibration);inputs.set_calibration(app.calibration);
             render(&mut screen,&mut app,&assets,0.,0.);
-            present_frame(&mut framebuffer,&screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
+            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
             previous=Instant::now();
         }
         if let Some(action)=app.power_tick(Instant::now()){frame_clock.invalidate();dispatch(&mut app,action,screen.width,screen.height,&work)?;}
-        if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready)? {previous=Instant::now();}
-        if matches!(app.page,Page::Application(_)) {
+        if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
+        let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
+            screen.retiring.is_some(),screen.gpu_scanout_unconfirmed);
+        if accept_actions&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
@@ -1099,10 +1218,10 @@ fn run_live(options: Options) -> io::Result<()> {
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
         let animated=app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
-        if frame_clock.due(now,animated) {
+        if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-            present_frame(&mut framebuffer,&screen,&display_lock,&mut frame_clock,&mut ready,now)?;
+            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now)?;
         }
         // Input and application lifecycle checks continue while a static page
         // sleeps. A redraw never makes us wait an additional whole frame.
@@ -1113,12 +1232,24 @@ fn run_live(options: Options) -> io::Result<()> {
 pub fn run() -> io::Result<()> {
     let args=std::env::args().skip(1).collect::<Vec<_>>();
     let Some(options)=options(&args)? else {return Ok(());};
-    if options.boot_splash {boot_animation::run(options.rotation.unwrap_or(Rotation::R90))}
-    else if let Some(path)=options.preview.clone() {preview(options,&path)} else {run_live(options)}
+    if let Some(path)=options.preview.clone() {preview(options,&path)}
+    else if options.boot_splash {boot_animation::run(options.rotation.unwrap_or(Rotation::R90))} else {run_live(options)}
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn taps_wait_for_splash_release_retirement_and_committed_landscape() {
+        use super::{accepts_display_input,Rotation};
+        let accepted=|ready,released,shown,retiring,unconfirmed|
+            accepts_display_input(ready,released,Rotation::R270,shown,retiring,unconfirmed);
+        assert!(!accepted(false,true,Rotation::R270,false,false),"preparing pixels is not a displayed frame");
+        assert!(!accepted(true,false,Rotation::R270,false,false),"READY requests spinner retirement; it is not release proof");
+        assert!(!accepted(true,true,Rotation::R90,false,false),"new input cannot precede the new visual orientation");
+        assert!(!accepted(true,true,Rotation::R270,true,false),"old GPU must finish before target taps");
+        assert!(!accepted(true,true,Rotation::R270,false,true),"process exit does not imply a successful KMS restore");
+        assert!(accepted(true,true,Rotation::R270,false,false));
+    }
     use super::*;
     #[test]
     fn calibration_is_reachable_without_correct_touch_and_settings_roundtrip_it() {
@@ -1281,6 +1412,20 @@ mod tests {
         fixture.write("another/type",b"Battery\n");assert!(battery_state(&fixture.0).is_err());
     }
     #[test]
+    fn present_charging_battery_without_capacity_displays_voltage_not_missing_battery() {
+        let fixture=SysfsFixture::new();
+        fixture.write("pm8916-battery/type",b"Battery\n");fixture.write("pm8916-battery/present",b"1\n");
+        fixture.write("pm8916-battery/status",b"Charging\n");fixture.write("pm8916-battery/voltage_now",b"3695241\n");
+        let battery=battery_read(&fixture.0).unwrap();
+        assert_eq!(battery.capacity,None);assert_eq!(battery.meter(),"+3.70V");
+        fixture.write("pm8916-battery/status",b"Not charging\n");
+        assert_eq!(battery_read(&fixture.0).unwrap().meter(),"3.70V");
+        fixture.write("pm8916-battery/voltage_now",b"99999999\n");
+        assert_eq!(battery_read(&fixture.0).unwrap().meter(),"BAT");
+        fixture.write("pm8916-battery/present",b"0\n");fixture.write("pm8916-battery/capacity",b"63\n");
+        assert_eq!(battery_read(&fixture.0).unwrap().meter(),"NO BAT");
+    }
+    #[test]
     fn all_shared_pages_keep_touch_targets_inside_both_landscapes_and_skins() {
         let assets=Assets::new();
         for(width,height)in [(640,480),(1024,600)] {for light in [false,true] {
@@ -1436,7 +1581,7 @@ mod tests {
         apply_preferences(&mut app,"theme=light\nrotation=270\nauto_rotate=off\ntouch_calibration=v1,0,-1,1,1,0,0\n");
         assert!(!app.calibrated);assert!(app.light);assert!(!app.auto_rotate);assert_eq!(app.rotation,Rotation::R270);
         app.calibration=Calibration::default();app.calibrated=true;
-        let text=preferences_text(&app);assert!(text.contains("touch_calibration=v2-raw-normalized-to-native-panel,"));
+        let text=preferences_text(&app);assert!(text.contains("touch_calibration=v3-kernel-native-panel,"));
         let mut restored=App::new(true,Rotation::R90);apply_preferences(&mut restored,&text);
         assert!(restored.calibrated);assert_eq!(restored.calibration,app.calibration);assert_eq!(restored.rotation,Rotation::R270);
         // A mapped touch is never mistaken for a raw calibration observation.

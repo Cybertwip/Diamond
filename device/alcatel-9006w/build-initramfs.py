@@ -21,11 +21,11 @@ APPLETS = ("sh", "mount", "umount", "cat", "ls", "uname", "sleep", "modprobe",
 # Keep the original APPLETS list stable: prepare-busybox.py records it in the
 # provenance of existing local downloads. These additional links are useful
 # at the USB shell; runtime scripts also invoke them through BusyBox directly.
-CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail")
+CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail", "head")
 APPS_APPLETS = ("awk", "blkid", "cat", "cmp", "find", "grep", "mkdir", "mktemp",
                 "mount", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
                 "stat", "test", "umount")
-FULL_RUNTIME_APPLETS = ("timeout", "dd", "tr", "id", "pidof", "chmod", "chown", "sync")
+FULL_RUNTIME_APPLETS = ("timeout", "dd", "tr", "id", "pidof", "chmod", "chown", "sync", "cp", "usleep")
 
 
 def require_apps_applets(binary: bytes) -> None:
@@ -172,7 +172,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
             if b"\x00" in data or any(c > 127 for c in data):
                 raise ValueError("Capture profile is not ASCII data")
             entries["etc/mixos/" + name] = data, stat.S_IFREG | 0o644
-        for name in ("mixos-firmware", "mixos-storage", "mixos-services", "mixos-volume"):
+        for name in ("mixos-firmware", "mixos-storage", "mixos-services", "mixos-volume", "mixos-gpu-firmware"):
             entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
         entries["etc/mixos-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
         # Ordinary shell power commands use the same typed kernel action as

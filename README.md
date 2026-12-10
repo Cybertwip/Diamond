@@ -1,18 +1,29 @@
 # Diamond / MixOS — J36 Ultra and Alcatel Pixi 7
 
-## Current update: r22.2 — shared dashboard and landscape touch
+## Current update: r22.3 — Alcatel graphics, touch, radio and display handoff
 
-The cumulative source archive is `Diamond_Dual_Board_r22_2_Source.zip`.
+The cumulative source archive is `Diamond_Dual_Board_r22_3_Source.zip`.
 It includes both boards and all earlier changes; no previous ZIP is required.
 Follow [QUICK_START_R22.md](QUICK_START_R22.md) to build locally, then flash
 from your own generated package. No built boot/apps firmware is attached.
 
-[R22_FIXED.md](R22_FIXED.md) describes the common J36/Alcatel dashboard,
-raw touch calibration and landscape gesture fixes, preserved-panel splash
-handoff, BusyBox-compatible firmware startup, D-Bus device-permission fix,
-stock Kionix sensor support and the measured PM8916 charging policy.
-The source paths and validation limits are recorded in
-[VALIDATION_R22_2.json](VALIDATION_R22_2.json).
+[R22_FIXED.md](R22_FIXED.md) describes the current update and local build steps.
+The Alcatel dashboard/spinner now have a native-resolution Freedreno EGL/GBM/KMS
+path, with completed page flips and measured renderer diagnostics. The stock
+GT967 mounting transform, captured RMTFS memory size, factory Wi-Fi MAC setup,
+PolicyKit/device discovery and display handoff are included. The shared spinner
+still clears the entire display on both boards. Applications retain their
+existing Xvfb software bridge; this is not a claim that every application is
+hardware accelerated.
+
+[GRAPHICS_R22_3.md](GRAPHICS_R22_3.md),
+[device/alcatel-9006w/TOUCH_R22_3.md](device/alcatel-9006w/TOUCH_R22_3.md), and
+[device/alcatel-9006w/mainline/TAKEOVER_R22_3.md](device/alcatel-9006w/mainline/TAKEOVER_R22_3.md)
+record the implementation and physical validation limits.
+[REBOOT_ONLY_R22_3.md](REBOOT_ONLY_R22_3.md) describes standalone
+`./flash alcatel-pixi7 --reboot` and `./flash j36-ultra --reboot`.
+[VALIDATION_R22_3.json](VALIDATION_R22_3.json) records the current source checks;
+older receipts describe their respective earlier revisions.
 
 r22 adds the held Volume Up + Volume Down shortcut for the Alcatel 9006W EDL
 path and J36 Ultra BROM path. The gesture arms after two continuous seconds and
@@ -39,7 +50,7 @@ retains those runtime details.
 ## One source package, one shared build pipeline
 
 Start with [BUILD_BOTH.md](BUILD_BOTH.md) for the numbered commands. The single
-`Diamond_Dual_Board_r22_2_Source.zip` is cumulative and contains the complete source
+`Diamond_Dual_Board_r22_3_Source.zip` is cumulative and contains the complete source
 checkout; no earlier update ZIP or kernel source archive is needed.
 
 r17 introduced persistent console diagnostics for the Alcatel OneTouch Pixi 7 4G

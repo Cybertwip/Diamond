@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from captured import dcs_commands, generate, qcdt_image, stock_tree, validate_panel_power_dtb
 
@@ -114,6 +115,7 @@ class ManagedOverlay(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         for name in ("drivers/gpu/drm/panel/Kconfig", "drivers/gpu/drm/panel/Makefile", "arch/arm/boot/dts/qcom/Makefile",
+                     "drivers/gpu/drm/msm/Kconfig", "drivers/gpu/drm/msm/Makefile",
                      "fs/pstore/Kconfig", "fs/pstore/Makefile",
                      "drivers/power/supply/Kconfig", "drivers/power/supply/Makefile",
                      "drivers/power/reset/Kconfig", "drivers/power/reset/Makefile"):
@@ -131,6 +133,16 @@ class ManagedOverlay(unittest.TestCase):
         install_source(self.root, "/* header1 */\n", "/* dt1 */\n")
         install_source(self.root, "/* header2 */\n", "/* dt2 */\n")
         self.assertEqual((self.root / "drivers/gpu/drm/panel/panel-diamond-hx8279a-data.h").read_text(), "/* header2 */\n")
+
+    def test_managed_splash_dependency_upgrade_replaces_instead_of_duplicating(self):
+        old = kernel_build.SPLASH_KCONFIG.replace("\tdepends on BACKLIGHT_CLASS_DEVICE=y\n", "")
+        self.assertNotEqual(old, kernel_build.SPLASH_KCONFIG)
+        with patch.object(kernel_build, "SPLASH_KCONFIG", old):
+            install_source(self.root, "header\n", "dt\n")
+        install_source(self.root, "header\n", "dt\n")
+        config = (self.root / "drivers/gpu/drm/msm/Kconfig").read_text()
+        self.assertEqual(config.count("config DRM_DIAMOND_PIXI7_SPLASH"), 1)
+        self.assertIn(kernel_build.SPLASH_KCONFIG, config)
 
     def test_user_source_edit_is_preserved_before_any_write(self):
         install_source(self.root, "/* header1 */\n", "/* dt1 */\n")

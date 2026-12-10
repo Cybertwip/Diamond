@@ -324,7 +324,9 @@ mod tests {
     fn each_home_object_has_a_shaded_and_distinct_rotating_silhouette() {
         use std::{collections::HashSet, fs::File, time::Instant};
         let mut screen=Screen{file:File::open("/dev/null").unwrap(),mapped:None,width:96,height:96,stride:384,
-            pixels:vec![0;96*384],gpu:None,retiring:None,gpu_failed:false,framebuffer_retry:Instant::now(),
+            pixels:vec![0;96*384],gpu:None,retiring:None,
+            #[cfg(feature="alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            gpu_failed:false,framebuffer_retry:Instant::now(),
             dashboard_ready:true,light:false};
         let mut shapes=HashSet::new();
         let xbox=Model::new(Icon::Xbox);

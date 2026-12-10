@@ -1,6 +1,6 @@
 # Flash Diamond with one command
 
-## Current update: r22 boot keys and splash
+## Current update: r22.3 boot keys, splash and reboot-only command
 
 Use [QUICK_START_R22.md](QUICK_START_R22.md) for the complete numbered update.
 Normal board builds retain the shared source pipeline and publish the new
@@ -14,6 +14,21 @@ The normal host tool is `flash`. Both `make j36-ultra` and
 `make alcatel-pixi7` build it for the host automatically, including Qualcomm USB
 support. Run the `./flash` launcher from this checkout. It builds the native
 tool if missing; no `FLASH=` variable or shell array is needed.
+
+## Reboot the installed system without flashing
+
+```sh
+./flash alcatel-pixi7 --reboot
+./flash j36-ultra --reboot
+```
+
+Use the board's download connection (Alcatel EDL or J36 MediaTek download
+mode). These commands require no boot/apps image and perform no partition
+write. `--yes` is unnecessary. `--dry-run` checks the standalone action without
+opening USB. Rebuild an existing older host binary with `make tools`; a fresh
+checkout's launcher builds it automatically. See
+[REBOOT_ONLY_R22_3.md](REBOOT_ONLY_R22_3.md) for supported connection states,
+resident-loader compatibility and unconfirmed-reset handling.
 
 ## 1. Build the board you are installing
 
@@ -136,7 +151,7 @@ Alcatel compares
 both live GPT copies with the capture bound to the release before writing, then
 verifies image readback.
 
-**Use `--reboot` only on the final write in the pair.** It requests normal boot
+**For image writes, use `--reboot` only on the final write in the pair.** It requests normal boot
 only after successful readback verification. Without it, the tool leaves the
 device in download mode and you power it on manually. Errors and cancellation
 do not request a reboot. A successful reboot request does not prove the new OS
@@ -181,7 +196,7 @@ recovery flashing and for the limits of persistent diagnostics.
 | `--package DIR` | Use another complete release directory |
 | `--dry-run` | Validate and show the local write plan without USB access |
 | `--yes` | Skip typing `FLASH`; keep package, board, layout and readback validation |
-| `--reboot` | Request normal boot after successful verification; use on the final image write |
+| `--reboot` | Without an image action, reboot only; with an image action, request normal boot after successful verification |
 | `--help` | Show the compact usage reference |
 
 For example:

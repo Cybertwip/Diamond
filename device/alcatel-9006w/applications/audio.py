@@ -153,6 +153,7 @@ def snapshot(index):
 
 
 def write_status(data):
+    data = dict(data, updated_boottime_ms=time.clock_gettime_ns(time.CLOCK_BOOTTIME)//1_000_000)
     p = RUN / "status.json"
     tmp = RUN / "status.json.new"
     tmp.write_text(json.dumps(data)+"\n")
@@ -275,6 +276,7 @@ def main(argv):
             running=False
         signal.signal(signal.SIGTERM,stop); signal.signal(signal.SIGINT,stop)
         last=None
+        last_error=None
         while running:
             try:
                 index=card(); jack=headphones_present(index)
@@ -283,10 +285,16 @@ def main(argv):
                     with locked_control():
                         action("start")
                     last=marker
+                    last_error=None
+                    print("Audio: Diamond-Pixi7 card registered; media controls initialized", flush=True)
             except Exception as e:
                 last = None
                 write_status({"available":False,"error":str(e),"voice_route_configured":False,
                               "dependencies": dependency_status()})
+                message=str(e)[:512]
+                if message!=last_error:
+                    print("Audio: "+message, flush=True)
+                    last_error=message
             time.sleep(2)
         return
     try:

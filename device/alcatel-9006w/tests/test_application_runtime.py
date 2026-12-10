@@ -288,6 +288,43 @@ int main(void) {
         cls.nodes = Path(cls.temporary.name) / "nodes"
         subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
                         str(nodes), "-o", str(cls.nodes)], check=True)
+        udev = Path(cls.temporary.name) / "udev.c"
+        udev.write_text('#define main supervisor_main\n#define access fixture_access\n#define mount fixture_mount\n#include ' +
+                        json.dumps(str(BOARD / "runtime/app-supervisor.c")) + r'''
+#undef main
+#undef access
+#undef mount
+static const char *const expected[] = {
+    RUNTIME "/usr/lib/udev/rules.d", RUNTIME "/etc/udev/rules.d",
+    RUNTIME "/usr/local/lib/udev/rules.d", RUNTIME "/run/udev/rules.d"
+};
+static int mounted, denied = -1;
+int fixture_access(const char *path, int mode) {
+    if (mode != F_OK) return -1;
+    for (unsigned i = 0; i < sizeof expected / sizeof expected[0]; i++)
+        if (!strcmp(path, expected[i])) return 0;
+    return -1;
+}
+int fixture_mount(const char *source, const char *target, const char *type, unsigned long flags, const void *data) {
+    if (mounted >= 8 || strcmp(target, expected[mounted / 2]) || type || data) return -1;
+    if (mounted % 2 == 0) {
+        if (!source || strcmp(source, "/run/diamond-services/udev-rules") || flags != (MS_BIND | MS_REC)) return -1;
+    } else {
+        if (source || flags != (MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)) return -1;
+    }
+    if (mounted++ == denied) { errno = EPERM; return -1; }
+    return 0;
+}
+int main(void) {
+    if (modem_udev_rules() || mounted != 8) return 1;
+    mounted = 0; denied = 3;
+    if (modem_udev_rules() != -1 || mounted != 4) return 1;
+    return 0;
+}
+''')
+        cls.udev = Path(cls.temporary.name) / "udev"
+        subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-std=c11",
+                        str(udev), "-o", str(cls.udev)], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -344,6 +381,28 @@ int main(void) {
         self.assertEqual(self.command("service", "diamond-services").returncode, 0)
         self.assertNotEqual(self.command("service", "python3", "-c", "pass").returncode, 0)
         self.assertNotEqual(self.command("service", "diamond-services", "--other").returncode, 0)
+
+    def test_polkit_authority_has_fixed_unprivileged_identity_and_no_arbitrary_flags(self):
+        result = self.command("service", "polkitd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("binary=/usr/lib/polkit-1/polkitd uid=103", result.stdout)
+        self.assertNotEqual(self.command("service", "polkitd", "--replace").returncode, 0)
+        self.assertEqual(self.command("service", "dbus-send", "--system").returncode, 0)
+        self.assertIn("polkitd", runtime.RUNTIME_PACKAGES)
+        self.assertIn("dbus-bin", runtime.RUNTIME_PACKAGES)
+        self.assertIn("usr/lib/polkit-1/polkitd", runtime.REQUIRED_ELF)
+        self.assertIn("usr/bin/dbus-send", runtime.REQUIRED_ELF)
+
+    def test_modem_udevd_has_fixed_arguments_and_masks_every_rule_directory(self):
+        result = self.command("service", "systemd-udevd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("binary=/usr/lib/systemd/systemd-udevd uid=0", result.stdout)
+        self.assertNotEqual(self.command("service", "systemd-udevd", "--daemon").returncode, 0)
+        self.assertEqual(self.command("service", "udevadm", "info", "--query=property").returncode, 0)
+        self.assertEqual(subprocess.run([str(self.udev)]).returncode, 0)
+        self.assertIn("udev", runtime.RUNTIME_PACKAGES)
+        self.assertIn("usr/lib/systemd/systemd-udevd", runtime.REQUIRED_ELF)
+        self.assertIn("usr/bin/udevadm", runtime.REQUIRED_ELF)
 
     def test_audio_watcher_and_controls_keep_fixed_argument_contract(self):
         for action in ("start", "watch", "up", "down", "mute", "status"):

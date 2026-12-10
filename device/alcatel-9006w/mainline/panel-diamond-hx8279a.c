@@ -232,13 +232,13 @@ static int diamond_hx8279a_enable(struct drm_panel *panel)
 
 	if (!ctx->prepared)
 		return -EINVAL;
-	if (ctx->retained_bootloader_panel)
-		return 0;
 	if (!ctx->connector || !ctx->connector->state ||
 	    !ctx->connector->state->crtc)
 		return -ENODEV;
 	crtc = ctx->connector->state->crtc;
-	/* Two observed vblanks include one whole newly initialized frame.
+	/* A retained panel still lost the bootloader's stream during the MDP5
+	 * IOMMU/DSI takeover. Its DCS power mode does not establish a complete
+	 * new video frame. Two observed vblanks include one whole new frame.
 	 * A missing scanout leaves the backlight off instead of exposing white.
 	 * The DRM helper bounds each wait; no background painter is installed.
 	 */

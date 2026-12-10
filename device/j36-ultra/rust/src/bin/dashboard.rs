@@ -32,7 +32,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::{AsRawFd, OwnedFd}, raw::{c_int, c_ulong}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt}, net::UnixStream, process::CommandExt}},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{mpsc, Arc, Mutex, Condvar},
     thread,
     time::{Duration, Instant},
@@ -45,6 +45,90 @@ extern "C" { fn prctl(option: c_int, ...) -> c_int; fn getppid() -> c_int; }
 
 // A small GLES2 worker keeps the Rust dashboard statically linked. The socket
 // carries one batch of position/colour vertices per frame, then a status byte.
+const GPU_RETIRE_GRACE:Duration=Duration::from_secs(5);
+#[cfg(feature = "alcatel-9006w")]
+const GPU_SCANOUT_UNCONFIRMED:&str="/run/mixos-gpu-scanout-unconfirmed";
+
+struct RetiringGpu { child:Option<Child>, deadline:Instant, killed:bool, wait_error:bool }
+impl RetiringGpu {
+    fn new(child:Child)->Self {Self{child:Some(child),deadline:Instant::now()+GPU_RETIRE_GRACE,killed:false,wait_error:false}}
+    fn poll(&mut self)->Option<ExitStatus> {
+        let child=self.child.as_mut()?;
+        match child.try_wait() {
+            Ok(Some(status))=>{self.child=None;return Some(status);},
+            Err(error)=>if !self.wait_error {eprintln!("Diamond: GPU release wait failed: {error}");self.wait_error=true;},
+            Ok(None)=>{},
+        }
+        if !self.killed&&Instant::now()>=self.deadline {
+            eprintln!("Diamond: GPU retirement exceeded five seconds; terminating worker without claiming scanout restoration");
+            let _=child.kill();self.killed=true;
+        }
+        None
+    }
+    #[cfg(feature = "alcatel-9006w")]
+    fn finish(mut self)->bool {
+        let deadline=self.deadline+Duration::from_millis(250);
+        while Instant::now()<deadline {
+            if let Some(status)=self.poll(){return restored_scanout(status);}
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}
+impl Drop for RetiringGpu {
+    fn drop(&mut self) {
+        if let Some(mut child)=self.child.take() {
+            let deadline=self.deadline;
+            // Keep the child handle until it is reaped; a PID-only delayed
+            // signal could accidentally target a reused process identifier.
+            thread::spawn(move||{
+                while Instant::now()<deadline {
+                    if matches!(child.try_wait(),Ok(Some(_))){return;}
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let _=child.kill();let _=child.wait();
+            });
+        }
+    }
+}
+#[cfg(feature = "alcatel-9006w")]
+fn restored_scanout(status:ExitStatus)->bool {
+    // C worker: 0=normal restore, 1=render failure but confirmed restore/no
+    // submitted frame, 3=retained-unconfirmed. Signals are also unconfirmed.
+    matches!(status.code(),Some(0|1))
+}
+
+#[cfg(all(test,feature = "alcatel-9006w"))]
+mod gpu_retirement_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    #[test]
+    fn renderer_failure_is_distinct_from_unconfirmed_scanout_restoration() {
+        assert!(restored_scanout(ExitStatus::from_raw(0)));
+        assert!(restored_scanout(ExitStatus::from_raw(1<<8)));
+        for status in [2<<8,3<<8,9,15] {assert!(!restored_scanout(ExitStatus::from_raw(status)));}
+        assert!(GPU_RETIRE_GRACE>=Duration::from_secs(5));
+    }
+    #[test]
+    fn retirement_reaps_exit_status_and_forced_timeout_cannot_confirm_scanout() {
+        fn wait(owner:&mut RetiringGpu)->ExitStatus {
+            let deadline=Instant::now()+Duration::from_secs(2);
+            loop {
+                if let Some(status)=owner.poll(){return status;}
+                assert!(Instant::now()<deadline,"test worker failed to exit");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let child=Command::new("sh").args(["-c","exit 3"]).spawn().unwrap();
+        let mut owner=RetiringGpu::new(child);
+        assert_eq!(wait(&mut owner).code(),Some(3));assert!(owner.child.is_none());
+        let child=Command::new("sh").args(["-c","exec sleep 10"]).spawn().unwrap();
+        let mut owner=RetiringGpu::new(child);owner.deadline=Instant::now();
+        assert!(!restored_scanout(wait(&mut owner)),"termination does not confirm KMS restoration");
+        assert!(owner.killed);assert!(owner.child.is_none());
+    }
+}
+
 struct Gpu {
     child: Option<Child>,
     frames: mpsc::SyncSender<Vec<u8>>,
@@ -54,23 +138,43 @@ struct Gpu {
 }
 impl Gpu {
     fn open(width: usize, height: usize) -> io::Result<Self> {
+        let mut command = Command::new(layout::path("/usb/system/gpu/lib/ld-linux-armhf.so.3", "/usb/gpu/lib/ld-linux-armhf.so.3"));
+        command.args(["--library-path", layout::path("/usb/system/gpu/lib", "/usb/gpu/lib"), layout::path("/usb/system/gpu/render", "/usb/gpu/render")])
+            .arg(width.to_string()).arg(height.to_string())
+            .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
+            .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
+            .env("MESA_SHADER_CACHE_DISABLE", "true");
+        Self::spawn(command, 3)
+    }
+    #[cfg(feature = "alcatel-9006w")]
+    fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
+        let root="/opt/mixos/runtime";
+        if !Path::new("/run/mixos-gpu-firmware-ready").is_file() {
+            return Err(io::Error::new(io::ErrorKind::NotFound,"Adreno firmware is not ready"));
+        }
+        let libraries=format!("{root}/usr/lib/arm-linux-gnueabihf:{root}/lib/arm-linux-gnueabihf");
+        let mut command=Command::new(format!("{root}/usr/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3"));
+        command.args(["--library-path",&libraries,&format!("{root}/usr/bin/diamond-gpu-render")])
+            .arg(width.to_string()).arg(height.to_string()).arg(rotation.to_string()).arg(role)
+            .env("LIBGL_DRIVERS_PATH",format!("{root}/usr/lib/arm-linux-gnueabihf/dri"))
+            .env("__EGL_VENDOR_LIBRARY_FILENAMES",format!("{root}/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
+            .env("MESA_LOADER_DRIVER_OVERRIDE","msm").env("GALLIUM_DRIVER","freedreno")
+            .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/mixos-gpu-cache")
+            .env_remove("LIBGL_ALWAYS_SOFTWARE").env_remove("LD_PRELOAD");
+        Self::spawn(command,4)
+    }
+    fn spawn(mut command: Command, protocol: u8) -> io::Result<Self> {
         let (channel, worker) = UnixStream::pair()?;
         channel.set_read_timeout(Some(Duration::from_secs(10)))?;
         channel.set_write_timeout(Some(Duration::from_secs(3)))?;
         let input = OwnedFd::from(worker.try_clone()?);
         let output = OwnedFd::from(worker);
-        let child = Command::new(layout::path("/usb/system/gpu/lib/ld-linux-armhf.so.3", "/usb/gpu/lib/ld-linux-armhf.so.3"))
-            .args(["--library-path", layout::path("/usb/system/gpu/lib", "/usb/gpu/lib"), layout::path("/usb/system/gpu/render", "/usb/gpu/render")])
-            .arg(width.to_string()).arg(height.to_string())
-            .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
-            .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
-            .env("MESA_SHADER_CACHE_DISABLE", "true")
-            .stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
+        let child = command.stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
         let mut status = [0];
         let mut channel = channel;
         let mut child = child;
         let startup = channel.write_all(FONT_ATLAS).and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
-            if status[0] == 3 { Ok(()) } else { Err(io::Error::other("Mali renderer protocol mismatch")) }
+            if status[0] == protocol { Ok(()) } else { Err(io::Error::other("GPU renderer protocol mismatch")) }
         });
         if let Err(error) = startup {
             let _ = child.kill();
@@ -110,10 +214,34 @@ impl Gpu {
             self.vertex((px as f32,py as f32),color,(u as f32/ATLAS_SIDE as f32,v as f32/ATLAS_SIDE as f32),1.,width,height);
         }
     }
-    fn retire(mut self) -> Option<Child> {
-        let mut child = self.child.take()?;
-        let _ = child.kill();
-        Some(child)
+    fn retire(mut self) -> Option<RetiringGpu> {
+        #[cfg(feature = "alcatel-9006w")]
+        let _ = self.frames.try_send(Vec::new()); // Restore prepared fb0 at vblank.
+        let child = self.child.take()?;
+        #[cfg(not(feature = "alcatel-9006w"))]
+        let child = {let mut child=child;let _=child.kill();child};
+        Some(RetiringGpu::new(child))
+    }
+    #[cfg(feature = "alcatel-9006w")]
+    fn present_completed(&mut self) -> io::Result<()> {
+        // Alcatel's display lock covers the completed page flip, so a queued
+        // spinner cannot replace a dashboard frame after readiness is set.
+        if self.in_flight {
+            self.results.recv_timeout(Duration::from_secs(2))
+                .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"GPU frame completion timed out"))??;
+            self.in_flight=false;
+        }
+        self.frames.try_send(std::mem::take(&mut self.vertices))
+            .map_err(|_|io::Error::other("GPU worker unavailable"))?;
+        self.in_flight=true;
+        self.results.recv_timeout(Duration::from_secs(2))
+            .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"GPU page flip timed out"))??;
+        self.in_flight=false;
+        Ok(())
+    }
+    #[cfg(feature = "alcatel-9006w")]
+    fn finish(self)->bool {
+        self.retire().is_some_and(RetiringGpu::finish)
     }
     fn present(&mut self) -> io::Result<()> {
         if self.in_flight {
@@ -131,10 +259,19 @@ impl Gpu {
 }
 impl Drop for Gpu {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.take() {
+            #[cfg(not(feature = "alcatel-9006w"))]
+            {
+            let mut child=child;
             let _ = child.kill();
             // A stalled GPU ioctl must not prevent the CPU renderer from resuming.
             thread::spawn(move || { let _ = child.wait(); });
+            }
+            #[cfg(feature = "alcatel-9006w")]
+            {
+                let _=self.frames.try_send(Vec::new());
+                drop(RetiringGpu::new(child));
+            }
         }
     }
 }
@@ -164,7 +301,9 @@ struct Screen {
     stride: usize,
     pixels: Vec<u8>,
     gpu: Option<Gpu>,
-    retiring: Option<Child>,
+    retiring: Option<RetiringGpu>,
+    #[cfg(feature = "alcatel-9006w")]
+    gpu_scanout_unconfirmed:bool,
     gpu_failed: bool,
     framebuffer_retry: Instant,
     dashboard_ready: bool,
@@ -186,14 +325,24 @@ impl Screen {
         }
         let len = stride.checked_mul(height).ok_or(io::ErrorKind::InvalidData)?;
         let mapped = mixos_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
-        Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None, gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
+        Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None,
+            #[cfg(feature = "alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
     }
     fn retire_gpu(&mut self) {
         if let Some(gpu) = self.gpu.take() { self.retiring = gpu.retire(); }
     }
     fn gpu_released(&mut self) -> bool {
         if let Some(child) = &mut self.retiring {
-            if !matches!(child.try_wait(), Ok(Some(_))) { return false; }
+            let Some(status)=child.poll() else{return false;};
+            #[cfg(feature = "alcatel-9006w")]
+            if !restored_scanout(status) {
+                self.gpu_scanout_unconfirmed=true;self.gpu_failed=true;
+                let message=format!("GPU exit {status}; scanout restoration unconfirmed; input/display transitions inhibited until recovery\n");
+                eprintln!("Diamond: {message}");let _=fs::write(GPU_SCANOUT_UNCONFIRMED,message);
+            }
+            #[cfg(not(feature = "alcatel-9006w"))]
+            let _=status;
             self.retiring = None;
         }
         true
@@ -391,16 +540,23 @@ impl Screen {
         }
     }
     fn present_splash(&mut self, pixels: &[u32]) -> io::Result<()> {
+        let viewport = boot_splash::Viewport::new(self.width, self.height)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid splash dimensions"))?;
+        if pixels.len() < boot_splash::WIDTH * boot_splash::HEIGHT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete splash frame"));
+        }
+        // These frames are prepared on the CPU. Retire any GPU batch before
+        // present(), otherwise it would submit old vertices instead of pixels.
+        self.retire_gpu();
         for (y,row) in self.pixels.chunks_exact_mut(self.stride).take(self.height).enumerate() {
-            let index = y * boot_splash::HEIGHT / self.height * boot_splash::WIDTH;
-            let source = &pixels[index..index + boot_splash::WIDTH];
-            if self.width == source.len() {
+            if self.width == boot_splash::WIDTH && self.height == boot_splash::HEIGHT {
+                let source = &pixels[y * self.width..(y+1) * self.width];
                 // The display and ARM userspace both use little-endian XRGB8888.
                 let bytes = unsafe { std::slice::from_raw_parts(source.as_ptr().cast(),self.width*4) };
                 row[..bytes.len()].copy_from_slice(bytes);
             } else {
                 for (x,pixel) in row.chunks_exact_mut(4).take(self.width).enumerate() {
-                    pixel.copy_from_slice(&source[x*source.len()/self.width].to_le_bytes());
+                    pixel.copy_from_slice(&viewport.pixel(pixels,x,y).to_le_bytes());
                 }
             }
         }
@@ -429,9 +585,21 @@ impl Screen {
             // spinner. It too must retire the old producer only with a ready
             // frame and the scanout lock held.
             if !self.dashboard_ready { mixos_j36::framebuffer::release_kernel_splash()?; }
-            match &mut self.mapped {
-                Some(scanout) => scanout.write(0, &self.pixels),
-                None => self.file.write_all_at(&self.pixels, 0),
+            if self.stride == self.width * 4 {
+                match &mut self.mapped {
+                    Some(scanout) => scanout.write(0, &self.pixels),
+                    None => self.file.write_all_at(&self.pixels, 0),
+                }
+            } else {
+                for y in 0..self.height {
+                    let start = y * self.stride;
+                    let row = &self.pixels[start..start+self.width*4];
+                    match &mut self.mapped {
+                        Some(scanout) => scanout.write(start, row)?,
+                        None => self.file.write_all_at(row, start as u64)?,
+                    }
+                }
+                Ok(())
             }
         })();
         let first_frame = result.is_ok() && !self.dashboard_ready;
@@ -472,6 +640,68 @@ impl Screen {
                 self.mapped = reopened.mapped;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_splash_tests {
+    use super::*;
+
+    fn fixture(width: usize,height: usize,padding: usize,mapped: bool)
+        -> (Screen,PathBuf,Vec<u8>) {
+        static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let serial = SERIAL.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("diamond-dashboard-splash-{}-{serial}",std::process::id()));
+        let stride = width*4+padding;
+        let before = vec![0x5a;stride*height+19];
+        fs::write(&path,&before).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let scanout = if mapped { mixos_j36::framebuffer::Scanout::map(&file,stride*height,before.len()) } else { None };
+        assert_eq!(scanout.is_some(),mapped);
+        (Screen { file,mapped:scanout,width,height,stride,pixels:vec![0x33;stride*height],
+            gpu:None,retiring:None,
+            #[cfg(feature = "alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false },path,before)
+    }
+
+    #[test]
+    fn splash_covers_each_visible_pixel_and_preserves_padding() {
+        let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
+        boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",128);
+        for (width,height) in [(640,480),(1024,600),(721,987)] {
+            for padding in [0,13] { for mapped in [false,true] {
+                let (mut screen,path,mut expected) = fixture(width,height,padding,mapped);
+                let viewport = boot_splash::Viewport::new(width,height).unwrap();
+                for y in 0..height { for x in 0..width {
+                    let at = y*screen.stride+x*4;
+                    expected[at..at+4].copy_from_slice(&viewport.pixel(&source,x,y).to_le_bytes());
+                }}
+                screen.present_splash(&source).unwrap();
+                assert_eq!(fs::read(&path).unwrap(),expected,"{width}x{height} padding={padding} mapped={mapped}");
+                fs::remove_file(path).unwrap();
+            }}
+        }
+    }
+
+    #[test]
+    fn cpu_splash_retires_pending_gpu_vertices_before_presenting() {
+        let (mut screen,path,before) = fixture(640,480,0,false);
+        let (frames,incoming) = mpsc::sync_channel(1);
+        let (_done,results) = mpsc::sync_channel(1);
+        screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,vertices:vec![0x7f;120] });
+        let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
+        boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",0);
+        screen.present_splash(&source).unwrap();
+        assert!(screen.gpu.is_none());
+        #[cfg(feature="alcatel-9006w")]
+        assert_eq!(incoming.try_recv().unwrap(),Vec::<u8>::new(),"only the graceful restore command is allowed");
+        assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Disconnected)));
+        let presented = fs::read(&path).unwrap();
+        assert_ne!(presented,before);
+        let expected: Vec<u8> = source.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
+        assert_eq!(&presented[..expected.len()],&expected);
+        assert_eq!(&presented[expected.len()..],&before[expected.len()..]);
+        fs::remove_file(path).unwrap();
     }
 }
 

@@ -1,0 +1,354 @@
+{
+  "schema": "diamond.reboot-only-validation.v1",
+  "created_utc": "2026-12-09T23:58:06.025667+00:00",
+  "scope": "Standalone reboot-only host CLI, protocol handlers, and production-C payload handler; source-build integration has its own receipt.",
+  "source_files": [
+    {
+      "path": "MVII/flash/flash_stage.c",
+      "bytes": 23654,
+      "sha256": "4f9b62efb54140a4017beb7452e58288ce06450f8725a93acc243399bd099848"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_cli.go",
+      "bytes": 32157,
+      "sha256": "f1c2fabfc4b35869b89da52c47de4bad70b404c5d13a04a43feaa92b7d88ed9c"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only.go",
+      "bytes": 5069,
+      "sha256": "c61e93cd2e9745931fc9429b5ba0fb7a3ee6c8a5a297cc76073550b82a501b60"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only_test.go",
+      "bytes": 11603,
+      "sha256": "9f8effc80915e102e9d1c372e50869e72326962390e2ec7c7f9ae405988f9654"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only_mtk.go",
+      "bytes": 7710,
+      "sha256": "b91b4b5571f243e2ace2fd222b718c0696cc0f91fbdced4ae3682ab6dd43cfa8"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only_mtk_test.go",
+      "bytes": 12330,
+      "sha256": "895793e6798739df79f79eecb446f24488749b72e7ce850ca4acddc43aa94640"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only_payload_test.go",
+      "bytes": 7516,
+      "sha256": "cee3e354850cfec8d9eb30c8ce58501023adc27c82238c48ca03c4b39b16c5c5"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only_qualcomm.go",
+      "bytes": 1668,
+      "sha256": "81e589b217befa6d88f981c0a516c68c42365dcaee59a7f62e58706529917329"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/board_reboot_only_qualcomm_test.go",
+      "bytes": 7127,
+      "sha256": "05e7f40ea2fdec1b42483ab68ddef4629d2bec7964230f536e48ff56e87aab6a"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/mtk_feed.go",
+      "bytes": 198042,
+      "sha256": "905d70aa795c0733c491294ec3895d2256e330735fdd3d1abd1de21307e0dc79"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/mtk_serial.go",
+      "bytes": 102760,
+      "sha256": "609e1dbbd4c4cfd2c94b95beeae948e82942778abf14518e71e9a7f50ceec7fa"
+    },
+    {
+      "path": "tools/cmd/mvii-flash/mtk_no_reset_test.go",
+      "bytes": 7399,
+      "sha256": "a8ffc5759a51a8b1d099d0c5ca9ddef410e58e879528741069a191788c1f9d69"
+    }
+  ],
+  "format_check": "All changed Go files are gofmt-clean",
+  "go_suite": {
+    "command": [
+      "/workspace/scratch/9523c5e9ee24/toolchains/go/bin/go",
+      "test",
+      "-tags",
+      "libusb",
+      "-json",
+      "./cmd/mvii-flash",
+      "./internal/qdl",
+      "./internal/qdlcli",
+      "-count=1"
+    ],
+    "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/tools",
+    "environment": {
+      "CGO_ENABLED": "1",
+      "PKG_CONFIG_PATH": "/workspace/scratch/9523c5e9ee24/toolchains/libusb/lib/pkgconfig"
+    },
+    "exit_code": 0,
+    "duration_seconds": 13.349,
+    "packages": {
+      "powerengine/deployment/cmd/mvii-flash": {
+        "passed_tests_and_subtests": 318,
+        "passed_top_level_tests": 161,
+        "skipped_tests": 1,
+        "result": "pass",
+        "elapsed": 11.373
+      },
+      "powerengine/deployment/internal/qdl": {
+        "passed_tests_and_subtests": 194,
+        "passed_top_level_tests": 44,
+        "skipped_tests": 0,
+        "result": "pass",
+        "elapsed": 2.36
+      },
+      "powerengine/deployment/internal/qdlcli": {
+        "passed_tests_and_subtests": 23,
+        "passed_top_level_tests": 8,
+        "skipped_tests": 0,
+        "result": "pass",
+        "elapsed": 0.005
+      }
+    },
+    "failed": [],
+    "skipped": [
+      "TestCapturedAlcatelOriginalIsAcceptedOffline"
+    ],
+    "skip_reason": "Optional captured-Alcatel-splash evidence test requires DIAMOND_TEST_ALCATEL_EVIDENCE; reboot tests were not skipped."
+  },
+  "reboot_test_counts": {
+    "passed_tests_and_subtests": 60,
+    "passed_top_level_tests": 26,
+    "names": [
+      "TestBoardMTKRebootOnlyFreshDownloadNoLoaderOrStorageCommands",
+      "TestBoardMTKRebootOnlyIdentityAndProtectionBeforeAnyRegisterWrite",
+      "TestBoardMTKRebootOnlyFailedLatchCannotTriggerWatchdog",
+      "TestBoardMTKRebootOnlyDownloadCancellationBeforeVolatileWrites",
+      "TestBoardMTKRebootOnlyLostResetReplyIsUnconfirmedWithoutRetry",
+      "TestBoardMTKRebootOnlyCancellationAfterWatchdogWriteIsUnconfirmed",
+      "TestBoardMTKRebootOnlyResidentUsesOnlyHelloAndNormalReset",
+      "TestBoardMTKRebootOnlyRejectsOldOrUnknownResident/old",
+      "TestBoardMTKRebootOnlyRejectsOldOrUnknownResident/wrong_identity",
+      "TestBoardMTKRebootOnlyRejectsOldOrUnknownResident/wrong_block_size",
+      "TestBoardMTKRebootOnlyRejectsOldOrUnknownResident",
+      "TestBoardMTKRebootOnlyResidentCancellationAfterHello",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/lost",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/generic_ACK",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/wrong_sequence",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/truncated",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/negative_DONE",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/ERROR",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus/write_error",
+      "TestBoardMTKRebootOnlyResidentRequiresMatchingDoneAndStatus",
+      "TestBoardMTKRebootOnlyPayloadGuardsAndDispatch",
+      "TestBoardQualcommRebootOnlyNeedsOnlyResetCapability",
+      "TestBoardQualcommRebootOnlyCanceledBeforeReset",
+      "TestBoardQualcommRebootOnlyFailureIsTerminal",
+      "TestBoardQualcommRebootOnlyFreshAndResidentProtocol/fresh-sahara",
+      "TestBoardQualcommRebootOnlyFreshAndResidentProtocol/resident-firehose",
+      "TestBoardQualcommRebootOnlyFreshAndResidentProtocol",
+      "TestBoardQualcommRebootOnlyConfigureFailureNeverResets",
+      "TestBoardQualcommRebootOnlyLostOrNegativeACKIsNotRetried/lost-ack",
+      "TestBoardQualcommRebootOnlyLostOrNegativeACKIsNotRetried/nak",
+      "TestBoardQualcommRebootOnlyLostOrNegativeACKIsNotRetried/raw-mode",
+      "TestBoardQualcommRebootOnlyLostOrNegativeACKIsNotRetried",
+      "TestBoardRebootOnlyParse",
+      "TestBoardRebootOnlyDryRunHasNoImagesProgrammerPromptOrUSB/j36-ultra",
+      "TestBoardRebootOnlyDryRunHasNoImagesProgrammerPromptOrUSB/alcatel-pixi7",
+      "TestBoardRebootOnlyDryRunHasNoImagesProgrammerPromptOrUSB",
+      "TestBoardRebootOnlyRoutesWithoutImagePackageOrFlashPrompt/j36-ultra",
+      "TestBoardRebootOnlyRoutesWithoutImagePackageOrFlashPrompt/alcatel-pixi7",
+      "TestBoardRebootOnlyRoutesWithoutImagePackageOrFlashPrompt",
+      "TestBoardRebootOnlyProgrammerIsPinnedAndIndependent",
+      "TestBoardRebootOnlyInvalidProgrammerNeverEnumerates/missing",
+      "TestBoardRebootOnlyInvalidProgrammerNeverEnumerates/wrong_hash",
+      "TestBoardRebootOnlyInvalidProgrammerNeverEnumerates/symlink",
+      "TestBoardRebootOnlyInvalidProgrammerNeverEnumerates",
+      "TestBoardRebootOnlyWaitsForLateAttachmentAndOpenRace/j36-ultra",
+      "TestBoardRebootOnlyWaitsForLateAttachmentAndOpenRace/alcatel-pixi7",
+      "TestBoardRebootOnlyWaitsForLateAttachmentAndOpenRace",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest/j36-ultra/EOF",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest/j36-ultra/context_canceled",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest/j36-ultra/reboot-only_request_may_have_been_sent_but_was_not_acknowledged:_download_device_disappeared_before_a_session_was_established;_no_automatic_retry",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest/alcatel-pixi7/EOF",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest/alcatel-pixi7/context_canceled",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest/alcatel-pixi7/reboot-only_request_may_have_been_sent_but_was_not_acknowledged:_download_device_disappeared_before_a_session_was_established;_no_automatic_retry",
+      "TestBoardRebootOnlyNeverRetriesEstablishedOrUnconfirmedRequest",
+      "TestBoardRebootOnlyCancelAmbiguityAndExplicitSelection/j36-ultra",
+      "TestBoardRebootOnlyCancelAmbiguityAndExplicitSelection/alcatel-pixi7",
+      "TestBoardRebootOnlyCancelAmbiguityAndExplicitSelection",
+      "TestBoardRebootOnlyRejectsChangedIdentityAtSameAddress/j36-ultra",
+      "TestBoardRebootOnlyRejectsChangedIdentityAtSameAddress/alcatel-pixi7",
+      "TestBoardRebootOnlyRejectsChangedIdentityAtSameAddress"
+    ]
+  },
+  "host_usb_build": {
+    "command": [
+      "/workspace/scratch/9523c5e9ee24/toolchains/go/bin/go",
+      "build",
+      "-buildvcs=false",
+      "-trimpath",
+      "-tags",
+      "libusb",
+      "-o",
+      "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/flash",
+      "./cmd/mvii-flash"
+    ],
+    "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/tools",
+    "environment": {
+      "CGO_ENABLED": "1",
+      "PKG_CONFIG_PATH": "/workspace/scratch/9523c5e9ee24/toolchains/libusb/lib/pkgconfig"
+    },
+    "exit_code": 0,
+    "duration_seconds": 1.715,
+    "delivery": false,
+    "vcs_note": "Source archive is not a Git checkout; disable VCS stamping.",
+    "bytes": 5625168,
+    "sha256": "de0641fb3fe7ae3f9e3e6e0c7137387e474e81fdbfe12c6380827c0970c0c270"
+  },
+  "dry_runs": [
+    {
+      "command": [
+        "./flash",
+        "alcatel-pixi7",
+        "--reboot",
+        "--dry-run"
+      ],
+      "cwd": "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/launcher-fixture",
+      "exit_code": 0,
+      "stdout": "Board: alcatel-pixi7\nOperation: normal reboot only; no image or partition writes\nDry run passed. No firmware package is required. No device was opened or modified.\n",
+      "stderr": "",
+      "no_source_tree_or_firmware_package": true
+    },
+    {
+      "command": [
+        "./flash",
+        "j36-ultra",
+        "--reboot",
+        "--dry-run"
+      ],
+      "cwd": "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/launcher-fixture",
+      "exit_code": 0,
+      "stdout": "Board: j36-ultra\nOperation: normal reboot only; no image or partition writes\nDry run passed. No firmware package is required. No device was opened or modified.\n",
+      "stderr": "",
+      "no_source_tree_or_firmware_package": true
+    }
+  ],
+  "payload_arm_build": {
+    "exit_code": 0,
+    "command": {
+      "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond",
+      "command": [
+        "bash",
+        "MVII/flash/build.sh",
+        "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/payload"
+      ],
+      "environment": {
+        "CLANG": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/host-tools/usr/lib/llvm-19/bin/clang",
+        "LLVM_OBJCOPY": "/workspace/scratch/9523c5e9ee24/toolchains/r18-debian/usr/bin/arm-linux-gnueabihf-objcopy",
+        "LD_LIBRARY_PATH": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/host-tools/usr/lib/x86_64-linux-gnu",
+        "PATH": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+      }
+    },
+    "artifacts": [
+      {
+        "path": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/MVII/flash/flash_stage.c",
+        "bytes": 23654,
+        "sha256": "4f9b62efb54140a4017beb7452e58288ce06450f8725a93acc243399bd099848"
+      },
+      {
+        "path": "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/payload/MVIIFlash.elf",
+        "bytes": 97668,
+        "sha256": "1208e8dbb45100643fe944e9a442ab45716c15c6967ba226c18bdf9fdda6fd2a"
+      },
+      {
+        "path": "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/payload/MVIIFlash.bin",
+        "bytes": 26648,
+        "sha256": "d91f6c0c175c1b9d7e9bd9ff7f3fda876288c6c88ac4df350d9b8ebc4bad708f"
+      },
+      {
+        "path": "/workspace/scratch/ddec3ce2b5f6/validation/reboot-only-r22-3/payload/MVIIFlash.map",
+        "bytes": 25834,
+        "sha256": "1ce9868a32d6acff9198f61c61d61b315f3d12ee36598819dcb0c047851d0fce"
+      }
+    ],
+    "format": "ELF32 little-endian ARM EABI5 soft-float",
+    "entry_point": "0x110000",
+    "delivery": false
+  },
+  "protocol_validation": {
+    "alcatel": [
+      "Fresh Sahara signed-programmer RAM upload followed by Configure and one normal power reset",
+      "Resident Firehose Configure and one power reset",
+      "No image, partition, GPT, program, erase, patch or read operations in scripted reboot path",
+      "Configure refusal and pre-reset cancellation send zero reset commands",
+      "Lost, negative and incorrect raw-mode replies send one reset request only"
+    ],
+    "j36_download": [
+      "Readonly hardware, target-config and loader-mode probes precede any register write",
+      "Exact MT6592 hardware and raw target config zero are required",
+      "Volatile latch clearing is read back before watchdog writes",
+      "No code upload, eMMC access or boot-status sector access",
+      "Denied/unknown target state returns before register writes",
+      "Lost reset reply and cancellation after watchdog sequence starts are unconfirmed and never retried"
+    ],
+    "j36_resident": [
+      "Challenge-matched HELLO and capability bit17 required",
+      "Empty FRAME_REBOOT_NORMAL 0x000A is separate from legacy BROM frame0x0006",
+      "Fresh response sequence, DONE type and complete success status word required",
+      "Old or unknown resident loader rejected without BROM reset",
+      "Production C rejects nonempty commands or incomplete transfer before latch changes; failed latch never resets",
+      "Production C DONE precedes watchdog and preserves request sequence; storage APIs absent from harness"
+    ],
+    "cli": [
+      "Both exact commands accepted; no image/package/FLASH prompt",
+      "Optional image action retains previous write-verify-then-reboot semantics",
+      "Dry run uses no services or programmer and literal launcher succeeds without firmware package",
+      "Unique selection, late attachment, cancellation and changed-identity refusal tested",
+      "Only device-open disappearance may return to discovery; established or unconfirmed errors terminate"
+    ]
+  },
+  "normal_reset_source_evidence": [
+    {
+      "path": "MVII/flash/flash_stage.c",
+      "symbols": [
+        "mt6592_clear_usbdl_flag",
+        "mt6592_watchdog_reboot",
+        "handle_reboot_normal"
+      ],
+      "note": "New handler reuses the existing volatile latch-clear and normal watchdog-reset helpers."
+    },
+    {
+      "path": "tools/cmd/mvii-flash/mtk_serial.go",
+      "symbols": [
+        "clearPreloaderBROMDownloadFlag",
+        "reportMT6592DownloadLatch",
+        "write32",
+        "getHWCode",
+        "getTargetConfig",
+        "getBLVersion"
+      ],
+      "note": "Standalone host path reuses bounded register protocol primitives only after read-only permission checks; never calls probeMT6592Once."
+    }
+  ],
+  "supported_modes": {
+    "alcatel-pixi7": [
+      "Qualcomm EDL/Sahara using bundled SHA256-pinned signed programmer",
+      "Resident Firehose"
+    ],
+    "j36-ultra": [
+      "Exact MT6592 BROM/preloader with target configuration raw0",
+      "Resident MVIIFlash MT6592 USER PIO advertising normal-reboot capability bit17"
+    ]
+  },
+  "independent_review": {
+    "reviewer": "spinner_fullscreen_review",
+    "result": "No blocking reset finding; watchdog cancellation reporting refinement applied and tested"
+  },
+  "hardware_tested": false,
+  "physical_device_reset_performed": false,
+  "new_built_binaries_delivered": false,
+  "limitations": [
+    "Download USB connections only; running OS USB-shell/ADB mode is not converted",
+    "Older resident J36 loaders without capability bit17 are refused",
+    "An acknowledged reset request does not establish successful OS boot",
+    "Optional captured-Alcatel-splash evidence regression test skipped because external evidence directory is unset"
+  ]
+}

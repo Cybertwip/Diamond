@@ -1,0 +1,35 @@
+{
+  "schema": "diamond.arm-ui-preview.v1",
+  "binary_sha256": "276543d0f40acacc3c7b66f83926d65cbbeae2c72a84b9095a95e84c739ad9d6",
+  "execution": "QEMU user-mode of production ARM32 release executable",
+  "hardware_tested": false,
+  "renderer": "native CPU preview; does not exercise EGL, KMS, scanout, or timing",
+  "checks": [
+    {
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r21-apps/host-tools/usr/bin/qemu-arm",
+        "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-alcatel",
+        "--help"
+      ],
+      "exit_code": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/qemu-check-0.log"
+    },
+    {
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r21-apps/host-tools/usr/bin/qemu-arm",
+        "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-alcatel",
+        "--render-preview",
+        "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/spinner-1024x600-arm.ppm",
+        "--width",
+        "1024",
+        "--height",
+        "600",
+        "--boot-splash"
+      ],
+      "exit_code": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/qemu-check-1.log"
+    }
+  ],
+  "preview": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/spinner-1024x600-arm.png",
+  "preview_sha256": "27a9425edececd87316eaefa4ffd890068eede4c8032125322f4d23fb45fb142"
+}

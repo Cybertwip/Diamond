@@ -115,12 +115,27 @@
 		/* No VDDIO regulator reference exists in the captured Goodix node. */
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_default>;
-		touchscreen-size-x = <600>;
-		touchscreen-size-y = <1024>;
+		/* The stock GT967 driver maps controller (x,y) to (y,1024-x).
+		 * Its embedded config is 1024x600, not the 600x1024 display.
+		 * Common input properties invert before swapping; use upstream
+		 * pixel-count maxima (1023/599). See touch-mount-evidence.json.
+		 */
+		touchscreen-size-x = <1024>;
+		touchscreen-size-y = <600>;
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
 	};
 };
 
 &mdss {
+	status = "okay";
+};
+
+/* The MSM8916 base tree deliberately disables Adreno until a board opts in.
+ * The measured 9006W uses this A306; keep the upstream clock/OPP/IOMMU wiring.
+ * Its A300 command-processor firmware is supplied by the graphics runtime.
+ */
+&gpu {
 	status = "okay";
 };
 

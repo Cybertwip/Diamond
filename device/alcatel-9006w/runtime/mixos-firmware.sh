@@ -22,6 +22,7 @@ load_profile() {
     seen='|'
     SCHEMA= DISK_SECTORS= GPT_PREFIX_SECTORS= GPT_PREFIX_SHA256=
     MODEM_START= MODEM_SECTORS= PERSIST_START= PERSIST_SECTORS=
+    TCTPERSIST_START= TCTPERSIST_SECTORS=
     MODEMST1_START= MODEMST1_SECTORS= MODEMST2_START= MODEMST2_SECTORS=
     FSG_START= FSG_SECTORS= FSC_START= FSC_SECTORS=
     while IFS='=' read -r key value; do
@@ -35,6 +36,7 @@ load_profile() {
             GPT_PREFIX_SHA256) GPT_PREFIX_SHA256=$value;;
             MODEM_START) MODEM_START=$value;; MODEM_SECTORS) MODEM_SECTORS=$value;;
             PERSIST_START) PERSIST_START=$value;; PERSIST_SECTORS) PERSIST_SECTORS=$value;;
+            TCTPERSIST_START) TCTPERSIST_START=$value;; TCTPERSIST_SECTORS) TCTPERSIST_SECTORS=$value;;
             MODEMST1_START) MODEMST1_START=$value;; MODEMST1_SECTORS) MODEMST1_SECTORS=$value;;
             MODEMST2_START) MODEMST2_START=$value;; MODEMST2_SECTORS) MODEMST2_SECTORS=$value;;
             FSG_START) FSG_START=$value;; FSG_SECTORS) FSG_SECTORS=$value;;
@@ -45,7 +47,8 @@ load_profile() {
     [ "$SCHEMA" = diamond.pixi7.oem-firmware.v1 ] || fail 'firmware profile schema differs'
     for value in "$DISK_SECTORS" "$GPT_PREFIX_SECTORS" "$MODEM_START" "$MODEM_SECTORS" \
                  "$PERSIST_START" "$PERSIST_SECTORS" "$MODEMST1_START" "$MODEMST1_SECTORS" \
-                 "$MODEMST2_START" "$MODEMST2_SECTORS" "$FSG_START" "$FSG_SECTORS" "$FSC_START" "$FSC_SECTORS"; do
+                 "$MODEMST2_START" "$MODEMST2_SECTORS" "$FSG_START" "$FSG_SECTORS" "$FSC_START" "$FSC_SECTORS" \
+                 "$TCTPERSIST_START" "$TCTPERSIST_SECTORS"; do
         numeric "$value" || fail 'firmware profile has invalid measured geometry'
     done
     [ "$GPT_PREFIX_SECTORS" -le 131072 ] || fail 'GPT validation read exceeds its bound'
@@ -63,6 +66,7 @@ partition() {
     case "$wanted" in
         modem) start=$MODEM_START; sectors=$MODEM_SECTORS;;
         persist) start=$PERSIST_START; sectors=$PERSIST_SECTORS;;
+        tctpersist) start=$TCTPERSIST_START; sectors=$TCTPERSIST_SECTORS;;
         modemst1) start=$MODEMST1_START; sectors=$MODEMST1_SECTORS;;
         modemst2) start=$MODEMST2_START; sectors=$MODEMST2_SECTORS;;
         fsg) start=$FSG_START; sectors=$FSG_SECTORS;;
@@ -171,7 +175,26 @@ prepare() {
     if ! mount_readonly persist ext4 ro,noload,nodev,nosuid,noexec; then
         record 'OEM persist could not be mounted read-only without journal replay'
     fi
+    # Alcatel's stock WCNSS service obtains its per-device address from this
+    # separate factory filesystem. It is not the shared ini's template MAC.
+    if mount_readonly tctpersist ext4 ro,noload,nodev,nosuid,noexec; then
+        record 'OEM Wi-Fi address source mounted read-only: tctpersist/data/param/macaddr'
+    else
+        record 'OEM Wi-Fi address source unavailable; supervisor must use a labeled local address'
+    fi
     install_firmware_view
+}
+
+factory_wifi_address() {
+    # Output is private supervisor input, never a shared template or a guessed
+    # OUI. The Go caller validates the complete six-byte unicast address.
+    source=$RUN/tctpersist/data/param/macaddr
+    [ -f "$source" ] && [ ! -L "$source" ] || fail 'OEM Wi-Fi address file is absent'
+    canonical=$($BB readlink -f "$source") || fail 'OEM Wi-Fi address cannot be resolved'
+    case "$canonical" in "$RUN/tctpersist/"*) :;; *) fail 'OEM Wi-Fi address leaves the measured filesystem';; esac
+    bytes=$($BB stat -c '%s' "$source")
+    numeric "$bytes" && [ "$bytes" -le 64 ] || fail 'OEM Wi-Fi address file has invalid bounds'
+    $BB cat "$source"
 }
 
 remoteproc_path() {
@@ -190,6 +213,14 @@ remoteproc_path() {
 start_remoteproc() {
     family=$1
     path=$(remoteproc_path "$family") || { record "$family remoteproc absent; inspect kernel SCM/PAS or regulator probe errors"; return 1; }
+    if [ "$family" = modem ]; then
+        # A failed OEM EFS request must remain a visible failure, not a rapid
+        # kernel recovery loop. No raw modem/NV storage is modified here.
+        [ -w "$path/recovery" ] || { record 'modem recovery control is unavailable; start refused'; return 1; }
+        printf 'disabled\n' > "$path/recovery"
+        [ "$($BB cat "$path/recovery")" = disabled ] || { record 'modem recovery policy readback failed'; return 1; }
+        record 'modem automatic crash recovery disabled; this boot makes one explicit start attempt'
+    fi
     state=$($BB cat "$path/state")
     if [ "$state" = running ]; then record "$family remoteproc already running"; return 0; fi
     [ "$state" = offline ] || { record "$family remoteproc state=$state; automatic restart refused"; return 1; }
@@ -218,9 +249,14 @@ case "${1:-start}" in
         [ -e "$FILES/mba.mbn" ] && [ -e "$FILES/modem.mdt" ] || fail 'prepare matching OEM modem firmware first'
         start_remoteproc modem;;
     partition)
-        [ "$#" = 2 ] || fail 'usage: mixos-firmware partition modem|persist|modemst1|modemst2|fsg|fsc'
+        [ "$#" = 2 ] || fail 'usage: mixos-firmware partition modem|persist|modemst1|modemst2|fsg|fsc|tctpersist'
         load_profile
         partition "$2";;
+    wifi-address)
+        [ "$#" = 1 ] || fail 'usage: mixos-firmware wifi-address'
+        load_profile
+        mount_readonly tctpersist ext4 ro,noload,nodev,nosuid,noexec || fail 'OEM Wi-Fi address filesystem is unavailable'
+        factory_wifi_address;;
     status)
         [ "$#" = 1 ] || fail 'usage: mixos-firmware status'
         if [ -f "$STATUS" ]; then $BB cat "$STATUS"; else note 'firmware has not been prepared in this boot'; fi
@@ -228,5 +264,5 @@ case "${1:-start}" in
             path=$(remoteproc_path "$family") || { printf '%s: unavailable\n' "$family"; continue; }
             printf '%s: ' "$family"; $BB cat "$path/state"
         done;;
-    *) fail 'usage: mixos-firmware start|prepare|modem-start|status|partition NAME';;
+    *) fail 'usage: mixos-firmware start|prepare|modem-start|wifi-address|status|partition NAME';;
 esac

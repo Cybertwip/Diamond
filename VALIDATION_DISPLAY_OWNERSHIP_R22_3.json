@@ -1,0 +1,87 @@
+{
+  "schema": "diamond.alcatel9006w.display-ownership-source-validation.v1",
+  "revision": "r22.3",
+  "status": "complete",
+  "hardware_tested": false,
+  "newly_built_firmware_included": false,
+  "scope": "GPU retirement, prepared-frame versus confirmed-release handoff, landscape/display/input transaction and held-contact cancellation",
+  "source_files": {
+    "device/j36-ultra/rust/src/bin/dashboard.rs": "1fd81b8316904a3b77b4aefeb6dd7d8b5779101b483a5f454c70d5afed3635ad",
+    "device/j36-ultra/rust/src/home_scene.rs": "945f93e35b01692e0e1a1370623bcb9a1cf592ef8f80d437fa475f1f2fae9820",
+    "device/alcatel-9006w/diamond-ui/ui.rs": "fc036086536156782bba06428df84c53714a64e1e7bbeaca57ac91e364654e93",
+    "device/alcatel-9006w/diamond-ui/input.rs": "4e36d85dd7439af7bdeb0b50e6115f596919161df2f8f15ae4403a28af3b5ee6",
+    "device/alcatel-9006w/diamond-ui/boot_animation.rs": "b2bdf95d4db1a357c547ef404dac93a9155964ca189eff283e2daeb8c5b57cf3",
+    "device/alcatel-9006w/runtime/init": "0f1448a50446e79815295783521f78f9425f0281a723f45298064074c74818b6",
+    "device/alcatel-9006w/tests/test_splash_handoff.py": "128e680fd431aebba1cfc88dabb654aa9fef4666deab2d8434b176a6051dceed",
+    "device/alcatel-9006w/TOUCH_R22_3.md": "486645c85464409e9b1acba3ff194ab64946ac314c5386b8c82a4abd3b2ba0f9"
+  },
+  "c_worker_contract": {
+    "confirmed_exit_codes": [
+      0,
+      1
+    ],
+    "unconfirmed_exit_code": 3,
+    "signal_or_unknown_exit": "unconfirmed",
+    "retirement_grace_seconds": 5,
+    "source": "device/alcatel-9006w/runtime/gpu-render.c",
+    "source_sha256": "7dfc40a24229b56d599e412479a622e9bfe52440a87a9f4df0ee25fb5f2cd130"
+  },
+  "initial_handoff": {
+    "prepared_request": "/run/mixos-ui-ready",
+    "release_acknowledgement": "/run/mixos-splash-release",
+    "pending_established_before_spawn": true,
+    "allowed_release_states": [
+      "confirmed",
+      "not-started"
+    ],
+    "abnormal_or_missing_ack": "unconfirmed",
+    "first_spinner_frame_requires_successful_present": true
+  },
+  "rotation": "Retire old/in-flight-initializing GPU; require confirmed restore; render and present new full CPU frame; only then switch input rotation and discard stale/held contacts.",
+  "unconfirmed_scanout": "Keep previous input orientation, inhibit target actions and new GPU ownership, continue service/key/diagnostic loop. CPU memory copy alone does not recover ownership.",
+  "host_tests": [
+    {
+      "name": "alcatel-dashboard",
+      "passed": 115,
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/alcatel-touch-current/ownership-rust-tests.log",
+      "log_sha256": "fc2bb0b2babdec09edb84c06f96ec64087e3489a77015da29528a8b44636caa8"
+    },
+    {
+      "name": "j36-dashboard",
+      "passed": 21,
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/alcatel-touch-current/ownership-j36-tests.log",
+      "log_sha256": "d93767eac4be84a8692a8b60bd35aafac7b4ab3e0bd0ae166c625a71a327c080"
+    },
+    {
+      "name": "init-splash-handoff",
+      "passed": 3,
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/alcatel-touch-current/ownership-init-tests.log",
+      "log_sha256": "c8c43c425f0acb499cf8648e5b0f4688990e036ef47ef858d582ce74c15dd73a"
+    }
+  ],
+  "shell_syntax": {
+    "command": "sh -n device/alcatel-9006w/runtime/init",
+    "exit_code": 0
+  },
+  "critical_tests": [
+    "renderer_failure_is_distinct_from_unconfirmed_scanout_restoration",
+    "retirement_reaps_exit_status_and_forced_timeout_cannot_confirm_scanout",
+    "taps_wait_for_splash_release_retirement_and_committed_landscape",
+    "display_ownership_change_discards_held_contacts_even_without_rotation",
+    "prepared_dashboard_never_substitutes_for_confirmed_spinner_release",
+    "test_pending_is_established_before_animator_can_run",
+    "test_exit_without_explicit_restoration_acknowledgement_is_unconfirmed",
+    "test_unlaunched_animator_does_not_leave_dashboard_waiting"
+  ],
+  "limitations": [
+    "No physical panel, KMS, touch, GPU or firmware handoff was tested by these host checks.",
+    "The five-second parent deadline requests termination; an uninterruptible kernel wait cannot be guaranteed to exit by that time. The main event loop remains nonblocking.",
+    "Unconfirmed scanout retains inhibited target actions until an explicit confirmed display recovery or reboot."
+  ]
+}

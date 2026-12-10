@@ -1,0 +1,411 @@
+{
+  "schema": "diamond.arm-dashboards-build-validation.v1",
+  "revision": "r22.3",
+  "started_utc": "2026-12-10T00:55:41.149480+00:00",
+  "completed_utc": "2026-12-10T00:56:17.558399+00:00",
+  "target": "armv7-unknown-linux-musleabihf",
+  "profile": "release",
+  "toolchain": {
+    "cargo": "cargo 1.85.1 (d73d2caf9 2024-12-31)",
+    "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)\nbinary: rustc\ncommit-hash: 4eb161250e340c8f48f66e2b929ef4a5bed7c181\ncommit-date: 2025-03-15\nhost: x86_64-unknown-linux-gnu\nrelease: 1.85.1\nLLVM version: 19.1.7",
+    "linker": "LLD 19.1.7 (/checkout/src/llvm-project/llvm 7e8c93c87c611f21d9bd95100563392f4c18bfe7) (compatible with GNU linkers)"
+  },
+  "toolchain_executables": {
+    "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo": "87e9ff02f95ea17d877e7c4eeb0f365f50fe3827f5afec132131ff3b8031a57e",
+    "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc": "f8d033fd72e878ec60493788c8bffec2e6c154dcab6f0cb4c145af8ada26a7ed",
+    "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld": "9d9f97540c7be749f7da3871135645d3bae254c60d49828c281ed43ccb229636"
+  },
+  "source_sha256": "1f7f4d50899758586e2d217d3d0ac9558452d5c9ff35161f59580197862caf8d",
+  "source_files": [
+    {
+      "path": "device/alcatel-9006w/build-diamond-ui.py",
+      "sha256": "7d21f8388fffff2aee75d0ece2eff5247fb2da3a51e347f743453b6f7db36e71"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/app_bridge.rs",
+      "sha256": "d4162f24065aefaa94aab664433fda20d797a0e3506580e1d7796831f0a82ae5"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/boot_animation.rs",
+      "sha256": "b2bdf95d4db1a357c547ef404dac93a9155964ca189eff283e2daeb8c5b57cf3"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/calibration.rs",
+      "sha256": "5092376f1261e1b12c960a6c5191d3745ede7d9e4da1ffd80def0a1b854ac763"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/console.rs",
+      "sha256": "8d1fe6511088fd546e97feb8094a5d6af9aa3829d9858412f9054bdff4eae9c5"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
+      "sha256": "fc0576ab550b5d20f57694e1f7dd135454c9e9165bc7c71b7e60e7f249098eba"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/frame_clock.rs",
+      "sha256": "4dd4bc0912b64581495bd7ec521ef88740190ec6713a8211ebf5ecf94dafcbab"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/input.rs",
+      "sha256": "4e36d85dd7439af7bdeb0b50e6115f596919161df2f8f15ae4403a28af3b5ee6"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/native_splash.rs",
+      "sha256": "bfac82c15a1405cc86b7829245168f2f711d79f62a200378381fa8ef444b25f4"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/orientation.rs",
+      "sha256": "89991c9d73ec6e8ca6e923db5c2bd1fed1773a72e56f289f840f41ed8856729c"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/radio_status.rs",
+      "sha256": "d1f5d78638820591865cc26c7debf04d4eca72fb2fc0e2c470298d50c7cc6f8d"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/touch_controls.rs",
+      "sha256": "73ccdabb67b1f82a9cf0d416fe2c0bc57c0255e9c49e7426ec23bacffa23c862"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/ui.rs",
+      "sha256": "fc036086536156782bba06428df84c53714a64e1e7bbeaca57ac91e364654e93"
+    },
+    {
+      "path": "device/common/splash/j36-microsoft.bin",
+      "sha256": "6d3a461d5db49b332dc5bc965e6f5b148673df15f8d602b07d643cef76d03615"
+    },
+    {
+      "path": "device/common/splash/j36_microsoft.rs",
+      "sha256": "56c1e63f981ddeaf206b27d18c9b48ec5cd6daa0dc1ac24b98ddcd5cfc87b0aa"
+    },
+    {
+      "path": "device/j36-ultra/assets/ui/firefox-relief.rgba",
+      "sha256": "b64641b3ce6749ea156e29ae8c3a2ea24a96c521c5adb8b60f5ef481379a1b5c"
+    },
+    {
+      "path": "device/j36-ultra/assets/ui/font.a8",
+      "sha256": "d9f105e9ed7f671fcb98b17634fc8e9f2e27d25ad9ae633950285bb3218486c0"
+    },
+    {
+      "path": "device/j36-ultra/assets/ui/language-flags.rgba",
+      "sha256": "398ca959dedd87be18092b4f845eb6f62e1fc54a71d0da02db410a1a7cfc6d71"
+    },
+    {
+      "path": "device/j36-ultra/assets/ui/localized-glyphs.bin",
+      "sha256": "02f69cb2cc83b226ea0b6a88f22a033fdbc4b6a7747aff4794de93035a55bd39"
+    },
+    {
+      "path": "device/j36-ultra/rust/Cargo.lock",
+      "sha256": "384e9072261647728fd4e14040a0fcc914c40952df854b79d2e00f52193bfd1f"
+    },
+    {
+      "path": "device/j36-ultra/rust/Cargo.toml",
+      "sha256": "0cd66327a5ce78954e2af4c6cde7b49e0f4dc49a874ff931e9efd3eb759b1f3d"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/bin/dashboard.rs",
+      "sha256": "1fd81b8316904a3b77b4aefeb6dd7d8b5779101b483a5f454c70d5afed3635ad"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/bin/init.rs",
+      "sha256": "b06a56ea5a15ccb498b99b3e7bbd511beac224614f6f651b75de2c947ca174eb"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/boot_download.rs",
+      "sha256": "8d3497e0404c270f37415cb2d4e6a5f078ec9598654d7e335bd3449673970ed9"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/boot_keys.rs",
+      "sha256": "d59924fb66f14329c15cf964459485483f251a699ca4f8b8f63bdf6fc384c847"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/boot_splash.rs",
+      "sha256": "30aef4ba1bf54ac069974241cb30e8ff47e6fa440716ae8dd1edef0003967a85"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/clock.rs",
+      "sha256": "f3537b42568bd26bd76554f8b40bb9c65d49ac9f4bcc0a60605f45f674facb38"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/debug_bridge.rs",
+      "sha256": "f946537418f352554330e31cc53c7cfe78adafb2aa8183468dff3ce4ed77522e"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/emmc_library.rs",
+      "sha256": "91ab674de6a9ae1fbc2bbbb03e667c65142b7a3f79885e1c64907ac6def430dd"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/font.rs",
+      "sha256": "665c007d0de7b12900c6e2e2fdbb2ef80850c6d56b885f2f8dbc91119d9439fe"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/framebuffer.rs",
+      "sha256": "aff398dc4035de113fd8fa70277d413322baa2c4f34cdbe1857b9e3b669b6978"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/game_install.rs",
+      "sha256": "80dc918ea825c0c27364a76afd2fa548216e81c5ff0ace42d3a2cceeb1f5376a"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/gamepad_view.rs",
+      "sha256": "3c8e8115140dbbd96ce5e67c4c8cc1b4f9e90d3f496e53e68e916203bb9358ae"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/home_scene.rs",
+      "sha256": "945f93e35b01692e0e1a1370623bcb9a1cf592ef8f80d437fa475f1f2fae9820"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/init_supervisor.rs",
+      "sha256": "44d147ed6cd9d3901ac32d091ba478189f77b9b37c721c3b239f3b8c9e76dc5d"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/keyboard.rs",
+      "sha256": "b806c60b6ed8abbba4b9f5a67888be284678e6921fbf984c62ebc58f17bb209a"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/layout.rs",
+      "sha256": "5b6daad898d334ce8c024428a48b72d40c4663313ff2ebce9c2e9b3b86ad6ba8"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/lib.rs",
+      "sha256": "a72d8b5473a0a148c8cea1c4a121a324088f5fe6ae6d128f7f803f808406f5da"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/library.rs",
+      "sha256": "fa78cdf5afa2c3d8ae44a9a39ef1ba0ded3a91f7e415874f907c29ff6bf3ae03"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/library_launch.rs",
+      "sha256": "3cb01aa9538a18a9164175ab982bea8043362bb757bc0a6132c12e2eacf15be9"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/localization.rs",
+      "sha256": "aee33351325db745028990343c139ede34f1022f7a9c79e9967e9efda7165d57"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/localization.tsv",
+      "sha256": "a324c3f6625468c9ea2025ce956fd4b9673556f499bc26dd2bae2ee4ad6a077c"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/media_stream.rs",
+      "sha256": "6321a4976e2e00f930fb5601fbf8f5be9395dd2916b94d933ffa26f515a4a656"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/power.rs",
+      "sha256": "bdf2d51a23ddb650c4dae9d355fecbfaf8cd371a589cea341b59f1b17c40d402"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/preferences.rs",
+      "sha256": "21d57f052155d4ab894bb2eac15dbfc2238666824c10404149258737a8ac4c95"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/sd_erase.rs",
+      "sha256": "4e420f6764f74fba997d97bf71105a55993b0da5b2a1048a062a8d2f86c1b013"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/sd_library_space.rs",
+      "sha256": "a2c137b1e830df6eb3d1e93e64146ffa477843a6243da2e6bd5fa84aeadca407"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/shared_dashboard.rs",
+      "sha256": "f029c4dac0f6f2669a3c1d14343b6e56a3a88d20fbab6f0fd7e65cd1037952cf"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/storage.rs",
+      "sha256": "dc1f8fe2f08149ffef9237179ddcb9530235bd462a808f2e0d0f9620b5f4ecc4"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/update.rs",
+      "sha256": "1babe323d93dde47d48c9d753e6158e1a956830e89bc5486ff1c2630d8b069c5"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/usb.rs",
+      "sha256": "5d52ddf2c0d13e2b383351681ebaa100566e8787dd339c674e0dce5189e38e3e"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/userdata.rs",
+      "sha256": "5fcd0c089d207d587e1acb2dc62248b96fc5c7409585c827ed888c8407e02a74"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/virtua.rs",
+      "sha256": "120785a1b77e45255ee78fff03233093e626d914a325fe178436dfa341fb166c"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/warm_boot.rs",
+      "sha256": "0455708c459d85d6c7b9b91e2c0f231f8dcf6ba4bb18ef84ef17127c0fbfa726"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/wifi.rs",
+      "sha256": "e2cd5c46a33ca56ef0334b7785a15bec20b9eb4efd2b7e52cd5626ee76ec19cd"
+    }
+  ],
+  "sources_unchanged_during_build": true,
+  "builds": [
+    {
+      "board": "alcatel",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--release",
+        "--target",
+        "armv7-unknown-linux-musleabihf",
+        "--no-default-features",
+        "--features",
+        "alcatel-9006w",
+        "--bin",
+        "dashboard"
+      ],
+      "working_directory": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond",
+      "environment": {
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "RUSTUP_TOOLCHAIN": "1.85.1",
+        "CARGO_HOME": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/cargo-home",
+        "CARGO_TARGET_DIR": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/target-alcatel",
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld",
+        "CARGO_ENCODED_RUSTFLAGS": "-C\u001flink-self-contained=yes\u001f-C\u001ftarget-feature=+crt-static"
+      },
+      "rustflags": [
+        "-C",
+        "link-self-contained=yes",
+        "-C",
+        "target-feature=+crt-static"
+      ],
+      "build_log": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/alcatel-build.log",
+      "exit_code": 0,
+      "elapsed_seconds": 16.516,
+      "build_log_sha256": "72d45c7532d384d94c55290674c8c44c5bf892bfa18428981e691267c87bc42c",
+      "binary": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-alcatel",
+      "binary_bytes": 2078180,
+      "binary_sha256": "276543d0f40acacc3c7b66f83926d65cbbeae2c72a84b9095a95e84c739ad9d6",
+      "static_elf": {
+        "class": "ELF32",
+        "machine": "ARM",
+        "abi": "EABI5 hard-float",
+        "type": "EXEC",
+        "static": true
+      },
+      "elf_evidence": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/alcatel-elf.txt",
+      "elf_evidence_sha256": "66a0cc5e007597955a3975f8cec8998fe99651340202d3e077990719d41a6383",
+      "inspections": [
+        {
+          "command": [
+            "/usr/bin/file",
+            "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-alcatel"
+          ],
+          "exit_code": 0,
+          "stdout": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-alcatel: ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), statically linked, stripped\n",
+          "stderr": ""
+        },
+        {
+          "command": [
+            "/usr/bin/readelf",
+            "-h",
+            "-l",
+            "-d",
+            "-A",
+            "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-alcatel"
+          ],
+          "exit_code": 0,
+          "stdout": "ELF Header:\n  Magic:   7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00 \n  Class:                             ELF32\n  Data:                              2's complement, little endian\n  Version:                           1 (current)\n  OS/ABI:                            UNIX - System V\n  ABI Version:                       0\n  Type:                              EXEC (Executable file)\n  Machine:                           ARM\n  Version:                           0x1\n  Entry point address:               0x159c61\n  Start of program headers:          52 (bytes into file)\n  Start of section headers:          2077340 (bytes into file)\n  Flags:                             0x5000400, Version5 EABI, hard-float ABI\n  Size of this header:               52 (bytes)\n  Size of program headers:           32 (bytes)\n  Number of program headers:         10\n  Size of section headers:           40 (bytes)\n  Number of section headers:         21\n  Section header string table index: 20\n\nProgram Headers:\n  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align\n  PHDR           0x000034 0x00010034 0x00010034 0x00140 0x00140 R   0x4\n  LOAD           0x000000 0x00010000 0x00010000 0x139c5c 0x139c5c R   0x10000\n  LOAD           0x139c60 0x00159c60 0x00159c60 0xbdf32 0xbdf32 R E 0x10000\n  LOAD           0x1f7b98 0x00227b98 0x00227b98 0x03474 0x04468 RW  0x10000\n  LOAD           0x1fb010 0x0023b010 0x0023b010 0x000e4 0x009bc RW  0x10000\n  TLS            0x1f7b98 0x00227b98 0x00227b98 0x00010 0x0005c R   0x8\n  GNU_RELRO      0x1f7b98 0x00227b98 0x00227b98 0x03474 0x04468 R   0x1\n  GNU_EH_FRAME   0x139c4c 0x00149c4c 0x00149c4c 0x0000c 0x0000c R   0x4\n  GNU_STACK      0x000000 0x00000000 0x00000000 0x00000 0x00000 RW  0\n  ARM_EXIDX      0x000174 0x00010174 0x00010174 0x01810 0x01810 R   0x4\n\n Section to Segment mapping:\n  Segment Sections...\n   00     \n   01     .ARM.exidx .ARM.extab .rodata .eh_frame_hdr .eh_frame \n   02     .text .init .fini \n   03     .tdata .fini_array .init_array .data.rel.ro .got .relro_padding \n   04     .data .bss \n   05     .tdata .tbss \n   06     .tdata .fini_array .init_array .data.rel.ro .got .relro_padding \n   07     .eh_frame_hdr \n   08     \n   09     .ARM.exidx \n\nThere is no dynamic section in this file.\nAttribute Section: aeabi\nFile Attributes\n  Tag_CPU_name: \"7-A\"\n  Tag_CPU_arch: v7\n  Tag_CPU_arch_profile: Application\n  Tag_ARM_ISA_use: Yes\n  Tag_THUMB_ISA_use: Thumb-2\n  Tag_FP_arch: VFPv3-D16\n  Tag_ABI_PCS_wchar_t: 4\n  Tag_ABI_FP_rounding: Needed\n  Tag_ABI_FP_denormal: Needed\n  Tag_ABI_FP_exceptions: Needed\n  Tag_ABI_FP_number_model: IEEE 754\n  Tag_ABI_align_needed: 8-byte\n  Tag_ABI_align_preserved: 8-byte, except leaf SP\n  Tag_ABI_enum_size: int\n  Tag_ABI_VFP_args: VFP registers\n  Tag_ABI_optimization_goals: Aggressive Size\n  Tag_CPU_unaligned_access: v6\n",
+          "stderr": ""
+        }
+      ],
+      "release_contains_binary": false,
+      "hardware_tested": false
+    },
+    {
+      "board": "j36",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--release",
+        "--target",
+        "armv7-unknown-linux-musleabihf",
+        "--no-default-features",
+        "--bin",
+        "dashboard"
+      ],
+      "working_directory": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond",
+      "environment": {
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "RUSTUP_TOOLCHAIN": "1.85.1",
+        "CARGO_HOME": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/cargo-home",
+        "CARGO_TARGET_DIR": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/target-j36",
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld",
+        "CARGO_ENCODED_RUSTFLAGS": "-C\u001flink-self-contained=yes\u001f-C\u001ftarget-feature=+crt-static"
+      },
+      "rustflags": [
+        "-C",
+        "link-self-contained=yes",
+        "-C",
+        "target-feature=+crt-static"
+      ],
+      "build_log": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/j36-build.log",
+      "exit_code": 0,
+      "elapsed_seconds": 36.388,
+      "build_log_sha256": "7c9d6455aae1d14696c764d485b1ce1c658a995a1a0b31caee3b2b0e126052af",
+      "binary": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-j36",
+      "binary_bytes": 2604300,
+      "binary_sha256": "4540d18108aec98fc51512560bf2a0f0e9163331905d58fe947201b716fc9f0c",
+      "static_elf": {
+        "class": "ELF32",
+        "machine": "ARM",
+        "abi": "EABI5 hard-float",
+        "type": "EXEC",
+        "static": true
+      },
+      "elf_evidence": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/j36-elf.txt",
+      "elf_evidence_sha256": "e6a38d75b3159af656d8e8ff69e7f87e46c09906f61881843a8d6bc1208ad101",
+      "inspections": [
+        {
+          "command": [
+            "/usr/bin/file",
+            "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-j36"
+          ],
+          "exit_code": 0,
+          "stdout": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-j36: ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), statically linked, stripped\n",
+          "stderr": ""
+        },
+        {
+          "command": [
+            "/usr/bin/readelf",
+            "-h",
+            "-l",
+            "-d",
+            "-A",
+            "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/dashboard-j36"
+          ],
+          "exit_code": 0,
+          "stdout": "ELF Header:\n  Magic:   7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00 \n  Class:                             ELF32\n  Data:                              2's complement, little endian\n  Version:                           1 (current)\n  OS/ABI:                            UNIX - System V\n  ABI Version:                       0\n  Type:                              EXEC (Executable file)\n  Machine:                           ARM\n  Version:                           0x1\n  Entry point address:               0x158cd1\n  Start of program headers:          52 (bytes into file)\n  Start of section headers:          2603460 (bytes into file)\n  Flags:                             0x5000400, Version5 EABI, hard-float ABI\n  Size of this header:               52 (bytes)\n  Size of program headers:           32 (bytes)\n  Number of program headers:         10\n  Size of section headers:           40 (bytes)\n  Number of section headers:         21\n  Section header string table index: 20\n\nProgram Headers:\n  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align\n  PHDR           0x000034 0x00010034 0x00010034 0x00140 0x00140 R   0x4\n  LOAD           0x000000 0x00010000 0x00010000 0x138ccc 0x138ccc R   0x10000\n  LOAD           0x138cd0 0x00158cd0 0x00158cd0 0x13ebc6 0x13ebc6 R E 0x10000\n  LOAD           0x277898 0x002a7898 0x002a7898 0x03e9c 0x04768 RW  0x10000\n  LOAD           0x27b738 0x002bb738 0x002bb738 0x000e4 0x009cc RW  0x10000\n  TLS            0x277898 0x002a7898 0x002a7898 0x00010 0x0005c R   0x8\n  GNU_RELRO      0x277898 0x002a7898 0x002a7898 0x03e9c 0x04768 R   0x1\n  GNU_EH_FRAME   0x138cbc 0x00148cbc 0x00148cbc 0x0000c 0x0000c R   0x4\n  GNU_STACK      0x000000 0x00000000 0x00000000 0x00000 0x00000 RW  0\n  ARM_EXIDX      0x000174 0x00010174 0x00010174 0x02088 0x02088 R   0x4\n\n Section to Segment mapping:\n  Segment Sections...\n   00     \n   01     .ARM.exidx .ARM.extab .rodata .eh_frame_hdr .eh_frame \n   02     .text .init .fini \n   03     .tdata .fini_array .init_array .data.rel.ro .got .relro_padding \n   04     .data .bss \n   05     .tdata .tbss \n   06     .tdata .fini_array .init_array .data.rel.ro .got .relro_padding \n   07     .eh_frame_hdr \n   08     \n   09     .ARM.exidx \n\nThere is no dynamic section in this file.\nAttribute Section: aeabi\nFile Attributes\n  Tag_CPU_name: \"7-A\"\n  Tag_CPU_arch: v7\n  Tag_CPU_arch_profile: Application\n  Tag_ARM_ISA_use: Yes\n  Tag_THUMB_ISA_use: Thumb-2\n  Tag_FP_arch: VFPv3-D16\n  Tag_ABI_PCS_wchar_t: 4\n  Tag_ABI_FP_rounding: Needed\n  Tag_ABI_FP_denormal: Needed\n  Tag_ABI_FP_exceptions: Needed\n  Tag_ABI_FP_number_model: IEEE 754\n  Tag_ABI_align_needed: 8-byte\n  Tag_ABI_align_preserved: 8-byte, except leaf SP\n  Tag_ABI_enum_size: int\n  Tag_ABI_VFP_args: VFP registers\n  Tag_ABI_optimization_goals: Aggressive Size\n  Tag_CPU_unaligned_access: v6\n",
+          "stderr": ""
+        }
+      ],
+      "release_contains_binary": false,
+      "hardware_tested": false
+    }
+  ],
+  "hardware_tested": false,
+  "source_archives_include_binaries": false,
+  "scope": "Actual ARM32 release builds of both dashboard entry points; Rust static executable validation only. The external Alcatel EGL/GBM/KMS worker and its dynamic runtime are validated separately.",
+  "related_host_validation": {
+    "receipt": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/VALIDATION_DISPLAY_OWNERSHIP_R22_3.json",
+    "alcatel_tests_passed": 115,
+    "j36_tests_passed": 21,
+    "battery_regression": {
+      "test": "alcatel_dashboard::tests::present_charging_battery_without_capacity_displays_voltage_not_missing_battery",
+      "status": "passed",
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/alcatel-touch-current/ownership-rust-tests.log",
+      "log_sha256": "fc2bb0b2babdec09edb84c06f96ec64087e3489a77015da29528a8b44636caa8",
+      "ui_source_unchanged_since_test": true
+    }
+  },
+  "arm_execution_preview_receipt": "/workspace/scratch/ddec3ce2b5f6/validation/r22-3-arm-ui/arm-preview.json",
+  "build_cache_retained": false
+}

@@ -7,6 +7,8 @@ use super::font::glyph;
 #[path = "../../../common/splash/j36_microsoft.rs"]
 mod microsoft;
 
+// Artwork coordinates only. The visible display is sized by Viewport; neither
+// these constants nor the animated dirty rectangle limit the background clear.
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
 type Point = (i32, i32);
@@ -16,6 +18,76 @@ pub const ANIMATION_TOP: usize = 80;
 pub const ANIMATION_BOTTOM: usize = 360;
 pub const ANIMATION_LEFT: usize = 180;
 pub const ANIMATION_RIGHT: usize = 460;
+
+/// Present the shared artwork on a complete display without stretching it.
+/// The row-matched background extends beyond the fitted artwork in both axes,
+/// so wider/taller displays have no contrasting 4:3 box or transparent margins.
+/// Allocation-free so every userspace splash producer can use the same mapping.
+#[derive(Clone, Copy, Debug)]
+pub struct Viewport {
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    artwork_width: usize,
+    artwork_height: usize,
+}
+
+impl Viewport {
+    pub fn new(width: usize, height: usize) -> Option<Self> {
+        if width == 0 || height == 0 { return None; }
+        width.checked_mul(height)?.checked_mul(4)?;
+        let scaled_width = height.checked_mul(WIDTH)?;
+        let scaled_height = width.checked_mul(HEIGHT)?;
+        let (artwork_width, artwork_height) = if scaled_height <= scaled_width {
+            (width, (scaled_height / WIDTH).max(1))
+        } else {
+            ((scaled_width / HEIGHT).max(1), height)
+        };
+        Some(Self { width, height, left: (width-artwork_width)/2,
+            top: (height-artwork_height)/2, artwork_width, artwork_height })
+    }
+
+    /// Exclusive bottom/right bounds, in destination pixels.
+    pub fn artwork_bounds(&self) -> (usize, usize, usize, usize) {
+        (self.top, self.top+self.artwork_height, self.left, self.left+self.artwork_width)
+    }
+
+    /// Only valid after a complete frame has been successfully presented.
+    /// Nearest-neighbor sampling requires ceiling at both edges of a dirty span.
+    pub fn animation_bounds(&self) -> (usize, usize, usize, usize) {
+        (self.top+(ANIMATION_TOP*self.artwork_height).div_ceil(HEIGHT),
+         self.top+(ANIMATION_BOTTOM*self.artwork_height).div_ceil(HEIGHT),
+         self.left+(ANIMATION_LEFT*self.artwork_width).div_ceil(WIDTH),
+         self.left+(ANIMATION_RIGHT*self.artwork_width).div_ceil(WIDTH))
+    }
+
+    #[inline]
+    pub fn pixel(&self, source: &[u32], x: usize, y: usize) -> u32 {
+        debug_assert!(source.len() >= WIDTH*HEIGHT && x < self.width && y < self.height);
+        let relative_y = y.saturating_sub(self.top).min(self.artwork_height-1);
+        let source_y = relative_y*HEIGHT/self.artwork_height;
+        if y < self.top || y >= self.top+self.artwork_height ||
+            x < self.left || x >= self.left+self.artwork_width {
+            return background(source_y);
+        }
+        source[source_y*WIDTH+(x-self.left)*WIDTH/self.artwork_width] | 0xff000000
+    }
+
+    /// Replace every visible XRGB8888 pixel, leaving row padding and surrounding
+    /// storage untouched. Validate the complete destination before any write.
+    pub fn write_xrgb8888(&self, source: &[u32], target: &mut [u8], stride: usize) -> bool {
+        let row_bytes = self.width*4;
+        let Some(length) = (self.height-1).checked_mul(stride).and_then(|n| n.checked_add(row_bytes)) else { return false; };
+        if source.len() < WIDTH*HEIGHT || stride < row_bytes || target.len() < length { return false; }
+        for (y, row) in target.chunks_mut(stride).take(self.height).enumerate() {
+            for (x, pixel) in row[..row_bytes].chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(&self.pixel(source, x, y).to_le_bytes());
+            }
+        }
+        true
+    }
+}
 
 // Octahedron in object space. Fixed-point rotation also runs in the freestanding LK.
 const VERTICES: [(i32, i32, i32); 6] = [(0,-132,0),(0,132,0),(-108,0,0),(0,0,-108),(108,0,0),(0,0,108)];
@@ -37,7 +109,19 @@ impl Style {
     pub const DEFAULT: Self = Self { zoom: 100, tint: [248, 255, 255] };
 }
 
-fn diamond(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
+/// Painter-ordered vector facets in the original design coordinate system.
+/// Native renderers use these coordinates directly at their output resolution;
+/// they do not enlarge a previously rasterized 640x480 image.
+#[derive(Clone, Copy, Debug)]
+pub struct Facet {
+    pub points: [(i32, i32); 3],
+    pub light: u32,
+    pub opacity: u32,
+}
+
+pub const VECTOR_SUBPIXEL: i32 = SUBPIXEL;
+
+pub fn facets(stage: usize, phase: usize, style: Style) -> [Facet; 8] {
     // Sixteenth-step interpolation keeps the 60 Hz animation smooth without floating point.
     let sample = |p: usize| {
         let i = (p / 16) % 64;
@@ -61,12 +145,19 @@ fn diamond(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
         let mut j=i;
         while j>0 && depth(order[j])>depth(order[j-1]) { order.swap(j,j-1); j-=1; }
     }
-    for i in order {
+    order.map(|i| {
         let [a,b,c] = FACES[i].map(|v| points[v]);
         let light = (220 - depth(i)/3 - (a.0+b.0+c.0-960*SUBPIXEL)/(10*SUBPIXEL)).clamp(112,250) as u32;
         // Every facet remains shaded during assembly, including rear faces.
         let opacity = if i < stage.min(8) { 184 } else { 156 };
-        triangle(pixels,(a.0,a.1),(b.0,b.1),(c.0,c.1),light,opacity,style.tint);
+        Facet {points:[(a.0,a.1),(b.0,b.1),(c.0,c.1)],light,opacity}
+    })
+}
+
+fn diamond(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
+    for facet in facets(stage, phase, style) {
+        let [a,b,c]=facet.points;
+        triangle(pixels,a,b,c,facet.light,facet.opacity,style.tint);
     }
 }
 
@@ -292,6 +383,99 @@ pub fn animate_styled(pixels: &mut [u32], stage: usize, phase: usize, style: Sty
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn viewport_fits_artwork_without_limiting_the_display_background() {
+        for (width,height,expected) in [
+            (640,480,(0,480,0,640)),
+            (1024,600,(0,600,112,912)),
+            (1280,720,(0,720,160,1120)),
+            (600,1024,(287,737,0,600)),
+            (1001,601,(0,601,100,901)),
+        ] {
+            let viewport=Viewport::new(width,height).unwrap();
+            assert_eq!(viewport.artwork_bounds(),expected);
+            let (top,bottom,left,right)=expected;
+            // Integer rounding may differ by less than one source coordinate.
+            assert!(((right-left)*HEIGHT).abs_diff((bottom-top)*WIDTH)<WIDTH);
+            let source=std::vec![0xff123456;WIDTH*HEIGHT];
+            assert_eq!(viewport.pixel(&source,left,top),0xff123456);
+            assert_eq!(viewport.pixel(&source,right-1,bottom-1),0xff123456);
+            if left>0 {
+                assert_eq!(viewport.pixel(&source,0,top),background(0));
+                assert_eq!(viewport.pixel(&source,width-1,top),background(0));
+                assert_ne!(viewport.pixel(&source,0,height/2),0xff000000);
+            }
+            if top>0 {
+                assert_eq!(viewport.pixel(&source,0,0),background(0));
+                assert_eq!(viewport.pixel(&source,width-1,height-1),background(HEIGHT-1));
+            }
+        }
+        for (width,height) in [(0,480),(640,0),(usize::MAX,1),(1,usize::MAX)] {
+            assert!(Viewport::new(width,height).is_none());
+        }
+    }
+
+    #[test]
+    fn viewport_replaces_every_visible_pixel_and_preserves_padding_and_guards() {
+        let mut source=std::vec![0;WIDTH*HEIGHT];
+        render_frame(&mut source,8,false,"STARTING DIAMOND",128);
+        for (width,height) in [(640,480),(1024,600),(1280,720),(600,1024),(1001,601),(320,240),(1,1)] {
+            let viewport=Viewport::new(width,height).unwrap();
+            let stride=width*4+28;
+            let mut target=std::vec![0xa5;stride*height+16];
+            assert!(viewport.write_xrgb8888(&source,&mut target[8..8+stride*height],stride));
+            assert!(target[..8].iter().chain(target[8+stride*height..].iter()).all(|v|*v==0xa5));
+            for (y,row) in target[8..8+stride*height].chunks_exact(stride).enumerate() {
+                assert!(row[width*4..].iter().all(|v|*v==0xa5));
+                for (x,pixel) in row[..width*4].chunks_exact(4).enumerate() {
+                    assert_eq!(pixel[3],255,"opaque at {width}x{height}: {x},{y}");
+                    assert_ne!(pixel,&[0xa5;4],"inherited visible pixel at {x},{y}");
+                    if width==WIDTH && height==HEIGHT {
+                        assert_eq!(pixel,source[y*WIDTH+x].to_le_bytes(),"native appearance unchanged");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_validates_storage_before_writing() {
+        let viewport=Viewport::new(1024,600).unwrap();
+        let source=std::vec![0;WIDTH*HEIGHT];
+        for (source,stride,length) in [
+            (&source[..],4096,4096*600-1),
+            (&source[..],4095,4096*600),
+            (&source[..WIDTH*HEIGHT-1],4096,4096*600),
+            (&source[..],usize::MAX,4096*600),
+        ] {
+            let mut target=std::vec![0xa5;length];
+            assert!(!viewport.write_xrgb8888(source,&mut target,stride));
+            assert!(target.iter().all(|v|*v==0xa5),"invalid input partially cleared a frame");
+        }
+    }
+
+    #[test]
+    fn viewport_incremental_frames_equal_complete_full_screen_frames() {
+        for (width,height) in [(640,480),(1024,600),(1280,720),(600,1024),(1001,601),(1,1)] {
+            let viewport=Viewport::new(width,height).unwrap();
+            let mut source=std::vec![0;WIDTH*HEIGHT];
+            render_frame(&mut source,8,false,"STARTING DIAMOND",0);
+            let mut partial=std::vec![0xa5;width*height*4];
+            assert!(viewport.write_xrgb8888(&source,&mut partial,width*4));
+            let mut full=partial.clone();
+            let (top,bottom,left,right)=viewport.animation_bounds();
+            for phase in [17,128,311,519,901] {
+                animate(&mut source,8,phase);
+                for y in top..bottom { for x in left..right {
+                    let at=(y*width+x)*4;
+                    partial[at..at+4].copy_from_slice(&viewport.pixel(&source,x,y).to_le_bytes());
+                } }
+                assert!(viewport.write_xrgb8888(&source,&mut full,width*4));
+                assert_eq!(partial,full,"dirty bounds missed a visible pixel at {width}x{height}, phase {phase}");
+            }
+        }
+    }
+
     #[test]
     fn spin_tracks_elapsed_time() {
         assert_eq!(spin_phase(0), 0);

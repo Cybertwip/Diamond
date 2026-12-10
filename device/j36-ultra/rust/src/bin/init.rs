@@ -2207,6 +2207,7 @@ struct SplashFramebuffer {
     mapped: Option<mixos_j36::framebuffer::Scanout>,
     previous: Option<(usize, String, String, usize)>,
     kernel_handed_off: bool,
+    full_frame_presented: bool,
 }
 impl SplashFramebuffer {
 fn open() -> io::Result<Self> {
@@ -2230,24 +2231,32 @@ fn open() -> io::Result<Self> {
     let mapped = if var[5] == 0 {
         mixos_j36::framebuffer::Scanout::map(&fb, frame_len, fix[5] as usize)
     } else { None };
-    Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None, kernel_handed_off: false })
+    Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None, kernel_handed_off: false, full_frame_presented: false })
 }
 fn draw_title(&mut self, stage: usize, title: &str, caption: &str, phase: usize, style: boot_splash::Style) -> io::Result<()> {
     let language = mixos_j36::localization::current();
-    let animated = self.previous.as_ref().is_some_and(|(old_stage, old_title, old_caption, old_language)|
+    let animated = self.full_frame_presented && self.previous.as_ref().is_some_and(|(old_stage, old_title, old_caption, old_language)|
         *old_stage == stage && old_title == title && old_caption == caption && *old_language == language);
     if animated {
         boot_splash::animate_styled(&mut self.pixels, stage, phase, style);
     } else {
         boot_splash::render_styled(&mut self.pixels, stage, false, title, caption, phase, style);
-        self.previous = Some((stage, title.into(), caption.into(), language));
     }
-    self.present(animated)
+    self.present(animated)?;
+    if !animated { self.previous = Some((stage, title.into(), caption.into(), language)); }
+    Ok(())
 }
 fn present(&mut self, animated: bool) -> io::Result<()> {
     self.present_with_handoff(animated, mixos_j36::framebuffer::release_kernel_splash)
 }
 fn present_with_handoff(&mut self, animated: bool, claim: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    // A failed claim or partial write must never let a retry paint only the
+    // diamond over an inherited screen. Dirty updates require a completed frame.
+    let result = self.present_frame(animated && self.full_frame_presented, claim);
+    self.full_frame_presented = result.is_ok();
+    result
+}
+fn present_frame(&mut self, animated: bool, claim: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let var = &self.var;
     let (width, height, stride) = (var[0] as usize, var[1] as usize, self.stride);
     let bytes = (var[6] / 8) as usize;
@@ -2287,22 +2296,20 @@ fn present_with_handoff(&mut self, animated: bool, claim: impl FnOnce() -> io::R
         }
         return self.fb.write_all_at(data, offset);
     }
+    let viewport = boot_splash::Viewport::new(width, height)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid splash dimensions"))?;
     let pixels = &self.pixels;
     let frame = &mut self.frame;
-    // Convert only the scaled dirty rectangle even on RGB565 or padded
-    // framebuffers. Retain the rest of the completed frame in RAM.
+    // Fill the complete visible screen on first presentation. Later frames
+    // convert only the uniformly scaled diamond, retaining the full background.
     let (top, bottom, left, right) = if animated {
-        ((boot_splash::ANIMATION_TOP * height).div_ceil(boot_splash::HEIGHT),
-         (boot_splash::ANIMATION_BOTTOM * height).div_ceil(boot_splash::HEIGHT),
-         (boot_splash::ANIMATION_LEFT * width).div_ceil(boot_splash::WIDTH),
-         (boot_splash::ANIMATION_RIGHT * width).div_ceil(boot_splash::WIDTH))
+        viewport.animation_bounds()
     } else { (0, height, 0, width) };
     for y in top..bottom {
         let offset = y * stride + (var[4] as usize + left) * bytes;
         let row = &mut frame[offset..offset+(right-left)*bytes];
-        let source = &pixels[(y * boot_splash::HEIGHT / height) * boot_splash::WIDTH..];
         for (x, destination) in row.chunks_exact_mut(bytes).enumerate() {
-            let color = source[(x + left) * boot_splash::WIDTH / width];
+            let color = viewport.pixel(pixels, x + left, y);
             let mut packed = 0u32;
             for (shift, index) in [(16, 8), (8, 11), (0, 14)] {
                 let channel = (color >> shift) & 255;
@@ -2326,9 +2333,12 @@ fn present_with_handoff(&mut self, animated: bool, claim: impl FnOnce() -> io::R
             mapped.write(offset, &frame[offset..offset+(right-left)*bytes])?;
         }
     } else {
-        let start = top * stride;
-        let end = bottom * stride;
-        self.fb.write_all_at(&frame[start..end], offset + start as u64)?;
+        // Preserve row padding and pixels outside the driver's visible window,
+        // including nonzero x/y offsets and neighbouring virtual pages.
+        for y in top..bottom {
+            let start = y * stride + (var[4] as usize + left) * bytes;
+            self.fb.write_all_at(&frame[start..start+(right-left)*bytes], offset + start as u64)?;
+        }
     }
     Ok(())
 }
@@ -2360,7 +2370,7 @@ mod splash_handoff_tests {
         fs::write(&path, vec![0x5a; length]).unwrap();
         let fb = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
         (SplashFramebuffer { fb, var, stride, pixels: vec![0; 640*480], frame: vec![0; length],
-            mapped: None, previous: None, kernel_handed_off: false }, path)
+            mapped: None, previous: None, kernel_handed_off: false, full_frame_presented: false }, path)
     }
 
     #[test]
@@ -2375,9 +2385,13 @@ mod splash_handoff_tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(!framebuffer.kernel_handed_off);
         assert_eq!(fs::read(&path).unwrap(), before);
-        framebuffer.present_with_handoff(false, || Ok(())).unwrap();
+        // Even a caller requesting a dirty update must complete the first frame
+        // after failure; otherwise the previous boot screen survives around it.
+        framebuffer.present_with_handoff(true, || Ok(())).unwrap();
         assert!(framebuffer.kernel_handed_off);
-        assert_ne!(fs::read(&path).unwrap(), before);
+        assert!(framebuffer.full_frame_presented);
+        let expected: Vec<u8> = framebuffer.pixels.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
+        assert_eq!(fs::read(&path).unwrap(), expected);
         fs::remove_file(path).unwrap();
     }
 
@@ -2427,6 +2441,90 @@ mod splash_handoff_tests {
             Ok(())
         }).unwrap();
         assert!(fs::read(&path).unwrap().chunks_exact(4).all(|pixel| pixel == [0, 255, 0, 255]));
+        fs::remove_file(path).unwrap();
+    }
+
+    fn geometry_fixture(bits: u32, width: usize, height: usize, yoffset: usize, mapped: bool)
+        -> (SplashFramebuffer, std::path::PathBuf, Vec<u8>) {
+        let (mut framebuffer, path) = fixture(bits);
+        let bytes = bits as usize / 8;
+        let xoffset = 3;
+        let stride = (width+xoffset+2)*bytes+7;
+        framebuffer.var[0] = width as u32;
+        framebuffer.var[1] = height as u32;
+        framebuffer.var[2] = (width+xoffset+2) as u32;
+        framebuffer.var[3] = (height+yoffset+2) as u32;
+        framebuffer.var[4] = xoffset as u32;
+        framebuffer.var[5] = yoffset as u32;
+        if bits != 16 {
+            framebuffer.var[8..10].copy_from_slice(&[16,8]);
+            framebuffer.var[11..13].copy_from_slice(&[8,8]);
+            framebuffer.var[14..16].copy_from_slice(&[0,8]);
+        }
+        if bits == 32 { framebuffer.var[17..19].copy_from_slice(&[24,8]); }
+        framebuffer.stride = stride;
+        framebuffer.frame = vec![0; stride*height];
+        let before = vec![0x5a; stride*(height+yoffset+2)+17];
+        fs::write(&path, &before).unwrap();
+        if mapped {
+            assert_eq!(yoffset, 0, "production maps only the first visible page");
+            framebuffer.mapped = mixos_j36::framebuffer::Scanout::map(
+                &framebuffer.fb, stride*height, before.len());
+            assert!(framebuffer.mapped.is_some());
+        }
+        (framebuffer, path, before)
+    }
+
+    fn expected_scanout(framebuffer: &SplashFramebuffer, before: &[u8]) -> Vec<u8> {
+        let var = &framebuffer.var;
+        let (width,height,bytes) = (var[0] as usize,var[1] as usize,(var[6]/8) as usize);
+        let viewport = boot_splash::Viewport::new(width,height).unwrap();
+        let mut expected = before.to_vec();
+        for y in 0..height { for x in 0..width {
+            let rgb = viewport.pixel(&framebuffer.pixels,x,y);
+            let packed = if bytes == 2 {
+                ((rgb>>19)&31)<<11 | ((rgb>>10)&63)<<5 | ((rgb>>3)&31)
+            } else { rgb };
+            let at = (y+var[5] as usize)*framebuffer.stride+(x+var[4] as usize)*bytes;
+            expected[at..at+bytes].copy_from_slice(&packed.to_le_bytes()[..bytes]);
+        }}
+        expected
+    }
+
+    #[test]
+    fn fullscreen_and_dirty_commits_preserve_padding_offsets_and_virtual_pages() {
+        for (width,height) in [(640,480),(1024,600),(721,987)] {
+            for bits in [16,24,32] { for mapped in [false,true] {
+                let (mut framebuffer,path,before) = geometry_fixture(bits,width,height,if mapped { 0 } else { 2 },mapped);
+                boot_splash::render_frame(&mut framebuffer.pixels,7,false,"INITIALIZING DEVICES",0);
+                framebuffer.present_with_handoff(false,|| Ok(())).unwrap();
+                assert_eq!(fs::read(&path).unwrap(),expected_scanout(&framebuffer,&before),
+                    "first {width}x{height} {bits}bpp mapped={mapped}");
+                for phase in [128,257,513] {
+                    boot_splash::animate(&mut framebuffer.pixels,7,phase);
+                    framebuffer.present_with_handoff(true,|| panic!("already handed off")).unwrap();
+                    assert_eq!(fs::read(&path).unwrap(),expected_scanout(&framebuffer,&before),
+                        "dirty {width}x{height} {bits}bpp mapped={mapped} phase={phase}");
+                }
+                fs::remove_file(path).unwrap();
+            }}
+        }
+    }
+
+    #[test]
+    fn failed_first_write_after_handoff_still_requires_full_retry() {
+        let (mut framebuffer,path,before) = geometry_fixture(32,1024,600,2,false);
+        framebuffer.fb = fs::File::open(&path).unwrap();
+        boot_splash::render_frame(&mut framebuffer.pixels,7,false,"INITIALIZING DEVICES",0);
+        assert!(framebuffer.present_with_handoff(false,|| Ok(())).is_err());
+        assert!(framebuffer.kernel_handed_off);
+        assert!(!framebuffer.full_frame_presented);
+        assert_eq!(fs::read(&path).unwrap(),before);
+        framebuffer.fb = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        boot_splash::animate(&mut framebuffer.pixels,7,128);
+        framebuffer.present_with_handoff(true,|| panic!("already handed off")).unwrap();
+        assert!(framebuffer.full_frame_presented);
+        assert_eq!(fs::read(&path).unwrap(),expected_scanout(&framebuffer,&before));
         fs::remove_file(path).unwrap();
     }
 }

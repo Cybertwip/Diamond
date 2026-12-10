@@ -79,6 +79,10 @@ class PanelPowerDriver(unittest.TestCase):
     def test_confirmed_boot_panel_is_adopted_without_reset_or_dcs_replay(self):
         self.run_case("live-handoff")
 
+    def test_retained_panel_cannot_release_takeover_guard_without_fresh_frames(self):
+        self.run_case("live-no-vblank")
+        self.run_case("live-one-vblank")
+
     def test_inactive_or_unreadable_panel_uses_guarded_cold_start(self):
         for mode in (0, 4, 0x18, 0x3c, 0x5c):
             with self.subTest(mode=mode):

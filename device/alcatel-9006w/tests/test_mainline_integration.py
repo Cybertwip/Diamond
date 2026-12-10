@@ -29,9 +29,14 @@ class MainlineIntegrationTests(unittest.TestCase):
                  "BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "TMPFS", "BINFMT_ELF",
                  "USB_GADGET", "USB_CONFIGFS", "USB_CONFIGFS_ACM", "USB_CHIPIDEA",
                  "USB_CHIPIDEA_UDC", "QCOM_A53PLL", "DRM_MSM", "QCOM_Q6V5_MSS",
-                 "PRINTK", "VT", "VT_CONSOLE", "FRAMEBUFFER_CONSOLE",
+                 "SOUND", "SND", "SND_PROC_FS", "IIO", "INV_MPU6050_I2C", "KXCJK1013",
+                 "PRINTK", "VT", "VT_CONSOLE", "DRM_DIAMOND_PIXI7_SPLASH", "ZLIB_INFLATE",
                  "FB_CORE", "FB_DEVICE", "DRM_FBDEV_EMULATION")
         self.values = {"CONFIG_" + name: "y" for name in names}
+        # Keep the virtual console and kernel log ring without allowing fbcon
+        # to replace the complete first-frame Microsoft splash on the panel.
+        self.values["CONFIG_FRAMEBUFFER_CONSOLE"] = "n"
+        self.values["CONFIG_SERIAL_MSM_CONSOLE"] = "n"
         self.config.write_text("".join(f"{key}={value}\n" for key, value in self.values.items()))
         self.profile = self.root / "config-report.json"
         self.evidence = {"required": self.values.copy(),
@@ -248,7 +253,29 @@ class MainlineIntegrationTests(unittest.TestCase):
         self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_receipt_cannot_drop_the_kernel_log_ring_or_virtual_console(self):
-        for symbol in ("CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE"):
+        for symbol in ("CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE"):
+            with self.subTest(symbol=symbol):
+                actual = {key: value for key, value in self.values.items() if key != symbol}
+                self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))
+                self.profile.write_text(json.dumps({**self.evidence, "required": actual}))
+                with self.assertRaisesRegex(ValueError, symbol):
+                    self.report()
+                self.assertFalse((self.stage / "driver-config-report.json").exists())
+
+    def test_receipt_cannot_restore_the_framebuffer_console_over_the_splash(self):
+        actual = {**self.values, "CONFIG_FRAMEBUFFER_CONSOLE": "y"}
+        self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))
+        # A self-consistent older receipt must not bypass the current runtime
+        # requirement that the kernel splash, rather than fbcon, owns fb0.
+        self.profile.write_text(json.dumps({**self.evidence, "required": actual}))
+        with self.assertRaisesRegex(ValueError, "CONFIG_FRAMEBUFFER_CONSOLE"):
+            self.report()
+        self.assertFalse((self.stage / "driver-config-report.json").exists())
+
+    def test_receipt_cannot_drop_audio_orientation_or_initial_splash_support(self):
+        for symbol in ("CONFIG_SOUND", "CONFIG_SND", "CONFIG_SND_PROC_FS", "CONFIG_IIO",
+                       "CONFIG_INV_MPU6050_I2C", "CONFIG_KXCJK1013",
+                       "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "CONFIG_ZLIB_INFLATE"):
             with self.subTest(symbol=symbol):
                 actual = {key: value for key, value in self.values.items() if key != symbol}
                 self.config.write_text("".join(f"{key}={value}\n" for key, value in actual.items()))

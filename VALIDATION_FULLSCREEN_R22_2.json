@@ -1,0 +1,319 @@
+{
+  "schema": "diamond.fullscreen-spinner-source-validation.v1",
+  "revision": "r22.2-fullscreen",
+  "status": "complete",
+  "hardware_tested": false,
+  "newly_built_firmware_included": false,
+  "scope": "Shared full-screen spinner viewport, both board presenters, complete first-frame retries and CPU splash ownership",
+  "baseline_validation": {
+    "record": "VALIDATION_R22_2.json",
+    "sha256": "b26fc1357b91bde1affcb5e55c5dd2cd78bbd21ac7f9c912e56268f478ad1e09",
+    "scope": "Earlier cumulative r22.2 validation; Rust source hashes superseded for the four files listed in this follow-up"
+  },
+  "source_files": {
+    "device/j36-ultra/rust/src/boot_splash.rs": "def2331bb4aeef5f1ddf1da0c17f5418d7ea88d0c6a0af421944dca28c1d2d21",
+    "device/j36-ultra/rust/src/bin/init.rs": "b06a56ea5a15ccb498b99b3e7bbd511beac224614f6f651b75de2c947ca174eb",
+    "device/j36-ultra/rust/src/bin/dashboard.rs": "472d6bf4bf55365b7bf28bee9014e3cc6b57a056e0115bae7c230bb3179e13c8",
+    "device/alcatel-9006w/diamond-ui/boot_animation.rs": "2aeeaf1b95c45f712388281c8795e7e9a39e66a0ef84968ebd6d2d0cbe7d00f8"
+  },
+  "host_tests": [
+    {
+      "name": "shared_renderer",
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--lib",
+        "boot_splash::tests"
+      ],
+      "exit_code": 0,
+      "passed": 10,
+      "failed": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner/shared_renderer.log"
+    },
+    {
+      "name": "alcatel_dashboard",
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--bin",
+        "dashboard",
+        "--features",
+        "alcatel-9006w"
+      ],
+      "exit_code": 0,
+      "passed": 103,
+      "failed": 0,
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner/alcatel_dashboard.log"
+    },
+    {
+      "kind": "host_test",
+      "name": "dashboard-host-tests",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/host-target",
+        "--no-default-features",
+        "--bin",
+        "dashboard"
+      ],
+      "environment": {
+        "PATH": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback",
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "CARGO_HOME": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/cargo",
+        "CARGO_NET_OFFLINE": "true"
+      },
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/dashboard-host-tests.log",
+      "returncode": 0,
+      "passed": 21,
+      "elapsed_seconds": 3.537
+    },
+    {
+      "kind": "host_test",
+      "name": "init-host-tests",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "test",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/host-target",
+        "--no-default-features",
+        "--bin",
+        "init",
+        "splash_handoff_tests"
+      ],
+      "environment": {
+        "PATH": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback",
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "CARGO_HOME": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/cargo",
+        "CARGO_NET_OFFLINE": "true"
+      },
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/init-host-tests.log",
+      "returncode": 0,
+      "passed": 6,
+      "elapsed_seconds": 5.619
+    }
+  ],
+  "arm_builds": [
+    {
+      "kind": "build",
+      "name": "j36-init",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--target",
+        "armv7-unknown-linux-musleabihf",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/j36-init-target",
+        "--profile",
+        "boot-init",
+        "--no-default-features",
+        "--bin",
+        "init"
+      ],
+      "environment": {
+        "PATH": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback",
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "CARGO_HOME": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/cargo",
+        "CARGO_NET_OFFLINE": "true",
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld",
+        "RUSTFLAGS": "-C link-self-contained=yes -C target-feature=+crt-static"
+      },
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/j36-init.log",
+      "returncode": 0,
+      "elapsed_seconds": 16.826,
+      "binary": {
+        "path": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/j36-init-target/armv7-unknown-linux-musleabihf/boot-init/init",
+        "bytes": 929180,
+        "sha256": "03b22ab44e505dedb3e70451edd303e8a6af4d66e30b2bf6fe365767fcdeb8e9",
+        "elf": {
+          "class": "ELF32",
+          "machine": "ARM",
+          "type": "EXEC",
+          "endianness": "little",
+          "entry": "0x40e31",
+          "flags": "0x5000400",
+          "eabi_version": 5,
+          "hard_float": true,
+          "static": true,
+          "program_header_types": [
+            6,
+            1,
+            1,
+            1,
+            1,
+            7,
+            1685382482,
+            1685382480,
+            1685382481,
+            1879048193
+          ],
+          "file_description": "ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), statically linked, stripped"
+        }
+      }
+    },
+    {
+      "kind": "build",
+      "name": "alcatel-dashboard",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--target",
+        "armv7-unknown-linux-musleabihf",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/alcatel-dashboard-target",
+        "--profile",
+        "release",
+        "--no-default-features",
+        "--bin",
+        "dashboard",
+        "--features",
+        "alcatel-9006w"
+      ],
+      "environment": {
+        "PATH": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback",
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "CARGO_HOME": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/cargo",
+        "CARGO_NET_OFFLINE": "true",
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld",
+        "RUSTFLAGS": "-C link-self-contained=yes -C target-feature=+crt-static"
+      },
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/alcatel-dashboard.log",
+      "returncode": 0,
+      "elapsed_seconds": 16.829,
+      "binary": {
+        "path": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/alcatel-dashboard-target/armv7-unknown-linux-musleabihf/release/dashboard",
+        "bytes": 1999940,
+        "sha256": "bf47c5a2bd9e7bbf6eabfad27caa78005e7da7c820552027b4c05129e679829b",
+        "elf": {
+          "class": "ELF32",
+          "machine": "ARM",
+          "type": "EXEC",
+          "endianness": "little",
+          "entry": "0x158de9",
+          "flags": "0x5000400",
+          "eabi_version": 5,
+          "hard_float": true,
+          "static": true,
+          "program_header_types": [
+            6,
+            1,
+            1,
+            1,
+            1,
+            7,
+            1685382482,
+            1685382480,
+            1685382481,
+            1879048193
+          ],
+          "file_description": "ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), statically linked, stripped"
+        }
+      }
+    },
+    {
+      "kind": "build",
+      "name": "j36-dashboard",
+      "command": [
+        "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--manifest-path",
+        "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+        "--locked",
+        "--offline",
+        "--target",
+        "armv7-unknown-linux-musleabihf",
+        "--target-dir",
+        "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/j36-dashboard-target",
+        "--profile",
+        "release",
+        "--no-default-features",
+        "--bin",
+        "dashboard"
+      ],
+      "environment": {
+        "PATH": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback",
+        "RUSTC": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "CARGO_HOME": "/workspace/scratch/9523c5e9ee24/validation/r21-apps/cargo",
+        "CARGO_NET_OFFLINE": "true",
+        "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER": "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld",
+        "RUSTFLAGS": "-C link-self-contained=yes -C target-feature=+crt-static"
+      },
+      "log": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/j36-dashboard.log",
+      "returncode": 0,
+      "elapsed_seconds": 36.976,
+      "binary": {
+        "path": "/workspace/scratch/ddec3ce2b5f6/validation/fullscreen-spinner-build/j36-dashboard-target/armv7-unknown-linux-musleabihf/release/dashboard",
+        "bytes": 2597876,
+        "sha256": "af43979d7a0422d4553654219928384a94b7357eaad97da03bd501963d1f2b0c",
+        "elf": {
+          "class": "ELF32",
+          "machine": "ARM",
+          "type": "EXEC",
+          "endianness": "little",
+          "entry": "0x158c19",
+          "flags": "0x5000400",
+          "eabi_version": 5,
+          "hard_float": true,
+          "static": true,
+          "program_header_types": [
+            6,
+            1,
+            1,
+            1,
+            1,
+            7,
+            1685382482,
+            1685382480,
+            1685382481,
+            1879048193
+          ],
+          "file_description": "ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), statically linked, stripped"
+        }
+      }
+    }
+  ],
+  "toolchain": {
+    "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)",
+    "cargo": "cargo 1.85.1 (d73d2caf9 2024-12-31)"
+  },
+  "coverage": [
+    "Complete opaque visible-screen replacement at native, widescreen, tall, odd and minimal dimensions",
+    "Centered proportional artwork; row-matched background fills both display axes",
+    "Native 640x480 appearance unchanged",
+    "Invalid output buffers rejected before writing",
+    "Full and incremental animation frames agree",
+    "16/24/32-bit mapped and pwrite presentation with padding and scanout offsets",
+    "Failed initial producer handoff and failed scanout write force full retry",
+    "Queued GPU batches cannot replace a prepared CPU splash",
+    "Actual Alcatel 600x1024 physical geometry, 2432-byte stride and both landscape rotations"
+  ],
+  "limits": [
+    "No attached-device test or physical frame-rate/boot-smoothness claim",
+    "No new full firmware, kernel or LK build for this userspace-only follow-up",
+    "Validation executables are excluded from source delivery"
+  ]
+}

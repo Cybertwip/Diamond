@@ -10,7 +10,7 @@ from pathlib import Path
 
 from gpt import load_capture
 
-NAMES = ("modem", "persist", "modemst1", "modemst2", "fsg", "fsc")
+NAMES = ("modem", "persist", "modemst1", "modemst2", "fsg", "fsc", "tctpersist")
 
 
 def profile_for_capture(capture_path: Path) -> dict:
@@ -31,10 +31,12 @@ def profile_for_capture(capture_path: Path) -> dict:
         "gpt_prefix_sectors": primary["num_sectors"], "gpt_prefix_sha256": primary["sha256"],
         "stock_boot_sha256": capture["boot"]["sha256"], "partitions": partitions,
         "mount_policy": {"modem": "vfat:ro,nodev,nosuid,noexec,shortname=lower",
-                         "persist": "ext4:ro,noload,nodev,nosuid,noexec"},
+                         "persist": "ext4:ro,noload,nodev,nosuid,noexec",
+                         "tctpersist": "ext4:ro,noload,nodev,nosuid,noexec"},
         "firmware_view": "/run/mixos-firmware/files",
         "firmware_families": ["wcnss", "mba", "modem"],
         "nv_policy": "Same-device persist or modem only; imported Android-tree NV is not verified and is not a fallback.",
+        "wifi_address_source": "Same-device tctpersist/data/param/macaddr, as used by the captured board's wcnss_qmi_client.c; validate unicast address before use.",
         "modem_start_policy": "Explicit modem-start after the remote-filesystem service is ready; start never starts the modem.",
         "device_write_operations": [],
     }

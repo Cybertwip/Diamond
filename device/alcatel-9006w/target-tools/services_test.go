@@ -162,3 +162,46 @@ func TestRemoteFilesystemReadinessRequiresActualRegistration(t *testing.T) {
 		t.Fatal("valid actual service registration not detected")
 	}
 }
+
+func TestRmtfsMemoryMustMatchActualStockBufferNotUpstreamDefault(t *testing.T) {
+	if !rmtfsMemoryMatches([]byte("0x86680000\n"), []byte("0x00160000\n"), []byte("1\n")) {
+		t.Fatal("captured buffer rejected")
+	}
+	for _, tc := range [][3]string{{"0x86700000", "0xe0000", "1"}, {"0x86680000", "0x160000", "2"}, {"0x86680000", "0x200000", "1"}, {"", "0x160000", "1"}} {
+		if rmtfsMemoryMatches([]byte(tc[0]), []byte(tc[1]), []byte(tc[2])) {
+			t.Fatalf("accepted different layout %v", tc)
+		}
+	}
+	dir := t.TempDir()
+	for key, value := range map[string]string{"phys_addr": "0x86680000\n", "size": "0x00160000\n", "client_id": "1\n"} {
+		if err := os.WriteFile(filepath.Join(dir, key), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := validateRmtfsMemory(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "size"), []byte("0x000e0000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRmtfsMemory(dir); err == nil {
+		t.Fatal("old smaller buffer must stop startup before EFS requests")
+	}
+}
+
+func TestBusReadinessRequiresActualNameOwnerAndModemCrashIsNotRunning(t *testing.T) {
+	if !dbusNameOwned([]byte("method return time=1 sender=org.freedesktop.DBus\n   boolean true\n")) {
+		t.Fatal("real owner not detected")
+	}
+	for _, reply := range []string{"", "boolean false", "true", "string boolean true", "boolean true\nboolean true", "boolean true\nboolean false"} {
+		if dbusNameOwned([]byte(reply)) {
+			t.Fatalf("accepted non-owner response %q", reply)
+		}
+	}
+	if modemHealthState([]byte("crashed\n"), nil) != "crashed" {
+		t.Fatal("lost terminal modem crash")
+	}
+	if modemHealthState([]byte("running\n"), errors.New("read failed")) != "unavailable" {
+		t.Fatal("stale running state accepted")
+	}
+}

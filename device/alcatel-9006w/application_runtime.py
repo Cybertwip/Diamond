@@ -30,9 +30,9 @@ TARGET = "armv7-unknown-linux-gnueabihf"
 ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
 RUNTIME_PACKAGES = (
     "dash", "firefox-esr", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
-    "libegl-mesa0", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
+    "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
     "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
-    "modemmanager", "dbus-daemon", "wpasupplicant", "iw", "iproute2",
+    "modemmanager", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2",
     "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
     "fonts-dejavu-core", "fontconfig",
 )
@@ -41,15 +41,19 @@ SDK_PACKAGES = (
     "libvulkan-dev", "libavcodec-dev", "libavformat-dev", "libavutil-dev",
     "libswscale-dev", "libswresample-dev", "libasound2-dev", "libudev-dev",
     "libopus-dev", "libssl-dev", "libdbus-1-dev", "libxkbcommon-dev",
-    "libwayland-dev", "libstdc++-14-dev",
+    "libwayland-dev", "libstdc++-14-dev", "libgbm-dev", "libegl-dev", "libgles-dev", "libdrm-dev",
 )
 REQUIRED_ELF = (
     "usr/bin/Xvfb", "usr/lib/firefox-esr/firefox-esr", "usr/bin/ffplay",
     "usr/bin/openxcloud", "usr/bin/diamond-app-input", "usr/bin/python3.13",
-    "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli",
+    "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
+    "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
+    "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli",
     "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli", "usr/sbin/iw", "usr/sbin/ip",
     "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-ns", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
+    "usr/bin/diamond-gpu-render",
 )
+GPU_FIRMWARE_FILES = ("a300_pfp.fw", "a300_pm4.fw")
 
 
 def sha256(path: Path) -> str:
@@ -85,15 +89,18 @@ def archive_keyring():
     return keyring, receipt
 
 
-def apt_download(work: Path, packages, *, refresh=True):
+def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
     """Resolve a full ARMhf closure with no reliance on host installed packages."""
     for name in ("lists/partial", "archives/partial", "log"):
         (work / name).mkdir(parents=True, exist_ok=True)
     keyring, _ = archive_keyring()
     sources = work / "sources.list"
+    if components not in (("main",), ("main", "non-free-firmware")):
+        raise ValueError("Unsupported authenticated Debian component set")
+    component_text = " ".join(components)
     sources.write_text(
-        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian trixie main\n"
-        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian-security trixie-security main\n")
+        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian trixie {component_text}\n"
+        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian-security trixie-security {component_text}\n")
     (work / "status").write_text("")
     # Do not permit a host apt.conf to change roots, architectures, or trust.
     options = ["-o", "APT::Architecture=armhf", "-o", "APT::Architectures=armhf",
@@ -270,8 +277,18 @@ def prepare_runtime(root: Path, records):
     machine = root / "var/lib/dbus/machine-id"
     _remove(machine)
     machine.symlink_to("../../../etc/machine-id")
-    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nmessagebus:x:102:102:D-Bus:/nonexistent:/usr/sbin/nologin\ndiamond:x:1000:1000:Diamond native apps:/home/diamond:/usr/sbin/nologin\nmixos:x:65534:65534:Diamond apps:/home/mixos:/usr/sbin/nologin\n")
-    (root / "etc/group").write_text("root:x:0:\nmessagebus:x:102:\ndiamond:x:1000:\nmixos:x:65534:\n")
+    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nmessagebus:x:102:102:D-Bus:/nonexistent:/usr/sbin/nologin\npolkitd:x:103:103:PolicyKit:/nonexistent:/usr/sbin/nologin\ndiamond:x:1000:1000:Diamond native apps:/home/diamond:/usr/sbin/nologin\nmixos:x:65534:65534:Diamond apps:/home/mixos:/usr/sbin/nologin\n")
+    (root / "etc/group").write_text("root:x:0:\nmessagebus:x:102:\npolkitd:x:103:\ndiamond:x:1000:\nmixos:x:65534:\n")
+    # No package postinst/tmpfiles runs in this private image. Policy rules
+    # contain no secrets; make them readable by the explicitly supervised
+    # polkitd account, independent of a Debian build host's numeric group.
+    for name in ("etc/polkit-1/rules.d", "usr/share/polkit-1/rules.d"):
+        directory = root / name
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o755)
+        for rule in directory.glob("*.rules"):
+            if rule.is_file() and not rule.is_symlink():
+                rule.chmod(0o644)
     (root / "etc/nsswitch.conf").write_text("passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\n")
     (root / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
     prepare_certificate_bundle(root)
@@ -337,6 +354,54 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
         run([cross_compile + "strip", "--strip-unneeded", path])
         require_arm_elf(path, static=path == supervisor)
     return supervisor, helper
+
+
+def compile_gpu_renderer(sdk: Path, destination: Path, cross_compile: str):
+    """Build only the board's small GLES/KMS worker; Rust stays static."""
+    destination.mkdir(parents=True, exist_ok=True)
+    output = destination / "diamond-gpu-render"
+    run([cross_compile + "gcc", "--sysroot=" + str(sdk), "-O2", "-std=c11",
+         "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
+         "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
+         "-I" + str(sdk / "usr/include/libdrm"), HERE / "runtime/gpu-render.c",
+         "-L" + str(sdk / "usr/lib" / TRIPLET),
+         "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET),
+         "-lEGL", "-lGLESv2", "-lgbm", "-ldrm", "-o", output])
+    run([cross_compile + "strip", "--strip-unneeded", output])
+    require_arm_elf(output)
+    return output
+
+
+def prepare_gpu_firmware(root: Path, work: Path):
+    """Install the two upstream A300 CP files, never another board's radio/NV.
+
+    Resolution and archive hashes come from the authenticated Debian index.
+    The large firmware package is not copied into the application image.
+    """
+    archives, records = apt_download(work / "apt-gpu-firmware", ("firmware-qcom-soc",),
+                                    components=("main", "non-free-firmware"))
+    with tempfile.TemporaryDirectory(prefix="gpu-firmware-", dir=work) as temporary:
+        source = Path(temporary)
+        extract_packages(archives, source)
+        output = root / "usr/lib/firmware/qcom"
+        output.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for name in GPU_FIRMWARE_FILES:
+            candidates = [source / prefix / "qcom" / name for prefix in ("usr/lib/firmware", "lib/firmware")]
+            matching = [p for p in candidates if p.is_file()]
+            if not matching or not 4 <= matching[0].stat().st_size <= 1024 * 1024:
+                raise RuntimeError("Authenticated A300 GPU firmware is missing or invalid: " + name)
+            if any(sha256(p) != sha256(matching[0]) for p in matching[1:]):
+                raise RuntimeError("Conflicting A300 GPU firmware package paths")
+            shutil.copyfile(matching[0], output / name)
+            files[name] = {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
+        licenses = root / "opt/mixos/licenses/gpu-firmware"
+        licenses.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / "usr/share/doc/firmware-qcom-soc/copyright", licenses / "copyright")
+    report = {"files": files, "authenticated_packages": records,
+              "purpose": "Adreno 3xx command processor; no modem, WCNSS or per-device NV substitution"}
+    (root / "opt/mixos/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
+    return report
 
 
 def rust_environment(work: Path):
@@ -496,11 +561,14 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             normalize_links(sdk, remove_dangling=True)
             (sdk / ".diamond-sdk").write_text(marker)
         supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile)
+        gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile)
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
         prepare_runtime(root, packages)
         shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
         shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
-        for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud"):
+        shutil.copyfile(gpu_renderer, root / "usr/bin/diamond-gpu-render")
+        gpu_firmware = prepare_gpu_firmware(root, work)
+        for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud", "usr/bin/diamond-gpu-render"):
             (root / name).chmod(0o755)
         dependencies = validate_runtime(root)
         entries, identity = runtime_inventory(root)
@@ -515,12 +583,13 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "files": len(entries), "dependencies": dependencies, "supervisor": str(supervisor),
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
-              "rendering": "Mesa llvmpipe software; physical GPU acceleration not claimed",
+              "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
+              "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "applications": ["Firefox ESR", "openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi"],
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),
               "project_sources": {p.relative_to(HERE).as_posix(): sha256(p) for p in
-                                  sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c",
+                                  sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c", HERE / "runtime/gpu-render.c",
                                           *(HERE / "applications").glob("*.py"),
                                           *(HERE / "applications").glob("*.sh"),
                                           *(HERE / "applications").glob("*.conf")])},

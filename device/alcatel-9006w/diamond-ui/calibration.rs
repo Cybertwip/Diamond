@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// A measured raw-normalized evdev -> native-panel transform. Display rotation
-// is applied only after this transform. Guide samples bypass both operations.
+// A measured normalized evdev -> native-panel adjustment. The kernel first
+// applies the stock-derived GT967 mounting transform. Display rotation is
+// applied only after this adjustment. Guide samples bypass both UI operations.
 // Axis ranges identify resolution, not the panel's physical orientation.
 use super::{fbdev::Rotation, input::Touch};
 
 pub const SAMPLE_MAX:i32=1_000_000;
-const ENCODING:&str="v2-raw-normalized-to-native-panel";
+// v1/v2 were measured against an evdev basis that omitted the GT967 mounting
+// transform and advertised the panel dimensions as controller ranges. Those
+// matrices must be measured again after the kernel correction, not replayed.
+const ENCODING:&str="v3-kernel-native-panel";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Calibration { coefficients: [f64; 6] }
@@ -210,7 +214,7 @@ mod tests {
         assert_eq!(guide.step(),4);
         let last=sample(&guide,guide.target());guide.touch_raw(Touch::Down(last.0,last.1));assert_eq!(guide.touch_raw(Touch::Up(last.0,last.1)),None);
         assert_eq!(guide.step(),0);
-        for bad in ["v2-raw-normalized-to-native-panel,NaN,0,0,0,1,0","v2-raw-normalized-to-native-panel,0,0,0,0,0,0","v2-raw-normalized-to-native-panel,1,0,8,0,1,0","v2-raw-normalized-to-native-panel,1,0,0,0,1,0,9","v1,1,0,0,0,1,0","v2,1,0,0,0,1,0"] {
+        for bad in ["v3-kernel-native-panel,NaN,0,0,0,1,0","v3-kernel-native-panel,0,0,0,0,0,0","v3-kernel-native-panel,1,0,8,0,1,0","v3-kernel-native-panel,1,0,0,0,1,0,9","v1,1,0,0,0,1,0","v2,1,0,0,0,1,0","v2-raw-normalized-to-native-panel,0,-1,1,1,0,0"] {
             assert!(Calibration::parse(bad).is_none());
         }
     }

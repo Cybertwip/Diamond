@@ -1,0 +1,443 @@
+{
+  "schema": "diamond.r22-3-combined-source-validation.v1",
+  "revision": "r22.3",
+  "status": "complete",
+  "date": "2026-12-09",
+  "hardware_tested": false,
+  "newly_built_firmware_included": false,
+  "scope": "Cumulative dual-board source release; current component builds, source tests, authenticated runtime closure and compiled-DT validation. No physical device or complete final firmware publication.",
+  "validated_source_sha256": {
+    "FLASHING.md": "cf89cd31d09b72f39cec743dcfe6b142adfcc87a84fd9f79b15de69258c4c796",
+    "FULLSCREEN_SPINNER_R22_2.md": "3842466b7678afbd0b14f9ee525e375bc2951e9fa8ea8953bef3e9223c639fb2",
+    "GRAPHICS_R22_3.md": "3203bf917477459a30a17d4bf338471feb33213acae3c7a057b282cfab5570b5",
+    "MVII/flash/flash_stage.c": "4f9b62efb54140a4017beb7452e58288ce06450f8725a93acc243399bd099848",
+    "QUICK_START_R22.md": "1c2c05da68091628620ee3c8f95b7d35b6f01d4e876755f9dc31ac8f0cbc6159",
+    "R22_FIXED.md": "5c6658d7f50ae2cc7af5a67d2fa5f7f5a769101d37526f734bda47a6e4cfafa1",
+    "README.md": "6aaf8a9ac672cacaf7513c8873689083235eee5d89c3e38cbe15e2c76cf6f6dd",
+    "REBOOT_ONLY_R22_3.md": "39910aa7085ed32bc6be3b43e47bd602546c95d44e273280c4475081528aa4f2",
+    "SHARED_DASHBOARDS_R22_3.md": "e368322a686127b2586f6fcb1b85895ed136be2c62d233f54564969d4e6e8ad8",
+    "SOURCE_REVISIONS.json": "867ec9e2f177b32db11f45b9cf0eb8dacc159c7613eed092aac5c7dc41cf931e",
+    "VALIDATION_DISPLAY_OWNERSHIP_R22_3.json": "f51720dd9561e8ae1e676b61644efff4fd6939c827940c12f5a76964e8ae8550",
+    "VALIDATION_FULLSCREEN_R22_2.json": "9dee3867f096de800aeed2ebe7d6507bb3d9f43526291c87a2bf5f1733b62bd8",
+    "VALIDATION_TOUCH_R22_3.json": "7a442fd736443035a141c6fe52c4da911687237f28d3f609a6ea0b2389501c3f",
+    "device/alcatel-9006w/TOUCH_R22_3.md": "486645c85464409e9b1acba3ff194ab64946ac314c5386b8c82a4abd3b2ba0f9",
+    "device/alcatel-9006w/application_runtime.py": "f47114ec3f6354236c4e9a08651bdee1b5aa581c9ed8cef529a611ec32c6fa19",
+    "device/alcatel-9006w/applications/audio.py": "5476f132eeb9a6beada68670a63da88b7b9c4e6013df192e031906df57d36b23",
+    "device/alcatel-9006w/applications/device_api.py": "7c874ac2280efdc3fa3a6c93f8eae9c18708d97b6422625c392a5179ebd29e61",
+    "device/alcatel-9006w/applications/dhcp-hook.sh": "a5c41b777ce06f1520e5f14eaad843fb39c8628d189749b25184f423129645bc",
+    "device/alcatel-9006w/applications/network.py": "6fd5ad5fe62c079ecadfb3d56ca1ef2def5f3911e36cf0dc9d47eb80c7f60ea7",
+    "device/alcatel-9006w/applications/org.diamond.Services1.conf": "d965819ed682760c060400fcfd0050e7b3482b545ee96a602d826eb9af7a6463",
+    "device/alcatel-9006w/applications/phone.py": "9020714fb398a642726ec796b751131911687100ba7b2cb1b0d7a0553534b0f8",
+    "device/alcatel-9006w/applications/services.py": "47858c7806928637ebc4e6f54f79e0ce5c1975dda810d6c9e5723de2fa41d04b",
+    "device/alcatel-9006w/applications/touchui.py": "78b2a9ea4cba7f1a24ee15643a71381fc94828c60511be905ddcdb5e82108886",
+    "device/alcatel-9006w/apps.py": "e0a632224665e0156ed20e9079ed35ec05dbebd5ea376d8f3d435f5f6e29992d",
+    "device/alcatel-9006w/boot_image.py": "d838b5d7eeda273298e07a4397b6a25d9d39a0405c861b4393c0690cf0e78db6",
+    "device/alcatel-9006w/bootlog_build.py": "f69b71df2694ca0cb589bcc6d25d258ac13bcab508eaac4a4ab31df103ac29e7",
+    "device/alcatel-9006w/build-diagnostic.py": "609707fb1120adeaabbbec6883e85085396a038a65ee247877d51b5c8010c95c",
+    "device/alcatel-9006w/build-diamond-ui.py": "7d21f8388fffff2aee75d0ece2eff5247fb2da3a51e347f743453b6f7db36e71",
+    "device/alcatel-9006w/build-diamond.py": "753b8cb1977108f9365886ce52266e4ebc9a81cd3995c166e8b4831fe3bdc903",
+    "device/alcatel-9006w/build-initramfs.py": "e50cc31e0db5a791c7ed39c1c1d6310afb9cf88de2cc8628cc2abc946c4d1162",
+    "device/alcatel-9006w/build.py": "4865bba481781db2bd3d9d3f2b32a5c41efe995ab29c9637a65d2bdaa65c7aa7",
+    "device/alcatel-9006w/capture-device.py": "24b13c68af417cb0c60ca2d8a71db0600f9419c38715521c96a4d82ed88f1b06",
+    "device/alcatel-9006w/collect-boot-evidence.py": "6fa1032248e913a6b3c49840b74d9df9d412a04e9254cd96ce8b68baa50708d7",
+    "device/alcatel-9006w/console-probe.py": "40b5c942ff588d7319d5d718955547b9fabcae1ebdb68448ae0e03e395a55005",
+    "device/alcatel-9006w/create-boot-image.py": "6f36cfef6a09592c9e448e79b4dfc8a54b1ae0c60da0df994af5a92b77e43a69",
+    "device/alcatel-9006w/diamond-ui/app_bridge.rs": "d4162f24065aefaa94aab664433fda20d797a0e3506580e1d7796831f0a82ae5",
+    "device/alcatel-9006w/diamond-ui/boot_animation.rs": "b2bdf95d4db1a357c547ef404dac93a9155964ca189eff283e2daeb8c5b57cf3",
+    "device/alcatel-9006w/diamond-ui/calibration.rs": "5092376f1261e1b12c960a6c5191d3745ede7d9e4da1ffd80def0a1b854ac763",
+    "device/alcatel-9006w/diamond-ui/console.rs": "8d1fe6511088fd546e97feb8094a5d6af9aa3829d9858412f9054bdff4eae9c5",
+    "device/alcatel-9006w/diamond-ui/fbdev.rs": "fc0576ab550b5d20f57694e1f7dd135454c9e9165bc7c71b7e60e7f249098eba",
+    "device/alcatel-9006w/diamond-ui/frame_clock.rs": "4dd4bc0912b64581495bd7ec521ef88740190ec6713a8211ebf5ecf94dafcbab",
+    "device/alcatel-9006w/diamond-ui/input.rs": "4e36d85dd7439af7bdeb0b50e6115f596919161df2f8f15ae4403a28af3b5ee6",
+    "device/alcatel-9006w/diamond-ui/native_splash.rs": "bfac82c15a1405cc86b7829245168f2f711d79f62a200378381fa8ef444b25f4",
+    "device/alcatel-9006w/diamond-ui/orientation.rs": "89991c9d73ec6e8ca6e923db5c2bd1fed1773a72e56f289f840f41ed8856729c",
+    "device/alcatel-9006w/diamond-ui/radio_status.rs": "d1f5d78638820591865cc26c7debf04d4eca72fb2fc0e2c470298d50c7cc6f8d",
+    "device/alcatel-9006w/diamond-ui/touch_controls.rs": "73ccdabb67b1f82a9cf0d416fe2c0bc57c0255e9c49e7426ec23bacffa23c862",
+    "device/alcatel-9006w/diamond-ui/ui.rs": "fc036086536156782bba06428df84c53714a64e1e7bbeaca57ac91e364654e93",
+    "device/alcatel-9006w/emmc_bootlog.py": "ffbb0bd7845c321b0c368833b12cce71b021c5765c3bef0a815aec6f4c33dccc",
+    "device/alcatel-9006w/emmc_log_capture.py": "a64a5586b507019a11ae3aa2d2d6f9e55cb46ca9f030f7198b60fda2df7ae098",
+    "device/alcatel-9006w/firehose/verify_loader.py": "6760358265167e519cfdd9f28f7562c86b6d7d0b888dc2974838d1854acd34eb",
+    "device/alcatel-9006w/generate-gpt-rawprogram.py": "28f21c3607a45876df116704231c679f1ddef9d416f3c792d7d49177670e7a68",
+    "device/alcatel-9006w/generate-rawprogram.py": "c5e5b4f5489c5f27b3e34c82238a60fd9154eb5a6aa63df324f65dd17220dbf1",
+    "device/alcatel-9006w/gpt.py": "5b172f0b99ade056ab1df4d7f495ee3ef27a96191f6a4e8a7ddae1911f5cd7d7",
+    "device/alcatel-9006w/install-target-helper.py": "0803b8eecfeb0db9301088818c592959b87e44262eba4520d030f382af7ef106",
+    "device/alcatel-9006w/kernel/build.py": "255e1fcf225c8dc3ac5b58cbc2eb830da03bbdf70c67ef8c5e80ab87f2b9a834",
+    "device/alcatel-9006w/kernel/device_tree.py": "40fba8d8d477c4c473e7f8ed4d6ea07712dfb4320ffbf7116cbddba3d4e6f65f",
+    "device/alcatel-9006w/kernel/prepare.py": "08e98024f84055ef8ed1002744cf862d5e26e9a8aa44d4b531d05895f4f4018b",
+    "device/alcatel-9006w/kernel_config.py": "b60408531666cb511e1304f15a908fe181d3c41d00024dd410b9a1c3f28f4ca0",
+    "device/alcatel-9006w/kernel_log_capture.py": "d3a55f68740e38dd389efb423aadf6801fd4436e4ccc3fd214d129359389ebee",
+    "device/alcatel-9006w/kernel_products.py": "1fc09e77dc523063ca5a86890220dc821189d5f4a1f6dc1682753b914d2fc49c",
+    "device/alcatel-9006w/mainline/TAKEOVER_R22_3.md": "9139271f858cc7bffe7bcba41e7001cc50d4c77b9d874a012166652cff6c0ed1",
+    "device/alcatel-9006w/mainline/boot_keys.py": "d1602525f05e403f1ed320efbf7fbed27ce749a6f14109d8f18f826814d9c14e",
+    "device/alcatel-9006w/mainline/build.py": "be49ef68cdb817ef7e6cd0cf821472ffcd57ec910d1dedb29441ec7aacb6f63b",
+    "device/alcatel-9006w/mainline/captured.py": "9371a70851b33f034ce5bcd854982f519ec89a586b252c466bc75af3684a5a62",
+    "device/alcatel-9006w/mainline/diamond-pixi7-splash.c": "ecade539953f30c6dfd114b004822949c13f322549b72662aba7085ecd230b83",
+    "device/alcatel-9006w/mainline/diamond-pixi7-splash.h": "90a3b626f63d4eb28b9997fd627fb863e1dcff97628107a56ad602921a0b87bb",
+    "device/alcatel-9006w/mainline/drm-takeover-backlight.patch": "e7f139bf8e4e8df3ac85fe311b3b1b7d5fb17c1b35ca2efd129ccd8cd69215ec",
+    "device/alcatel-9006w/mainline/gpu.py": "e77a3ab4e950097f31fa422a48e28fc0853266b7f8f04b7bfe9ce1ba80d97329",
+    "device/alcatel-9006w/mainline/hardware.py": "80077d9767cc1faede439eaa14c4da1e2d3e5ff2c05326b7b2c078271d19be27",
+    "device/alcatel-9006w/mainline/msm8916-alcatel-pixi7.dts": "021720e13dd95434e1039cc2686388718669fcd69fc10c4551316e5edcbbbfe0",
+    "device/alcatel-9006w/mainline/panel-diamond-hx8279a.c": "990e7d9d92333e06956992b431b49fba79dea99b7c41f283e7e0ddd3fcec773e",
+    "device/alcatel-9006w/mainline/pixi7.config": "cc392a8622d92d1b25460a8822df4268cb33a337599c36579d2349670b96a6d7",
+    "device/alcatel-9006w/mainline/radio_memory.py": "069eb969072883716cb2dc7d0711f1edb497e25e3bb47c95627def24b2442e9f",
+    "device/alcatel-9006w/mainline/splash_asset.py": "0b3d9e29ed4493aabeec0a45c1df269837fa6dbd8f73022aeefc415602a34615",
+    "device/alcatel-9006w/mainline/test_boot_keys.py": "c64ec2b33d34b7f29a89949be2c265fbb3b8ccc352873eb433c4acdb4088ebad",
+    "device/alcatel-9006w/mainline/test_bootlog.py": "6495b2acdccf3246d32a1e3bae621956336d7f2e1f240adab14399c1aeadb2ec",
+    "device/alcatel-9006w/mainline/test_captured.py": "7926ea6a4eaa266ea0cb1392009b22652c39f8c3be9cdf445cf7d759abe59fb5",
+    "device/alcatel-9006w/mainline/test_charging.py": "55f3e41727d13597b1d0a7a8225929c9eb957eff68e4d89a4c48ba931a8f03b5",
+    "device/alcatel-9006w/mainline/test_console_policy.py": "098dacf2fc272c91d34c088e42fd85894ba8f8cbb41e063283e74ce2a5a6be4c",
+    "device/alcatel-9006w/mainline/test_drm_dma_domain.py": "1ee0a58230ea158a5fe861eb45dd1a3be65f09bd60c4359f41d0d67d46fcdd3a",
+    "device/alcatel-9006w/mainline/test_framebuffer_device.py": "6b9621e6b5834a851dbc0349131e36171bb214696711fe1efaaf2a9d506095a0",
+    "device/alcatel-9006w/mainline/test_gpu.py": "2d035b96dc1ce86835fb92ac3ea5301b029aad666e87197229c846d3ea496b50",
+    "device/alcatel-9006w/mainline/test_hardware.py": "c24f2c7305c1326892f71d2581611ba7696f6a979e54ebf347e100ac857ab2dd",
+    "device/alcatel-9006w/mainline/test_initial_splash.py": "f0fce50d09b473fc4bacd88716ae0239e28471193e8933d73263a4b57f4bb3f4",
+    "device/alcatel-9006w/mainline/test_panel_power.py": "36cc51cffeb87da3916c2753ddbf4219f8809eeaeb4d19d51913d59372f57ec1",
+    "device/alcatel-9006w/mainline/test_poweroff.py": "7a72e5a1a68b1203a163d3dce0267ada4eb5e0dca485c79fb7e0ededd6ffb91f",
+    "device/alcatel-9006w/mainline/test_radio_memory.py": "6a45d6b7d6cd7b3ccbfa7331e5f40176daa412c0d0478a783c3ba248cfbac26d",
+    "device/alcatel-9006w/mainline/test_takeover_backlight.py": "274d48363988c691b44bf613c427ca43b86bd1971245162b623c886f12004eb6",
+    "device/alcatel-9006w/mainline/test_touch_mount.py": "bea249731230d323f8bd1c4e2612db456bdd6b79d0f0a4e5961b99472cdb8281",
+    "device/alcatel-9006w/mainline/test_usb_phy.py": "146b3d54c871ffb52be32a43a1af9e0cbfd8e732dc484094e24b4819f53a514d",
+    "device/alcatel-9006w/mainline/test_usb_vbus.py": "0d8b3e390a643f28e541680d56d2f56fcc1fd6734f02c5f3c013399cec7d40a2",
+    "device/alcatel-9006w/mainline/tests/panel_power_harness.c": "da7a7402cd2b454f3de42ff43607b256bf58c36a81a7255f692410bc7c80a518",
+    "device/alcatel-9006w/mainline/tests/takeover_backlight_harness.c": "531de07e95b5ae8d8a640c217ed2408245b47660216e7f17096eeb87c94ad93d",
+    "device/alcatel-9006w/mainline/touch-mount-evidence.json": "1ac6fc137f58d5d522aafe9f47fefc9c3c2623fa2df9ee9817f08290507a00b3",
+    "device/alcatel-9006w/mainline/touch.py": "11b00e0d60bc17f3095ff9111023f2a765b9a2636c291770502f0a92411a592f",
+    "device/alcatel-9006w/prepare-busybox.py": "a2238fd1257a5091558455d7080f871420492e69454da91078292c0bc79df560",
+    "device/alcatel-9006w/printk_log.py": "08e066fa109648b7dbae91cd03d83919baa54284fd338900e8429b89745755be",
+    "device/alcatel-9006w/probe-device.py": "3c7bbf93168e54d6a5d092b4b7d4809df36ae25029364c0d45d36a6b42aa305b",
+    "device/alcatel-9006w/radio_firmware.py": "2598758445d9e91ce4e104d789fb0ee3f26aeeb7049b01a13944568291a5a615",
+    "device/alcatel-9006w/runtime/app-input.c": "8261e108660f0c077098de45586374bc9c041f28c2e65b7a0f7000c1a6911aea",
+    "device/alcatel-9006w/runtime/app-supervisor.c": "67e90bf6fd12a7dfcf5d1770326073c608bd5c1e6e658402d1674bb73125cd73",
+    "device/alcatel-9006w/runtime/gpu-render.c": "7dfc40a24229b56d599e412479a622e9bfe52440a87a9f4df0ee25fb5f2cd130",
+    "device/alcatel-9006w/runtime/init": "0f1448a50446e79815295783521f78f9425f0281a723f45298064074c74818b6",
+    "device/alcatel-9006w/runtime/mixos-firmware.sh": "7306b36418ff2e9857d7bd7ad6366fc1801bf60b5186428d42b7dfbfd7560030",
+    "device/alcatel-9006w/runtime/mixos-gpu-firmware.sh": "90deaf138e556bf2f9cabf44f73d25802ca3abc51ae818e11f0cbc23f6e906f2",
+    "device/alcatel-9006w/runtime/test_gpu_render.py": "16e6b633487f16748c2e2edaa1ed3b595ed71e9828141076a98ab9fb783c8051",
+    "device/alcatel-9006w/runtime/tests/gpu_render_harness.c": "8739562eb9f2a55e13b72d9eac5e314ce8940fe119d51df5c0803dc265f4b10a",
+    "device/alcatel-9006w/safe_output.py": "3901a6ab47ecea1effaddb7e621420566e3dae85905196ae776d170b16c79211",
+    "device/alcatel-9006w/splash.py": "a66a6c924670c9f1637d463c86b9f3f93c2d3e92ffbdb5b28594a41e8cab1c7f",
+    "device/alcatel-9006w/storage_profile.py": "8535086d9b4b55583065ade63d93c82abdde417199ca8820b5e69bf78acbba72",
+    "device/alcatel-9006w/target-tools/probe.go": "b814a66d70031debf5e4d3af8f03856cd63ae066b0dd73dc9b36e43eb8c08fc3",
+    "device/alcatel-9006w/target-tools/services_linux.go": "9842dddd18e36fd4db7afc8f44fbf772f7ad903555d6517bda6d26a458340440",
+    "device/alcatel-9006w/target-tools/services_modem_linux.go": "43d371461525df9ab595d39461107f12a5d1f73e268932623772ad9d69c0fb24",
+    "device/alcatel-9006w/target-tools/services_test.go": "a2c87271e4424776ea62cdd978c53a62e9c9fb90cbdf1d1e1a44d9efffc831b7",
+    "device/alcatel-9006w/target-tools/services_wifi_linux.go": "1f34bc1c5de01af0f9bf429822aab127c5a6ac6c7d3442e950eb06c641040f02",
+    "device/alcatel-9006w/target-tools/services_wifi_test.go": "45c615def2eb501435a8e011794dbf30d66a4e7fb96b9163bcbf8eb5b06a996d",
+    "device/alcatel-9006w/target-tools/services_wwan_linux.go": "d449143db09ce57381a570166312ad010ae7938809b1faeee0735cf07f51d877",
+    "device/alcatel-9006w/target-tools/services_wwan_test.go": "6e72563ab9181e58e384ef4828ebd768c923c8e857d01ce6016c2e4dcb8a747b",
+    "device/alcatel-9006w/test_audio_services.py": "f9e826eff65a6cf668dc8995c9dbee4bf19f8e06db8455b60fe421f5acbf984a",
+    "device/alcatel-9006w/test_device_services.py": "610ea2e2dbab2495a5580afa1a8bfe0e5538dc89583f8b241d49c5287fa5e65a",
+    "device/alcatel-9006w/test_native_ui.py": "2a2397467b305ced08feb3049ff9f4442de26486bc336dbce85e77597e6c8a0b",
+    "device/alcatel-9006w/tests/storage_busybox_fixture.py": "066e4891a05e5bff5e14ebcf504efca72f40a03a94128f0da1f183205a0137fe",
+    "device/alcatel-9006w/tests/test_adaptation.py": "cf757298ceeea1081f9a8dea3c91fe6d0b44f3b81e69670999000cd6669c47ac",
+    "device/alcatel-9006w/tests/test_application_runtime.py": "8f6597efda07f6b1e892727ed5557088381b5cb69c4e0e47b798af8bb399f7dd",
+    "device/alcatel-9006w/tests/test_apps_mount.py": "1629b91f22094194ed36e201aedc8fd0b2afe82d881b17d786ce0282df03de6e",
+    "device/alcatel-9006w/tests/test_apps_package.py": "d0eb7facc9cdc68a46519e70836a0ca761b8f00dfb88b0e5853136f8ea0c8528",
+    "device/alcatel-9006w/tests/test_bootlog_build.py": "a8f885cc05be9c343013ea7f1c018387143d2eb3ec97132cfbb50aa021434d07",
+    "device/alcatel-9006w/tests/test_build.py": "1ac83ec8c6bb4342f1e007c4e08030d3fc2309a55e8f0e3205e5d09deb650080",
+    "device/alcatel-9006w/tests/test_build_diamond_ui.py": "7aadb23a4ea11145c55ef69da2302a0f0884749323fff1e089681704cb64eb25",
+    "device/alcatel-9006w/tests/test_collect_boot_evidence.py": "d1ae661579af64df447a8e681d5357ce6a2a1645c9fdcdf15220c0cab82edb96",
+    "device/alcatel-9006w/tests/test_console_probe.py": "c4a1d65537ee9dc0b0b2b0700fc2d1b71f0029a80e313589885cc0add1c68c09",
+    "device/alcatel-9006w/tests/test_diagnostic_package.py": "c6198c0a4cde1597ae871900a40077d92b9fd95f720948cb8831c13fcd47f326",
+    "device/alcatel-9006w/tests/test_diamond_build.py": "405bc65eeb45a4a02ba2e823e13c8289f0afa866dadc79dfeaaa5dd8f3bfaaab",
+    "device/alcatel-9006w/tests/test_diamond_session.py": "9f349c043ed67eefc72d0a24513848bc14a485f3dd758535fa2e3fcca604fa55",
+    "device/alcatel-9006w/tests/test_driver_config.py": "a439575f1bfab50c424368b8c922cce7af8762a5ae2b67172d0bb3a63a805686",
+    "device/alcatel-9006w/tests/test_emmc_bootlog.py": "bf2f222f71640af1df27d61991df9e5e81e051feabd0a453ca6beaa11ac4215a",
+    "device/alcatel-9006w/tests/test_emmc_log_capture.py": "8c7bd2f58fe582d35c58177041874a0b559a37d6b264f274ac1512a89505669f",
+    "device/alcatel-9006w/tests/test_gpt_capture.py": "440f2d58c102cb71b7f13fe3c4f4723d20efb54f911a91dad065d41467a0509c",
+    "device/alcatel-9006w/tests/test_gpu_runtime.py": "0d53e1a90f7b9dfb947e648a8e58bd8a5a75704c9ba749209b5a693511a2fa19",
+    "device/alcatel-9006w/tests/test_install_target_helper.py": "4844e96391d00bc788c7ccb946cda1352e8c774915846cffbcae51202a457a5b",
+    "device/alcatel-9006w/tests/test_kernel_config.py": "e3672104950284987c3e0f0e9e11fc6cc43c95794be90fe10202e86caf62bcec",
+    "device/alcatel-9006w/tests/test_kernel_log_capture.py": "a51140f408bd1e07b97b1d7d46031f44883e39464119e268224c2bc47017dfd2",
+    "device/alcatel-9006w/tests/test_kernel_products.py": "3f2b65b496aadd8027f2769953da03d47ca1eb75e5911d4d57644f663e622a08",
+    "device/alcatel-9006w/tests/test_kernel_source.py": "a3d745840f033f18e70aca65c52b46d61a4a612f57b944afc54cbb54bf0872b6",
+    "device/alcatel-9006w/tests/test_mainline_integration.py": "416f7985162e0af92535090b2e6606f891775ceeab69d6debb20265779f6af0e",
+    "device/alcatel-9006w/tests/test_prepare_busybox.py": "ceb2ffe9f4d3f37f6f9fc2403ff6ac0777e29dfc316a7e2c16e97db787178fc9",
+    "device/alcatel-9006w/tests/test_printk_log.py": "a16ba2e6d0a2fb5b0511c1895175ada18e24e2572bced44314ea742abce42c1c",
+    "device/alcatel-9006w/tests/test_radio_firmware.py": "cdbd10bb3f6fd343635c4cabc6abbf658f53aaeb23758efc5a7c86fd68afa020",
+    "device/alcatel-9006w/tests/test_runtime_console.py": "589a3b95bbe41e18719e8e0dba02a8d6e7bd447129bb58f88c67add03f511454",
+    "device/alcatel-9006w/tests/test_runtime_console_mainline.py": "a6d1403c45c28ccde67cee747368d9c0e7c135668641459d69c8b0a13bc05aec",
+    "device/alcatel-9006w/tests/test_runtime_packaging.py": "e4138b80b05489d3b309f98a8259fafe79d8760c49066b3a2b1a9ffda440b037",
+    "device/alcatel-9006w/tests/test_source_kernel_binding.py": "81331691e7e16359ee4e867d11779d44d0fe4375a9e63d9056c345f45468126e",
+    "device/alcatel-9006w/tests/test_splash.py": "079c3d30cfbaaf60b0caa343c54a9d8023da1e1f14320106f1886b3820fcc21c",
+    "device/alcatel-9006w/tests/test_splash_handoff.py": "128e680fd431aebba1cfc88dabb654aa9fef4666deab2d8434b176a6051dceed",
+    "device/alcatel-9006w/tests/test_startup_log.py": "3e5e5a12d8aedc9e356626f983903361c8a43148813a7595aff621305715a847",
+    "device/alcatel-9006w/tests/test_storage.py": "cbb8fc0cd63bead9fc5de666e7c5c9ddd012a472cc7789886a0e673a051b4dc9",
+    "device/common/build.py": "11e2dda0ae47740623d5ca8709c3b52489a9431303bbdc6d4bce0d3d4c814bf4",
+    "device/common/splash/j36-microsoft.bin": "6d3a461d5db49b332dc5bc965e6f5b148673df15f8d602b07d643cef76d03615",
+    "device/common/splash/j36_microsoft.rs": "56c1e63f981ddeaf206b27d18c9b48ec5cd6daa0dc1ac24b98ddcd5cfc87b0aa",
+    "device/j36-ultra/assets/ui/firefox-relief.rgba": "b64641b3ce6749ea156e29ae8c3a2ea24a96c521c5adb8b60f5ef481379a1b5c",
+    "device/j36-ultra/assets/ui/font.a8": "d9f105e9ed7f671fcb98b17634fc8e9f2e27d25ad9ae633950285bb3218486c0",
+    "device/j36-ultra/assets/ui/language-flags.rgba": "398ca959dedd87be18092b4f845eb6f62e1fc54a71d0da02db410a1a7cfc6d71",
+    "device/j36-ultra/assets/ui/localized-glyphs.bin": "02f69cb2cc83b226ea0b6a88f22a033fdbc4b6a7747aff4794de93035a55bd39",
+    "device/j36-ultra/rust/Cargo.lock": "384e9072261647728fd4e14040a0fcc914c40952df854b79d2e00f52193bfd1f",
+    "device/j36-ultra/rust/Cargo.toml": "0cd66327a5ce78954e2af4c6cde7b49e0f4dc49a874ff931e9efd3eb759b1f3d",
+    "device/j36-ultra/rust/src/bin/dashboard.rs": "1fd81b8316904a3b77b4aefeb6dd7d8b5779101b483a5f454c70d5afed3635ad",
+    "device/j36-ultra/rust/src/bin/init.rs": "b06a56ea5a15ccb498b99b3e7bbd511beac224614f6f651b75de2c947ca174eb",
+    "device/j36-ultra/rust/src/boot_download.rs": "8d3497e0404c270f37415cb2d4e6a5f078ec9598654d7e335bd3449673970ed9",
+    "device/j36-ultra/rust/src/boot_keys.rs": "d59924fb66f14329c15cf964459485483f251a699ca4f8b8f63bdf6fc384c847",
+    "device/j36-ultra/rust/src/boot_splash.rs": "30aef4ba1bf54ac069974241cb30e8ff47e6fa440716ae8dd1edef0003967a85",
+    "device/j36-ultra/rust/src/clock.rs": "f3537b42568bd26bd76554f8b40bb9c65d49ac9f4bcc0a60605f45f674facb38",
+    "device/j36-ultra/rust/src/debug_bridge.rs": "f946537418f352554330e31cc53c7cfe78adafb2aa8183468dff3ce4ed77522e",
+    "device/j36-ultra/rust/src/emmc_library.rs": "91ab674de6a9ae1fbc2bbbb03e667c65142b7a3f79885e1c64907ac6def430dd",
+    "device/j36-ultra/rust/src/font.rs": "665c007d0de7b12900c6e2e2fdbb2ef80850c6d56b885f2f8dbc91119d9439fe",
+    "device/j36-ultra/rust/src/framebuffer.rs": "aff398dc4035de113fd8fa70277d413322baa2c4f34cdbe1857b9e3b669b6978",
+    "device/j36-ultra/rust/src/game_install.rs": "80dc918ea825c0c27364a76afd2fa548216e81c5ff0ace42d3a2cceeb1f5376a",
+    "device/j36-ultra/rust/src/gamepad_view.rs": "3c8e8115140dbbd96ce5e67c4c8cc1b4f9e90d3f496e53e68e916203bb9358ae",
+    "device/j36-ultra/rust/src/home_scene.rs": "945f93e35b01692e0e1a1370623bcb9a1cf592ef8f80d437fa475f1f2fae9820",
+    "device/j36-ultra/rust/src/init_supervisor.rs": "44d147ed6cd9d3901ac32d091ba478189f77b9b37c721c3b239f3b8c9e76dc5d",
+    "device/j36-ultra/rust/src/keyboard.rs": "b806c60b6ed8abbba4b9f5a67888be284678e6921fbf984c62ebc58f17bb209a",
+    "device/j36-ultra/rust/src/layout.rs": "5b6daad898d334ce8c024428a48b72d40c4663313ff2ebce9c2e9b3b86ad6ba8",
+    "device/j36-ultra/rust/src/lib.rs": "a72d8b5473a0a148c8cea1c4a121a324088f5fe6ae6d128f7f803f808406f5da",
+    "device/j36-ultra/rust/src/library.rs": "fa78cdf5afa2c3d8ae44a9a39ef1ba0ded3a91f7e415874f907c29ff6bf3ae03",
+    "device/j36-ultra/rust/src/library_launch.rs": "3cb01aa9538a18a9164175ab982bea8043362bb757bc0a6132c12e2eacf15be9",
+    "device/j36-ultra/rust/src/localization.rs": "aee33351325db745028990343c139ede34f1022f7a9c79e9967e9efda7165d57",
+    "device/j36-ultra/rust/src/localization.tsv": "a324c3f6625468c9ea2025ce956fd4b9673556f499bc26dd2bae2ee4ad6a077c",
+    "device/j36-ultra/rust/src/media_stream.rs": "6321a4976e2e00f930fb5601fbf8f5be9395dd2916b94d933ffa26f515a4a656",
+    "device/j36-ultra/rust/src/power.rs": "bdf2d51a23ddb650c4dae9d355fecbfaf8cd371a589cea341b59f1b17c40d402",
+    "device/j36-ultra/rust/src/preferences.rs": "21d57f052155d4ab894bb2eac15dbfc2238666824c10404149258737a8ac4c95",
+    "device/j36-ultra/rust/src/sd_erase.rs": "4e420f6764f74fba997d97bf71105a55993b0da5b2a1048a062a8d2f86c1b013",
+    "device/j36-ultra/rust/src/sd_library_space.rs": "a2c137b1e830df6eb3d1e93e64146ffa477843a6243da2e6bd5fa84aeadca407",
+    "device/j36-ultra/rust/src/shared_dashboard.rs": "f029c4dac0f6f2669a3c1d14343b6e56a3a88d20fbab6f0fd7e65cd1037952cf",
+    "device/j36-ultra/rust/src/storage.rs": "dc1f8fe2f08149ffef9237179ddcb9530235bd462a808f2e0d0f9620b5f4ecc4",
+    "device/j36-ultra/rust/src/update.rs": "1babe323d93dde47d48c9d753e6158e1a956830e89bc5486ff1c2630d8b069c5",
+    "device/j36-ultra/rust/src/usb.rs": "5d52ddf2c0d13e2b383351681ebaa100566e8787dd339c674e0dce5189e38e3e",
+    "device/j36-ultra/rust/src/userdata.rs": "5fcd0c089d207d587e1acb2dc62248b96fc5c7409585c827ed888c8407e02a74",
+    "device/j36-ultra/rust/src/virtua.rs": "120785a1b77e45255ee78fff03233093e626d914a325fe178436dfa341fb166c",
+    "device/j36-ultra/rust/src/warm_boot.rs": "0455708c459d85d6c7b9b91e2c0f231f8dcf6ba4bb18ef84ef17127c0fbfa726",
+    "device/j36-ultra/rust/src/wifi.rs": "e2cd5c46a33ca56ef0334b7785a15bec20b9eb4efd2b7e52cd5626ee76ec19cd",
+    "tests/test_common_build.py": "7b5ee9b7121737846344f05682c5c7bc9e18c5a6f525f29d0dc24ef149d4e2ca",
+    "tests/test_j36_feed_build.py": "49f3358229ea043c03bd481111876d4a3dda37baec9d7a80ebb4950c68cbc2e0",
+    "tools/cmd/mvii-flash/board_cli.go": "f1c2fabfc4b35869b89da52c47de4bad70b404c5d13a04a43feaa92b7d88ed9c",
+    "tools/cmd/mvii-flash/board_reboot_only.go": "c61e93cd2e9745931fc9429b5ba0fb7a3ee6c8a5a297cc76073550b82a501b60",
+    "tools/cmd/mvii-flash/board_reboot_only_mtk.go": "b91b4b5571f243e2ace2fd222b718c0696cc0f91fbdced4ae3682ab6dd43cfa8",
+    "tools/cmd/mvii-flash/board_reboot_only_mtk_test.go": "895793e6798739df79f79eecb446f24488749b72e7ce850ca4acddc43aa94640",
+    "tools/cmd/mvii-flash/board_reboot_only_payload_test.go": "cee3e354850cfec8d9eb30c8ce58501023adc27c82238c48ca03c4b39b16c5c5",
+    "tools/cmd/mvii-flash/board_reboot_only_qualcomm.go": "81e589b217befa6d88f981c0a516c68c42365dcaee59a7f62e58706529917329",
+    "tools/cmd/mvii-flash/board_reboot_only_qualcomm_test.go": "05e7f40ea2fdec1b42483ab68ddef4629d2bec7964230f536e48ff56e87aab6a",
+    "tools/cmd/mvii-flash/board_reboot_only_test.go": "9f8effc80915e102e9d1c372e50869e72326962390e2ec7c7f9ae405988f9654",
+    "tools/cmd/mvii-flash/mtk_feed.go": "905d70aa795c0733c491294ec3895d2256e330735fdd3d1abd1de21307e0dc79",
+    "tools/cmd/mvii-flash/mtk_no_reset_test.go": "a8ffc5759a51a8b1d099d0c5ca9ddef410e58e879528741069a191788c1f9d69",
+    "tools/cmd/mvii-flash/mtk_serial.go": "609e1dbbd4c4cfd2c94b95beeae948e82942778abf14518e71e9a7f50ceec7fa"
+  },
+  "source_binding_note": "Hash inventory covers all changed deliverable source/documentation plus directly validated component inputs. Documentation hashes identify the delivered text; they are not executable-test claims.",
+  "changed_files_from_r22_2": 83,
+  "directly_verified_component_source_files": 198,
+  "component_receipts": {
+    "arm-dashboards.json": {
+      "path": "validation/r22-3/arm-dashboards.json",
+      "sha256": "30d4b0eb3a2ea4f50ade2a0d548b3780e926dc807b72f1e614829d6cbe877e27"
+    },
+    "arm-preview.json": {
+      "path": "validation/r22-3/arm-preview.json",
+      "sha256": "8e49b50286db15643a6a6db8f5c828c5aa675ba0ee031f40d40954e6f9e67e09"
+    },
+    "board-python.json": {
+      "path": "validation/r22-3/board-python.json",
+      "sha256": "d3fb0bc7d5e66977fd2b7103b1a7727f5bcd117dcfa793aae7bf1c9123a84f00"
+    },
+    "gpu-worker.json": {
+      "path": "validation/r22-3/gpu-worker.json",
+      "sha256": "786587fe7bd0b02411620549000e5b9a72cd5f5624de396f7944d6760c31e5c5"
+    },
+    "panel-takeover.json": {
+      "path": "validation/r22-3/panel-takeover.json",
+      "sha256": "141024aef1d5e0f261675f43e7ece68e135a7393da95691778f961f5284390b3"
+    },
+    "services.json": {
+      "path": "validation/r22-3/services.json",
+      "sha256": "135d2ba3afa3ebb962417f2813dd1649b723ffcaeb98c9a8703f174e17dd0868"
+    },
+    "runtime.json": {
+      "path": "validation/r22-3/runtime.json",
+      "sha256": "ee146d116746fa02dcd7ddec8ce21780270f61bfcb7de95c3b7b402febbef805"
+    },
+    "reboot-only.json": {
+      "path": "validation/r22-3/reboot-only.json",
+      "sha256": "5b3f2e5a4f054a22ec10b8009033a1dbb3ba2160cedd2bdc4037e53aa90de27f"
+    },
+    "feed-build.json": {
+      "path": "validation/r22-3/feed-build.json",
+      "sha256": "d98f5203eff61b2216a319ac9856bacc6e802f1f866a2279dbea4025d1ef06f1"
+    },
+    "j36-lk-init.json": {
+      "path": "validation/r22-3/j36-lk-init.json",
+      "sha256": "a16a76111be8de54a6e9fbdd86780de347a1ba2232df9f8d3a8c846a5f663c09"
+    },
+    "kernel.json": {
+      "path": "validation/r22-3/kernel.json",
+      "sha256": "12371d5639957e00afea22fd1adb618103cc5ed36c50c8a17beb190803db1f01"
+    },
+    "kernel-dt.json": {
+      "path": "validation/r22-3/kernel-dt.json",
+      "sha256": "27095ecc373a581ebe78a5a2a60e49a77aa87d9ea8f9920c9d295010cfcf26da"
+    },
+    "kernel-config.json": {
+      "path": "validation/r22-3/kernel-config.json",
+      "sha256": "a217407e8426d7d67ff5fa907016ffd49b42e37d210cfa3f33b2ce09f0d6b94f"
+    },
+    "service-independent-review.json": {
+      "path": "validation/r22-3/service-independent-review.json",
+      "sha256": "03ffaefeec6bf3e7625ce15909493b67341f636b7da31ff5067ec82af91cd91f"
+    }
+  },
+  "additional_validation_logs": {
+    "kernel_integration_56": {
+      "path": "validation/alcatel-gpu/kernel-integration-tests.log",
+      "sha256": "eab2564b71ffcdfb3523a23b0943e147d7e3053fd882702907bc4749af44964f",
+      "packaged_path": "validation/r22-3/kernel_integration_56.log"
+    },
+    "gpu_dt_4": {
+      "path": "validation/alcatel-gpu/gpu-dt-tests.log",
+      "sha256": "35a2765abae2101a3913f6f61a748c84b23f0371a774ea7894ff70f7a9f9f73c",
+      "packaged_path": "validation/r22-3/gpu_dt_4.log"
+    },
+    "gpu_firmware_arm_5": {
+      "path": "validation/alcatel-gpu/gpu-firmware-arm-tests.log",
+      "sha256": "9e8bc57232c7bda8f745ee694cb61953b7b8d45b901728f30dd3650ab5c93210",
+      "packaged_path": "validation/r22-3/gpu_firmware_arm_5.log"
+    },
+    "j36_pid1": {
+      "path": "validation/j36-splash/pid1-build.log",
+      "sha256": "47e584b254aadea3baac8882be192e5cd2d966e24f236c3625757c64f1300127",
+      "packaged_path": "validation/r22-3/j36_pid1.log"
+    },
+    "j36_lk_products": {
+      "path": "validation/alcatel-gpu/j36-lk-pid1-rebuild.log",
+      "sha256": "a16a76111be8de54a6e9fbdd86780de347a1ba2232df9f8d3a8c846a5f663c09",
+      "packaged_path": "validation/r22-3/j36_lk_products.log"
+    }
+  },
+  "checks": {
+    "alcatel_dashboard_rust_tests": {
+      "passed": 115,
+      "failed": 0
+    },
+    "j36_dashboard_rust_tests": {
+      "passed": 21,
+      "failed": 0
+    },
+    "actual_init_handoff_tests": {
+      "passed": 3,
+      "failed": 0
+    },
+    "board_python_suite": {
+      "discovered": 465,
+      "passed": 459,
+      "skipped": 6,
+      "failed": 0,
+      "skip_details": [
+        "test_supplied_arm_busybox_executes_all_verification_applets (test_apps_mount.AppsMountTests.test_supplied_arm_busybox_executes_all_verification_applets) ... skipped 'Set DIAMOND_TEST_ARM_BUSYBOX and QEMU_ARM for actual ARM applets'",
+        "test_destination_inside_capture_is_rejected_without_mutating_backups (test_apps_package.AppsFilesystemTests.test_destination_inside_capture_is_rejected_without_mutating_backups) ... skipped 'actual e2fsprogs tools are required'",
+        "test_incompatible_executable_or_kernel_preserves_existing_image (test_apps_package.AppsFilesystemTests.test_incompatible_executable_or_kernel_preserves_existing_image) ... skipped 'actual e2fsprogs tools are required'",
+        "test_ramdisk_binds_apps_without_removing_embedded_console_or_dashboard (test_apps_package.AppsFilesystemTests.test_ramdisk_binds_apps_without_removing_embedded_console_or_dashboard) ... skipped 'actual e2fsprogs tools are required'",
+        "test_real_filesystem_contains_exact_compiled_inputs_and_pinned_manifest (test_apps_package.AppsFilesystemTests.test_real_filesystem_contains_exact_compiled_inputs_and_pinned_manifest) ... skipped 'actual e2fsprogs tools are required'",
+        "test_xml_programs_only_the_captured_system_extent (test_apps_package.AppsFilesystemTests.test_xml_programs_only_the_captured_system_extent) ... skipped 'actual e2fsprogs tools are required'"
+      ]
+    },
+    "gpu_cleanup": {
+      "tests_passed": 17,
+      "native_c_scenarios_passed": 18
+    },
+    "panel_takeover": {
+      "tests_passed": 27
+    },
+    "compiled_dt_stock_input_contracts": {
+      "tests_passed": 56,
+      "skipped": 0
+    },
+    "gpu_stock_and_dt": {
+      "tests_passed": 4,
+      "skipped": 0
+    },
+    "gpu_firmware_with_actual_arm_busybox": {
+      "tests_passed": 5
+    },
+    "services": {
+      "go_tests_passed": 76,
+      "go_subtests_passed": 91,
+      "firmware_supervisor_tests_passed": 32,
+      "device_api_audio_tests_passed": 41,
+      "stock_rmtfs_tests_passed": 5
+    },
+    "reboot_host_tool": {
+      "top_level_tests_passed": 213,
+      "passing_test_and_subtest_events": 535,
+      "optional_capture_test_skipped": 1,
+      "native_usb_build": "passed",
+      "image_free_dry_run_both_boards": "passed"
+    },
+    "j36_feed_build_and_packaging_tests": {
+      "passed": 45
+    },
+    "alcatel_kernel": {
+      "release": "6.12.121-diamond-pixi7+",
+      "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+      "compiled_linked_driver_proofs": 43,
+      "kernel_and_dt_built": true
+    },
+    "actual_arm_dashboard_builds": [
+      "Alcatel static ARMv7",
+      "J36 static ARMv7"
+    ],
+    "actual_arm_c_builds": [
+      "GPU worker",
+      "app supervisor",
+      "app input"
+    ],
+    "actual_arm_go_helper": "passed; static ARM EABI5",
+    "j36_lk_pid1_feed_arm_builds": "passed",
+    "runtime": {
+      "authenticated_packages": 391,
+      "arm_elf_objects_checked": 1118,
+      "unresolved_needed": [],
+      "regular_file_bytes": 838500329,
+      "runtime_sha256": "b630f1cc816d3d3fc96839f69e5e4759c5d6c75de7f0ac28802e7b516b95a230",
+      "unchanged_openxcloud_reused": true
+    },
+    "qemu_production_arm_preview": "passed; native CPU 1024x600 preview only"
+  },
+  "evidence": {
+    "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+    "wifi_observed_mac": "00:00:00:00:00:00",
+    "wifi_factory_source": "/tctpersist/data/param/macaddr on same captured device",
+    "modem_failure": "EFS rmts_get_buffer api failed",
+    "requested_rmtfs_bytes": 1441792,
+    "stock_rmtfs_region": {
+      "base": "0x86680000",
+      "size": "0x160000",
+      "client_id": 1
+    },
+    "touch_raw_size": [
+      1024,
+      600
+    ],
+    "touch_native_panel_ranges": [
+      [
+        0,
+        599
+      ],
+      [
+        0,
+        1023
+      ]
+    ],
+    "battery_present_and_charging": "Established by user-provided uevent; no valid capacity was reported"
+  },
+  "historical_receipts": {
+    "r22_2_and_earlier": "Retained as historical component evidence; this receipt binds current changed sources.",
+    "touch_child_shared_files_at_test_time": "Historical initial shared-file hashes. Current ARM dashboard receipt, combined kernel build and source inventory supersede those shared-file snapshots.",
+    "touch_child_compiled_dt_skip": "Covered subsequently by the parent 56-test actual-stock/compiled-DT run with zero skips."
+  },
+  "remaining_hardware_limits": [
+    "Physical GPU frame rate, touch accuracy and panel illumination have not been measured.",
+    "The backlight guard controls Linux takeover; OEM aboot flashes before Linux remain outside its scope. A brief dark takeover interval is possible.",
+    "External applications retain the existing software Xvfb/XWD bridge; this is not GPU acceleration for every app or video decoder.",
+    "The earlier single-CPU SCM/SMP bring-up failure is not repaired by this update.",
+    "Corrected modem storage and discovery need tablet validation for registration, fresh signal readings and stable firmware operation.",
+    "ALSA card registration, playback and cellular call audio remain separate hardware checks; two-way call routing is not claimed.",
+    "Battery voltage and charging are shown without inventing a capacity percentage.",
+    "Six optional full-suite tests were skipped as enumerated; no complete fresh boot/apps flashable package was published during this validation.",
+    "A GPU exit with unconfirmed framebuffer restoration inhibits new coordinate actions until confirmed recovery or reboot."
+  ]
+}

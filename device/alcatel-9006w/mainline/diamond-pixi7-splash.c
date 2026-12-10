@@ -4,6 +4,7 @@
  * same Microsoft artwork replaces it at the first ordinary DRM modeset.
  * No worker repaints after this one-time initialization.
  */
+#include <linux/backlight.h>
 #include <linux/fb.h>
 #include <linux/of.h>
 #include <linux/slab.h>
@@ -11,6 +12,45 @@
 #include "diamond-pixi7-splash.h"
 #include "diamond-pixi7-splash-pixels.h"
 #include "diamond-pixi7-splash-data.h"
+
+int diamond_pixi7_splash_guard(struct device *dev)
+{
+	struct device_node *panel_node, *backlight_node;
+	struct backlight_device *backlight;
+	int ret;
+
+	if (!of_machine_is_compatible("alcatel,9006w"))
+		return 0;
+	/* MDP5 must stop the old video stream before changing IOMMU ownership.
+	 * The later DSI pre-enable also resets its PHY/controller before panel
+	 * prepare can read power mode. Guard that earlier interval through the
+	 * bound backlight driver, without guessing at PWM/PMIC registers.
+	 */
+	panel_node = of_find_compatible_node(NULL, NULL, "alcatel,9006w-hx8279a");
+	if (!panel_node)
+		return dev_err_probe(dev, -ENODEV, "Diamond takeover panel is missing\n");
+	if (!of_device_is_available(panel_node)) {
+		of_node_put(panel_node);
+		return dev_err_probe(dev, -ENODEV, "Diamond takeover panel is disabled\n");
+	}
+	backlight_node = of_parse_phandle(panel_node, "backlight", 0);
+	of_node_put(panel_node);
+	if (!backlight_node)
+		return dev_err_probe(dev, -EINVAL, "Diamond takeover backlight link is missing\n");
+	backlight = of_find_backlight_by_node(backlight_node);
+	of_node_put(backlight_node);
+	if (!backlight)
+		return dev_err_probe(dev, -EPROBE_DEFER, "Diamond takeover backlight is not bound\n");
+	ret = backlight_disable(backlight);
+	put_device(&backlight->dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "Diamond takeover backlight guard failed\n");
+	/* Only drm_panel_enable restores illumination, after this board's panel
+	 * enable callback observes two fresh vblanks. No timeout releases it.
+	 */
+	dev_info(dev, "Diamond takeover backlight guarded until complete scanout\n");
+	return 0;
+}
 
 bool diamond_pixi7_splash_prepare(struct fb_info *info)
 {
@@ -34,7 +74,7 @@ bool diamond_pixi7_splash_prepare(struct fb_info *info)
 	    info->var.blue.msb_right || info->var.transp.msb_right ||
 	    (info->var.transp.length &&
 	     (info->var.transp.offset != 24 || info->var.transp.length != 8))) {
-		pr_warn("diamond-splash: unsupported initial fbdev layout; retained display until userspace\n");
+		pr_warn("diamond-splash: unsupported initial fbdev layout; takeover backlight remains guarded\n");
 		return false;
 	}
 	rgb = kvmalloc(DIAMOND_SPLASH_RGB_BYTES, GFP_KERNEL);

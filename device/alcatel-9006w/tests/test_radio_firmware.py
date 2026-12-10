@@ -48,6 +48,7 @@ class FirmwareProfile(unittest.TestCase):
     def test_actual_capture_revalidated(self):
         profile = profile_for_capture(Path(os.environ["ALCATEL_TEST_CAPTURE"]))
         self.assertEqual(profile["mount_policy"]["persist"], "ext4:ro,noload,nodev,nosuid,noexec")
+        self.assertEqual(profile["mount_policy"]["tctpersist"], "ext4:ro,noload,nodev,nosuid,noexec")
         self.assertEqual(profile["device_write_operations"], [])
         self.assertEqual(set(profile["partitions"]), set(NAMES))
         self.assertIn("SCHEMA=diamond.pixi7.oem-firmware.v1\n", render_profile(profile))
@@ -123,6 +124,58 @@ class FirmwareView(unittest.TestCase):
                 self.assertIn("NV format bounds", result.stderr)
 
 
+class FactoryWifiAddress(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.run = self.root / "run"
+        self.address = self.run / "tctpersist/data/param/macaddr"
+        self.address.parent.mkdir(parents=True)
+        shim = self.root / "busybox"
+        shim.write_text('#!/bin/sh\nexec "$@"\n')
+        shim.chmod(0o755)
+        source = (BOARD / "runtime/mixos-firmware.sh").read_text().split('\ncase "${1:-start}" in', 1)[0]
+        source += f'\nBB={shlex.quote(str(shim))}\nRUN={shlex.quote(str(self.run))}\nfactory_wifi_address\n'
+        self.script = self.root / "address-test.sh"
+        self.script.write_text(source)
+
+    def execute(self):
+        return subprocess.run(["sh", str(self.script)], capture_output=True, text=True, timeout=10)
+
+    def test_same_device_factory_value_is_read_without_modification(self):
+        self.address.write_text("00:12:34:56:78:90\n")
+        self.address.chmod(0o444)
+        before = self.address.read_bytes()
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, before.decode())
+        self.assertEqual(self.address.read_bytes(), before)
+        self.assertEqual(self.address.stat().st_mode & 0o777, 0o444)
+
+    def test_missing_empty_and_excessive_factory_files_are_rejected(self):
+        self.assertNotEqual(self.execute().returncode, 0)
+        for value in ("", "0" * 65):
+            with self.subTest(bytes=len(value)):
+                self.address.write_text(value)
+                self.assertNotEqual(self.execute().returncode, 0)
+                self.assertEqual(self.address.read_text(), value)
+
+    def test_factory_file_and_parent_links_cannot_escape_measured_mount(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "macaddr").write_text("00:12:34:56:78:90\n")
+        self.address.symlink_to(outside / "macaddr")
+        self.assertNotEqual(self.execute().returncode, 0)
+        self.address.unlink()
+        self.address.parent.rmdir()
+        self.address.parent.symlink_to(outside)
+        result = self.execute()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("leaves the measured filesystem", result.stderr)
+        self.assertEqual((outside / "macaddr").read_text(), "00:12:34:56:78:90\n")
+
+
 class RemoteprocDiscovery(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -166,6 +219,7 @@ class RemoteprocDiscovery(unittest.TestCase):
         (path / "name").write_text("fixture remote processor\n")
         (path / "device/of_node/compatible").write_bytes(compatible)
         (path / "state").write_text("offline\n")
+        (path / "recovery").write_text("enabled\n")
         return path
 
     def execute(self, family="modem", operation="remoteproc_path"):
@@ -204,6 +258,10 @@ class RemoteprocDiscovery(unittest.TestCase):
                 self.assertEqual((path / "state").read_text(), "start\n")
                 self.assertEqual((other / "state").read_text(), "offline\n")
                 self.assertIn(f"{family} remoteproc running", self.status.read_text())
+                if family == "modem":
+                    self.assertEqual((path / "recovery").read_text(), "disabled\n")
+                else:
+                    self.assertEqual((path / "recovery").read_text(), "enabled\n")
         calls = self.timeout_calls.read_text().splitlines()
         self.assertEqual(calls.count("timeout"), 2)
         self.assertEqual(calls.count("KILL"), 2)
@@ -219,6 +277,15 @@ class RemoteprocDiscovery(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual((modem / "state").read_text(), state + "\n")
                 self.assertFalse(self.timeout_calls.exists())
+
+    def test_missing_modem_recovery_control_prevents_start(self):
+        modem = self.device(1, b"qcom,msm8916-mss-pil\0")
+        (modem / "recovery").unlink()
+        result = self.execute("modem", "start_remoteproc")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("recovery control is unavailable", self.status.read_text())
+        self.assertEqual((modem / "state").read_text(), "offline\n")
+        self.assertFalse(self.timeout_calls.exists())
 
     @unittest.skipUnless(os.environ.get("ALCATEL_TEST_MAINLINE_DTB"), "set ALCATEL_TEST_MAINLINE_DTB for actual compiled DT")
     def test_actual_compiled_board_modem_is_discovered(self):

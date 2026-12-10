@@ -1,0 +1,50 @@
+{
+  "hardware_tested": false,
+  "rust": "1.85.1",
+  "scope": "Full normal J36 LK link and static ARMv7 PID1 build; not a complete J36 firmware package",
+  "commands": [
+    [
+      "bash",
+      "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/MVII/lk/build.sh",
+      "/workspace/scratch/ddec3ce2b5f6/validation/j36-splash/lk"
+    ],
+    [
+      "/workspace/scratch/9523c5e9ee24/validation/r20-bringup/ui-build/toolchain/rust-1.85.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "build",
+      "--manifest-path",
+      "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/j36-ultra/rust/Cargo.toml",
+      "--target",
+      "armv7-unknown-linux-musleabihf",
+      "--target-dir",
+      "/workspace/scratch/ddec3ce2b5f6/validation/j36-splash/pid1-target",
+      "--profile",
+      "boot-init",
+      "--bin",
+      "init",
+      "--locked",
+      "--offline"
+    ]
+  ],
+  "products": {
+    "lk/mixos-lk.img": {
+      "bytes": 248320,
+      "sha256": "12ce43be1b464ddf6f2c4e7fff674caf2078f8bbd92755f15360d19baf89519b"
+    },
+    "lk/mixos-lk.elf": {
+      "bytes": 1117996,
+      "sha256": "5005380677938266dd628c196ce49ab322f732bc468c02e859e21a93a061ba0f"
+    },
+    "lk/mixos-lk.bin": {
+      "bytes": 247736,
+      "sha256": "b7b98eb65b9bad372e1ad5c9394940eed356781011cd1965f46f6fc610ab42a2"
+    },
+    "lk/mixos-lk.map": {
+      "bytes": 164000,
+      "sha256": "6e8b2a5cb40e1b4fabedac0ed6e0181f9974b17a21914b855df2a8c8c8dd1f01"
+    },
+    "init": {
+      "bytes": 929300,
+      "sha256": "38f697d8032de6de8929922b65f0dc7c15543c327ed0ea14b6a521a9f3939686"
+    }
+  }
+}

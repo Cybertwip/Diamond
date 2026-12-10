@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func wifiUnicastAddress(data []byte) (net.HardwareAddr, error) {
+	if len(data) > 64 {
+		return nil, errors.New("Wi-Fi address exceeds its bound")
+	}
+	value := strings.TrimSpace(string(data))
+	if len(value) != 17 || value[2] != ':' || value[5] != ':' || value[8] != ':' || value[11] != ':' || value[14] != ':' {
+		return nil, errors.New("Wi-Fi address must contain exactly six hexadecimal octets")
+	}
+	address, err := net.ParseMAC(value)
+	if err != nil || len(address) != 6 || address[0]&1 != 0 {
+		return nil, errors.New("Wi-Fi address is not a six-byte unicast address")
+	}
+	var any byte
+	for _, value := range address {
+		any |= value
+	}
+	if any == 0 {
+		return nil, errors.New("Wi-Fi address is all zero")
+	}
+	return address, nil
+}
+
+// The persistent fallback is explicitly locally administered, not an invented
+// factory identity. Never overwrite an existing invalid file or follow a link.
+func localWifiAddress(ctx context.Context, path string, random func(context.Context, []byte) error) (net.HardwareAddr, error) {
+	read := func() (net.HardwareAddr, error) {
+		fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, err
+		}
+		f := os.NewFile(uintptr(fd), path)
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 64 {
+			return nil, errors.New("saved local Wi-Fi address has invalid type, permissions or length")
+		}
+		data, err := io.ReadAll(io.LimitReader(f, 65))
+		if err != nil {
+			return nil, err
+		}
+		address, err := wifiUnicastAddress(data)
+		if err == nil && address[0]&2 == 0 {
+			err = errors.New("saved fallback Wi-Fi address is not locally administered")
+		}
+		return address, err
+	}
+	if address, err := read(); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return address, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	address := make(net.HardwareAddr, 6)
+	if err := random(ctx, address); err != nil {
+		return nil, err
+	}
+	address[0] = (address[0] | 2) & 0xfe
+	// The storage supervisor creates a root-private system directory. Do not
+	// create or chmod an arbitrary parent while selecting a network address.
+	parent, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !parent.IsDir() || parent.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("private system storage is not ready for a local Wi-Fi address")
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return read()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err = io.WriteString(f, address.String()+"\n"); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return read()
+}
+
+type wifiAddressOperations struct {
+	current func() ([]byte, error)
+	factory func() ([]byte, error)
+	local   func() (net.HardwareAddr, error)
+	apply   func(net.HardwareAddr) error
+}
+
+type wifiAddressResult struct {
+	Source                 string `json:"source"`
+	Applied                bool   `json:"applied"`
+	FactoryAddressVerified bool   `json:"factory_address_verified"`
+	OEMPartitionsWritten   bool   `json:"oem_partitions_written"`
+}
+
+func prepareWifiAddress(ops wifiAddressOperations) (wifiAddressResult, error) {
+	result := wifiAddressResult{Source: "unavailable"}
+	data, err := ops.current()
+	if err != nil {
+		return result, fmt.Errorf("read current Wi-Fi address: %w", err)
+	}
+	if _, err := wifiUnicastAddress(data); err == nil {
+		result.Source = "existing-valid-interface-address"
+		return result, nil
+	}
+	var address net.HardwareAddr
+	if data, err := ops.factory(); err == nil {
+		address, _ = wifiUnicastAddress(data)
+	}
+	if address != nil {
+		result.Source, result.FactoryAddressVerified = "same-device-tctpersist", true
+	} else {
+		address, err = ops.local()
+		if err != nil {
+			return result, fmt.Errorf("OEM Wi-Fi address unavailable; local fallback failed: %w", err)
+		}
+		if address, err = wifiUnicastAddress([]byte(address.String())); err != nil || address[0]&2 == 0 {
+			return result, errors.New("generated Wi-Fi fallback is not a valid local unicast address")
+		}
+		result.Source = "persistent-locally-administered-fallback"
+	}
+	if err := ops.apply(address); err != nil {
+		return result, fmt.Errorf("set Wi-Fi address before bringing interface up: %w", err)
+	}
+	data, err = ops.current()
+	if err != nil {
+		return result, fmt.Errorf("Wi-Fi address readback failed: %w", err)
+	}
+	actual, err := wifiUnicastAddress(data)
+	if err != nil || actual.String() != address.String() {
+		return result, errors.New("Wi-Fi address readback differs; supplicant remains stopped")
+	}
+	result.Applied = true
+	return result, nil
+}
+
+func (m *serviceManager) prepareWifiAddress(iface string) error {
+	result, err := prepareWifiAddress(wifiAddressOperations{
+		current: func() ([]byte, error) { return os.ReadFile("/sys/class/net/" + iface + "/address") },
+		factory: func() ([]byte, error) {
+			return m.run(20*time.Second, "/bin/sh", "/sbin/mixos-firmware", "wifi-address")
+		},
+		local: func() (net.HardwareAddr, error) {
+			return localWifiAddress(m.ctx, "/run/mixos-data/system/wifi-mac", randomWithContext)
+		},
+		apply: func(address net.HardwareAddr) error {
+			_, err := m.run(3*time.Second, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "address", address.String())
+			return err
+		},
+	})
+	if result.Source == "persistent-locally-administered-fallback" {
+		kind, _ := os.ReadFile("/run/mixos-storage-kind")
+		if strings.TrimSpace(string(kind)) != "emmc" {
+			result.Source = "temporary-locally-administered-fallback"
+		}
+	}
+	data, _ := json.MarshalIndent(result, "", "  ")
+	_ = os.WriteFile("/run/diagnostics/wifi-address.json", append(data, '\n'), 0600)
+	if err == nil {
+		m.state("wifi-address", result.Source)
+	} else {
+		m.state("wifi-address", err.Error())
+	}
+	return err
+}

@@ -1,246 +1,242 @@
-# Diamond r22.2 — cumulative source update
+# Diamond r22.3 — cumulative source update
 
-This update contains the complete Diamond sources for Alcatel OneTouch Pixi 7
-4G / 9006W and J36 Ultra. It retains the earlier r22 boot-key, touch-release,
-Microsoft splash, runtime and J36 boot-budget changes. Build the firmware on
-your workstation using the normal targets. No built boot/apps images are
-included in this delivery.
+This archive contains the complete Diamond sources for Alcatel OneTouch Pixi 7
+4G / 9006W and J36 Ultra. It retains the previous r22 fixes and adds the
+stock-derived touch, graphics, modem-buffer, Wi-Fi, service and handoff
+corrections below. Build the firmware locally. Newly compiled boot/apps images
+are excluded from the source delivery.
 
-## Build and install
+## What the latest evidence establishes
 
-Extract `Diamond_Dual_Board_r22_2_Source.zip` into a new working directory.
-Keep your original Alcatel capture and J36 signing configuration available.
-The smaller `Diamond_Shared_Dashboards_r22_2_Source.zip` is a source subset for
-reviewing the shared UI and both adapters. It is already included in the full
-archive and is not a second board update to apply.
+| Observed result | Correction or implication |
+| --- | --- |
+| `wlan0` exists but its MAC is all zero; interface UP returns EADDRNOTAVAIL | Set a validated MAC before WPA; use the same board's captured factory file first |
+| Modem repeatedly crashes with a 1,441,792-byte RMTFS buffer failure | Replace the inherited 917,504-byte region with the exact stock reservation |
+| ModemManager reports a PolicyKit setuid-helper error | Start PolicyKit explicitly as its service account and require bus-owner readiness |
+| Modem processor starts but no modem/signal object exists | Enable the stock-supported RPMSG WWAN control driver and prepare actual device discovery before MM probing |
+| Battery uevent reports PRESENT=1, Charging, 3.695 V and 24.7°C | Battery detection is already working; show voltage/charging when no capacity gauge exists |
+| Touch swipes use the wrong axis and coordinates clip | Apply the exact stock GT967 mounting transform in the kernel before landscape mapping |
+| Spinner is enlarged/jagged and CPU-driven | Native vector facets, a hardware-checked Freedreno presentation path and full-screen background |
+| White frame during display takeover | Guard the backlight before MDP/DSI takeover and wait for two real frames before restoring it |
+
+The old `Remote processor running` summary was not proof of cellular
+registration. The new logs show a repeated modem crash. Signal bars must depend
+on a live ModemManager object and a recent actual quality reading.
+
+## Source archives
+
+- `Diamond_Dual_Board_r22_3_Source.zip`: complete project, both boards, host
+  flash tool, build scripts, drivers, shared UI and source validation records.
+- `Diamond_Shared_Dashboards_r22_3_Source.zip`: focused common UI and adapters,
+  GPU worker and related source documentation. It is already included in the
+  complete archive and is intended for review/integration, not a separate flash.
+
+## Build, then install matching products
+
+On the Mac:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r22-2"
-ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_2_Source.zip" "$HOME/Projects/diamond-r22-2"
-cd "$HOME/Projects/diamond-r22-2/Diamond"
+mkdir -p "$HOME/Projects/diamond-r22-3"
+ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_3_Source.zip" "$HOME/Projects/diamond-r22-3"
+cd "$HOME/Projects/diamond-r22-3/Diamond"
 export ALCATEL_INPUT_DIR="${ALCATEL_INPUT_DIR:-$HOME/Projects/Diamond/firmware/alcatel-9006w}"
 export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
 DIAMOND_JOBS=16 make alcatel-pixi7
 ```
 
-Use the actual location of your original capture if it differs. For J36:
+Use the actual original-capture directory if different. For J36, retain the
+existing signing configuration and run:
 
 ```sh
 DIAMOND_JOBS=16 make j36-ultra
 ```
 
-There is no need to delete the VM or application dependency caches. The
-builders regenerate changed source products. Reusing an old imported kernel
-is rejected if it lacks current display and sensor requirements. Do not copy
-old boot/apps binaries into the new package.
+The original stock boot supplied in this conversation matches SHA256
+`3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90`.
+The touch mounting proof is deliberately tied to that stock image. No private
+capture, signing key or full kernel source checkout is included in these ZIPs.
+Dependency caches and the existing Multipass VM can be reused.
 
-After a successful build, enter EDL using the method available on the installed
-Alcatel image and run:
+After the build and entry into the installed device's supported download mode,
+these are the splash commands first:
 
 ```sh
 ./flash alcatel-pixi7 splash --yes
+./flash j36-ultra splash --yes
+```
+
+Run only the command for the connected board. Alcatel uses its dedicated splash
+partition; J36 updates source LK and requires the live named PMT checks. The
+Microsoft artwork itself is unchanged. If it is already installed on Alcatel,
+reflashing that artwork alone cannot fix the new kernel handoff or touch path.
+
+Install apps and boot from the same build:
+
+```sh
 ./flash alcatel-pixi7 apps --yes
 ./flash alcatel-pixi7 diamond --yes --reboot
 ```
 
-The Microsoft artwork is unchanged, so an already installed Microsoft OEM
-splash does not need reflashing. The new kernel and userspace are still required
-for panel handoff and touch fixes. Use apps and boot from the same build. Each
-command must complete verification before the next.
-
-For J36, the earliest splash and key detector are in the source LK image:
+Or, for J36:
 
 ```sh
-./flash j36-ultra splash --yes
 ./flash j36-ultra apps --yes
 ./flash j36-ultra diamond --yes --reboot
 ```
 
-The checked partition layouts, original-partition backups and readback
-verification remain. See [QUICK_START_R22.md](QUICK_START_R22.md) for inputs
-and [FLASHING.md](FLASHING.md) for the flash interface.
+Each command must finish verification before the next. Normal board builds
+also prepare their host tool. The J36 feed loader is rebuilt from the current
+source and tied to its source fingerprint, so an older bundled loader is not
+silently substituted for the new reboot command.
 
-## One dashboard implementation
+## Reboot only
 
-Both board entry points use the same presentation module:
-
-| Source | Role |
-| --- | --- |
-| `device/j36-ultra/rust/src/shared_dashboard.rs` | Common home carousel, topbar, settings, lists, footer and power overlay |
-| `device/j36-ultra/rust/src/bin/dashboard.rs` | J36 input, hardware and service adapter |
-| `device/alcatel-9006w/diamond-ui/ui.rs` | Alcatel touch, framebuffer, application and service adapter |
-| `device/alcatel-9006w/diamond-ui/radio_status.rs` | Bounded, freshness-checked cellular status for the antenna |
-
-The common home has J36's Games, Media, Firefox, Storage, Settings and Xbox
-tiles. Colors, artwork, typography, selection, language picker, settings grid
-and SHUTDOWN / REBOOT / SUSPEND overlay come from common code. Neither board
-adds a Diamond title or a Power button to the topbar.
-
-Capabilities change controls that need hardware-specific behavior. Alcatel
-adds touch hit regions, calibration and opposite-landscape controls. Its
-cellular antenna sits immediately left of the battery; selecting it opens the
-phone interface. Bars use the modem service's actual signal-quality report.
-Missing, stale or unavailable service data remains unknown.
-
-Common presentation does not imply every hardware operation is available.
-Alcatel suspend reports unavailable until its resume path is validated.
-J36-specific warm boot is not emulated with an unrelated reboot. The battery
-indicator retains the actual charging state.
-
-## Touch coordinates and landscape gestures
-
-The coordinate path is:
-
-1. Read actual evdev axis ranges and normalize the controller samples.
-2. Apply measured controller-to-native-panel calibration.
-3. Apply the inverse of the displayed framebuffer rotation once.
-4. Use landscape coordinates for hit regions, gestures, keyboard/gamepad
-   overlays and application pointer events.
-
-The controller axes need not share the panel's orientation. A 600 by 1024
-range does not prove how X/Y align with the glass. The five-point guide measures
-that relationship and reads raw samples independently of any previous mapping.
-
-The new calibration format identifies its coordinate basis. Earlier values
-are not silently reinterpreted: the first start requests fresh calibration.
-Tap each of the five visible crosses and lift after each tap. The cross
-acknowledges contact and waits for release. All five points are checked,
-including the two held-out points for each candidate three-point fit.
-
-Display and input transforms change together before polling the next batch.
-A finger held during a transform change is canceled and must release; a fresh
-finger remains usable. Landscape left/right swipes use displayed X movement.
-Vertical gestures do not select neighboring home tiles. Application coordinates
-subtract the app titlebar only, after landscape mapping.
-
-The earlier Goodix release handling remains: unchanged ABS values survive
-tracking-ID changes, dropped frames resynchronize, and third/fourth/fifth taps
-are not discarded by a premature three-point fit. Repeat calibration from
-Settings → Touch. Persistent retention requires the writable data service.
-
-## Landscape sensors
-
-The supplied console shows the MPU6050 at 0x68 did not respond. All four
-captured stock DT entries also describe a Kionix KXTJ9 alternative at 0x0e,
-which the previous mainline board tree omitted.
-
-The profile describes both alternatives and builds their IIO drivers. The
-KXTJ9 alias checks the stock-supported IDs before configuration, uses captured
-L17/L6 supplies and falling-edge GPIO115, and exports its captured axis matrix.
-Userspace requires exactly one recognized bound sensor and its matching matrix.
-
-Automatic rotation permits only the two landscape sides. Stable gravity is
-required; portrait, flat, ambiguous and invalid readings retain the current
-landscape. Missing sensors leave manual selection available. Build and synthetic
-IIO tests do not prove which sensor is fitted or that it has bound on the tablet.
-
-## Microsoft splash and the white flash
-
-The initial Linux framebuffer contains the same native Microsoft image before
-its first display commit. Framebuffer text-console rendering is disabled;
-kernel diagnostics remain in the ring buffer, saved BOOT tail and USB shell.
-The animated Diamond starts before slow application-image verification.
-
-The panel driver checks whether the bootloader left HX8279A active: expected
-reset/power/bias levels and a successful DCS power-mode read are required. On
-success it adopts the running panel without pulsing reset or replaying display-on.
-
-If a cold start is needed, the driver disables the backlight before reset and
-initialization. It waits for two observed frame boundaries before DRM restores
-the backlight. Failed backlight guarding or missing scanout cannot enable a
-lit uninitialized frame. The existing spinner/dashboard lock prevents a late
-splash frame from overwriting the dashboard's first frame.
-
-These changes address the identified reset and illumination ordering in source.
-Uninterrupted physical pixels across the OEM-to-DSI/MDP handoff still require a
-device boot; this update does not claim that measurement.
-
-## Apps, firmware and audio
-
-Two independently reproduced runtime defects are addressed:
-
-- BusyBox 1.31 rejects `timeout -k`. Firmware startup uses supported
-  `timeout -s KILL 30` and preserves the real remoteproc result.
-- Without an mdev policy, a device scan could restore root-only basic device
-  permissions. The old supervisor inherited those inodes, preventing the
-  unprivileged D-Bus daemon from opening `/dev/null`. The initramfs now includes
-  the pseudo-device policy; the supervisor creates independent, validated basic
-  device nodes for the application namespace.
-
-D-Bus startup waits for its complete inherited-descriptor readiness message
-and correctly owned socket. Failures preserve bounded stderr beside Xvfb and
-input-bridge diagnostics. The actual packaged ARM D-Bus reproduced a status-1
-`/dev/null` permission failure in a controlled fixture; the user's particular
-crash still lacks its own daemon stderr.
-
-Modem startup matches the real `qcom,msm8916-mss-pil` node. The previous match
-could report an absent modem despite `4080000.remoteproc` being present.
-Firmware and same-device Wi-Fi calibration still come from read-only OEM
-partitions. Audio waits for the real QDSP6/APR card; no dummy card conceals a
-deferred probe. Headphone routing uses actual ZERO/Switch enums with checked
-rollback.
-
-Status v6 reports boot phase, UI readiness, bound IIO sensors, radio status and
-charging policy. It distinguishes application-image verification from services
-that attempted startup and failed. USB PHY `runtime_status=unsupported` means
-runtime power management is disabled, not by itself a connection failure.
-
-## PM8916 charging
-
-The board policy uses the captured TCP032B2 100 kΩ / 3240 mAh / 4.20 V profile,
-matching the reported battery-ID resistance. It checks measured ID, thermistor,
-PMIC state and host USB current budget before enabling charging. Unsupported
-batteries and invalid readings remain disabled. The generic charging driver
-remains disabled so there is only one policy owner.
-
-The board charging evidence and tests record register values, thermal limits
-and USB-budget behavior. `charging_policy` and `charger_registers` expose the
-selected policy and actual readback. The dashboard reports actual charger
-status. It does not infer a percentage from terminal voltage, or present a
-programmed battery-current setting as measured total USB input current.
-
-This version uses USB gadget power grants, so a dedicated wall charger without
-such a grant remains disabled; BC1.2/DCP detection is not implemented. It also
-leaves battery recovery below the captured 3.45 V cutoff to the stock charging
-environment. The maximum 450 mA value is programmed IBAT, not a measurement
-of total USB current. Physical charging and thermal behavior remain unverified.
-
-## Earlier r22 fixes retained
-
-Hold Volume Up and Volume Down for two seconds during startup, then release
-both, to request supported Alcatel EDL or J36 BROM. Existing readiness checks
-and bounded single-request behavior remain. See [BOOT_KEYS_R22.md](BOOT_KEYS_R22.md).
-
-J36 selects a self-extracting XZ ARM kernel and checks the aligned kernel/ramdisk
-against the unchanged 9 MiB BOOTIMG partition. It tries supported ramdisk codecs
-and records the actual budget. The reported overrun was 188,868 bytes. A full
-J36 rebuild establishes final fit; the declared partition size was not enlarged.
-See [BOOT_BUDGET.md](device/j36-ultra/BOOT_BUDGET.md).
-
-## Validation and first device check
-
-[VALIDATION_R22_2.json](VALIDATION_R22_2.json) records current tests and actual ARM
-compile results. Previous receipts are historical; their packed-image hashes
-do not describe newly supplied firmware. No physical device was attached or
-flashed during this update.
-
-After installing your build, complete fresh calibration, then test horizontal
-and vertical swipes, edge taps and an app pointer in both landscape positions.
-`mixos-status` should identify format v6 / r22.2 and show current boot phase and
-sensor state.
+The requested commands are implemented:
 
 ```sh
-mixos-status
-cat /run/diagnostics/boot-phase
-cat /sys/class/power_supply/pm8916-battery/device/charging_policy
-cat /proc/asound/cards
-tail -n 80 /run/diagnostics/firmware.log
-tail -n 80 /run/diagnostics/modem-start.log
-tail -n 80 /run/diagnostics/app-session-bus.log
+./flash alcatel-pixi7 --reboot
+./flash j36-ultra --reboot
 ```
 
-The bus log exists only once an application reaches that startup stage. Current
-evidence still shows one running CPU after SCM secondary-CPU setup fails and
-no registered GPU. Those remain real performance limits: this update does not
-claim repaired SMP or GPU acceleration. Media audio, cellular service, charging,
-sensor binding and seamless splash timing require hardware confirmation.
+They request a normal reboot without selecting or writing a partition image.
+The board must be in a supported programmer/download transport, with the
+matching programmer or source-built feed loader available. These commands do
+not attach to a normal USB serial Linux session. If updating an existing source
+checkout with an already-built host executable, run `make tools` first.
+See [REBOOT_ONLY_R22_3.md](REBOOT_ONLY_R22_3.md) for details and dry runs.
+
+## Shared dashboard and full-screen graphics
+
+Both boards continue using
+`device/j36-ultra/rust/src/shared_dashboard.rs` for the home carousel, topbar,
+settings and power overlay. No extra Diamond title or Power button is added
+to the Alcatel topbar. Touch and phone capabilities add the controls they need;
+the cellular indicator stays immediately left of the battery.
+
+Alcatel's new GLES2/GBM/KMS worker presents at the actual native panel size,
+rotating the landscape scene in the vertex shader. It requires a supported
+Adreno renderer, uses completed page flips for pacing, and performs no CPU
+pixel readback. The spinner uses shared vector facets at output resolution,
+requests multisampling and records the actual configuration. Its CPU fallback
+also uses native antialiased facets and a cached background.
+
+The shared splash clears the whole visible framebuffer at any aspect ratio
+on both boards. Only the artwork retains its proportions. Padding and pixels
+outside the visible area remain untouched.
+
+External apps retain their private Xvfb/XWD software bridge. The dashboard
+releases GPU scanout while those apps run. This release does not claim that
+Firefox, streaming/video decode or every application is hardware accelerated.
+[GRAPHICS_R22_3.md](GRAPHICS_R22_3.md) gives the renderer and ownership details.
+
+## Stock-correct touch and landscape-only rotation
+
+The supplied stock GT967 configuration has raw dimensions **1024 × 600**. The
+stock model-specific driver swaps X/Y and inverts raw X. The previous DT
+incorrectly described raw dimensions as 600 × 1024, so part of the useful range
+was clipped and calibration could not recover it.
+
+The new mainline DT uses raw 1024 × 600, inversion before swapping, and exposes
+native portrait input ranges X=0…599 / Y=0…1023. The UI applies its landscape
+transform exactly once, then uses the result for hit targets, swipes and app
+pointer events. A physical horizontal swipe therefore changes the landscape X
+coordinate used by the common carousel.
+
+Calibration version `v3-kernel-native-panel` discards old v1/v2 matrices and
+requests five crosses once. Tap and release each cross. The same sparse-axis,
+slot reuse and third-tap fixes remain. Install the matching new kernel/DT and
+UI together; replacing only the UI cannot repair the earlier kernel clipping.
+
+Automatic orientation remains limited to the two landscapes. Captured MPU and
+Kionix alternatives are included; ambiguous or absent sensor readings retain
+the current landscape. Rotation transactions wait for actual GPU release and
+new-frame presentation before changing input coordinates. They suppress held
+or queued contacts during that transition.
+See [TOUCH_R22_3.md](device/alcatel-9006w/TOUCH_R22_3.md).
+
+## Microsoft splash and white-flash handling
+
+The kernel prepares the native Microsoft artwork before its initial display
+commit. Framebuffer text-console rendering is disabled while diagnostic logs
+remain available. The backlight guard now executes before MDP clock/timing and
+IOMMU takeover, covering the interval that occurs before panel `prepare()`.
+Both retained-panel and cold-start paths require two observed frames before
+restoring illumination.
+
+The Microsoft frame is kept while the verified GPU runtime becomes ready.
+Spinner/dashboard release is acknowledged explicitly; a prepared CPU buffer
+alone is not treated as proof that an old GPU scanout has disappeared.
+
+A brief dark interval is possible in the current cold controller takeover.
+An OEM flash that happens before Linux begins is outside the kernel guard;
+Alcatel aboot is not replaced by this change. Physical seamlessness still needs
+a device boot. See
+[TAKEOVER_R22_3.md](device/alcatel-9006w/mainline/TAKEOVER_R22_3.md).
+
+## Wi-Fi, modem, audio and battery
+
+The OEM board code reads its factory Wi-Fi address from
+`/tctpersist/data/param/macaddr`. The new setup reads the matching captured
+partition read-only, validates a nonzero unicast address, applies it before
+WPA and checks the sysfs readback. An already valid interface address is kept.
+Any local fallback is labeled as such rather than represented as factory data.
+
+The exact stock RMTFS region is **0x86680000 / 0x160000**, ending at
+0x867e0000. It combines the two inherited slices; it does not grow into RFSA or
+MPSS memory. The compiled DT validator checks the size, client and lack of
+overlap. Modem startup requires this live contract and exposes failure instead
+of allowing the previous rapid automatic recovery loop.
+
+RPMSG WWAN control is now built and linked for the stock-supported control
+channels. The private runtime explicitly supervises PolicyKit, prepares udev
+properties for actual modem control/data ports, and waits for real service
+readiness before ModemManager probing. Authorization stays enabled; the
+stripped setuid activation helper is not re-enabled.
+
+QDSP6/APR audio depends on the modem/DSP remaining up. The corrected remote
+storage buffer addresses the confirmed crash that can prevent those services
+from appearing. Audio now keeps useful dependency/error status; it does not
+create a dummy ALSA card. Card registration, playback and cellular call audio
+remain separate hardware checks. Two-way call audio routing is not claimed.
+
+Your battery uevent already proves a detected, charging battery. With no valid
+capacity gauge, the UI shows the measured voltage and charging indication
+(for the supplied reading, approximately **+3.70 V**). It does not infer a
+percentage from loaded battery voltage. The previous captured PM8916 charging
+policy is retained; this update changes its presentation, not cell limits.
+
+## Earlier r22 changes retained
+
+Volume Up + Volume Down held for two seconds, followed by release, requests the
+supported Alcatel EDL or J36 BROM path once. See [BOOT_KEYS_R22.md](BOOT_KEYS_R22.md).
+The J36 kernel/ramdisk packer retains its checked XZ path and the unchanged boot
+partition budget; see [BOOT_BUDGET.md](device/j36-ultra/BOOT_BUDGET.md).
+BusyBox-compatible firmware timeouts, private D-Bus device-node permissions,
+application readiness checks and independent USB diagnostics remain included.
+
+## Verification after your build
+
+The short checks for this revision are:
+
+```sh
+cat /run/diagnostics/renderer.json
+cat /run/mixos-splash-release
+cat /run/diagnostics/touch-input.log
+cat /sys/class/net/wlan0/address
+cat /run/diagnostics/services-state.json
+cat /run/diagnostics/modem-health.json
+cat /run/mixos-radio-status
+cat /proc/asound/cards
+cat /run/mixos-audio/status.json
+```
+
+A nonzero Wi-Fi MAC alone does not establish association; a running remoteproc
+alone does not establish registration. Renderer `presenting` plus completed
+frames, actual service states, fresh signal data and a real ALSA card provide
+separate evidence. If a file is absent, preserve that fact in any report.
+
+[VALIDATION_R22_3.json](VALIDATION_R22_3.json) contains the final current-source
+compile/test receipt. Older receipts are historical. No physical tablet was
+attached or flashed during source validation, and no measured device FPS or
+seamless OEM-to-Linux handoff is claimed. The earlier SCM single-CPU bring-up
+issue and software application bridge remain performance limitations.

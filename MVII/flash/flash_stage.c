@@ -17,7 +17,9 @@ enum {
     FRAME_REBOOT = 0x0006u,
     FRAME_RUN_STAGE1 = 0x0007u,
     FRAME_DATA_LZ4 = 0x0009u,
+    FRAME_REBOOT_NORMAL = 0x000au,
     FEED_CAP_LZ4 = 1u << 16,
+    FEED_CAP_REBOOT_NORMAL = 1u << 17,
     FRAME_ACK = 0x8001u,
     FRAME_DONE = 0x8002u,
     FRAME_LOG = 0x8003u,
@@ -248,7 +250,7 @@ static void send_hello(uint32_t seq) {
     const char name[] = "MVIIFlash MT6592 USER PIO";
     put_le32(payload, MAX_FEED_CHUNK);
     put_le32(payload + 4, EMMC_BLOCK_SIZE);
-    put_le32(payload + 8, FEED_CAP_LZ4);
+    put_le32(payload + 8, FEED_CAP_LZ4 | FEED_CAP_REBOOT_NORMAL);
     copy_bytes(payload + 12, (const uint8_t*)name, sizeof(name));
     send_frame(FRAME_HELLO, seq, payload, 12u + (uint32_t)sizeof(name));
 }
@@ -583,6 +585,27 @@ static void handle_reboot(const struct frame* f) {
     mt6592_watchdog_reboot();
 }
 
+/* Standalone normal reboot has no flash transaction or storage operations.
+ * Keep FRAME_REBOOT's established recovery-to-BROM meaning unchanged. */
+static void handle_reboot_normal(const struct frame* f) {
+    if (f->len != 0u) {
+        send_status(FRAME_ERROR, f->seq, FLASH_ERR_FRAME, "normal reboot payload must be empty");
+        return;
+    }
+    if (g_started && g_next_stream_offset != g_transfer_len) {
+        send_status(FRAME_ERROR, f->seq, FLASH_ERR_SEQUENCE, "unfinished flash transfer; normal reboot refused");
+        return;
+    }
+    if (!mt6592_clear_usbdl_flag()) {
+        send_status(FRAME_ERROR, f->seq, FLASH_ERR_BOOT, "USB-download flag did not clear; normal reboot canceled");
+        return;
+    }
+    send_status(FRAME_DONE, f->seq, FLASH_OK, "normal reboot requested; no storage write");
+    for (volatile uint32_t i = 0; i < 1000000u; ++i) {
+    }
+    mt6592_watchdog_reboot();
+}
+
 static uint32_t g_stage1_stream_seq;
 
 /* Breadcrumb sink that streams stage1 progress to the host over the live VCOM
@@ -652,6 +675,9 @@ void mvii_arm_flash_stage_main(void) {
                 break;
             case FRAME_REBOOT:
                 handle_reboot(&f);
+                break;
+            case FRAME_REBOOT_NORMAL:
+                handle_reboot_normal(&f);
                 break;
             case FRAME_RUN_STAGE1:
                 handle_run_stage1(&f);

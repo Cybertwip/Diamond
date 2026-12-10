@@ -11,6 +11,9 @@ import sys
 
 from hardware import capture_hardware
 from boot_keys import capture_boot_recovery
+from gpu import capture_gpu
+from touch import capture_touch_mount
+from radio_memory import capture_radio_memory, reserved_memory_dtsi
 
 BOARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BOARD / "kernel"))
@@ -80,8 +83,11 @@ def dcs_commands(data: bytes) -> list[dict]:
 
 def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, dict, dict, list[dict]]:
     meta, qcdt, entries = stock_tree(stock)
+    touch_mount = capture_touch_mount(stock)
     nodes = entries[0]["nodes"]
     hardware = capture_hardware(entries)
+    radio_memory = capture_radio_memory(entries)
+    gpu = capture_gpu(entries)
     boot_recovery = capture_boot_recovery(entries)
     if sorted(entry["ids"] for entry in entries) != [
             (chip, 8, 0, 0, 0, 0, 0, 0) for chip in (206, 248, 249, 250)]:
@@ -210,6 +216,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
             "\tqcom,msm-id = <206 0>, <248 0>, <249 0>, <250 0>;",
             "\tqcom,board-id = <8 0>;", "\tqcom,pmic-id = <0 0 0 0>;",
             "\treserved-memory {"]
+    dtsi += reserved_memory_dtsi(radio_memory)
     # The stock peripheral reservation belongs to WCNSS. Keep one reservation,
     # bind it to remoteproc, and do not allocate a second overlapping region.
     for key in ("splash",):
@@ -256,7 +263,10 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
             "r14_black_screen_cause_proven": False,
         },
         "touch_driver": "upstream goodix,gt967; captured AVDD28=L17; VDDIO wiring was not specified by vendor DT",
+        "touch_mount": touch_mount,
         "hardware_wiring": hardware,
+        "radio_memory": radio_memory,
+        "gpu": gpu,
         "boot_recovery": boot_recovery,
         "battery_charging": "Native TCP032B2-only PM8916 policy uses captured limits/thermistor curve, live ID/voltage/temperature, actual USB descriptor budget, hardware protections and232min timer. Generic LBC/BMS stay disabled; physical charging unverified; no capacity estimate.",
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",

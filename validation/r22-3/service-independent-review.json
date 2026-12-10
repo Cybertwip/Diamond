@@ -1,0 +1,30 @@
+{
+  "schema": "diamond.scoped-wwan-review.v1",
+  "review_only": true,
+  "created_utc": "2026-12-10T00:59:19.810181+00:00",
+  "source_files": [
+    {
+      "path": "device/alcatel-9006w/target-tools/services_wwan_linux.go",
+      "sha256": "d449143db09ce57381a570166312ad010ae7938809b1faeee0735cf07f51d877"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/services_linux.go",
+      "sha256": "9842dddd18e36fd4db7afc8f44fbf772f7ad903555d6517bda6d26a458340440"
+    },
+    {
+      "path": "device/alcatel-9006w/runtime/app-supervisor.c",
+      "sha256": "67e90bf6fd12a7dfcf5d1770326073c608bd5c1e6e658402d1674bb73125cd73"
+    }
+  ],
+  "findings": [
+    "No blocking source-level issue identified in the frozen implementation.",
+    "Modem port scan checks physical MSM8916 remoteproc identity and descendant paths; QMI/AT device type and actual device-node major/minor must match.",
+    "BAM-DMUX net siblings are selected by their actual driver; unrelated devices are excluded.",
+    "ModemManager runs with no-auto-scan and receives explicit add/remove events only after packaged udev classification and node readiness.",
+    "The udev namespace covers existing system, local, configuration and runtime rule search directories with only the two validated packaged metadata rule files.",
+    "Packaged 77-mm-qcom-soc.rules explicitly groups MSM8916 RPMSG/WWAN control and BAM-DMUX network ports; QRTR implementation availability alone was not used as proof of stock modem discovery.",
+    "PolicyKit now uses --log-level=notice, preserving supervisor stderr diagnostics."
+  ],
+  "hardware_tested": false,
+  "source_mutated_by_reviewer": false
+}

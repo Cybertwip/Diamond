@@ -1,0 +1,56 @@
+{
+  "schema": "diamond.gpu-retirement-validation.v1",
+  "created_utc": "2026-12-10T00:44:19.514439+00:00",
+  "command": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v",
+    "test_gpu_render"
+  ],
+  "cwd": "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/device/alcatel-9006w/runtime",
+  "exit_code": 0,
+  "tests": 17,
+  "native_c_scenarios": 18,
+  "passed": true,
+  "source_files": [
+    {
+      "path": "device/alcatel-9006w/runtime/gpu-render.c",
+      "sha256": "7dfc40a24229b56d599e412479a622e9bfe52440a87a9f4df0ee25fb5f2cd130"
+    },
+    {
+      "path": "device/alcatel-9006w/runtime/test_gpu_render.py",
+      "sha256": "16e6b633487f16748c2e2edaa1ed3b595ed71e9828141076a98ab9fb783c8051"
+    },
+    {
+      "path": "device/alcatel-9006w/runtime/tests/gpu_render_harness.c",
+      "sha256": "8739562eb9f2a55e13b72d9eac5e314ce8940fe119d51df5c0803dc265f4b10a"
+    }
+  ],
+  "exit_status_contract": {
+    "0": "Normal release; saved framebuffer confirmed or no submitted frame.",
+    "1": "Renderer failed, but saved framebuffer confirmed or no submitted frame.",
+    "3": "Restoration unconfirmed; CPU copies cannot establish visible new coordinates."
+  },
+  "checks": [
+    "Production renderer predicate rejects software renderers.",
+    "CLOSEFB support is probed with invalid ID zero before any framebuffer presentation.",
+    "Actual production event helpers preserve static callback lifetime after timeout.",
+    "Interrupted waits do not resubmit frames; pending flip completes before a restoration flip is submitted.",
+    "Pending and restoration flip waits share one 1.5 second cleanup deadline.",
+    "Actual production cleanup releases BOs only after restoration or CLOSEFB preservation attempts.",
+    "Normal restore avoids emergency modeset; fallback mode restore distinguishes success from double failure.",
+    "Front and pending framebuffer registrations close before BO destruction on unconfirmed restore; owner lock releases after DRM fd.",
+    "CLOSEFB EINTR retries, ENOENT handling, duplicate buffers and rejection paths execute.",
+    "Unexpected preservation failure is explicit, bounded and never reports successful release.",
+    "The actual GLSL vertex body executes for R90/R270 and matches the CPU/input transform at corners and interior points."
+  ],
+  "limitations": [
+    "Mocked DRM/GBM/EGL boundaries are not physical GPU validation.",
+    "Preservation on restoration failure depends on successful Linux 6.12 CLOSEFB; unexpected API rejection is reported and bounded cleanup cannot guarantee the visible image.",
+    "A kernel ioctl blocked indefinitely is not proved bounded by userspace event deadlines.",
+    "Parent/root performs final actual ARM build and dependency-closure verification."
+  ],
+  "hardware_tested": false,
+  "firmware_delivered": false
+}

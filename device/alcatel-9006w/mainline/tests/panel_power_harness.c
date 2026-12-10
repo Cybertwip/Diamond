@@ -318,6 +318,19 @@ static void drm_panel_disable(struct drm_panel *panel)
     panel->enabled = false;
 }
 
+static int drm_panel_enable(struct drm_panel *panel)
+{
+    int ret = panel->funcs->enable(panel);
+    if (ret < 0)
+        return ret;
+    /* Match DRM core: illumination follows a successful enable callback. */
+    assert(vblank_waits == 2);
+    panel->enabled = true;
+    backlight.enabled = 1;
+    event("backlight-on", 1);
+    return 0;
+}
+
 static struct drm_display_mode *drm_mode_duplicate(struct drm_device *dev,
                                                    const struct drm_display_mode *mode)
 {
@@ -434,14 +447,26 @@ int main(int argc, char **argv)
         assert(!ctx->panel.prepared && !ctx->prepared);
         goto done;
     }
-    if (!strcmp(argv[1], "live-handoff")) {
+    if (!strncmp(argv[1], "live-", 5)) {
+        struct drm_crtc crtc = { 0 };
+        struct drm_connector_state state = { &crtc };
+        struct drm_connector connector = { .state = &state };
+        /* The earlier MDP takeover guard already hid the stopped stream. */
+        backlight.enabled = 0;
         power_read_result = 0;
         assert(!drm_panel_prepare(&ctx->panel));
         assert(ctx->retained_bootloader_panel && ctx->prepared);
         assert(power_reads == 1 && !gpio_calls && !dcs_calls);
-        assert(backlight.enabled && regulator_refs == 1);
-        assert(!diamond_hx8279a_enable(&ctx->panel));
-        assert(!vblank_waits);
+        assert(!backlight.enabled && regulator_refs == 1);
+        assert(drm_panel_enable(&ctx->panel) == -ENODEV);
+        assert(!backlight.enabled && !vblank_waits);
+        ctx->connector = &connector;
+        if (!strcmp(argv[1], "live-no-vblank")) vblank_limit = 0;
+        if (!strcmp(argv[1], "live-one-vblank")) vblank_limit = 1;
+        ret = drm_panel_enable(&ctx->panel);
+        assert(ret == (vblank_limit == 2 ? 0 : -ETIMEDOUT));
+        assert(backlight.enabled == (vblank_limit == 2));
+        assert(vblank_waits == (vblank_limit == 0 ? 1 : 2));
         assert(!drm_panel_unprepare(&ctx->panel));
         expect_power_off_state(ctx);
         before = gpio_calls;

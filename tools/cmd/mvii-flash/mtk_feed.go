@@ -42,7 +42,9 @@ const (
 	mtkFeedFrameRunStage1    = 0x0007
 	mtkFeedFrameCommand      = 0x0008
 	mtkFeedFrameDataLZ4      = 0x0009
+	mtkFeedFrameRebootNormal = 0x000A
 	mtkFeedCapLZ4            = 1 << 16
+	mtkFeedCapRebootNormal   = 1 << 17
 	mtkFeedFrameAck          = 0x8001
 	mtkFeedFrameDone         = 0x8002
 	mtkFeedFrameLog          = 0x8003
@@ -133,6 +135,8 @@ var mtkFeedMagic = []byte{'M', '7', 'F', '1'}
 //	REBOOT   optional reason bytes; asks a still-running payload to watchdog-reset
 //	         back into BROM USB-download mode so the host can reconnect without
 //	         a battery pull after an interrupted run.
+//	REBOOT_NORMAL empty payload; advertised by capability bit 17. Clears the
+//	         volatile download latch and resets to normal boot without storage IO.
 //	COMMAND  ASCII command for live hardware probes (help, probe, keys, display,
 //	         sd, usb, wifi, audio, speaker-noise). The payload remains resident.
 //
@@ -4529,7 +4533,7 @@ func (c *mtkSerialClient) checkMTKFeedResetPolicy(frameType uint16, payload []by
 	if !c.feedNoReset {
 		return nil
 	}
-	if frameType == mtkFeedFrameReboot {
+	if frameType == mtkFeedFrameReboot || frameType == mtkFeedFrameRebootNormal {
 		return errors.New("automatic payload reset is disabled")
 	}
 	if frameType == mtkFeedFrameStart && len(payload) >= 40 {

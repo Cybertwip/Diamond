@@ -31,6 +31,7 @@ DEFAULT_MAX_JOBS = 8
 J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kernel.config")
 J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "mixos-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
                      "debug-hello", "firmware-version.txt")
+J36_FEED_RECEIPT = "feed-loader-build.json"
 VM_ROOT = "/home/ubuntu/diamond-work"
 VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v3"
 VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl", "bc", "bison",
@@ -400,11 +401,99 @@ def publish_release(args, staged):
         release_package.publish_pair(package, reports, args.package_dir, args.reports_dir, args.stage, verify_checksums)
 
 
+def j36_feed_inputs():
+    """Fingerprint every source/header used by the freestanding loader recipe."""
+    source = REPO / "MVII/flash"
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("J36 feed loader sources are not a regular directory")
+    inputs = {}
+    # Display sources can also select these board headers through
+    # MVII_J36_LK_JD9365. Include them even when that branch is inactive.
+    board_headers = REPO / "device/j36-ultra/mvii-board"
+    roots = [(source, (".c", ".h", ".S", ".ld"))]
+    if board_headers.exists() or board_headers.is_symlink():
+        if board_headers.is_symlink() or not board_headers.is_dir():
+            raise ValueError("J36 feed board headers are not a regular directory")
+        roots.append((board_headers, (".h",)))
+    for directory, suffixes in roots:
+        for path in sorted(directory.rglob("*")):
+            if path.is_symlink():
+                raise ValueError(f"J36 feed loader source is a symbolic link: {path}")
+            if path.is_dir():
+                continue
+            if path.suffix not in suffixes and path.name != "build.sh":
+                continue
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError(f"J36 feed loader source is not a regular file: {path}")
+            inputs[path.relative_to(REPO).as_posix()] = sha256(path)
+    required = ("build.sh", "flash_stage.c", "flash_stage.S", "flash_stage_linker.ld")
+    if any("MVII/flash/" + name not in inputs for name in required):
+        raise ValueError("J36 feed loader sources are incomplete")
+    fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {"files": inputs, "sha256": fingerprint}
+
+
+def verify_j36_feed(args):
+    """Never substitute the older tools/boot reference for a source-built loader."""
+    directory = args.stage / "release-feed"
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("source-built J36 feed loader is missing; rerun the full J36 build")
+    receipt_path = j36_artifact_file(directory, J36_FEED_RECEIPT)
+    if receipt_path.stat().st_size > 256 * 1024:
+        raise ValueError("J36 feed loader receipt is too large")
+    receipt = json.loads(receipt_path.read_text())
+    if (not isinstance(receipt, dict) or receipt.get("schema") != "diamond.j36-feed-build.v1"
+            or receipt.get("board") != "j36-ultra" or receipt.get("architecture") != 32
+            or receipt.get("build_script") != "MVII/flash/build.sh"
+            or receipt.get("inputs") != j36_feed_inputs()):
+        raise ValueError("J36 feed loader source fingerprint is stale; rerun the full J36 build")
+    payload = j36_artifact_file(directory, "MVIIFlash.bin")
+    actual = {"filename": payload.name, "size_bytes": payload.stat().st_size, "sha256": sha256(payload)}
+    if not actual["size_bytes"] or receipt.get("payload") != actual:
+        raise ValueError("J36 feed loader differs from its build receipt; rerun the full J36 build")
+    return payload, receipt
+
+
+def prepare_j36_feed(args):
+    # This small freestanding target is rebuilt on every full host build. A
+    # fresh work directory prevents incremental objects or an old .bin from
+    # surviving a failed compiler invocation. Its receipt is invalidated first
+    # so even an interrupted rebuild cannot later package the previous loader.
+    directory = args.stage / "release-feed"
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise ValueError("J36 feed loader stage is not a regular directory")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / J36_FEED_RECEIPT).unlink(missing_ok=True)
+    inputs = j36_feed_inputs()
+    with tempfile.TemporaryDirectory(prefix=".feed-build-", dir=args.stage) as temporary:
+        temporary = Path(temporary)
+        run(["bash", REPO / "MVII/flash/build.sh", temporary], cwd=REPO)
+        if j36_feed_inputs() != inputs:
+            raise ValueError("J36 feed loader sources changed during compilation; rerun the full J36 build")
+        payload = j36_artifact_file(temporary, "MVIIFlash.bin")
+        if not payload.stat().st_size:
+            raise ValueError("J36 feed loader build produced an empty payload")
+        receipt = {"schema": "diamond.j36-feed-build.v1", "board": "j36-ultra",
+                   "architecture": 32, "build_script": "MVII/flash/build.sh",
+                   "inputs": inputs, "hardware_boot_tested": False,
+                   "payload": {"filename": payload.name, "size_bytes": payload.stat().st_size,
+                               "sha256": sha256(payload)}}
+        # Keep ELF, map and objects in the board stage for local diagnosis;
+        # only the raw payload and its receipt enter the release pipeline.
+        for path in temporary.iterdir():
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError(f"J36 feed loader build output is not a regular file: {path}")
+            os.replace(path, directory / path.name)
+        kernel_source._atomic_json(directory / J36_FEED_RECEIPT, receipt)
+    verify_j36_feed(args)
+
+
 def prepare_j36_host(args):
     run([sys.executable, REPO / "device/j36-ultra/generate-localized-font.py"], cwd=REPO)
     environment = dict(os.environ, LK_HEADLESS="0", LK_DISPLAY_TEST="0",
                        LK_STOCK_RECOVERY="0", LK_PANEL="jd9365", CARGO_BUILD_JOBS=str(args.jobs))
     run(["bash", REPO / "MVII/lk/build.sh", args.stage / "release-lk"], env=environment, cwd=REPO)
+    prepare_j36_feed(args)
     return sha256(args.stage / "release-lk/mixos-lk.img")
 
 
@@ -412,8 +501,15 @@ def j36_package(args, artifacts, destination):
     # The legacy worker hashes its kernel and image products, but debug-hello
     # is built separately. The common pipeline hashes that file in the export.
     verify_j36_artifacts(artifacts)
+    payload, feed_receipt = verify_j36_feed(args)
     run([sys.executable, REPO / "device/j36-ultra/build-update.py", destination, artifacts,
-         args.stage / "release-lk/mixos-lk.img", REPO / "tools/boot/MVIIFlash.bin"], cwd=REPO)
+         args.stage / "release-lk/mixos-lk.img", payload], cwd=REPO)
+    # On macOS the worker build can run for a long time. Reject changed source
+    # or stage imports before publication, and bind the copied bytes as well.
+    if (verify_j36_feed(args)[1] != feed_receipt
+            or sha256(j36_artifact_file(destination, "MVIIFlash.bin")) != feed_receipt["payload"]["sha256"]):
+        raise ValueError("packaged J36 feed loader differs from the current source build")
+    kernel_source._atomic_json(destination / J36_FEED_RECEIPT, feed_receipt)
     for name in (*J36_KERNEL_FILES, "boot-layout.json", "initramfs-j36-ultra.cpio.compressed"):
         shutil.copy2(artifacts / name, destination / name)
     tools = destination / "tools"

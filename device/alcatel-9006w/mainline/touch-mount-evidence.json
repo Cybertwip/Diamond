@@ -1,0 +1,54 @@
+{
+  "schema": "diamond.alcatel9006w.touch-mount-evidence.v1",
+  "scope": "Read-only recovery of the GT967 controller-to-native-panel mapping from the supplied stock kernel. No stock kernel, firmware payload or extracted binary is included.",
+  "captured_inputs": {
+    "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+    "decompressed_kernel_sha256": "6e6d2ff5f34b3c281afe3281e22c69f2fb251db9ee09f71be7bcb73a1d09e899",
+    "kernel_release": "3.10.49-gae251e7",
+    "text_virtual_base": "0xc0008000",
+    "model_specific_source_path_in_binary": "drivers/input/touchscreen/pixi2_7_tmo/gt9xx/gt9xx.c",
+    "model_specific_driver_present_in_public_reference_source": false
+  },
+  "symbol_recovery": {
+    "method": "ARM32 kallsyms decoded with addresses, name records and token dictionary; see matching panel-power-evidence.json for dictionary offsets.",
+    "goodix_ts_work_func": "0xc05945c0",
+    "gtp_init_panel": "0xc0594188",
+    "goodix_ts_probe": "0xc0594d04",
+    "input_event": "0xc0583158",
+    "input_set_abs_params": "0xc0581a88"
+  },
+  "embedded_controller_config": {
+    "literal_pointer_address": "0xc0594568",
+    "virtual_address": "0xc0a5e38e",
+    "length": 228,
+    "sha256": "601cb1c88a7ed24271f5e234888063e0534ddf5a82af30d931ab2721e7d904d5",
+    "raw_width_le16_offset": 1,
+    "raw_height_le16_offset": 3,
+    "raw_controller_dimensions": [1024, 600],
+    "stock_panel_and_display_dt_dimensions": [600, 1024]
+  },
+  "stock_contact_mapping": {
+    "packet": "8-byte Goodix contact: raw X at bytes1/2, raw Y at bytes3/4, little endian",
+    "x_report": "ABS_MT_POSITION_X = controller Y",
+    "y_report": "ABS_MT_POSITION_Y = 1024 - controller X",
+    "raw_x_decode_addresses": ["0xc0594818", "0xc059482c", "0xc059483c"],
+    "raw_y_decode_addresses": ["0xc0594810", "0xc0594814", "0xc059481c", "0xc0594824"],
+    "invert_x_instruction": {"address": "0xc059484c", "word": "0xe26bbb01", "meaning": "rsb fp, fp, #1024"},
+    "report_native_x_call": "0xc0594874",
+    "report_native_y_call": "0xc0594888",
+    "swap_maxima_before_registering_axes": ["0xc0595864", "0xc0595868", "0xc0595870", "0xc0595878"]
+  },
+  "mainline_translation": {
+    "touchscreen-size-x": 1024,
+    "touchscreen-size-y": 600,
+    "touchscreen-inverted-x": true,
+    "touchscreen-swapped-x-y": true,
+    "touchscreen-inverted-y": false,
+    "ordering": "Linux touchscreen_apply_prop_to_x_y applies inversion before swapping axes; touchscreen_parse_properties swaps the advertised ABS ranges too.",
+    "native_evdev_ranges": {"x": [0, 599], "y": [0, 1023]},
+    "endpoint_convention": "Stock registers inclusive maxima600/1024 and subtracts1024. Upstream Goodix and touchscreen-size properties use coordinate count minus one, so the translated pixel ranges are599/1023 and subtraction is1023. The one-pixel endpoint convention is intentional; the same orientation is preserved.",
+    "userspace": "Apply measured residual calibration to native evdev, then apply landscape rotation exactly once. Old v1/v2 calibration is invalid after changing the kernel input basis and must be measured again."
+  },
+  "why_previous_mapping_failed": "Previous mainline DT forced raw controller coordinates into X0..599/Y0..1023 without the stock swap/inversion. Raw X can span1024, so normalization clipped part of that axis. A physical horizontal swipe in R90 consequently moved the logical vertical axis, and an affine calibration could not recover samples already clipped.",
+  "verification": {"stock_binary_verified": true, "source_and_event_regressions": true, "hardware_touch_tested": false}
+}

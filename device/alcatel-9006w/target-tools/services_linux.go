@@ -152,6 +152,69 @@ func isSocket(path string) bool {
 	return err == nil && i.Mode()&os.ModeSocket != 0
 }
 
+func dbusNameOwned(data []byte) bool {
+	if len(data) > 4096 {
+		return false
+	}
+	answers := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "boolean true" {
+			answers++
+		}
+		if strings.TrimSpace(line) == "boolean false" {
+			return false
+		}
+	}
+	return answers == 1
+}
+
+func (m *serviceManager) busNameOwned(name string) bool {
+	// Query the bus itself; never trigger activation of the service being
+	// checked through the deliberately non-setuid dbus launch helper.
+	out, err := m.run(2*time.Second, "/sbin/mixos-app", "service", "dbus-send", "--system", "--type=method_call", "--print-reply",
+		"--dest=org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", "string:"+name)
+	return err == nil && dbusNameOwned(out)
+}
+
+func (m *serviceManager) startPolicyKit() {
+	directory := "/run/diamond-services/var/lib/polkit-1"
+	if info, err := os.Lstat(directory); err == nil && !info.IsDir() {
+		m.state("polkitd", "private authority state is not a directory")
+		return
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		m.state("polkitd", err.Error())
+		return
+	}
+	if err := os.Chmod(directory, 0700); err != nil {
+		m.state("polkitd", err.Error())
+		return
+	}
+	if err := os.Chown(directory, 103, 103); err != nil {
+		m.state("polkitd", err.Error())
+		return
+	}
+	polkit, err := m.start("polkitd")
+	if err != nil {
+		return
+	}
+	if err := m.ready(polkit, func() bool { return m.busNameOwned("org.freedesktop.PolicyKit1") }, 12*time.Second); err != nil {
+		m.state("polkitd", err.Error())
+	}
+}
+
+func (m *serviceManager) startObserved(name string, args ...string) {
+	p, err := m.start(name, args...)
+	if err != nil {
+		return
+	}
+	// A living background child is a running process, not proof of time sync,
+	// entropy quality or audio hardware availability. Those have own status.
+	if err := m.ready(p, func() bool { return true }, time.Second); err != nil {
+		m.state(name, err.Error())
+	}
+}
+
 func (m *serviceManager) startup() {
 	// Directory ownership is established by mixos-storage before app sessions.
 	if out, err := m.run(40*time.Second, "/bin/sh", "/sbin/mixos-storage", "start"); err != nil {
@@ -175,10 +238,10 @@ func (m *serviceManager) startup() {
 	// Report ALSA/DSP readiness throughout modem startup. The watcher only
 	// changes mixer settings after the exact board card has registered; media
 	// audio must not depend on ModemManager successfully starting voice services.
-	_, _ = m.start("diamond-audio", "watch")
+	m.startObserved("diamond-audio", "watch")
 	// MSM8916 PRNG is not a credited TRNG in this kernel. A real timing-entropy
 	// daemon seeds the kernel; do not fabricate entropy or bypass getrandom.
-	_, _ = m.start("jitterentropy-rngd", "-v")
+	m.startObserved("jitterentropy-rngd", "-v")
 	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/mixos-firmware", "start")
 	_ = os.WriteFile("/run/diagnostics/firmware.log", out, 0600)
 	if radioErr != nil {
@@ -201,11 +264,16 @@ func (m *serviceManager) startup() {
 		m.state("dbus-daemon", err.Error())
 		return
 	}
-	_, _ = m.start("diamond-services")
+	m.startPolicyKit()
+	if broker, err := m.start("diamond-services"); err == nil {
+		if err := m.ready(broker, func() bool { return m.busNameOwned("org.diamond.Services1") }, 10*time.Second); err != nil {
+			m.state("diamond-services", err.Error())
+		}
+	}
 	chrony := "pool 2.debian.pool.ntp.org iburst\nmakestep 1.0 3\nrtcsync\n" +
 		"driftfile /run/mixos-data/system/chrony.drift\nlogdir /run/diagnostics\n"
 	if err := os.WriteFile(serviceRoot+"/chrony.conf", []byte(chrony), 0600); err == nil {
-		_, _ = m.start("chronyd", "-d", "-u", "root", "-f", serviceRoot+"/chrony.conf")
+		m.startObserved("chronyd", "-d", "-u", "root", "-f", serviceRoot+"/chrony.conf")
 	}
 	m.startWifi()
 	m.startModem()
@@ -228,6 +296,10 @@ func (m *serviceManager) startWifi() {
 	iface := waitWifiInterface(m.ctx, wifiInterface, 20*time.Second)
 	if iface == "" {
 		m.state("wifi", "No unique wireless interface. Inspect WCNSS firmware/calibration logs.")
+		return
+	}
+	if err := m.prepareWifiAddress(iface); err != nil {
+		m.state("wifi", err.Error())
 		return
 	}
 	config := "ctrl_interface=DIR=/run/wpa_supplicant\nupdate_config=0\n"
@@ -400,6 +472,15 @@ func (m *serviceManager) startModem() {
 		m.state("modem", "OEM modem firmware missing")
 		return
 	}
+	if err := validateRmtfsMemory("/sys/class/rmtfs/qcom_rmtfs_mem1"); err != nil {
+		m.state("modem", "RMTFS shared memory is incompatible; modem stays stopped: "+err.Error())
+		return
+	}
+	processor, err := modemRemoteproc("/sys/class/remoteproc")
+	if err != nil {
+		m.state("modem", err.Error())
+		return
+	}
 	if err := m.prepareNV(); err != nil {
 		m.state("modem", "NV preparation failed: "+err.Error())
 		return
@@ -434,10 +515,32 @@ func (m *serviceManager) startModem() {
 		m.state("modem", err.Error())
 		return
 	}
-	if _, err = m.start("ModemManager"); err != nil {
+	go m.monitorModem(processor)
+	if !m.busNameOwned("org.freedesktop.PolicyKit1") {
+		m.state("modem", "Remote processor started; ModemManager cannot start until PolicyKit is ready")
 		return
 	}
-	m.state("modem", "Remote processor running; ModemManager is probing actual voice/SMS capabilities")
+	if err := m.startModemUdev(); err != nil {
+		m.state("modem", "Modem control discovery unavailable: "+err.Error())
+		return
+	}
+	// The board uses mdev. Udev supplies only measured modem-port properties;
+	// explicit events below keep unrelated serial/USB devices out of probing.
+	modem, err := m.start("ModemManager", "--no-auto-scan")
+	if err != nil {
+		return
+	}
+	if err := m.ready(modem, func() bool { return m.busNameOwned("org.freedesktop.ModemManager1") }, 15*time.Second); err != nil {
+		m.state("modem", "ModemManager unavailable: "+err.Error())
+		return
+	}
+	state, _ := os.ReadFile(filepath.Join(processor, "state"))
+	if strings.TrimSpace(string(state)) != "running" {
+		m.state("modem", "Modem processor is not running; inspect modem-health.json and rmtfs.log")
+		return
+	}
+	m.state("modem", "ModemManager is running; registration and signal are measured separately")
+	go m.monitorModemPorts(processor, modem)
 }
 
 func qrtrServiceListed(data []byte, service uint64) bool {

@@ -1108,7 +1108,7 @@ func (c *mtkSerialClient) setPreloaderBROMDownloadFlag() error {
 }
 
 func (c *mtkSerialClient) clearPreloaderBROMDownloadFlag() error {
-	fmt.Println("Clearing MT6592 USB-download flag before preloader RAM boot.")
+	fmt.Println("Clearing MT6592 USB-download flag before normal boot.")
 	current, err := c.read32(mtkMT6592ResetControl, 1)
 	if err != nil {
 		return fmt.Errorf("read MT6592 reset-control: %w", err)

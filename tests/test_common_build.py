@@ -359,6 +359,10 @@ class CommonBuildTests(unittest.TestCase):
         destination.mkdir()
         report = self.report(args)
         commands = []
+        payload = args.stage / "release-feed/MVIIFlash.bin"
+        payload.parent.mkdir()
+        payload.write_bytes(b"source-built feed loader")
+        feed_receipt = {"payload": {"sha256": build.sha256(payload)}}
 
         def command_run(command, **options):
             command = list(map(str, command))
@@ -381,7 +385,9 @@ class CommonBuildTests(unittest.TestCase):
             else:
                 self.assertTrue(command[1].endswith("device/j36-ultra/build-update.py"))
                 self.assertEqual(command[2], str(destination))
+                self.assertEqual(command[-1], str(payload))
                 (destination / "boot.img").write_bytes(b"signed boot package")
+                (destination / "MVIIFlash.bin").write_bytes(payload.read_bytes())
 
         for name in ("mixos-debug.py", "mixos-media.py"):
             (self.repo / "tools").mkdir(exist_ok=True)
@@ -390,7 +396,9 @@ class CommonBuildTests(unittest.TestCase):
         examples.mkdir(parents=True)
         for name in ("message.txt", "expected-result.txt"):
             (examples / name).write_text(name)
-        with patch.object(build.kernel_source, "prepare", return_value=report), patch.object(build, "run", side_effect=command_run):
+        with patch.object(build.kernel_source, "prepare", return_value=report), \
+             patch.object(build, "verify_j36_feed", return_value=(payload, feed_receipt)), \
+             patch.object(build, "run", side_effect=command_run):
             build.linux_build(args, destination, loader_id="loader-sha")
         self.assertEqual(len(commands), 2)
         self.assertTrue((destination / "tools/mixos-debug").is_file())

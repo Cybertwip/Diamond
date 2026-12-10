@@ -65,6 +65,7 @@ done
 # Start the prepared-frame spinner before app verification and storage setup.
 # It writes no pixels until fb0 is mapped and a complete frame is ready. The
 # dashboard publishes readiness under the same lock after its first commit.
+printf '%s\n' not-started >/run/mixos-splash-release
 case "$mixos_ui" in
     off|0|disabled) ;;
     *)
@@ -74,8 +75,17 @@ case "$mixos_ui" in
                 180|270) mixos_splash_rotation=270 ;;
                 *) mixos_splash_rotation=90 ;;
             esac
-            /opt/mixos/bin/dashboard --boot-splash --rotation "$mixos_splash_rotation" \
-                </dev/null >>/run/diagnostics/boot-splash.log 2>&1 &
+            # Establish the marker before the child can race dashboard startup.
+            # Only the animator can confirm that its GPU restored the saved fb0.
+            printf '%s\n' pending >/run/mixos-splash-release
+            (
+                /opt/mixos/bin/dashboard --boot-splash --rotation "$mixos_splash_rotation" \
+                    </dev/null >>/run/diagnostics/boot-splash.log 2>&1
+                case "$(cat /run/mixos-splash-release 2>/dev/null)" in
+                    confirmed|unconfirmed) ;;
+                    *) printf '%s\n' unconfirmed >/run/mixos-splash-release ;;
+                esac
+            ) &
             echo "Diamond boot animator started (PID $!)."
         fi
         ;;
@@ -173,6 +183,18 @@ fi
 # supervisor owns its children, reports actual firmware/service failures and
 # never formats userdata or writes directly to OEM radio partitions.
 printf '%s\n' 'preparing-storage-and-services' >/run/diagnostics/boot-phase
+if [ -x /sbin/mixos-gpu-firmware ]; then
+    /bin/sh /sbin/mixos-gpu-firmware >>/run/diagnostics/gpu-firmware.log 2>&1 ||
+        echo 'GPU firmware unavailable; graphics keep their explicit CPU fallback. See gpu-firmware.log.'
+    if [ -f /run/mixos-gpu-firmware-ready ]; then
+        mixos_splash_wait=0
+        while [ ! -f /run/mixos-splash-ready ] && [ "$mixos_splash_wait" -lt 40 ]; do
+            /bin/busybox usleep 50000
+            mixos_splash_wait=$((mixos_splash_wait + 1))
+        done
+        if [ -f /run/mixos-splash-ready ]; then /bin/busybox usleep 250000; fi
+    fi
+fi
 if [ -f /etc/mixos-application-runtime ] && [ -x /sbin/mixos-app ] &&
    [ -x /opt/mixos/runtime/usr/bin/python3 ]; then
     if /bin/sh /sbin/mixos-storage start >>/run/diagnostics/storage.log 2>&1; then

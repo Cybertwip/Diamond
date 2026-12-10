@@ -102,16 +102,21 @@ type boardServices struct {
 	connectMTK func(context.Context, config, mtkFeedPayloadImage, boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error)
 	listQDL    func(context.Context) ([]qdl.DeviceInfo, error)
 	writeQDL   func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error
+	rebootMTK  func(context.Context, boardMTKDevice, io.Writer) error
+	rebootQDL  func(context.Context, string, qdl.DeviceInfo, io.Writer) error
 }
 
 func defaultBoardServices() boardServices {
 	return boardServices{listMTK: listBoardMTKDevices, writeMTK: feedPayloadMTKSerial,
-		connectMTK: connectBoardMTKSession, listQDL: qdl.ListDevices, writeQDL: executeBoardQualcomm}
+		connectMTK: connectBoardMTKSession, listQDL: qdl.ListDevices, writeQDL: executeBoardQualcomm,
+		rebootMTK: executeBoardRebootMTK, rebootQDL: executeBoardRebootQualcomm}
 }
 
 func printBoardHelp(out io.Writer) {
 	fmt.Fprintln(out, `Diamond flash
 Usage:
+  flash j36-ultra --reboot [--device ID] [--dry-run]
+  flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
   flash j36-ultra diamond [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash j36-ultra apps|splash [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
@@ -124,6 +129,11 @@ connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
 default. Use --reboot on the last image to request normal boot after successful
 readback verification; otherwise power the device on manually after all writes.
 --dry-run never opens USB; list returns immediately. A failed write is not retried.
+With no image action, --reboot requests normal reboot only, without image or
+partition writes. No firmware package or FLASH confirmation is needed. Release
+boot-mode buttons first. Alcatel uses EDL and its bundled signed programmer;
+J36 uses a permitted MT6592 BROM/preloader session or the reboot-capable resident
+MVIIFlash loader. Older resident loaders are refused without a BROM reset.
 Both board profiles currently use ARM32 packages.
 Alcatel diagnostic uses the separate alcatel-pixi7-diagnostic package, writes
 only the BOOT image prefix and preserves its final 2 MiB of persistent logs.
@@ -205,15 +215,24 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			o.board = canonicalBoard(positional[1])
 		}
 	} else {
-		if len(positional) != 2 {
+		if len(positional) == 1 && o.reboot {
+			o.board, o.action = canonicalBoard(positional[0]), "reboot"
+			if o.packageDir != "" {
+				return o, errors.New("reboot-only does not use --package; omit it")
+			}
+		} else if len(positional) != 2 {
 			return o, errors.New("usage: flash <board> diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; diagnostic is Alcatel-only")
+		} else {
+			o.board, o.action = canonicalBoard(positional[0]), positional[1]
+			if o.action == "reboot" {
+				return o, errors.New("usage: flash <board> --reboot (no image action)")
+			}
 		}
-		o.board, o.action = canonicalBoard(positional[0]), positional[1]
 	}
 	if o.board != "j36-ultra" && o.board != "alcatel-pixi7" && !(o.action == "list" && o.board == "") {
 		return o, fmt.Errorf("unsupported board %q; use j36-ultra or alcatel-pixi7", o.board)
 	}
-	if o.action != "list" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
+	if o.action != "list" && o.action != "reboot" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
 		return o, fmt.Errorf("unsupported action %q; use diamond, apps, splash or Alcatel diagnostic", o.action)
 	}
 	if runtime.GOOS == "darwin" && o.board == "j36-ultra" && o.device != "auto" {
@@ -240,7 +259,7 @@ func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
 		return listBoardDevices(ctx, o.board, out, defaultBoardServices())
 	}
 	root, err := findBoardRoot()
-	if err != nil && o.packageDir == "" {
+	if err != nil && o.packageDir == "" && !(o.action == "reboot" && (o.board == "j36-ultra" || o.dryRun)) {
 		return err
 	}
 	return executeBoardCommand(ctx, root, o, in, out, defaultBoardServices())
@@ -303,6 +322,9 @@ func listBoardDevices(ctx context.Context, board string, out io.Writer, svc boar
 }
 
 func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io.Reader, out io.Writer, svc boardServices) error {
+	if o.action == "reboot" {
+		return executeBoardReboot(ctx, root, o, out, svc)
+	}
 	plan, err := prepareBoardFlash(root, o)
 	if err != nil {
 		return err

@@ -36,6 +36,7 @@
 #define SESSION "/run/mixos-app/session"
 #define APP_UID 65534
 #define NATIVE_UID 1000
+#define POLKIT_UID 103
 #define XVFB_LOG "/run/diagnostics/xvfb.log"
 #define INPUT_LOG "/run/diagnostics/app-input.log"
 #define BUS_LOG "/run/diagnostics/app-session-bus.log"
@@ -210,6 +211,8 @@ static bool native_app(void) { return !strcmp(app_id, "phone") || !strcmp(app_id
 static const char *service_binary(const char *name) {
     static const char *const services[][2] = {
         {"dbus-daemon", "/usr/bin/dbus-daemon"}, {"dbus-uuidgen", "/usr/bin/dbus-uuidgen"},
+        {"dbus-send", "/usr/bin/dbus-send"}, {"polkitd", "/usr/lib/polkit-1/polkitd"},
+        {"systemd-udevd", "/usr/lib/systemd/systemd-udevd"}, {"udevadm", "/usr/bin/udevadm"},
         {"ModemManager", "/usr/sbin/ModemManager"}, {"mmcli", "/usr/bin/mmcli"},
         {"wpa_supplicant", "/usr/sbin/wpa_supplicant"}, {"wpa_cli", "/usr/sbin/wpa_cli"},
         {"iw", "/usr/sbin/iw"}, {"ip", "/usr/sbin/ip"},
@@ -666,10 +669,28 @@ cleanup:
     if (waitpid(-1, &ignored, WNOHANG) == 0) kill(-outer_pid, SIGKILL);
     close(lock); return status;
 }
+static int modem_udev_rules(void) {
+    // Only the packaged modem classification rules run here. In
+    // particular, global network-name/link rules must not rename wlan0.
+    static const char *const rule_dirs[] = {
+        RUNTIME "/usr/lib/udev/rules.d", RUNTIME "/etc/udev/rules.d",
+        RUNTIME "/usr/local/lib/udev/rules.d", RUNTIME "/run/udev/rules.d"
+    };
+    for (unsigned i = 0; i < sizeof rule_dirs / sizeof rule_dirs[0]; i++) {
+        if (access(rule_dirs[i], F_OK) == 0 && bind_mount("/run/diamond-services/udev-rules", rule_dirs[i], true)) {
+            return -1;
+        }
+    }
+    return 0;
+}
 static int service(int argc, char **argv) {
     const char *binary = service_binary(argv[0]);
     if (!binary) { fprintf(stderr, "mixos-app: unknown service\n"); return 2; }
-    if (shared_runtime(true) || chroot(RUNTIME) || chdir("/")) { perror("Prepare service runtime"); return 1; }
+    if (shared_runtime(true)) { perror("Prepare service runtime"); return 1; }
+    if (!strcmp(argv[0], "systemd-udevd") && modem_udev_rules()) {
+        perror("Prepare modem-only udev rules"); return 1;
+    }
+    if (chroot(RUNTIME) || chdir("/")) { perror("Enter service runtime"); return 1; }
     environment(0); unsetenv("DISPLAY"); unsetenv("DBUS_SESSION_BUS_ADDRESS");
     if (!strcmp(argv[0], "diamond-services")) {
         if (argc != 1) { fprintf(stderr, "mixos-app: diamond-services accepts no additional arguments\n"); return 2; }
@@ -679,6 +700,28 @@ static int service(int argc, char **argv) {
         if (argc != 2 || !audio_action(argv[1])) return 2;
         char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/audio.py", argv[1], NULL};
         execv(command[0], command);
+    } else if (!strcmp(argv[0], "systemd-udevd")) {
+        if (argc != 1) return 2;
+        setenv("SYSTEMD_LOG_TARGET", "console", 1);
+        setenv("SYSTEMD_LOG_LEVEL", "notice", 1);
+        char *command[] = {(char *)binary, "--resolve-names=never", "--children-max=4", NULL};
+        execv(binary, command);
+    } else if (!strcmp(argv[0], "polkitd")) {
+        if (argc != 1) return 2;
+        // Start the authority explicitly. D-Bus activation via its stripped
+        // setuid helper cannot work in this image; authentication stays on.
+        setenv("HOME", "/var/lib/polkit-1", 1);
+        setenv("USER", "polkitd", 1); setenv("LOGNAME", "polkitd", 1);
+        unsetenv("XDG_RUNTIME_DIR"); unsetenv("XDG_CACHE_HOME");
+        unsetenv("XDG_CONFIG_HOME"); unsetenv("XDG_DATA_HOME");
+        if (setgroups(0, NULL) || setresgid(POLKIT_UID, POLKIT_UID, POLKIT_UID) ||
+            setresuid(POLKIT_UID, POLKIT_UID, POLKIT_UID) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) {
+            perror("polkitd identity"); return 1;
+        }
+        // --no-debug also discards fatal startup diagnostics in polkit126.
+        // Keep stderr under the supervisor's existing bounded log instead.
+        char *command[] = {(char *)binary, "--log-level=notice", NULL};
+        execv(binary, command);
     } else {
         argv[0] = (char *)binary; execv(binary, argv);
     }
@@ -691,8 +734,10 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "Usage: mixos-app launch APP [FILE] --width W --height H | service NAME [ARGS]\n"); return 2; }
     if (!strcmp(argv[1], "service")) {
         if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
+            (!strcmp(argv[2], "polkitd") && argc != 3) ||
+            (!strcmp(argv[2], "systemd-udevd") && argc != 3) ||
             (!strcmp(argv[2], "diamond-audio") && (argc != 4 || !audio_action(argv[3])))) return 2;
-        if (plan) { printf("service=%s binary=%s uid=0\n", argv[2], service_binary(argv[2])); return 0; }
+        if (plan) { printf("service=%s binary=%s uid=%u\n", argv[2], service_binary(argv[2]), !strcmp(argv[2], "polkitd") ? POLKIT_UID : 0); return 0; }
         if (geteuid() != 0) { fprintf(stderr, "mixos-app: service commands require root\n"); return 1; }
         return service(argc - 2, argv + 2);
     }

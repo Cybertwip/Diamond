@@ -5,7 +5,7 @@
 
 use super::fbdev::Rotation;
 use super::calibration::Calibration;
-use std::{fs::{self, File, OpenOptions}, io::{self, Read},
+use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::{fd::AsRawFd, raw::{c_int, c_long, c_ulong}, unix::fs::OpenOptionsExt},
     path::PathBuf, time::{Duration, Instant}};
 
@@ -24,6 +24,37 @@ const ABS_MT_SLOT: u16 = 47;
 const ABS_MT_POSITION_X: u16 = 53;
 const ABS_MT_POSITION_Y: u16 = 54;
 const ABS_MT_TRACKING_ID: u16 = 57;
+const TRACE_PATH:&str="/run/diagnostics/touch-input.log";
+const TRACE_REQUEST:&str="/run/diagnostics/touch-trace";
+const TRACE_LIMIT:usize=64*1024;
+const TRACE_RECORDS:usize=96;
+
+// Write only metadata and completed/cancelled gesture summaries, never every
+// motion packet. The budget is shared by all devices and cannot grow the log
+// without bound. An explicit empty touch-trace file starts another capture.
+struct TraceLog { file:Option<File>, bytes:usize, remaining:usize }
+impl TraceLog {
+    fn new()->Self {
+        let file=match fs::create_dir_all("/run/diagnostics").and_then(|_|File::create(TRACE_PATH)) {
+            Ok(file)=>Some(file),Err(error)=>{eprintln!("Diamond: touch mapping log unavailable: {error}");None},
+        };
+        let mut value=Self{file,bytes:0,remaining:TRACE_RECORDS};
+        value.record("Diamond touch mapping v3; expected kernel contract: stock GT967 mounting before evdev. Calibration raw is normalized evdev; native is the calibrated portrait panel; logical is the displayed landscape. Reported ranges and gesture endpoints below are observed at runtime.\n".to_owned());
+        value.record(format!("kernel={} capture_limit_bytes={TRACE_LIMIT} capture_limit_records={TRACE_RECORDS}\n",
+            fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim()));
+        value
+    }
+    fn active(&self)->bool {self.file.is_some()&&self.remaining>0&&self.bytes<TRACE_LIMIT}
+    fn record(&mut self,line:String) {
+        if !self.active(){return;}
+        if self.bytes.saturating_add(line.len())>TRACE_LIMIT {self.remaining=0;return;}
+        if self.file.as_mut().unwrap().write_all(line.as_bytes()).is_err(){self.file=None;return;}
+        self.bytes+=line.len();self.remaining-=1;
+    }
+}
+
+#[derive(Clone,Copy,Debug)]
+struct TraceGesture { start:(i32,i32), last:(i32,i32), frames:u32, clipped_frames:u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Axis { pub minimum: i32, pub maximum: i32 }
@@ -91,6 +122,9 @@ pub struct Decoder {
     contacts: Vec<ContactPoint>,
     contacts_suppressed: bool,
     contact_frames: Vec<Vec<ContactPoint>>,
+    trace_enabled:bool,
+    trace_gesture:Option<TraceGesture>,
+    trace_lines:Vec<String>,
 }
 
 impl Decoder {
@@ -105,10 +139,12 @@ impl Decoder {
             slot: 0, current: Contact::default(), frame: Vec::new(), pointer: None, pointer_id: None,
             button: false, button_seen: false, button_supported: protocol == Protocol::Single,
             dropping: false, suppress: false, needs_resync: false,
-            contacts: Vec::new(), contacts_suppressed: false, contact_frames:Vec::new() })
+            contacts: Vec::new(), contacts_suppressed: false, contact_frames:Vec::new(),
+            trace_enabled:false,trace_gesture:None,trace_lines:Vec::new() })
     }
 
     fn set_rotation(&mut self, rotation: Rotation) {
+        self.finish_trace("mapping-change");
         let held=self.suppress || self.contacts_suppressed || self.dropping || self.needs_resync
             || self.pointer.is_some() || match self.protocol {
                 Protocol::Slots(_)=>self.slots.iter().any(|contact|contact.active),
@@ -129,10 +165,12 @@ impl Decoder {
 
     fn set_capture(&mut self,capture:bool) {
         if self.capture==capture{return;}
+        self.finish_trace("capture-change");
         self.capture=capture;self.set_rotation(self.rotation);
     }
 
     fn set_calibration(&mut self, calibration:Calibration) {
+        self.finish_trace("calibration-change");
         self.calibration=calibration;
         // Changing the transform cannot turn an already-held finger into a
         // tap on the newly mapped control. Multitouch overlays reset too.
@@ -152,6 +190,51 @@ impl Decoder {
         (x as i32,y as i32)
     }
 
+    fn trace_metadata(&self)->String {
+        format!("protocol={:?} evdev_x={}..{} evdev_y={}..{} native={}x{} rotation={} dispatch={} calibration={}\n",
+            self.protocol,self.x.minimum,self.x.maximum,self.y.minimum,self.y.maximum,self.width,self.height,
+            self.rotation.degrees(),if self.capture{"calibration-raw"}else{"logical"},self.calibration.encode())
+    }
+
+    fn trace_point(&self,raw:(i32,i32))->String {
+        let normalized=(self.x.normalized(raw.0),self.y.normalized(raw.1));
+        let native=self.calibration.apply(normalized.0,normalized.1);
+        let native=((native.0*(self.width-1) as f64).round() as usize,
+            (native.1*(self.height-1) as f64).round() as usize);
+        let logical=self.rotation.from_physical(native.0,native.1,self.width,self.height);
+        format!("evdev=({},{}),normalized=({:.5},{:.5}),native=({},{}),logical=({},{})",
+            raw.0,raw.1,normalized.0,normalized.1,native.0,native.1,logical.0,logical.1)
+    }
+
+    fn finish_trace(&mut self,reason:&str) {
+        if let Some(gesture)=self.trace_gesture.take() {
+            // A single read contains at most 64 evdev records, but retain an
+            // independent cap even if the batch size changes later.
+            if self.trace_enabled&&self.trace_lines.len()<16 {
+                self.trace_lines.push(format!("gesture {reason} frames={} out_of_range_frames={} start=[{}] end=[{}]\n",
+                    gesture.frames,gesture.clipped_frames,self.trace_point(gesture.start),self.trace_point(gesture.last)));
+            }
+        }
+    }
+
+    fn trace_frame(&mut self,raw:Option<(i32,i32)>,event:Option<Touch>)->Option<Touch> {
+        if !self.trace_enabled {self.trace_gesture=None;return event;}
+        if let Some(raw)=raw {
+            let clipped=u32::from(raw.0<self.x.minimum||raw.0>self.x.maximum||raw.1<self.y.minimum||raw.1>self.y.maximum);
+            if matches!(event,Some(Touch::Down(..))) {
+                self.trace_gesture=Some(TraceGesture{start:raw,last:raw,frames:1,clipped_frames:clipped});
+            }else if let Some(gesture)=&mut self.trace_gesture {
+                gesture.last=raw;gesture.frames=gesture.frames.saturating_add(1);
+                gesture.clipped_frames=gesture.clipped_frames.saturating_add(clipped);
+            }
+        }
+        match event {
+            Some(Touch::Up(..))=>self.finish_trace("release"),
+            Some(Touch::Cancel)=>self.finish_trace("cancel"),_=>{},
+        }
+        event
+    }
+
     fn finish_frame(&mut self) -> Option<Touch> {
         let contacts: Vec<Contact> = match self.protocol {
             Protocol::Slots(_) => self.slots.iter().copied().filter(|c| c.active).collect(),
@@ -165,6 +248,7 @@ impl Decoder {
             }
             Protocol::Single => if self.button { vec![self.current] } else { Vec::new() },
         };
+        let raw=contacts.first().and_then(|contact|Some((contact.x?,contact.y?)));
         // Menus keep their single-finger cancellation semantics. The explicit
         // gamepad overlay can separately consume the complete, synchronized
         // slot frame for independent stick/button fingers. Dropped frames and
@@ -184,32 +268,36 @@ impl Decoder {
         if contacts.len() > 1 {
             self.suppress = true;
             self.pointer_id = None;
-            return self.pointer.take().map(|_| Touch::Cancel);
+            let event=self.pointer.take().map(|_| Touch::Cancel);
+            return self.trace_frame(raw,event);
         }
         if self.suppress {
             if contacts.is_empty() { self.suppress = false; }
             self.pointer_id = None;
-            return self.pointer.take().map(|_| Touch::Cancel);
+            let event=self.pointer.take().map(|_| Touch::Cancel);
+            return self.trace_frame(raw,event);
         }
         let identity = contacts.first().map(|contact| contact.id);
         if self.pointer.is_some() && identity.is_some() && self.pointer_id != identity {
             self.pointer = None;
             self.pointer_id = None;
             self.suppress = true;
-            return Some(Touch::Cancel);
+            return self.trace_frame(raw,Some(Touch::Cancel));
         }
         let point = contacts.first().and_then(|contact| Some((contact.x?, contact.y?)))
             .map(|(x,y)| self.point(x,y));
-        match (self.pointer, point) {
+        let event=match (self.pointer, point) {
             (None, Some((x,y))) => { self.pointer = point; self.pointer_id = identity; Some(Touch::Down(x,y)) }
             (Some(old), Some((x,y))) if old != (x,y) => { self.pointer = point; Some(Touch::Move(x,y)) }
             (Some((x,y)), None) => { self.pointer = None; self.pointer_id = None; Some(Touch::Up(x,y)) }
             _ => None,
-        }
+        };
+        self.trace_frame(raw,event)
     }
 
     fn feed(&mut self, event: RawEvent) -> Option<Touch> {
         if event.kind == EV_SYN && event.code == SYN_DROPPED {
+            self.finish_trace("syn-dropped");
             self.dropping = true;
             self.suppress = true;
             self.current = Contact::default();
@@ -375,13 +463,14 @@ pub struct Input {
     event_buffer:[u8;1536],
     pub description: String,
     contact_frames:Vec<Vec<ContactPoint>>,
+    trace:TraceLog,
 }
 
 impl Input {
     pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
         Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
             calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
-            description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new() }
+            description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new(),trace:TraceLog::new() }
     }
 
     pub fn set_rotation(&mut self,rotation:Rotation) {
@@ -390,8 +479,25 @@ impl Input {
         for device in &mut self.devices {
             if let Some(touch)=&mut device.touch {
                 touch.set_rotation(rotation);
+                for line in touch.trace_lines.drain(..){self.trace.record(line);}
+                self.trace.record(touch.trace_metadata());
                 // Records queued while the previous orientation was visible
                 // cannot activate a target after the new frame is committed.
+                device.resync_pending=true;
+            }
+        }
+    }
+
+    pub fn discard_pending_contacts(&mut self) {
+        self.contact_frames.clear();
+        for device in &mut self.devices {
+            if let Some(touch)=&mut device.touch {
+                touch.finish_trace("display-ownership-transition");
+                // The orientation can stay the same while the visible owner
+                // changes. A finger held across that boundary is not a new
+                // press on the newly revealed dashboard/application.
+                touch.set_rotation(self.rotation);
+                for line in touch.trace_lines.drain(..){self.trace.record(line);}
                 device.resync_pending=true;
             }
         }
@@ -400,7 +506,11 @@ impl Input {
     pub fn set_calibration_capture(&mut self,capture:bool) {
         if self.capture==capture{return;}
         self.capture=capture;self.contact_frames.clear();
-        for device in &mut self.devices {if let Some(touch)=&mut device.touch{touch.set_capture(capture);}}
+        for device in &mut self.devices {if let Some(touch)=&mut device.touch{
+            touch.set_capture(capture);
+            for line in touch.trace_lines.drain(..){self.trace.record(line);}
+            self.trace.record(touch.trace_metadata());
+        }}
     }
 
     pub fn set_calibration(&mut self,calibration:Calibration) {
@@ -408,7 +518,11 @@ impl Input {
         self.calibration=calibration;
         self.contact_frames.clear();
         for device in &mut self.devices {
-            if let Some(touch)=&mut device.touch{touch.set_calibration(calibration);}
+            if let Some(touch)=&mut device.touch{
+                touch.set_calibration(calibration);
+                for line in touch.trace_lines.drain(..){self.trace.record(line);}
+                self.trace.record(touch.trace_metadata());
+            }
         }
     }
 
@@ -420,6 +534,13 @@ impl Input {
 
     fn scan(&mut self) {
         self.next_scan = Instant::now() + Duration::from_secs(2);
+        if fs::remove_file(TRACE_REQUEST).is_ok() {
+            self.trace=TraceLog::new();
+            for device in &mut self.devices {if let Some(touch)=&mut device.touch{
+                touch.trace_gesture=None;touch.trace_lines.clear();
+                self.trace.record(format!("device={} {}",device.path.display(),touch.trace_metadata()));
+            }}
+        }
         let Ok(entries) = fs::read_dir("/dev/input") else { return; };
         let mut paths: Vec<_> = entries.take(128).filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().strip_prefix("event")
@@ -433,7 +554,9 @@ impl Input {
             let is_touch = name.to_ascii_lowercase().contains("goodix");
             let is_keys = is_key_device(&name);
             if !is_touch && !is_keys { continue; }
-            let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) else { continue; };
+            let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
+                Ok(file)=>file,Err(error)=>{self.trace.record(format!("device={} open failed: {error}\n",path.display()));continue;},
+            };
             let touch = if is_touch {
                 let mut bits = [0u8; 16];
                 if unsafe { ioctl(file.as_raw_fd(), 0x8010_4523 as c_ulong, bits.as_mut_ptr()) } < 0 { continue; }
@@ -449,7 +572,9 @@ impl Input {
                 } else if test_bit(&bits, ABS_X as usize) && test_bit(&bits, ABS_Y as usize) {
                     (ABS_X, ABS_Y, Protocol::Single)
                 } else { continue; };
-                let (Ok(x), Ok(y)) = (axis(&file, xcode), axis(&file, ycode)) else { continue; };
+                let (x,y)=match (axis(&file,xcode),axis(&file,ycode)) {
+                    (Ok(x),Ok(y))=>(x,y),(x,y)=>{self.trace.record(format!("device={} axis query failed: x={x:?} y={y:?}\n",path.display()));continue;},
+                };
                 match Decoder::new(protocol, x, y, self.width, self.height, self.rotation) {
                     Ok(mut decoder) => {
                         decoder.calibration=self.calibration;decoder.capture=self.capture;
@@ -464,6 +589,8 @@ impl Input {
                         self.description = format!("{}: {} {:?}; X {}..{}, Y {}..{}", path.display(), name,
                             protocol, x.minimum, x.maximum, y.minimum, y.maximum);
                         eprintln!("Diamond: {}", self.description);
+                        self.trace.record(format!("device={} name={name:?} {}",path.display(),decoder.trace_metadata()));
+                        decoder.trace_enabled=self.trace.active();
                         Some(decoder)
                     }
                     Err(_) => continue,
@@ -477,7 +604,7 @@ impl Input {
         if Instant::now() >= self.next_scan { self.scan(); }
         let mut result = Vec::new();
         self.contact_frames.clear();
-        let contact_frames=&mut self.contact_frames;let capture=self.capture;
+        let contact_frames=&mut self.contact_frames;let capture=self.capture;let trace=&mut self.trace;
         let word_bytes = std::mem::size_of::<c_long>();
         let event_bytes = word_bytes * 2 + 8;
         let bytes=&mut self.event_buffer[..event_bytes*64];
@@ -496,7 +623,9 @@ impl Input {
                             continue;
                         }
                         if let Some(touch) = &mut device.touch {
+                            touch.trace_enabled=trace.active();
                             let (events, resync) = touch.batch(&bytes[..count], word_bytes);
+                            for line in touch.trace_lines.drain(..){trace.record(format!("device={} {line}",device.path.display()));}
                             result.extend(events);
                             contact_frames.append(&mut touch.contact_frames);
                             device.resync_pending = resync;
@@ -536,10 +665,98 @@ impl Input {
 mod tests {
     use super::*;
     #[test]
+    fn display_ownership_change_discards_held_contacts_even_without_rotation() {
+        let mut decoder=Decoder::new(Protocol::Slots(1),Axis{minimum:0,maximum:599},
+            Axis{minimum:0,maximum:1023},600,1024,Rotation::R90).unwrap();
+        event(&mut decoder,EV_ABS,ABS_MT_TRACKING_ID,1);
+        event(&mut decoder,EV_ABS,ABS_MT_POSITION_X,299);
+        event(&mut decoder,EV_ABS,ABS_MT_POSITION_Y,800);
+        assert_eq!(event(&mut decoder,EV_SYN,SYN_REPORT,0),Some(Touch::Down(800,300)));
+        let mut input=Input{devices:vec![Device{file:File::open("/dev/null").unwrap(),path:"test-evdev".into(),
+                touch:Some(decoder),resync_pending:false}],next_scan:Instant::now(),width:600,height:1024,
+            rotation:Rotation::R90,calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
+            description:String::new(),contact_frames:vec![vec![ContactPoint{id:1,x:800,y:300}]],
+            trace:TraceLog{file:None,bytes:0,remaining:0}};
+        input.discard_pending_contacts();
+        assert!(input.contact_frames.is_empty());assert!(input.contacts().is_empty());
+        assert!(input.devices[0].resync_pending,"queued events must drain before a live-state query");
+        let decoder=input.devices[0].touch.as_mut().unwrap();
+        event(decoder,EV_ABS,ABS_MT_POSITION_Y,240);
+        assert!(event(decoder,EV_SYN,SYN_REPORT,0).is_none(),"held finger cannot become a new control press");
+        event(decoder,EV_ABS,ABS_MT_TRACKING_ID,-1);
+        assert!(event(decoder,EV_SYN,SYN_REPORT,0).is_none());
+        event(decoder,EV_ABS,ABS_MT_TRACKING_ID,2);
+        event(decoder,EV_ABS,ABS_MT_POSITION_X,299);event(decoder,EV_ABS,ABS_MT_POSITION_Y,800);
+        assert_eq!(event(decoder,EV_SYN,SYN_REPORT,0),Some(Touch::Down(800,300)),
+            "the first fresh press after release remains usable");
+    }
+    #[test]
+    fn stock_gt967_native_events_repair_the_physical_horizontal_swipe() {
+        use super::super::{Action,App};
+        // Independent controller fixtures verified against the real upstream
+        // touchscreen helper in mainline/test_touch_mount.py and against the
+        // exact stock binary, not produced by Rotation::to_physical.
+        // R90 controller: (223,299)->(503,299)->(783,299).
+        // R270 controller: (800,300)->(520,300)->(240,300).
+        for(rotation,native)in [
+            (Rotation::R90,[(299,800),(299,520),(299,240)]),
+            (Rotation::R270,[(300,223),(300,503),(300,783)]),
+        ] {
+            let events=portrait_trace(rotation,false,&native,4);
+            assert_eq!(events,vec![Event::Touch(Touch::Down(800,300)),
+                Event::Touch(Touch::Move(520,300)),Event::Touch(Touch::Move(240,300)),
+                Event::Touch(Touch::Up(240,300))]);
+            let mut app=App::new(true,rotation);let mut action=None;
+            for event in events {action=app.input(event,1024,600).or(action);}
+            assert_eq!(action,Some(Action::Select(2)),"the 560px horizontal drag crosses two carousel tiles");
+        }
+        // The former DT exposed those controller coordinates unchanged as
+        // X0..599/Y0..1023: this physical swipe became vertical and clipped.
+        let mut old=App::new(true,Rotation::R90);
+        for event in portrait_trace(Rotation::R90,false,&[(223,299),(503,299),(783,299)],4) {
+            assert_eq!(old.input(event,1024,600),None);
+        }
+    }
+
+    #[test]
+    fn mapping_diagnostic_keeps_actual_raw_endpoints_and_detects_clipping() {
+        let mut d=Decoder::new(Protocol::Slots(1),Axis{minimum:0,maximum:599},
+            Axis{minimum:0,maximum:1023},600,1024,Rotation::R90).unwrap();
+        d.trace_enabled=true;
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,1);
+        event(&mut d,EV_ABS,ABS_MT_POSITION_X,299);event(&mut d,EV_ABS,ABS_MT_POSITION_Y,800);
+        event(&mut d,EV_SYN,SYN_REPORT,0);
+        event(&mut d,EV_ABS,ABS_MT_POSITION_Y,240);event(&mut d,EV_SYN,SYN_REPORT,0);
+        assert!(d.trace_lines.is_empty(),"motion packets must not write diagnostic records");
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);event(&mut d,EV_SYN,SYN_REPORT,0);
+        assert_eq!(d.trace_lines.len(),1);
+        let line=d.trace_lines.pop().unwrap();
+        assert!(line.contains("frames=2 out_of_range_frames=0"));
+        assert!(line.contains("evdev=(299,800)"));assert!(line.contains("logical=(800,300)"));
+        assert!(line.contains("evdev=(299,240)"));assert!(line.contains("logical=(240,300)"));
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,2);
+        event(&mut d,EV_ABS,ABS_MT_POSITION_X,783);event(&mut d,EV_SYN,SYN_REPORT,0);
+        event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);event(&mut d,EV_SYN,SYN_REPORT,0);
+        let line=d.trace_lines.pop().unwrap();assert!(line.contains("out_of_range_frames=1"));
+        assert!(line.contains("evdev=(783,240)"),"must not disguise a bad kernel range with the clamped value");
+    }
+
+    #[test]
+    fn mapping_diagnostic_has_a_hard_shared_output_budget() {
+        let path=std::env::temp_dir().join(format!("diamond-touch-trace-budget-{}",std::process::id()));
+        let file=File::create(&path).unwrap();
+        let mut log=TraceLog{file:Some(file),bytes:0,remaining:TRACE_RECORDS};
+        for _ in 0..10_000 {log.record("x".repeat(1000));}
+        assert!(fs::metadata(&path).unwrap().len()<=TRACE_LIMIT as u64);
+        assert!(!log.active());let bytes=log.bytes;log.record("must not append".into());assert_eq!(log.bytes,bytes);
+        drop(log);fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn measured_transform_precedes_landscape_rotation_and_updates_every_contact() {
         let mut d=decoder(Protocol::Slots(2));
         d.rotation=Rotation::R90;
-        d.calibration=Calibration::parse("v2-raw-normalized-to-native-panel,0,-1,1,1,0,0").unwrap();
+        d.calibration=Calibration::parse("v3-kernel-native-panel,0,-1,1,1,0,0").unwrap();
         for (slot,x,y) in [(0,20,-10),(1,620,1014)] {
             event(&mut d,EV_ABS,ABS_MT_SLOT,slot);
             event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,slot+10);
@@ -619,7 +836,7 @@ mod tests {
         assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(0,1023)));
         event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);
         assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Up(0,1023)));
-        d.set_calibration(Calibration::parse("v2-raw-normalized-to-native-panel,-1,0,1,0,1,0").unwrap());
+        d.set_calibration(Calibration::parse("v3-kernel-native-panel,-1,0,1,0,1,0").unwrap());
         assert!(!d.suppress);assert!(!d.contacts_suppressed);
         event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,2);
         assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(599,1023)));
@@ -647,7 +864,7 @@ mod tests {
                     Axis{minimum:0,maximum:1023},600,1024,rotation).unwrap();
                 decoder.set_capture(true);
                 // Even a stale matrix cannot influence calibration capture.
-                decoder.calibration=Calibration::parse("v2-raw-normalized-to-native-panel,0,-1,1,1,0,0").unwrap();
+                decoder.calibration=Calibration::parse("v3-kernel-native-panel,0,-1,1,1,0,0").unwrap();
                 let mut guide=Guide::new(1024,600,rotation);
                 let mut previous: Option<(i32,i32)>=None;
                 let mut result=None;
@@ -794,7 +1011,7 @@ mod tests {
     fn portrait_trace(rotation:Rotation,swapped:bool,points:&[(i32,i32)],word:usize)->Vec<Event> {
         let(xmax,ymax)=if swapped{(1023,599)}else{(599,1023)};
         let mut decoder=Decoder::new(Protocol::Slots(1),Axis{minimum:0,maximum:xmax},Axis{minimum:0,maximum:ymax},600,1024,rotation).unwrap();
-        if swapped{decoder.calibration=Calibration::parse("v2-raw-normalized-to-native-panel,0,-1,1,1,0,0").unwrap();}
+        if swapped{decoder.calibration=Calibration::parse("v3-kernel-native-panel,0,-1,1,1,0,0").unwrap();}
         let mut events=vec![(EV_ABS,ABS_MT_TRACKING_ID,23)];let mut previous=None;
         for &(x,y) in points {
             if previous.is_none_or(|point:(i32,i32)|point.0!=x){events.push((EV_ABS,ABS_MT_POSITION_X,x));}
@@ -852,7 +1069,7 @@ mod tests {
     #[test]
     fn raw_capture_ignores_saved_matrix_and_rotation_then_first_new_tap_is_live() {
         let mut d=Decoder::new(Protocol::Slots(1),Axis{minimum:0,maximum:599},Axis{minimum:0,maximum:1023},600,1024,Rotation::R270).unwrap();
-        d.calibration=Calibration::parse("v2-raw-normalized-to-native-panel,0,-1,1,1,0,0").unwrap();d.set_capture(true);
+        d.calibration=Calibration::parse("v3-kernel-native-panel,0,-1,1,1,0,0").unwrap();d.set_capture(true);
         event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,1);event(&mut d,EV_ABS,ABS_MT_POSITION_X,0);event(&mut d,EV_ABS,ABS_MT_POSITION_Y,1023);
         assert_eq!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Down(0,super::super::calibration::SAMPLE_MAX)));
         event(&mut d,EV_ABS,ABS_MT_TRACKING_ID,-1);assert!(matches!(event(&mut d,EV_SYN,SYN_REPORT,0),Some(Touch::Up(_, _))));

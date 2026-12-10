@@ -1,4 +1,4 @@
-# Diamond r22.2: one cumulative source ZIP
+# Diamond r22.3: one cumulative source ZIP
 
 This archive contains the complete updated sources for **Alcatel OneTouch
 Pixi 7 4G / 9006W** and **J36 Ultra**. It includes r21's applications, touch
@@ -11,9 +11,9 @@ No earlier update ZIP needs to be applied. This delivery contains source and bui
 In Mac Terminal:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r22-2"
-ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_2_Source.zip" "$HOME/Projects/diamond-r22-2"
-cd "$HOME/Projects/diamond-r22-2/Diamond"
+mkdir -p "$HOME/Projects/diamond-r22-3"
+ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_3_Source.zip" "$HOME/Projects/diamond-r22-3"
+cd "$HOME/Projects/diamond-r22-3/Diamond"
 export ALCATEL_INPUT_DIR="${ALCATEL_INPUT_DIR:-$HOME/Projects/Diamond/firmware/alcatel-9006w}"
 export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
 ```
@@ -160,7 +160,28 @@ From the Mac, use `./flash list alcatel-pixi7` or `./flash list j36-ultra` after
 the request. Do not infer the actual mode from a black display alone.
 
 [SPLASH_R22.md](SPLASH_R22.md) documents the formats, reproducible artwork and
-the untested physical landscape direction. [VALIDATION_R22_2.json](VALIDATION_R22_2.json)
+the untested physical landscape direction. [VALIDATION_R22_3.json](VALIDATION_R22_3.json)
 records the current validation scope. [R22_FIXED.md](R22_FIXED.md) identifies
 which observed limitations remain. Earlier r21 hardware/runtime limitations
 remain documented in [ALCATEL_RUNTIME_R21.md](ALCATEL_RUNTIME_R21.md).
+
+## 7. Reboot without selecting an image
+
+From the rebuilt source checkout, with the board in its supported download
+mode, use exactly:
+
+```sh
+./flash alcatel-pixi7 --reboot
+./flash j36-ultra --reboot
+```
+
+These are normal reboot requests with no partition write. The board-specific
+transport still needs its programmer/feed input; an image package is not
+required. If applying sources over a checkout that already has a host tool,
+run `make tools` first. [REBOOT_ONLY_R22_3.md](REBOOT_ONLY_R22_3.md) explains the
+transport prerequisites and dry-run behavior.
+
+For the new Alcatel touch mapping, rebuild and install both the kernel/DT and
+apps from this release. Old v1/v2 calibration is intentionally invalidated.
+After calibration, see [R22_FIXED.md](R22_FIXED.md) for the short graphics,
+Wi-Fi, modem and audio checks. Do not reuse the previous undersized RMTFS DT.

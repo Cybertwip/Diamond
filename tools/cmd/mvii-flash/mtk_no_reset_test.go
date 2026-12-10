@@ -35,6 +35,8 @@ func TestMTKFeedNoResetBlocksResetRequestsAndStartFlags(t *testing.T) {
 		func() error { return client.requestMTKFeedPayloadRebootWithReason(2, "test") },
 		func() error { return client.writeMTKFeedFrame(mtkFeedFrameReboot, 3, nil) },
 		func() error { return client.writeMTKFeedFrameTimeout(mtkFeedFrameReboot, 4, nil, time.Second) },
+		func() error { return client.writeMTKFeedFrame(mtkFeedFrameRebootNormal, 6, nil) },
+		func() error { return client.writeMTKFeedFrameTimeout(mtkFeedFrameRebootNormal, 7, nil, time.Second) },
 	}
 	for _, flag := range []uint32{mtkFeedFlagRebootAfterFlash, mtkFeedFlagBootAfterFlash} {
 		start := buildMTKFeedStartPayload(j36UltraScatterBootImageOffset, 512, 512, 8, 512, 512, flag, [32]byte{})

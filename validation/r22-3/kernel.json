@@ -1,0 +1,912 @@
+{
+  "arch": "arm",
+  "compiled_drivers": [
+    {
+      "config_symbol": "CONFIG_QCOM_A53PLL",
+      "config_value": "y",
+      "linked_address": 3231057392,
+      "linked_symbol": "qcom_a53pll_driver_init",
+      "name": "MSM8916 CPU PLL",
+      "object": {
+        "bytes": 6236,
+        "path": "drivers/clk/qcom/a53-pll.o",
+        "sha256": "9131d645f191f240b878522735c008ddd7d27c24e2905c5cee7d5a8a5f10ce6c"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_DRM_MSM",
+      "config_value": "y",
+      "linked_address": 3224838896,
+      "linked_symbol": "msm_drv_probe",
+      "name": "MSM8916 display",
+      "object": {
+        "bytes": 20984,
+        "path": "drivers/gpu/drm/msm/msm_drv.o",
+        "sha256": "46fdf1e5041478938837e72cc995a1d9afc0ed97de5859cfa1e1d3091d5fc297"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_DRM_DIAMOND_PIXI7_SPLASH",
+      "config_value": "y",
+      "linked_address": 3225077320,
+      "linked_symbol": "diamond_pixi7_splash_guard",
+      "name": "9006W Microsoft initial display frame",
+      "object": {
+        "bytes": 110228,
+        "path": "drivers/gpu/drm/msm/diamond-pixi7-splash.o",
+        "sha256": "aa5b5c856805f98c11bcc41db638ccf7b50abc0b0074b9ff9b75f350674a4e00"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_DRM_MSM",
+      "config_value": "y",
+      "linked_address": 3224870564,
+      "linked_symbol": "calc_pgsize",
+      "name": "ARM32 display IOMMU ownership",
+      "object": {
+        "bytes": 8188,
+        "path": "drivers/gpu/drm/msm/msm_iommu.o",
+        "sha256": "9d19a0d04f3f0508f590df164a2eccdcc6f6003b83663dc4168d576cfca5ea99"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_FB_DEVICE",
+      "config_value": "y",
+      "linked_address": 3223998372,
+      "linked_symbol": "fb_register_chrdev",
+      "name": "Framebuffer userspace character driver",
+      "object": {
+        "bytes": 6296,
+        "path": "drivers/video/fbdev/core/fb_chrdev.o",
+        "sha256": "9baae0d46ba6c26523e8a28fa0687e9f0421b2ad3581be3a90110a0db9dbd5f2"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_FB_DEVICE",
+      "config_value": "y",
+      "linked_address": 3224000572,
+      "linked_symbol": "fb_device_create",
+      "name": "Framebuffer device-node registration",
+      "object": {
+        "bytes": 6876,
+        "path": "drivers/video/fbdev/core/fbsysfs.o",
+        "sha256": "f3a2e5d001427c500bb1b0468741ff494a8a527d23ff2e173d01297381559f17"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_DRM_PANEL_DIAMOND_HX8279A",
+      "config_value": "y",
+      "linked_address": 3231063792,
+      "linked_symbol": "diamond_hx8279a_driver_init",
+      "name": "9006W HX8279A panel",
+      "object": {
+        "bytes": 10272,
+        "path": "drivers/gpu/drm/panel/panel-diamond-hx8279a.o",
+        "sha256": "bc2096a5ae5288487002c9e962a489a2ea98d6d5f7c8b94052984efca5f254eb"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_TOUCHSCREEN_GOODIX",
+      "config_value": "y",
+      "linked_address": 3231067812,
+      "linked_symbol": "goodix_ts_driver_init",
+      "name": "GT967 touchscreen",
+      "object": {
+        "bytes": 21316,
+        "path": "drivers/input/touchscreen/goodix.o",
+        "sha256": "b55efd8b72f8c3dbf8baf2c2bdbe60b94aae1433b0c2c6d72f6060e467b69b3a"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_KEYBOARD_GPIO",
+      "config_value": "y",
+      "linked_address": 3231067796,
+      "linked_symbol": "gpio_keys_init",
+      "name": "9006W physical Volume Up",
+      "object": {
+        "bytes": 17296,
+        "path": "drivers/input/keyboard/gpio_keys.o",
+        "sha256": "fc2c2f33cc97c3d34bccc6279ed82f177f3aec666ca715c39d118d9521ea6224"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_INPUT_PM8941_PWRKEY",
+      "config_value": "y",
+      "linked_address": 3231067828,
+      "linked_symbol": "pm8941_pwrkey_driver_init",
+      "name": "PM8916 physical Volume Down and initial held state",
+      "object": {
+        "bytes": 10152,
+        "path": "drivers/input/misc/pm8941-pwrkey.o",
+        "sha256": "85b038fb246cd50e1f56318b2f932cc3366a08af9181deab6831da363e7de80f"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_INV_MPU6050_I2C",
+      "config_value": "y",
+      "linked_address": 3231086676,
+      "linked_symbol": "inv_mpu_driver_init",
+      "name": "MPU6050 orientation sensor",
+      "object": {
+        "bytes": 9048,
+        "path": "drivers/iio/imu/inv_mpu6050/inv_mpu_i2c.o",
+        "sha256": "94cdcd9521255b76a4224e6f1207de24de4eb1e2227037eb94e38c08ce7ce681"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_KXCJK1013",
+      "config_value": "y",
+      "linked_address": 3231086644,
+      "linked_symbol": "kxcjk1013_driver_init",
+      "name": "Kionix KXTJ9 orientation sensor",
+      "object": {
+        "bytes": 21932,
+        "path": "drivers/iio/accel/kxcjk-1013.o",
+        "sha256": "fd80633ca922923bb70385ae7ce550c5f0ac3ffe2301d54a275fe496094b4acd"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_MMC_SDHCI_MSM",
+      "config_value": "y",
+      "linked_address": 3231071576,
+      "linked_symbol": "sdhci_msm_driver_init",
+      "name": "Qualcomm eMMC/SD",
+      "object": {
+        "bytes": 29312,
+        "path": "drivers/mmc/host/sdhci-msm.o",
+        "sha256": "6aa335d3ed8d96ec116d09fb3acd354145dee473fdf139415760ffd89758d47e"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_USB_CHIPIDEA_MSM",
+      "config_value": "y",
+      "linked_address": 3231067108,
+      "linked_symbol": "ci_hdrc_msm_driver_init",
+      "name": "MSM USB controller",
+      "object": {
+        "bytes": 7512,
+        "path": "drivers/usb/chipidea/ci_hdrc_msm.o",
+        "sha256": "ec3540cd1a5b98821411b0276353f39853b91a219bc7a0710b7d453d28f49400"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_PHY_QCOM_USB_HS",
+      "config_value": "y",
+      "linked_address": 3231054396,
+      "linked_symbol": "qcom_usb_hs_phy_driver_init",
+      "name": "USB PHY",
+      "object": {
+        "bytes": 6980,
+        "path": "drivers/phy/qualcomm/phy-qcom-usb-hs.o",
+        "sha256": "4662c2b5b52bfea557e3b5405191ea705c186bbab662ac44e55e416df6bb69e8"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_USB_F_ACM",
+      "config_value": "y",
+      "linked_address": 3231067216,
+      "linked_symbol": "acmmod_init",
+      "name": "USB ACM console",
+      "object": {
+        "bytes": 10640,
+        "path": "drivers/usb/gadget/function/f_acm.o",
+        "sha256": "475e29ce306a0d3b0afc5cba602a453f66f6cbece98f6d69b4a6e7b8e513105b"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_LEDS_QCOM_LPG",
+      "config_value": "y",
+      "linked_address": 3231055092,
+      "linked_symbol": "lpg_driver_init",
+      "name": "PM8916 PWM",
+      "object": {
+        "bytes": 22164,
+        "path": "drivers/leds/rgb/leds-qcom-lpg.o",
+        "sha256": "040073d33c5286af81b4ea48cf3d1c01b0d5e0ad3bc17cd71c6a7acabef56cf1"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_BATTERY_PM8916_BMS_VM",
+      "config_value": "y",
+      "linked_address": 3231068228,
+      "linked_symbol": "pm8916_bms_vm_battery_driver_init",
+      "name": "PM8916 voltage monitor",
+      "object": {
+        "bytes": 6996,
+        "path": "drivers/power/supply/pm8916_bms_vm.o",
+        "sha256": "5c19c7d21f68e7bed8336200e2b361d64f9164fe765203b4d94d94b8ff2e822b"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_CHARGER_PM8916_LBC",
+      "config_value": "y",
+      "linked_address": 3231068244,
+      "linked_symbol": "pm8916_lbc_charger_driver_init",
+      "name": "PM8916 charger",
+      "object": {
+        "bytes": 8112,
+        "path": "drivers/power/supply/pm8916_lbc.o",
+        "sha256": "701a8242ce40d77ce420d75dc289ef2d6dd3df18f3cb26358990b427a56731db"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_BATTERY_DIAMOND_PM8916_MONITOR",
+      "config_value": "y",
+      "linked_address": 3231068260,
+      "linked_symbol": "diamond_power_driver_init",
+      "name": "PM8916 captured-cell charging and telemetry",
+      "object": {
+        "bytes": 21516,
+        "path": "drivers/power/supply/pm8916-diamond-monitor.o",
+        "sha256": "815cc0b020be5d62cc31751d7887bf3ccfea0b10b506729403c277088674baff"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_POWER_RESET_DIAMOND_PM8916",
+      "config_value": "y",
+      "linked_address": 3231068188,
+      "linked_symbol": "diamond_poweroff_driver_init",
+      "name": "PM8916 verified shutdown",
+      "object": {
+        "bytes": 6968,
+        "path": "drivers/power/reset/pm8916-diamond-poweroff.o",
+        "sha256": "fd17ca3fcb70d1c1bdf1b8cf82a3f4822ae05d3551827571f8c066b9a6bb28ca"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_SPMI_VADC",
+      "config_value": "y",
+      "linked_address": 3231086660,
+      "linked_symbol": "vadc_driver_init",
+      "name": "PM8916 calibrated ADC",
+      "object": {
+        "bytes": 19440,
+        "path": "drivers/iio/adc/qcom-spmi-vadc.o",
+        "sha256": "96f08e9338cab42780079283621dbc5eded21194b7b5c58900ceffcc79178e72"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_WCNSS_PIL",
+      "config_value": "y",
+      "linked_address": 3231086284,
+      "linked_symbol": "wcnss_driver_init",
+      "name": "Qualcomm WCNSS remoteproc",
+      "object": {
+        "bytes": 13176,
+        "path": "drivers/remoteproc/qcom_wcnss.o",
+        "sha256": "b24714e7ab79742ed744c1374bc2411c0d32322ef6503f52ceb87c80cf0f4bde"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_WCNSS_CTRL",
+      "config_value": "y",
+      "linked_address": 3224158784,
+      "linked_symbol": "wcnss_async_probe",
+      "name": "Qualcomm WCNSS calibration transport",
+      "object": {
+        "bytes": 7412,
+        "path": "drivers/soc/qcom/wcnss_ctrl.o",
+        "sha256": "3f85778497fb5f4f1e8c2b4d9b34923f3c60b4cf2c4a153d15f679c84b44b659"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_WCN36XX",
+      "config_value": "y",
+      "linked_address": 3231066788,
+      "linked_symbol": "wcn36xx_driver_init",
+      "name": "Qualcomm WCN36xx Wi-Fi",
+      "object": {
+        "bytes": 32228,
+        "path": "drivers/net/wireless/ath/wcn36xx/main.o",
+        "sha256": "5ee84ebada02a1e5e5de9c550d6dccbb4b313b122b33ad7ed4615d19d7dea6a3"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_Q6V5_MSS",
+      "config_value": "y",
+      "linked_address": 3231086268,
+      "linked_symbol": "q6v5_driver_init",
+      "name": "Qualcomm modem remoteproc",
+      "object": {
+        "bytes": 36948,
+        "path": "drivers/remoteproc/qcom_q6v5_mss.o",
+        "sha256": "69c07720f9125513604689bd34167b88ee741823e0b0ec78f8243f8a5b9e99fb"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_RPMSG_QCOM_SMD",
+      "config_value": "y",
+      "linked_address": 3231086404,
+      "linked_symbol": "qcom_smd_init",
+      "name": "Qualcomm shared-memory transport",
+      "object": {
+        "bytes": 18708,
+        "path": "drivers/rpmsg/qcom_smd.o",
+        "sha256": "95cb23dea5bdf245ee6e7e1684f7d1cb024fc2457ef38aa1cdec875bbae83ba8"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_BAM_DMUX",
+      "config_value": "y",
+      "linked_address": 3231066944,
+      "linked_symbol": "bam_dmux_driver_init",
+      "name": "Qualcomm modem data transport",
+      "object": {
+        "bytes": 16756,
+        "path": "drivers/net/wwan/qcom_bam_dmux.o",
+        "sha256": "695dea48f5be9d1db4d80827aaaeaa012ab5eb4ed08fa8b62c1e3cf7427bc092"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_RPMSG_WWAN_CTRL",
+      "config_value": "y",
+      "linked_address": 3231066960,
+      "linked_symbol": "rpmsg_wwan_ctrl_driver_init",
+      "name": "MSM8916 DATA5_CNTL QMI and DATA1/DATA4 AT control",
+      "object": {
+        "bytes": 5412,
+        "path": "drivers/net/wwan/rpmsg_wwan_ctrl.o",
+        "sha256": "6620a33431bf92412f11d029d81a80c85bb2e39580cfda3b714e440d44da7369"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_APR",
+      "config_value": "y",
+      "linked_address": 3224159420,
+      "linked_symbol": "apr_device_probe",
+      "name": "Qualcomm audio APR transport",
+      "object": {
+        "bytes": 14568,
+        "path": "drivers/soc/qcom/apr.o",
+        "sha256": "5397241776f47f516dd165009986dd5b086c745405dc29e312c27233284412fd"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_SND_SOC_APQ8016_SBC",
+      "config_value": "y",
+      "linked_address": 3226238544,
+      "linked_symbol": "apq8016_dai_init",
+      "name": "MSM8916 QDSP6 media card",
+      "object": {
+        "bytes": 9560,
+        "path": "sound/soc/qcom/apq8016_sbc.o",
+        "sha256": "3538913c672d0683c7a86d405f9b13f452efb00b953d390b385fc48696ee7d2a"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_SND_PROC_FS",
+      "config_value": "y",
+      "linked_address": 3231087340,
+      "linked_symbol": "snd_info_init",
+      "name": "ALSA diagnostic proc interface",
+      "object": {
+        "bytes": 13568,
+        "path": "sound/core/info.o",
+        "sha256": "f8f4202c13d9fa8f0367b90e0ec8a947aa9cdd2c1a6f38405ffa8c3278859f20"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_SND_SOC_QDSP6_ASM_DAI",
+      "config_value": "y",
+      "linked_address": 3231088120,
+      "linked_symbol": "q6asm_dai_platform_driver_init",
+      "name": "QDSP6 media PCM",
+      "object": {
+        "bytes": 23916,
+        "path": "sound/soc/qcom/qdsp6/q6asm-dai.o",
+        "sha256": "19341f4a4fb1f2f3a8e8aa9b7924ea94b2b42cc13287e04747033a6658e59a12"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_SND_SOC_QDSP6_ROUTING",
+      "config_value": "y",
+      "linked_address": 3226256108,
+      "linked_symbol": "msm_routing_probe",
+      "name": "QDSP6 audio routing",
+      "object": {
+        "bytes": 315768,
+        "path": "sound/soc/qcom/qdsp6/q6routing.o",
+        "sha256": "16369956e0bf02d77e193be3b3f7ca72e3bbf800a899b8da1a50c03691c41706"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_SND_SOC_MSM8916_WCD_DIGITAL",
+      "config_value": "y",
+      "linked_address": 3226213908,
+      "linked_symbol": "msm8916_wcd_digital_component_probe",
+      "name": "MSM8916 digital audio codec",
+      "object": {
+        "bytes": 43212,
+        "path": "sound/soc/codecs/msm8916-wcd-digital.o",
+        "sha256": "0bf59d95fb5c70a546f0750032dae6cc451657ab8fe33f659cb97a19dced84b9"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_SND_SOC_MSM8916_WCD_ANALOG",
+      "config_value": "y",
+      "linked_address": 3226211236,
+      "linked_symbol": "pm8916_wcd_analog_probe",
+      "name": "PM8916 analog audio codec",
+      "object": {
+        "bytes": 30152,
+        "path": "sound/soc/codecs/msm8916-wcd-analog.o",
+        "sha256": "64357c3f4958f359cb094cf9ee0e21a62e03d2df617217ad330faa0278c10710"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_RTC_DRV_PM8XXX",
+      "config_value": "y",
+      "linked_address": 3231067948,
+      "linked_symbol": "pm8xxx_rtc_driver_init",
+      "name": "PM8916 RTC",
+      "object": {
+        "bytes": 8488,
+        "path": "drivers/rtc/rtc-pm8xxx.o",
+        "sha256": "3f83cbb2176a0943a99d10ba7b1078242dda3dd0b23384b333fc01fda813da65"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_CRYPTO_DEV_QCOM_RNG",
+      "config_value": "y",
+      "linked_address": 3225816272,
+      "linked_symbol": "qcom_hwrng_init",
+      "name": "Qualcomm RNG binding",
+      "object": {
+        "bytes": 5864,
+        "path": "drivers/crypto/qcom-rng.o",
+        "sha256": "d0bdfbabb7aea58f940aab99307641b3f5f2d0f10a41d7dc12ae2765d295e866"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QRTR_SMD",
+      "config_value": "y",
+      "linked_address": 3231099344,
+      "linked_symbol": "qcom_smd_qrtr_driver_init",
+      "name": "QRTR remote-filesystem/service transport",
+      "object": {
+        "bytes": 4260,
+        "path": "net/qrtr/smd.o",
+        "sha256": "981c36320a968c76b2fbbc31221bc9786bf2146084c5d17e6faee09d9ff32d86"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_SOCINFO",
+      "config_value": "y",
+      "linked_address": 3231058172,
+      "linked_symbol": "qcom_socinfo_driver_init",
+      "name": "Qualcomm SoC identity",
+      "object": {
+        "bytes": 19972,
+        "path": "drivers/soc/qcom/socinfo.o",
+        "sha256": "1bb5d2a0e695c61f73d6da0af21a18298f3e724594384af44cd8f1bdf2f72ea6"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_POWER_RESET_MSM_EDL",
+      "config_value": "y",
+      "linked_address": 3231068156,
+      "linked_symbol": "msm_restart_driver_init",
+      "name": "9006W explicit EDL restart",
+      "object": {
+        "bytes": 7412,
+        "path": "drivers/power/reset/msm-poweroff.o",
+        "sha256": "bb65f2e038512916bcc0844dd1c42c6a04ad73e075672cee1c010104bf538281"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_QCOM_SCM",
+      "config_value": "y",
+      "linked_address": 3231071592,
+      "linked_symbol": "qcom_scm_init",
+      "name": "Qualcomm secure-monitor EDL call",
+      "object": {
+        "bytes": 31760,
+        "path": "drivers/firmware/qcom/qcom_scm.o",
+        "sha256": "3ba10ce1c274e610de8af376c8c98a552478488a8b4c471c3f254a84ce4293ae"
+      },
+      "status": "compiled"
+    },
+    {
+      "config_symbol": "CONFIG_DIAMOND_BOOTLOG",
+      "config_value": "y",
+      "linked_address": 3231046168,
+      "linked_symbol": "diamond_bootlog_init",
+      "name": "9006W bounded persistent console",
+      "object": {
+        "bytes": 9220,
+        "path": "fs/pstore/diamond-bootlog.o",
+        "sha256": "e9a153a6cdb1afdb0bfc7ff5f3994a0f54ef77dae3eabed4da93ff425ee4a264"
+      },
+      "status": "compiled"
+    }
+  ],
+  "config": {
+    "bytes": 118793,
+    "path": "kernel.config",
+    "sha256": "ce9dce042455658ebb243e4bec7db40408cddc7c08912dc5073ec1194ea30081"
+  },
+  "config_report": {
+    "bytes": 24177,
+    "path": "config-report.json",
+    "sha256": "a217407e8426d7d67ff5fa907016ffd49b42e37d210cfa3f33b2ce09f0d6b94f"
+  },
+  "dt_image": {
+    "bytes": 57344,
+    "path": "dt.img",
+    "sha256": "d6e6e4b1e40e3777d323eff498b2fc9b043d6b52a48fa7444ec91904f226141a"
+  },
+  "dt_report": {
+    "bytes": 17798,
+    "path": "dt-report.json",
+    "sha256": "27095ecc373a581ebe78a5a2a60e49a77aa87d9ea8f9920c9d295010cfcf26da"
+  },
+  "emmc_bootlog": {
+    "activation_marker": "DIAMOND_BOOTLOG_ACTIVE id=",
+    "activation_requires": "diamond.bootlog_id",
+    "attach_attempts": 120,
+    "backend": "diamond_bootlog",
+    "board": "alcatel-pixi7",
+    "boot_id_parameter": "diamond.bootlog_id",
+    "compiled": true,
+    "disk_guid": "98101b32-bbe2-4bf2-a06e-2bb33d000c20",
+    "disk_num_sectors": 15269888,
+    "early_log_limit": "Only after eMMC and worker scheduling are available; printk console replay cannot recover messages already overwritten in RAM.",
+    "enabled": true,
+    "format": "linux-pstore-zone-console-le32",
+    "gpt_prefix_bytes": 5632,
+    "gpt_prefix_sha256": "2f86209b2dd440b0e9b1ddb6622499906c47b20e1a760d5f2088551f1ee21371",
+    "hardware_verified": false,
+    "image_role": "diamond",
+    "initcall": "fs_initcall_sync worker; pstore filesystem at fs_initcall when CONFIG_DIAMOND_BOOTLOG=y",
+    "panic_safe": false,
+    "partition_name": "boot",
+    "partition_num_sectors": 65536,
+    "partition_number": 23,
+    "partition_size_bytes": 33554432,
+    "partition_start_sector": 400480,
+    "partition_uuid": "1308a249-5e36-fbcf-c049-a3f6581318bd",
+    "retry_seconds": 1,
+    "schema": "diamond.alcatel.emmc-bootlog.v1",
+    "sector_size": 512,
+    "tail_offset_bytes": 31457280,
+    "tail_size_bytes": 2097152,
+    "zone_header_bytes": 12,
+    "zone_signature": 1128743494
+  },
+  "emmc_bootlog_report": {
+    "bytes": 1294,
+    "path": "emmc-bootlog.json",
+    "sha256": "f02ad5521af684e97d1383bab34968bc4967236bd2547119e04d1fa87398e518"
+  },
+  "hardware_validation": "Build/link/DT checks only; mainline hardware boot, display, input, modem and charging are not verified.",
+  "kernel": {
+    "bytes": 5015000,
+    "path": "zImage",
+    "sha256": "27d23369c84893b9909fbd9579e08d82ff365ec4a8de5baf5610188d02667bd0"
+  },
+  "kernel_memory": {
+    "end_symbol": 3235981328,
+    "memory_size_bytes": 14723088,
+    "physical_end": 2162239504,
+    "physical_start": 2147516416,
+    "ramdisk_address": 2164260864,
+    "source": "vmlinux-symbols",
+    "text_symbol": 3221258240
+  },
+  "kernel_release": "6.12.121-diamond-pixi7+",
+  "modules": null,
+  "profile": "msm8916-mainline",
+  "schema": "diamond.alcatel9006w.kernel-build.v1",
+  "source": {
+    "board_source_files": [
+      {
+        "path": "arch/arm/boot/dts/qcom/Makefile",
+        "sha256": "ff3f4433d34c590c6bd77d9a85793eb6fe2542e69f99a760b33eddb239782aa2"
+      },
+      {
+        "path": "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dts",
+        "sha256": "5de75b30aea7003d1b94a127955cd703287482346797bda847f357c3182d8c0e"
+      },
+      {
+        "path": "arch/arm64/boot/dts/qcom/msm8916-alcatel-pixi7-captured.dtsi",
+        "sha256": "8165777799fa87aea0e44421fc09eb12aa84836adc9f8eb2c01ad29e3fe7a62b"
+      },
+      {
+        "path": "arch/arm64/boot/dts/qcom/msm8916-alcatel-pixi7.dts",
+        "sha256": "021720e13dd95434e1039cc2686388718669fcd69fc10c4551316e5edcbbbfe0"
+      },
+      {
+        "path": "drivers/firmware/qcom/msm8916-edl-policy.h",
+        "sha256": "2cd32f182c980369babe913ea1c614a765282b148496d91a9b0f710fa00e829b"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/Kconfig",
+        "sha256": "dfec739f999fc23d288fd8bddb63932750f16fa5647a75faffb2c306f6cceca7"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/Makefile",
+        "sha256": "289947bf792ab8f0d7b316cb06752688e8150f2b3ad19a58e2727b1ae8dcb195"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/diamond-pixi7-splash-data.h",
+        "sha256": "9a5eb6f77bc6dc3db2c1823afb5fe40a2b136a1a6f9850f4b1378e4129ebaadb"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/diamond-pixi7-splash-pixels.h",
+        "sha256": "8d695636e9533114e0239de0c6b2c8d77f2a5718272cf44ecea3e190f8edc464"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/diamond-pixi7-splash.c",
+        "sha256": "ecade539953f30c6dfd114b004822949c13f322549b72662aba7085ecd230b83"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/diamond-pixi7-splash.h",
+        "sha256": "90a3b626f63d4eb28b9997fd627fb863e1dcff97628107a56ad602921a0b87bb"
+      },
+      {
+        "path": "drivers/gpu/drm/panel/Kconfig",
+        "sha256": "46b8c1da55e070b744397f60d7338e192efd6a5b2304d227d136d766822b2892"
+      },
+      {
+        "path": "drivers/gpu/drm/panel/Makefile",
+        "sha256": "b51055250257383e296de5e0925587f0f1129945688662772799f4bc2220cf14"
+      },
+      {
+        "path": "drivers/gpu/drm/panel/panel-diamond-hx8279a-data.h",
+        "sha256": "d1efd5c94bbeecbd8878f454b26dac33b8eb91c9b8c027760a90a9d546352cf1"
+      },
+      {
+        "path": "drivers/gpu/drm/panel/panel-diamond-hx8279a.c",
+        "sha256": "990e7d9d92333e06956992b431b49fba79dea99b7c41f283e7e0ddd3fcec773e"
+      },
+      {
+        "path": "drivers/power/reset/Kconfig",
+        "sha256": "bfc0bbcf4b726d3d838e169720b9383d0564e6511db05f17079fb04bdb0a76cc"
+      },
+      {
+        "path": "drivers/power/reset/Makefile",
+        "sha256": "965fb9d0df7c46ac75555e87972d54dbf260c5848863966a017955f3678e3100"
+      },
+      {
+        "path": "drivers/power/reset/pm8916-diamond-poweroff.c",
+        "sha256": "48223a6c3dd14d22c14d186202840892063cf73e774f309b86a9274531644f68"
+      },
+      {
+        "path": "drivers/power/reset/pm8916-poweroff-sequence.h",
+        "sha256": "ad8cea71ba0d31b54309eda11cb79b6ef8d534570ffb945a7843aa61e5d67d66"
+      },
+      {
+        "path": "drivers/power/supply/Kconfig",
+        "sha256": "2e4f7f96d683f705598dcb74f35a4befc8c98ead3439cc3a40bd0847957116b5"
+      },
+      {
+        "path": "drivers/power/supply/Makefile",
+        "sha256": "8ce044f25fe8591cb11739dee807670727b364317e4a57475bcfd93cc6465f9f"
+      },
+      {
+        "path": "drivers/power/supply/pm8916-charge-policy.h",
+        "sha256": "7d1adbcfaece59c5b3ca0e257d7d06f8a640db05080ac61c1e0636cadfa6e9fe"
+      },
+      {
+        "path": "drivers/power/supply/pm8916-diamond-monitor.c",
+        "sha256": "8b2a5fb3c1632661a55d4b9f1ed561bea9fe607b15e1a1deba2e1ec1a12b07c4"
+      },
+      {
+        "path": "fs/pstore/Kconfig",
+        "sha256": "9d5a7ad322b6233ca46d5b88e45758c61cf8240d542f78de40e6bf0c3c231208"
+      },
+      {
+        "path": "fs/pstore/Makefile",
+        "sha256": "a02911a93fa71b42518e3304b4e3e7079dabd1a0b5c9b516a8ee2736921f9f73"
+      },
+      {
+        "path": "fs/pstore/diamond-bootlog-profile.h",
+        "sha256": "ef4c34ff55e77da5d535af01a34d7d1b6c0509d16b65963e234d7cdc8c50de34"
+      },
+      {
+        "path": "fs/pstore/diamond-bootlog-validate.h",
+        "sha256": "fc23cf2ea1f3af7fc18eb64c4cde65ef755f4bff8060e0b43adb64669c7961c1"
+      },
+      {
+        "path": "fs/pstore/diamond-bootlog.c",
+        "sha256": "6fb2ceafb74b081b7713d940d68e772b6abb1499598338020c0a9afc6e1575c9"
+      },
+      {
+        "path": "include/linux/power/diamond-pixi7-charger.h",
+        "sha256": "d3f21480e85e10a953135e86e6c2ee665e2dfa2b783c1df062add7ba2a8bedb7"
+      }
+    ],
+    "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "patches": [
+      {
+        "files": [
+          {
+            "path": "drivers/power/reset/msm-poweroff.c",
+            "sha256": "dc2bc73ada7e03aa87ff05f1d4ad205bff2ccf9916f49cd4b3d1ded987a53b7b"
+          },
+          {
+            "path": "drivers/firmware/qcom/qcom_scm.c",
+            "sha256": "ddde2d9aa1d1d59bc3cb46304117d37be880e615912ffb158d58fc401de91fe2"
+          },
+          {
+            "path": "include/linux/firmware/qcom/qcom_scm.h",
+            "sha256": "4bd6c4f8ec94d01c58d9d159a18faddde23cc1100070ab718592ff6246793816"
+          },
+          {
+            "path": "drivers/power/reset/Kconfig",
+            "sha256": "bfc0bbcf4b726d3d838e169720b9383d0564e6511db05f17079fb04bdb0a76cc"
+          }
+        ],
+        "path": "mainline/edl.patch",
+        "sha256": "f4da5abf3e5ab6b16c68037a6d9addb3a0d643f550dbcd448bb12d29ff96d46f"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/input/misc/pm8941-pwrkey.c",
+            "sha256": "bb267ef4637cf650dc0c14341dd48ec21ac26978f42f7c686e5351e15a5667ec"
+          }
+        ],
+        "path": "mainline/pm8941-initial-key-state.patch",
+        "sha256": "7cbd50b0dbd928aeeb76fe0462c03b96eb1c9d45d9d1a355a32b3f882021c644"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/phy/qualcomm/phy-qcom-usb-hs.c",
+            "sha256": "f96158ec0f6ad2ac75565ce5e6eaf7c408b0c938d6dd648aa3b49809f6c2a42b"
+          }
+        ],
+        "path": "mainline/usb-phy-init-seq.patch",
+        "sha256": "36092e001021afd6546acf057010dc3666c0cd451d3a3830b4b67143581c9771"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/iio/adc/qcom-spmi-vadc.c",
+            "sha256": "67afd409acb8c1b97f2b5a93cff1fe4944f8de05c7907f1f7f21c3abb87aaa40"
+          }
+        ],
+        "path": "mainline/vadc-vbat-processed.patch",
+        "sha256": "fa759b387b3d0fce28ea058b0a4ab6d4d8a2f7ec00a1610c7396fe61b6dc418f"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/iio/adc/qcom-spmi-vadc.c",
+            "sha256": "67afd409acb8c1b97f2b5a93cff1fe4944f8de05c7907f1f7f21c3abb87aaa40"
+          }
+        ],
+        "path": "mainline/vadc-batt-therm-processed.patch",
+        "sha256": "2ef9b5700f04407f8a4a6066fffb7e6749fc29f2ddd475de6ce115caff7f29be"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/usb/chipidea/udc.c",
+            "sha256": "2e09a5f57bbda677537e4ded360207d402c716a466755a807f7acb14cc07ff66"
+          }
+        ],
+        "path": "mainline/usb-pixi7-current-budget.patch",
+        "sha256": "d207bcda997b88273620ce663a0f6bb14d725190b9a39bbe6845c130d858d564"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/iio/accel/kxcjk-1013.c",
+            "sha256": "4cf326ac1c88a9f4a7e4033ba08e607b077a33680a893301dbf38cc052db4021"
+          },
+          {
+            "path": "Documentation/devicetree/bindings/iio/accel/kionix,kxcjk1013.yaml",
+            "sha256": "1e7070d3c6ce2c4b7ff5a32069190a42a37e09148a824527fe6f4e32136b298c"
+          }
+        ],
+        "path": "mainline/kxtj9-iio.patch",
+        "sha256": "c3e239f1601694e945346d722f426b15592b6b03fd1bee1f7b405f18744e8ccb"
+      },
+      {
+        "files": [
+          {
+            "path": "fs/pstore/platform.c",
+            "sha256": "77e211edff78998212de0ad41e88c259d7eef51c45c3285e8ef76d19c583af2c"
+          }
+        ],
+        "path": "mainline/pstore-init-early.patch",
+        "sha256": "b2e03652fab35575b4214e5faef5257435baa9edf1302fb642b98a3d324f256b"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/gpu/drm/msm/msm_iommu.c",
+            "sha256": "a4f1174ad2d1c164087b6a36da64128b57474864fcfb18ebe3fd4715cca29c2c"
+          },
+          {
+            "path": "drivers/gpu/drm/msm/msm_kms.c",
+            "sha256": "fa75b38ebfbe7745eee40e601aa7ab3e5d97dd4a27acd0557ed72eb1ae4a4d9b"
+          }
+        ],
+        "path": "mainline/drm-arm32-dma-domain.patch",
+        "sha256": "941286d4c9f57729db1be50340b3451894f3bc1c5f3e266e68b264b31084de52"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/gpu/drm/msm/msm_drv.h",
+            "sha256": "e6cb8a6c2584f164f3bacc9eec8eec8a10fbdc4e6ed83a67356be9ff8d97d06e"
+          },
+          {
+            "path": "drivers/gpu/drm/msm/msm_fbdev.c",
+            "sha256": "25f970e60f5233a95ecfd25c8230e930db6d21d680c5e7b942413377f0962e81"
+          }
+        ],
+        "path": "mainline/drm-initial-splash.patch",
+        "sha256": "48b72352acef01d774af38db11ecb961abf5b1f983574ca1278ec941a5c8f72b"
+      },
+      {
+        "files": [
+          {
+            "path": "drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c",
+            "sha256": "07e0664941911118d1d24a90fbee46d32b64dd3287f15403762292e007a7d56d"
+          }
+        ],
+        "path": "mainline/drm-takeover-backlight.patch",
+        "sha256": "e7f139bf8e4e8df3ac85fe311b3b1b7d5fb17c1b35ca2efd129ccd8cd69215ec"
+      }
+    ],
+    "policy": "moving upstream branch resolved by the shared J36 pipeline",
+    "tracked_diff_sha256": "8d6a77c6f378e5ef420f982f2edc1dfcf04a471b19073ac78f304bf9c8c33e36",
+    "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
+  },
+  "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+  "toolchain": {
+    "compiler_version": "arm-linux-gnueabihf-gcc-14 (Debian 14.2.0-19) 14.2.0",
+    "gcc_sha256": "c502a6d1d3e6105b02d1737dca36d4194984934fef5a19d298e1e06aee5da5a8",
+    "target": "arm-linux-gnueabihf"
+  },
+  "vmlinux": {
+    "bytes": 16848108,
+    "path": "vmlinux",
+    "sha256": "e3cefeeb6c1f2f0d6e04bf29f99ee12f5f75a6d90d8ba2794990ecf7159c1a47"
+  }
+}

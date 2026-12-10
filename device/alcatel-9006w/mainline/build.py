@@ -18,6 +18,9 @@ import tempfile
 from captured import generate, parse_fdt, qcdt_image, sha, validate_panel_power_dtb
 from hardware import validate_hardware_dtb
 from boot_keys import validate_boot_recovery_dtb
+from gpu import validate_gpu_dtb
+from touch import validate_touch_dtb
+from radio_memory import validate_radio_memory_dtb
 from splash_asset import header as splash_header
 
 HERE = Path(__file__).resolve().parent
@@ -79,6 +82,7 @@ SPLASH_KCONFIG = """\n# Diamond 9006W initial display frame begin
 config DRM_DIAMOND_PIXI7_SPLASH
 	bool "Alcatel 9006W Microsoft to Diamond display handoff"
 	depends on OF && DRM_MSM=y && DRM_FBDEV_EMULATION && !FRAMEBUFFER_CONSOLE
+	depends on BACKLIGHT_CLASS_DEVICE=y
 	select ZLIB_INFLATE
 	help
 	  Prepare the captured-size Microsoft artwork before the first fbdev
@@ -116,6 +120,7 @@ DRIVERS = [
     ("Qualcomm modem remoteproc", "CONFIG_QCOM_Q6V5_MSS", "drivers/remoteproc/qcom_q6v5_mss.o"),
     ("Qualcomm shared-memory transport", "CONFIG_RPMSG_QCOM_SMD", "drivers/rpmsg/qcom_smd.o"),
     ("Qualcomm modem data transport", "CONFIG_QCOM_BAM_DMUX", "drivers/net/wwan/qcom_bam_dmux.o"),
+    ("MSM8916 DATA5_CNTL QMI and DATA1/DATA4 AT control", "CONFIG_RPMSG_WWAN_CTRL", "drivers/net/wwan/rpmsg_wwan_ctrl.o"),
     ("Qualcomm audio APR transport", "CONFIG_QCOM_APR", "drivers/soc/qcom/apr.o"),
     ("MSM8916 QDSP6 media card", "CONFIG_SND_SOC_APQ8016_SBC", "sound/soc/qcom/apq8016_sbc.o"),
     ("ALSA diagnostic proc interface", "CONFIG_SND_PROC_FS", "sound/core/info.o"),
@@ -125,7 +130,7 @@ DRIVERS = [
     ("PM8916 analog audio codec", "CONFIG_SND_SOC_MSM8916_WCD_ANALOG", "sound/soc/codecs/msm8916-wcd-analog.o"),
     ("PM8916 RTC", "CONFIG_RTC_DRV_PM8XXX", "drivers/rtc/rtc-pm8xxx.o"),
     ("Qualcomm RNG binding", "CONFIG_CRYPTO_DEV_QCOM_RNG", "drivers/crypto/qcom-rng.o"),
-    ("QRTR modem control transport", "CONFIG_QRTR_SMD", "net/qrtr/smd.o"),
+    ("QRTR remote-filesystem/service transport", "CONFIG_QRTR_SMD", "net/qrtr/smd.o"),
     ("Qualcomm SoC identity", "CONFIG_QCOM_SOCINFO", "drivers/soc/qcom/socinfo.o"),
     ("9006W explicit EDL restart", "CONFIG_POWER_RESET_MSM_EDL", "drivers/power/reset/msm-poweroff.o"),
     ("Qualcomm secure-monitor EDL call", "CONFIG_QCOM_SCM", "drivers/firmware/qcom/qcom_scm.o"),
@@ -172,7 +177,7 @@ FEATURES = {
              "note": "Built-in WCNSS remoteproc and Wi-Fi with captured fixed carveout and supplies. Requires matching OEM firmware, board calibration and successful existing SCM/PAS authorization; hardware association remains unverified."},
     "poweroff": {"symbols": ["CONFIG_POWER_RESET_DIAMOND_PM8916", "CONFIG_POWER_RESET_MSM", "CONFIG_INPUT_PM8941_PWRKEY"],
                  "note": "Board-only final PM8916 shutdown preparation uses the OEM 500us settle and verifies type=4/enable before standard PS_HOLD. Independent of SCM/EDL; failed preparation stops the power-off chain. USB charging wake policy is unchanged."},
-    "modem": {"symbols": ["CONFIG_QCOM_Q6V5_MSS", "CONFIG_RPMSG_QCOM_SMD", "CONFIG_QCOM_BAM_DMUX", "CONFIG_QRTR_SMD", "CONFIG_QCOM_RMTFS_MEM"],
+    "modem": {"symbols": ["CONFIG_QCOM_Q6V5_MSS", "CONFIG_RPMSG_QCOM_SMD", "CONFIG_RPMSG_WWAN_CTRL", "CONFIG_QCOM_BAM_DMUX", "CONFIG_QRTR_SMD", "CONFIG_QCOM_RMTFS_MEM"],
               "note": "Kernel transport only. Requires matching firmware and remote filesystem/control/telephony userspace; no verified calls, SMS or data."},
     "edl_restart": {"symbols": ["CONFIG_POWER_RESET_MSM_EDL", "CONFIG_QCOM_SCM", "CONFIG_INPUT_PM8941_PWRKEY"],
                     "note": "Explicit edl request preserves supported BOOT0x10(1,0) and adds the captured OEM SCM IO-write fallback at TCSR0x0193d100 after shutdown, plus PM8916 warm reset. Readiness v2 identifies the supported method; hardware roundtrip remains unverified."},
@@ -453,6 +458,7 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         else:
             conflicting = ("CONFIG_DRM_PANEL_DIAMOND_HX8279A" in old or "qcom-msm8916-alcatel-pixi7.dtb" in old
                            or "config DRM_PANEL_DIAMOND_HX8279A" in old
+                           or "config DRM_DIAMOND_PIXI7_SPLASH" in old
                            or "CONFIG_DIAMOND_BOOTLOG" in old or "config DIAMOND_BOOTLOG" in old
                            or "BATTERY_DIAMOND_PM8916_MONITOR" in old
                            or "POWER_RESET_DIAMOND_PM8916" in old)
@@ -638,7 +644,8 @@ def compile_kernel(args):
                     ("kxtj9-iio.patch", "captured Kionix alternative accelerometer"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display IOMMU ownership"),
-                    ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"))
+                    ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"),
+                    ("drm-takeover-backlight.patch", "9006W backlight guard before MDP/DSI takeover"))
     for filename, description in patch_inputs:
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
@@ -699,6 +706,9 @@ def compile_kernel(args):
     console_policy = validate_console_dtb(dtb)
     panel_power = validate_panel_power_dtb(dtb)
     hardware_wiring = validate_hardware_dtb(dtb, parse_fdt)
+    hardware_wiring["gpu"] = validate_gpu_dtb(dtb, parse_fdt)
+    hardware_wiring["touch"] = validate_touch_dtb(dtb, parse_fdt)
+    hardware_wiring["radio_memory"] = validate_radio_memory_dtb(dtb, parse_fdt)
     boot_recovery = validate_boot_recovery_dtb(dtb, parse_fdt)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
     atomic(output / "zImage", image.read_bytes())
