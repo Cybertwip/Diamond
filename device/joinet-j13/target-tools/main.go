@@ -19,18 +19,18 @@ func field(path string) string {
 }
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintln(errOut, "Usage: mixos-target status | brom")
+		fmt.Fprintln(errOut, "Usage: mixos-target status | brom | adfu")
 		return 2
 	}
 	switch args[0] {
 	case "status":
-		report := map[string]any{"board": "joinet-j13", "profile": "hardware-identified-storage-and-recovery-unverified", "architecture": "arm", "platform": "ATM702X", "recovery_family": "Actions ADFU", "kernel": field("/proc/sys/kernel/osrelease"), "model": field("/proc/device-tree/model"), "compatible": field("/proc/device-tree/compatible"), "recovery_verified": false, "flash_enabled": false}
+		report := map[string]any{"board": "joinet-j13", "profile": "hardware-identified-storage-and-recovery-unverified", "architecture": "arm", "platform": "ATM702X", "recovery_family": "Actions ADFU", "kernel": field("/proc/sys/kernel/osrelease"), "model": field("/proc/device-tree/model"), "compatible": field("/proc/device-tree/compatible"), "recovery_entry_confirmed": true, "recovery_protocol_verified": false, "recovery_verified": false, "flash_enabled": false}
 		if err := json.NewEncoder(out).Encode(report); err != nil {
 			return 1
 		}
 		return 0
-	case "brom":
-		fmt.Fprintln(errOut, "J13 uses Actions ADFU, not MediaTek BROM. The board-specific OEM recovery procedure is not verified. No reboot or hardware changes performed.")
+	case "brom", "adfu":
+		fmt.Fprintln(errOut, "J13 uses Actions ADFU, not MediaTek BROM. Physical Volume Up recovery entry is documented; programmatic ADFU reboot is not verified. No reboot or hardware changes performed.")
 		return 3
 	default:
 		fmt.Fprintln(errOut, "Unknown command")

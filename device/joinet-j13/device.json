@@ -23,12 +23,45 @@
   "boot": {
     "format": null,
     "partition_layout": null,
-    "recovery_transport": "Actions ADFU (family; board procedure unverified)",
+    "recovery_transport": "Actions ADFU (USB enumeration observed; native protocol unverified)",
     "recovery_verified": false,
     "flash_enabled": false,
     "matching_oem_firmware_verified": false,
     "diagnostic_adb_deployment": true,
-    "diagnostic_adb_reboot": "normal Android reboot after verified deployment only"
+    "diagnostic_adb_reboot": "normal Android reboot after verified deployment only",
+    "recovery_entry": {
+      "source": "owner-confirmed physical procedure",
+      "powered_off": true,
+      "hold_button": "Volume Up",
+      "connect": "USB data cable",
+      "enumeration_observed": true
+    },
+    "recovery_usb": {
+      "vid_pid": "10d6:10d6",
+      "configuration": 1,
+      "interface": 0,
+      "class": 255,
+      "subclass": 255,
+      "protocol": 255,
+      "endpoints": [
+        {
+          "address": "0x01",
+          "direction": "OUT",
+          "type": "bulk",
+          "max_packet_bytes": 512
+        },
+        {
+          "address": "0x82",
+          "direction": "IN",
+          "type": "bulk",
+          "max_packet_bytes": 512
+        }
+      ],
+      "board_identity_from_descriptors": false,
+      "native_protocol_verified": false,
+      "expected_alternate_setting": 0,
+      "alternate_setting_observed": false
+    }
   },
   "capabilities": {
     "touch": true,
@@ -37,7 +70,7 @@
     "telephony": null
   },
   "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem. Owner also confirmed all four CPUs online, 1308000 kHz maximum and PowerVR SGX540 GLES 2.0.",
-  "notes": "No verified board-specific boot image, raw partition offsets, ADFU recovery round-trip or kernel port. Keep flashing disabled. Do not reuse MediaTek BROM or Qualcomm EDL. Confirm the physical board revision and exact matching OEM firmware.",
+  "notes": "Owner confirmed recovery entry and USB enumeration. No verified board-specific boot image, raw partition offsets, native ADFU protocol, recovery round-trip or kernel port. Keep flashing disabled.",
   "memory": {
     "reported_ram_kib": 524288
   },

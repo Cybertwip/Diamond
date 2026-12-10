@@ -2,7 +2,7 @@
 
 Diamond is a lightweight Linux operating system and shared dashboard for handhelds and tablets. Current ARM32 targets: **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Both use the same carousel, settings, battery meter, notification system and application presentation, adapted to their hardware. Joinet J13 supports ARMv7 diagnostic deployment under its stock Android kernel; firmware booting and partition flashing are not yet supported.
 
-This is the **r22.3.10 source checkpoint** (base r22.3.9), not a compiled release. The current hotfixes and validation limits are in `VALIDATION_R22_3_10.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
+This is the **r22.3.11 source update** (base r22.3.10), not a compiled release. The current hotfixes and validation limits are in `VALIDATION_R22_3_11.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
 
 ## Build
 
@@ -28,6 +28,15 @@ Before writing anything, save your data, connect a healthy battery and charge to
 
 **J36 Ultra (MediaTek BROM):** start the appropriate `./flash j36-ultra ...` command first. With the device powered off and battery connected, hold **Power + L1** while quickly plugging the USB data cable into its **OTG** port (the owner's reported recovery sequence). Keep the buttons held until detection. If it resets before detection, recharge and retry; do not flash an unstable board. J36 Ultra is the only currently supported MediaTek board.
 
+**Joinet J13 (Actions ADFU):** with the battery connected and adequately charged, turn the tablet completely off. Hold **Volume Up** and connect the USB data cable. This procedure was confirmed on the owner's tablet. Run the following read-only detection command before connecting it:
+
+```sh
+python3 -m pip install pyusb
+./flash joinet-j13 adfu probe --wait 60
+```
+
+Expected USB ID: `10d6:10d6`, configuration 1, vendor-specific interface 0, bulk OUT/IN endpoints with 512-byte maximum packets. The probe reads standard USB descriptors only, and rejects multiple devices or a different interface layout. It expects alternate setting 0; this field was not shown in the supplied descriptor log. A matching result does not verify the board identity, authorize any firmware operation, or establish partition offsets. ADFU native list/dump, loader, firmware writes and recovery reboot are not supported. Use authorized ADB for the existing diagnostics and logical volume backups; use the verified OEM recovery utility and matching firmware for recovery.
+
 Install the appropriate board's matching pair in download mode. Wait for successful verification after each command:
 
 ```sh
@@ -40,7 +49,7 @@ Install the appropriate board's matching pair in download mode. Wait for success
 ./flash j36-ultra diamond --yes --reboot
 ```
 
-Update the splash separately if needed: `./flash <board> splash --yes`. `--yes` skips the interactive confirmation only; layout checks and readback remain required. `./flash list <board>` lists compatible connected devices. `./flash <board> --reboot` requests a normal restart using its supported download transport without writing an image. Use `--dry-run` to check local flash inputs. Never proceed after a verification or identity mismatch.
+Update the splash separately if needed: `./flash <board> splash --yes`. `--yes` skips the interactive confirmation only; layout checks and readback remain required. `./flash list <board>` lists compatible connected devices. `./flash <board> --reboot` requests a normal restart using its supported download transport without writing an image (Alcatel/J36 only; J13 supports a normal Android reboot after verified diagnostic deployment). Use `--dry-run` to check local flash inputs. Never proceed after a verification or identity mismatch.
 
 ### Incremental image plans and delta archives (local files only)
 
@@ -64,7 +73,7 @@ make joinet-j13-inventory > j13-hardware.txt 2>&1
 
 The supplied inventory identifies Actions ATM702X / `gs702c`, board `atm7051H_demo_q88_hd`, ARMv7 and 512 MiB reported RAM. GSLX680 touch, MC3230 acceleration, RTL8723CS SDIO Wi-Fi, GC0309 camera, ATC260x power/audio and the Actions HDMI controller are recorded in `device/joinet-j13/device.json`. Android telephony flags do not prove physical cellular hardware. Stock SurfaceFlinger reports PowerVR SGX540 GLES 2.0 (1.12@2701748); all four CPUs are online and the maximum reported frequency is 1308000 kHz. This strongly suggests ATM7029B, but exact silicon identification is not yet independently verified.
 
-The owner confirmed stock build `Joinet J13 QUAD CORE 20171218 GQ 0309`, incremental `eng.root.20170802.181907`, Linux `3.4.0+` (#14, 2017-03-22). Stock mounts: actb=/misc (vfat), actc=/system (ext4), actd=/data (ext4), acte=/cache (ext4), actg=/mnt/media (vfat), acth=/system/vendor/app (vfat). The role of acta is unconfirmed. These are logical volumes, not verified physical offsets. Repeat the HDMI inventory with a monitor attached and identify the physical PCB revision; obtain matching stock Actions firmware for the GC0309/RTL8723CS configuration. Actions ADFU is the OEM recovery family, not MediaTek BROM. Use the matching manufacturer firmware and documented recovery route; do not flash a different J13 variant or guess addresses. A related legacy source reference is <https://github.com/jericho23/linux-atm702x>; exact board support is unverified. The firmware catalog at <https://www.cfirmware.com/index.php?a=downloads&b=folder&id=8585> lists a different Wi-Fi variant, not a verified replacement image.
+The owner confirmed stock build `Joinet J13 QUAD CORE 20171218 GQ 0309`, incremental `eng.root.20170802.181907`, Linux `3.4.0+` (#14, 2017-03-22). Stock mounts: actb=/misc (vfat), actc=/system (ext4), actd=/data (ext4), acte=/cache (ext4), actg=/mnt/media (vfat), acth=/system/vendor/app (vfat). The role of acta is unconfirmed. These are logical volumes, not verified physical offsets. Repeat the HDMI inventory with a monitor attached and identify the physical PCB revision; obtain matching stock Actions firmware for the GC0309/RTL8723CS configuration. Actions ADFU is the OEM recovery family, not MediaTek BROM. The Volume Up entry procedure and USB enumeration are now owner-confirmed; a successful recovery round-trip remains unverified. Use the matching manufacturer firmware and documented recovery route; do not flash a different J13 variant or guess addresses. A related legacy source reference is <https://github.com/jericho23/linux-atm702x>; exact board support is unverified. The firmware catalog at <https://www.cfirmware.com/index.php?a=downloads&b=folder&id=8585> lists a different Wi-Fi variant, not a verified replacement image.
 
 Build the local ARMv7 diagnostic binaries and deploy over authorized USB debugging:
 
@@ -76,7 +85,7 @@ make joinet-j13
 ./flash joinet-j13 diagnostic --yes --reboot
 ```
 
-`./flash joinet-j13` defaults to diagnostics, checks the complete observed stock identity, prompts unless `--yes` is given, stages only BusyBox and mixos-target in a new `/data/local/tmp/diamond-j13-*` directory and verifies both by ADB readback before execution. `--serial` selects one authorized device if multiple are connected. It never writes firmware partitions; `diamond`, `apps`, `splash` and `firmware` are explicitly rejected. `--reboot` requests a normal Android reboot, not ADFU. No J13 boot image is generated. Request the exact stock `.fw` package and documented recovery procedure from <https://joinet.com/contacto/>; the different RTL8703AS/MediaTek firmware variants are not compatible evidence. `mixos-target brom` remains a compatibility command that returns a clear unsupported-recovery result; it does not change device state. The verified OEM recovery round-trip is a prerequisite to an installable port.
+`./flash joinet-j13` defaults to diagnostics, checks the complete observed stock identity, prompts unless `--yes` is given, stages only BusyBox and mixos-target in a new `/data/local/tmp/diamond-j13-*` directory and verifies both by ADB readback before execution. `--serial` selects one authorized device if multiple are connected. It never writes firmware partitions; `diamond`, `apps`, `splash` and `firmware` are explicitly rejected. `--reboot` requests a normal Android reboot, not ADFU. No J13 boot image is generated. Request the exact stock `.fw` package and documented recovery procedure from <https://joinet.com/contacto/>; the different RTL8703AS/MediaTek firmware variants are not compatible evidence. `mixos-target brom` and `mixos-target adfu` return a clear unsupported-programmatic-recovery result; it does not change device state. The verified OEM recovery round-trip is a prerequisite to an installable port.
 
 Read-only J13 storage inventory and backups (authorized ADB, no firmware writes):
 
@@ -86,7 +95,7 @@ Read-only J13 storage inventory and backups (authorized ADB, no firmware writes)
 ./flash joinet-j13 partition dump acth --output j13-vendor-apps.img --yes
 ```
 
-Only the identified, read-only stock system and vendor-app volumes with matching live sizes are supported for backup. Each successful backup includes an SHA-256 receipt. User data, misc, cache, unidentified boot volumes and raw offsets are excluded. Stock Android may deny block reads; the command stops without publishing an incomplete backup, and does not request elevated privileges. No ADFU mode, firmware restore or physical offsets are implied.
+Only the identified, read-only stock system and vendor-app volumes with matching live sizes are supported for backup. Each successful backup includes an SHA-256 receipt. User data, misc, cache, unidentified boot volumes and raw offsets are excluded. Stock Android may deny block reads; the command stops without publishing an incomplete backup, and does not request elevated privileges. These backup commands require Android/ADB; they do not operate in ADFU mode and establish no physical offsets or restore capability. Passing `--transport adfu` explicitly returns an unsupported-transport error.
 
 `device/common/camera/camera_probe.c` is a shared Linux V4L2 discovery component for onboard capture devices and USB UVC cameras. It checks capture capabilities rather than treating all video nodes as cameras. A full Camera app, dashboard tile and board sensor/ISP drivers still need integration. The probe does not stream or record.
 

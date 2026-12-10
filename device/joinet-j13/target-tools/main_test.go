@@ -18,3 +18,10 @@ func TestStatus(t *testing.T) {
 		t.Fatal(o.String())
 	}
 }
+
+func TestADFUAliasRemainsNonDestructive(t *testing.T) {
+	var o, e bytes.Buffer
+	if run([]string{"adfu"}, &o, &e) != 3 || !strings.Contains(e.String(), "No reboot") {
+		t.Fatal(e.String())
+	}
+}

@@ -236,7 +236,10 @@ def partition_main(argv):
     parser.add_argument('--output', '-o', type=Path)
     parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
     parser.add_argument('--yes', action='store_true')
+    parser.add_argument('--transport', choices=('adb', 'adfu'), default='adb')
     a = parser.parse_args(argv)
+    if a.transport == 'adfu':
+        raise DeploymentError('Native ADFU partition access is not verified. Use ./flash joinet-j13 adfu probe for USB detection; use authorized Android ADB for logical partition inventory or supported backups.')
     if a.action == 'list' and (a.name or a.output):
         parser.error('list does not accept a volume or output file')
     if a.action == 'dump' and (a.name not in BACKUP_VOLUMES or a.output is None):
