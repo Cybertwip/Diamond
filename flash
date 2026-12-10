@@ -11,6 +11,10 @@ esac
 # J13 recovery discovery reads only USB descriptors. ADB diagnostics remain separate.
 if [ "${1:-}" = joinet-j13 ] && [ "${2:-}" = adfu ]; then
     shift 2
+    if [ "${1:-}" = package-info ]; then
+        shift
+        exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/adfu-package.py" "$@"
+    fi
     exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/adfu-probe.py" "$@"
 fi
 # J13 currently has an authorized ADB diagnostic path, not a firmware writer.

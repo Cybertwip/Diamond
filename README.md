@@ -2,7 +2,7 @@
 
 Diamond is a lightweight Linux operating system and shared dashboard for handhelds and tablets. Current ARM32 targets: **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Both use the same carousel, settings, battery meter, notification system and application presentation, adapted to their hardware. Joinet J13 supports ARMv7 diagnostic deployment under its stock Android kernel; firmware booting and partition flashing are not yet supported.
 
-This is the **r22.3.11 source update** (base r22.3.10), not a compiled release. The current hotfixes and validation limits are in `VALIDATION_R22_3_11.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
+This is the **r22.3.12 source update** (base r22.3.11), not a compiled release. The current hotfixes and validation limits are in `VALIDATION_R22_3_12.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
 
 ## Build
 
@@ -36,6 +36,14 @@ python3 -m pip install pyusb
 ```
 
 Expected USB ID: `10d6:10d6`, configuration 1, vendor-specific interface 0, bulk OUT/IN endpoints with 512-byte maximum packets. The probe reads standard USB descriptors only, and rejects multiple devices or a different interface layout. It expects alternate setting 0; this field was not shown in the supplied descriptor log. A matching result does not verify the board identity, authorize any firmware operation, or establish partition offsets. ADFU native list/dump, loader, firmware writes and recovery reboot are not supported. Use authorized ADB for the existing diagnostics and logical volume backups; use the verified OEM recovery utility and matching firmware for recovery.
+
+Inspect a local OEM Actions compound `.fw` package natively on macOS or Linux, without Windows, USB or firmware writes:
+
+```sh
+./flash joinet-j13 adfu package-info stock.fw > j13-package.json
+```
+
+The inspector recognizes the compound directory format documented by the [Linaro Actions firmware extractor](https://github.com/96boards-bubblegum/linaro-adfu-tool/blob/master/tools/extract_actions_fw.py), checks member bounds and overlap, and reports SHA-256 for the package and each member. `--sha256 DIGEST` optionally verifies a separately obtained package digest. This format reference targets S900; compatibility with the J13's actual stock package remains untested. Offsets refer only to the local package, never physical NAND/eMMC. No loader upload, execution, authentication bypass, partition writes or reboot commands are implemented. Unknown containers fail closed. A documented ATM7029B-compatible OEM protocol and matching firmware are still required to enable native recovery.
 
 Install the appropriate board's matching pair in download mode. Wait for successful verification after each command:
 

@@ -1,0 +1,7 @@
+{
+  "revision": "r22.3.12",
+  "base": "r22.3.11",
+  "scope": "Native host-side Actions compound package inspection; no live ADFU firmware commands",
+  "validation": {"python_j13_tests_passed": 44, "new_package_tests_passed": 13, "flash_launcher_shell_syntax": "passed"},
+  "limitations": ["Package parser tested with synthetic fixtures only", "J13 actual OEM package format and native firmware command protocol unverified", "No native partition reads, loader execution, firmware writes or recovery reboot", "No firmware images included"]
+}
