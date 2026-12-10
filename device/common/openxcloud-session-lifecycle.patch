@@ -148,7 +148,7 @@ index 4afe40f..3d1c564 100644
                          .then(|| s.status_text.clone())
                  });
                  loading_screen(ui, note.as_deref());
-+                let cancel=egui::Area::new(egui::Id::new("cancel-restore-session"))
++                let cancel=egui::Area::new(egui::Id::unique("cancel-restore-session"))
 +                    .anchor(egui::Align2::CENTER_BOTTOM,vec2(0.,-16.))
 +                    .show(&ctx,|ui|ui.button("Back / Cancel")).inner;
 +                if cancel.clicked()||ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,Key::Escape)) {
@@ -180,7 +180,7 @@ index 4afe40f..3d1c564 100644
          if let Some(message) = self.service_error_dialog {
 -            let modal = egui::Modal::new(egui::Id::unique("diamond-xbox-service-error")).show(ctx, |ui| {
 +            let dismiss=ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,Key::Escape)||i.consume_key(egui::Modifiers::NONE,Key::Enter));
-+            let modal = egui::Modal::new(egui::Id::new("diamond-xbox-service-error")).show(ctx, |ui| {
++            let modal = egui::Modal::new(egui::Id::unique("diamond-xbox-service-error")).show(ctx, |ui| {
                  ui.set_max_width(420.0);
                  ui.heading("Xbox Cloud Gaming");
                  ui.add_space(8.0);
