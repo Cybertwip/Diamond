@@ -41,6 +41,7 @@ type serviceManager struct {
 	mu       sync.Mutex
 	children []*serviceProcess
 	states   map[string]string
+	brokerWG sync.WaitGroup
 }
 
 func (m *serviceManager) state(name, value string) {
@@ -81,7 +82,19 @@ func (m *serviceManager) start(name string, args ...string) (*serviceProcess, er
 	if m.ctx.Err() != nil {
 		return nil, m.ctx.Err()
 	}
-	f, err := os.OpenFile("/run/diagnostics/"+name+".log", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	remaining := int64(4 * 1024 * 1024)
+	// Preserve the first broker startup failure across supervised retries.
+	if name == "diamond-services" {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		if info, e := os.Stat("/run/diagnostics/" + name + ".log"); e == nil {
+			remaining -= info.Size()
+			if remaining < 0 {
+				remaining = 0
+			}
+		}
+	}
+	f, err := os.OpenFile("/run/diagnostics/"+name+".log", flags, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +102,7 @@ func (m *serviceManager) start(name string, args ...string) (*serviceProcess, er
 	cmd := exec.Command("/sbin/mixos-app", command...)
 	cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	log := &boundedLog{f: f, remaining: 4 * 1024 * 1024}
+	log := &boundedLog{f: f, remaining: remaining}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		f.Close()
@@ -104,12 +117,12 @@ func (m *serviceManager) start(name string, args ...string) (*serviceProcess, er
 	go func() {
 		p.err = cmd.Wait()
 		f.Close()
-		close(p.done)
 		if p.err != nil {
 			m.state(name, "exited: "+p.err.Error())
 		} else {
 			m.state(name, "stopped")
 		}
+		close(p.done)
 	}()
 	return p, nil
 }
@@ -257,17 +270,12 @@ func (m *serviceManager) startup() {
 		m.state("dbus-daemon", err.Error())
 		return
 	}
-	// Publish the broker before slow firmware, Wi-Fi and modem bring-up.
-	// Its clients can now distinguish a missing radio from a missing service.
-	if broker, err := m.start("diamond-services"); err == nil {
-		if err := m.ready(broker, func() bool {
-			data, err := os.ReadFile(serviceRoot + "/broker-ready")
-			return err == nil && strings.TrimSpace(string(data)) == strconv.Itoa(broker.cmd.Process.Pid) &&
-				isSocket(serviceRoot+"/notifications.sock") && m.busNameOwned("org.diamond.Services1")
-		}, 20*time.Second); err != nil {
-			m.state("diamond-services", err.Error())
-		}
-	}
+	// Broker readiness is independent of slow radio firmware and PolicyKit.
+	// A failed broker is retried by its own bounded supervisor. Never retry
+	// any user request automatically (especially calls or SMS).
+	m.brokerWG.Add(1)
+	go func() { defer m.brokerWG.Done(); m.superviseBroker() }()
+
 	chrony := "pool 2.debian.pool.ntp.org iburst\nmakestep 1.0 3\nrtcsync\n" +
 		"driftfile /run/mixos-data/system/chrony.drift\nlogdir /run/diagnostics\n"
 	if err := os.WriteFile(serviceRoot+"/chrony.conf", []byte(chrony), 0600); err == nil {
@@ -284,6 +292,46 @@ func (m *serviceManager) startup() {
 	m.startPolicyKit()
 	m.startWifi()
 	m.startModem()
+}
+
+// Restart only an owned child which has actually exited. A slow but still
+// running broker is never replaced by a second instance. Preserve authorization
+// and the private socket's peer credentials; do not enable D-Bus autoactivation.
+func (m *serviceManager) superviseBroker() {
+	for attempt := 1; attempt <= 4; attempt++ {
+		if m.ctx.Err() != nil {
+			return
+		}
+		m.state("broker-attempt", strconv.Itoa(attempt))
+		broker, err := m.start("diamond-services")
+		if err == nil {
+			err = m.ready(broker, func() bool {
+				data, e := os.ReadFile(serviceRoot + "/broker-ready")
+				return e == nil && strings.TrimSpace(string(data)) == strconv.Itoa(broker.cmd.Process.Pid) &&
+					isSocket(serviceRoot+"/notifications.sock") && m.busNameOwned("org.diamond.Services1")
+			}, 20*time.Second)
+			if err != nil && m.ctx.Err() == nil {
+				m.state("diamond-services", err.Error()+"; waiting for owned process to exit")
+			}
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-broker.done:
+			}
+		}
+		if m.ctx.Err() != nil {
+			return
+		}
+		if attempt == 4 {
+			m.state("broker-attempt", "restart budget exhausted; inspect diamond-services.log")
+			return
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-time.After(time.Duration(attempt) * 2 * time.Second):
+		}
+	}
 }
 
 func wifiInterface() string {
@@ -752,6 +800,7 @@ func startServices() error {
 		cancel()
 		select {
 		case <-startupDone:
+			m.brokerWG.Wait()
 			err = m.stop()
 		case <-time.After(5 * time.Second):
 			err = errors.New("startup has not quiesced; services and data retained")

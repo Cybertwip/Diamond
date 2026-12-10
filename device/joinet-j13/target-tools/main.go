@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// Diagnostic-only target. Recovery requires a verified board-specific backend.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func field(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "unavailable"
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+}
+func run(args []string, out, errOut io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(errOut, "Usage: mixos-target status | brom")
+		return 2
+	}
+	switch args[0] {
+	case "status":
+		report := map[string]any{"board": "joinet-j13", "profile": "inventory-required", "kernel": field("/proc/sys/kernel/osrelease"), "model": field("/proc/device-tree/model"), "compatible": field("/proc/device-tree/compatible"), "recovery_verified": false, "flash_enabled": false}
+		if err := json.NewEncoder(out).Encode(report); err != nil {
+			return 1
+		}
+		return 0
+	case "brom":
+		fmt.Fprintln(errOut, "J13 recovery unavailable: chipset and recovery transport are not yet verified. No reboot or hardware changes performed.")
+		return 3
+	default:
+		fmt.Fprintln(errOut, "Unknown command")
+		return 2
+	}
+}
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

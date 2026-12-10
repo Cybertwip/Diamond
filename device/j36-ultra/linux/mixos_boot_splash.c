@@ -35,6 +35,14 @@ static inline void splash_fill(unsigned int *dst, unsigned int color, int words)
 
 static struct diamond_history previous_shape;
 static unsigned int phase;
+static unsigned int lk_logo_ms;
+static int __init splash_lk_elapsed(char *value)
+{
+    unsigned int parsed;
+    if (!kstrtouint(value, 10, &parsed)) lk_logo_ms = min(parsed, 5000U);
+    return 1;
+}
+__setup("mixos.lk_ms=", splash_lk_elapsed);
 static int __init splash_initial_phase(char *value)
 {
 	unsigned int parsed;
@@ -313,7 +321,8 @@ static int splash_loop(void *unused)
 		WRITE_ONCE(zoom, diamond_zoom(zoom, axis, dt, &fraction));
 		div_u64_rem(div_u64(before - start, 1000), 3141593, &remainder);
 		WRITE_ONCE(phase, (initial_phase + remainder * 1024U / 3141593U) & 1023);
-		diamond_draw(&previous_shape, (__force unsigned int *)scanout, phase, zoom, frame_tint, 6);
+		if (lk_logo_ms + div_u64(before, NSEC_PER_MSEC) >= 5000)
+			diamond_draw(&previous_shape, (__force unsigned int *)scanout, phase, zoom, frame_tint, 6);
 		wmb();
 		deadline += FRAME_NS;
 		after = ktime_get_ns();

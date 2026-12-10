@@ -46,12 +46,12 @@ pub struct StatusBar<'a> {
 }
 
 pub fn battery_percent(label:&str)->Option<u8> {
-    label.trim().trim_start_matches('+').strip_suffix('%')?.parse::<u8>().ok().filter(|value|*value<=100)
+    label.trim().trim_start_matches('+').trim_start_matches('~').strip_suffix('%')?.parse::<u8>().ok().filter(|value|*value<=100)
 }
 pub fn battery_color(percent:u8)->u32 {
     match percent {80..=255=>0x4eaeff,50..=79=>0x62db92,20..=49=>0xf3cb52,_=>0xf16f72}
 }
-pub fn battery_width(label:&str)->i32 {if battery_percent(label).is_some(){102}else{46}}
+pub fn battery_width(label:&str)->i32 {if battery_percent(label).is_some(){if label.contains('~'){114}else{102}}else{46}}
 
 fn battery_meter(screen:&mut Screen,right:i32,label:&str) {
     let percent=battery_percent(label);
@@ -63,7 +63,7 @@ fn battery_meter(screen:&mut Screen,right:i32,label:&str) {
     if let Some(value)=percent {
         let fill=(32*i32::from(value)+50)/100;
         if fill>0 {screen.rounded_colors(x+4,11,fill,12,2,color,color);}
-        let text=format!("{value}%");
+        let text=format!("{}{value}%",if label.contains('~'){"~"}else{""});
         screen.text_case(x-6-text_width(&text,2),10,&text,2,color);
     } else if label.contains("NO BAT") {
         screen.text_case(x+14,10,"X",2,color);

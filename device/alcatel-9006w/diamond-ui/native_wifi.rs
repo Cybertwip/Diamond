@@ -54,7 +54,12 @@ fn exchange(mut socket:UnixStream,method:&str,args:Value)->io::Result<Value>{
         None=>Err(invalid()),
     }
 }
-fn request(method:&str,args:Value)->io::Result<Value>{exchange(UnixStream::connect(SOCKET)?,method,args)}
+fn request(method:&str,args:Value)->io::Result<Value>{
+    // Connect failure proves that this particular operation was not sent.
+    // After writing, a transport failure remains ambiguous and is reconciled by ID.
+    let socket=UnixStream::connect(SOCKET).map_err(|_|io::Error::new(io::ErrorKind::PermissionDenied,"Wi-Fi service unavailable; request was not sent"))?;
+    exchange(socket,method,args)
+}
 struct Job{id:String,args:Value}
 #[derive(Default)]
 struct Mailbox{snapshot:Option<(Snapshot,Instant)>,failed:VecDeque<(String,Option<String>)>}

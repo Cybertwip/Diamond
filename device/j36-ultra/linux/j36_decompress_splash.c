@@ -7,7 +7,7 @@
 
 struct {
 	unsigned int *pixels;
-	unsigned int start_tick, last_tick, phase, tint;
+	unsigned int start_tick, last_tick, phase, tint, hold_ms;
 	int zoom;
 	char *phase_arg, *zoom_arg, *face_arg;
 	int irq_active;
@@ -82,6 +82,14 @@ void j36_decompress_splash_setup(void *fdt, unsigned long heap_end)
 	j36_boot_frame.tint = colors[face < 5 ? face : 0];
 	j36_boot_frame.start_tick = j36_boot_frame.last_tick = ticks();
 	j36_boot_frame.pixels = (unsigned int *)0x82700000;
+    {
+        char *field = argument(args, "mixos.lk_ms=");
+        unsigned int ms = 0, n = 0;
+        while (field && n < 6 && field[n] >= '0' && field[n] <= '9') {
+            ms = ms * 10 + field[n++] - '0';
+        }
+        j36_boot_frame.hold_ms = ms < 5000 ? 5000 - ms : 0;
+    }
     j36_boot_frame.zoom_arg = argument(args,"mixos.zoom=");
     j36_boot_frame.face_arg = argument(args,"mixos.splash=");
     /* The relocated zImage, its output, stack and heap must all fit below LK.
@@ -101,21 +109,23 @@ void j36_decompress_splash_setup(void *fdt, unsigned long heap_end)
 void j36_decompress_splash_poll(void)
 {
 	unsigned int now, elapsed, phase;
-	int row, i;
+	int row, i, full;
 
 	if (!j36_boot_frame.pixels) return;
     if (j36_boot_frame.irq_active) { LK_POLL(); return; }
 	now = ticks();
 	if (now - j36_boot_frame.last_tick < 26000000 / 60) return;
 	elapsed = now - j36_boot_frame.start_tick;
+	if (elapsed / 26000 < j36_boot_frame.hold_ms) return;
 	phase = (j36_boot_frame.phase + ((elapsed / 26) % 3141593) * 1024U / 3141593) & 1023;
 	j36_boot_frame.last_tick = now;
+	full = !j36_boot_history.valid;
 	diamond_draw(&j36_boot_history, j36_boot_frame.pixels, phase, j36_boot_frame.zoom, j36_boot_frame.tint, 6);
 	/* The zImage identity map may cache this DRAM. Clean the dirty scanout
 	 * range to the point of coherency for RDMA; the Cortex-A7 line is 64 B. */
-	for (row = SPLASH_TOP; row < SPLASH_BOTTOM; row++) {
-		unsigned long p = (unsigned long)(j36_boot_frame.pixels + row * SPLASH_WIDTH + SPLASH_LEFT) & ~63UL;
-		unsigned long end = (unsigned long)(j36_boot_frame.pixels + row * SPLASH_WIDTH + SPLASH_RIGHT);
+	for (row = full ? 0 : SPLASH_TOP; row < (full ? 480 : SPLASH_BOTTOM); row++) {
+		unsigned long p = (unsigned long)(j36_boot_frame.pixels + row * SPLASH_WIDTH + (full ? 0 : SPLASH_LEFT)) & ~63UL;
+		unsigned long end = (unsigned long)(j36_boot_frame.pixels + row * SPLASH_WIDTH + (full ? SPLASH_WIDTH : SPLASH_RIGHT));
 		for (; p < end; p += 64)
 			asm volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(p) : "memory");
 	}

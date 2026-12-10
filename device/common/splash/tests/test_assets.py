@@ -97,14 +97,12 @@ int main(int argc, char **argv) {
     for (i=0;i<640*480+1;i++) pixels[i] = 0x12345678;
     diamond_draw(&history, pixels, 0, 8500, 0xf8ffff, 1);
     assert(history.valid);
-    for (y=0;y<480;y++) for (x=0;x<640;x++) {
-        if (x<SPLASH_LEFT || x>=SPLASH_RIGHT || y<SPLASH_TOP || y>=SPLASH_BOTTOM)
-            assert(pixels[y*640+x] == 0x12345678);
-        else assert((pixels[y*640+x] >> 24) == 255);
-    }
-    pixels[220*640+320] = 0x12345678;
+    for (y=0;y<480;y++) for (x=0;x<640;x++) assert((pixels[y*640+x] >> 24) == 255);
+    pixels[0] = 0x12345678;
+    unsigned before = pixels[220*640+320];
     diamond_draw(&history, pixels, 999, 4500, 0xff0000, 8);
-    assert(pixels[220*640+320] == 0x12345678); /* static redraw does not disturb later owners */
+    assert(pixels[0] == 0x12345678); /* subsequent redraw is restricted to the animated bounds */
+    assert(pixels[220*640+320] != before);
     assert(pixels[640*480] == 0x12345678);
     assert(!microsoft_blit(pixels, 0, 0, 641, 480));
     assert(diamond_zoom(8500, 0, 100000, &fraction) == 8500);

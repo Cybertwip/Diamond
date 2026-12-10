@@ -50,6 +50,7 @@ extern "C" {
     #[cfg(feature = "logo")]
     fn lk_splash_clock_poll();
     #[cfg(feature = "logo")]
+    fn lk_splash_reset();
     fn lk_splash_diamond(fb: u32, phase: u32, zoom: i32, tint: u32, stage: u32);
     #[cfg(feature = "logo")]
     fn lk_splash_zoom(zoom: i32, axis: i32, elapsed_ticks: u32) -> i32;
@@ -182,7 +183,10 @@ fn splash_tint() -> [u32; 3] {
 #[no_mangle]
 pub extern "C" fn lk_splash_frame(now: u32, elapsed_ticks: u32) {
     use core::sync::atomic::Ordering::Relaxed;
-    let angle = boot_splash::spin_phase((now.wrapping_sub(SPLASH_START.load(Relaxed)) / 13) as u128) as u32;
+    let elapsed = now.wrapping_sub(SPLASH_START.load(Relaxed));
+    let hold = if cfg!(feature = "display-test") { 0 } else { 5 * SECOND };
+    if elapsed < hold { return; }
+    let angle = boot_splash::spin_phase(((elapsed - hold) / 13) as u128) as u32;
     let zoom = unsafe { lk_splash_zoom(SPLASH_ZOOM.load(Relaxed), lk_splash_axis(), elapsed_ticks) };
     SPLASH_ZOOM.store(zoom, Relaxed);
     if SPLASH_KEYS_READY.load(Relaxed) {
@@ -762,6 +766,7 @@ fn show_logo() {
     }
     unsafe { lk_splash_axis_init() };
     SPLASH_START.store(splash_ticks(), core::sync::atomic::Ordering::Relaxed);
+    unsafe { lk_splash_reset() };
     paint_status(1, false);
     if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {
         unsafe { lk_display_refresh(FB as u32, SPLASH_BYTES as u32); mt6592_backlight_on(BOOT_BRIGHTNESS); lk_splash_clock_start(); }

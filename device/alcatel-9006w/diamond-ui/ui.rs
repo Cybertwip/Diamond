@@ -15,6 +15,7 @@ mod native_splash;
 mod radio_status;
 mod physical_gamepad;
 mod native_wifi;
+mod battery_estimate;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -175,12 +176,12 @@ fn usb_state(sysfs: &Path) -> io::Result<String> {
     bounded_text(sysfs.join("class/udc").join(controller).join("state"), 128)
 }
 
-struct Battery {description:String,capacity:Option<u32>,voltage:Option<u32>,present:Option<bool>,charging:bool}
+struct Battery {description:String,capacity:Option<u32>,voltage:Option<u32>,present:Option<bool>,charging:bool,estimated:bool}
 impl Battery {
     fn meter(&self)->String {
         if self.present==Some(false) {return "NO BAT".into();}
         let charging=if self.charging{"+"}else{""};
-        if let Some(value)=self.capacity {return format!("{charging}{value}%");}
+        if let Some(value)=self.capacity {return format!("{charging}{}{value}%",if self.estimated{"~"}else{""});}
         // Keep the same battery symbol as J36. Voltage remains in Device Info;
         // without a calibrated gauge it cannot establish a charge percentage.
         if self.present==Some(true) {format!("{charging}BAT")}else{"BAT ?".into()}
@@ -196,16 +197,24 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
     }
     let path=selected.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"Battery monitor unavailable"))?;
     let present=match bounded_text(path.join("present"),16).ok().as_deref(){Some("0")=>Some(false),Some("1")=>Some(true),_=>None};
-    if present==Some(false) {return Ok(Battery{description:"No battery".into(),capacity:None,voltage:None,present,charging:false});}
+    if present==Some(false) {return Ok(Battery{description:"No battery".into(),capacity:None,voltage:None,present,charging:false,estimated:false});}
     let status=bounded_text(path.join("status"),64).unwrap_or_else(|_|"Status unknown".into());
     let capacity=bounded_text(path.join("capacity"),16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=100);
     let voltage=bounded_text(path.join("voltage_now"),32).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|(1_000_000..=6_000_000).contains(value));
     let charging=status=="Charging";
+    let measured=capacity;
+    let estimate=if measured.is_none() && present==Some(true) && path.file_name().and_then(|v|v.to_str())==Some("pm8916-battery") {
+        let temp=bounded_text(path.join("temp"),16).ok().and_then(|v|v.parse::<i32>().ok());
+        let id=bounded_text(path.join("device/battery_id_ohms"),16).ok().and_then(|v|v.parse::<u32>().ok());
+        voltage.zip(temp).zip(id).and_then(|((uv,t),id)|battery_estimate::estimate(uv,t,id))
+    }else{None};
+    let estimated=estimate.is_some();
+    let capacity=measured.or(estimate);
     let mut result=status;
-    if let Some(value)=capacity {result.push_str(&format!(" {value}%"));}
+    if let Some(value)=capacity {if estimated{result.push_str(&format!(" ~{value}% (voltage estimate)"));}else{result.push_str(&format!(" {value}%"));}}
     else {result.push_str(" --%");}
     if let Some(value)=voltage {result.push_str(&format!(" {:.2}V",value as f32/1_000_000.));}
-    Ok(Battery{description:result,capacity,voltage,present,charging})
+    Ok(Battery{description:result,capacity,voltage,present,charging,estimated})
 }
 #[cfg(test)]
 fn battery_state(class:&Path)->io::Result<String>{battery_read(class).map(|value|value.description)}

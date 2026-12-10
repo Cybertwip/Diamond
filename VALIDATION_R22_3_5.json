@@ -1,0 +1,165 @@
+{
+  "revision": "r22.3.5",
+  "base": "r22.3.4",
+  "source_checkpoint": true,
+  "hardware_tested": false,
+  "full_arm_build": false,
+  "firmware_images_delivered": false,
+  "checks": [
+    {
+      "test": "Local image manifest and delta plan",
+      "passed": 6,
+      "failed": 0
+    },
+    {
+      "test": "Alcatel Python service, Wi-Fi, notification and audio suite with ResourceWarning treated as error",
+      "passed": 80,
+      "failed": 0
+    },
+    {
+      "test": "Shared splash asset and C renderer suite",
+      "passed": 5,
+      "skipped": 1,
+      "reason": "Rust compiler unavailable"
+    },
+    {
+      "test": "Go Alcatel and J13 target-tools suites",
+      "result": "passed"
+    },
+    {
+      "test": "V4L2 capability C test harness, warning-as-error host build",
+      "result": "passed",
+      "assertions": 7
+    },
+    {
+      "test": "V4L2 enumeration host execution",
+      "result": "valid empty JSON (no cameras)"
+    },
+    {
+      "test": "J36 splash_clock.c ARM freestanding clang compile, warnings as errors",
+      "result": "passed; object only"
+    },
+    {
+      "test": "J13 inventory bash syntax, Python touchui syntax",
+      "result": "passed"
+    }
+  ],
+  "remaining": [
+    "Hash plans operate on regular local files only; live incremental flashing and USB throughput changes are not implemented.",
+    "J36 live PMTv1 decoding/read failure remains unresolved; flash guards unchanged.",
+    "J13 discovery only: exact board identity, firmware, HDMI, kernel, recovery and layout not verified.",
+    "Shared camera probe only; dashboard Camera integration, preview and camera drivers remain incomplete.",
+    "No Rust compiler, full kernel/firmware build, or physical device test. 60 FPS, actual splash handoff, modem/audio/Wi-Fi and battery estimates require hardware tests.",
+    "Battery estimate is approximate, uses only validated sensor ranges and the stock cell table; charging policy unchanged."
+  ],
+  "changed_files": [
+    {
+      "path": "MVII/lk/splash_clock.c",
+      "sha256": "4322c7d9318cc572de714591ce81d8f48ea2d05aa5455548d4f7114d3b1aaeee"
+    },
+    {
+      "path": "MVII/lk/src/firmware.rs",
+      "sha256": "3cad9e3309befaad5a6091d241eafdc6f7326112910a47d0bec90b41a58007da"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "0b7581c57b9f1d13e3fd630ebfce401dff95641e9b86fb0aa9f8c99a233e82c8"
+    },
+    {
+      "path": "README.md",
+      "sha256": "611b9148f4b1fe1ffd5512f40c4094c0941abd0c882b6055788ff5153f787f94"
+    },
+    {
+      "path": "device/alcatel-9006w/applications/notifications.py",
+      "sha256": "96f60cb2e0f83c48b8a851224e6de5a6317d467eaa97adde6a5630c1bfbc116d"
+    },
+    {
+      "path": "device/alcatel-9006w/applications/touchui.py",
+      "sha256": "96c5362b1a53a06ba6506384cafff3ae48ff861643fd6d8a24f44320a75ba099"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/battery_estimate.rs",
+      "sha256": "7d0d213c3a81b5c84ffc0a895844f5828ec8e781b8f45f6ca2fdd60fd58c25e6"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/native_splash.rs",
+      "sha256": "9d82b088ebeea61eefc01618fb06331b8ba353062441fa8d1c290dcb1f9b8845"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/native_wifi.rs",
+      "sha256": "6e1537f66316a0ad1646d57696bfa25b79a8e55785dec1cffd13d095a7d328e4"
+    },
+    {
+      "path": "device/alcatel-9006w/diamond-ui/ui.rs",
+      "sha256": "3d16220e2100cf4c2d861116fe83ae721f28774c33d1b642baf3fc32ee4e5b6a"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/services_linux.go",
+      "sha256": "9fc0143c082a32bbdbdf50b3c3f2b18982b8cfea0b9218168092dcec9071ed16"
+    },
+    {
+      "path": "device/common/camera/camera_probe.c",
+      "sha256": "a5b79d727393bdf4ba6fadb0c6ac5118cea6865a3c79fe4b8a07fd4b9e0151cb"
+    },
+    {
+      "path": "device/common/camera/camera_probe.h",
+      "sha256": "95f9d03be3ea357d9040bfc00d2e1632aa9de94dc89dd39fe36fd5837ccef231"
+    },
+    {
+      "path": "device/common/camera/test_camera_probe.c",
+      "sha256": "a713bafb3fb32688220b6430f3c400f37039e5e69a2b7de2676ff9cd9e7e4d4f"
+    },
+    {
+      "path": "device/common/image_manifest.py",
+      "sha256": "b6c42658d0124cde4c9eb4df6b3d46fbcb688fac8cdbfb24e023b3c7a777ec81"
+    },
+    {
+      "path": "device/common/splash/tests/test_assets.py",
+      "sha256": "d17accf5b9a94f6eca2e0d0b0786646909b3e495258f2453889d67a0cad652c9"
+    },
+    {
+      "path": "device/common/test_image_manifest.py",
+      "sha256": "c3cd105f9f6037fe70a8272561e208a3d291c7b73bb0169032d81c2bb45d6eba"
+    },
+    {
+      "path": "device/j36-ultra/linux/j36_decompress_splash.c",
+      "sha256": "e50ac9f8e9a91a4d6476b7c4e10aca906a72d89d6cbcab8f059b8cee0f247a26"
+    },
+    {
+      "path": "device/j36-ultra/linux/j36_splash_diamond.h",
+      "sha256": "4ce03e2e1726d706a96ec50a25618cc8e6e3ca9cbcd827c4aaa23f526bb529e9"
+    },
+    {
+      "path": "device/j36-ultra/linux/mixos_boot_splash.c",
+      "sha256": "0085733ad8ef99a634c83ca841f9966c71f60a5ec6cf1003813198aebf6c24e4"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/home_scene.rs",
+      "sha256": "441fe52711f9d5264cd632f861b838c6da3cefbbc980cf4ff27509fe773841a1"
+    },
+    {
+      "path": "device/j36-ultra/rust/src/shared_dashboard.rs",
+      "sha256": "71848213d06f1d13e481493ff4f3134337c3a362c9e9a8bb5c04aafaa8399f56"
+    },
+    {
+      "path": "device/joinet-j13/collect-hardware.sh",
+      "sha256": "edf7e965737328693cebaa373cf91a5f89082a196cb721a5d70e87abe1835d7c"
+    },
+    {
+      "path": "device/joinet-j13/device.json",
+      "sha256": "8ad90a8792dece19f66250fa67f3072c27256f1084b471b133a1b5bf290fd2c7"
+    },
+    {
+      "path": "device/joinet-j13/target-tools/go.mod",
+      "sha256": "66c34c8f31e6d4eab6b3e62ea3e17cfd9a5f43662a9c1d6dbd17a884b8e9d6ff"
+    },
+    {
+      "path": "device/joinet-j13/target-tools/main.go",
+      "sha256": "458fe3ad6b4129dbcfd94f789b5977f6d66de4546e804b7a3f004d66c0997047"
+    },
+    {
+      "path": "device/joinet-j13/target-tools/main_test.go",
+      "sha256": "81ee98416d6f8ae7008299f3fc447e37e9a3129c4db0a7d5c189caf06905f4f6"
+    }
+  ]
+}

@@ -89,13 +89,19 @@ impl Model {
         match icon {
             Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
             Icon::Phone => {
-                // Recognizable sculpted telephone receiver, not a flat icon.
-                let rotate=|x:f32,y:f32|{let (s,c)=(-0.58f32).sin_cos();[x*c-y*s,x*s+y*c,0.]};
-                m.tube(32,0x32ac86,2.7,|t| {let (s,c)=(PI*t).sin_cos();rotate(-8.*s,10.*c)});
-                for y in [-10.,10.] {
-                    let p=rotate(1.,y);
-                    m.shell(p,[4.8,3.4,3.3],0x73e2bc,0.7);
-                    m.shell([p[0],p[1],2.9],[2.9,2.1,0.85],0x195b49,0.8);
+                // Classic rotary desk telephone: sculpted base, dial and cradle receiver.
+                m.shell([0.,4.,0.],[12.7,7.2,5.2],0x266c61,0.55);
+                m.shell([0.,3.5,4.4],[7.1,5.7,1.45],0x8fd8c5,0.88);
+                m.shell([0.,3.5,5.55],[5.75,4.75,0.7],0x234d47,1.0);
+                m.shell([0.,3.5,6.05],[1.95,1.65,0.55],0xe9ddbd,0.9);
+                for i in 0..10 {
+                    let (s,c)=(TAU*i as f32/10.).sin_cos();
+                    m.shell([c*4.25,3.5+s*3.45,6.05],[0.88,0.74,0.45],0xb9e9d8,0.9);
+                }
+                m.tube(24,0x32ac86,2.4,|t| {let (s,c)=(PI*t).sin_cos();[-10.*c,-6.8-2.8*s,1.6]});
+                for x in [-10.,10.] {
+                    m.shell([x,-5.8,1.9],[4.3,3.2,3.4],0x73e2bc,0.65);
+                    m.shell([x,-4.3,4.35],[2.65,1.9,0.75],0x194c42,0.8);
                 }
             }
             Icon::Games => {

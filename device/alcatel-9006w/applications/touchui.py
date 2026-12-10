@@ -23,15 +23,22 @@ class Client:
             from notifications import client_request
             return client_request(method, args)
         import dbus
-        if self.bus is None:
-            self.bus = dbus.SystemBus()
         try:
+            if self.bus is None:
+                self.bus = dbus.SystemBus()
             owner = str(self.bus.get_name_owner("org.diamond.Services1"))
+            obj = self.bus.get_object(owner, "/org/diamond/Services1", introspect=False)
         except dbus.DBusException:
+            self.bus = None
             raise RuntimeError("Device services are starting or unavailable. See Diagnostics / diamond-services.log.") from None
-        obj = self.bus.get_object(owner, "/org/diamond/Services1", introspect=False)
-        response = obj.get_dbus_method("Request", "org.diamond.Services1")(
-            method, json.dumps(args), timeout=60)
+        try:
+            response = obj.get_dbus_method("Request", "org.diamond.Services1")(
+                method, json.dumps(args), timeout=60)
+        except dbus.DBusException:
+            # The owner may exit between lookup and dispatch. Do not display
+            # raw transport errors or retry a call/SMS whose outcome is unknown.
+            self.bus = None
+            raise RuntimeError("Device service disconnected. Check the current status before retrying.") from None
         if len(response) > 512 * 1024:
             raise RuntimeError("Device response exceeds the limit.")
         data = json.loads(response)

@@ -199,45 +199,49 @@ class Inbox:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
             raise DeviceError("Alice private database permissions are invalid.")
         self.db = sqlite3.connect(str(path), timeout=1, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=DELETE")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA max_page_count=16384")  # 64 MiB at default 4 KiB/page; never evict unread SMS.
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            INSERT OR IGNORE INTO meta VALUES ('version','1');
-            INSERT OR IGNORE INTO meta VALUES ('mode','alert');
-            CREATE TABLE IF NOT EXISTS messages (
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
-                number TEXT NOT NULL, text TEXT NOT NULL, timestamp TEXT NOT NULL,
-                direction TEXT NOT NULL, state TEXT NOT NULL, unread INTEGER NOT NULL,
-                alert_pending INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS receipts (source TEXT PRIMARY KEY, message_id TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS operations (
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
-                fingerprint TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL,
-                message TEXT NOT NULL, outgoing_id TEXT NOT NULL DEFAULT '');
-            CREATE TABLE IF NOT EXISTS operation_receipts (
-                id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
-                state TEXT NOT NULL, message TEXT NOT NULL);
-        """)
-        if self.db.execute("SELECT value FROM meta WHERE key='version'").fetchone()[0] != "1":
-            raise DeviceError("Alice storage format is unsupported.")
-        with self.db:
-            # Power loss after the network accepted Send cannot be distinguished
-            # from a pre-send crash. The user, never startup, decides to retry.
-            self.db.execute("UPDATE operations SET state='unknown', message='Interrupted operation; check its result before retrying.' WHERE state IN ('queued','running')")
-            self.db.execute("UPDATE messages SET state='unknown' WHERE direction='outgoing' AND state IN ('queued','sending')")
-        self.epoch, self.revision = uuid.uuid4().hex, 1
-        self.mode = self.db.execute("SELECT value FROM meta WHERE key='mode'").fetchone()[0]
-        if self.mode not in ("alert", "none"):
-            raise DeviceError("Alice alert preference is invalid.")
-        self.calls = {}
-        self.available = self.sms_supported = self.voice_supported = False
-        self.sampled_at = 0
-        self.storage_error = False
-        self._cache = {}
-        self._refresh()
+        try:
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=DELETE")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA max_page_count=16384")  # 64 MiB at default 4 KiB/page; never evict unread SMS.
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT OR IGNORE INTO meta VALUES ('version','1');
+                INSERT OR IGNORE INTO meta VALUES ('mode','alert');
+                CREATE TABLE IF NOT EXISTS messages (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                    number TEXT NOT NULL, text TEXT NOT NULL, timestamp TEXT NOT NULL,
+                    direction TEXT NOT NULL, state TEXT NOT NULL, unread INTEGER NOT NULL,
+                    alert_pending INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS receipts (source TEXT PRIMARY KEY, message_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS operations (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                    fingerprint TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL,
+                    message TEXT NOT NULL, outgoing_id TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS operation_receipts (
+                    id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
+                    state TEXT NOT NULL, message TEXT NOT NULL);
+            """)
+            if self.db.execute("SELECT value FROM meta WHERE key='version'").fetchone()[0] != "1":
+                raise DeviceError("Alice storage format is unsupported.")
+            with self.db:
+                # Power loss after the network accepted Send cannot be distinguished
+                # from a pre-send crash. The user, never startup, decides to retry.
+                self.db.execute("UPDATE operations SET state='unknown', message='Interrupted operation; check its result before retrying.' WHERE state IN ('queued','running')")
+                self.db.execute("UPDATE messages SET state='unknown' WHERE direction='outgoing' AND state IN ('queued','sending')")
+            self.epoch, self.revision = uuid.uuid4().hex, 1
+            self.mode = self.db.execute("SELECT value FROM meta WHERE key='mode'").fetchone()[0]
+            if self.mode not in ("alert", "none"):
+                raise DeviceError("Alice alert preference is invalid.")
+            self.calls = {}
+            self.available = self.sms_supported = self.voice_supported = False
+            self.sampled_at = 0
+            self.storage_error = False
+            self._cache = {}
+            self._refresh()
+        except Exception:
+            self.db.close()
+            raise
 
     def close(self):
         with self.lock:

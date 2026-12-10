@@ -7,7 +7,7 @@
 enum { SPLASH_WIDTH = 640, SPLASH_LEFT = 180, SPLASH_RIGHT = 460,
        SPLASH_TOP = 80, SPLASH_BOTTOM = 360 };
 
-#if defined(MVII_LK_DISPLAY_TEST) && MVII_LK_DISPLAY_TEST
+/* The same animated renderer is used in production and display tests. */
 struct diamond_history {
 	short left[SPLASH_BOTTOM - SPLASH_TOP], right[SPLASH_BOTTOM - SPLASH_TOP];
 	int valid;
@@ -115,6 +115,14 @@ static void diamond_draw(struct diamond_history *history, unsigned int *fb,
 {
 	struct diamond_facet facets[8];
 	int y;
+	if (!history->valid) {
+        /* The previous owner may have shown a different full-screen image.
+         * Clear every row once before any dirty-rectangle animation. */
+        for (y = 0; y < 480; y++) {
+            int shade = 14 + (240 - __builtin_abs(y - 240)) / 30;
+            splash_fill(fb + y * SPLASH_WIDTH, 0xff000003 + shade * 0x010101, SPLASH_WIDTH);
+        }
+    }
 	diamond_project(facets, phase, zoom, stage);
 	for (y = SPLASH_TOP; y < SPLASH_BOTTOM; y++) {
 		struct diamond_cut cuts[32]; /* at most four transitions per triangle */
@@ -176,26 +184,9 @@ static void diamond_draw(struct diamond_history *history, unsigned int *fb,
 	}
 	history->valid = 1;
 }
-#else
-
-/* Normal boot retains one lossless copy of the generated Microsoft master.
- * The range is the original dirty rectangle; LK first renders the full image
- * through Rust. Later C callbacks touch no scanout outside that rectangle and
- * never read scanout. Error/charging/control logic remains in the callers. */
-struct diamond_history { int valid; };
-
-static inline int diamond_zoom(int zoom, int axis, unsigned int elapsed_us, int *fraction)
-{
-    int amount = __builtin_abs(axis) - 500;
-    if (amount <= 0) { *fraction = 0; return zoom; }
-    if (elapsed_us > 100000) elapsed_us = 100000;
-    int motion = (axis < 0 ? amount : -amount) * 9 * (int)(elapsed_us / 10) + *fraction;
-    zoom += motion / 719200;
-    *fraction = motion % 719200;
-    if (zoom <= 4500 || zoom >= 10000) *fraction = 0;
-    return zoom < 4500 ? 4500 : zoom > 10000 ? 10000 : zoom;
-}
-
+/* Only the loader needs a copy of the original brand asset. Kernel builds
+ * animate the inherited scanout and do not carry another large bitmap. */
+#if !defined(__KERNEL__) && !(defined(MVII_LK_DISPLAY_TEST) && MVII_LK_DISPLAY_TEST)
 /* BEGIN GENERATED MICROSOFT ARTWORK: generate.py */
 #define J36_MICROSOFT_ASSET_BYTES 110590u
 #if defined(MVII_MT6592_WARM_LK)
@@ -4843,7 +4834,7 @@ static int microsoft_color(const unsigned char **cursor, const unsigned char *en
     return 1;
 }
 
-static int microsoft_blit(unsigned int *fb, unsigned int left, unsigned int top,
+static __attribute__((unused)) int microsoft_blit(unsigned int *fb, unsigned int left, unsigned int top,
                           unsigned int right, unsigned int bottom)
 {
     const unsigned char *data = j36_microsoft_asset;
@@ -4887,13 +4878,5 @@ static int microsoft_blit(unsigned int *fb, unsigned int left, unsigned int top,
     }
     return 1;
 }
-
-static void diamond_draw(struct diamond_history *history, unsigned int *fb,
-                         unsigned int phase, int zoom, unsigned int tint, int stage)
-{
-    (void)phase; (void)zoom; (void)tint; (void)stage;
-    if (!history->valid)
-        history->valid = microsoft_blit(fb, SPLASH_LEFT, SPLASH_TOP, SPLASH_RIGHT, SPLASH_BOTTOM);
-}
-#endif /* diagnostic / normal artwork */
+#endif /* loader brand asset */
 #endif

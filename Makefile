@@ -68,3 +68,20 @@ firmware:
 lk:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --check-architecture
 	bash MVII/lk/build.sh
+
+# J13 is intentionally not registered with the flashing pipeline until its
+# actual board identity, stock layout and supported recovery are verified.
+.PHONY: joinet-j13 joinet-j13-busybox joinet-j13-inventory joinet-j13-target
+joinet-j13:
+	@echo 'J13 inventory is required before selecting a kernel, boot format or recovery backend.'
+	@echo 'Run make joinet-j13-inventory on the host first.'
+	@exit 1
+joinet-j13-inventory:
+	bash device/joinet-j13/collect-hardware.sh $(J13_ADB_SERIAL)
+joinet-j13-busybox:
+	@test "$(J13_BUSYBOX_ARCH)" = arm -o "$(J13_BUSYBOX_ARCH)" = arm64 || { echo 'Set J13_BUSYBOX_ARCH=arm or arm64 only after confirming hardware.' >&2; exit 2; }
+	$(PYTHON) device/alcatel-9006w/prepare-busybox.py --arch "$(J13_BUSYBOX_ARCH)" --output build/stage/joinet-j13/busybox $(J13_BUSYBOX_ARGS)
+joinet-j13-target:
+	@test "$(J13_BUSYBOX_ARCH)" = arm -o "$(J13_BUSYBOX_ARCH)" = arm64 || { echo 'Confirm J13_BUSYBOX_ARCH first.' >&2; exit 2; }
+	mkdir -p build/stage/joinet-j13
+	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=$(J13_BUSYBOX_ARCH) $(GO) build -trimpath -o ../../../build/stage/joinet-j13/mixos-target .

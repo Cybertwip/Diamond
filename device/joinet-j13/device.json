@@ -1,0 +1,14 @@
+{
+  "schema": "diamond.board-discovery.v1",
+  "id": "joinet-j13",
+  "manufacturer": "Joinet",
+  "model": "J13",
+  "status": "inventory-required",
+  "architecture": null,
+  "soc": null,
+  "board_revision": null,
+  "boot": {"format": null, "partition_layout": null, "recovery_transport": null, "recovery_verified": false, "flash_enabled": false},
+  "capabilities": {"touch": true, "camera": true, "hdmi": true, "telephony": null},
+  "capability_provenance": "Owner-reported features; exact controllers and modes must be verified on the physical device.",
+  "notes": "J13 is a product family. Never infer recovery transport, partition addresses, display timings or camera sensor IDs from the model name."
+}
