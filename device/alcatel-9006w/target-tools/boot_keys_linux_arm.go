@@ -62,6 +62,10 @@ func bootAttr(path string) (string, error) {
 // A matching display name is insufficient: require a native platform parent,
 // its exact OF node/compatible, and the expected driver and physical input path.
 func bootPhysicalRole(event string) (uint16, string, error) {
+	return physicalInputRole(event, false)
+}
+
+func physicalInputRole(event string, power bool) (uint16, string, error) {
 	base := filepath.Join("/sys/class/input", event, "device")
 	resolved, err := filepath.EvalSymlinks(base)
 	if err != nil {
@@ -98,6 +102,9 @@ func bootPhysicalRole(event string) (uint16, string, error) {
 	if err != nil {
 		return 0, "", nil
 	}
+	if power {
+		return nativeChargePowerKeyRole(name, phys, bus, resolved, node, filepath.Base(driver), compatible), resolved, nil
+	}
 	return nativeBootKeyRole(name, phys, bus, resolved, node, filepath.Base(driver), compatible), resolved, nil
 }
 func openPhysicalBootKey(event, sysdev string, key uint16) (*physicalBootKey, error) {
@@ -131,7 +138,7 @@ func openPhysicalBootKey(event, sysdev string, key uint16) (*physicalBootKey, er
 		return fail(err)
 	}
 	if !bootBit(eventBits, 1) || !bootBit(keyBits, key) {
-		return fail(errors.New("volume key capability is absent"))
+		return fail(errors.New("physical key capability is absent"))
 	}
 	// EVIOCGKEY atomically snapshots state and flushes this client's queued
 	// EV_KEY events. Use it once before the hold starts, then retain every
@@ -147,7 +154,7 @@ func openPhysicalBootKey(event, sysdev string, key uint16) (*physicalBootKey, er
 func (k *physicalBootKey) sample() (bool, bool, bool, error) {
 	current, err := filepath.EvalSymlinks("/sys/class/input/" + k.event + "/device")
 	if err != nil || current != k.sysdev {
-		return false, false, false, errors.New("physical volume-key device disappeared or changed")
+		return false, false, false, errors.New("physical key device disappeared or changed")
 	}
 	var st syscall.Stat_t
 	if err = syscall.Fstat(k.fd, &st); err != nil {

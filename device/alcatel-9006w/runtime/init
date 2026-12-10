@@ -54,8 +54,13 @@ mixos_usb_console=on
 mixos_ui=on
 mixos_rotation=
 mixos_gpu=1
+bootloader_charger=0
+charge_override=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
+        androidboot.mode=charger) bootloader_charger=1 ;;
+        mixos.charge_only=1|mixos.charge_only=on) charge_override=1 ;;
+        mixos.charge_only=0|mixos.charge_only=off) charge_override=0 ;;
         mixos.root=*) mixos_root=${arg#mixos.root=} ;;
         mixos.modules=*) mixos_modules=${arg#mixos.modules=} ;;
         mixos.usb_console=*) mixos_usb_console=${arg#mixos.usb_console=} ;;
@@ -65,12 +70,17 @@ for arg in $(cat /proc/cmdline); do
         mixos.gpu=off|mixos.gpu=0) mixos_gpu=0 ;;
     esac
 done
+# Only enter charging-only mode on an explicit bootloader/administrator request.
+# A PMIC boot reason can be sticky: it must not be used to guess charging mode.
+charge_only=${charge_override:-$bootloader_charger}
+if [ -n "$mixos_root" ] || [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" != configfs ] ||
+   [ ! -x /sbin/mixos-target ]; then charge_only=0; fi
 # Start the prepared-frame spinner before app verification and storage setup.
 # It writes no pixels until fb0 is mapped and a complete frame is ready. The
 # dashboard requests release before its first commit. Early spinner is CPU-only.
 printf '%s\n' not-started >/run/mixos-splash-release
-case "$mixos_ui" in
-    off|0|disabled) ;;
+case "$mixos_ui:$charge_only" in
+    off:*|0:*|disabled:*|*:1) ;;
     *)
         if [ -z "$mixos_root" ] && [ -x /opt/mixos/bin/dashboard ]; then
             case "$mixos_rotation" in
@@ -172,6 +182,27 @@ case "$mixos_usb_console" in
         fi
         ;;
 esac
+
+# Stock Android has a charger class, not an ordinary Android boot. Keep the
+# corresponding Diamond path minimal: no apps mount, radio, GPU worker, or
+# storage supervisor until the user presses and releases the physical power key.
+# Keep the USB gadget and PMIC safety poller active. Do not infer a wall-charger
+# current budget; unsupported charger sources stay unsupported.
+if [ "$charge_only" = 1 ]; then
+    printf '%s\n' 'charger-only' >/run/diagnostics/boot-phase
+    saved_light=
+    light=/sys/class/backlight/backlight/brightness
+    if [ -w "$light" ]; then
+        saved_light=$(cat "$light" 2>/dev/null)
+        case "$saved_light" in
+            ''|*[!0-9]*) saved_light= ;;
+            *) printf '%s\n' 1 >"$light" 2>/dev/null || true ;;
+        esac
+    fi
+    /sbin/mixos-target charger-wait >>/run/diagnostics/charger-mode.log 2>&1 ||
+        echo 'Charger-only mode returned without a confirmed transition; continuing normal boot.'
+    if [ -n "$saved_light" ]; then printf '%s\n' "$saved_light" >"$light" 2>/dev/null || true; fi
+fi
 
 # The independently supervised USB console is already running while the
 # bounded apps discovery checks its exact partition/UUID/content contract.

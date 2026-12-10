@@ -464,13 +464,14 @@ static ssize_t charging_policy_show(struct device *dev,
 {
 	struct diamond_power *power = dev_get_drvdata(dev);
 	unsigned long flags;
-	unsigned int budget;
+	unsigned int budget, generation;
 	char temperature[16];
 	ssize_t count;
 
 	mutex_lock(&power->policy_lock);
 	spin_lock_irqsave(&diamond_usb_lock, flags);
 	budget = power->usb_budget_ma;
+	generation = power->usb_generation;
 	spin_unlock_irqrestore(&diamond_usb_lock, flags);
 	if (power->temperature_valid)
 		scnprintf(temperature, sizeof(temperature), "%d", power->temperature_decic);
@@ -478,10 +479,11 @@ static ssize_t charging_policy_show(struct device *dev,
 		strscpy(temperature, "unknown", sizeof(temperature));
 	count = sysfs_emit(buf, "version=1 state=%s profile=tcp032b2_3240mah control_enabled=%d "
 		"host_usb_budget_ma=%u programmed_ibat_ma=%u target_mv=%u "
-		"temperature_decicelsius=%s timer_elapsed_seconds=%u timer_limit_seconds=%u last_error=%d\n",
+		"temperature_decicelsius=%s timer_elapsed_seconds=%u timer_limit_seconds=%u last_error=%d "
+		"usb_budget_generation=%u net_battery_current_measured=0\n",
 		diamond_charge_reason_name(power->policy_reason), power->control_enabled,
 		budget, power->programmed_ibat_ma, power->target_mv, temperature,
-		power->elapsed_seconds, DIAMOND_CHG_TIMER_SECONDS, power->last_error);
+		power->elapsed_seconds, DIAMOND_CHG_TIMER_SECONDS, power->last_error, generation);
 	mutex_unlock(&power->policy_lock);
 	return count;
 }

@@ -21,6 +21,7 @@ const usage = `Usage: mixos-target status
        mixos-target edl
        mixos-target reboot-edl
        mixos-target boot-keys
+       mixos-target charger-wait
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
@@ -41,6 +42,9 @@ boot-keys   Internal early PID1 watcher: hold both native volume buttons for
             2 seconds, then release both, to request EDL once. Six-second
             detection window; unavailable input/readiness continues boot.
 
+charger-wait Internal charger-mode PID1 watcher. Press and release the native
+             power key to continue normal boot. No battery limits are changed.
+
 With no command, print this help. No key watcher is started by help or status.
 `
 
@@ -52,6 +56,7 @@ type dependencies struct {
 	shutdown        func(string) error
 	readBlock       bootlogOpen
 	bootKeys        func(io.Writer) error
+	chargerWait     func(io.Writer) error
 }
 
 func runEntrypoint(name string, args []string, output io.Writer, deps dependencies) error {
@@ -96,6 +101,18 @@ func run(args []string, output io.Writer, deps dependencies) error {
 			return fmt.Errorf("boot-key handler is unavailable")
 		}
 		return deps.bootKeys(output)
+	case "charger-wait":
+		if !deps.rebootSupported || deps.chargerWait == nil {
+			return fmt.Errorf("charger mode requires an ARM32 Linux target build")
+		}
+		uid, euid := deps.identity()
+		if uid != 0 || euid != 0 {
+			return fmt.Errorf("charger mode requires root on the tablet")
+		}
+		if err := identifyBootKeyBoard(deps.files); err != nil {
+			return err
+		}
+		return deps.chargerWait(output)
 	case "services-start", "services-stop":
 		if !deps.rebootSupported {
 			return fmt.Errorf("device services require an ARM32 Linux target build")
@@ -177,6 +194,7 @@ func main() {
 		shutdown:        shutdownTarget,
 		readBlock:       openBootlogBlock,
 		bootKeys:        bootKeys,
+		chargerWait:     chargerWait,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mixos-target:", err)

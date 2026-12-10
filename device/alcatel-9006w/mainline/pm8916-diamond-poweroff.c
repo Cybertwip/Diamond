@@ -49,7 +49,11 @@ static int diamond_poweroff_prepare(struct sys_off_data *data)
 	int ret;
 
 	WRITE_ONCE(poweroff->prepared, false);
-	ret = diamond_pon_prepare_poweroff(&io);
+	ret = diamond_pon_poweroff_ready(&io);
+	if (!ret)
+		ret = diamond_pon_prepare_poweroff(&io);
+	else if (ret > 0)
+		ret = 0;
 	if (ret) {
 		dev_emerg(data->dev, "PM8916 shutdown preparation/readback failed: %d; PS_HOLD will be blocked\n", ret);
 		return NOTIFY_DONE;

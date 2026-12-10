@@ -698,10 +698,10 @@ func isMsm8916ModemCompatible(data []byte) bool {
 }
 
 func (m *serviceManager) stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	if err := exec.CommandContext(ctx, "/sbin/mixos-app", "stop").Run(); err != nil {
-		return fmt.Errorf("foreground app did not stop: %w; services and data retained", err)
+	if out, err := exec.CommandContext(ctx, "/sbin/mixos-app", "stop").CombinedOutput(); err != nil {
+		return fmt.Errorf("foreground app did not stop: %w: %s; services and data retained", err, strings.TrimSpace(string(out)))
 	}
 	// Stop cellular processor while its remote-filesystem child still exists.
 	paths, _ := filepath.Glob("/sys/class/remoteproc/remoteproc*/device/of_node/compatible")
@@ -770,17 +770,22 @@ func confirmRemoteprocStop(read func() ([]byte, error), stop func() error) error
 	if current != "running" && current != "crashed" {
 		return fmt.Errorf("unexpected processor state %q", current)
 	}
-	if err := stop(); err != nil {
-		return err
-	}
+	stopErr := stop()
+	// A remoteproc can finish stopping between the initial state read and
+	// the sysfs request. Its confirmed final state, not the exit code of
+	// the write alone, determines whether its storage may be released.
 	data, err = read()
 	if err != nil {
-		return err
+		return fmt.Errorf("remoteproc state after stop: %w", err)
 	}
-	if current = strings.TrimSpace(string(data)); current != "offline" && current != "detached" {
-		return fmt.Errorf("processor remained %q after stop", current)
+	current = strings.TrimSpace(string(data))
+	if current == "offline" || current == "detached" {
+		return nil
 	}
-	return nil
+	if stopErr != nil {
+		return fmt.Errorf("processor remained %q after stop: %w", current, stopErr)
+	}
+	return fmt.Errorf("processor remained %q after stop", current)
 }
 
 func waitServices(children []*serviceProcess, maximum time.Duration) bool {
@@ -813,7 +818,14 @@ func startServices() error {
 	defer cancel()
 	m := &serviceManager{ctx: ctx, states: map[string]string{}}
 	startupDone := make(chan struct{})
-	go func() { defer close(startupDone); m.startup() }()
+	// All child creation must finish before stop tears down their mounts.
+	// Include the broker in the same bounded quiescence wait; waiting for it
+	// separately could keep a power request blocked indefinitely.
+	go func() {
+		defer close(startupDone)
+		m.startup()
+		m.brokerWG.Wait()
+	}()
 	requests := make(chan *net.UnixConn)
 	closed := make(chan struct{})
 	defer close(closed)
@@ -860,7 +872,7 @@ func startServices() error {
 		cancel()
 		select {
 		case <-startupDone:
-			m.brokerWG.Wait()
+			m.state("shutdown", "stopping foreground app, modem, services and storage")
 			err = m.stop()
 		case <-time.After(5 * time.Second):
 			err = errors.New("startup has not quiesced; services and data retained")

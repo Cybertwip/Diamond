@@ -54,7 +54,11 @@ func TestRemoteprocMustConfirmStoppedBeforeRemovingStorage(t *testing.T) {
 	}{
 		{"running", "offline", false, true, true},
 		{"running", "running", false, false, true},
-		{"running", "offline", true, false, true},
+		{"running", "offline", true, true, true},
+		{"crashed", "offline", true, true, true},
+		{"crashed", "crashed", true, false, true},
+		{"crashed", "crashed", false, false, true},
+		{"detached", "detached", false, true, false},
 		{"crashed", "offline", false, true, true},
 		{"offline", "offline", false, true, false},
 		{"unknown", "offline", false, false, false},

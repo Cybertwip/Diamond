@@ -91,8 +91,28 @@ static void run(unsigned int revision)
 	assert(diamond_pon_prepare_poweroff(&io) == -EIO);
 }
 
+static void ready_tests(unsigned int revision)
+{
+	struct pmic p = { .revision = revision, .control = 0xa4, .enable = 0xc3 };
+	struct diamond_pon_io io = { &p, read_reg, update_reg, settle };
+	assert(diamond_pon_poweroff_ready(&io) == 1);
+	assert(p.writes == 0 && p.settles == 0);
+	p = (struct pmic){ .revision = revision, .control = 0xa7, .enable = 0xc3 };
+	assert(diamond_pon_poweroff_ready(&io) == 0);
+	p = (struct pmic){ .revision = revision, .control = 4, .enable = 0 };
+	assert(diamond_pon_poweroff_ready(&io) == 0);
+	for (int i = 1; i <= (revision ? 3 : 2); i++) {
+		p = (struct pmic){ .revision = revision, .control = 0xa4,
+			.enable = 0xc3, .fail_at = i };
+		assert(diamond_pon_poweroff_ready(&io) == -EIO);
+		assert(p.writes == 0);
+	}
+}
+
 int main(void)
 {
+	ready_tests(0);
+	ready_tests(3);
 	run(0);
 	run(1);
 	run(2);

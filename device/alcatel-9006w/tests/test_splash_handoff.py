@@ -11,7 +11,7 @@ INIT = Path(__file__).resolve().parents[1] / "runtime/init"
 
 
 class SplashHandoff(unittest.TestCase):
-    def run_launch(self, behavior, *, enabled="on", executable=True, external_root=""):
+    def run_launch(self, behavior, *, enabled="on", executable=True, external_root="", charge_only="0"):
         source = INIT.read_text()
         start = source.index("# Start the prepared-frame spinner")
         end = source.index("# Observe native physical volume switches", start)
@@ -32,9 +32,9 @@ esac
             animator.chmod(0o755 if executable else 0o644)
             launch = launch.replace("/opt/mixos/bin/dashboard", str(animator))
             launch = launch.replace("/run/", str(runtime) + "/")
-            script = 'mixos_ui=$HANDOFF_UI\nmixos_root=$HANDOFF_ROOT\nmixos_rotation=270\n' + launch + "\nwait\n"
+            script = 'mixos_ui=$HANDOFF_UI\ncharge_only=$HANDOFF_CHARGE_ONLY\nmixos_root=$HANDOFF_ROOT\nmixos_rotation=270\n' + launch + "\nwait\n"
             env = dict(os.environ, HANDOFF_RUN=str(runtime), HANDOFF_BEHAVIOR=behavior,
-                       HANDOFF_UI=enabled, HANDOFF_ROOT=external_root)
+                       HANDOFF_UI=enabled, HANDOFF_ROOT=external_root, HANDOFF_CHARGE_ONLY=charge_only)
             result = subprocess.run(["sh", "-c", script], env=env, capture_output=True,
                                     text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -71,7 +71,7 @@ esac
         self.assertIn("HANDOFF_TIMEOUT: Duration = Duration::from_secs(12)", animator)
 
     def test_unlaunched_animator_does_not_leave_dashboard_waiting(self):
-        for options in ({"enabled": "off"}, {"executable": False}, {"external_root": "/external"}):
+        for options in ({"enabled": "off"}, {"executable": False}, {"external_root": "/external"}, {"charge_only": "1"}):
             with self.subTest(options=options):
                 result = self.run_launch("confirmed", **options)
                 self.assertEqual(result["mixos-splash-release"], "not-started\n")

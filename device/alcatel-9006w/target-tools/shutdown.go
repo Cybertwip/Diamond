@@ -23,6 +23,16 @@ func quiescedEDL() error {
 	return quiescedTargetAction("edl", rebootEDL)
 }
 
+func powerTransitionStage(action, stage string) {
+	line := fmt.Sprintf("diamond-power: %s: %s\n", action, stage)
+	// The file is a fresh RAM-only snapshot, not a persistent archive.
+	_ = os.WriteFile("/run/diagnostics/power-transition", []byte(line), 0600)
+	if f, err := os.OpenFile("/dev/kmsg", os.O_WRONLY, 0); err == nil {
+		_, _ = f.WriteString("<5>" + line)
+		_ = f.Close()
+	}
+}
+
 func quiescedTargetAction(action string, request func() error) error {
 	if !targetCanReboot {
 		return fmt.Errorf("shutdown requires an ARM32 Linux target build")
@@ -37,6 +47,7 @@ func quiescedTargetAction(action string, request func() error) error {
 		return err
 	}
 	f.Close()
+	powerTransitionStage(action, "stopping-services")
 	if _, err := os.Stat("/sbin/mixos-services"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 		defer cancel()
@@ -44,8 +55,12 @@ func quiescedTargetAction(action string, request func() error) error {
 		cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
+			powerTransitionStage(action, "service-stop-failed")
 			return fmt.Errorf("service shutdown did not complete; power-off was not requested: %w", err)
 		}
 	}
-	return request()
+	powerTransitionStage(action, "services-stopped-entering-kernel")
+	err = request()
+	powerTransitionStage(action, "kernel-request-returned")
+	return err
 }

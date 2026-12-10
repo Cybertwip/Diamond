@@ -24,6 +24,31 @@ struct diamond_pon_io {
 	void (*settle)(void *context);
 };
 
+/* The upstream PM8941 reboot notifier already sets shutdown mode before
+ * device_shutdown(). If it succeeded, do not clear PS_HOLD enable again.
+ * A negative readback error is not permission to attempt a reset. */
+static inline int diamond_pon_poweroff_ready(const struct diamond_pon_io *io)
+{
+	unsigned int revision, control, enable;
+	int ret;
+
+	ret = io->read(io->context, DIAMOND_PON_REV2, &revision);
+	if (ret)
+		return ret;
+	ret = io->read(io->context, DIAMOND_PON_PS_HOLD_CTL, &control);
+	if (ret)
+		return ret;
+	if (revision) {
+		ret = io->read(io->context, DIAMOND_PON_PS_HOLD_CTL2, &enable);
+		if (ret)
+			return ret;
+	} else {
+		enable = control;
+	}
+	return (control & DIAMOND_PON_TYPE_MASK) == DIAMOND_PON_SHUTDOWN &&
+	       !!(enable & DIAMOND_PON_ENABLE);
+}
+
 static inline int diamond_pon_prepare_poweroff(const struct diamond_pon_io *io)
 {
 	unsigned int revision, enable_reg, control, enable;
