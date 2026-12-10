@@ -705,6 +705,35 @@ def vm_worker_command(args, remote, loader_id=None):
     return command
 
 
+# The worker holds an exclusive lock on its own session directory. If the
+# host loses its connection, cleanup must not remove sources from a worker
+# that is still running. A directory lock leaves no extra persistent files.
+VM_CLEANUP_SCRIPT = """\
+set -eu
+if [ -d "$1" ]; then
+    flock --nonblock --exclusive "$1" rm -rf -- "$1" "$2" "$3"
+else
+    rm -f -- "$2" "$3"
+fi
+"""
+
+
+def cleanup_vm_run(vm, token):
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ValueError("invalid VM session token")
+    remote = VM_ROOT + "/runs/" + token
+    remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
+    remote_output = "/tmp/diamond-" + token + "-output.tar.gz"
+    try:
+        run(["multipass", "exec", vm, "--", "sh", "-c", VM_CLEANUP_SCRIPT,
+             "diamond-session-cleanup", remote, remote_input, remote_output], timeout=30)
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+        # Never replace the original compile/transfer failure, or discard a
+        # successfully verified host package, because remote cleanup failed.
+        print(f"WARNING: VM session {token} cleanup deferred (worker may still be active): {exc}. "
+              "Remove the abandoned session after all builds have stopped.", file=sys.stderr, flush=True)
+
+
 def mac_build(args, destination, loader_id=None):
     if platform.machine() not in ("x86_64", "arm64", "aarch64"):
         raise ValueError("unsupported macOS host architecture for Multipass")
@@ -718,39 +747,48 @@ def mac_build(args, destination, loader_id=None):
     remote = VM_ROOT + "/runs/" + token
     remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
     remote_output = "/tmp/diamond-" + token + "-output.tar.gz"
-    with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
-        local = Path(temporary)
-        source_archive(local / "input.tar.gz", args)
-        run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
-        run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
-        run(["multipass", "exec", args.vm, "--", "tar", "-xzf", remote_input, "-C", remote])
-        dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "test", "-f", VM_DEPENDENCIES_MARKER],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if dependencies.returncode:
-            run(["multipass", "exec", args.vm, "--", "sudo", "apt-get", "update"])
-            run(["multipass", "exec", args.vm, "--", "sudo", "env", "DEBIAN_FRONTEND=noninteractive",
-                 "apt-get", "install", "-y", *VM_DEPENDENCIES])
-            run(["multipass", "exec", args.vm, "--", "touch", VM_DEPENDENCIES_MARKER])
-        run(vm_worker_command(args, remote, loader_id))
-        if args.target == "kernel-refresh":
-            run(["multipass", "exec", args.vm, "--", "rm", "-rf", "--", remote, remote_input])
-            return
-        run(["multipass", "exec", args.vm, "--", "tar", "-czf", remote_output, "-C", remote + "/export", "."])
-        run(["multipass", "transfer", args.vm + ":" + remote_output, local / "output.tar.gz"])
-        imported = local / "package"
-        imported.mkdir()
-        safe_extract(local / "output.tar.gz", imported)
-        verify_checksums(imported)
-        report = json.loads((imported / "kernel-source.json").read_text())
-        validate_source_receipt(args, report)
-        if args.target == "alcatel-pixi7":
-            validate_alcatel_package(args, imported, report)
-        if args.target == "j36-ultra" and not args.kernel_only:
-            j36_package(args, imported, destination)
-            attach_source_receipt(destination, report, args)
+    try:
+        with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
+            local = Path(temporary)
+            source_archive(local / "input.tar.gz", args)
+            run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
+            run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
+            run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
+                 "tar", "-xzf", remote_input, "-C", remote])
+            run(["multipass", "exec", args.vm, "--", "rm", "-f", "--", remote_input])
+            dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "test", "-f", VM_DEPENDENCIES_MARKER],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if dependencies.returncode:
+                run(["multipass", "exec", args.vm, "--", "sudo", "apt-get", "update"])
+                run(["multipass", "exec", args.vm, "--", "sudo", "env", "DEBIAN_FRONTEND=noninteractive",
+                     "apt-get", "install", "-y", *VM_DEPENDENCIES])
+                run(["multipass", "exec", args.vm, "--", "touch", VM_DEPENDENCIES_MARKER])
+            worker = vm_worker_command(args, remote, loader_id)
+            run([*worker[:4], "flock", "--exclusive", "--no-fork", remote, *worker[4:]])
+            if args.target == "kernel-refresh":
+                return
+            run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
+                 "tar", "-czf", remote_output, "-C", remote + "/export", "."])
+            run(["multipass", "transfer", args.vm + ":" + remote_output, local / "output.tar.gz"])
+            imported = local / "package"
+            imported.mkdir()
+            safe_extract(local / "output.tar.gz", imported)
+            verify_checksums(imported)
+            report = json.loads((imported / "kernel-source.json").read_text())
+            validate_source_receipt(args, report)
+            if args.target == "alcatel-pixi7":
+                validate_alcatel_package(args, imported, report)
+            if args.target == "j36-ultra" and not args.kernel_only:
+                j36_package(args, imported, destination)
+                attach_source_receipt(destination, report, args)
+            else:
+                shutil.copytree(imported, destination, dirs_exist_ok=True)
+
+    finally:
+        if os.environ.get("DIAMOND_KEEP_VM_RUN") == "1":
+            print(f"Retaining VM session for debugging: {remote}", flush=True)
         else:
-            shutil.copytree(imported, destination, dirs_exist_ok=True)
-        run(["multipass", "exec", args.vm, "--", "rm", "-rf", "--", remote, remote_input, remote_output])
+            cleanup_vm_run(args.vm, token)
 
 
 def main(argv=None):

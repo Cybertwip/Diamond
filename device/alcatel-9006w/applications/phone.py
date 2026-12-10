@@ -3,7 +3,7 @@
 import tkinter as tk
 import uuid
 from comms_ui import (CommsWindow, BG, CARD, PANEL, FG, MUTED, ACCENT, face,
-                      short, timestamp, BubbleHistory, rounded, icon, initials)
+                      short, timestamp, BubbleHistory, rounded, icon, initials, ScreenDeck)
 
 
 class Phone(CommsWindow):
@@ -12,20 +12,21 @@ class Phone(CommsWindow):
         self.phone = {}
         self.pending_sms = None
         self.saved_messages = None
-        self.dial_draft = ""
-        self.sms_draft = ("", "")
         row = self.app_header(self.body, "Phone", "CALLS  /  CELLULAR", "call")
         self.state_label = self.label(row, "Connecting…", font=face(12, True), fg=MUTED, anchor="e")
         self.state_label.pack(side="right", padx=(8,0))
         self.tabs = {}
-        for name in ("SIM", "Messages", "Dial"):
-            tab = self.button(row, name, lambda n=name: self.show(n), height=38)
+        for name in ("SIM", "Messages", "Calls", "Dial"):
+            tab = self.button(row, name, lambda n=name: self.show(n), glyph="call" if name=="Calls" else None if name not in ("Dial","Messages","SIM") else {"Dial":"keypad","Messages":"message","SIM":"sim"}[name], height=40)
             tab.pack(side="right", padx=3)
             self.tabs[name] = tab
-        self.button(row, "Contacts", self.contacts, height=38).pack(side="right", padx=3)
-        self.page = self.frame()
-        self.page.pack(fill="both", expand=True)
-        self.page_name = ""
+        self.button(row, "Contacts", self.contacts, height=40).pack(side="right", padx=3)
+        self.deck=ScreenDeck(self.body)
+        self.deck.pack(fill="both",expand=True)
+        self.page_name=""
+        for name,build in (("Dial",self.dial_page),("Calls",self.calls_page),
+                           ("Messages",self.messages_page),("Recent",self.recent_page),("SIM",self.sim_page)):
+            self.page=self.deck.add(name);build()
         self.show("Dial")
         self.status_callback = self.update_status
 
@@ -33,70 +34,81 @@ class Phone(CommsWindow):
         from contact_ui import ContactsPanel
         if self.active_contacts is None:
             ContactsPanel(self, on_message=self.contact_message,
-                          on_call=lambda value: self.request("phone.dial", {"number": value}))
+                          on_call=self.contact_call)
+
+    def contact_call(self,value):
+        # Populate the dialer first. Never auto-send a call from an accidental card tap.
+        self.show("Dial")
+        self.number.delete(0,"end");self.number.insert(0,value)
+        self.message.set("SIM contact selected. Tap Call to dial.")
 
     def contact_message(self, value):
-        if self.page_name != "Messages":
-            self.show("Messages")
+        self.show("Messages")
+        if self.pending_sms or (self.body_text.get("1.0","end-1c") and self.recipient.get()!=value):
+            self.message.set("Finish your existing SMS draft before changing recipient.");return
         self.recipient.delete(0, "end")
         self.recipient.insert(0, value)
         self.message.set("SIM contact selected. Compose your message and press Send explicitly.")
 
     def show(self, name):
-        if self.page_name == "Dial": self.dial_draft = self.number.get()
-        if self.page_name == "Messages": self.sms_draft = (self.recipient.get(), self.body_text.get("1.0", "end-1c"))
+        if self.page_name == name:return
+        previous=self.page_name
         self.hide_keyboard()
-        for child in self.page.winfo_children(): child.destroy()
-        self.page_name = name
-        for title, tab in self.tabs.items():
-            tab.set_selected(title == name)
-        if name == "Dial": self.dial_page()
-        elif name == "Messages": self.messages_page()
-        else: self.sim_page()
+        self.page_name=name;self.page=self.deck.pages[name]
+        self.deck.show(name,back=(previous=="Recent" and name=="Messages") or (previous=="Calls" and name=="Dial"))
+        for title, tab in self.tabs.items():tab.set_selected(title == name or (title=="Messages" and name=="Recent"))
         self.render_phone()
 
+    def centered(self,parent,max_width=560):
+        # A single full-height screen, centered rather than two side-by-side panels.
+        shell=self.frame(parent);shell.pack(fill="both",expand=True)
+        card=self.card(shell)
+        def fit_width(event=None):
+            width=max(1,shell.winfo_width()); w=min(width,max_width)
+            card.place(relx=.5,y=0,anchor="n",width=w,relheight=1)
+        shell.bind("<Configure>",fit_width);shell.after_idle(fit_width)
+        return card
+
     def dial_page(self):
-        self.page.columnconfigure(0,weight=4,uniform="phone")
-        self.page.columnconfigure(1,weight=6,uniform="phone")
-        self.page.rowconfigure(0,weight=1)
-        left = self.card(self.page)
-        left.grid(row=0,column=0,sticky="nsew",padx=(0,6))
-        self.label(left, "Dial a number", font=face(15, True), fg=MUTED).pack(anchor="w")
-        self.number = tk.Entry(left,font=face(30),bg=CARD,fg=FG,insertbackground=ACCENT,justify="center",width=1,highlightthickness=0,bd=0)
-        self.number.insert(0,self.dial_draft)
-        self.number.pack(fill="x",pady=(3,7),ipady=4)
-        self.number.icursor("end")
-        controls = self.frame(left)
-        controls.pack(side="bottom",fill="x",pady=(7,0))
-        self.button(controls,"+",lambda:self.number.insert("insert","+"),width=48,height=44).pack(side="left",padx=(0,5))
-        self.dial_button = self.button(controls,"Call",lambda:self.request("phone.dial",{"number":self.number.get()}),tone="positive",height=44)
+        card=self.centered(self.page,480)
+        self.label(card,"Keypad",font=face(15,True),fg=MUTED).pack(anchor="center")
+        self.number=tk.Entry(card,font=face(32),bg=CARD,fg=FG,insertbackground=ACCENT,justify="center",width=1,highlightthickness=0,bd=0)
+        self.number.pack(fill="x",pady=(0,5),ipady=2)
+        controls=self.frame(card);controls.pack(side="bottom",fill="x",pady=(5,0))
+        self.button(controls,"+",lambda:self.number.insert("insert","+"),width=52,height=46,radius=23).pack(side="left",padx=(0,8))
+        self.dial_button=self.button(controls,"Call",self.dial,tone="positive",height=46,radius=23)
         self.dial_button.pack(side="left",fill="x",expand=True)
-        self.button(controls,"",self.delete_digit,glyph="backspace",width=48,height=44).pack(side="right",padx=(5,0))
-        keys=self.frame(left);keys.pack(fill="both",expand=True)
+        self.button(controls,"",self.delete_digit,glyph="backspace",width=52,height=46,radius=23).pack(side="right",padx=(8,0))
+        keys=self.frame(card);keys.pack(fill="both",expand=True)
         letters={"2":"ABC","3":"DEF","4":"GHI","5":"JKL","6":"MNO","7":"PQRS","8":"TUV","9":"WXYZ","0":"+"}
         for i,chars in enumerate(("123","456","789","*0#")):
             keys.rowconfigure(i,weight=1,uniform="keyrow")
             for j,char in enumerate(chars):
                 keys.columnconfigure(j,weight=1,uniform="keycol")
-                self.button(keys,char,lambda c=char:self.dial_key(c),font_px=25,secondary=letters.get(char," "),height=48,width=55).grid(row=i,column=j,sticky="nsew",padx=3,pady=3)
-        right=self.card(self.page)
-        right.grid(row=0,column=1,sticky="nsew",padx=(6,0))
-        self.label(right,"Calls",font=face(19,True)).pack(anchor="w")
-        self.label(right,"Current and incoming calls",font=face(12),fg=MUTED).pack(anchor="w",pady=(0,8))
-        action_row=self.frame(right);action_row.pack(side="bottom",fill="x",pady=(8,0))
-        self.answer_button=self.button(action_row,"Answer",lambda:self.call_action("answer"),tone="positive",height=46)
-        self.answer_button.pack(side="left",fill="x",expand=True,padx=(0,4))
-        self.end_button=self.button(action_row,"Hang up",lambda:self.call_action("hangup"),tone="danger",height=46)
-        self.end_button.pack(side="left",fill="x",expand=True,padx=(4,0))
-        self.voice_note=self.label(right,"",wraplength=480,justify="left",anchor="w",fg=MUTED,font=face(12))
+                self.button(keys,char,lambda c=char:self.dial_key(c),font_px=24,secondary=letters.get(char," "),height=42,width=55,radius=26).grid(row=i,column=j,sticky="nsew",padx=5,pady=3)
+
+    def dial(self):
+        number=self.number.get().strip()
+        if not number:self.message.set("Enter a phone number.");return
+        def accepted(_result):self.show("Calls")
+        self.request("phone.dial",{"number":number},callback=accepted)
+
+    def calls_page(self):
+        card=self.centered(self.page,700)
+        self.label(card,"Current calls",font=face(18,True)).pack(anchor="w",pady=(0,5))
+        actions=self.frame(card);actions.pack(side="bottom",fill="x",pady=(6,0))
+        self.answer_button=self.button(actions,"Answer",lambda:self.call_action("answer"),tone="positive",height=48,radius=24)
+        self.answer_button.pack(side="left",fill="x",expand=True,padx=(0,5))
+        self.end_button=self.button(actions,"Decline / End",lambda:self.call_action("hangup"),glyph="end",tone="danger",height=48,radius=24)
+        self.end_button.pack(side="left",fill="x",expand=True,padx=(5,0))
+        self.button(actions,"Keypad",lambda:self.show("Dial"),glyph="keypad",height=48,radius=24).pack(side="right",padx=(10,0))
+        self.voice_note=self.label(card,"",wraplength=630,justify="left",anchor="w",fg=MUTED,font=face(12))
         self.voice_note.pack(side="bottom",fill="x",pady=(6,0))
-        self.call_hero=tk.Canvas(right,bg=CARD,height=128,width=1,bd=0,highlightthickness=0)
+        self.call_hero=tk.Canvas(card,bg=CARD,height=160,width=1,bd=0,highlightthickness=0)
         self.call_hero.pack(fill="x",pady=(0,6));self.call_hero.bind("<Configure>",lambda e:self.paint_call_hero())
-        self.call_list=self.card_list(right,empty="No calls to display",on_select=self.update_call_actions,row_height=59)
+        self.call_list=self.card_list(card,empty="No calls to display",on_select=self.update_call_actions,row_height=59)
         self.call_list.pack(fill="both",expand=True)
-        self.call_paths=[]
-        self.calls=[]
-        self.hero_call={}
+        self.call_paths=[];self.calls=[];self.hero_call={}
 
     def paint_call_hero(self):
         c=self.call_hero;c.delete("art");w,h=c.winfo_width(),c.winfo_height()
@@ -104,13 +116,13 @@ class Phone(CommsWindow):
         rounded(c,1,1,w-2,h-2,15,"#24384d")
         call=self.hero_call;name=call.get("display_name") or call.get("number") or "No active call"
         state=call.get("state","").replace("_"," ").capitalize() if call else "Ready when cellular service is available"
-        cy=h/2;c.create_oval(22,cy-32,86,cy+32,fill="#3b5a70",outline="",tags="art")
+        cy=45;cx=w/2;c.create_oval(cx-32,cy-32,cx+32,cy+32,fill="#3b5a70",outline="",tags="art")
         mark=initials(call.get("display_name")) if call else ""
-        if mark:c.create_text(54,cy,text=mark,font=face(23,True),fill=FG,tags="art")
-        else:icon(c,"call",40,cy-14,28,ACCENT)
-        c.create_text(105,cy-25,text=short(name,31),font=face(22,True),fill=FG,anchor="w",tags="art")
-        c.create_text(105,cy+1,text=short(state,48),font=face(14,True),fill=ACCENT if call else MUTED,anchor="w",tags="art")
-        if call and call.get("display_name"):c.create_text(105,cy+24,text=short(call.get("number"),32),font=face(13),fill=MUTED,anchor="w",tags="art")
+        if mark:c.create_text(cx,cy,text=mark,font=face(23,True),fill=FG,tags="art")
+        else:icon(c,"call",cx-14,cy-14,28,ACCENT)
+        c.create_text(cx,cy+52,text=short(name,36),font=face(22,True),fill=FG,tags="art")
+        c.create_text(cx,cy+80,text=short(state,60),font=face(14,True),fill=ACCENT if call else MUTED,tags="art")
+        if call and call.get("display_name"):c.create_text(cx,cy+101,text=short(call.get("number"),32),font=face(13),fill=MUTED,tags="art")
 
     def update_call_actions(self):
         indices=self.call_list.curselection()
@@ -141,36 +153,34 @@ class Phone(CommsWindow):
             self.request("phone."+name, {"path": self.call_paths[index]})
 
     def messages_page(self):
-        left=self.card(self.page,"Messages","Recent SMS")
-        left.pack(side="left",fill="both",expand=False,padx=(0,6))
-        left.configure(width=335)
-        left.pack_propagate(False)
-        self.message_list=self.card_list(left,empty="No messages",on_select=self.select_message)
-        self.message_list.pack(fill="both",expand=True)
-        right=self.card(self.page,"Compose","Send a text message or open Alice for your inbox")
-        right.pack(side="left",fill="both",expand=True,padx=(6,0))
-        self.recipient=self.entry(right,numeric=True)
-        self.recipient.insert(0,self.sms_draft[0]);self.recipient.pack(fill="x",pady=(0,5),ipady=6)
-        self.send_button=self.button(right,"Send SMS",self.send_message,tone="positive",height=42)
-        self.send_button.pack(side="bottom",anchor="e")
-        self.body_text=tk.Text(right,height=2,width=1,wrap="word",font=face(15),bg=PANEL,fg=FG,insertbackground=ACCENT,padx=8,pady=8)
-        self.body_text.insert("1.0",self.sms_draft[1]);self.body_text.pack(side="bottom",fill="x",pady=(5,6))
+        card=self.card(self.page);card.pack(fill="both",expand=True)
+        header=self.frame(card);header.pack(fill="x",pady=(0,6))
+        self.label(header,"New message",font=face(20,True)).pack(side="left")
+        self.button(header,"Recent SMS",lambda:self.show("Recent"),glyph="message",height=38).pack(side="right")
+        self.label(card,"Recipient",fg=MUTED,font=face(13,True)).pack(anchor="w")
+        self.recipient=self.entry(card,numeric=True,width=1)
+        self.recipient.pack(fill="x",pady=(2,7),ipady=5)
+        self.send_button=self.button(card,"Send SMS",self.send_message,tone="positive",height=44,radius=22)
+        self.send_button.pack(side="bottom",anchor="e",pady=(5,0))
+        self.body_text=tk.Text(card,height=2,width=1,wrap="word",font=face(15),bg=PANEL,fg=FG,insertbackground=ACCENT,padx=10,pady=8)
+        self.body_text.pack(fill="both",expand=True)
         self.body_text.bind("<FocusIn>",lambda e:self.show_keyboard(self.body_text))
         self.body_text.bind("<Button-1>",lambda e:self.show_keyboard(self.body_text))
-        self.preview=BubbleHistory(right,empty="Choose a message to preview it here.")
-        self.preview.pack(fill="both",expand=True)
+
+    def recent_page(self):
+        card=self.card(self.page);card.pack(fill="both",expand=True)
+        header=self.frame(card);header.pack(fill="x",pady=(0,6))
+        self.button(header,"Back",lambda:self.show("Messages"),glyph="left",height=38).pack(side="left",padx=(0,10))
+        self.label(header,"Recent messages",font=face(20,True)).pack(side="left")
+        self.message_list=self.card_list(card,empty="No messages",on_select=self.select_message)
+        self.message_list.pack(fill="both",expand=True)
         self.messages=[]
 
     def select_message(self,event=None):
         indexes=self.message_list.curselection()
-        if not indexes or indexes[0]>=len(self.messages): return
+        if not indexes or indexes[0]>=len(self.messages):return
         item=self.messages[indexes[0]]
-        self.preview.set_messages([item])
-        if self.body_text.get("1.0","end-1c"):
-            self.message.set("Your existing draft is preserved.")
-            return
-        self.recipient.delete(0,"end");self.recipient.insert(0,item.get("number",""))
-        self.message.set("Write a reply, then tap Send SMS.")
+        self.contact_message(item.get("number",""))
 
     def send_message(self):
         if getattr(self, "pending_sms", None):
@@ -189,7 +199,7 @@ class Phone(CommsWindow):
         pending = self.pending_sms
         if not pending or result.get("id") != pending["request_id"] or result.get("state") not in ("succeeded", "failed", "unknown"):
             return
-        if (result["state"] == "succeeded" and self.page_name == "Messages"
+        if (result["state"] == "succeeded"
                 and self.body_text is pending["editor"] and self.body_text.winfo_exists()
                 and self.body_text.get("1.0", "end-1c") == pending["text"]
                 and self.recipient.get() == pending["number"]):
@@ -227,7 +237,7 @@ class Phone(CommsWindow):
         if self.pending_sms:
             self.request("notifications.operation", {"request_id": self.pending_sms["request_id"]},
                          callback=self.sms_outcome, quiet=True)
-        elif self.page_name == "Messages":
+        elif self.page_name in ("Messages","Recent"):
             self.request("inbox.list", {"limit": 32}, callback=self.update_inbox, quiet=True)
 
     def render_phone(self):
@@ -242,7 +252,7 @@ class Phone(CommsWindow):
             note = "Voice service available." if p.get("voice_supported") else "Modem has not exposed voice service."
             if not p.get("audio_route_ready"):
                 note += " Host call audio has not been configured; call control alone does not establish two-way audio."
-        if self.page_name == "Dial":
+        if self.page_name in ("Dial","Calls"):
             calls=[c for c in p.get("calls",[]) if c.get("state")!="terminated"]
             self.calls=calls;self.call_paths=[c["path"] for c in calls]
             self.call_list.set_rows([{"id":c["path"],"title":c.get("display_name") or c.get("number") or "Unknown caller",
@@ -252,12 +262,12 @@ class Phone(CommsWindow):
             self.voice_note.configure(text=note)
             self.dial_button.configure(state="normal" if p.get("available") and p.get("voice_supported") else "disabled")
             self.update_call_actions()
-        elif self.page_name == "Messages":
+        elif self.page_name in ("Messages","Recent"):
             messages=list(reversed(p.get("messages",[])))
             self.messages=messages
             self.message_list.set_rows([{"id":item.get("id",index),"title":item.get("display_name") or item.get("number") or "Unknown sender",
                 "subtitle":item.get("text",""),"meta":timestamp(item.get("timestamp")),"unread":item.get("unread",False),"icon":"message"} for index,item in enumerate(messages)])
-        else:
+        elif self.page_name == "SIM":
             enabled = ", ".join(p.get("capability_names", [])) or "Unknown"
             supported = ", ".join(p.get("supported_capability_names", [])) or "Unknown"
             features = " / ".join(label + (": yes" if p.get(key) else ": not exposed") for label,key in

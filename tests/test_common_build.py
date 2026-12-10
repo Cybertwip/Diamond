@@ -446,7 +446,11 @@ class CommonBuildTests(unittest.TestCase):
         self.assertNotEqual(paths[0], paths[1])
         self.assertTrue(all(call[2] == "darkos-r36" for call in worker_calls))
         self.assertTrue(all("/home/ubuntu/diamond-work" in call for call in worker_calls))
-        self.assertEqual(len([call for call in calls if "rm" in call]), 2)
+        self.assertEqual(len([call for call in calls if "rm" in call]), 2)  # early input archives
+        cleanups = [call for call in calls if "diamond-session-cleanup" in call]
+        self.assertEqual(len(cleanups), 2)
+        self.assertNotEqual(cleanups[0][-3], cleanups[1][-3])
+        self.assertTrue(all("flock" in call for call in worker_calls))
 
     def test_alcatel_export_binds_capture_source_runtime_and_custom_image(self):
         args = self.args("alcatel-pixi7", "--output", str(self.repo / "build/package/arm/alcatel-pixi7/custom.img"))

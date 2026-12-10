@@ -5,7 +5,7 @@ import tkinter as tk
 import uuid
 
 from comms_ui import (CommsWindow, BG, CARD, PANEL, FG, MUTED, ACCENT, ALICE,
-                      face, timestamp, short, BubbleHistory)
+                      face, timestamp, short, BubbleHistory, ScreenDeck)
 
 
 class Alice(CommsWindow):
@@ -22,19 +22,14 @@ class Alice(CommsWindow):
 
         self.selected_request = None
         self.threads = []
-        self.current = None
         heading = self.app_header(self.body, "Alice", "MESSAGES  /  SMS", "message", ALICE)
         self.status_label = self.label(heading, "Connecting…", fg=MUTED, font=face(12), anchor="e", justify="right",wraplength=275)
         self.status_label.pack(side="right", padx=(8,0))
         self.button(heading,"New message",self.new_message,tone="primary",height=38).pack(side="right",padx=3)
         self.button(heading,"Contacts",self.contacts,height=38).pack(side="right",padx=3)
 
-        content=self.frame(self.body);content.pack(fill="both",expand=True)
-        content.columnconfigure(0,weight=34,uniform="alice")
-        content.columnconfigure(1,weight=66,uniform="alice")
-        content.rowconfigure(0,weight=1)
-        left=self.card(content)
-        left.grid(row=0,column=0,sticky="nsew",padx=(0,5))
+        self.deck=ScreenDeck(self.body);self.deck.pack(fill="both",expand=True)
+        left=self.card(self.deck.add("inbox"));left.pack(fill="both",expand=True)
         self.label(left,"Inbox",font=face(19,True)).pack(anchor="w")
         self.label(left,"Recent conversations",font=face(12),fg=MUTED).pack(anchor="w",pady=(0,5))
         paging=self.frame(left);paging.pack(side="bottom",fill="x",pady=(6,0))
@@ -45,21 +40,22 @@ class Alice(CommsWindow):
         self.listbox=self.card_list(left,empty="No messages yet",on_select=self.select_message,row_height=67)
         self.listbox.pack(fill="both",expand=True)
 
-        right=self.card(content);right.grid(row=0,column=1,sticky="nsew",padx=(5,0))
+        right=self.card(self.deck.add("conversation"));right.pack(fill="both",expand=True)
         info=self.frame(right);info.pack(fill="x",pady=(0,5))
-        self.detail_title=self.label(info,"Conversation",font=face(18,True),anchor="w")
+        self.button(info,"Inbox",self.open_inbox,glyph="left",height=36).pack(side="left",padx=(0,10))
+        self.detail_title=self.label(info,"Conversation",font=face(20,True),anchor="w")
         self.detail_title.pack(side="left",fill="x",expand=True)
         self.more_button=self.button(info,"More text",self.more_text,height=32)
         self.more_button.pack(side="right",padx=(5,0));self.more_button.configure(state="disabled")
         self.reply_button=self.button(info,"Reply",self.reply,height=32)
         self.reply_button.pack(side="right");self.reply_button.configure(state="disabled")
-        self.label(right,"Messages from the loaded inbox page",font=face(11),fg=MUTED,anchor="w").pack(fill="x",pady=(0,2))
+        self.context_label=self.label(right,"",font=face(11),fg=MUTED,anchor="w");self.context_label.pack(fill="x",pady=(0,2))
 
         compose=self.frame(right);compose.pack(side="bottom",fill="x",pady=(5,0))
         compose.columnconfigure(0,weight=1)
         self.recipient=self.entry(compose,numeric=True,width=1)
-        # The recipient stays visible while the keyboard shrinks the history.
-        self.label(compose,"To",font=face(12,True),fg=MUTED).grid(row=0,column=0,sticky="w")
+        # New-message recipients are editable; existing conversations lock their destination.
+        self.recipient_label=self.label(compose,"To",font=face(12,True),fg=MUTED);self.recipient_label.grid(row=0,column=0,sticky="w")
         self.recipient.grid(row=1,column=0,columnspan=2,sticky="ew",pady=(2,5),ipady=5)
         self.editor=tk.Text(compose,height=2,width=1,wrap="word",bg=PANEL,fg=FG,insertbackground=ACCENT,font=face(15),padx=9,pady=6,relief="flat")
         self.editor.grid(row=2,column=0,sticky="nsew",padx=(0,8))
@@ -72,14 +68,42 @@ class Alice(CommsWindow):
         bar=tk.Scrollbar(history,command=self.detail.yview,width=12,relief="flat",bg=PANEL,troughcolor=CARD)
         self.detail.configure(yscrollcommand=bar.set)
         bar.pack(side="right",fill="y");self.detail.pack(side="left",fill="both",expand=True)
+        self.deck.show("inbox",animate=False)
         # Sending remains an explicit action; Return and keyboard Done do not send.
+
+    def open_inbox(self):
+        self.selected_request=None
+        self.hide_keyboard();self.deck.show("inbox",back=True)
+
+    def open_conversation(self):
+        self.hide_keyboard();self.deck.show("conversation")
+
+    def set_recipient(self,number,editing):
+        self.recipient.configure(state="normal")
+        self.recipient.delete(0,"end");self.recipient.insert(0,number)
+        if editing:
+            self.recipient_label.grid();self.recipient.grid()
+        else:
+            # The address is shown in the conversation header. Keep the actual
+            # recipient locked to the selected conversation (never retarget a draft).
+            self.recipient.configure(state="readonly")
+            self.recipient_label.grid_remove();self.recipient.grid_remove()
+
+    def draft_conflicts(self,number):
+        if self.pending or (self.editor.get("1.0","end-1c") and self.recipient.get()!=number):
+            self.open_conversation()
+            self.message.set("Finish your existing SMS draft before changing recipient.")
+            return True
+        return False
+
 
     def poll(self):
         if self.active_contacts is not None:
             self.active_contacts.poll()
         else:
             self.request("notifications.snapshot", callback=self.update_snapshot, quiet=True)
-        self.root.after(1000, self.poll)
+        if not self._closed:
+            self._poll_job = self.root.after(1000, self.poll)
 
     def contacts(self):
         from contact_ui import ContactsPanel
@@ -88,14 +112,15 @@ class Alice(CommsWindow):
                           on_call=lambda value: self.request("phone.dial", {"number": value}))
 
     def contact_message(self, value):
-        if self.pending:
-            self.message.set("The previous SMS is still completing; your draft is preserved.")
-            return
-        self.compose_target = None
-        self.draft_generation += 1
-        self.recipient.delete(0, "end")
-        self.recipient.insert(0, value)
-        self.message.set("SIM contact selected. Press Send SMS only when your message is ready.")
+        if self.draft_conflicts(value):return
+        self.open_conversation()
+        self.current=None;self.compose_target=None;self.draft_generation+=1
+        self.detail_title.configure(text="New message")
+        self.context_label.configure(text="SMS · SIM contact")
+        self.detail.set_messages([])
+        self.more_button.configure(state="disabled");self.reply_button.configure(state="disabled")
+        self.set_recipient(value,True)
+        self.message.set("SIM contact selected. Tap Send SMS only when your message is ready.")
 
     def update_snapshot(self, snapshot):
         if snapshot.get("storage_error"):
@@ -157,6 +182,7 @@ class Alice(CommsWindow):
         selected=self.listbox.curselection()
         if not selected or selected[0]>=len(self.threads):return
         key,entries=self.threads[selected[0]]
+        if self.draft_conflicts(entries[0].get("number","")):return
         mid=entries[0]["id"]
         def loaded(result):
             if self.selected_request==mid:self.show_message(mid,result)
@@ -179,16 +205,19 @@ class Alice(CommsWindow):
 
     def show_message(self,mid,result):
         if result.get("id")!=mid:return
+        if self.draft_conflicts(result.get("number","")):return
+        self.open_conversation()
         self.current=dict(result)
         identity=result.get("display_name") or result.get("number") or "Unknown sender"
-        self.detail_title.configure(text=short(identity,34))
+        self.detail_title.configure(text=short(identity,42))
+        self.context_label.configure(text=(result.get("number") or "Unknown sender")+"  ·  SMS")
         self.render_conversation()
         self.more_button.configure(state="normal" if result.get("truncated") else "disabled")
         self.reply_button.configure(state="normal" if result.get("direction")=="incoming" else "disabled")
         if not self.pending and not self.editor.get("1.0","end-1c"):
             self.draft_generation+=1
             self.compose_target=(mid,result["number"]) if result.get("direction")=="incoming" and result.get("number") else None
-            self.recipient.delete(0,"end");self.recipient.insert(0,result.get("number",""))
+            self.set_recipient(result.get("number",""),False)
         if result.get("unread"):
             self.request("notifications.action",{"action":"read","id":mid,"request_id":uuid.uuid4().hex},quiet=True)
 
@@ -204,18 +233,17 @@ class Alice(CommsWindow):
         self.request("inbox.get",{"id":mid,"offset":self.current["next_offset"]},callback=append,quiet=True)
 
     def new_message(self):
-        if self.pending:
-            self.message.set("The previous send is still completing; your draft is preserved.")
+        self.selected_request=None
+        self.open_conversation()
+        if self.pending or self.editor.get("1.0","end-1c"):
+            self.message.set("Your existing draft is preserved. Finish it before starting a new message.")
             return
-        if self.editor.get("1.0","end-1c"):
-            self.message.set("Clear or send the existing draft before composing a new message.")
-            return
-        self.draft_generation += 1
-        self.compose_target = None
-        self.recipient.delete(0, "end")
-        self.editor.delete("1.0", "end")
-        self.recipient.focus_set()
-        self.show_keyboard(self.recipient, numeric=True)
+        self.draft_generation+=1;self.compose_target=None;self.current=None
+        self.detail_title.configure(text="New message")
+        self.context_label.configure(text="SMS · enter a recipient")
+        self.more_button.configure(state="disabled");self.reply_button.configure(state="disabled")
+        self.detail.set_messages([]);self.set_recipient("",True)
+        self.recipient.focus_set();self.show_keyboard(self.recipient,numeric=True)
         self.message.set("Compose a new SMS. Tap Send SMS when ready.")
 
     def reply(self):
@@ -227,8 +255,7 @@ class Alice(CommsWindow):
             return
         self.draft_generation += 1
         self.compose_target = (self.current["id"], self.current["number"])
-        self.recipient.delete(0, "end")
-        self.recipient.insert(0, self.current["number"])
+        self.set_recipient(self.current["number"],False)
         self.editor.focus_set()
         self.show_keyboard(self.editor)
         self.message.set("Write your reply, then tap Send SMS.")

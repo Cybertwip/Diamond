@@ -90,11 +90,26 @@ class Window:
         self.busy = False
         self.client = Client()
         threading.Thread(target=self.worker, daemon=True, name="device-api").start()
-        self.root.after(80, self.drain)
+        self._closed = False
+        self._drain_job = self.root.after(80, self.drain)
         self.status_callback = lambda state: None
         self.active_contacts = None
-        self.root.after(100, self.poll)
+        self._poll_job = self.root.after(100, self.poll)
+        self.root.bind("<Destroy>", self._cancel_window_jobs, add="+")
         self.draw_keyboard()
+
+    def _cancel_window_jobs(self, event):
+        if event.widget is not self.root:
+            return
+        self._closed = True
+        for attribute in ("_drain_job", "_poll_job"):
+            job = getattr(self, attribute, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self, attribute, None)
 
     def frame(self, parent=None):
         parent = parent or self.body
@@ -226,15 +241,17 @@ class Window:
         finally:
             # A delayed response can outlive the page which initiated it.
             # Never lose all subsequent results because that widget vanished.
-            try: self.root.after(80, self.drain)
-            except tk.TclError: pass
+            if not getattr(self, "_closed", False):
+                try: self._drain_job = self.root.after(80, self.drain)
+                except tk.TclError: pass
 
     def poll(self):
         if self.active_contacts is not None:
             self.active_contacts.poll()
         else:
             self.request("status", callback=self.status_callback, quiet=True)
-        self.root.after(3000, self.poll)
+        if not self._closed:
+            self._poll_job = self.root.after(3000, self.poll)
 
     def run(self):
         self.root.mainloop()

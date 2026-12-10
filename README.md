@@ -2,7 +2,7 @@
 
 Diamond is a lightweight Linux operating system and shared dashboard for handhelds and tablets. Current ARM32 targets: **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Both use the same carousel, settings, battery meter, notification system and application presentation, adapted to their hardware. Joinet J13 supports ARMv7 diagnostic deployment under its stock Android kernel; firmware booting and partition flashing are not yet supported.
 
-This is the **r22.3.15 source update** (cumulative through r22.3.14), not a compiled release. The current changes and validation limits are in `VALIDATION_R22_3_15.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
+This is the **r22.3.17 source update** (applied over r22.3.16), not a compiled release. The current changes and validation limits are in `VALIDATION_R22_3_17.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
 
 ## Build
 
@@ -19,6 +19,25 @@ On macOS the build uses Multipass (`darkos-r36` by default; set `DIAMOND_VM` to 
 `device/<board>/device.json` records the reviewed model geometry and compatibility. Normal Alcatel builds no longer require a personal stock boot or GPT dump. Do not change model offsets to force acceptance: the flasher checks the actual board, partition layout and supported bootloader. Preserve OEM radio/calibration data. The capture-specific persistent BOOT-tail logger remains available only with an explicitly validated per-device capture.
 
 Output: `build/package/arm/<board>/` (boot, apps, splash and release metadata); reports: `build/reports/arm/<board>/`. Always use matching images from one successful build.
+
+### Build disk usage
+
+Multipass runs now delete their uploaded source archive after extraction and clean their own run directory and temporary transfer files after success, failure or Ctrl+C. An active VM worker retains an exclusive directory lock; if cleanup cannot acquire it or the VM is unreachable, the build prints a cleanup warning rather than deleting a running worker's sources. Kernel trees, compiler/Cargo/APT caches, current host releases and automatic rollback archives are untouched. Use `DIAMOND_KEEP_VM_RUN=1 make alcatel-pixi7` (or `make j36-ultra`) only when intentionally retaining a run for debugging.
+
+To remove accumulated sessions from older releases, **first stop all Diamond builds**. Then run from the Mac:
+
+```sh
+multipass exec darkos-r36 -- bash -c '
+find /home/ubuntu/diamond-work/runs -mindepth 1 -maxdepth 1 -type d -exec rm -rf -- {} +
+find /tmp -maxdepth 1 -user ubuntu -type f \( -name "diamond-*-input.tar.gz" -o -name "diamond-*-output.tar.gz" \) -delete
+df -h /
+'
+```
+
+This frees guest filesystem space. The Mac's virtual disk backing file may not immediately shrink. Inspect other large VM caches with `multipass exec darkos-r36 -- du -h --max-depth=2 /home/ubuntu/diamond-work` and the Mac's archived releases with `du -sh build/stage/diamond/boards/*/previous-releases` (or locate `previous-releases` under `build/stage`). Do not remove current releases or intentionally saved rollback images while a build is active.
+
+Phone and Alice now navigate between single-screen views rather than split panels; the slide animation retains the live widgets and unsent drafts. Actual calls, SMS and audio still depend on working hardware services.
+
 
 ## Flashing
 

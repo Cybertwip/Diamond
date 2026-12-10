@@ -3,6 +3,7 @@
 All drawing and gestures are local UI work; device requests remain in Window.
 """
 import tkinter as tk
+import time
 from tkinter import font as tkfont
 from touchui import Window
 
@@ -119,9 +120,10 @@ def timestamp(value):
 class Action(tk.Canvas):
     """Icon-labelled touch target; pointer activation occurs on release only."""
     def __init__(self,parent,text,command,*,glyph=None,tone='normal',height=42,width=None,
-                 secondary='',font_px=14,selected=False,**kwargs):
+                 secondary='',font_px=14,selected=False,radius=14,**kwargs):
         self.title,self.command,self.glyph=text,command,glyph
         self.tone,self.secondary,self.font_px,self.selected=tone,secondary,font_px,selected
+        self.radius=radius
         self.enabled=True; self.pressed=False; self.hover=False
         self.main_font=tkfont.Font(root=parent,font=face(font_px,True))
         self.sub_font=tkfont.Font(root=parent,font=face(10))
@@ -180,7 +182,7 @@ class Action(tk.Canvas):
         color=FG if self.enabled else '#78889e'
         if not self.enabled:fill=CARD
         outline=ACCENT if self.focus_get() is self and self.enabled else ''
-        rounded(self,1,1,w-2,h-2, min(14,h//2),fill,outline)
+        rounded(self,1,1,w-2,h-2, min(self.radius,h//2),fill,outline)
         if self.secondary:
             self.create_text(w/2,h*.37,text=self.title,fill=color,font=self.main_font,tags='art')
             self.create_text(w/2,h*.75,text=self.secondary,fill=MUTED,font=self.sub_font,tags='art')
@@ -274,6 +276,56 @@ class CardList(tk.Canvas):
 
 
 ICONS={'Contacts':'contacts','New':'new','New message':'new','Reply':'reply','More text':'right','Call':'call','Answer':'call','Hang up':'end','Message':'message','Send SMS':'send','Send again':'send','Close':'close','SIM':'sim','Dial':'keypad','Messages':'message','Latest':'refresh','Older':'left','Previous':'left','Next':'right','Refresh':'refresh','SD card':'sd','Save on SIM':'check','Enable modem':'signal','Unlock SIM with PIN':'check','⌫':'backspace','+':'new','Refresh SD':'refresh','Preview selected':'right','Import preview to SIM':'sim','Export SIM to SD':'sd'}
+
+
+class ScreenDeck(tk.Frame):
+    """One live screen at a time, with a bounded slide and no nested event loop.
+
+    A new navigation cancels the previous animation. Widgets stay alive, so an
+    asynchronous service callback cannot accidentally clear a different draft.
+    """
+    def __init__(self,parent):
+        super().__init__(parent,bg=parent.cget('bg'),bd=0,highlightthickness=0)
+        self.pages={};self.current=None;self.job=None;self.epoch=0
+        self.bind('<Destroy>',self._destroy,add='+')
+
+    def add(self,name):
+        if name in self.pages:raise ValueError('Duplicate screen')
+        page=tk.Frame(self,bg=self.cget('bg'),bd=0,highlightthickness=0)
+        self.pages[name]=page
+        return page
+
+    def _cancel(self):
+        self.epoch+=1
+        if self.job is not None:
+            try:self.after_cancel(self.job)
+            except tk.TclError:pass
+            self.job=None
+
+    def _destroy(self,event):
+        if event.widget is self:self._cancel()
+
+    def show(self,name,*,back=False,animate=True):
+        page=self.pages[name]
+        if self.current==name:return
+        first=self.current is None
+        self._cancel();epoch=self.epoch
+        for other in self.pages.values():other.place_forget()
+        self.current=name
+        distance=(-1 if back else 1)*min(48,max(12,self.winfo_width()//12))
+        duration=.18
+        start=time.monotonic()
+        def frame():
+            if epoch!=self.epoch or not self.winfo_exists():return
+            progress=min(1.,(time.monotonic()-start)/duration)
+            # Cubic ease-out: gentle movement, no overshoot that clips controls.
+            x=round(distance*(1.-progress)**3)
+            page.place(x=x,y=0,relwidth=1,relheight=1);page.lift()
+            if progress<1:self.job=self.after(16,frame)
+            else:self.job=None
+        if first or not animate:
+            page.place(x=0,y=0,relwidth=1,relheight=1);page.lift()
+        else:frame()
 
 
 class CommsWindow(Window):
