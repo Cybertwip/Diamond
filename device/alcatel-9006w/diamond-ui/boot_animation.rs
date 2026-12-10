@@ -76,20 +76,22 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
     let (width,height)=framebuffer.dimensions();
     let mut screen=super::new_screen(framebuffer.file_clone()?,width,height);
     let mut scene=super::native_splash::Scene::new(&mut screen);
-    // Keep the Microsoft frame intact while the authenticated apps image and
-    // GPU firmware become available. Do not replace it with a slow bitmap.
-    let deadline=Instant::now()+Duration::from_secs(30);
-    while !Path::new("/run/mixos-gpu-firmware-ready").is_file() && Instant::now()<deadline {
-        if Path::new(READY).exists() || Path::new("/run/mixos-shutdown").exists(){publish_release(true)?;return Ok(());}
-        thread::sleep(Duration::from_millis(50));
-    }
-    match super::super::Gpu::open_alcatel(width,height,rotation.degrees(),"spinner") {
-        Ok(gpu)=>{screen.gpu=Some(gpu);eprintln!("Diamond spinner: native vector rendering on Adreno; KMS page-flip pacing");}
-        Err(error)=>eprintln!("Diamond spinner: hardware path unavailable ({error}); native antialiased CPU fallback"),
-    }
+    // A native CPU spinner is valid before the signed GPU firmware arrives.
+    // Do not keep the user on a static Microsoft screen for the old 30 s wait.
+    // Keep the static frame only until the first complete spinner commit.
+    let mut gpu_attempted=false;
     let start=Instant::now();let mut ready=false;
     loop {
         let frame=Instant::now();
+        if ready && !gpu_attempted && !Path::new(READY).exists()
+            && !Path::new("/run/mixos-shutdown").exists()
+            && Path::new("/run/mixos-gpu-firmware-ready").is_file() {
+            gpu_attempted=true;
+            match super::super::Gpu::open_alcatel(width,height,framebuffer.rotation.degrees(),"spinner") {
+                Ok(gpu)=>{screen.gpu=Some(gpu);eprintln!("Diamond spinner: native vector rendering on Adreno; KMS page-flip pacing");},
+                Err(error)=>eprintln!("Diamond spinner: hardware path unavailable ({error}); continuing native CPU fallback"),
+            }
+        }
         scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
         {
             let _guard=lock.acquire()?;

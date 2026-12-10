@@ -302,6 +302,34 @@ static void refresh_resolver(int directory, const char *target) {
     close(fd);
     if (!complete || rename(next,target) < 0) unlink(next);
 }
+/* The preferences service has already verified the internal userdata layout.
+ * Keep only app settings/history/catalog here; OPENXCLOUD_MEMORY_TOKENS stays
+ * enabled until the device has a working protected credential-store service. */
+static void bind_xbox_profile(void) {
+    if (access("/run/mixos-preferences-ready",F_OK)!=0) return;
+    int parent=open("/run/mixos-userdata/mixos",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (parent<0) return;
+    struct stat info, run, profile;
+    if (fstat(parent,&info) || stat("/run",&run) || info.st_dev==run.st_dev ||
+        info.st_uid!=0 || (info.st_mode&077)!=0) {close(parent);return;}
+    if (mkdirat(parent,"xbox-profile",0700)<0 && errno!=EEXIST) {close(parent);return;}
+    int dir=openat(parent,"xbox-profile",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    close(parent);
+    if (dir<0) return;
+    if (fstat(dir,&profile) || profile.st_dev!=info.st_dev ||
+        (profile.st_uid!=0 && profile.st_uid!=65534) || (profile.st_mode&077)!=0 ||
+        fchown(dir,65534,65534) || fchmod(dir,0700)) {close(dir);return;}
+    char source[64];snprintf(source,sizeof source,"/proc/self/fd/%d",dir);
+    if (bind_path(source,ROOT "/tmp/home",0)==0) {
+        if (mount(NULL,ROOT "/tmp/home",NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) {
+            int error=errno;
+            if (umount2(ROOT "/tmp/home",MNT_DETACH)<0) {perror("Xbox profile detach");exit(1);}
+            errno=error;perror("Xbox profile protection");
+        } else {fprintf(stderr,"Xbox: internal settings and catalog profile mounted (tokens in memory)\n");}
+    } else {perror("Xbox profile mount");}
+    close(dir);
+}
+
 static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
@@ -369,6 +397,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     if (mkdir(ROOT "/dev/shm",01777)<0 ||
         mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
+    if (xbox) bind_xbox_profile();
     if (browser) {
         const char *const private_dirs[][2] = {
             {"/usb/storage/browser-cache", ROOT "/tmp/home/cache"},
@@ -1398,6 +1427,8 @@ int main(int argc,char **argv) {
             fexecve(program,argv+2,environ);
         } else if (xbox) {
             setenv("OPENXCLOUD_MEMORY_TOKENS","1",1);
+            setenv("XDG_CONFIG_HOME","/tmp/home/config",1);
+            setenv("XDG_DATA_HOME","/tmp/home/data",1);
             /* The client lays out its desktop UI at a minimum of 900x560. */
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
             if (*render_node) (void)configure_app_gl();

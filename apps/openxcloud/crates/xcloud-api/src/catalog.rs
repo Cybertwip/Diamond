@@ -79,33 +79,53 @@ impl GamePassCatalogClient {
         Self { transport }
     }
 
-    /// `parseProducts`: the catalog returns `Products` either as an array or
-    /// as a map keyed by product id (in which case the key fills a missing
-    /// `ProductId`). Anything that is not an object yields no products.
+    /// Accept both the wrapped response and the direct product-ID map.
+    /// A successful HTTP status alone does not establish a valid catalog.
     pub fn parse_products(body: &[u8]) -> Vec<CatalogProduct> {
-        let Ok(Value::Object(document)) = serde_json::from_slice::<Value>(body) else {
-            return Vec::new();
-        };
-        match document.get("Products") {
-            Some(Value::Array(array)) => array
-                .iter()
-                .map(|value| CatalogProduct::from_json(&object_or_empty(value)))
-                .collect(),
-            Some(Value::Object(map)) => map
-                .iter()
-                .map(|(key, value)| {
-                    let mut object = object_or_empty(value);
-                    if let Value::Object(fields) = &mut object
-                        && !fields.contains_key("ProductId")
-                        && !fields.contains_key("StoreId")
-                    {
-                        fields.insert("ProductId".to_owned(), Value::String(key.clone()));
-                    }
-                    CatalogProduct::from_json(&object)
-                })
-                .collect(),
-            _ => Vec::new(),
+        Self::parse_products_checked(body).unwrap_or_default()
+    }
+
+    fn parse_products_checked(body: &[u8]) -> Result<Vec<CatalogProduct>> {
+        let document: Value = serde_json::from_slice(body)?;
+        let invalid = || Error::Other("Unexpected game catalog response format".to_owned());
+        let root = document.as_object().ok_or_else(invalid)?;
+        if root.contains_key("error") || root.contains_key("Error") {
+            return Err(invalid());
         }
+        let products = root.get("Products").unwrap_or(&document);
+        let mut result = Vec::new();
+        match products {
+            Value::Array(array) => {
+                for value in array {
+                    if !value.is_object() { return Err(invalid()); }
+                    let product = CatalogProduct::from_json(value);
+                    if !product.product_id.is_empty() { result.push(product); }
+                }
+                if !array.is_empty() && result.is_empty() { return Err(invalid()); }
+            }
+            Value::Object(map) => {
+                let direct = !root.contains_key("Products");
+                for (key, value) in map {
+                    let Some(fields) = value.as_object() else { continue; };
+                    // A direct map can contain additional response metadata. Only
+                    // recognize entries that actually carry product information.
+                    if direct && !["ProductId", "StoreId", "ProductTitle", "LocalizedProperties",
+                        "XCloudTitleId", "Image_Tile", "Image_Poster", "Image_Hero"]
+                        .iter().any(|field| fields.contains_key(*field)) { continue; }
+                    let mut object = fields.clone();
+                    if object.get("ProductId").and_then(Value::as_str).is_none_or(str::is_empty) {
+                        let id = object.get("StoreId").and_then(Value::as_str)
+                            .filter(|id| !id.is_empty()).unwrap_or(key).to_owned();
+                        object.insert("ProductId".to_owned(), Value::String(id));
+                    }
+                    let product = CatalogProduct::from_json(&Value::Object(object));
+                    if !product.product_id.is_empty() { result.push(product); }
+                }
+                if !map.is_empty() && result.is_empty() { return Err(invalid()); }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(result)
     }
 
     /// `hydrateProducts`: fetches catalog data for `product_ids` (duplicates
@@ -354,16 +374,7 @@ impl BatchFetcher {
                 body: response.body_text().chars().take(200).collect(),
             });
         }
-        Ok(GamePassCatalogClient::parse_products(&response.body))
-    }
-}
-
-/// `QJsonValue::toObject()`: a non-object reads as an empty object.
-fn object_or_empty(value: &Value) -> Value {
-    if value.is_object() {
-        value.clone()
-    } else {
-        Value::Object(serde_json::Map::new())
+        GamePassCatalogClient::parse_products_checked(&response.body)
     }
 }
 
@@ -632,6 +643,19 @@ mod tests {
         .unwrap();
         assert_eq!(order, ["A", "B"]);
         assert_eq!(products.len(), 2);
+    }
+
+    #[test]
+    fn direct_catalog_map_and_error_envelopes() {
+        let products = GamePassCatalogClient::parse_products_checked(
+            br#"{"P1":{"ProductTitle":"A real game"},"P2":{"ProductId":"","LocalizedProperties":[{"ProductTitle":"Another game"}]},"metadata":{"count":2}}"#,
+        ).unwrap();
+        assert_eq!(products.len(), 2);
+        assert!(products.iter().any(|p| p.product_id == "P1" && p.product_title == "A real game"));
+        assert!(products.iter().any(|p| p.product_id == "P2" && p.product_title == "Another game"));
+        assert!(GamePassCatalogClient::parse_products_checked(br#"{"error":{"code":"Denied"}}"#).is_err());
+        assert!(GamePassCatalogClient::parse_products_checked(br#"{"status":"ok"}"#).is_err());
+        assert!(GamePassCatalogClient::parse_products_checked(br#"{"Products":[]}"#).unwrap().is_empty());
     }
 
     #[test]

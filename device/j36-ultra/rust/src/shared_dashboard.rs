@@ -9,8 +9,8 @@ pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
 pub const HOME_COUNT: usize = home_scene::COUNT;
 pub const SETTINGS_COUNT: usize = 15;
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice];
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "Firefox", "STORAGE", "SETTINGS", "Xbox", "Alice"];
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "Firefox", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);

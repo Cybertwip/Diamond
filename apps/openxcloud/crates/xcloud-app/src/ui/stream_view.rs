@@ -1232,7 +1232,7 @@ impl StreamView {
         let error = (!s.error.is_empty()).then(|| {
             widgets::layout_font(
                 ui,
-                &s.error,
+                crate::service_error::message(&s.error),
                 theme::font(14.0),
                 theme::TEXT_PRIMARY,
                 width - 48.0,
@@ -1327,7 +1327,7 @@ impl StreamView {
             let pos = pos2(box_rect.left() + 24.0, box_rect.top() + 12.0);
             let rect = Rect::from_min_size(pos, error.size());
             ui.painter().galley(pos, error, theme::TEXT_PRIMARY);
-            label_rect(ui, rect, self.id.with("error"), &s.error);
+            label_rect(ui, rect, self.id.with("error"), crate::service_error::message(&s.error));
         }
     }
 

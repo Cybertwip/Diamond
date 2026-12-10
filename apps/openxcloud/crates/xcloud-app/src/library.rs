@@ -1160,6 +1160,9 @@ async fn load_library(
             return;
         }
         inner.status_text.clear();
+        if result.is_err() {
+            inner.last_error = "Catalog hydration failed".to_owned();
+        }
         shared.publish(&inner);
     }
     let fetched = match result {

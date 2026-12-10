@@ -165,20 +165,20 @@ pub struct Overlay {
     active:Option<Active>,interrupted:Option<Active>,parked:Vec<Active>,waiting:VecDeque<Item>,seen:BTreeSet<String>,seen_order:VecDeque<String>,
     suppressed_calls:BTreeSet<String>,outbox:VecDeque<Command>,generation:u64,sequence:u64,prefix:String,
     hits:Vec<(Rect,Button)>,touch:Option<(i32,i32,Option<Button>)>,
-    inbox_open:bool,inbox:Vec<Item>,inbox_selected:usize,inbox_status:String,next_operation_check:Instant,next_mode_retry:Instant,controller:bool,
+    phone_open:bool,inbox_open:bool,inbox:Vec<Item>,inbox_selected:usize,inbox_status:String,next_operation_check:Instant,next_mode_retry:Instant,controller:bool,
 }
 impl Overlay {
     pub fn new(mode:Mode)->Self {
         let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         Self{mode,pending_mode:false,latest:None,received:None,active:None,interrupted:None,parked:Vec::new(),waiting:VecDeque::new(),seen:BTreeSet::new(),seen_order:VecDeque::new(),
             suppressed_calls:BTreeSet::new(),outbox:VecDeque::new(),generation:1,sequence:0,prefix:format!("ui-{}-{stamp:x}",std::process::id()),
-            hits:Vec::new(),touch:None,inbox_open:false,inbox:Vec::new(),inbox_selected:0,inbox_status:String::new(),next_operation_check:Instant::now(),next_mode_retry:Instant::now()+Duration::from_secs(5),controller:!cfg!(feature="alcatel-9006w")}
+            hits:Vec::new(),touch:None,phone_open:false,inbox_open:false,inbox:Vec::new(),inbox_selected:0,inbox_status:String::new(),next_operation_check:Instant::now(),next_mode_retry:Instant::now()+Duration::from_secs(5),controller:!cfg!(feature="alcatel-9006w")}
     }
     pub fn mode(&self)->Mode {self.mode}
     pub fn revision(&self)->u64 {self.generation}
     #[cfg(feature="alcatel-9006w")]
     pub fn set_controller(&mut self,available:bool){if self.controller!=available{self.controller=available;self.generation+=1;}}
-    pub fn visible(&self)->bool {self.active.is_some()||self.inbox_open}
+    pub fn visible(&self)->bool {self.active.is_some()||self.inbox_open||self.phone_open}
     pub fn editing(&self)->bool {self.active.as_ref().is_some_and(|v|v.editor.is_some())}
     pub fn toggle_mode(&mut self) {
         self.mode=if self.mode==Mode::Alert{Mode::None}else{Mode::Alert};self.pending_mode=true;
@@ -187,6 +187,10 @@ impl Overlay {
         if !self.editing(){self.active=None;}
         self.outbox.push_back(Command{method:"notifications.mode",args:json!({"mode":self.mode.value()}),operation:None});
         self.generation+=1;
+    }
+    #[cfg(not(feature="alcatel-9006w"))]
+    pub fn open_phone_placeholder(&mut self) {
+        self.phone_open=true; self.inbox_open=false; self.generation+=1;
     }
     pub fn open_inbox(&mut self) {
         self.inbox_open=true;self.inbox_status="Loading messages...".into();self.inbox_selected=0;
@@ -308,7 +312,7 @@ impl Overlay {
     }
     fn button(&mut self,button:Button,now:Instant) {
         match button {
-            Button::Back=>{self.inbox_open=false;self.generation+=1;},
+            Button::Back=>{self.inbox_open=false;self.phone_open=false;self.generation+=1;},
             Button::Inbox(index)=>if let Some(entry)=self.inbox.get(index).cloned(){self.activate(entry,now);},
             Button::Reply=>if let Some(active)=&mut self.active {
                 if active.item.can_reply&&active.operation.is_none(){active.editor=Some(keyboard::Keyboard::new(1024,false));active.buttons=false;active.status.clear();self.generation+=1;}
@@ -371,6 +375,10 @@ impl Overlay {
     pub fn key(&mut self,key:u16,now:Instant)->bool {
         if !self.visible(){return false;}
         self.generation+=1;
+        if self.active.is_none()&&self.phone_open {
+            if matches!(key,1|0x131|28|0x130){self.phone_open=false;}
+            return true;
+        }
         if self.active.is_none()&&self.inbox_open {
             match key {1|0x131=>self.inbox_open=false,103=>self.inbox_selected=self.inbox_selected.saturating_sub(1),108=>self.inbox_selected=(self.inbox_selected+1).min(self.inbox.len().saturating_sub(1)),28|0x130=>self.button(Button::Inbox(self.inbox_selected),now),_=>{}}
             return true;
@@ -399,7 +407,7 @@ impl Overlay {
     }
     pub fn bounds(&self,width:i32,height:i32)->Option<Rect> {
         if self.editing(){let y=(height-380).max(40);Some(Rect{x:0,y,w:width,h:height-y})}
-        else if self.inbox_open{Some(Rect{x:0,y:40,w:width,h:height-40})}
+        else if self.inbox_open||self.phone_open{Some(Rect{x:0,y:40,w:width,h:height-40})}
         else if self.active.is_some(){Some(Rect{x:24,y:44,w:width-48,h:164.min(height-52)})}else{None}
     }
     pub fn draw(&mut self,screen:&mut Screen) {
@@ -407,6 +415,12 @@ impl Overlay {
         if let Some(active)=self.active.as_mut().filter(|v|!v.presented){active.presented=true;active.until=Instant::now()+Duration::from_secs(12);}
         let Some(rect)=self.bounds(w,h)else{return;};
         screen.rect(rect.x,rect.y,rect.w,rect.h,screen.surface(0x18283c));
+        if self.phone_open&&self.active.is_none() {
+            screen.text_case(24,54,"Phone",3,0xd9f4ff);
+            self.draw_button(screen,Rect{x:w-110,y:48,w:90,h:34},Button::Back,"Back",false);
+            wrap(screen,24,110,"No cellular modem is available on this device. Calling and SIM contacts require a supported service.",w-48,2,0xb6c8d8,5);
+            return;
+        }
         if self.inbox_open&&self.active.is_none() {
             screen.text_case(24,54,"Alice",3,0xd9f4ff);
             let back=Rect{x:w-110,y:48,w:90,h:34};self.draw_button(screen,back,Button::Back,"Back",false);

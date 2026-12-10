@@ -3,7 +3,7 @@ use super::{blend, fit_text, localization, text_width, Icon, Screen};
 #[path = "alice_mesh.rs"]
 pub(super) mod alice_mesh;
 
-pub const COUNT: usize = 7;
+pub const COUNT: usize = 8;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {
@@ -88,6 +88,10 @@ impl Model {
         let mut m=Self{firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
         match icon {
             Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
+            Icon::Phone => {
+                m.tube(32,0x32ac86,2.7,|t| {let (s,c)=(PI*t).sin_cos();[-8.*s,10.*c,0.]});
+                for y in [-10.,10.] {m.shell([1.,y,0.],[4.8,3.4,3.3],0x73e2bc,0.7);}
+            }
             Icon::Games => {
                 m.shell([0.,-1.,0.],[14.,7.2,4.5],0x259c91,0.78);
                 for sign in [-1.,1.] {

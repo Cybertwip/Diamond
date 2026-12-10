@@ -2,8 +2,8 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-shared-pipeline-r22.3.2",
-  "delivery": "One complete cumulative source ZIP for both boards, including the shared dashboard; no new built Diamond images or unused stock image copies.",
+  "revision": "diamond-shared-pipeline-r22.3.3-source-checkpoint",
+  "delivery": "Complete source-only checkpoint from r22.3.2 with targeted build and UI changes; no new firmware images.",
   "build_guide": "README.md",
   "flash_guide": "README.md",
   "alcatel_update_guide": "README.md",
@@ -53,7 +53,7 @@
   "private_signing_key_bundled": false,
   "hardware_boot_or_log_persistence_tested": false,
   "black_screen_root_cause_proven": false,
-  "note": "All packaged source/asset hashes except this manifest are listed below. Generated firmware, caches, toolchains, private captures/keys and eight unused stock/reference binary inputs are excluded. Required pinned Firehose transport programmer, J36 Wi-Fi ROM patches and UI artwork remain as explicit project inputs. Historical receipts retain their original revision context; README.md is the maintained general guide.",
+  "note": "All packaged source/asset hashes except this manifest are listed below. Generated firmware, caches, toolchains, private captures/keys and eight unused stock/reference binary inputs are excluded. Required pinned Firehose transport programmer, J36 Wi-Fi ROM patches and UI artwork remain as explicit project inputs. Historical receipts retain their original revision context; README.md is the maintained general guide. r22.3.3 is a source checkpoint; unchanged runtime revision strings describe the inherited build pipeline, not new validation.",
   "files": [
     {
       "path": ".gitignore",
@@ -387,14 +387,14 @@
     },
     {
       "path": "README.md",
-      "sha256": "09217d0bf1903d37a5897672fbb9e105bd2aed4962cadb675f635850820b820a",
-      "size_bytes": 17366,
+      "sha256": "c6f4e8f55e1d5fbddfd725ca01c3e1abda92cda6e64879b18f568f51090ff288",
+      "size_bytes": 8760,
       "mode": "0o644"
     },
     {
       "path": "SOURCE_REVISIONS.json",
-      "sha256": "d06908d05b8159449dbe98db6b52df4a462aa1b50c3fe794b7df4c35be425c73",
-      "size_bytes": 83272,
+      "sha256": "d63513ad1fe6a431d9eca34d6747dc7c64fd56c5fbb10d1972efdfaf35b7c352",
+      "size_bytes": 85797,
       "mode": "0o644"
     },
     {
@@ -450,6 +450,12 @@
       "sha256": "507f04f7a375a625f7944cf3096b9e78df01fb7f10c8b95a655e2b96dc0a7e01",
       "size_bytes": 26661,
       "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_3.json",
+      "mode": "0o644",
+      "sha256": "3c320d93f7827f49787c34a476e3aa30331eb3a90054577c7e2afbc995070ded",
+      "size_bytes": 2233
     },
     {
       "path": "VALIDATION_TOUCH_R22_3.json",
@@ -693,8 +699,8 @@
     },
     {
       "path": "apps/openxcloud/crates/xcloud-api/src/catalog.rs",
-      "sha256": "efab9f79a4331f5538dd6538b9b4249698af8dc675e281ffebb80684cba866eb",
-      "size_bytes": 25215,
+      "sha256": "d3e46caadcade663f58a2c21c18bfa24e6cb703dac6ef1ef70ae31b89b9bd148",
+      "size_bytes": 27232,
       "mode": "0o644"
     },
     {
@@ -753,8 +759,8 @@
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/app.rs",
-      "sha256": "477fa65acc3e0f807822b6d67b15e932fb85ac5255fd9db2bcc58d3c2e804066",
-      "size_bytes": 64620,
+      "sha256": "ef5dfb2148a66ba23698ffbb334823a390d8ad1e7dd023d237084b7d54dde56f",
+      "size_bytes": 66237,
       "mode": "0o644"
     },
     {
@@ -765,14 +771,14 @@
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/lib.rs",
-      "sha256": "6aa19af2c644d9e450d0de0b61626a6d0060719a94cb02803b9a9c0d55942a5a",
-      "size_bytes": 547,
+      "sha256": "3f503d7af4d4be741865769bb3cf1428aad1e570c0e1244d51cfd40104639a71",
+      "size_bytes": 570,
       "mode": "0o644"
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/library.rs",
-      "sha256": "6176c45cc02c1dcd28377313528714c0221624f4ab70f965d3f85d989f08075a",
-      "size_bytes": 78122,
+      "sha256": "32837bed33dd8ad40ccb6ec21de2fea42a6482dd0345337dc8152ac9c6459de2",
+      "size_bytes": 78231,
       "mode": "0o644"
     },
     {
@@ -780,6 +786,12 @@
       "sha256": "cebcad03823631fb59e42d8dd7c36c5f5c018b67889d3ee0cdfdd4c7cdf87c55",
       "size_bytes": 18336,
       "mode": "0o644"
+    },
+    {
+      "path": "apps/openxcloud/crates/xcloud-app/src/service_error.rs",
+      "mode": "0o644",
+      "sha256": "3d8ec446051993d5eebb0a9b5acb7649495efd4090aa887757ad23f122575290",
+      "size_bytes": 2815
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/services.rs",
@@ -849,8 +861,8 @@
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/ui/library_view.rs",
-      "sha256": "8a15ec30c905f87984ccfa55d7e634830cda858dae04becc56bc7f7b0e62f65b",
-      "size_bytes": 109118,
+      "sha256": "78d277d5346f97f9af6f3e2cf1a42b8247a9375d083c07ea1ad522368e89bffe",
+      "size_bytes": 109153,
       "mode": "0o644"
     },
     {
@@ -873,14 +885,14 @@
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/ui/signin.rs",
-      "sha256": "cb66a361a1db2cb22cdd8c15d84a8c980184fc9a35c2368ebd2e92fa3daae0ed",
-      "size_bytes": 10378,
+      "sha256": "2fda87c98d27f16aa9dd517bf8a94ddb219fcbda020f58e36bae0199a4ed46b5",
+      "size_bytes": 10555,
       "mode": "0o644"
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/ui/stream_view.rs",
-      "sha256": "254b17323a88ad18e073b6da08a4bb98f096023a5d3215e1bf422d8c96111830",
-      "size_bytes": 95071,
+      "sha256": "89c1958a1e047354caf7fd3c224e69e6ba8baf00e57e77a68fa30a9394f98f12",
+      "size_bytes": 95133,
       "mode": "0o644"
     },
     {
@@ -1599,8 +1611,8 @@
     },
     {
       "path": "device/alcatel-9006w/build-diamond-ui.py",
-      "sha256": "b7257a54175377305feb31c586fb94e444c4a9c9744949daaebfbaefce8a1cc0",
-      "size_bytes": 16835,
+      "sha256": "e36763ed473cbe13436825c1562d2681557be5d6903765dbcacf20fbe151dfe1",
+      "size_bytes": 17414,
       "mode": "0o644"
     },
     {
@@ -1665,8 +1677,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/boot_animation.rs",
-      "sha256": "b2bdf95d4db1a357c547ef404dac93a9155964ca189eff283e2daeb8c5b57cf3",
-      "size_bytes": 10961,
+      "sha256": "d399c23bfa21981073914c3de0c148bc96c57c08dd293f8221aa40a94f96df62",
+      "size_bytes": 11024,
       "mode": "0o644"
     },
     {
@@ -1737,8 +1749,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/ui.rs",
-      "sha256": "843145012d79c982cfeb57c974e4f464b6f44698778a75351f1cbb1867bdee45",
-      "size_bytes": 109083,
+      "sha256": "34d7f1b0222ec0de90c3cdf12cd5e7795049c36af3eafad83495057e11fa3aff",
+      "size_bytes": 114309,
       "mode": "0o644"
     },
     {
@@ -1959,8 +1971,8 @@
     },
     {
       "path": "device/alcatel-9006w/mainline/build.py",
-      "sha256": "3d6d28de087a66a570018b8ab7f33c8a9253d6948536ed897c3c3beea231c374",
-      "size_bytes": 58215,
+      "sha256": "365a6338e5f8be449a8d0ccb930a3f3c32c81abb1891ac70ddfed9015c44d70d",
+      "size_bytes": 58436,
       "mode": "0o644"
     },
     {
@@ -2895,8 +2907,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_build_diamond_ui.py",
-      "sha256": "7aadb23a4ea11145c55ef69da2302a0f0884749323fff1e089681704cb64eb25",
-      "size_bytes": 9700,
+      "sha256": "aa544403ee21fda4c9a0b468922087926b8148b4338c553edc5d182dd4999fc5",
+      "size_bytes": 11571,
       "mode": "0o644"
     },
     {
@@ -4779,8 +4791,8 @@
     },
     {
       "path": "device/j36-ultra/build-usb.sh",
-      "sha256": "870bf0917859441eecb0dd39b5ce2eb4540521dea60ebb4d2879d25236db9b1a",
-      "size_bytes": 21617,
+      "sha256": "6162ca97ed5eb8e124597dac10000757b3b628de09e2912fe12b0cb3e801f6c6",
+      "size_bytes": 21907,
       "mode": "0o755"
     },
     {
@@ -5163,8 +5175,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/bin/dashboard.rs",
-      "sha256": "ecfdae0a7cccc6c36b55235b230952f15b9c5050be1d27e948dd63bf1ce31b80",
-      "size_bytes": 223125,
+      "sha256": "e90ada0c9e089348f03de96810428c0c98e467ba1a02220099f0c56b59b3dca1",
+      "size_bytes": 223507,
       "mode": "0o644"
     },
     {
@@ -5235,8 +5247,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/home_scene.rs",
-      "sha256": "c1af155190a946b0638888720f38d862fba4c6f31857fb82f59b5ebe4db71224",
-      "size_bytes": 18270,
+      "sha256": "389a4c1db27a5bc37e0fe88fc0fa90b464bd390463e2dafee17b6428ca082b33",
+      "size_bytes": 18489,
       "mode": "0o644"
     },
     {
@@ -5295,8 +5307,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/notifications.rs",
-      "sha256": "7e9ce172b954372d26ba3bc8e165bf0892d411e4ac588e77ed0f3be0d9919919",
-      "size_bytes": 42335,
+      "sha256": "52e35968b6e1347c34160e91951d62aaef7056678fa021e97ce27a40216f69f7",
+      "size_bytes": 43133,
       "mode": "0o644"
     },
     {
@@ -5325,8 +5337,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/shared_dashboard.rs",
-      "sha256": "0b4db487ccecfdb0f73f2e560898d0203d76896c3259a7bc07fa169bb0098818",
-      "size_bytes": 18720,
+      "sha256": "273b106f27ff050b098b31d139ab5dcb85128c7d13ef04bc27fdef0d09320cb9",
+      "size_bytes": 18742,
       "mode": "0o644"
     },
     {
@@ -5481,8 +5493,8 @@
     },
     {
       "path": "device/j36-ultra/tools/app-runner.c",
-      "sha256": "10a55707dcda9892b6f09f281f3ef5b08c84610aab482956d03933874806a9a1",
-      "size_bytes": 78901,
+      "sha256": "349bfc7746341674a4994988a9379a4a9c47e82b94208ac37eb0e64646996f7c",
+      "size_bytes": 80719,
       "mode": "0o644"
     },
     {
@@ -7890,7 +7902,7 @@
   "corrected_mainline_logger_hardware_tested": true,
   "j36_sources_changed_from_r17": true,
   "qdl_transport_changed_from_r17": false,
-  "hardware_validation_scope": "Current source validated with focused host/ABI checks only; physical behavior and full firmware build remain pending.",
+  "hardware_validation_scope": "43 focused Python tests, shell/Python syntax checks, isolated C helper syntax and patch compatibility; new Rust tests and physical hardware not run.",
   "r18_kernel_init_emmc_console_hardware_confirmed": true,
   "r19_display_iommu_handoff_hardware_tested": true,
   "r19_userspace_snapshots_hardware_tested": true,
@@ -8153,7 +8165,7 @@
   "r21_hardware_tested": false,
   "j36_sources_changed_from_r20": true,
   "qdl_transport_changed_from_r20": false,
-  "current_validation": "VALIDATION_R22_3_2.json",
+  "current_validation": "VALIDATION_R22_3_3.json",
   "historical_r21_validation": {
     "normal_revision": "r21",
     "record": "VALIDATION_R21.json",
@@ -8165,20 +8177,23 @@
     "battery_percentage_implemented": false
   },
   "validation": {
-    "record": "VALIDATION_R22_3_2.json",
-    "revision": "r22.3.2",
+    "record": "VALIDATION_R22_3_3.json",
+    "revision": "r22.3.3",
     "hardware_tested": false,
-    "firmware_images_delivered": false
+    "firmware_images_delivered": false,
+    "full_arm_build": false
   },
-  "baseline_validation": "VALIDATION_R22_3_1.json",
+  "baseline_validation": "VALIDATION_R22_3_2.json",
   "follow_up_scope": [
-    "Quiet volume failures with application-preserving volume overlays",
-    "Further Alcatel ALSA/audio and two-way call-audio implementation",
-    "Universal Phone/Alice capability views on devices without a physical modem",
-    "Bottom-edge upward gesture for the MENU/pause overlay",
-    "Additional Alcatel graphics/visibility iteration with hardware evidence"
+    "No Rust toolchain or full target build in this environment",
+    "No upstream December 7 commit independently imported or verified",
+    "Microsoft refresh/access tokens remain memory-only; protected credential store not implemented",
+    "Alcatel application menu preserves running app, not full process pause/background support",
+    "ALSA sound-card registration and call audio unresolved",
+    "Physical GPU/60 FPS, touch, modem, battery capacity, and Wi-Fi not verified",
+    "Recovery guide intentionally uses verified model-specific hardware recovery, not improvised USB conductor shorting"
   ],
-  "release_state": "current-source-checkpoint-before-full-build-and-next-user-confirmation",
+  "release_state": "source-checkpoint-before-arm-build",
   "maintained_guide": "README.md",
   "r22_3_1_full_kernel_build_complete_at_delivery": false,
   "r22_3_1_hardware_tested": false,

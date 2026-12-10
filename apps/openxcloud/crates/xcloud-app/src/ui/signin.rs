@@ -16,7 +16,9 @@ use crate::ui::widgets;
 
 /// Where `KeyringTokenStore` keeps tokens on this platform, for the sign-in footnote.
 fn credential_store_name() -> &'static str {
-    if cfg!(target_os = "macos") {
+    if crate::services::memory_tokens_requested() {
+        "temporary memory (sign-in is not saved on this device)"
+    } else if cfg!(target_os = "macos") {
         "the macOS Keychain"
     } else if cfg!(windows) {
         "Windows Credential Manager"
@@ -182,7 +184,7 @@ impl SignInView {
             ui.add_space(10.0);
             ui.label(
                 RichText::new(
-                    "Sign in with the Microsoft account that has Xbox Game Pass Ultimate.",
+                    "Sign in with your Microsoft account. Game access depends on your plan, eligible titles and region.",
                 )
                 .font(theme::font(15.0))
                 .color(theme::TEXT_SECONDARY),
@@ -208,7 +210,7 @@ impl SignInView {
             );
             if !snapshot.last_error.is_empty() {
                 ui.add_space(18.0);
-                message(ui, snapshot.last_error.as_str(), theme::DANGER);
+                message(ui, crate::service_error::message(&snapshot.last_error), theme::DANGER);
             }
             if !streaming_available {
                 ui.add_space(14.0);

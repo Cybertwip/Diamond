@@ -1013,7 +1013,7 @@ impl LibraryView {
                         "Refresh to load your cloud games.".to_owned(),
                     )
                 } else {
-                    ("We couldn't load your library", snapshot.last_error.clone())
+                    ("We couldn't load your library", crate::service_error::message(&snapshot.last_error).to_owned())
                 };
                 ui.label(RichText::new(title).font(font_w(24.0, Weight::Semibold)));
                 ui.label(

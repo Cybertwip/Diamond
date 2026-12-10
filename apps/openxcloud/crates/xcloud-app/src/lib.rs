@@ -8,6 +8,7 @@ pub mod app;
 pub mod artwork;
 pub mod library;
 pub mod services;
+pub mod service_error;
 pub mod session;
 pub mod settings;
 pub mod state;

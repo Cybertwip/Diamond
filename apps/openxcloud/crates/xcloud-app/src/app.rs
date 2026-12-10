@@ -153,6 +153,8 @@ pub struct App {
     save_error_logged: bool,
     /// The route drawn last frame, to log screen changes once.
     last_route: Option<Route>,
+    last_presented_error: String,
+    service_error_dialog: Option<&'static str>,
     /// Favourites and play history (`user_data.json`; in memory when detached).
     user_data: UserDataStore,
     /// The title streaming right now and when its play time was last booked.
@@ -326,6 +328,8 @@ impl App {
             stream_was_active: false,
             save_error_logged: false,
             last_route: None,
+            last_presented_error: String::new(),
+            service_error_dialog: None,
             user_data: UserDataStore::in_memory(UserData::default()),
             playing: None,
         }
@@ -501,6 +505,8 @@ impl App {
         if stream_active {
             self.stream_was_active = true;
             self.stream_view.show(ui, self.artwork.as_ref());
+            let error = self.controllers.stream.with(|s| s.error.clone());
+            self.show_service_error(&ctx, &error);
             return;
         }
         if self.stream_was_active {
@@ -563,7 +569,38 @@ impl App {
             self.settings_window(&ctx);
         }
         self.feed_controller_test();
+        let error = if route == Route::Library {
+            self.controllers.library.with(|s| s.last_error.clone())
+        } else {
+            self.controllers.session.with(|s| s.last_error.clone())
+        };
+        self.show_service_error(&ctx, &error);
         focus_nav::end_frame(&ctx);
+    }
+
+    fn show_service_error(&mut self, ctx: &egui::Context, raw: &str) {
+        if raw.is_empty() {
+            self.last_presented_error.clear();
+            self.service_error_dialog = None;
+            return;
+        }
+        // Compare the safe category rather than a potentially changing JSON body.
+        let message = crate::service_error::message(raw);
+        if self.last_presented_error != message {
+            self.last_presented_error = message.to_owned();
+            self.service_error_dialog = Some(message);
+        }
+        if let Some(message) = self.service_error_dialog {
+            let modal = egui::Modal::new(egui::Id::new("diamond-xbox-service-error")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading("Xbox Cloud Gaming");
+                ui.add_space(8.0);
+                ui.label(message);
+                ui.add_space(12.0);
+                ui.button("OK").clicked()
+            });
+            if modal.inner || modal.should_close() { self.service_error_dialog = None; }
+        }
     }
 
     /// Hands the controller state to the sheet's controller test while it is on screen.

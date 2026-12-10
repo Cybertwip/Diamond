@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed. r20 mainline Diamond display, configfs USB shell, Goodix registration, apps activation and saved logging confirmed by the user. r21 expanded runtime is compiled/assembled; physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r22.3.2",
+  "revision": "diamond-shared-pipeline-r22.3.3-source-checkpoint",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -1576,7 +1576,7 @@
     "details": "VALIDATION.md",
     "evidence": "device/alcatel-9006w/mainline/bootlog-numbering-evidence.json"
   },
-  "hardware_validation_scope": "Current r22.3.2 has focused software/ABI validation and no attached hardware validation. The user reports the earlier white bar is gone; no source/build ID was supplied for that observation.",
+  "hardware_validation_scope": "43 focused Python tests, shell/Python syntax checks, isolated C helper syntax and patch compatibility; new Rust tests and physical hardware not run.",
   "r19_validation": {
     "scope": "r19 Alcatel MDP5 ARM32 DMA-domain handoff; bounded userspace startup snapshots; uploaded r18 hardware log analysis",
     "normal_revision": "r19",
@@ -2002,16 +2002,18 @@
     "voice_audio_configured": false,
     "battery_percentage_implemented": false
   },
-  "current_validation": "VALIDATION_R22_3_2.json",
-  "baseline_validation": "VALIDATION_R22_3_1.json",
+  "current_validation": "VALIDATION_R22_3_3.json",
+  "baseline_validation": "VALIDATION_R22_3_2.json",
   "follow_up_scope": [
-    "Quiet volume failures with application-preserving volume overlays",
-    "Further Alcatel ALSA/audio and two-way call-audio implementation",
-    "Universal Phone/Alice capability views on devices without a physical modem",
-    "Bottom-edge upward gesture for the MENU/pause overlay",
-    "Additional Alcatel graphics/visibility iteration with hardware evidence"
+    "No Rust toolchain or full target build in this environment",
+    "No upstream December 7 commit independently imported or verified",
+    "Microsoft refresh/access tokens remain memory-only; protected credential store not implemented",
+    "Alcatel application menu preserves running app, not full process pause/background support",
+    "ALSA sound-card registration and call audio unresolved",
+    "Physical GPU/60 FPS, touch, modem, battery capacity, and Wi-Fi not verified",
+    "Recovery guide intentionally uses verified model-specific hardware recovery, not improvised USB conductor shorting"
   ],
-  "release_state": "current-source-checkpoint-before-full-build-and-next-user-confirmation",
+  "release_state": "source-checkpoint-before-arm-build",
   "maintained_guide": "README.md",
   "r22_3_1_full_kernel_build_complete_at_delivery": false,
   "r22_3_1_hardware_tested": false,
@@ -2029,5 +2031,51 @@
     "full_firmware_build_completed": false,
     "hardware_tested": false,
     "source_delivery_before_next_queued_scope": true
+  },
+  "r22_3_3_validation": {
+    "revision": "r22.3.3",
+    "base": "r22.3.2",
+    "delivery": "source-only checkpoint",
+    "completed_checks": {
+      "python_alcatel_build_diamond_ui": 12,
+      "python_alcatel_kernel_config": 15,
+      "python_alcatel_bootlog_build": 6,
+      "python_alcatel_device_profile": 10,
+      "shell_syntax_build_usb": "passed",
+      "python_syntax_hotfix_files": "passed",
+      "openxcloud_board_patches_no_fuzz": "passed for both boards' patch sequences",
+      "isolated_new_j36_profile_C_helper_host_syntax": "passed with -Wall -Wextra -Werror"
+    },
+    "new_source_tests_not_executed": [
+      "Direct catalog response and invalid envelope",
+      "Friendly Xbox errors",
+      "Alcatel volume dispatch",
+      "Alcatel bottom edge app menu"
+    ],
+    "full_arm_build": false,
+    "rust_tests_executed": false,
+    "hardware_tested": false,
+    "authenticated_xbox_end_to_end_tested": false,
+    "upstream_openxcloud_version": "0.2.0 (existing bundled source; local changes only)",
+    "changes": [
+      "Portable profile disables hidden PSTORE_ZONE with capture-specific DIAMOND_BOOTLOG",
+      "Shared Cargo cache fetch locked before offline build",
+      "Catalog direct maps and safe UI error categories/modals",
+      "J36 private non-secret Xbox profile on ready verified internal userdata",
+      "Phone carousel item on both boards; J36 unavailable-service placeholder",
+      "Alcatel volume errors logged without generic busy overlay",
+      "Alcatel bottom-edge application overlay, Resume/Close, input interception",
+      "Alcatel native spinner no longer waits up to 30 seconds for GPU firmware before first frame",
+      "Concise root README"
+    ],
+    "limits": [
+      "No Rust toolchain or full target build in this environment",
+      "No upstream December 7 commit independently imported or verified",
+      "Microsoft refresh/access tokens remain memory-only; protected credential store not implemented",
+      "Alcatel application menu preserves running app, not full process pause/background support",
+      "ALSA sound-card registration and call audio unresolved",
+      "Physical GPU/60 FPS, touch, modem, battery capacity, and Wi-Fi not verified",
+      "Recovery guide intentionally uses verified model-specific hardware recovery, not improvised USB conductor shorting"
+    ]
   }
 }

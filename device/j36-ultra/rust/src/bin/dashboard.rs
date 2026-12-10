@@ -1373,9 +1373,16 @@ fn jack_inserted() -> Option<bool> {
 }
 
 #[derive(Clone, Copy)]
-enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications }
+enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications, Phone }
 fn icon(s: &mut Screen, x: i32, y: i32, size: i32, kind: Icon, color: u32) {
     // New service icons are vector shapes, not indexes beyond the fixed atlas.
+    if matches!(kind,Icon::Phone) {
+        let t=(size/6).max(2);
+        for i in 0..size/2 {s.rounded(x+size/5+i/3,y+size/4+i,t,t,t/2,color);}
+        s.rounded(x+size/5,y+size/8,size/3,t*2,t/2,color);
+        s.rounded(x+size/3,y+size*5/8,size/3,t*2,t/2,color);
+        return;
+    }
     if matches!(kind,Icon::Alice|Icon::Notifications) {
         let line=(size/16).max(1);
         if matches!(kind,Icon::Alice) {
@@ -1422,7 +1429,7 @@ fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: I
         Icon::Storage => 0xe07832, Icon::Volume => 0x326bdc,
         Icon::Headphones => 0x9c4ddc, Icon::Brightness => 0xd68b23,
         Icon::Joystick => 0x0ba77e, Icon::Clock => 0x216ac4, Icon::Theme => 0x887bd9,
-        Icon::Alice => 0x60bdd2, Icon::Notifications => 0xe1b565,
+        Icon::Alice => 0x60bdd2, Icon::Notifications => 0xe1b565, Icon::Phone => 0x32ac86,
     };
     let lift = (focus*4.) as i32;
     let (x,y,w,h) = (x-lift,y-lift,w+lift*2,h+lift*2);
@@ -3945,6 +3952,7 @@ fn main() -> io::Result<()> {
                         }
                         3 => browsing = Some(FileBrowser::new(false)),
                         6 => alerts.open_inbox(),
+                        7 => alerts.open_phone_placeholder(),
                         _ => { settings_open = true; setting_row = 0; },
                     },
                     0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),
