@@ -159,7 +159,7 @@ static int cleanup(int shown,int result,struct gbm_bo *front,struct gbm_bo *pend
     int display=1,window=1,context=1;
     const char *renderer="FD307",*role="dashboard",*stage="frame-present";
     long width=1024,height=600;unsigned long frames=1;double started=0;
-    void *vertices=NULL,*atlas=NULL;
+    void *vertices=NULL,*atlas=NULL,*app_pixels=NULL;
     cleanup_front=front;cleanup_pending=pending_bo;
     goto out;
 #include "gpu-cleanup.h"

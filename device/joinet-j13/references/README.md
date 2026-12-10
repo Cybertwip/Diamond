@@ -1,0 +1,5 @@
+# J13 — selected ATM702x-family firmware reference
+
+The PowKiddy X70 reference is selected for offline comparison, not for installation on the J13. The archive directory and project documentation establish a plausible family relationship; the binary itself was not accessible in the patch author's environment. The reference reports an ATM7051H, 256 MiB RAM, 128 MiB NAND and a 1024×600 panel. The J13 reports 512 MiB RAM and its exact silicon/board revision remains unverified. Do not replace J13 boot, storage, display or power configuration with X70 settings.
+
+Obtain the original archive from the URL in `powkiddy-x70.json`, save it locally, and use the existing `device/joinet-j13/adfu-package.py` offline inspector (see `--help`). It rejects unknown container layouts rather than guessing. Inspect the resulting package identity and member names/hashes for comparison with the J13's own stock inventory. No foreign image is registered as a J13 firmware package. No ADFU transport or flash permission is added. A working native GPU driver and display backend remain prerequisites for J13 hardware rendering.

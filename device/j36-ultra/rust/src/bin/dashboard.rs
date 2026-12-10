@@ -131,12 +131,25 @@ mod gpu_retirement_tests {
     }
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+struct GpuPacket {
+    vertices: Vec<u8>,
+    surface: Vec<u8>,
+}
+impl GpuPacket {
+    fn header(&self)->u32 {
+        let count=(self.vertices.len()/40) as u32;
+        count | if self.surface.is_empty(){0}else{0x8000_0000}
+    }
+}
 struct Gpu {
     child: Option<Child>,
-    frames: mpsc::SyncSender<Vec<u8>>,
+    frames: mpsc::SyncSender<GpuPacket>,
     results: mpsc::Receiver<io::Result<()>>,
     in_flight: bool,
     vertices: Vec<u8>,
+    #[cfg(feature = "alcatel-9006w")]
+    app_texture: Vec<u8>,
 }
 impl Gpu {
     fn open(width: usize, height: usize) -> io::Result<Self> {
@@ -146,7 +159,7 @@ impl Gpu {
             .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
             .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
             .env("MESA_SHADER_CACHE_DISABLE", "true");
-        Self::spawn(command, 5)
+        Self::spawn(command, 8)
     }
     #[cfg(feature = "alcatel-9006w")]
     fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
@@ -164,15 +177,15 @@ impl Gpu {
             .env("MESA_LOADER_DRIVER_OVERRIDE","msm").env("GALLIUM_DRIVER","freedreno")
             .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/mixos-gpu-cache")
             .env_remove("LIBGL_ALWAYS_SOFTWARE").env_remove("LD_PRELOAD");
-        Self::spawn(command,6)
+        Self::spawn(command,7)
     }
     fn spawn(mut command: Command, protocol: u8) -> io::Result<Self> {
         let (channel, worker) = UnixStream::pair()?;
         // The Alcatel starts this handshake on a background worker. A cold
         // GPU may take longer to initialize than the socket's old 3s write budget.
-        let startup_timeout=if protocol==6{Duration::from_secs(15)}else{Duration::from_secs(10)};
+        let startup_timeout=if protocol==7{Duration::from_secs(15)}else{Duration::from_secs(10)};
         channel.set_read_timeout(Some(startup_timeout))?;
-        channel.set_write_timeout(Some(if protocol==6{startup_timeout}else{Duration::from_secs(3)}))?;
+        channel.set_write_timeout(Some(if protocol==7{startup_timeout}else{Duration::from_secs(3)}))?;
         let input = OwnedFd::from(worker.try_clone()?);
         let output = OwnedFd::from(worker);
         let child = command.stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
@@ -203,21 +216,57 @@ impl Gpu {
             }
             return Err(error);
         }
-        let (frames, incoming) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(1);
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            while let Ok(vertices) = incoming.recv() {
+            while let Ok(packet) = incoming.recv() {
                 let result = (|| {
-                    channel.write_all(&((vertices.len() / 40) as u32).to_le_bytes())?;
-                    channel.write_all(&vertices)?;
+                    // An empty packet is the explicit graceful-retire command.
+                    channel.write_all(&packet.header().to_le_bytes())?;
+                    channel.write_all(&packet.vertices)?;
+                    channel.write_all(&packet.surface)?;
                     channel.read_exact(&mut status)?;
-                    if status[0] == 1 { Ok(()) } else { Err(io::Error::other("GPU frame failed")) }
+                    // Mali may drop a frame when fb0's short-lived lock is
+                    // busy. This is not a hardware-renderer failure. Adreno
+                    // still requires a completed KMS page-flip acknowledgment.
+                    if status[0] == 1 || (protocol == 8 && status[0] == 2) { Ok(()) }
+                    else { Err(io::Error::other("GPU frame failed")) }
                 })();
                 let failed = result.is_err();
                 if done.send(result).is_err() || failed { break; }
             }
         });
-        Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new() })
+        Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
+            #[cfg(feature = "alcatel-9006w")] app_texture: Vec::new() })
+    }
+    // Reset transient layers on every newly constructed frame. The vertex
+    // batch and optional surface travel together, including through the queue.
+    #[cfg(feature = "alcatel-9006w")]
+    fn begin_alcatel_frame(&mut self) {
+        self.vertices.clear(); self.app_texture.clear();
+    }
+    #[cfg(feature = "alcatel-9006w")]
+    fn app_surface(&mut self, pixels: &[u8], width: usize, height: usize, top: usize) -> io::Result<()> {
+        let rows=height.checked_sub(top).ok_or(io::ErrorKind::InvalidData)?;
+        let size=width.checked_mul(rows).and_then(|v|v.checked_mul(4)).ok_or(io::ErrorKind::InvalidData)?;
+        if width==0 || rows==0 || width>2048 || rows>2048 || pixels.len()!=size || !self.app_texture.is_empty() {
+            return Err(io::Error::other("invalid application texture extent"));
+        }
+        self.app_texture.extend_from_slice(&(width as u32).to_le_bytes());
+        self.app_texture.extend_from_slice(&(rows as u32).to_le_bytes());
+        self.app_texture.extend_from_slice(pixels);
+        // XWD is little-endian XRGB (B,G,R,X bytes). The fragment shader
+        // swizzles BGR and forces opaque alpha; avoid a CPU conversion pass.
+        for (x,y,u,v) in [(0,top,4.,0.),(width,top,5.,0.),(width,height,5.,1.),
+                          (0,top,4.,0.),(width,height,5.,1.),(0,height,4.,1.)] {
+            self.vertex((x as f32,y as f32),0xffffff,(u,v),1.,width,height);
+        }
+        Ok(())
+    }
+    fn take_frame(&mut self) -> GpuPacket {
+        GpuPacket{vertices:std::mem::take(&mut self.vertices),
+            #[cfg(feature = "alcatel-9006w")] surface:std::mem::take(&mut self.app_texture),
+            #[cfg(not(feature = "alcatel-9006w"))] surface:Vec::new()}
     }
     fn vertex(&mut self, point: (f32, f32), rgb: u32, uv: (f32, f32), alpha: f32, width: usize, height: usize) {
         let color = [((rgb >> 16) & 255) as f32 / 255., ((rgb >> 8) & 255) as f32 / 255., (rgb & 255) as f32 / 255.];
@@ -237,7 +286,7 @@ impl Gpu {
     }
     fn retire(mut self) -> Option<RetiringGpu> {
         #[cfg(feature = "alcatel-9006w")]
-        let _ = self.frames.try_send(Vec::new()); // Restore prepared fb0 at vblank.
+        let _ = self.frames.try_send(GpuPacket::default()); // Restore prepared fb0 at vblank.
         let child = self.child.take()?;
         #[cfg(not(feature = "alcatel-9006w"))]
         let child = {let mut child=child;let _=child.kill();child};
@@ -257,8 +306,8 @@ impl Gpu {
         // Only one frame may be outstanding. The worker owns all blocking
         // socket I/O and KMS completion; the UI never waits for an ack here.
         if self.in_flight { return Ok(false); }
-        self.frames.try_send(std::mem::take(&mut self.vertices))
-            .map_err(|_|io::Error::other("Adreno worker unavailable"))?;
+        let packet=self.take_frame();
+        self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
         self.in_flight=true;
         Ok(true)
     }
@@ -270,12 +319,17 @@ impl Gpu {
         if self.in_flight {
             match self.results.try_recv() {
                 Ok(result) => { self.in_flight = false; result?; }
-                Err(mpsc::TryRecvError::Empty) => { self.vertices.clear(); return Ok(()); }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.vertices.clear();
+                    #[cfg(feature = "alcatel-9006w")]
+                    self.app_texture.clear();
+                    return Ok(());
+                }
                 Err(mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("Mali worker stopped")),
             }
         }
-        self.frames.try_send(std::mem::take(&mut self.vertices))
-            .map_err(|_| io::Error::other("Mali worker unavailable"))?;
+        let packet=self.take_frame();
+        self.frames.try_send(packet).map_err(|_| io::Error::other("Mali worker unavailable"))?;
         self.in_flight = true;
         Ok(())
     }
@@ -292,7 +346,7 @@ impl Drop for Gpu {
             }
             #[cfg(feature = "alcatel-9006w")]
             {
-                let _=self.frames.try_send(Vec::new());
+                let _=self.frames.try_send(GpuPacket::default());
                 drop(RetiringGpu::new(child));
             }
         }
@@ -717,17 +771,49 @@ mod fullscreen_splash_tests {
     }
 
     #[test]
+    fn ordinary_gpu_packet_preserves_vertex_wire_format() {
+        let (frames,_incoming)=mpsc::sync_channel(1);
+        let (_done,results)=mpsc::sync_channel(1);
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
+            #[cfg(feature="alcatel-9006w")] app_texture:Vec::new()};
+        let packet=gpu.take_frame();
+        assert_eq!(packet.header(),3);
+        assert_eq!(packet.vertices,vec![0x7f;120]);
+        assert!(packet.surface.is_empty());
+        assert!(gpu.vertices.is_empty());
+    }
+    #[cfg(feature="alcatel-9006w")]
+    #[test]
+    fn app_texture_packet_is_atomic_and_not_reused_on_home() {
+        let (frames,_incoming)=mpsc::sync_channel(1);
+        let (_done,results)=mpsc::sync_channel(1);
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:Vec::new(),app_texture:Vec::new()};
+        let pixels=vec![0x29;16*8*4];
+        assert!(gpu.app_surface(&pixels[..10],16,12,4).is_err());
+        gpu.app_surface(&pixels,16,12,4).unwrap();
+        let packet=gpu.take_frame();
+        assert_eq!(packet.header(),0x8000_0000u32|6);
+        assert_eq!(packet.vertices.len(),240);
+        assert_eq!(&packet.surface[..4],&16u32.to_le_bytes());
+        assert_eq!(&packet.surface[4..8],&8u32.to_le_bytes());
+        assert_eq!(&packet.surface[8..],&pixels);
+        gpu.begin_alcatel_frame();
+        gpu.vertices.resize(120,0);
+        assert_eq!(gpu.take_frame().header(),3);
+    }
+    #[test]
     fn cpu_splash_retires_pending_gpu_vertices_before_presenting() {
         let (mut screen,path,before) = fixture(640,480,0,false);
         let (frames,incoming) = mpsc::sync_channel(1);
         let (_done,results) = mpsc::sync_channel(1);
-        screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,vertices:vec![0x7f;120] });
+        screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
+            #[cfg(feature = "alcatel-9006w")] app_texture:Vec::new() });
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
         boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",0);
         screen.present_splash(&source).unwrap();
         assert!(screen.gpu.is_none());
         #[cfg(feature="alcatel-9006w")]
-        assert_eq!(incoming.try_recv().unwrap(),Vec::<u8>::new(),"only the graceful restore command is allowed");
+        assert_eq!(incoming.try_recv().unwrap(),GpuPacket::default(),"only the graceful restore command is allowed");
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Disconnected)));
         let presented = fs::read(&path).unwrap();
         assert_ne!(presented,before);
@@ -3122,11 +3208,13 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
-        // The managed runner acquires the framebuffer lock at its first frame.
-        // It can start X11 and open its input while the dashboard GPU exits.
+        // Native and managed J36 applications own fb0 while foreground.
+        // Even the managed runner must wait for the previous worker to be
+        // reaped; a pending startup must never race a new app's first frame.
         let runner_pending = launch_pending.as_ref().is_some_and(|(path,_)| path == Path::new(layout::app_runner()));
         if !attachment_open && pairing.is_none() && child.is_none() && paused.is_none()
-            && (runner_pending || (gpu_released && gpu_pending.is_none() && cue.is_none()))
+            && gpu_released && screen.gpu.is_none() && gpu_pending.is_none()
+            && (runner_pending || cue.is_none())
             && exit_pending.is_none() && frame >= browser_retry_at {
             if let Some((game,args)) = launch_pending.take() {
                 let managed = game == Path::new(layout::app_runner());
@@ -3327,8 +3415,14 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(40));
             continue;
         }
-        if usb_prompt.is_none() && gpu_requested && !pc_mode && !screen.gpu_failed && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
-            gpu_retry = frame + Duration::from_secs(10);
+        // A failed frame or handshake is not a permanent software mode.
+        // Retire first, then allow a rate-limited hardware retry. Successful
+        // exclusive app handoffs do not consume the failure cooldown.
+        if screen.gpu_failed {
+            screen.gpu_failed=false;
+            gpu_retry=frame+Duration::from_secs(10);
+        }
+        if usb_prompt.is_none() && gpu_requested && !pc_mode && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
             let (tx,rx) = mpsc::channel();
             let (w,h) = (screen.width,screen.height);
             thread::spawn(move || { let _ = tx.send(Gpu::open(w,h)); });
@@ -3336,7 +3430,13 @@ fn main() -> io::Result<()> {
         }
         if let Some(rx) = &gpu_pending {
             match rx.try_recv() {
-                Ok(Ok(gpu)) => { if usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode { screen.gpu = Some(gpu); } else { screen.retiring = gpu.retire(); } gpu_pending = None; }
+                Ok(Ok(gpu)) => {
+                    if usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
+                        screen.gpu = Some(gpu); gpu_retry=frame;
+                        eprintln!("MixOS: Mali dashboard renderer active");
+                    } else { screen.retiring = gpu.retire(); }
+                    gpu_pending = None;
+                }
                 Ok(Err(error)) => { eprintln!("MixOS: Mali startup: {error}"); notice = "GRAPHICS FALLBACK ACTIVE".into(); gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Disconnected) => { gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Empty) => {}

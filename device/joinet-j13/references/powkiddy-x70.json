@@ -1,0 +1,30 @@
+{
+  "schema": "diamond.firmware-reference.v1",
+  "target_board": "joinet-j13",
+  "reference_board": "PowKiddy X70",
+  "purpose": "offline same-family firmware and peripheral-driver research",
+  "source": "https://github.com/FoxExe/PowKiddy_fw",
+  "archive_directory": "https://fox-exe.ru/Files/PowKiddy_x70/",
+  "firmware": {
+    "filename": "atm7051_game_hdmi_ddr128_1024600_032_x70_032V1_KHXr_V2.0_230822.fw",
+    "url": "https://fox-exe.ru/Files/PowKiddy_x70/atm7051_game_hdmi_ddr128_1024600_032_x70_032V1_KHXr_V2.0_230822.fw",
+    "sha256": null,
+    "binary_inspected": false
+  },
+  "reported_reference_hardware": {
+    "soc": "Actions ATM7051H",
+    "cpu": "ARMv7 Cortex-A9, four cores",
+    "gpu": "PowerVR SGX540 (unconfirmed by reference author)",
+    "ram_mib": 256,
+    "nand_mib": 128,
+    "display": [1024, 600]
+  },
+  "compatibility": {
+    "soc_family_reference": true,
+    "exact_target_silicon_verified": false,
+    "board_memory_storage_match": false,
+    "native_gpu_driver_match_verified": false,
+    "native_reboot_verified": false,
+    "flash_allowed": false
+  }
+}

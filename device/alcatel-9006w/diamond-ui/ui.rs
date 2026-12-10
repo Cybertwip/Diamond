@@ -279,7 +279,7 @@ impl Assets {
     fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new),background:RefCell::new(None) } }
     fn paint_background(&self,screen:&mut Screen) {
         if let Some(gpu)=&mut screen.gpu {
-            gpu.vertices.clear();
+            gpu.begin_alcatel_frame();
             view::background(screen,0.);
             return;
         }
@@ -732,7 +732,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     app.hits.clear();screen.light=app.light;
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
-        gpu.vertices.clear();view::background(screen,phase);
+        gpu.begin_alcatel_frame();view::background(screen,phase);
     }else{assets.paint_background(screen);}
     let page=if app.page==Page::Power {app.power_return}else{app.page};
     let easing=(delta*10.).clamp(0.,1.);
@@ -836,7 +836,18 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         Page::Application(_)=>{
             let presented=match app.session.as_mut() {
                 Some(session)=>match session.present(&mut screen.pixels,screen.stride,TITLE_HEIGHT as usize) {
-                    Ok(value)=>value,Err(error)=>{session.fail(format!("Application frame: {error}"));false},
+                    Ok(true)=>{
+                        // The Xvfb bridge provides a CPU-produced surface, not
+                        // a reason to release KMS. Draw it in the same GPU batch
+                        // before title bar, keyboard, alerts and pause overlays.
+                        if let Some(gpu)=&mut screen.gpu {
+                            let start=TITLE_HEIGHT as usize*screen.stride;
+                            if let Err(error)=gpu.app_surface(&screen.pixels[start..],screen.width,screen.height,TITLE_HEIGHT as usize) {
+                                session.fail(format!("Application texture: {error}"));false
+                            }else{true}
+                        }else{true}
+                    },
+                    Ok(false)=>false,Err(error)=>{session.fail(format!("Application frame: {error}"));false},
                 },None=>false,
             };
             if !presented {
@@ -1288,18 +1299,14 @@ fn run_live(options: Options) -> io::Result<()> {
             eprintln!("Diamond: display ownership unconfirmed; preserving input orientation and inhibiting target actions. USB diagnostics/reboot remain available.");
             ownership_block_reported=true;
         }
-        // External applications currently use the Xvfb/XWD bridge. Prepare
-        // their CPU frame before the worker restores fb0; never discard it
-        // into an unpresented buffer while UI triangles use GPU scanout.
-        if app.session.is_some()&&screen.gpu.is_some() {
-            screen.retire_gpu();frame_clock.hardware_pacing(false);frame_clock.invalidate();
-        }
+        // Xvfb applications are composited by the current dashboard owner.
+        // Only actual display failures or orientation changes retire it.
         let was_retiring=screen.retiring.is_some();
         let _=screen.gpu_released();
         if let Some((rotation,receiver))=&gpu_pending {
             match receiver.try_recv() {
                 Ok(Ok(gpu))=>{
-                    if *rotation==app.rotation&&*rotation==framebuffer.rotation&&app.session.is_none()
+                    if *rotation==app.rotation&&*rotation==framebuffer.rotation
                         &&splash_released&&!screen.gpu_scanout_unconfirmed {
                         screen.gpu=Some(gpu);gpu_start_failures=0;frame_clock.hardware_pacing(true);frame_clock.invalidate();
                         eprintln!("Diamond dashboard: native Adreno EGL/GBM/KMS renderer active");
@@ -1320,8 +1327,15 @@ fn run_live(options: Options) -> io::Result<()> {
         // retirement. A cached true value could create two DRM owners.
         let had_retiring_owner=was_retiring||screen.retiring.is_some();
         let gpu_released=screen.gpu_released();
-        if had_retiring_owner&&gpu_released&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed {gpu_attempted=false;}
-        if gpu_enabled&&!gpu_attempted&&ready&&splash_released&&app.rotation==framebuffer.rotation&&app.session.is_none()&&!framebuffer.turning()
+        if had_retiring_owner&&gpu_released&&!screen.gpu_scanout_unconfirmed {
+            if screen.gpu_failed {
+                // A confirmed restore permits another attempt. Keep a cooldown
+                // so a failing GPU cannot starve the usable CPU dashboard.
+                screen.gpu_failed=false;gpu_retry=polled+Duration::from_secs(10);
+            }
+            gpu_attempted=false;
+        }
+        if gpu_enabled&&!gpu_attempted&&ready&&splash_released&&app.rotation==framebuffer.rotation&&!framebuffer.turning()
             &&screen.gpu.is_none()&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed&&gpu_released
             &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/mixos-gpu-firmware-ready").is_file() {
             gpu_attempted=true;

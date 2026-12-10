@@ -207,7 +207,9 @@ process::{Command,Child,Stdio},sync::mpsc,thread,time::Duration};
 type Point=[f32;3];
 const FONT_ATLAS:&[u8]=&[0;1024*1024];
 struct Screen{width:usize,height:usize,stride:usize,pixels:Vec<u8>,gpu:Option<Gpu>}
-struct Gpu{child:Option<Child>,frames:mpsc::SyncSender<Vec<u8>>,results:mpsc::Receiver<io::Result<()>>,
+struct GpuPacket{vertices:Vec<u8>,surface:Vec<u8>}
+impl GpuPacket{fn header(&self)->u32{(self.vertices.len()/40) as u32 | if self.surface.is_empty(){0}else{0x8000_0000}}}
+struct Gpu{child:Option<Child>,frames:mpsc::SyncSender<GpuPacket>,results:mpsc::Receiver<io::Result<()>>,
 in_flight:bool,vertices:Vec<u8>}
 '''
         harness += function(source, "blend") + "\n" + unit + "\n"
@@ -247,12 +249,12 @@ in_flight:bool,vertices:Vec<u8>}
  }
 }
 #[test] fn actual_handshake_rejects_old_workers_and_uploads_texture_once(){
- for version in [3u8,4,5,6] {
+ for version in [3u8,4,5,6,7,8] {
    let py=format!("import sys,hashlib; r=sys.stdin.buffer; w=sys.stdout.buffer; assert len(r.read(1048576))==1048576; w.write(bytes([{version}])); w.flush(); data=r.read(65536); assert hashlib.sha256(data).hexdigest()=='TEXTURE_HASH'; w.write(bytes([1])); w.flush(); count=int.from_bytes(r.read(4),'little'); assert count==3; assert len(r.read(120))==120; w.write(bytes([1])); w.flush()");
    let mut cmd=Command::new("python3");cmd.args(["-c",&py]);cmd.stderr(Stdio::null());
-   let result=Gpu::spawn(cmd,if version==6 {6}else{5});
-   if version<5 {assert!(result.is_err());continue;}
-   let mut gpu=result.unwrap();gpu.frames.send(vec![0;120]).unwrap();
+   let result=Gpu::spawn(cmd,if version==6 || version==7 {7}else{8});
+   if version<7 {assert!(result.is_err());continue;}
+   let mut gpu=result.unwrap();gpu.frames.send(GpuPacket{vertices:vec![0;120],surface:Vec::new()}).unwrap();
    gpu.results.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
    assert!(gpu.child.take().unwrap().wait().unwrap().success());
  }

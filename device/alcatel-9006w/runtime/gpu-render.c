@@ -251,7 +251,7 @@ int main(int argc,char **argv) {
     uint32_t connector=0; drmModeCrtc *saved=NULL;
     struct gbm_device *gbm=NULL; struct gbm_surface *surface=NULL; struct gbm_bo *front=NULL,*pending_bo=NULL;
     EGLDisplay display=EGL_NO_DISPLAY; EGLSurface window=EGL_NO_SURFACE; EGLContext context=EGL_NO_CONTEXT;
-    unsigned char *atlas=NULL; float *vertices=NULL; size_t capacity=0;
+    unsigned char *atlas=NULL,*app_pixels=NULL; float *vertices=NULL; size_t capacity=0,app_capacity=0;
     const char *renderer=NULL,*stage="ownership"; double started=seconds(),last_report=started; unsigned long frames=0;
     startup_phase(role,stage);
     owner=open("/run/mixos-gpu-owner.lock",O_RDWR|O_CREAT|O_CLOEXEC,0600);
@@ -331,7 +331,7 @@ int main(int argc,char **argv) {
     GLuint vs=shader(GL_VERTEX_SHADER,"attribute vec4 pos;attribute vec3 color;attribute vec2 uv;attribute float opacity;uniform int turn;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){gl_Position=turn==1?vec4(pos.y,-pos.x,pos.z,pos.w):vec4(-pos.y,pos.x,pos.z,pos.w);rgb=color;tex=uv;alpha=opacity;}");
     if (!vs || check_gl(stage)) goto out;
     stage="fragment-shader-compile"; startup_phase(role,stage);
-    GLuint fs=shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}");
+    GLuint fs=shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;uniform sampler2D app_surface;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=4.0){vec3 pixel=texture2D(app_surface,vec2(tex.x-4.0,tex.y)).bgr;gl_FragColor=vec4(pixel,1.0);}else if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}");
     if (!fs || check_gl(stage)) goto out;
     stage="shader-program-link"; startup_phase(role,stage);
     GLuint program=glCreateProgram();if (!program) {check_gl(stage);goto out;}
@@ -382,9 +382,9 @@ int main(int argc,char **argv) {
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,40,(void *)28);glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,40,(void *)36);
     if (check_gl(stage)) goto out;
     stage="protocol-version-reply"; startup_phase(role,stage);
-    if (reply(6)) goto out;
-    /* Protocol 6 keeps the frame layout and adds a fixed-size RGBA icon after
-     * checking the version. No extra texture upload happens per frame. */
+    if (reply(7)) goto out;
+    /* Protocol 7 adds an optional tightly packed XRGB app texture following
+     * the vertex batch. Normal dashboard frames send no surface bytes. */
     enum { ARTWORK_SIDE=128, ARTWORK_BYTES=ARTWORK_SIDE*ARTWORK_SIDE*4 };
     stage="artwork-transfer"; startup_phase(role,stage);
     atlas=malloc(ARTWORK_BYTES);
@@ -398,6 +398,17 @@ int main(int argc,char **argv) {
     free(atlas);atlas=NULL;glUniform1i(glGetUniformLocation(program,"artwork"),1);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
     if (check_gl(stage)) goto out;
+    GLuint app_texture;
+    glGenTextures(1,&app_texture);glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,app_texture);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glUniform1i(glGetUniformLocation(program,"app_surface"),2);
+    /* A complete placeholder also permits ordinary UI draws before any app. */
+    const unsigned char black[4]={0,0,0,255};
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,black);
+    glActiveTexture(GL_TEXTURE0);
+    if (check_gl("app-texture-setup")) goto out;
+    uint32_t app_width=1,app_height=1;
     stage="startup-ready-reply"; startup_phase(role,stage);
     if (reply(1)) goto out;
     report(renderer,role,(int)width,(int)height,samples,0,started,"ready-before-first-frame");
@@ -408,12 +419,38 @@ int main(int argc,char **argv) {
         double began=seconds();
         uint32_t n=0;if (exact(STDIN_FILENO,&n,sizeof(n),0)) {result=0;break;}
         if (!n) {result=0;break;}
-        if (n>MAX_VERTICES || n%3) goto out;
+        int has_app=(n&UINT32_C(0x80000000))!=0;
+        n&=UINT32_C(0x7fffffff);
+        if (!n || n>MAX_VERTICES || n%3) goto out;
         size_t bytes=(size_t)n*40;
         if (bytes>capacity) {float *next=realloc(vertices,bytes);if (!next) goto out;vertices=next;capacity=bytes;}
         if (exact(STDIN_FILENO,vertices,bytes,0)) goto out;
         for (size_t i=0;i<(size_t)n*10;i++) if (!isfinite(vertices[i])) goto out;
+        uint32_t dimensions[2]={0,0};
+        if (has_app) {
+            stage="app-texture-transfer";
+            if (exact(STDIN_FILENO,dimensions,sizeof(dimensions),0) || !dimensions[0] || !dimensions[1]
+                || dimensions[0]>(uint32_t)width || dimensions[1]>(uint32_t)height) goto out;
+            size_t surface_bytes=(size_t)dimensions[0]*dimensions[1]*4;
+            if (surface_bytes>app_capacity) {
+                unsigned char *next=realloc(app_pixels,surface_bytes);if (!next) goto out;
+                app_pixels=next;app_capacity=surface_bytes;
+            }
+            if (exact(STDIN_FILENO,app_pixels,surface_bytes,0)) goto out;
+        }
+        /* Reject a surface draw without a surface in THIS packet. */
+        for (uint32_t i=0;i<n;i++) if (vertices[(size_t)i*10+7]>=4.0f && !has_app) goto out;
         double received=seconds();
+        if (has_app) {
+            stage="app-texture-upload";
+            glActiveTexture(GL_TEXTURE2);
+            if (dimensions[0]!=app_width || dimensions[1]!=app_height) {
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dimensions[0],dimensions[1],0,GL_RGBA,GL_UNSIGNED_BYTE,app_pixels);
+                app_width=dimensions[0];app_height=dimensions[1];
+            }else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,app_width,app_height,GL_RGBA,GL_UNSIGNED_BYTE,app_pixels);
+            glActiveTexture(GL_TEXTURE0);
+            if (check_gl(stage)) goto out;
+        }
         glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)bytes,vertices,GL_STREAM_DRAW);
         glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
         for (uint32_t first=0;first<n;) {
@@ -481,5 +518,5 @@ out:
     if (saved) drmModeFreeCrtc(saved);
     if (fd>=0) close(fd);
     if (owner>=0) close(owner);
-    free(vertices);free(atlas);return result;
+    free(vertices);free(atlas);free(app_pixels);return result;
 }

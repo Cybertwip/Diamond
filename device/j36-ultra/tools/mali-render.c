@@ -8,6 +8,7 @@
 #include <sys/ioctl.h>
 #include <sys/file.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <unistd.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -133,8 +134,8 @@ int main(int argc, char **argv)
     glBindTexture(GL_TEXTURE_2D,font_texture);
     size_t row = (size_t)w * 4;
     uint8_t *rgba = malloc(row*h), *scanout = calloc(fix.line_length,h);
-    if (!rgba || !scanout || putchar(5) == EOF || fflush(stdout) != 0) return 1;
-    /* Version 5 adds one bounded color texture after the font handshake.
+    if (!rgba || !scanout || putchar(8) == EOF || fflush(stdout) != 0) return 1;
+    /* Version 8 retains the color texture and distinguishes dropped frames.
      * Old dashboard/worker pairs reject the version before sending pixels. */
     enum { ARTWORK_SIDE = 128, ARTWORK_BYTES = ARTWORK_SIDE * ARTWORK_SIDE * 4 };
     uint8_t *artwork = malloc(ARTWORK_BYTES);
@@ -193,7 +194,14 @@ int main(int argc, char **argv)
             }
         }
         size_t size = (size_t)fix.line_length*h;
-        if (flock(fb, LOCK_EX | LOCK_NB) != 0) return 1;
+        if (flock(fb, LOCK_EX | LOCK_NB) != 0) {
+            /* A competing short-lived fb0 lock is not an EGL failure.
+             * Drop this frame, report it as skipped (not presented) and
+             * retain the GPU context for the next dashboard frame. */
+            if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) return 1;
+            if (putchar(2) == EOF || fflush(stdout) != 0) return 1;
+            continue;
+        }
         ssize_t written = pwrite(fb,scanout,size,0);
         int unlocked = flock(fb, LOCK_UN);
         if (written != (ssize_t)size || unlocked != 0 || !ack()) return 1;
