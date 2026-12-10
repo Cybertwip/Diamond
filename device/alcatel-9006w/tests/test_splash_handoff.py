@@ -46,12 +46,29 @@ esac
         self.assertEqual(result["animator-args"].splitlines(), ["--boot-splash", "--rotation", "270"])
         self.assertEqual(result["mixos-splash-release"], "confirmed\n")
 
-    def test_exit_without_explicit_restoration_acknowledgement_is_unconfirmed(self):
+    def test_reaped_cpu_only_animator_can_release_without_gpu_restoration(self):
         for behavior in ("crash", "no-ack", "unconfirmed"):
             with self.subTest(behavior=behavior):
                 result = self.run_launch(behavior)
                 self.assertEqual(result["observed-before-start"], "pending\n")
-                self.assertEqual(result["mixos-splash-release"], "unconfirmed\n")
+                self.assertEqual(result["mixos-splash-release"], "unconfirmed\n" if behavior == "unconfirmed" else "cpu-exited\n")
+
+    def test_dashboard_prepares_then_releases_then_commits_before_starting_clients(self):
+        ui = (INIT.parents[1] / "diamond-ui/ui.rs").read_text().split("fn run_live(options:", 1)[1]
+        live_start = ui.split("    loop {", 1)[0]
+        ordered = (
+            "Framebuffer::open_for_splash", "render(&mut screen", "boot_animation::request_handoff()?",
+            "framebuffer.take_console()?", "present_frame(&mut framebuffer", 'startup_stage("first-frame-committed")',
+            "phone_notifications::Client::new()", "native_wifi::Client::new()", "input::Input::new(",
+        )
+        positions = [live_start.index(item) for item in ordered]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("if ready&&splash_released&&app.auto_rotate", ui)
+        animator = (INIT.parents[1] / "diamond-ui/boot_animation.rs").read_text()
+        run = animator.split("pub fn run(rotation:", 1)[1].split("#[cfg(test)]", 1)[0]
+        self.assertNotIn("Gpu::open", run)
+        self.assertIn("if retire_requested()", run)
+        self.assertIn("HANDOFF_TIMEOUT: Duration = Duration::from_secs(12)", animator)
 
     def test_unlaunched_animator_does_not_leave_dashboard_waiting(self):
         for options in ({"enabled": "off"}, {"executable": False}, {"external_root": "/external"}):

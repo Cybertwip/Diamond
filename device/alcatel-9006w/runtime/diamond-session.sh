@@ -105,7 +105,11 @@ prepare() {
     done
 }
 
-prepare || exit 1
+prepare || {
+    log 'Dashboard startup aborted during storage/device-node preparation.'
+    printf '%s\n' preparation-failed >"$RUN_ROOT/diagnostics/dashboard-startup" 2>/dev/null || true
+    exit 1
+}
 [ "${1:-}" != --prepare-only ] || exit 0
 [ -x "$DASHBOARD" ] || { log "Dashboard executable missing: $DASHBOARD"; exit 1; }
 
@@ -124,6 +128,7 @@ while true; do
     [ ! -e "$RUN_ROOT/mixos-shutdown" ] || { "$BUSYBOX" sleep 1; continue; }
     # A framebuffer or input driver may register after the initial mdev scan.
     prepare || log 'Device-node preparation incomplete; the dashboard will report the missing interface.'
+    printf '%s\n' launching-dashboard >"$RUN_ROOT/diagnostics/dashboard-startup"
     if [ -n "$ROTATION" ]; then
         "$DASHBOARD" --rotation "$ROTATION" &
     else
@@ -135,5 +140,6 @@ while true; do
     status=$?
     child=
     log "Dashboard exited with status $status. Retrying in 5 seconds; USB console remains available."
+    printf 'exit=%s stage=%s\n' "$status" "$("$BUSYBOX" cat "$RUN_ROOT/diagnostics/dashboard-startup" 2>/dev/null || true)" >"$RUN_ROOT/diagnostics/dashboard-last-exit"
     "$BUSYBOX" sleep 5
 done

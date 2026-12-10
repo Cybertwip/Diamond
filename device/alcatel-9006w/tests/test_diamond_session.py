@@ -33,7 +33,7 @@ class DiamondSessionTests(unittest.TestCase):
         self.launches = self.root / "launches.jsonl"
         self.busybox = self.root / "busybox-fake"
         commands = {name: shutil.which(name) for name in ("cat", "mkdir", "ln", "readlink", "grep")}
-        self.busybox.write_text(f"""#!{sys.executable}
+        self.busybox.write_text(f"""#!{sys.executable} -S
 import json, os, sys, time
 with open({str(self.calls)!r}, 'a') as stream:
     stream.write(json.dumps(sys.argv[1:]) + '\\n')
@@ -51,7 +51,7 @@ os.execv(commands[applet], [commands[applet], *sys.argv[2:]])
 """)
         self.busybox.chmod(0o755)
         self.dashboard = self.root / "fake-dashboard"
-        self.dashboard.write_text(f"""#!{sys.executable}
+        self.dashboard.write_text(f"""#!{sys.executable} -S
 import json, os, sys, time
 with open({str(self.launches)!r}, 'a') as stream:
     stream.write(json.dumps({{'argv':sys.argv[1:], 'pid':os.getpid()}}) + '\\n')

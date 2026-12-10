@@ -1125,7 +1125,7 @@ fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&b
     }else{framebuffer.present(&screen.pixels)?;}
     frame_clock.presented(now);
     if !*ready {
-        eprintln!("Diamond: complete dashboard framebuffer prepared; releasing the boot presenter");
+        eprintln!("Diamond: first dashboard framebuffer commit completed");
         fs::write(boot_animation::READY,"dashboard-fb-prepared\n")?;*ready=true;
     }
     Ok(())
@@ -1162,28 +1162,53 @@ fn synchronize_landscape(app:&mut App,framebuffer:&mut Framebuffer,inputs:&mut i
     Ok(true)
 }
 
+fn startup_stage(stage:&str) {
+    eprintln!("Diamond startup: {stage}");
+    let _=fs::write("/run/diagnostics/dashboard-startup",format!("{stage}\n"));
+}
+
 fn run_live(options: Options) -> io::Result<()> {
+    startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut app=App::new(false,Rotation::R90);load_preferences(&mut app);
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
-    let mut framebuffer=Framebuffer::open(app.rotation)?;
+    startup_stage("mapping-framebuffer-without-modeset");
+    let mut framebuffer=Framebuffer::open_for_splash(app.rotation)?;
     app.rotation=app.rotation.landscape(framebuffer.layout.width,framebuffer.layout.height);
     framebuffer.rotation=app.rotation;
     let (width,height)=framebuffer.dimensions();
     let mut screen=new_screen(framebuffer.file_clone()?,width,height);
     screen.gpu_scanout_unconfirmed=Path::new(super::GPU_SCANOUT_UNCONFIRMED).is_file();
-    let alert_client=phone_notifications::Client::new();
-    let wifi_client=native_wifi::Client::new();
-    let mut alert_input_blocked=false;
-    let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
+    if screen.gpu_scanout_unconfirmed {
+        return Err(io::Error::other("previous GPU scanout restoration unconfirmed; restart the device before retrying"));
+    }
     if options.calibrate_touch||!app.calibrated{app.start_calibration(width,height);}
-    else{inputs.set_calibration(app.calibration);}
     app.display=format!("{} {}: {}x{}, stride {}, {} bpp",framebuffer.path,framebuffer.id,
         framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
     eprintln!("Diamond Alcatel UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
-    eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank, CPU fallback targets 60 Hz without adding a second GPU frame delay",if app.calibrated{"calibration restored"}else{"first-use setup"});
-    let assets=Assets::new();let (status_tx,status_rx)=mpsc::sync_channel(1);
+    let assets=Assets::new();
+    let started=Instant::now();let mut ready=false;
+    let mut frame_clock=FrameClock::new(started);
+    startup_stage("preparing-first-frame");
+    render(&mut screen,&mut app,&assets,0.,0.);
+    startup_stage("waiting-for-boot-presenter-release");
+    boot_animation::request_handoff()?;
+    let splash_released=true;
+    startup_stage("acquiring-dashboard-scanout");
+    framebuffer.take_console()?;
+    startup_stage("committing-first-frame");
+    present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
+    if !ready {return Err(io::Error::other("initial framebuffer was not committed"));}
+    startup_stage("first-frame-committed");
+    // Services, radio queries and input probing are not boot-display gates.
+    let alert_client=phone_notifications::Client::new();
+    let wifi_client=native_wifi::Client::new();
+    let mut alert_input_blocked=false;
+    let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
+    if app.calibrated {inputs.set_calibration(app.calibration);}
+    eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank",if app.calibrated{"calibration restored"}else{"first-use setup"});
+    let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || loop {
         if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
         thread::sleep(Duration::from_secs(1));
@@ -1193,11 +1218,11 @@ fn run_live(options: Options) -> io::Result<()> {
         if let Err(mpsc::TrySendError::Disconnected(_))=orientation_tx.try_send(orientation::read(Path::new("/sys/bus/iio/devices"))){break;}
         thread::sleep(Duration::from_millis(125));
     });
-    let (work,result)=action_worker();let started=Instant::now();let mut previous=started;let mut ready=false;
-    let mut frame_clock=FrameClock::new(started);let mut notice_visible=false;
+    let (work,result)=action_worker();let mut previous=Instant::now();
+    let mut notice_visible=false;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
     let mut gpu_retry=started;
-    let mut splash_released=false;let mut ownership_block_reported=false;let mut input_enabled=false;
+    let mut ownership_block_reported=false;let mut input_enabled=false;
     loop {
         let polled=Instant::now();
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
@@ -1208,13 +1233,6 @@ fn run_live(options: Options) -> io::Result<()> {
             let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
             let commands=app.physical.commands(false);app.send(commands);
             alert_input_blocked=true;
-        }
-        if !splash_released {
-            match boot_animation::release_state() {
-                boot_animation::Release::Confirmed=>{splash_released=true;frame_clock.invalidate();},
-                boot_animation::Release::Unconfirmed=>{screen.gpu_scanout_unconfirmed=true;screen.gpu_failed=true;},
-                boot_animation::Release::Pending=>{},
-            }
         }
         if screen.gpu_scanout_unconfirmed&&!ownership_block_reported {
             eprintln!("Diamond: display ownership unconfirmed; preserving input orientation and inhibiting target actions. USB diagnostics/reboot remain available.");
@@ -1263,7 +1281,7 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
-            if app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
+            if ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
                 if let Some(rotation)=app.orientation_stability.sample(side,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
@@ -1414,7 +1432,7 @@ mod tests {
         let accepted=|ready,released,shown,retiring,unconfirmed|
             accepts_display_input(ready,released,Rotation::R270,shown,retiring,unconfirmed);
         assert!(!accepted(false,true,Rotation::R270,false,false),"preparing pixels is not a displayed frame");
-        assert!(!accepted(true,false,Rotation::R270,false,false),"READY requests spinner retirement; it is not release proof");
+        assert!(!accepted(true,false,Rotation::R270,false,false),"readiness alone cannot replace release proof");
         assert!(!accepted(true,true,Rotation::R90,false,false),"new input cannot precede the new visual orientation");
         assert!(!accepted(true,true,Rotation::R270,true,false),"old GPU must finish before target taps");
         assert!(!accepted(true,true,Rotation::R270,false,true),"process exit does not imply a successful KMS restore");

@@ -341,18 +341,23 @@ impl Framebuffer {
         let mut framebuffer = Self { file, mapped, console: None, layout, var, path,
             id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation,
             previous:Vec::new(),previous_rotation:None,turn_started:None,turn_frame:Vec::new() };
-        if take_console {
-            if console::can_keep_scanout(&framebuffer.id, std::path::Path::new("/sys")) {
-                eprintln!("Diamond: retaining illuminated MSM scanout; skipping redundant VT and blanking transition");
-            } else {
-                framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
-            }
-        }
+        if take_console { framebuffer.take_console()?; }
         // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
         // the current scanout; upstream MSM's fbdev helper performs a DRM
         // modeset commit for FBIOPAN_DISPLAY.
         framebuffer.var.activate = 0;
         Ok(framebuffer)
+    }
+
+    // The dashboard maps and renders its first frame without touching the VT,
+    // then calls this only after the early presenter has stopped.
+    pub fn take_console(&mut self) -> io::Result<()> {
+        if console::can_keep_scanout(&self.id, std::path::Path::new("/sys")) {
+            eprintln!("Diamond: retaining illuminated MSM scanout; skipping redundant VT and blanking transition");
+        } else {
+            self.console = console::acquire_and_unblank(console::LinuxConsole, || self.unblank())?;
+        }
+        Ok(())
     }
 
     pub fn dimensions(&self) -> (usize, usize) {

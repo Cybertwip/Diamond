@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 // The boot animator and dashboard share one presentation lock. Dashboard
-// readiness requests retirement after fb0 preparation; a separate release
-// acknowledgement proves the animator restored that framebuffer before input.
+// handoff request retires the CPU-only boot presenter before any dashboard
+// modeset. Readiness is published only after the dashboard commits a frame.
 // A prepared userspace frame replaces the kernel's static Microsoft frame.
 use super::fbdev::{Framebuffer, Rotation};
 use mixos_j36::boot_splash;
 use std::{fs::{self, File, OpenOptions}, io, os::fd::AsRawFd,
-    path::Path, sync::mpsc, thread, time::{Duration, Instant}};
+    path::Path, thread, time::{Duration, Instant}};
 
 pub const READY: &str = "/run/mixos-ui-ready";
 pub const RELEASE: &str = "/run/mixos-splash-release";
+pub const HANDOFF: &str = "/run/mixos-dashboard-handoff";
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
 const LOCK: &str = "/run/mixos-display.lock";
 extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
 
@@ -40,12 +42,32 @@ impl Drop for Guard<'_> {
 pub enum Release { Pending, Confirmed, Unconfirmed }
 pub fn release_state()->Release {parse_release(&fs::read_to_string(RELEASE).unwrap_or_default())}
 fn parse_release(value:&str)->Release {
-    match value.trim(){"confirmed"|"not-started"=>Release::Confirmed,"unconfirmed"=>Release::Unconfirmed,_=>Release::Pending}
+    match value.trim(){"confirmed"|"not-started"|"cpu-exited"=>Release::Confirmed,"unconfirmed"=>Release::Unconfirmed,_=>Release::Pending}
 }
 fn publish_release(confirmed:bool)->io::Result<()> {
     let temporary=format!("{RELEASE}.new");
     fs::write(&temporary,if confirmed{"confirmed\n"}else{"unconfirmed\n"})?;
     fs::rename(temporary,RELEASE)
+}
+
+// Never make dashboard readiness a prerequisite for releasing the spinner.
+// A separate request means that the first frame is prepared in RAM, not that
+// it is already visible. There is no hardware operation in this wait.
+pub fn request_handoff()->io::Result<()> {
+    fs::write(HANDOFF,"dashboard-frame-prepared\n")?;
+    let deadline=Instant::now()+HANDOFF_TIMEOUT;
+    loop {
+        match release_state() {
+            Release::Confirmed=>return Ok(()),
+            Release::Unconfirmed=>return Err(io::Error::other("boot presenter release unconfirmed; see boot-splash.log")),
+            Release::Pending if Instant::now()>=deadline=>return Err(io::Error::new(io::ErrorKind::TimedOut,"boot presenter did not release within 12 seconds; see boot-splash.log")),
+            Release::Pending=>thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn retire_requested()->bool {
+    Path::new(HANDOFF).is_file() || Path::new("/run/mixos-shutdown").exists()
 }
 
 // Clear/present the complete queried logical framebuffer. The shared artwork
@@ -62,7 +84,7 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
     let lock=DisplayLock::open()?;
     let mut failures=0u32;
     let mut framebuffer=loop {
-        if Path::new(READY).exists() { publish_release(true)?;return Ok(()); }
+        if retire_requested() { publish_release(true)?;return Ok(()); }
         match Framebuffer::open_for_splash(rotation) {
             Ok(framebuffer)=>break framebuffer,
             Err(error)=>{
@@ -76,72 +98,32 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
     let (width,height)=framebuffer.dimensions();
     let mut screen=super::new_screen(framebuffer.file_clone()?,width,height);
     let mut scene=super::native_splash::Scene::new(&mut screen);
-    // A native CPU spinner is valid before the signed GPU firmware arrives.
-    // Do not keep the user on a static Microsoft screen for the old 30 s wait.
-    // Keep the static frame only until the first complete spinner commit.
-    let mut gpu_attempted=false;
-    let mut gpu_pending=None;
+    // Recovery policy: the early animator is deliberately CPU-only. Do not
+    // acquire DRM master here: a slow or failed GPU startup must not strand
+    // the dashboard. The dashboard may acquire Adreno after its first frame.
     let viewport=boot_splash::Viewport::new(width,height).expect("validated display geometry");
     let(top,bottom,left,right)=viewport.animation_bounds();
     let dirty=(left.saturating_sub(2),top.saturating_sub(2),(right+2).min(width),(bottom+2).min(height));
     let start=Instant::now();let mut ready=false;
     loop {
         let frame=Instant::now();
-        if ready && !gpu_attempted && !Path::new(READY).exists()
-            && !Path::new("/run/mixos-shutdown").exists()
-            && Path::new("/run/mixos-gpu-firmware-ready").is_file() {
-            gpu_attempted=true;
-            let (tx,rx)=mpsc::sync_channel(1);
-            let rotation=framebuffer.rotation.degrees();
-            thread::spawn(move||{let _=tx.send(super::super::Gpu::open_alcatel(width,height,rotation,"spinner"));});
-            gpu_pending=Some(rx);
-        }
-        if let Some(rx)=&gpu_pending {
-            match rx.try_recv() {
-                Ok(Ok(gpu))=>{framebuffer.invalidate();screen.gpu=Some(gpu);gpu_pending=None;eprintln!("Diamond spinner: native vector rendering on Adreno; KMS page-flip pacing");},
-                Ok(Err(error))=>{gpu_pending=None;eprintln!("Diamond spinner: hardware path unavailable ({error}); continuing native CPU fallback");},
-                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;eprintln!("Diamond spinner: hardware startup worker stopped");},
-                Err(mpsc::TryRecvError::Empty)=>{},
-            }
-        }
-        scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
         {
-            let _guard=lock.acquire()?;
-            // Check inside the writer lock, so a prepared spinner frame can
-            // never overwrite a dashboard that just declared itself ready.
-            if Path::new(READY).exists() || Path::new("/run/mixos-shutdown").exists() {
-                drop(_guard);
-                // A pending opener has not rendered. Retire it before acknowledging display release.
-                if let Some(rx)=gpu_pending.take(){if let Ok(Ok(gpu))=rx.recv(){let _=gpu.finish();}}
-                let confirmed=if let Some(gpu)=screen.gpu.take(){gpu.finish()}
-                    else if let Some(retiring)=screen.retiring.take(){retiring.finish()}
-                    else{!screen.gpu_scanout_unconfirmed};
-                publish_release(confirmed)?;
+            let guard=lock.acquire()?;
+            if retire_requested() {
+                drop(guard);
+                eprintln!("Diamond spinner: CPU writer retired before dashboard commit");
+                publish_release(true)?;
                 return Ok(());
             }
-            let committed=if let Some(gpu)=&mut screen.gpu {
-                match gpu.present_completed() {
-                    Ok(())=>true,
-                    Err(error)=>{
-                        eprintln!("Diamond spinner GPU frame failed: {error}; preparing CPU fallback");
-                        screen.retire_gpu();framebuffer.invalidate();scene.invalidate();scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
-                        false
-                    },
-                }
-            }else if screen.gpu_released()&&!screen.gpu_scanout_unconfirmed{
-                framebuffer.present_region(&screen.pixels,dirty)?;true
-            }else{false};
-            if !ready && committed {
+            scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
+            framebuffer.present_region(&screen.pixels,dirty)?;
+            if !ready {
                 fs::write("/run/mixos-splash-ready","diamond-first-frame-committed\n")?;
-                eprintln!("Diamond spinner: first frame committed; waiting for dashboard handoff");
+                eprintln!("Diamond spinner: first frame committed; CPU-only startup policy");
                 ready=true;
             }
         }
-        // A successful GPU frame has already waited for the real display's
-        // vblank. The fallback has a 60 Hz ceiling, never an extra fixed delay.
-        if screen.gpu.is_none() {
-            if let Some(wait)=Duration::from_micros(16_667).checked_sub(frame.elapsed()){thread::sleep(wait);}
-        }
+        if let Some(wait)=Duration::from_micros(16_667).checked_sub(frame.elapsed()){thread::sleep(wait);}
     }
 }
 
@@ -150,9 +132,10 @@ mod tests {
     use super::*;
     #[test]
     fn prepared_dashboard_never_substitutes_for_confirmed_spinner_release() {
-        for state in ["","pending\n","starting\n","dashboard-fb-prepared\n"] {assert_eq!(parse_release(state),Release::Pending);}
+        for state in ["","pending\n","starting\n","dashboard-fb-prepared\n","dashboard-frame-prepared\n"] {assert_eq!(parse_release(state),Release::Pending);}
         assert_eq!(parse_release("confirmed\n"),Release::Confirmed);
         assert_eq!(parse_release("not-started\n"),Release::Confirmed);
+        assert_eq!(parse_release("cpu-exited\n"),Release::Confirmed);
         assert_eq!(parse_release("unconfirmed\n"),Release::Unconfirmed);
     }
     #[test]

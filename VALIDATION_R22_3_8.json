@@ -1,0 +1,37 @@
+{
+  "revision": "r22.3.8",
+  "base": "r22.3.7",
+  "delivery": "source-only checkpoint",
+  "evidence": {
+    "reported_target_version": "r22.3.2",
+    "uptime_seconds": 240.77,
+    "framebuffer": "msmdrmfb",
+    "ui_ready": "missing",
+    "boot_phase": "startup-dispatched-check-service-and-ui-readiness",
+    "broker": "exited: signal: aborted",
+    "modem": "NV preparation failed: unexpected NV block path",
+    "wifi": "WCNSS crashed; wpa_supplicant exited with status 255"
+  },
+  "changes": [
+    "Explicit dashboard-frame-prepared handoff request and bounded 12-second wait before first modeset; first committed frame publishes readiness.",
+    "Early spinner uses native CPU framebuffer only; existing asynchronous Adreno dashboard renderer remains available after successful first commit.",
+    "Defer auto rotation, input probing and service clients until first successful frame.",
+    "Add startup stage and last-exit diagnostics to status helper.",
+    "Record current revision in Alcatel status and build report.",
+    "Keep previous radio fixes, J36/J13 files, kernel display guard and flashing validation unchanged."
+  ],
+  "checks": {
+    "python_splash_handoff_tests": 4,
+    "python_dashboard_supervisor_tests": 13,
+    "target_tools_go_suite": "passed",
+    "shell_syntax": "passed",
+    "python_build_script_syntax": "passed",
+    "rust_source_order_check": "passed (static test, not a Rust execution test)"
+  },
+  "not_verified": [
+    "No Rust toolchain available in this environment. Dashboard Rust compilation, complete ARM firmware build, hardware handoff and first visible dashboard are not established.",
+    "The attached snapshot lacks dashboard and splash stderr, so the actual stalled operation is not proven.",
+    "Early CPU-only animation may run slower than hardware animation. Adreno dashboard performance remains device-dependent.",
+    "Broker abort, WCNSS crash, modem registration, battery accuracy and sound-card registration remain separate hardware/runtime issues."
+  ]
+}

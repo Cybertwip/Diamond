@@ -2,8 +2,8 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-shared-pipeline-r22.3.7-source-checkpoint",
-  "delivery": "Cumulative source-only checkpoint based on r22.3.6; no new firmware images.",
+  "revision": "diamond-shared-pipeline-r22.3.8-source-checkpoint",
+  "delivery": "Cumulative source-only checkpoint based on r22.3.7; Alcatel dashboard startup recovery; no new firmware images.",
   "build_guide": "README.md",
   "flash_guide": "README.md",
   "alcatel_update_guide": "README.md",
@@ -387,8 +387,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "cf188c912da5d7f75d1d7b094440efcd41a37249a5119f2c9d95c63c82e12e84",
-      "size_bytes": 15693,
+      "sha256": "f7e53537fa9aa75b155a066751e3c42d47b92f3e88be7655b1c497fe78d54507",
+      "size_bytes": 16403,
       "mode": "0o644"
     },
     {
@@ -479,6 +479,12 @@
       "path": "VALIDATION_R22_3_7.json",
       "sha256": "fa7997a90873a3ac271544854ec84a5b4da7842e8caefcd20bb02fc363d589f1",
       "size_bytes": 1887,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_8.json",
+      "sha256": "1032c7e186b4dade9c9affa6a523eda61e1c78c84a2e84328534b2d39ff8752d",
+      "size_bytes": 2013,
       "mode": "0o644"
     },
     {
@@ -1641,7 +1647,7 @@
     },
     {
       "path": "device/alcatel-9006w/build-diamond.py",
-      "sha256": "f7298465bfa03bb4e64a7c315bdcd3ad56456e17a70f98344f02c273a1c5cc6d",
+      "sha256": "a1d7fb0c6e9b8759d850441f45de712dd0fbcf4770c76f4b3ed71537fe2c6c0b",
       "size_bytes": 26633,
       "mode": "0o644"
     },
@@ -1707,8 +1713,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/boot_animation.rs",
-      "sha256": "43217a8a1273366a8532fb5a3f222c41d7f953f1cab708f9b3199c93eeb49ecb",
-      "size_bytes": 12061,
+      "sha256": "8a56e3f3a3eb93ab8288fca3a45bdf60001f1f9ef06719d856838af2a14d1b30",
+      "size_bytes": 10663,
       "mode": "0o644"
     },
     {
@@ -1725,8 +1731,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
-      "sha256": "56b64e5fdfc4c6ee402f60d5b0108dadc97ae9fdebf0ba47d51276a42674ffc8",
-      "size_bytes": 28066,
+      "sha256": "07cbe7209a79bed166659eb58c9eeafe8e1b4f63c2eccda80d26ecf2f4cdf661",
+      "size_bytes": 28269,
       "mode": "0o644"
     },
     {
@@ -1779,8 +1785,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/ui.rs",
-      "sha256": "96a446f82354e70389b301006ac49ae4b81ad07ff4b544589b2223809eabb186",
-      "size_bytes": 116377,
+      "sha256": "a9e5b2add8408bb249d7abf733c01ef5af5d2df6ca6cc261518f7770c6ad95ed",
+      "size_bytes": 117019,
       "mode": "0o644"
     },
     {
@@ -2553,8 +2559,8 @@
     },
     {
       "path": "device/alcatel-9006w/runtime/diamond-session.sh",
-      "sha256": "db8e0e5d32c3c4264f22cb843feeb6cce9335aa0e779180646fd62bc9c31edfa",
-      "size_bytes": 6267,
+      "sha256": "6294e59314ee3966731652bd8b5d065bc14ba69542bdc025f7ba7682698f0593",
+      "size_bytes": 6701,
       "mode": "0o644"
     },
     {
@@ -2565,8 +2571,8 @@
     },
     {
       "path": "device/alcatel-9006w/runtime/init",
-      "sha256": "0f1448a50446e79815295783521f78f9425f0281a723f45298064074c74818b6",
-      "size_bytes": 10667,
+      "sha256": "06c375aceeb3ef8e46b9de2a42f9b03d338aa15a6f8dde1f0b81c5530367e98c",
+      "size_bytes": 10291,
       "mode": "0o755"
     },
     {
@@ -2763,7 +2769,7 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/probe.go",
-      "sha256": "72023fb8e36b1fe4f3112e00b533630cbb7c2ba4d1c3cd5d91b8cc878eb1d385",
+      "sha256": "2660b5294412a8e5935fefbee39274bb8457ece83b469c0e4d1ebe5bb3f5e7e5",
       "size_bytes": 10045,
       "mode": "0o644"
     },
@@ -2787,8 +2793,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/runtime_status.go",
-      "sha256": "0f0690ff8edef4745488ecb40f73162ff647be48cd12ad73b5fe04477c541141",
-      "size_bytes": 1716,
+      "sha256": "95791850dd8bd7e0354dc05084de5b5d30d9f931c1bd4c2810926d80cbfe6b87",
+      "size_bytes": 1855,
       "mode": "0o644"
     },
     {
@@ -2973,8 +2979,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_diamond_session.py",
-      "sha256": "9f349c043ed67eefc72d0a24513848bc14a485f3dd758535fa2e3fcca604fa55",
-      "size_bytes": 14001,
+      "sha256": "eac2e2bb944053d9180b02139dbd34351630c5e20504ea3b4ab65d3d8379acb3",
+      "size_bytes": 14007,
       "mode": "0o644"
     },
     {
@@ -3093,8 +3099,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_splash_handoff.py",
-      "sha256": "128e680fd431aebba1cfc88dabb654aa9fef4666deab2d8434b176a6051dceed",
-      "size_bytes": 3277,
+      "sha256": "1834aeb063a972a79d65a5bda79f0e7645c47011bda29e8c8c7e081ec2c40250",
+      "size_bytes": 4461,
       "mode": "0o644"
     },
     {
@@ -8255,7 +8261,7 @@
   "r21_hardware_tested": false,
   "j36_sources_changed_from_r20": true,
   "qdl_transport_changed_from_r20": false,
-  "current_validation": "VALIDATION_R22_3_7.json",
+  "current_validation": "VALIDATION_R22_3_8.json",
   "historical_r21_validation": {
     "normal_revision": "r21",
     "record": "VALIDATION_R21.json",
@@ -8267,8 +8273,8 @@
     "battery_percentage_implemented": false
   },
   "validation": {
-    "record": "VALIDATION_R22_3_6.json",
-    "revision": "r22.3.6",
+    "record": "VALIDATION_R22_3_8.json",
+    "revision": "r22.3.8",
     "hardware_tested": false,
     "firmware_images_delivered": false,
     "full_arm_build": false

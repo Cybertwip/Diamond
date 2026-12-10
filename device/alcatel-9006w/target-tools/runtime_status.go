@@ -13,6 +13,10 @@ import (
 var runtimeStatusPaths = [...]string{
 	"run/diagnostics/boot-phase",
 	"run/mixos-ui-ready",
+	"run/mixos-splash-release",
+	"run/mixos-dashboard-handoff",
+	"run/diagnostics/dashboard-startup",
+	"run/diagnostics/dashboard-last-exit",
 	"run/diagnostics/services-state.json",
 	"run/mixos-data/status.json",
 	"run/mixos-audio/status.json",
