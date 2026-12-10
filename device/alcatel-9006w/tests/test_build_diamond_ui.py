@@ -67,6 +67,11 @@ class BuildTests(unittest.TestCase):
     def fake_run(self, command, **kwargs):
         if command[-1] == "--version":
             return subprocess.CompletedProcess(command, 0, f"{Path(command[0]).name} 1.85.1 (test)\n", "")
+        if command[1] == "fetch":
+            self.assertIn("--locked", command)
+            self.assertEqual(kwargs["env"]["CARGO_HOME"], str(self.stage / "cargo-home"))
+            self.assertIn(builder.TARGET, command)
+            return subprocess.CompletedProcess(command, 0)
         self.assertEqual(command[-4:], ["--features", "alcatel-9006w", "--bin", "dashboard"])
         self.assertIn("--locked", command)
         self.assertIn("--offline", command)
@@ -89,6 +94,35 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(report["hardware_tested"])
         self.assertEqual(json.loads(Path(str(self.output) + ".json").read_text()), report)
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o755)
+
+    def test_empty_cache_fetches_locked_dependencies_before_offline_build(self):
+        calls = []
+        def cold_cache(command, **kwargs):
+            calls.append(command)
+            if command[1] == "fetch" and "--offline" in command:
+                return subprocess.CompletedProcess(command, 101)
+            return self.fake_run(command, **kwargs)
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=cold_cache):
+            builder.build_ui(self.output, self.stage)
+        stages = [c for c in calls if c[1] != "--version"]
+        self.assertEqual([c[1] for c in stages], ["fetch", "fetch", "build"])
+        self.assertIn("--offline", stages[0])
+        self.assertNotIn("--offline", stages[1])
+        self.assertIn("--offline", stages[2])
+        self.assertTrue(all("--locked" in c for c in stages))
+
+    def test_failed_fetch_does_not_build_or_publish(self):
+        def fail_fetch(command, **kwargs):
+            if command[1] == "fetch":
+                if kwargs.get("check"):
+                    raise subprocess.CalledProcessError(101, command)
+                return subprocess.CompletedProcess(command, 101)
+            return self.fake_run(command, **kwargs)
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=fail_fetch) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                builder.build_ui(self.output, self.stage)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(any(call.args[0][1] == "build" for call in run.call_args_list))
 
     def test_output_and_metadata_aliases_rejected_before_compiler_or_stage(self):
         for metadata in (False, True):

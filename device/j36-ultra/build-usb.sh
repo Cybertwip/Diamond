@@ -24,7 +24,13 @@ fi
 rustup target add "$TARGET"
 export CARGO_TARGET_DIR="$WORK/rust-target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
-cargo_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --offline)
+# Resolve only the committed lockfile; download missing dependencies once.
+fetch_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --locked)
+if ! cargo fetch "${fetch_args[@]}" --offline; then
+    echo "Dashboard Cargo dependencies missing from cache; fetching locked crates."
+    cargo fetch "${fetch_args[@]}"
+fi
+cargo_args=("${fetch_args[@]}" --offline)
 cargo build "${cargo_args[@]}" --profile boot-init --bin init
 cargo build "${cargo_args[@]}" --release --bin dashboard
 init="$CARGO_TARGET_DIR/$TARGET/boot-init/init"

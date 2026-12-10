@@ -277,6 +277,14 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
             raise ValueError(f"expected {name} {VERSION}, found {version!r}; use --prepare-toolchain")
         versions[name] = version
     crate = ROOT / "device/j36-ultra/rust"
+    # The dashboard now depends on external crates. Warm the exact isolated
+    # Cargo cache from the lockfile, keeping cache hits and compilation offline.
+    fetch = [str(cargo_path), "fetch", "--manifest-path", str(crate / "Cargo.toml"),
+             "--locked", "--target", TARGET]
+    cached = subprocess.run(fetch + ["--offline"], env=env, cwd=ROOT, timeout=1200)
+    if cached.returncode != 0:
+        print("Dashboard Cargo dependencies missing from cache; fetching locked crates.", flush=True)
+        subprocess.run(fetch, env=env, cwd=ROOT, check=True, timeout=1200)
     command = [str(cargo_path), "build", "--manifest-path", str(crate / "Cargo.toml"),
                "--locked", "--offline", "--release", "--target", TARGET,
                "--features", FEATURE, "--bin", "dashboard"]
