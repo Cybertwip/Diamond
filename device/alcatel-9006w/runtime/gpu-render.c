@@ -60,6 +60,18 @@ static void report(const char *renderer, const char *role, int w, int h, int sam
     if (fclose(file)==0) { if (rename(path,"/run/diagnostics/renderer.json")) unlink(path); }
     else unlink(path);
 }
+/* Windowed timings count completed presentations only; time waiting for the
+ * producer is measured separately from GPU submission and KMS vblank. */
+struct frame_metrics { double start, input, draw, swap, kms; unsigned long frames; };
+static void timing_report(const char *role, const struct frame_metrics *m, double now) {
+    if (!m->frames || now<=m->start) return;
+    char path[128];snprintf(path,sizeof(path),"/run/diagnostics/gpu-timing.%ld.tmp",(long)getpid());
+    FILE *f=fopen(path,"w");if(!f)return;
+    double factor=1000.0/m->frames;
+    fprintf(f,"{\"role\":\"%s\",\"frames\":%lu,\"window_fps\":%.2f,\"input_ms\":%.2f,\"draw_ms\":%.2f,\"swap_ms\":%.2f,\"kms_ms\":%.2f}\n",
+        role,m->frames,m->frames/(now-m->start),m->input*factor,m->draw*factor,m->swap*factor,m->kms*factor);
+    if(fclose(f)==0){if(rename(path,"/run/diagnostics/gpu-frame-timing.json"))unlink(path);}else unlink(path);
+}
 static GLenum last_gl_error=GL_NO_ERROR;
 static int check_gl(const char *stage) {
     GLenum error=glGetError();
@@ -391,7 +403,9 @@ int main(int argc,char **argv) {
     report(renderer,role,(int)width,(int)height,samples,0,started,"ready-before-first-frame");
     startup_phase(role,"awaiting-first-frame");
     stage="frame-present";
+    struct frame_metrics metrics={.start=seconds()};
     while (!stopping) {
+        double began=seconds();
         uint32_t n=0;if (exact(STDIN_FILENO,&n,sizeof(n),0)) {result=0;break;}
         if (!n) {result=0;break;}
         if (n>MAX_VERTICES || n%3) goto out;
@@ -399,6 +413,7 @@ int main(int argc,char **argv) {
         if (bytes>capacity) {float *next=realloc(vertices,bytes);if (!next) goto out;vertices=next;capacity=bytes;}
         if (exact(STDIN_FILENO,vertices,bytes,0)) goto out;
         for (size_t i=0;i<(size_t)n*10;i++) if (!isfinite(vertices[i])) goto out;
+        double received=seconds();
         glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)bytes,vertices,GL_STREAM_DRAW);
         glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
         for (uint32_t first=0;first<n;) {
@@ -410,7 +425,9 @@ int main(int argc,char **argv) {
         stage="frame-draw"; if (!frames) startup_phase(role,stage);
         if (check_gl(stage)) goto out;
         stage="egl-swap-buffers"; if (!frames) startup_phase(role,stage);
+        double drawn=seconds();
         if (!eglSwapBuffers(display,window)) goto out;
+        double swapped=seconds();
         stage="gbm-lock-front-buffer"; if (!frames) startup_phase(role,stage);
         struct gbm_bo *next=gbm_surface_lock_front_buffer(surface);if (!next) goto out;
         stage="kms-register-framebuffer"; if (!frames) startup_phase(role,stage);
@@ -423,6 +440,10 @@ int main(int argc,char **argv) {
         if (present_result) goto out;
         pending_bo=NULL;
         shown=1;if (front) gbm_surface_release_buffer(surface,front);front=next;
+        double completed=seconds();
+        metrics.frames++;metrics.input+=received-began;metrics.draw+=drawn-received;
+        metrics.swap+=swapped-drawn;metrics.kms+=completed-swapped;
+        if(completed-metrics.start>=1.0){timing_report(role,&metrics,completed);metrics=(struct frame_metrics){.start=completed};}
         frames++;if (frames==1) startup_phase(role,"first-page-flip-completed");
         if (frames==1 || seconds()-last_report>=1) {
             report(renderer,role,(int)width,(int)height,samples,frames,started,"presenting");last_report=seconds();

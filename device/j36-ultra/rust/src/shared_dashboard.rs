@@ -193,7 +193,9 @@ pub fn home(screen:&mut Screen, state:Home<'_>) -> Vec<(usize,Rect)> {
         let(x,y,width,height)=home_scene::bounds(w,h,i,state.carousel);
         if x+width<=0||x>=w {continue;}
         home_scene::tile(screen,&state.models[i],(x,y+state.slide,width,height),
-            if matches!(HOME_ICONS[i],Icon::Xbox) {state.phase} else {state.angles[i]},
+            if matches!(HOME_ICONS[i],Icon::Xbox) {
+                if cfg!(feature="alcatel-9006w") && state.focus[i]==0. {0.}else{state.phase}
+            } else {state.angles[i]},
             state.focus[i],HOME_ICONS[i],HOME_LABELS[i],if i==3 {state.storage} else {""});
         let(left,right)=(x.max(0),(x+width).min(w));
         if right-left>=48 {areas.push((i,Rect{x:left,y:y+state.slide,w:right-left,h:height}));}

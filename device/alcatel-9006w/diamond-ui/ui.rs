@@ -742,7 +742,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     for n in 0..TILE_COUNT {
         app.focus[n]+=(if page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
         if page==Page::Home&&n==app.selected {app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}
-        else {let rest=(app.angles[n]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;app.angles[n]=rest*(1.-easing);}
+        else {let rest=(app.angles[n]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;app.angles[n]=rest*(1.-easing);if app.angles[n].abs()<0.002{app.angles[n]=0.;}}
+        let target=if page==Page::Home&&app.selected==n {1.}else{0.};
+        if (app.focus[n]-target).abs()<0.002 {app.focus[n]=target;}
     }
     for(i,focus)in app.setting_focus.iter_mut().enumerate(){*focus+=((i==app.setting_selected) as u8 as f32-*focus)*easing;}
     match page {
@@ -1249,11 +1251,16 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut gpu_attempted=false;
     let mut gpu_start_failures=0u8;
     let mut heartbeat=started;
+    let mut perf_samples=0u64;let mut perf_render=0f64;let mut perf_bytes=0u64;
     let mut ownership_block_reported=false;let mut input_enabled=false;
     loop {
         let polled=Instant::now();
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
+            if perf_samples>0 {
+                let _=fs::write("/run/diagnostics/dashboard-cpu-timing.json",format!("{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{}}}\n",perf_samples,perf_render/perf_samples as f64,perf_bytes/perf_samples));
+                perf_samples=0;perf_render=0.;perf_bytes=0;
+            }
             let _=fs::write("/run/diagnostics/dashboard-heartbeat",format!("uptime_ms={} frames={} page={:?} gpu={} retiring={} scanout_unconfirmed={} input_enabled={}\n",started.elapsed().as_millis(),frame_clock.completed_frames(),app.page,screen.gpu.is_some(),screen.retiring.is_some(),screen.gpu_scanout_unconfirmed,input_enabled));
         }
         // Completion must be polled even on a static page, and must not
@@ -1457,7 +1464,9 @@ fn run_live(options: Options) -> io::Result<()> {
         if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
+            let render_started=Instant::now();
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
+            if let Some(gpu)=screen.gpu.as_ref(){perf_samples+=1;perf_render+=render_started.elapsed().as_secs_f64()*1000.;perf_bytes+=gpu.vertices.len() as u64;}
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now,gpu_pending.is_some())?;
         }
         // Input and application lifecycle checks continue while a static page

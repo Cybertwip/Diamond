@@ -4,10 +4,11 @@
 import tkinter as tk
 import uuid
 
-from touchui import Window, BG, PANEL, FG, MUTED, ACCENT
+from comms_ui import (CommsWindow, BG, CARD, PANEL, FG, MUTED, ACCENT, ALICE,
+                      face, timestamp, short, BubbleHistory)
 
 
-class Alice(Window):
+class Alice(CommsWindow):
     def __init__(self):
         super().__init__("Alice")
         self.rows = []
@@ -19,58 +20,59 @@ class Alice(Window):
         self.pending = None
         self.received_signature = None
 
-        heading = self.card(self.body)
-        heading.pack(fill="x", pady=(0,8))
-        self.label(heading, "Alice", font=("DejaVu Sans", 20)).pack(side="left", padx=12, pady=6)
-        self.label(heading, "SMS", fg=ACCENT).pack(side="left", padx=8)
-        self.button(heading, "Contacts", self.contacts).pack(side="left", padx=8)
-        self.status_label = self.label(heading, "Waiting for SMS…", fg=MUTED, font=("DejaVu Sans", 10), wraplength=310, justify="right")
-        self.status_label.pack(side="right", padx=12)
+        self.selected_request = None
+        self.threads = []
+        self.current = None
+        heading = self.app_header(self.body, "Alice", "MESSAGES  /  SMS", "message", ALICE)
+        self.status_label = self.label(heading, "Connecting…", fg=MUTED, font=face(12), anchor="e", justify="right",wraplength=275)
+        self.status_label.pack(side="right", padx=(8,0))
+        self.button(heading,"New message",self.new_message,tone="primary",height=38).pack(side="right",padx=3)
+        self.button(heading,"Contacts",self.contacts,height=38).pack(side="right",padx=3)
 
-        content = self.frame(self.body)
-        content.pack(fill="both", expand=True)
-        left = self.card(content, "Inbox")
-        left.pack(side="left", fill="both", expand=False, padx=(0,6))
-        list_area = self.frame(left)
-        list_area.pack(fill="both", expand=True)
-        self.listbox = tk.Listbox(list_area, width=22, bg=PANEL, fg=FG,
-                                 selectbackground=ACCENT, selectforeground=BG,
-                                 font=("DejaVu Sans", 13), activestyle="none", exportselection=False)
-        self.list_scroll(list_area, self.listbox)
-        self.listbox.bind("<<ListboxSelect>>", self.select_message)
-        paging = self.frame(left)
-        paging.pack(fill="x", pady=4)
-        self.button(paging, "Latest", self.latest).pack(side="left", fill="x", expand=True)
-        self.older_button = self.button(paging, "Older", self.older)
-        self.older_button.pack(side="left", fill="x", expand=True)
+        content=self.frame(self.body);content.pack(fill="both",expand=True)
+        content.columnconfigure(0,weight=34,uniform="alice")
+        content.columnconfigure(1,weight=66,uniform="alice")
+        content.rowconfigure(0,weight=1)
+        left=self.card(content)
+        left.grid(row=0,column=0,sticky="nsew",padx=(0,5))
+        self.label(left,"Inbox",font=face(19,True)).pack(anchor="w")
+        self.label(left,"Recent conversations",font=face(12),fg=MUTED).pack(anchor="w",pady=(0,5))
+        paging=self.frame(left);paging.pack(side="bottom",fill="x",pady=(6,0))
+        self.button(paging,"Latest",self.latest,height=32).pack(side="left",fill="x",expand=True,padx=(0,3))
+        self.older_button=self.button(paging,"Older",self.older,height=32)
+        self.older_button.pack(side="left",fill="x",expand=True,padx=(3,0))
+        self.older_button.configure(state="disabled")
+        self.listbox=self.card_list(left,empty="No messages yet",on_select=self.select_message,row_height=67)
+        self.listbox.pack(fill="both",expand=True)
 
-        right = self.card(content, "Conversation")
-        right.pack(side="left", fill="both", expand=True, padx=(6,0))
-        self.detail_title = self.label(right, "Select a message", fg=MUTED, anchor="w", font=("DejaVu Sans", 14, "bold"))
-        self.detail_title.pack(fill="x")
-        self.detail = tk.Text(right, height=3, width=27, wrap="word", bg=PANEL, fg=FG,
-                              font=("DejaVu Sans", 13), relief="flat", state="disabled")
-        actions = self.frame(right)
-        actions.pack(side="top", fill="x")
-        self.button(actions, "Reply", self.reply).pack(side="left", padx=2)
-        self.more_button = self.button(actions, "More text", self.more_text)
-        self.more_button.pack(side="left", padx=2)
-        self.button(actions, "New message", self.new_message, tone="primary").pack(side="right", padx=2)
+        right=self.card(content);right.grid(row=0,column=1,sticky="nsew",padx=(5,0))
+        info=self.frame(right);info.pack(fill="x",pady=(0,5))
+        self.detail_title=self.label(info,"Conversation",font=face(18,True),anchor="w")
+        self.detail_title.pack(side="left",fill="x",expand=True)
+        self.more_button=self.button(info,"More text",self.more_text,height=32)
+        self.more_button.pack(side="right",padx=(5,0));self.more_button.configure(state="disabled")
+        self.reply_button=self.button(info,"Reply",self.reply,height=32)
+        self.reply_button.pack(side="right");self.reply_button.configure(state="disabled")
+        self.label(right,"Messages from the loaded inbox page",font=face(11),fg=MUTED,anchor="w").pack(fill="x",pady=(0,2))
 
-        compose = self.frame(right)
-
-        self.label(compose, "To").pack(side="left", padx=4)
-        self.recipient = self.entry(compose)
-        self.recipient.pack(side="left", fill="x", expand=True)
-        self.editor = tk.Text(right, height=2, width=27, wrap="word", bg=PANEL, fg=FG,
-                              insertbackground=FG, font=("DejaVu Sans", 14), relief="flat")
-        self.editor.bind("<FocusIn>", lambda _e: self.show_keyboard(self.editor))
-        self.send_button = self.button(right, "Send SMS", self.send_message, tone="positive")
-        self.send_button.pack(side="bottom", anchor="e")
-        self.editor.pack(side="bottom", fill="x", pady=4)
-        compose.pack(side="bottom", fill="x", pady=4)
-        self.detail.pack(fill="both", expand=True, pady=4, ipadx=5, ipady=5)
-        # Neither Return, keyboard Done, focus changes nor polling sends SMS.
+        compose=self.frame(right);compose.pack(side="bottom",fill="x",pady=(5,0))
+        compose.columnconfigure(0,weight=1)
+        self.recipient=self.entry(compose,numeric=True,width=1)
+        # The recipient stays visible while the keyboard shrinks the history.
+        self.label(compose,"To",font=face(12,True),fg=MUTED).grid(row=0,column=0,sticky="w")
+        self.recipient.grid(row=1,column=0,columnspan=2,sticky="ew",pady=(2,5),ipady=5)
+        self.editor=tk.Text(compose,height=2,width=1,wrap="word",bg=PANEL,fg=FG,insertbackground=ACCENT,font=face(15),padx=9,pady=6,relief="flat")
+        self.editor.grid(row=2,column=0,sticky="nsew",padx=(0,8))
+        self.editor.bind("<FocusIn>",lambda e:self.show_keyboard(self.editor))
+        self.editor.bind("<Button-1>",lambda e:self.show_keyboard(self.editor))
+        self.send_button=self.button(compose,"Send SMS",self.send_message,tone="positive",height=50)
+        self.send_button.grid(row=2,column=1,sticky="se")
+        history=self.frame(right);history.pack(fill="both",expand=True)
+        self.detail=BubbleHistory(history)
+        bar=tk.Scrollbar(history,command=self.detail.yview,width=12,relief="flat",bg=PANEL,troughcolor=CARD)
+        self.detail.configure(yscrollcommand=bar.set)
+        bar.pack(side="right",fill="y");self.detail.pack(side="left",fill="both",expand=True)
+        # Sending remains an explicit action; Return and keyboard Done do not send.
 
     def poll(self):
         if self.active_contacts is not None:
@@ -101,7 +103,7 @@ class Alice(Window):
         elif snapshot.get("available") and snapshot.get("sms_supported"):
             label = f"SMS · {snapshot.get('unread', 0)} unread"
         else:
-            label = "SMS unavailable · saved messages remain readable"
+            label = "Offline · saved messages available"
         self.status_label.configure(text=label)
         if self.pending:
             operation = next((op for op in snapshot.get("operations", []) if op.get("id") == self.pending["id"]), None)
@@ -119,77 +121,102 @@ class Alice(Window):
             args["before"] = self.before[-1]
         self.request("inbox.list", args, callback=self.render_page, quiet=True)
 
-    def render_page(self, page):
-        self.page = page
+    def render_page(self,page):
+        self.page=page
         self.older_button.configure(state="normal" if page.get("more") else "disabled")
-        rows = page.get("messages", [])
-        signature = [(r.get("id"), r.get("unread"), r.get("state"), r.get("text"), r.get("display_name")) for r in rows]
-        if signature == self.received_signature:
-            return
-        self.received_signature = signature
-        self.rows = rows
-        selected = self.current.get("id") if self.current else None
-        self.listbox.delete(0, "end")
-        for index, row in enumerate(rows):
-            marker = "● " if row.get("unread") else "  "
-            label = row.get("display_name") or row.get("number") or "Unknown sender"
-            if row.get("direction") == "outgoing":
-                label = "To " + label + " · " + row.get("state", "unknown")
-            self.listbox.insert("end", marker + label)
-            if row.get("id") == selected:
-                self.listbox.selection_set(index)
+        rows=page.get("messages",[])
+        signature=[(r.get("id"),r.get("unread"),r.get("state"),r.get("text"),r.get("display_name"),r.get("timestamp")) for r in rows]
+        if signature==self.received_signature:return
+        self.received_signature=signature;self.rows=rows
+        # Exact number matching only; never merge unrelated senders by name.
+        groups={}
+        for row in rows:
+            key=row.get("number") or ("unknown:"+str(row.get("id")))
+            groups.setdefault(key,[]).append(row)
+        self.threads=list(groups.items())
+        cards=[]
+        for key,entries in self.threads:
+            newest=entries[0]
+            cards.append({"id":key,"title":newest.get("display_name") or newest.get("number") or "Unknown sender",
+                          "subtitle":("You: " if newest.get("direction")=="outgoing" else "")+newest.get("text",""),
+                          "meta":timestamp(newest.get("timestamp")),"unread":any(r.get("unread") for r in entries),"icon":"message"})
+        self.listbox.set_rows(cards)
+        if self.current:
+            # Refresh visible previews without clearing any unsent draft.
+            self.render_conversation(preserve_scroll=True)
 
     def latest(self):
-        self.before.clear()
-        self.refresh()
+        if self.busy:return
+        self.before.clear();self.refresh()
 
     def older(self):
-        if self.page.get("more"):
-            self.before.append(self.page["next_before"])
-            self.refresh()
+        if not self.busy and self.page.get("more"):
+            self.before.append(self.page["next_before"]);self.refresh()
 
-    def select_message(self, _event=None):
-        selected = self.listbox.curselection()
-        if not selected or selected[0] >= len(self.rows):
-            return
-        mid = self.rows[selected[0]]["id"]
-        self.request("inbox.get", {"id": mid}, callback=lambda result: self.show_message(mid, result))
+    def select_message(self,_event=None):
+        selected=self.listbox.curselection()
+        if not selected or selected[0]>=len(self.threads):return
+        key,entries=self.threads[selected[0]]
+        mid=entries[0]["id"]
+        def loaded(result):
+            if self.selected_request==mid:self.show_message(mid,result)
+        if self.request("inbox.get",{"id":mid},callback=loaded):self.selected_request=mid
+        elif self.current:
+            # A background refresh may be in flight; keep the visible selection consistent.
+            for i,(candidate,_) in enumerate(self.threads):
+                if candidate==self.thread_key(self.current):self.listbox.selection_set(i);break
 
-    def show_message(self, mid, result):
-        if result.get("id") != mid:
-            return
-        self.current = result
-        identity = result.get("display_name") or result.get("number") or "Unknown sender"
-        self.detail_title.configure(text=identity + " · " + result.get("state", ""))
-        self.detail.configure(state="normal")
-        self.detail.delete("1.0", "end")
-        self.detail.insert("end", result.get("text", ""))
-        self.detail.configure(state="disabled")
+    @staticmethod
+    def thread_key(row):
+        return row.get("number") or ("unknown:"+str(row.get("id")))
+
+    def render_conversation(self,preserve_scroll=False):
+        if not self.current:return
+        key=self.thread_key(self.current)
+        same=[r for r in self.rows if self.thread_key(r)==key and r.get("id")!=self.current.get("id")]
+        same.append(self.current);same.sort(key=lambda r:r.get("sequence",0))
+        self.detail.set_messages(same,preserve=preserve_scroll)
+
+    def show_message(self,mid,result):
+        if result.get("id")!=mid:return
+        self.current=dict(result)
+        identity=result.get("display_name") or result.get("number") or "Unknown sender"
+        self.detail_title.configure(text=short(identity,34))
+        self.render_conversation()
         self.more_button.configure(state="normal" if result.get("truncated") else "disabled")
+        self.reply_button.configure(state="normal" if result.get("direction")=="incoming" else "disabled")
+        if not self.pending and not self.editor.get("1.0","end-1c"):
+            self.draft_generation+=1
+            self.compose_target=(mid,result["number"]) if result.get("direction")=="incoming" and result.get("number") else None
+            self.recipient.delete(0,"end");self.recipient.insert(0,result.get("number",""))
         if result.get("unread"):
-            self.request("notifications.action", {"action": "read", "id": mid, "request_id": uuid.uuid4().hex}, quiet=True)
+            self.request("notifications.action",{"action":"read","id":mid,"request_id":uuid.uuid4().hex},quiet=True)
 
     def more_text(self):
-        if not self.current or not self.current.get("truncated"):
-            return
-        mid = self.current["id"]
+        if not self.current or not self.current.get("truncated"):return
+        mid=self.current["id"]
         def append(result):
-            if not self.current or self.current.get("id") != mid:
-                return
-            self.current.update(truncated=result.get("truncated"), next_offset=result.get("next_offset"))
-            self.detail.configure(state="normal")
-            self.detail.insert("end", result.get("text", ""))
-            self.detail.configure(state="disabled")
+            if not self.current or self.current.get("id")!=mid or result.get("id")!=mid:return
+            self.current["text"]+=result.get("text","")
+            self.current.update(truncated=result.get("truncated"),next_offset=result.get("next_offset"))
+            self.render_conversation()
             self.more_button.configure(state="normal" if result.get("truncated") else "disabled")
-        self.request("inbox.get", {"id": mid, "offset": self.current["next_offset"]}, callback=append, quiet=True)
+        self.request("inbox.get",{"id":mid,"offset":self.current["next_offset"]},callback=append,quiet=True)
 
     def new_message(self):
+        if self.pending:
+            self.message.set("The previous send is still completing; your draft is preserved.")
+            return
+        if self.editor.get("1.0","end-1c"):
+            self.message.set("Clear or send the existing draft before composing a new message.")
+            return
         self.draft_generation += 1
         self.compose_target = None
         self.recipient.delete(0, "end")
         self.editor.delete("1.0", "end")
         self.recipient.focus_set()
-        self.message.set("Compose a new SMS. Send SMS is the only action that sends it.")
+        self.show_keyboard(self.recipient, numeric=True)
+        self.message.set("Compose a new SMS. Tap Send SMS when ready.")
 
     def reply(self):
         if not self.current or self.current.get("direction") != "incoming":
@@ -203,6 +230,7 @@ class Alice(Window):
         self.recipient.delete(0, "end")
         self.recipient.insert(0, self.current["number"])
         self.editor.focus_set()
+        self.show_keyboard(self.editor)
         self.message.set("Write your reply, then tap Send SMS.")
 
     def send_message(self):

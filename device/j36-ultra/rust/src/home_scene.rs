@@ -21,7 +21,9 @@ pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
 struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
-pub struct Model { firefox: bool, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
+#[cfg(feature="alcatel-9006w")]
+type MeshCache = std::cell::RefCell<Option<([u32; 6], Vec<u8>)>>;
+pub struct Model { #[cfg(feature="alcatel-9006w")] cached: MeshCache, firefox: bool, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -55,7 +57,10 @@ impl Model {
     fn shell(&mut self, center: Point, radii: Point, color: u32, squash: f32) {
         use std::f32::consts::{PI,TAU};
         let signed=|x:f32,p:f32| x.abs().powf(p)*x.signum();
-        self.surface(24,12,|u,v| {
+        let (sectors,bands)=if cfg!(feature="alcatel-9006w") {
+            if radii.iter().copied().fold(0.0f32,f32::max)<3.0 {(12,6)} else {(18,9)}
+        } else {(24,12)};
+        self.surface(sectors,bands,|u,v| {
             let (s,c)=(TAU*u).sin_cos();
             let (y,r)=(PI*(v-0.5)).sin_cos();
             let sphere=[r*c,y,r*s];
@@ -85,7 +90,7 @@ impl Model {
 
     pub fn new(icon: Icon) -> Self {
         use std::f32::consts::{PI,TAU};
-        let mut m=Self{firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
+        let mut m=Self{#[cfg(feature="alcatel-9006w")] cached:Default::default(),firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
         match icon {
             Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
             Icon::Phone => {
@@ -119,7 +124,8 @@ impl Model {
                 // Four raised spherical panels surround a recessed black X.
                 // Each outline follows the shell at its outside edge and a
                 // cubic curve at the cut. Extra rings form the polished lip.
-                m.surface(64,28,|u,v| {
+                let (sectors,bands)=if cfg!(feature="alcatel-9006w") {(40,18)}else{(64,28)};
+                m.surface(sectors,bands,|u,v| {
                     let (y,r)=(PI*(v-0.5)).sin_cos();
                     let (s,c)=(TAU*u).sin_cos();
                     let normal=[r*c,y,r*s];
@@ -158,7 +164,8 @@ impl Model {
                         if panel==2 {x= -x;}
                         [height*x,height*y,height*(1.-x*x-y*y).max(0.).sqrt()]
                     };
-                    m.surface(96,16,|u,v| {
+                    let (sectors,bands)=if cfg!(feature="alcatel-9006w") {(64,12)}else{(96,16)};
+                    m.surface(sectors,bands,|u,v| {
                         let p=position(u,v);
                         let e=0.0001;
                         let a=position(u+e,v); let b=position(u-e,v);
@@ -272,6 +279,28 @@ impl Model {
     }
 
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
+        // Cache only stationary GPU meshes, not the animated selected tile. The
+        // key includes viewport and exact geometry; a carousel slide invalidates it.
+        #[cfg(feature="alcatel-9006w")]
+        if angle==0. && screen.gpu.is_some() {
+            let key=[cx.to_bits(),cy.to_bits(),size.to_bits(),angle.to_bits(),screen.width as u32,screen.height as u32];
+            if let Some((old,bytes))=self.cached.borrow().as_ref() {
+                if *old==key {
+                    if let Some(gpu)=screen.gpu.as_mut(){gpu.vertices.extend_from_slice(bytes);}
+                    return;
+                }
+            }
+            let first=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len());
+            self.draw_uncached(screen,cx,cy,size,angle);
+            if let Some(gpu)=screen.gpu.as_ref(){
+                *self.cached.borrow_mut()=Some((key,gpu.vertices[first..].to_vec()));
+            }
+            return;
+        }
+        self.draw_uncached(screen,cx,cy,size,angle);
+    }
+
+    fn draw_uncached(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
         if let Some(alice)=&self.alice {alice.draw(screen,cx,cy,size,angle);return;}
         let (s,c)=if self.xbox {(0.,1.)} else if self.firefox {(0.16*angle.sin()).sin_cos()} else {(angle-0.28).sin_cos()};
         let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };

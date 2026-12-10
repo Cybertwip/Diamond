@@ -474,6 +474,16 @@ impl Screen {
         if w <= 0 || h <= 0 { return; }
         let r = radius.max(0).min(w/2).min(h/2) as f32;
         if let Some(gpu) = &mut self.gpu {
+            if r==0. {
+                // A flat full-screen gradient is two triangles, not four
+                // degenerate rounded-corner fans with antialias fringes.
+                let a=(x as f32,y as f32);let b=((x+w) as f32,y as f32);
+                let c=((x+w) as f32,(y+h) as f32);let d=(x as f32,(y+h) as f32);
+                for (p,color) in [(a,top),(b,top),(c,bottom),(a,top),(c,bottom),(d,bottom)] {
+                    gpu.vertex(p,color,(-1.,-1.),1.,self.width,self.height);
+                }
+                return;
+            }
             let mut points = Vec::with_capacity(36);
             for (cx,cy,start) in [(x as f32+w as f32-r,y as f32+r,-90.),(x as f32+w as f32-r,y as f32+h as f32-r,0.),(x as f32+r,y as f32+h as f32-r,90.),(x as f32+r,y as f32+r,180.)] {
                 for i in 0..=8 {
