@@ -319,19 +319,32 @@ pub fn render_titled(pixels: &mut [u32], stage: usize, failed: bool, title: &str
 
 /// Static firmware screen. Only the LK producer calls this entry point; normal
 /// userspace deliberately uses render_styled(), which animates the Diamond.
+/// Ordinary loading stages leave every pixel of the Microsoft artwork intact.
 pub fn render_boot_brand(pixels: &mut [u32], stage: usize, failed: bool, title: &str, caption: &str, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
-    #[cfg(not(all(target_os = "none", feature = "display-test")))]
-    let branded = !failed && microsoft::draw(pixels);
-    #[cfg(all(target_os = "none", feature = "display-test"))]
-    let branded = false;
-    if !branded {
+    if failed || !draw_firmware_brand(pixels) {
         render_styled(pixels, stage, failed, title, caption, phase, style);
+    }
+}
+
+fn draw_firmware_brand(pixels: &mut [u32]) -> bool {
+    #[cfg(not(all(target_os = "none", feature = "display-test")))]
+    { microsoft::draw(pixels) }
+    #[cfg(all(target_os = "none", feature = "display-test"))]
+    { let _ = pixels; false }
+}
+
+/// Explicit boot-key instructions retain their established caption and marks.
+/// They are requested separately from the quiet, ordinary loading screen.
+pub fn render_boot_prompt(pixels: &mut [u32], caption: &str) {
+    if pixels.len() < WIDTH * HEIGHT { return; }
+    if !draw_firmware_brand(pixels) {
+        render_styled(pixels, 1, false, "", caption, 0, Style::DEFAULT);
         return;
     }
     for y in 365..408 { pixels[y*WIDTH..(y+1)*WIDTH].fill(0xff000000); }
     centered_text(pixels, caption, 365, 2, 0xfff1f2f4);
-    draw_progress(pixels, stage);
+    draw_progress(pixels, 1);
 }
 
 pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &str, caption: &str, phase: usize, style: Style) {
@@ -345,10 +358,12 @@ pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &st
 }
 
 pub fn update_boot_caption(pixels: &mut [u32], stage: usize) {
+    // Normal LK preserves the complete brand between loading stages. Keep
+    // the old live caption only in the explicit diagnostic display build.
+    if !cfg!(all(target_os = "none", feature = "display-test")) { return; }
     if pixels.len() < WIDTH * HEIGHT { return; }
     for y in 365..408 {
-        let color = if cfg!(all(target_os = "none", feature = "display-test")) { background(y) } else { 0xff000000 };
-        pixels[y*WIDTH..(y+1)*WIDTH].fill(color);
+        pixels[y*WIDTH..(y+1)*WIDTH].fill(background(y));
     }
     centered_text(pixels, message(stage, false), 365, 2, 0xfff1f2f4);
     draw_progress(pixels, stage);
@@ -533,13 +548,17 @@ mod tests {
         render_frame(&mut [], 8, false, "", 96);
     }
     #[test]
-    fn caption_update_keeps_the_master_pixels_and_progress() {
+    fn ordinary_loading_stages_leave_the_complete_master_unchanged() {
         let mut partial = std::vec![0; WIDTH * HEIGHT];
         let mut full = partial.clone();
         render_boot_brand(&mut partial, 1, false, "", message(1, false), 0, Style::DEFAULT);
-        update_boot_caption(&mut partial, 6);
-        render_boot_brand(&mut full, 6, false, "", message(6, false), 0, Style::DEFAULT);
-        assert_eq!(partial, full);
+        let first = partial.clone();
+        for stage in 0..=8 {
+            update_boot_caption(&mut partial, stage);
+            render_boot_brand(&mut full, stage, false, "", message(stage, false), 0, Style::DEFAULT);
+            assert_eq!(partial, first);
+            assert_eq!(full, first);
+        }
         update_boot_caption(&mut [], 6);
     }
     #[test]

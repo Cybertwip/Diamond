@@ -8,6 +8,8 @@ source_dir="$board/../../apps/openxcloud"
 arch=arm-linux-gnueabihf
 target=armv7-unknown-linux-gnueabihf
 cache="$work/openxcloud-build"
+source "$board/../common/apt-cache.sh"
+diamond_apt_cache_options "$cache/apt-cache"
 mkdir -p "$cache/debs"
 # Build the board patch in the cache so native Linux builds also leave the
 # pinned submodule clean. Preserve mtimes on identical inputs for Cargo.
@@ -44,7 +46,7 @@ if [[ ! -f "$dev/.ready" || ! -f "$dev/usr/include/vulkan/vulkan.h" ]]; then
     cp -a --reflink=auto "$sysroot/usr/share/pkgconfig" "$dev/usr/share/"
     opts=(-o APT::Architecture=armhf -o Dir::Etc="$sysroot/etc/apt" -o Dir::State::Lists="$sysroot/var/lib/apt/lists" -o Dir::State::status="$sysroot/var/lib/dpkg/status")
     mkdir -p "$cache/debs/partial"
-    apt-get -y --download-only --no-install-recommends -o Debug::NoLocking=true "${opts[@]}" -o Dir::Cache::archives="$cache/debs" install libvulkan-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libasound2-dev libudev-dev libopus-dev libssl-dev libdbus-1-dev libxkbcommon-dev libwayland-dev
+    apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -y --download-only --no-install-recommends -o Debug::NoLocking=true "${opts[@]}" -o Dir::Cache::archives="$cache/debs" install libvulkan-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libasound2-dev libudev-dev libopus-dev libssl-dev libdbus-1-dev libxkbcommon-dev libwayland-dev
     for archive in "$cache"/debs/*.deb; do dpkg-deb -x "$archive" "$dev"; done
     touch "$dev/.ready"
 fi

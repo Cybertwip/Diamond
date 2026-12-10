@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 use super::{blend, fit_text, localization, text_width, Icon, Screen};
+#[path = "alice_mesh.rs"]
+pub(super) mod alice_mesh;
 
-pub const COUNT: usize = 6;
+pub const COUNT: usize = 7;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {
@@ -19,7 +21,7 @@ pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
 struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
-pub struct Model { firefox: bool, xbox: bool, vertices: Vec<Vertex>, faces: Vec<Face> }
+pub struct Model { firefox: bool, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -83,8 +85,9 @@ impl Model {
 
     pub fn new(icon: Icon) -> Self {
         use std::f32::consts::{PI,TAU};
-        let mut m=Self{firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),vertices:Vec::new(),faces:Vec::new()};
+        let mut m=Self{firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
         match icon {
+            Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
             Icon::Games => {
                 m.shell([0.,-1.,0.],[14.,7.2,4.5],0x259c91,0.78);
                 for sign in [-1.,1.] {
@@ -253,6 +256,7 @@ impl Model {
     }
 
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
+        if let Some(alice)=&self.alice {alice.draw(screen,cx,cy,size,angle);return;}
         let (s,c)=if self.xbox {(0.,1.)} else if self.firefox {(0.16*angle.sin()).sin_cos()} else {(angle-0.28).sin_cos()};
         let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
         let rotate=|[x,y,z]:Point| {
@@ -294,7 +298,7 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
     let (x,y,w,h)=bounds;
     let tint=match kind {
         Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xeb629c, Icon::Browser => 0x47aafa,
-        Icon::Storage => 0xe99a50, _ => 0xbac0c5,
+        Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }
     let cx=x+w/2;
@@ -339,7 +343,7 @@ mod tests {
         assert_ne!(lit,screen.pixels);
         assert_eq!(offset(COUNT-1,0.),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32),1.);
-        for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings] {
+        for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings,Icon::Alice] {
             let model=Model::new(icon);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);

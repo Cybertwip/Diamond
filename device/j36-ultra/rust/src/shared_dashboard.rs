@@ -8,9 +8,9 @@ use super::{blend, fit_text, home_scene, icon, localization, menu_card, text_wid
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
 pub const HOME_COUNT: usize = home_scene::COUNT;
-pub const SETTINGS_COUNT: usize = 14;
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox];
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "Firefox", "STORAGE", "SETTINGS", "Xbox"];
+pub const SETTINGS_COUNT: usize = 15;
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "Firefox", "STORAGE", "SETTINGS", "Xbox", "Alice"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);
@@ -45,21 +45,56 @@ pub struct StatusBar<'a> {
     pub cellular: Option<Cellular>,
 }
 
+pub fn battery_percent(label:&str)->Option<u8> {
+    label.trim().trim_start_matches('+').strip_suffix('%')?.parse::<u8>().ok().filter(|value|*value<=100)
+}
+pub fn battery_color(percent:u8)->u32 {
+    match percent {80..=255=>0x4eaeff,50..=79=>0x62db92,20..=49=>0xf3cb52,_=>0xf16f72}
+}
+pub fn battery_width(label:&str)->i32 {if battery_percent(label).is_some(){102}else{46}}
+
+fn battery_meter(screen:&mut Screen,right:i32,label:&str) {
+    let percent=battery_percent(label);
+    let color=percent.map(battery_color).unwrap_or(0x8995a6);
+    let x=right-44;
+    screen.rounded_colors(x,7,40,20,5,color,color);
+    screen.rounded_colors(x+2,9,36,16,3,0x17202b,0x17202b);
+    screen.rounded_colors(x+40,13,4,8,2,color,color);
+    if let Some(value)=percent {
+        let fill=(32*i32::from(value)+50)/100;
+        if fill>0 {screen.rounded_colors(x+4,11,fill,12,2,color,color);}
+        let text=format!("{value}%");
+        screen.text_case(x-6-text_width(&text,2),10,&text,2,color);
+    } else if label.contains("NO BAT") {
+        screen.text_case(x+14,10,"X",2,color);
+    } else {
+        // A detected battery without a calibrated gauge stays visible. Raw
+        // voltage belongs in Device Info; it cannot establish a percentage.
+        for n in 0..4 {screen.rect(x+6+n*8,14,4,5,0x657184);}
+        screen.text_case(x+17,10,"?",2,0xd5deea);
+    }
+    if label.starts_with('+') {
+        let x=x as f32;
+        screen.triangle((x+23.,9.),(x+15.,18.),(x+21.,18.),0xffffff);
+        screen.triangle((x+19.,16.),(x+25.,16.),(x+17.,25.),0xffffff);
+    }
+}
+
 pub fn status_bar(s: &mut Screen, state: StatusBar<'_>) -> Option<Rect> {
     let w = s.width as i32;
     let level = state.signal.filter(|_| state.connected).map(|r| if r >= -55 {4} else if r >= -67 {3} else if r >= -78 {2} else {1}).unwrap_or(0);
     for i in 0..4 { s.rect(24+i*5,20-i*3,3,3+i*3,if i<level {0x71e6ba} else {0x55566f}); }
     let clock = localization::translate(state.clock);
-    let battery = localization::translate(state.battery);
     let connection = localization::translate(if state.connected {"WI-FI"} else {"OFFLINE"});
     let phone_width = if state.cellular.is_some() { 54 } else { 0 };
-    let scale = if text_width(clock,2)+text_width(connection,2)+text_width(battery,2)+96+phone_width<=w {2} else {1};
-    let battery_x = w-24-text_width(battery,scale);
+    let battery_space=battery_width(state.battery);
+    let scale = if text_width(clock,2)+text_width(connection,2)+battery_space+96+phone_width<=w {2} else {1};
+    let battery_x = w-24-battery_space;
     let center = (w/2-text_width(clock,scale)/2).max(56);
     let y = 16-7*scale/2;
     s.text_case(48,y,fit_text(connection,scale,center-56),scale,0xa3a4c8);
     s.text_case(center,y,fit_text(clock,scale,battery_x-center-8-phone_width),scale,0xf0efff);
-    s.text_case(battery_x,y,battery,scale,0x71e6ba);
+    battery_meter(s,w-24,state.battery);
     state.cellular.map(|cell| {
         let x = battery_x-phone_width;
         let accent = if cell.active_call {0xffce7d} else {0x71e6ba};
@@ -79,31 +114,66 @@ pub fn status_bar(s: &mut Screen, state: StatusBar<'_>) -> Option<Rect> {
     })
 }
 
-pub fn hints(s: &mut Screen, mut x: i32, y: i32, width: i32, hints: &[(&str,&str)]) -> Vec<Rect> {
+pub fn hints(s:&mut Screen,x:i32,y:i32,width:i32,hints:&[(&str,&str)])->Vec<Rect>{hints_for(s,x,y,width,hints,true)}
+pub fn hints_for(s: &mut Screen, mut x: i32, y: i32, width: i32, hints: &[(&str,&str)],controller:bool) -> Vec<Rect> {
     let mut areas=Vec::with_capacity(hints.len());
     if hints.is_empty() {return areas;}
-    let badge=|key:&str| if key=="MENU" {40} else {24};
-    let fixed:i32=hints.iter().map(|(key,_)|badge(key)+18).sum();
+    let badge=|key:&str| if !controller||key.is_empty(){0}else if key=="MENU" {40} else {24};
+    let spacing=|key:&str|if badge(key)==0{26}else{18};
+    let fixed:i32=hints.iter().map(|(key,_)|badge(key)+spacing(key)).sum();
     let scale=if fixed+hints.iter().map(|(_,label)|text_width(localization::translate(label),2)).sum::<i32>()<=width {2} else {1};
     let mut room=width;
     for (i,&(key,label)) in hints.iter().enumerate() {
         let cap=badge(key);
         let label=localization::translate(label);
-        let reserved:i32=hints[i+1..].iter().map(|(k,l)|badge(k)+18+text_width(localization::translate(l),scale)).sum();
-        let label=fit_text(label,scale,(room-reserved-cap-12).max(0));
+        let reserved:i32=hints[i+1..].iter().map(|(k,l)|badge(k)+spacing(k)+text_width(localization::translate(l),scale)).sum();
+        let label=fit_text(label,scale,(room-reserved-cap-if cap==0{spacing(key)}else{12}).max(0));
         let fill=match key {"A"=>0x81e2b3,"B"=>0xffa2a0,"X"=>0x9bc6ff,"Y"=>0xf7ce7b,_=>0xc4cddd};
-        s.rounded_colors(x,y,cap,24,if key=="PAD" {6} else {12},fill,blend(fill,0x334858,0.16));
-        if key=="PAD" {s.rect(x+10,y+4,4,16,0x243443);s.rect(x+4,y+10,16,4,0x243443);}
-        else {
+        if cap>0{s.rounded_colors(x,y,cap,24,if key=="PAD" {6} else {12},fill,blend(fill,0x334858,0.16));}
+        if cap>0&&key=="PAD" {s.rect(x+10,y+4,4,16,0x243443);s.rect(x+4,y+10,16,4,0x243443);}
+        else if cap>0 {
             let glyph=if key=="MENU" {1} else {2};
             s.text_case(x+(cap-text_width(key,glyph))/2,y+(24-7*glyph)/2,key,glyph,0x162537);
         }
+        if cap==0{s.rounded(x-4,y-4,text_width(label,scale)+20,32,7,0x303941);}
         s.text_case(x+cap+6,y+(24-7*scale)/2,label,scale,0xe5edf5);
-        let used=cap+18+text_width(label,scale);
-        areas.push(Rect{x,y:y-4,w:(used-6).max(cap),h:32});
+        let used=cap+spacing(key)+text_width(label,scale);
+        areas.push(if cap==0{Rect{x:x-4,y:y-4,w:text_width(label,scale)+20,h:32}}else{Rect{x,y:y-4,w:(used-6).max(cap),h:32}});
         x+=used;room-=used;
     }
     areas
+}
+
+// Both board adapters provide measured data to this same native Wi-Fi view.
+// Supplicant ownership and credentials remain outside the renderer.
+pub struct WifiNetwork<'a> {
+    pub ssid:&'a str,pub secure:bool,pub supported:bool,pub signal:i32,pub connected:bool,
+}
+pub fn wifi_panel(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],selection:usize)->Vec<(usize,Rect)> {
+    let(w,h)=(s.width as i32,s.height as i32);
+    s.rounded(12,86,w-24,h-100,16,0x101e34);
+    s.text(24,98,"WI-FI",3,0xf0efff);
+    s.text_case(24,128,fit_text(localization::translate(message),1,w-48),1,0x71e6ba);
+    let row=42;let visible=((h-196)/row).max(1) as usize;
+    let start=selection.saturating_sub(visible.saturating_sub(1));
+    let mut hits=Vec::new();
+    for(i,net)in networks.iter().enumerate().skip(start).take(visible) {
+        let y=150+(i-start) as i32*row;let selected=selection==i;
+        s.rounded_gradient(24,y,w-48,row-5,10,if selected{0x287cba}else{0x304867},if selected{0x174f91}else{0x1d2d49});
+        let level=if net.signal>=-55{4}else if net.signal>=-67{3}else if net.signal>=-78{2}else{1};
+        for bar in 0..4{s.rounded(36+bar*5,y+26-bar*4,3,4+bar*4,1,if bar<level{0x71e6ba}else{0x596780});}
+        let right=if net.secure{w-65}else{w-35};
+        s.text_case(66,y+7,fit_text(net.ssid,2,(right-66).max(6)),2,if net.supported{0xffffff}else{0xaeb9c9});
+        if net.connected{s.text(66,y+24,"CONNECTED",1,0x71e6ba);}
+        else if !net.supported{s.text(66,y+24,"UNSUPPORTED SECURITY",1,0xffb899);}
+        if net.secure {
+            s.rounded(w-52,y+9,12,12,5,0xdbe8ff);s.rounded(w-49,y+12,6,9,2,0x243955);
+            s.rounded(w-55,y+16,18,14,3,0xdbe8ff);s.rounded(w-48,y+20,4,6,2,0x243955);
+        }
+        hits.push((i,Rect{x:24,y,w:w-48,h:row-5}));
+    }
+    if networks.is_empty(){s.text(28,162,"NO NETWORKS FOUND",2,0xaeb9c9);}
+    hits
 }
 
 pub struct Home<'a> {
@@ -131,17 +201,25 @@ pub fn home(screen:&mut Screen, state:Home<'_>) -> Vec<(usize,Rect)> {
     areas
 }
 
+#[cfg(feature="alcatel-9006w")]
 pub fn settings(screen:&mut Screen, rows:&[(Icon,&str,String)], focus:&[f32], slide:i32) -> Vec<Rect> {
+    settings_page(screen,rows,focus,0,slide).into_iter().map(|(_,rect)|rect).collect()
+}
+pub fn settings_row_height(height:i32)->i32 {((height-154)/SETTINGS_COUNT.div_ceil(2) as i32).max(48)}
+pub fn settings_visible_rows(height:i32)->usize {((height-154)/settings_row_height(height)).max(1) as usize}
+pub fn settings_start(selected:usize,height:i32)->usize {(selected/2).saturating_sub(settings_visible_rows(height)-1)}
+pub fn settings_page(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],start_row:usize,slide:i32)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     let width=(w-56)/2;
-    let row_height=((h-154)/7).max(28);
+    let row_height=settings_row_height(h);let count=settings_visible_rows(h);
+    let start=start_row.min(rows.len().div_ceil(2).saturating_sub(count))*2;
     let mut areas=Vec::with_capacity(rows.len().min(SETTINGS_COUNT));
-    for (i,(kind,label,value)) in rows.iter().take(SETTINGS_COUNT).enumerate() {
-        let rect=Rect{x:24+(i%2) as i32*(width+8),y:82+slide+(i/2) as i32*row_height,w:width,h:row_height-8};
+    for (i,(kind,label,value)) in rows.iter().enumerate().skip(start).take(count*2) {
+        let rect=Rect{x:24+(i%2) as i32*(width+8),y:82+slide+((i-start)/2) as i32*row_height,w:width,h:row_height-8};
         let focused=focus.get(i).copied().unwrap_or(0.);
         menu_card(screen,rect.x,rect.y,rect.w,rect.h,focused,*kind,label,value);
         let lift=(focused*4.) as i32;
-        areas.push(Rect{x:rect.x-lift,y:rect.y-lift,w:rect.w+lift*2,h:rect.h+lift*2});
+        areas.push((i,Rect{x:rect.x-lift,y:rect.y-lift,w:rect.w+lift*2,h:rect.h+lift*2}));
     }
     areas
 }
@@ -227,13 +305,18 @@ pub struct PowerLayout {
     // A physical B button serves this target on the J36 adapter.
     #[cfg_attr(not(feature="alcatel-9006w"),allow(dead_code))]
     pub cancel:Rect,
+    #[cfg_attr(not(feature="alcatel-9006w"),allow(dead_code))]
+    pub confirm:Rect,
 }
 pub fn power_layout(width:i32,height:i32)->PowerLayout {
     let(x,y)=(width/2-148,height/2-106);
-    PowerLayout{panel:Rect{x,y,w:296,h:212},rows:std::array::from_fn(|i|Rect{x:x+12,y:y+44+i as i32*42,w:272,h:37}),cancel:Rect{x:x+138,y:y+176,w:146,h:32}}
+    PowerLayout{panel:Rect{x,y,w:296,h:212},rows:std::array::from_fn(|i|Rect{x:x+12,y:y+44+i as i32*42,w:272,h:37}),cancel:Rect{x:x+138,y:y+176,w:146,h:32},confirm:Rect{x:x+12,y:y+176,w:120,h:32}}
 }
 
 pub fn power(screen:&mut Screen,selected:usize) {
+    power_for(screen,selected,true)
+}
+pub fn power_for(screen:&mut Screen,selected:usize,controller:bool) {
     let layout=power_layout(screen.width as i32,screen.height as i32);
     let(x,y)=(layout.panel.x,layout.panel.y);
     screen.rounded(x,y,296,212,18,0x111e34);
@@ -253,5 +336,23 @@ pub fn power(screen:&mut Screen,selected:usize) {
         }}
         screen.text(x+56,top+10,label,2,0xf6f5ff);
     }
-    screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);
+    screen.text(x+16,y+184,if controller{"A SELECT   B CANCEL"}else{"SELECT     CANCEL"},2,0xa3a4c8);
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+    #[test]
+    fn battery_bands_change_at_the_requested_boundaries() {
+        for(level,color)in [(0,0xf16f72),(19,0xf16f72),(20,0xf3cb52),(49,0xf3cb52),(50,0x62db92),(79,0x62db92),(80,0x4eaeff),(100,0x4eaeff)] {
+            assert_eq!(battery_color(level),color,"battery percentage {level}");
+        }
+    }
+    #[test]
+    fn raw_voltage_or_unknown_capacity_never_becomes_a_charge_percentage() {
+        assert_eq!(battery_percent("+100%"),Some(100));assert_eq!(battery_percent("0%"),Some(0));
+        for(value,width)in [("+3.71V",46),("+BAT",46),("BAT ?",46),("101%",46),("NO BAT",46),("100%",102)] {
+            assert_eq!(battery_width(value),width);if width==46{assert_eq!(battery_percent(value),None);}
+        }
+    }
 }

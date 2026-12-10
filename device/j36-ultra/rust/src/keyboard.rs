@@ -72,6 +72,21 @@ impl Keyboard {
         let input = if delete { Some("D\n".into()) } else if !text.is_empty() { Some(format!("T{text}\n")) } else { None };
         (outcome, input)
     }
+    pub fn touch(&mut self,x:i32,y:i32,width:i32,height:i32)->Option<Outcome> {
+        let row_height=((height-155)/4).clamp(26,48);
+        let top=height-row_height*4-38;
+        let unit=(width-32)/20;
+        for (r,row) in self.rows().iter().enumerate() {
+            let mut left=(width-row.iter().map(|key|key.units).sum::<i32>()*unit)/2;
+            for (c,key) in row.iter().enumerate() {
+                if x>=left&&x<left+key.units*unit-5&&y>=top+r as i32*row_height&&y<top+(r as i32+1)*row_height-7 {
+                    self.row=r;self.column=c;return Some(self.key(28));
+                }
+                left+=key.units*unit;
+            }
+        }
+        None
+    }
     pub fn draw(&self, s: &mut Screen, title: &str, min: usize) {
         let (w,h) = (s.width as i32,s.height as i32);
         s.rect(0,40,w,h-40,s.surface(0x111728));

@@ -1,0 +1,3316 @@
+{
+  "board": "alcatel-pixi7",
+  "boot": {
+    "architecture": "arm",
+    "board_name": "",
+    "cmdline": "console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 earlyprintk androidboot.bootloader=L3B3I0I0BQ00",
+    "dt_layout": "separate-qcdt",
+    "dt_version": 3,
+    "format": "qualcomm-android-legacy-dt-size",
+    "kernel_address": 2147516416,
+    "page_size": 2048,
+    "ramdisk_address": 2164260864,
+    "second_address": 2163212288,
+    "tags_address": 2147483904
+  },
+  "firmware": {
+    "bootloader_compatibility": {
+      "num_sectors": 2048,
+      "partition": "aboot",
+      "sha256": "e6c9f7d46e9202279e6086c65109037a4132537423ec7c62021432a4c9639d79",
+      "source": "Existing inspected splash.py OEM_ABOOT_SHA256; compatibility gate only; no bootloader image included.",
+      "start_sector": 396384
+    },
+    "per_unit_radio_firmware": "read-only from the connected device",
+    "programmer_sha256": "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4",
+    "read_mode": "direct"
+  },
+  "hardware": {
+    "battery_charging": "Native TCP032B2-only PM8916 policy uses captured limits/thermistor curve, live ID/voltage/temperature, actual USB descriptor budget, hardware protections and232min timer. Generic LBC/BMS stay disabled; physical charging unverified; no capacity estimate.",
+    "battery_reference_tables": {
+      "id_kohm": 100,
+      "limitation": "No verified rested OCV/current/coulomb measurement is exported by the current native monitor; design capacity and loaded voltage are not a state-of-charge reading.",
+      "live_soc_enabled": false,
+      "profile": "tcp032b2_3240mah",
+      "source_node": "/qcom,battery-data/qcom,scud-4v2-3240mAh-data",
+      "tables": {
+        "/qcom,battery-data/qcom,scud-4v2-3240mAh-data/qcom,fcc-temp-lut": {
+          "qcom,lut-col-legend": [
+            -20,
+            0,
+            25,
+            40,
+            45,
+            55,
+            60
+          ],
+          "qcom,lut-data": [
+            3268,
+            3265,
+            3272,
+            3270,
+            3265,
+            3258,
+            3242
+          ]
+        },
+        "/qcom,battery-data/qcom,scud-4v2-3240mAh-data/qcom,ibat-acc-lut": {
+          "qcom,lut-col-legend": [
+            -20,
+            0,
+            25
+          ],
+          "qcom,lut-data": [
+            3170,
+            3200,
+            3206,
+            926,
+            3132,
+            3160,
+            169,
+            2875,
+            3137,
+            20,
+            1774,
+            3062
+          ],
+          "qcom,lut-row-legend": [
+            0,
+            250,
+            500,
+            1000
+          ]
+        },
+        "/qcom,battery-data/qcom,scud-4v2-3240mAh-data/qcom,pc-temp-ocv-lut": {
+          "qcom,lut-col-legend": [
+            -20,
+            0,
+            25,
+            40,
+            45,
+            55,
+            60
+          ],
+          "qcom,lut-data": [
+            4162,
+            4158,
+            4155,
+            4150,
+            4150,
+            4147,
+            4146,
+            4088,
+            4100,
+            4100,
+            4098,
+            4098,
+            4097,
+            4096,
+            4036,
+            4058,
+            4060,
+            4057,
+            4056,
+            4054,
+            4054,
+            3977,
+            4008,
+            4018,
+            4016,
+            4016,
+            4015,
+            4016,
+            3935,
+            3966,
+            3981,
+            3982,
+            3982,
+            3980,
+            3980,
+            3900,
+            3931,
+            3953,
+            3950,
+            3950,
+            3948,
+            3948,
+            3870,
+            3900,
+            3924,
+            3923,
+            3922,
+            3920,
+            3920,
+            3841,
+            3870,
+            3898,
+            3897,
+            3896,
+            3894,
+            3894,
+            3816,
+            3845,
+            3860,
+            3867,
+            3867,
+            3866,
+            3865,
+            3796,
+            3823,
+            3824,
+            3824,
+            3824,
+            3822,
+            3824,
+            3780,
+            3804,
+            3806,
+            3806,
+            3806,
+            3804,
+            3805,
+            3766,
+            3788,
+            3792,
+            3790,
+            3791,
+            3790,
+            3790,
+            3752,
+            3775,
+            3780,
+            3780,
+            3780,
+            3778,
+            3778,
+            3736,
+            3764,
+            3770,
+            3770,
+            3770,
+            3768,
+            3768,
+            3720,
+            3752,
+            3764,
+            3760,
+            3758,
+            3754,
+            3752,
+            3702,
+            3736,
+            3753,
+            3746,
+            3744,
+            3736,
+            3734,
+            3680,
+            3719,
+            3733,
+            3725,
+            3723,
+            3716,
+            3712,
+            3658,
+            3708,
+            3705,
+            3697,
+            3695,
+            3688,
+            3685,
+            3637,
+            3699,
+            3684,
+            3676,
+            3674,
+            3667,
+            3666,
+            3622,
+            3692,
+            3680,
+            3673,
+            3670,
+            3664,
+            3662,
+            3614,
+            3688,
+            3680,
+            3672,
+            3670,
+            3664,
+            3660,
+            3602,
+            3683,
+            3678,
+            3670,
+            3668,
+            3662,
+            3660,
+            3590,
+            3676,
+            3676,
+            3668,
+            3666,
+            3660,
+            3658,
+            3574,
+            3668,
+            3673,
+            3665,
+            3663,
+            3657,
+            3654,
+            3556,
+            3654,
+            3666,
+            3658,
+            3655,
+            3648,
+            3644,
+            3534,
+            3630,
+            3644,
+            3633,
+            3632,
+            3620,
+            3614,
+            3504,
+            3595,
+            3600,
+            3586,
+            3584,
+            3568,
+            3565,
+            3462,
+            3542,
+            3535,
+            3520,
+            3521,
+            3502,
+            3500,
+            3396,
+            3461,
+            3444,
+            3429,
+            3432,
+            3412,
+            3411,
+            3276,
+            3328,
+            3300,
+            3282,
+            3290,
+            3267,
+            3267,
+            3000,
+            3000,
+            3000,
+            3000,
+            3000,
+            3000,
+            3000
+          ],
+          "qcom,lut-row-legend": [
+            100,
+            95,
+            90,
+            85,
+            80,
+            75,
+            70,
+            65,
+            60,
+            55,
+            50,
+            45,
+            40,
+            35,
+            30,
+            25,
+            20,
+            16,
+            13,
+            11,
+            10,
+            9,
+            8,
+            7,
+            6,
+            5,
+            4,
+            3,
+            2,
+            1,
+            0
+          ]
+        },
+        "/qcom,battery-data/qcom,scud-4v2-3240mAh-data/qcom,rbatt-sf-lut": {
+          "qcom,lut-col-legend": [
+            -20,
+            0,
+            25,
+            40,
+            45,
+            55,
+            60
+          ],
+          "qcom,lut-data": [
+            936,
+            238,
+            101,
+            87,
+            84,
+            83,
+            82,
+            936,
+            238,
+            101,
+            87,
+            84,
+            83,
+            82,
+            952,
+            251,
+            105,
+            90,
+            86,
+            84,
+            83,
+            933,
+            254,
+            107,
+            91,
+            88,
+            86,
+            84,
+            932,
+            248,
+            110,
+            93,
+            90,
+            87,
+            86,
+            933,
+            244,
+            116,
+            95,
+            92,
+            89,
+            88,
+            939,
+            241,
+            122,
+            99,
+            95,
+            91,
+            90,
+            948,
+            239,
+            131,
+            104,
+            99,
+            94,
+            93,
+            963,
+            239,
+            121,
+            111,
+            107,
+            100,
+            97,
+            982,
+            239,
+            102,
+            88,
+            86,
+            84,
+            84,
+            1010,
+            241,
+            102,
+            88,
+            86,
+            84,
+            84,
+            1042,
+            244,
+            103,
+            90,
+            88,
+            87,
+            86,
+            1082,
+            248,
+            106,
+            93,
+            91,
+            89,
+            88,
+            1129,
+            253,
+            107,
+            94,
+            93,
+            91,
+            90,
+            1186,
+            255,
+            110,
+            92,
+            90,
+            89,
+            86,
+            1267,
+            254,
+            110,
+            91,
+            88,
+            87,
+            86,
+            1357,
+            257,
+            108,
+            90,
+            88,
+            86,
+            85,
+            1428,
+            271,
+            105,
+            89,
+            87,
+            85,
+            85,
+            1442,
+            287,
+            102,
+            88,
+            85,
+            84,
+            84,
+            1315,
+            287,
+            103,
+            89,
+            87,
+            86,
+            86,
+            1274,
+            282,
+            105,
+            90,
+            88,
+            86,
+            86,
+            1311,
+            289,
+            107,
+            92,
+            90,
+            88,
+            87,
+            1383,
+            295,
+            110,
+            93,
+            91,
+            89,
+            88,
+            1498,
+            305,
+            114,
+            95,
+            92,
+            90,
+            90,
+            1665,
+            310,
+            117,
+            96,
+            93,
+            90,
+            90,
+            1852,
+            312,
+            114,
+            93,
+            90,
+            86,
+            87,
+            2077,
+            316,
+            110,
+            92,
+            90,
+            86,
+            86,
+            2399,
+            324,
+            110,
+            93,
+            90,
+            88,
+            89,
+            3092,
+            341,
+            115,
+            98,
+            95,
+            94,
+            93,
+            6184,
+            681,
+            221,
+            196,
+            190,
+            188,
+            131
+          ],
+          "qcom,lut-row-legend": [
+            100,
+            95,
+            90,
+            85,
+            80,
+            75,
+            70,
+            65,
+            60,
+            55,
+            50,
+            45,
+            40,
+            35,
+            30,
+            25,
+            20,
+            16,
+            13,
+            11,
+            10,
+            9,
+            8,
+            7,
+            6,
+            5,
+            4,
+            3,
+            2,
+            1
+          ]
+        }
+      },
+      "values": "Exact signed 32-bit DT cells, with original property names and row-major order."
+    },
+    "boot_recovery": {
+      "bootrom_key_handler_modified": false,
+      "edl": {
+        "access": "SCM IO write only after supported-call query",
+        "captured_tcsr_address": 26464512,
+        "changes_smc_convention": false,
+        "fallback_only_when_boot_call_unavailable": true,
+        "raw_tcsr_mmio": false,
+        "request_value": 1
+      },
+      "hardware_roundtrip_verified": false,
+      "requires_booted_kernel_and_initramfs": true,
+      "schema": "diamond.pixi7.boot-recovery-wiring.v1",
+      "volume_down": {
+        "key_code": 114,
+        "pmic_input": "RESIN",
+        "pull_up": true,
+        "stock_node": "/soc/qcom,spmi@200f000/qcom,pm8916@0/qcom,power-on@800/qcom,pon_2"
+      },
+      "volume_up": {
+        "active_low": true,
+        "debounce_ms": 100,
+        "drive_strength_ma": 2,
+        "gpio": 107,
+        "key_code": 115,
+        "pull_up": true,
+        "stock_node": "/soc/gpio_keys/vol_up"
+      }
+    },
+    "gpios": {
+      "panel_bias_negative": {
+        "controller": "/soc/pinctrl@1000000/gp/msm_gpio",
+        "flags": 0,
+        "pin": 114
+      },
+      "panel_bias_positive": {
+        "controller": "/soc/pinctrl@1000000/gp/msm_gpio",
+        "flags": 0,
+        "pin": 113
+      },
+      "panel_power": {
+        "controller": "/soc/pinctrl@1000000/gp/msm_gpio",
+        "flags": 0,
+        "pin": 119
+      },
+      "panel_reset": {
+        "controller": "/soc/pinctrl@1000000/gp/msm_gpio",
+        "flags": 0,
+        "pin": 25
+      },
+      "touch_interrupt": {
+        "controller": "/soc/pinctrl@1000000/gp/msm_gpio",
+        "flags": 0,
+        "pin": 117
+      },
+      "touch_reset": {
+        "controller": "/soc/pinctrl@1000000/gp/msm_gpio",
+        "flags": 0,
+        "pin": 12
+      }
+    },
+    "gpu": {
+      "captured_clock_hz": [
+        400000000,
+        310000000,
+        200000000,
+        19200000
+      ],
+      "chip_id": "0x03000600",
+      "family": "Adreno 306",
+      "firmware": [
+        "qcom/a300_pfp.fw",
+        "qcom/a300_pm4.fw"
+      ],
+      "hardware_tested": false,
+      "kernel_source": "Linux 6.12 msm8916.dtsi and adreno/a3xx_catalog.c",
+      "power": {
+        "stock_vdd_kind": "OXILI GDSC",
+        "stock_vdd_node": "/soc/qcom,gdsc@185901c",
+        "upstream": "GCC OXILI_GDSC power domain",
+        "voltage_override": null
+      },
+      "stock_node": "/soc/qcom,kgsl-3d0@01c00000",
+      "upstream_compatible": "qcom,adreno-306.0"
+    },
+    "hardware_wiring": {
+      "audio": {
+        "capture_backend": "TERTIARY_MI2S_TX",
+        "codec": "MSM8916 digital / PM8916 analog",
+        "mclk_hz": 9600000,
+        "media_card_model": "Diamond-Pixi7",
+        "micbias_voltage_override": null,
+        "pdm_gpios": [
+          63,
+          64,
+          65,
+          66,
+          67,
+          68
+        ],
+        "physical_media_audio_verified": false,
+        "playback_backend": "PRIMARY_MI2S_RX",
+        "stock_routes": [
+          [
+            "RX_BIAS",
+            "MCLK"
+          ],
+          [
+            "SPK_RX_BIAS",
+            "MCLK"
+          ],
+          [
+            "INT_LDO_H",
+            "MCLK"
+          ],
+          [
+            "MIC BIAS External",
+            "Handset Mic"
+          ],
+          [
+            "MIC BIAS External2",
+            "Headset Mic"
+          ],
+          [
+            "MIC BIAS External",
+            "Secondary Mic"
+          ],
+          [
+            "AMIC1",
+            "MIC BIAS External"
+          ],
+          [
+            "AMIC2",
+            "MIC BIAS External2"
+          ],
+          [
+            "AMIC3",
+            "MIC BIAS External"
+          ],
+          [
+            "DMIC1",
+            "MIC BIAS Internal1"
+          ],
+          [
+            "MIC BIAS Internal1",
+            "Digital Mic1"
+          ],
+          [
+            "DMIC2",
+            "MIC BIAS Internal1"
+          ],
+          [
+            "MIC BIAS Internal1",
+            "Digital Mic2"
+          ]
+        ],
+        "supplies": {
+          "cdc-vdd-mic-bias": "8916_l13",
+          "cdc-vdd-pa": "8916_l5",
+          "cdc-vdd-px": "8916_s4",
+          "cdc-vdda-cp": "8916_s4",
+          "cdc-vdda-h": "8916_l5"
+        },
+        "transport": "QDSP6 APR",
+        "voice_call_routing_verified": false
+      },
+      "battery": {
+        "capacity_estimated": false,
+        "eligible_charging_profile": "tcp032b2_3240mah",
+        "id_channel": {
+          "calibration": "ratiometric",
+          "number": 49,
+          "prescale": [
+            1,
+            1
+          ],
+          "settle_microseconds": 2000
+        },
+        "id_pullup_ohms": 100000,
+        "id_reference_microvolt": 1800000,
+        "monitor_only": false,
+        "native_policy": {
+          "below_profile_cutoff_recovery": "stock charging environment",
+          "hardware_timer_minutes": 232,
+          "host_usb_budget_required": true,
+          "maximum_programmed_ibat_microamp": 450000,
+          "normal_target_microvolt": 4200000,
+          "physical_charging_verified": false,
+          "software_timeout_includes_suspended_time": true,
+          "usb_input_current_measured_or_proven": false
+        },
+        "profile_selection": "Only when live measured battery ID is 95000..105000 ohms; unknown and other profiles stay disabled.",
+        "profiles": [
+          {
+            "design_capacity_mah": 3240,
+            "id_kohm": [
+              100
+            ],
+            "node": "/qcom,battery-data/qcom,scud-4v2-3240mAh-data",
+            "type": "tcp032b2_3240mah"
+          },
+          {
+            "design_capacity_mah": 1500,
+            "id_kohm": [
+              75
+            ],
+            "node": "/qcom,battery-data/qcom,palladium-batterydata",
+            "type": "palladium_1500mah"
+          },
+          {
+            "design_capacity_mah": 4600,
+            "id_kohm": [
+              200
+            ],
+            "node": "/qcom,battery-data/qcom,tcp046a2-1678260-vbms-data",
+            "type": "tcp045a2_4600mah"
+          },
+          {
+            "design_capacity_mah": 4600,
+            "id_kohm": [
+              21
+            ],
+            "node": "/qcom,battery-data/qcom,tcp046a1-1678261-vbms-data",
+            "type": "tcp045a1_4600mah"
+          }
+        ],
+        "selected_profile": null,
+        "stock_charger_limits": {
+          "qcom,batt-cold-percentage": 80,
+          "qcom,batt-hot-percentage": 25,
+          "qcom,cold-bat-decidegc": 0,
+          "qcom,cool-bat-decidegc": 100,
+          "qcom,cool-bat-mv": 4100,
+          "qcom,ibatmax-cool-ma": 360,
+          "qcom,ibatmax-warm-ma": 360,
+          "qcom,ibatsafe-ma": 1440,
+          "qcom,overheat-bat-decidegc": 550,
+          "qcom,tchg-mins": 232,
+          "qcom,vddmax-mv": 4225,
+          "qcom,vddsafe-mv": 4225,
+          "qcom,vinmin-mv": 4225,
+          "qcom,warm-bat-decidegc": 450,
+          "qcom,warm-bat-mv": 4100
+        },
+        "thermistor_channel": {
+          "calibration": "ratiometric",
+          "number": 48,
+          "prescale": [
+            1,
+            1
+          ],
+          "settle_microseconds": 2000,
+          "table": "qpnp-adc-common.c adcmap_btm_threshold",
+          "vendor_scale_function": 1
+        },
+        "voltage_channel": {
+          "calibration": "absolute",
+          "number": 6,
+          "prescale": [
+            1,
+            3
+          ]
+        },
+        "writes_charging_registers": true
+      },
+      "orientation": {
+        "accelerometer_mount_matrix": [
+          1,
+          0,
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          -1
+        ],
+        "alternative": {
+          "accelerometer_mount_matrix": [
+            0,
+            1,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            -1
+          ],
+          "compatible": "kionix,kxtj21009",
+          "evidence": "captured stock Kionix wiring/matrix; live WHO_AM_I 0x09 matches KXTJ2-1009 specification rev. 9 p. 21",
+          "i2c_address": 14,
+          "interrupt_gpio": 115,
+          "physical_axes_verified": false,
+          "stock_compatible": "kionix,kxtj9",
+          "supplies": [
+            "8916_l17",
+            "8916_l6"
+          ],
+          "supported_who_am_i": [
+            9
+          ]
+        },
+        "compatible": "invensense,mpu6050",
+        "evidence": "captured DT plus vendor mpu6050_accel_axis_remap_tab P6",
+        "i2c_address": 104,
+        "interrupt_gpio": 115,
+        "physical_axes_verified": false,
+        "policy": "Use one successfully bound IIO sensor; permit only opposite landscape sides.",
+        "stock_placement": "Portrait Down Back Side"
+      },
+      "poweroff": {
+        "hardware_long_hold": {
+          "s1_ms": 10256,
+          "s2_ms": 2000,
+          "s2_reset_type": 7
+        },
+        "long_hold_policy_changed": false,
+        "pmic_node": "/soc/qcom,spmi@200f000/qcom,pm8916@0/qcom,power-on@800",
+        "ps_hold_type": 4
+      },
+      "schema": "diamond.pixi7.hardware-wiring.v1",
+      "wifi": {
+        "firmware": "wcnss.mdt",
+        "five_wire_gpios": [
+          40,
+          41,
+          42,
+          43,
+          44
+        ],
+        "hardware_verified": false,
+        "iris_compatible": "qcom,wcn3620",
+        "iris_selection": "MSM8916 RF reference design and captured supply wiring; live RF chip ID not yet verified",
+        "nv_firmware": "wlan/prima/WCNSS_qcom_wlan_nv.bin",
+        "pas_id": 6,
+        "supplies": {
+          "iris-vdddig": {
+            "max_microvolt": 1800000,
+            "min_microvolt": 1800000,
+            "regulator": "8916_l5"
+          },
+          "iris-vddpa": {
+            "max_microvolt": 3300000,
+            "min_microvolt": 3300000,
+            "regulator": "8916_l9"
+          },
+          "iris-vddrfa": {
+            "max_microvolt": 1300000,
+            "min_microvolt": 1200000,
+            "regulator": "8916_s3"
+          },
+          "iris-vddxo": {
+            "max_microvolt": 1800000,
+            "min_microvolt": 1800000,
+            "regulator": "8916_l7"
+          },
+          "pronto-vddpx": {
+            "max_microvolt": 1800000,
+            "min_microvolt": 1800000,
+            "regulator": "8916_l7"
+          }
+        }
+      }
+    },
+    "memory": {
+      "external": {
+        "base": 2248146944,
+        "size": 8388608
+      },
+      "modem": {
+        "base": 2256535552,
+        "size": 89128960
+      },
+      "peripheral": {
+        "base": 2345664512,
+        "size": 6291456
+      },
+      "splash": {
+        "base": 2197815296,
+        "size": 20971520
+      }
+    },
+    "panel_power_sequence": {
+      "disable_after_reset_before_regulators": [
+        {
+          "gpio": 114,
+          "physical_level": 0
+        },
+        {
+          "gpio": 113,
+          "physical_level": 0
+        },
+        {
+          "gpio": 119,
+          "physical_level": 0
+        }
+      ],
+      "enable_after_regulators": [
+        {
+          "gpio": 119,
+          "physical_level": 1
+        },
+        {
+          "minimum_delay_us": 10000
+        },
+        {
+          "gpio": 113,
+          "physical_level": 1
+        },
+        {
+          "gpio": 114,
+          "physical_level": 1
+        },
+        {
+          "minimum_delay_us": 10000
+        }
+      ],
+      "evidence_sha256": "52700d71d10e25abbcd82e5d95c2a2e92ea8ba849b568c2a6742060b90090663",
+      "evidence_stock_boot_matches_input": true,
+      "evidence_stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+      "hardware_validated": false,
+      "probe_policy": "GPIOD_ASIS; no probe-time change to bootloader-active levels",
+      "r14_black_screen_cause_proven": false,
+      "source": "Recovered mdss_dsi_panel_power_ctrl in the actual captured stock kernel; see panel-power-evidence.json."
+    },
+    "radio_memory": {
+      "base": 2254962688,
+      "client_id": 1,
+      "hardware_modem_boot_verified": false,
+      "mpss_start": 2256535552,
+      "replaces_upstream_reservations": [
+        "reserved@86680000",
+        "rmtfs@86700000"
+      ],
+      "rfsa_start": 2256404480,
+      "size": 1441792,
+      "source_node": "/soc/rmtfs_sharedmem",
+      "writes_oem_nv": false
+    },
+    "selection_ids": [
+      [
+        206,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        248,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        249,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        250,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
+    "touch_driver": "upstream goodix,gt967; captured AVDD28=L17; VDDIO wiring was not specified by vendor DT",
+    "touch_mount": {
+      "display_rotation_applied_in_userspace": true,
+      "evidence": "touch-mount-evidence.json",
+      "hardware_touch_tested": false,
+      "kernel_evdev_dimensions": [
+        600,
+        1024
+      ],
+      "kernel_transform": "native_x = controller_y; native_y = 1023 - controller_x",
+      "raw_controller_dimensions": [
+        1024,
+        600
+      ],
+      "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90"
+    }
+  },
+  "id": "alcatel-9006w-msm8916-8gb",
+  "identity": {
+    "compatible": [
+      "alcatel,9006w",
+      "qcom,msm8916"
+    ],
+    "soc_id": 206
+  },
+  "panels": {
+    "hx8279a": {
+      "command_sha256": {
+        "off": "c09f10cbd7e0150e77fab2922392201b033ffd19ea8c9afa596d65630aacdf10",
+        "on": "90f6f354d664b5adbae1973eaa284943b48dbd7cf377826726b87c9eba8cdfe1"
+      },
+      "commands": {
+        "off": [
+          {
+            "bytes": [
+              40
+            ],
+            "delay_ms": 50,
+            "packet_type": 5
+          },
+          {
+            "bytes": [
+              16
+            ],
+            "delay_ms": 120,
+            "packet_type": 5
+          }
+        ],
+        "on": [
+          {
+            "bytes": [
+              176,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              196,
+              115
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              189,
+              110
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              178,
+              165
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              179,
+              4
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              202,
+              11
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              17
+            ],
+            "delay_ms": 150,
+            "packet_type": 5
+          },
+          {
+            "bytes": [
+              41
+            ],
+            "delay_ms": 10,
+            "packet_type": 5
+          }
+        ]
+      },
+      "init_delay_us": 50000,
+      "name": "HX8279A wsvga video mode dsi panel",
+      "node": "/soc/qcom,mdss_mdp@1a00000/qcom,mdss_dsi_hx8279a_wsvga_video",
+      "reset": [
+        [
+          0,
+          20
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          200
+        ]
+      ],
+      "timings": {
+        "bpp": 24,
+        "h-back-porch": 36,
+        "h-front-porch": 100,
+        "h-pulse-width": 24,
+        "panel-framerate": 60,
+        "panel-height": 1024,
+        "panel-width": 600,
+        "v-back-porch": 8,
+        "v-front-porch": 22,
+        "v-pulse-width": 2
+      }
+    },
+    "txd-boe": {
+      "command_sha256": {
+        "off": "c09f10cbd7e0150e77fab2922392201b033ffd19ea8c9afa596d65630aacdf10",
+        "on": "34a773de2711067941c7af63de853d6482460d5bda9f99013a49831e0010f9e4"
+      },
+      "commands": {
+        "off": [
+          {
+            "bytes": [
+              40
+            ],
+            "delay_ms": 50,
+            "packet_type": 5
+          },
+          {
+            "bytes": [
+              16
+            ],
+            "delay_ms": 120,
+            "packet_type": 5
+          }
+        ],
+        "on": [
+          {
+            "bytes": [
+              176,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              186,
+              164
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              189,
+              108
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              190,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              191,
+              25
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              16
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              193,
+              120
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              194,
+              92
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              195,
+              232
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              196,
+              115
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              197,
+              5
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              198,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              199,
+              5
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              200,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              201,
+              24
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              202,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              203,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              1
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              177,
+              1
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              178,
+              38
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              179,
+              85
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              180,
+              161
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              181,
+              206
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              182,
+              17
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              183,
+              84
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              184,
+              122
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              185,
+              210
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              186,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              187,
+              58
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              188,
+              116
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              189,
+              173
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              190,
+              205
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              191,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              102
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              193,
+              141
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              194,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              195,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              196,
+              106
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              197,
+              175
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              198,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              199,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              200,
+              38
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              201,
+              85
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              202,
+              161
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              203,
+              206
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              204,
+              17
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              205,
+              84
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              206,
+              122
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              207,
+              210
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              208,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              209,
+              58
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              210,
+              116
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              211,
+              173
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              212,
+              205
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              213,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              214,
+              102
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              215,
+              141
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              216,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              217,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              218,
+              106
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              219,
+              175
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              220,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              221,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              222,
+              38
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              223,
+              85
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              224,
+              161
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              225,
+              206
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              226,
+              17
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              227,
+              84
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              228,
+              122
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              229,
+              210
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              230,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              231,
+              58
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              232,
+              116
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              233,
+              173
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              234,
+              205
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              235,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              236,
+              102
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              237,
+              141
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              238,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              239,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              240,
+              106
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              241,
+              175
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              242,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              177,
+              1
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              178,
+              38
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              179,
+              85
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              180,
+              161
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              181,
+              206
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              182,
+              17
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              183,
+              84
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              184,
+              122
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              185,
+              210
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              186,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              187,
+              58
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              188,
+              116
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              189,
+              173
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              190,
+              205
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              191,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              102
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              193,
+              141
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              194,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              195,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              196,
+              106
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              197,
+              175
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              198,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              199,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              200,
+              38
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              201,
+              85
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              202,
+              161
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              203,
+              206
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              204,
+              17
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              205,
+              84
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              206,
+              122
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              207,
+              210
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              208,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              209,
+              58
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              210,
+              116
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              211,
+              173
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              212,
+              205
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              213,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              214,
+              102
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              215,
+              141
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              216,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              217,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              218,
+              106
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              219,
+              175
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              220,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              221,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              222,
+              38
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              223,
+              85
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              224,
+              161
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              225,
+              206
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              226,
+              17
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              227,
+              84
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              228,
+              122
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              229,
+              210
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              230,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              231,
+              58
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              232,
+              116
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              233,
+              173
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              234,
+              205
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              235,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              236,
+              102
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              237,
+              141
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              238,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              239,
+              21
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              240,
+              106
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              241,
+              175
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              242,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              64
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              193,
+              16
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              196,
+              47
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              197,
+              158
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              200,
+              65
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              201,
+              97
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              202,
+              1
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              203,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              220,
+              1
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              221,
+              7
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              222,
+              5
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              223,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              224,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              225,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              226,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              227,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              228,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              229,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              230,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              231,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              232,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              233,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              234,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              235,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              236,
+              2
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              237,
+              8
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              238,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              239,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              240,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              241,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              242,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              243,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              244,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              245,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              246,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              247,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              248,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              249,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              250,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              251,
+              0
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              5
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              179,
+              82
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              202,
+              11
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              6
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              184,
+              165
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              165
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              181,
+              15
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              199,
+              31
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              206,
+              79
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              184,
+              90
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              192,
+              90
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              3
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              178,
+              165
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              179,
+              4
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              176,
+              15
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              53,
+              1
+            ],
+            "delay_ms": 0,
+            "packet_type": 21
+          },
+          {
+            "bytes": [
+              17
+            ],
+            "delay_ms": 128,
+            "packet_type": 5
+          },
+          {
+            "bytes": [
+              41
+            ],
+            "delay_ms": 0,
+            "packet_type": 5
+          }
+        ]
+      },
+      "init_delay_us": 50000,
+      "name": "HX8279A TXD BOE wsvga video mode dsi panel",
+      "node": "/soc/qcom,mdss_mdp@1a00000/qcom,mdss_dsi_hx8279a_txd_boe_wsvga_video",
+      "reset": [
+        [
+          0,
+          20
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          200
+        ]
+      ],
+      "timings": {
+        "bpp": 24,
+        "h-back-porch": 36,
+        "h-front-porch": 100,
+        "h-pulse-width": 24,
+        "panel-framerate": 60,
+        "panel-height": 1024,
+        "panel-width": 600,
+        "v-back-porch": 8,
+        "v-front-porch": 22,
+        "v-pulse-width": 2
+      }
+    }
+  },
+  "policy": {
+    "live_layout_validation": "primary-and-backup-gpt-crc-and-model-geometry",
+    "persistent_boot_tail": "disabled-without-per-unit-capture",
+    "unit_calibration": "never imported or shared"
+  },
+  "preferred_panel": "hx8279a",
+  "provenance": {
+    "battery": "Stock DT qcom,battery-data profiles and charger limits; design capacity is not live state of charge.",
+    "import": "Real stock header/QCDT and CRC-checked primary/backup GPT; unit identifiers and raw images deliberately omitted.",
+    "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+    "stock_qcdt_sha256": "d01ab95d753d7893e2ab85b8ab10602e660d73b164364d4b08f1cafb09934a97",
+    "validated_capture_sha256": "bccf2f6330955185839331095914cd6bad3a57f07ee6dd7b5d21f0f9f0034cdd"
+  },
+  "schema": "diamond.device-model.v1",
+  "storage": {
+    "disk_sectors": 15269888,
+    "gpt": {
+      "backup_entries_lba": 15269855,
+      "entry_count": 36,
+      "entry_size": 128,
+      "first_usable_lba": 34,
+      "header_size": 92,
+      "last_usable_lba": 15269854,
+      "primary_entries_lba": 2,
+      "revision": 65536
+    },
+    "partitions": [
+      {
+        "attributes": 1152921504606846976,
+        "name": "modem",
+        "num_sectors": 131072,
+        "number": 1,
+        "start_sector": 131072,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "tunning",
+        "num_sectors": 3072,
+        "number": 2,
+        "start_sector": 262144,
+        "type_guid": "f5eefb2d-a9a3-47d0-ac0d-1a12e09eea3c"
+      },
+      {
+        "attributes": 0,
+        "name": "traceability",
+        "num_sectors": 2048,
+        "number": 3,
+        "start_sector": 265216,
+        "type_guid": "92a4552d-a9a3-47d0-ac0d-1a12e09eea3c"
+      },
+      {
+        "attributes": 0,
+        "name": "fsc",
+        "num_sectors": 2,
+        "number": 4,
+        "start_sector": 267264,
+        "type_guid": "57b90a16-22c9-e33b-8f5d-0e81686a68cb"
+      },
+      {
+        "attributes": 0,
+        "name": "ssd",
+        "num_sectors": 16,
+        "number": 5,
+        "start_sector": 267266,
+        "type_guid": "2c86e742-745e-4fdd-bfd8-b6a7ac638772"
+      },
+      {
+        "attributes": 0,
+        "name": "sbl1",
+        "num_sectors": 1024,
+        "number": 6,
+        "start_sector": 267282,
+        "type_guid": "dea0ba2c-cbdd-4805-b4f9-f428251c3e98"
+      },
+      {
+        "attributes": 0,
+        "name": "sbl1bak",
+        "num_sectors": 1024,
+        "number": 7,
+        "start_sector": 268306,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "rpm",
+        "num_sectors": 1024,
+        "number": 8,
+        "start_sector": 269330,
+        "type_guid": "098df793-d712-413d-9d4e-89d711772228"
+      },
+      {
+        "attributes": 0,
+        "name": "rpmbak",
+        "num_sectors": 1024,
+        "number": 9,
+        "start_sector": 270354,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "tz",
+        "num_sectors": 1024,
+        "number": 10,
+        "start_sector": 271378,
+        "type_guid": "a053aa7f-40b8-4b1c-ba08-2f68ac71a4f4"
+      },
+      {
+        "attributes": 0,
+        "name": "tzbak",
+        "num_sectors": 1024,
+        "number": 11,
+        "start_sector": 272402,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "hyp",
+        "num_sectors": 1024,
+        "number": 12,
+        "start_sector": 273426,
+        "type_guid": "e1a6a689-0c8d-4cc6-b4e8-55a4320fbd8a"
+      },
+      {
+        "attributes": 0,
+        "name": "hypbak",
+        "num_sectors": 1024,
+        "number": 13,
+        "start_sector": 274450,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "modemst1",
+        "num_sectors": 3072,
+        "number": 14,
+        "start_sector": 275474,
+        "type_guid": "ebbeadaf-22c9-e33b-8f5d-0e81686a68cb"
+      },
+      {
+        "attributes": 0,
+        "name": "modemst2",
+        "num_sectors": 3072,
+        "number": 15,
+        "start_sector": 278546,
+        "type_guid": "0a288b1f-22c9-e33b-8f5d-0e81686a68cb"
+      },
+      {
+        "attributes": 0,
+        "name": "simlock",
+        "num_sectors": 2048,
+        "number": 16,
+        "start_sector": 281618,
+        "type_guid": "116ef152-925a-4bc6-a789-b1bc79fcab80"
+      },
+      {
+        "attributes": 0,
+        "name": "efsdata",
+        "num_sectors": 3072,
+        "number": 17,
+        "start_sector": 283666,
+        "type_guid": "5b943173-7ec8-4ab3-9ad5-71c79c1cff88"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "DDR",
+        "num_sectors": 64,
+        "number": 18,
+        "start_sector": 393216,
+        "type_guid": "20a0c19c-286a-42fa-9ce7-f64c3226a794"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "fsg",
+        "num_sectors": 3072,
+        "number": 19,
+        "start_sector": 393280,
+        "type_guid": "638ff8e2-22c9-e33b-8f5d-0e81686a68cb"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "sec",
+        "num_sectors": 32,
+        "number": 20,
+        "start_sector": 396352,
+        "type_guid": "303e6ac3-af15-4c54-9e9b-d9a8fbecf401"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "aboot",
+        "num_sectors": 2048,
+        "number": 21,
+        "start_sector": 396384,
+        "type_guid": "400ffdcd-22e0-47e7-9a23-f16ed9382388"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "abootbak",
+        "num_sectors": 2048,
+        "number": 22,
+        "start_sector": 398432,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "boot",
+        "num_sectors": 65536,
+        "number": 23,
+        "start_sector": 400480,
+        "type_guid": "20117f86-e985-4357-b9ee-374bc1d8487d"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "recovery",
+        "num_sectors": 65536,
+        "number": 24,
+        "start_sector": 466016,
+        "type_guid": "9d72d4e4-9958-42da-ac26-bea7a90b0434"
+      },
+      {
+        "attributes": 1152921504606846976,
+        "name": "system",
+        "num_sectors": 4194304,
+        "number": 25,
+        "start_sector": 531552,
+        "type_guid": "97d7b011-54da-4835-b3c4-917ad6e73d74"
+      },
+      {
+        "attributes": 0,
+        "name": "persist",
+        "num_sectors": 65536,
+        "number": 26,
+        "start_sector": 4849664,
+        "type_guid": "6c95e238-e343-4ba8-b489-8681ed22ad0b"
+      },
+      {
+        "attributes": 0,
+        "name": "splash",
+        "num_sectors": 16384,
+        "number": 27,
+        "start_sector": 4915200,
+        "type_guid": "6124c310-1869-48ee-90fa-27e5b606f0d9"
+      },
+      {
+        "attributes": 0,
+        "name": "tctpersist",
+        "num_sectors": 20480,
+        "number": 28,
+        "start_sector": 4931584,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "hdcp",
+        "num_sectors": 20480,
+        "number": 29,
+        "start_sector": 4952064,
+        "type_guid": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+      },
+      {
+        "attributes": 0,
+        "name": "fota",
+        "num_sectors": 16,
+        "number": 30,
+        "start_sector": 4972544,
+        "type_guid": "0574e742-745e-4fdd-bfd8-b6a7ac630574"
+      },
+      {
+        "attributes": 0,
+        "name": "cache",
+        "num_sectors": 524288,
+        "number": 31,
+        "start_sector": 4972560,
+        "type_guid": "5594c694-c871-4b5f-90b1-690a6f68e0f7"
+      },
+      {
+        "attributes": 0,
+        "name": "misc",
+        "num_sectors": 2048,
+        "number": 32,
+        "start_sector": 5496848,
+        "type_guid": "82acc91f-357c-4a68-9c8f-689e1b1a23a1"
+      },
+      {
+        "attributes": 0,
+        "name": "keystore",
+        "num_sectors": 1024,
+        "number": 33,
+        "start_sector": 5498896,
+        "type_guid": "de7d4029-0f5b-41c8-ae7e-f6c023a02b33"
+      },
+      {
+        "attributes": 0,
+        "name": "config",
+        "num_sectors": 64,
+        "number": 34,
+        "start_sector": 5499920,
+        "type_guid": "91b72d4d-71e0-4cbf-9b8e-236381cff17a"
+      },
+      {
+        "attributes": 0,
+        "name": "oem",
+        "num_sectors": 131072,
+        "number": 35,
+        "start_sector": 5499984,
+        "type_guid": "7db6ac55-ecb5-4e02-80da-4d335b973332"
+      },
+      {
+        "attributes": 0,
+        "name": "userdata",
+        "num_sectors": 9638799,
+        "number": 36,
+        "start_sector": 5631056,
+        "type_guid": "1b81e7e6-f50d-419b-a739-2aeef8da3335"
+      }
+    ],
+    "physical_partition": 0,
+    "sector_size": 512
+  }
+}

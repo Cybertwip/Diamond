@@ -22,6 +22,7 @@ spec.loader.exec_module(builder)
 LEGACY = {
     "drm-arm32-dma-domain.patch": HERE / "tests/fixtures/drm-arm32-dma-domain-r22.3.patch",
     "kxtj9-iio.patch": HERE / "tests/fixtures/kxtj9-iio-r22.3.patch",
+    "drm-takeover-backlight.patch": HERE / "tests/fixtures/drm-takeover-backlight-r22.3.1.patch",
 }
 
 
@@ -66,9 +67,11 @@ class KernelPatchMigrationTests(unittest.TestCase):
                 item["sha256"] = builder.file_hash(self.root / item["path"])
         return receipts
 
-    def legacy(self):
+    def legacy(self, release="r22.3"):
+        legacy = LEGACY if release == "r22.3" else {
+            "drm-takeover-backlight.patch": LEGACY["drm-takeover-backlight.patch"]}
         for filename, _ in self.patches:
-            patch = LEGACY.get(filename, HERE / filename)
+            patch = legacy.get(filename, HERE / filename)
             subprocess.run(["git", "-C", str(self.root), "apply", str(patch)], check=True,
                            capture_output=True)
 
@@ -94,6 +97,30 @@ class KernelPatchMigrationTests(unittest.TestCase):
         self.preflight()
         self.assertEqual(receipt, self.install())
         self.assertEqual(installed, self.snapshot())
+
+    def test_complete_r22_3_1_stack_migrates_once_and_second_build_reuses_it(self):
+        self.legacy("r22.3.1")
+        before = self.snapshot()
+        self.preflight()
+        self.assertEqual(before, self.snapshot())
+        receipt = self.install()
+        installed = self.snapshot()
+        self.assertNotEqual(before, installed)
+        self.preflight()
+        self.assertEqual(receipt, self.install())
+        self.assertEqual(installed, self.snapshot())
+
+    def test_takeover_conflict_is_preserved_before_any_stack_migration(self):
+        self.legacy("r22.3.1")
+        path = self.root / "drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c"
+        text = path.read_text()
+        original = "ret = diamond_pixi7_splash_guard(dev->dev);"
+        self.assertEqual(text.count(original), 1)
+        path.write_text(text.replace(original, "ret = 0; /* custom takeover */"))
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            self.preflight()
+        self.assertEqual(before, self.snapshot())
 
     def test_sensor_conflict_prevents_every_stack_migration_and_preserves_files(self):
         self.legacy()

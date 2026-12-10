@@ -5,88 +5,110 @@ Pixi 7 4G / 9006W (Qualcomm MSM8916)**. Both current board profiles use ARM32.
 This is the maintained guide for normal use, implementation structure and
 remaining work. License notices and imported upstream documentation are retained.
 
-## Current source: r22.3.1
+## Current source: r22.3.2
 
-`Diamond_Dual_Board_r22_3_1_Source.zip` is the complete cumulative source for
-both boards. It is an early source delivery: focused tests and the Alcatel
-dashboard ARM build passed; the combined updated kernel build and physical
-device tests are pending at packaging time. `VALIDATION_R22_3_1.json` records
-the exact scope. Earlier JSON receipts describe their respective revisions.
+`Diamond_Dual_Board_r22_3_2_Source.zip` contains the cumulative sources for both
+boards, including the shared dashboard. This is the requested source checkpoint
+before a new full firmware build. Focused host tests, production shader checks
+and selected ARM ABI checks are recorded in `VALIDATION_R22_3_2.json`; full builds
+of this exact revision and physical device tests remain pending. Earlier JSON
+receipts describe their own revisions and are not evidence of a current build.
+No newly built boot, apps or replacement firmware images are included.
 
-This update addresses the supplied logs:
+The current changes cover portable device models, private APT caches, stable
+font inputs, shared Wi-Fi/battery controls, touch and controller navigation,
+notification delivery, Alice SMS and SIM contacts. Prior J36 patch-stack and
+ramdisk-budget fixes and the Alcatel A306/MDP5 IOMMU correction are retained.
+The user reports that the white handoff bar is gone; its display-ownership fix
+is preserved. Hardware frame rate, radio readiness and audio are still subject
+to the checks below.
 
-- **J36 cached builds:** patch `0012` changes context introduced by `0007`.
-  The worker now proves their installed relationship on a temporary copy.
-  Repeated builds preserve unrelated edits and still reject damaged or
-  partially applied changes. No kernel-cache deletion is required.
-- **Alcatel missing graphics:** A306 initialization retained an ARM DMA mapping,
-  so private IOMMU attachment returned `-16` and display registration stopped
-  before `/dev/fb0`. The narrow Alcatel handoff now covers both MDP5 and A306,
-  retaining ownership checks and failure cleanup. A checked migration supports
-  existing r22.3 kernel trees and repeated builds.
-- **GPU configuration and rotation:** GPU devfreq support is required. The
-  accelerometer uses the KXTJ2-1009 binding and checks observed chip ID `0x09`
-  before configuration. Captured wiring/mounting are preserved; the dashboard
-  accepts its `kxtj21009` IIO name and keeps landscape-only rotation.
+## 1. Extract and build
 
-The remaining brief **white bar during splash/handoff is under investigation**.
-This early ZIP does not claim to resolve that symptom or establish physical
-GPU performance, touch accuracy, rotation or service readiness.
-
-## 1. Extract and retain your local inputs
-
-Extract into a new directory so retired guides are not left behind. Keep your
-old checkout for local changes and rollback. On macOS, for example:
+Extract into a fresh directory so retired guides are not left behind. Keep
+local changes and signing keys from your previous checkout separately. On macOS:
 
 ```sh
-mkdir -p "$HOME/Projects/diamond-r22-3-1"
-ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_3_1_Source.zip" "$HOME/Projects/diamond-r22-3-1"
-cd "$HOME/Projects/diamond-r22-3-1/Diamond"
+mkdir -p "$HOME/Projects/diamond-r22-3-2"
+ditto -x -k "$HOME/Downloads/Diamond_Dual_Board_r22_3_2_Source.zip" "$HOME/Projects/diamond-r22-3-2"
+cd "$HOME/Projects/diamond-r22-3-2/Diamond"
 export DIAMOND_VM="${DIAMOND_VM:-${J36_VM:-darkos-r36}}"
-export ALCATEL_INPUT_DIR="$HOME/Projects/Diamond/firmware/alcatel-9006w"
-```
-
-Use the actual location of your Alcatel `capture.json`, partition evidence and
-`stock-boot.img`. Preserve your existing J36 signing-key configuration
-(`J36_UPDATE_KEY`) and ARMhf sysroot (`J36_ARM_SYSROOT` overrides its location
-inside the Linux builder). Captures and private keys are not distributed.
-
-Keep the existing Multipass VM and board work directories; this update does
-not require a fresh kernel checkout. Linux runs the same workers locally.
-The ZIP contains sources, artwork and existing reference inputs, with no newly
-built boot/apps images or replacement firmware.
-
-## 2. Build
-
-Run either or both commands from the source root:
-
-```sh
 DIAMOND_JOBS=16 make j36-ultra
 DIAMOND_JOBS=16 make alcatel-pixi7
 ```
 
-Plain `make` selects J36; `make alcatel-9006w` is the Alcatel alias. Normal
-builds prepare host tools and board runtime inputs. macOS starts the selected
-Multipass VM when necessary. Run as your normal user. Building never flashes.
+Run either board command or both. Plain `make` selects J36; `make alcatel-9006w`
+is the Alcatel alias. Keep the existing Multipass VM and board work directories.
+macOS starts the selected VM when necessary; Linux runs the same workers locally.
+Run as your normal user. Building does not flash a device.
+
+Preserve your existing J36 signing configuration (`J36_UPDATE_KEY`) and ARMhf
+sysroot configuration (`J36_ARM_SYSROOT`). Normal Alcatel builds now consume the
+bundled `device/alcatel-9006w/device.json`; no personal `capture.json`, GPT dump
+or stock boot image is needed. `ALCATEL_INPUT_DIR` is no longer a source of
+mandatory stock firmware for this default path. Package downloads and BusyBox
+preparation still require the configured build dependencies and network access.
 
 | Board | Flash package | Reports |
 |---|---|---|
 | J36 Ultra | `build/package/arm/j36-ultra/` | `build/reports/arm/j36-ultra/` |
 | Alcatel 9006W | `build/package/arm/alcatel-pixi7/` | `build/reports/arm/alcatel-pixi7/` |
 
-Each package contains matching `boot.img`, `mixos-apps.img`, `release.json` and
-`SHA256SUMS`, plus board-specific assets. The splash outputs are `splash.img`
+A successful build produces matching `boot.img`, `mixos-apps.img`, `release.json`
+and `SHA256SUMS`, plus board-specific files. Splash outputs are `splash.img`
 for Alcatel and `mixos-lk.img` for J36. Both use the shared `linux-6.12.y`
 acquisition pipeline, with the resolved commit recorded in reports.
-`make kernel-refresh` intentionally advances that selection; it is unnecessary
-for this fix. `ARCHITECTURE=32` is supported; the `64` selector rejects these
-profiles until their ARM64 boot path exists. `make tools` rebuilds host tools.
+`make kernel-refresh` intentionally advances that selection. `ARCHITECTURE=32`
+is supported; `64` rejects these profiles until an ARM64 boot path exists.
+`make tools` rebuilds the host tools.
+
+APT uses caches inside its build work directory, including both package index
+cache files. Normal builds check the committed font assets and do not regenerate
+`device/j36-ultra/assets/ui/font.a8`. If intentionally updating the source font,
+use `generate-localized-font.py --update-source`; `--output-dir` supports separate
+output. A failed font check should be investigated, not hidden with Git flags.
+
+## 2. Device database and compatibility
+
+`device/<board>/device.json` holds reviewed model facts, not a firmware dump.
+The Alcatel model includes the Android boot-header fields, selected board/panel
+variants, storage layout, established bootloader compatibility and battery
+reference data. J36 currently records its established LK load addresses and
+BOOTIMG capacity; its existing live identity and PMT handling remains in use.
+
+Models do not contain a unit serial, disk GUID, partition UUID, MAC address or
+per-unit RF calibration. For Alcatel, the host validates both live GPT copies,
+header/array checksums, all 36 model partition records and the established OEM
+aboot hash before writing an image. Runtime mounts also require live board,
+SoC, eMMC and complete-layout validation. A different revision or layout needs
+reviewed evidence and an explicit model update; do not edit offsets to force
+acceptance.
+
+The explicit legacy capture workflow is retained for development and original
+recovery work:
+
+```sh
+make alcatel-pixi7 ALCATEL_ARGS="--capture /absolute/path/to/capture.json"
+```
+
+That path still requires the matching validated capture files. A custom reviewed
+portable model can be selected with `ALCATEL_ARGS="--device /absolute/path/to/device.json"`.
+The two input modes cannot be mixed. Portable builds disable the capture-bound
+persistent BOOT-tail writer; ordinary runtime diagnostics remain available.
+The legacy stock-kernel diagnostic target still requires its original inputs.
+OEM modem/Wi-Fi firmware and calibration needed at runtime are sourced read-only
+from the same device, not transplanted from another unit's capture. The ZIP
+retains the required pinned Alcatel Firehose transport programmer, J36 Wi-Fi
+ROM patches and compiled artwork. Unused stock bootloader/analysis images and
+unused Alcatel vendor calibration/touch blobs are excluded. The old prebuilt
+`tools/boot/MVIIFlash.bin` is also excluded: normal J36 builds produce its loader
+from source; legacy low-level feed-payload commands need that built payload.
 
 ## 3. Flash matching apps and boot
 
-Start a command, wait for its device-wait message, then connect the selected
-board in its working download mode. Ctrl+C cancels the wait. Run the pair for
-your board, waiting for successful verification after each command:
+Start the command, wait for its device-wait message, then connect the selected
+board in its established download mode. Ctrl+C cancels the wait. Run the pair
+for your board, waiting for successful verification after each command:
 
 ```sh
 ./flash alcatel-pixi7 apps --yes
@@ -99,19 +121,19 @@ your board, waiting for successful verification after each command:
 ```
 
 `diamond` selects `boot.img`. Use boot and apps from the same build. `--yes`
-skips only the typing prompt; validation and readback remain mandatory.
-`--reboot` requests normal restart after the final successful write. Omit it
-for manual boot. `--dry-run` checks local inputs without USB access.
+skips only the typing prompt; layout validation and image readback remain
+mandatory. `--reboot` requests normal restart after the successful write;
+omit it for manual boot. `--dry-run` checks local inputs without USB access.
 `./flash list alcatel-pixi7` and `./flash list j36-ultra` list matching devices.
 
-Reboot without image selection or a partition write:
+Reboot without selecting or writing an image:
 
 ```sh
 ./flash alcatel-pixi7 --reboot
 ./flash j36-ultra --reboot
 ```
 
-Reboot-only still uses the supported board download transport and its
+Reboot-only uses the board's supported download transport and its existing
 programmer/feed prerequisites; it does not require a completed image package.
 
 ## 4. Microsoft splash and startup keys
@@ -126,105 +148,183 @@ Install splash separately when its artwork or LK implementation changes:
 Run only the command for the connected board. Alcatel uses its dedicated
 splash partition; J36 updates source LK/UBOOT. The tool saves the original
 partition under `build/backups/<board>/` and requires verified live geometry.
-Keep those backups. A refused layout check needs corrected evidence, not a
-guessed offset. Normal boot/apps writes do not write splash or LK. Reflashing
-splash artwork alone cannot fix Linux GPU initialization.
+Normal apps/boot writes do not update splash or LK. Splash artwork alone does
+not repair a Linux GPU initialization failure.
 
-After installing matching boot code, hold **Volume Up and Volume Down** for
-two continuous seconds during startup, then release both when prompted.
-Alcatel requests EDL from early Linux; J36 requests BROM from source LK with
-an early Linux fallback. The detector makes one request after release and
-cancels an unreleased chord. If boot fails before the detector runs, use the
-established hardware recovery method. Ordinary USB is needed for the computer
-to communicate after mode entry.
+After installing matching boot code, hold **Volume Up and Volume Down** for two
+continuous seconds during startup, then release both when prompted. Alcatel
+requests EDL from early Linux; J36 requests BROM from source LK with an early
+Linux fallback. The detector makes one request after release and cancels an
+unreleased chord. If boot fails before it runs, use the established hardware
+recovery method. USB is needed for subsequent computer communication.
 
-## 5. Device checks
+The Microsoft image is retained until the display owner can present its next
+frame. The Diamond clear covers the actual active screen, including widescreen
+landscape geometry. Normal console/cursor writes are suppressed during handoff;
+errors remain available through diagnostics.
 
-Use the actual enumerated Alcatel USB port on macOS:
+## 5. Dashboard, input and battery
+
+The two boards share the dashboard layout, power-menu drawing, Wi-Fi list and
+battery-meter code. Alcatel uses native dashboard Wi-Fi controls rather than
+opening a separate window for the basic scan/connect flow. Service calls run
+on workers; stale service snapshots are shown as unavailable. The session and
+system buses use supervised services without relying on a setuid activation
+helper on the runtime's `nosuid` mount.
+
+Touch hit targets use the same landscape coordinates as drawing. Footer
+Confirm/Back controls are touchable; Settings and clipped information lists
+scroll. Controller button hints appear only when a real controller is detected,
+and update on connection/removal. Touchscreen, power-key and virtual proxy
+input devices do not count as gamepads. Physical USB gamepad input remains
+supported. Release between calibration targets; Settings can restart touch
+calibration. Rotation accepts the two landscape orientations after stable
+accelerometer readings; portrait or ambiguous readings retain the current one.
+
+Both top bars use a battery outline, fill, charging symbol and the same bands:
+
+| Reported charge | Meter color |
+|---|---|
+| 80–100% | Blue |
+| 50–79% | Green |
+| 20–49% | Yellow |
+| 0–19% | Red |
+
+When a valid capacity is supplied, its percentage accompanies the meter. The
+Alcatel evidence currently supplies present/charging, voltage and temperature,
+but no capacity. It therefore shows an unknown-capacity meter with charging
+state, not a fabricated percentage or `+3.71V`. Voltage remains in Device Info.
+Stock OCV tables are preserved as reference data; a loaded terminal-voltage
+reading alone is not treated as calibrated state of charge.
+
+The Alcatel renderer uses native geometry, GPU multisampling where supported,
+and KMS page-flip pacing. Software frame deadlines no longer cap animation at
+25/30 FPS, and the GPU path avoids an additional software delay after vblank.
+A mismatched EGL surface is rejected rather than displaying a cropped frame.
+These changes do not establish physical 60 FPS; check the actual renderer and
+completed-frame diagnostics. Ordinary applications still use the existing
+Xvfb software bridge; accelerating those applications is separate work.
+
+## 6. Phone, Alice, contacts and notifications
+
+On Alcatel, Phone remains reachable when the modem is unavailable. Alice is the
+SMS application, with the new colored Wonderland artwork on a textured 3D
+icon. Current cellular actions require a ready modem, SIM and supported
+ModemManager capabilities; an unavailable service is not represented as a
+successful call or message.
+
+Phone and Alice share the SIM contact chooser. Selecting a contact can populate
+a call or SMS recipient; sending remains an explicit action. Contacts and their
+name-resolution cache live in RAM and on the SIM, not in an internal address
+book. A changed SIM identity clears the cache. Caller/sender names come from
+that live cache; unmatched or ambiguous numbers remain numbers. The private
+SMS inbox retains messages and numbers without persisting a duplicate contact
+name database.
+
+Classic SIM EF-ADN reading and appending to empty slots are implemented. USIM
+PBR reading is supported; complex association metadata is read-only until its
+write path is implemented. Extended-number records are never silently dialled
+as truncated numbers. Locked or unsupported SIMs report their limitation.
+No PIN guessing or automatic write retry is performed.
+
+Contact import/export is limited to a verified removable SD card. Use its
+reserved `.Diamond-contacts` directory for vCards. The contact picker lists
+those files, previews an import, then requires an explicit Import action.
+Both dashboard file browsers exclude this directory even when hidden files
+are enabled. USB storage, internal eMMC and a general filesystem chooser are
+not supported contact-transfer destinations. SIM and SD operations still need
+physical-device validation.
+
+Settings → **Notifications** provides **Alert** and **None**. The background
+service collects incoming SMS/call events independently of the foreground app.
+Alert shows actionable banners; None suppresses banner presentation. Incoming
+calls expose Answer/Decline. Alice notifications offer a small inline reply
+editor; sending is explicit, and a call can interrupt the editor without
+silently submitting or discarding its draft. Contact names are resolved when
+presented. Action identifiers prevent automatic repetition after an ambiguous
+transport result.
+
+Managed app/game paths preserve the underlying application while presenting
+the notification overlay and quarantine input so the same tap/button does not
+also activate the game. J36 managed input uses private gamepad proxies; these
+forward buttons and axes, not rumble. Arbitrary static native programs that
+bypass the runner and own DRM/framebuffer directly cannot yet receive a
+composited overlay; their notifications remain queued until the dashboard or
+supported presentation path returns. This is not yet a universal compositor.
+
+## 7. Diagnostics and implementation map
+
+Use the actual enumerated Alcatel USB serial port on macOS:
 
 ```sh
 python3 -m serial.tools.miniterm --filter direct --eol LF --dtr 1 /dev/cu.usbmodem14301 115200
 ```
 
-The port suffix may differ; Ctrl+] exits. In the device shell, start with:
+The suffix may differ; Ctrl+] exits. Useful initial device checks:
 
 ```sh
 cat /proc/fb
 cat /run/diagnostics/boot-phase
 cat /run/diagnostics/renderer.json
-cat /sys/bus/iio/devices/iio:device*/name
 cat /run/diagnostics/services-state.json
 cat /run/mixos-radio-status
 cat /proc/asound/cards
 ```
 
-Display registration should expose `msmdrmfb`; renderer diagnostics should
-report completed frames. The updated sensor name is `kxtj21009`. Missing files
-during application-image verification do not establish later service failure;
-check again when that stage completes. `mixos-status` gives the larger snapshot,
-saved kernel console and installed image identity when needed.
-
-For display failure, retain GPU/IOMMU/panel binding messages. For services,
-collect the specific `/run/diagnostics/<service>.log`: useful names include
+Retain the relevant logs rather than repeating the full dump each time:
 `wpa_supplicant.log`, `ModemManager.log`, `firmware.log`, `modem-start.log`,
-`app-session-bus.log` and `diamond-audio.log`. Use `/bin/busybox COMMAND` if an
-applet link is missing.
-
-Touch, taps and horizontal swipes share the landscape drawing coordinates.
-Install both updated kernel/DT and apps before testing. Release between
-calibration targets; Settings can restart calibration. Rotation accepts only
-two landscape orientations after stable readings; portrait, flat or ambiguous
-readings retain the current landscape orientation.
-
-## 6. Implementation map and maintenance
+`app-session-bus.log` and `diamond-audio.log` under `/run/diagnostics/`.
+`mixos-status` supplies the larger snapshot. A saved BOOT-tail console exists
+only in the explicit, capture-bound logging mode. Use `/bin/busybox COMMAND`
+if an applet link is missing. Missing files during apps-image verification do
+not establish a later service failure; check after that stage completes.
 
 | Area | Source |
 |---|---|
 | Shared build, VM and kernel acquisition | `device/common/build.py` |
-| Shared dashboard and spinner | `device/j36-ultra/rust/`, `device/common/splash/` |
+| Model database and Alcatel validation | `device/*/device.json`, `device/alcatel-9006w/device_profile.py` |
+| Shared dashboard, battery, notifications and artwork | `device/j36-ultra/rust/`, `device/j36-ultra/assets/ui/` |
+| Shared splash | `device/common/splash/` |
 | J36 worker and patch state | `device/j36-ultra/build-in-vm.sh`, `device/j36-ultra/kernel_patch_state.py` |
-| Alcatel kernel, DT and hardware validation | `device/alcatel-9006w/mainline/` |
-| Alcatel UI, touch and rotation | `device/alcatel-9006w/diamond-ui/` |
-| Alcatel renderer and startup scripts | `device/alcatel-9006w/runtime/` |
-| Alcatel diagnostics and services | `device/alcatel-9006w/target-tools/` |
-| Unified flash CLI and transports | `tools/` |
-| Provenance, inventories and test receipts | `SOURCE_REVISIONS.json`, `ARCHIVE_MANIFEST.json`, `VALIDATION*.json`, `validation/` |
+| Alcatel kernel and DT | `device/alcatel-9006w/mainline/` |
+| Alcatel UI, touch, rotation and native Wi-Fi | `device/alcatel-9006w/diamond-ui/` |
+| Alcatel Phone/Alice, contacts and service backend | `device/alcatel-9006w/applications/` |
+| Alcatel renderer and startup | `device/alcatel-9006w/runtime/` |
+| Alcatel diagnostics and service supervision | `device/alcatel-9006w/target-tools/` |
+| Unified flash CLI | `tools/` |
+| Provenance and validation | `SOURCE_REVISIONS.json`, `ARCHIVE_MANIFEST.json`, `VALIDATION*.json`, `validation/` |
 
-Layout and power-menu code are shared; capabilities add touch/telephony
-controls. The spinner clears the entire active display on both boards.
-Alcatel's dashboard/spinner have a native-resolution Freedreno path. Ordinary
-applications still use the existing Xvfb software bridge; application GPU
-acceleration is separate work.
+Kernel changes must support clean, known previous and repeatedly built trees,
+preserving unrelated edits and rejecting unknown conflicts. J36's `0007`/`0012`
+installed-state check does not require deleting the kernel cache. Existing
+compact signed updates require a matching installed verifier; a new boot/apps
+pair is the direct upgrade. `J36_APPS_IMAGE_MODE=legacy` remains available when
+migrating an older verifier. Preserve the original LK reference needed by the
+explicit `LK_STOCK_RECOVERY=1 make lk` workflow.
 
-Kernel overlays must support clean, known previous and repeatedly built trees.
-Preserve unrelated edits and reject unknown conflicts. Run focused regression
-tests and the relevant cross-build. Share an early source ZIP before long
-builds so hardware testing can proceed in parallel; record its actual validation
-state. Subsequent fixes get a distinct archive name.
+## 8. Remaining work and next checkpoint
 
-For existing J36 compact signed updates, the installed boot verifier must
-understand the compact format. Flashing a matching new boot/apps pair is the
-direct upgrade path. `J36_APPS_IMAGE_MODE=legacy` can build the legacy-size
-update when migrating an older installed verifier. Preserve the original LK
-reference used by `LK_STOCK_RECOVERY=1 make lk`; its packer verifies its digest.
+This ZIP is the checkpoint requested before the following new work. Do not
+interpret these items as completed by this archive:
 
-## 7. Remaining work
+- Keep volume changes inside an overlay without closing applications; log
+  missing-audio errors without displaying them as system alerts.
+- Continue the Alcatel sound-card/CPU-DAI investigation and two-way call audio.
+- Expose Phone and Alice consistently on devices without a physical modem,
+  with unavailable cellular actions ready for future service adapters.
+- Add a bottom-to-top touch gesture for the J36 MENU/pause-menu behavior.
+- Continue physical Alcatel dashboard/spinner performance and visibility work.
 
-| Area | Next evidence or implementation |
-|---|---|
-| Missing Alcatel graphics | Build the updated combined kernel and confirm the `-16` bind failure is gone and framebuffer/DRM registers. |
-| Remaining white bar | Isolate splash memory ownership, console/cursor writes and handoff timing; compare separately with the GPU initialization fix. |
-| GPU smoothness | Measure actual renderer selection, completed page flips, frame timing and native resolution on hardware. |
-| Touch/rotation | Verify corners, repeated taps and left/right swipes in both landscape orientations; confirm physical sensor axes. |
-| Wi-Fi | Existing source prepares a valid factory/local MAC before `wlan0` goes up; verify scan and connection after services are ready. |
-| Modem/audio | Verify stable modem after the captured RMTFS layout correction, actual registration/signal, and the unresolved ALSA CPU-DAI dependency. Two-way call audio remains unfinished. |
-| Battery | Present/charging, voltage and temperature were observed. A calibrated capacity percentage is unavailable; preserve honest unknown-capacity presentation. |
-| CPU/apps | Alcatel secondary CPUs remain a separate SCM issue. Verify session bus and application startup after services are ready; ordinary application acceleration remains separate. |
-| Boot/recovery | Physically confirm splash continuity, full-screen clearing and installed volume-key mode entry on both boards. |
+The full build of this exact source, physical touch/rotation, managed-app
+notifications, SIM/SD transfers, Wi-Fi association and stable modem/signal
+reporting still need device validation. The earlier RMTFS layout correction and
+valid Wi-Fi MAC preparation are preserved; they do not prove radio readiness.
+An antenna question mark must not be replaced with invented bars. Alcatel
+secondary-CPU SCM bring-up and a calibrated battery capacity source remain
+open, as does general application GPU acceleration.
 
-The Alcatel device-tree reference is
-<https://github.com/pixi7-lineage/android_device_alcatel_9006W>; exact imported
-files are recorded in `device/alcatel-9006w/SOURCE-MANIFEST.json`. Stock capture
-and source checks constrain changes but do not replace device tests.
-Retired release/how-to guides are removed. Update this guide as normal use or
-remaining work changes; retain JSON test and provenance records as evidence.
+The original device-tree reference is
+<https://github.com/pixi7-lineage/android_device_alcatel_9006W>; imported file
+provenance is in `device/alcatel-9006w/SOURCE-MANIFEST.json`. Update this guide as
+normal use or remaining work changes. Retain JSON receipts as evidence rather
+than adding more release-specific guides.

@@ -65,7 +65,7 @@ class BuildBoundaryTests(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def arguments(self):
-        return argparse.Namespace(input_dir=self.inputs, capture=None, busybox=None,
+        return argparse.Namespace(input_dir=self.inputs, capture=self.inputs / "capture.json", device=None, busybox=None,
             stage=self.root / "stage", output=self.root / "package/boot.img", kernel_only=False,
             kernel_source=None, cross_compile=None, kernel_work=None, cargo=None, rustc=None,
             go="go", jobs=4, vm="diamond-test")
@@ -169,7 +169,7 @@ class BuildBoundaryTests(unittest.TestCase):
                     mock.patch.dict(os.environ, environment, clear=True), \
                     mock.patch.object(builder.platform, "system", return_value="Linux"), \
                     mock.patch.object(builder, "linux_build") as build:
-                self.assertEqual(builder.main(["--input-dir", str(self.inputs), *arguments]), 0)
+                self.assertEqual(builder.main(["--input-dir", str(self.inputs), "--capture", str(self.inputs / "capture.json"), *arguments]), 0)
                 args, stock = build.call_args.args
                 self.assertEqual(args.architecture, 32)
                 self.assertEqual(args.kernel_arch, "arm")

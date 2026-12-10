@@ -46,6 +46,10 @@ class CommonBuildTests(unittest.TestCase):
                 "architecture": args.architecture, "kernel_arch": args.kernel_arch}
 
     def capture(self, args):
+        # This fixture deliberately exercises the explicit legacy workflow.
+        args.device = None
+        args.capture = args.input_dir / "capture.json"
+        args.board_input = args.capture
         args.capture.parent.mkdir(parents=True, exist_ok=True)
         args.capture.write_text(json.dumps({
             "boot": {"sha256": "b" * 64, "filename": "stock-boot.img"},
@@ -636,7 +640,7 @@ class CommonBuildTests(unittest.TestCase):
 
     def test_alcatel_runtime_preparation_preserves_explicit_inputs_and_capture_filename(self):
         for options, explicit in (((), False), (("--busybox", str(self.root / "custom runtime")), True)):
-            args = self.args("alcatel-pixi7", *options)
+            args = self.args("alcatel-pixi7", "--capture", str(self.root / "capture/capture.json"), *options)
             args.capture.parent.mkdir(parents=True, exist_ok=True)
             args.capture.write_text(json.dumps({"boot": {"filename": "measured-stock.img"}}))
             with patch.object(build, "run") as command:

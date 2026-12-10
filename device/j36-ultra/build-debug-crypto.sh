@@ -6,6 +6,8 @@ work=$1
 sysroot=$2
 musl=$3
 dest="$work/bridge-crypto"
+source "$(dirname "$0")/../common/apt-cache.sh"
+diamond_apt_cache_options "$dest/apt-cache"
 version=$(dpkg-query --admindir="$sysroot/var/lib/dpkg" -W -f='${source:Version}' libsodium23:armhf)
 cflags="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -ffunction-sections -fdata-sections"
 cache_key="$version $cflags"
@@ -15,8 +17,8 @@ cd "$dest/sources"
 sed 's/^deb /deb-src /' "$sysroot/etc/apt/sources.list" > sources.list
 apt_opts=(-o "Dir::Etc::sourcelist=$PWD/sources.list" -o Dir::Etc::sourceparts=-
     -o "Dir::State::Lists=$PWD/lists" -o "Dir::Etc::TrustedParts=$sysroot/etc/apt/trusted.gpg.d")
-apt-get "${apt_opts[@]}" update -qq
-apt-get "${apt_opts[@]}" source --download-only "libsodium=$version"
+apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" "${apt_opts[@]}" update -qq
+apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" "${apt_opts[@]}" source --download-only "libsodium=$version"
 src="$dest/sodium-$version"
 if [[ ! -f "$src/configure.ac" ]]; then dpkg-source -x "libsodium_${version#*:}.dsc" "$src"; fi
 sed "s|/usr/|$musl/usr/|g" "$musl/usr/lib/arm-linux-musleabihf/musl-gcc.specs" > "$dest/musl.specs"

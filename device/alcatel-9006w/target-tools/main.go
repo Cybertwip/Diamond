@@ -79,6 +79,8 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	switch args[0] {
 	case "status":
 		return printStatus(output, deps.files)
+	case "layout-check":
+		return printDeviceLayoutCheck(output, deps)
 	case "boot-keys":
 		if !deps.rebootSupported {
 			return fmt.Errorf("boot keys require an ARM32 Linux target build")

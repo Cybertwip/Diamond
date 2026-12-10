@@ -151,6 +151,17 @@ def load_products(manifest: Path) -> tuple[dict, dict]:
             or config.get("CONFIG_DIAMOND_BOOTLOG", "n") != "n"
             or any(driver["config_symbol"] == "CONFIG_DIAMOND_BOOTLOG" for driver in drivers)):
         log = report.get("emmc_bootlog")
+        portable_disabled = (report.get("profile") == "msm8916-mainline" and report.get("input_kind") == "device-model" and isinstance(log, dict)
+                             and log.get("enabled") is False and log.get("compiled") is False
+                             and log.get("reason") == "portable-model-without-unit-binding")
+        if portable_disabled:
+            if (config.get("CONFIG_DIAMOND_BOOTLOG", "n") != "n"
+                    or any(driver["config_symbol"] == "CONFIG_DIAMOND_BOOTLOG" for driver in drivers)
+                    or "emmc_bootlog_report" not in products):
+                raise ValueError("portable model must not contain an unbound eMMC boot writer")
+            if json.loads(products["emmc_bootlog_report"].read_text()) != log:
+                raise ValueError("disabled model bootlog report differs from its kernel manifest")
+            return products, report
         if (report.get("profile") != "msm8916-mainline" or not isinstance(log, dict)
                 or log.get("enabled") is not True or log.get("compiled") is not True
                 or log.get("backend") != "diamond_bootlog"

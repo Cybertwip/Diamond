@@ -1,0 +1,20 @@
+{
+  "schema": "diamond.alice-icon.v1",
+  "source": "alice-icon.png",
+  "source_dimensions": [
+    1254,
+    1254
+  ],
+  "source_sha256": "11935c76bb00ca163e2e4a92c8f312a47d151605959fcb3cb10ad7163139574c",
+  "texture": "alice-icon.rgba",
+  "texture_dimensions": [
+    128,
+    128
+  ],
+  "texture_format": "RGBA8 straight alpha; top row first",
+  "texture_sha256": "88cc5c0a9193cc77ad9dad6ca86dc4e55870f8fe8c80585b39b498d590f9d6e9",
+  "generation": "Built-in image generation; original colored Wonderland illustration inspired by the user's composition reference.",
+  "prompt": "Original Wonderland icon: golden-haired heroine in a blue dress and white apron inside an ornate gold clock, lavender striped grinning cat above right, cream rabbit below right, jewel-colored flowers, curling vines, mushrooms, key and suit-symbol cards. Colored enamel relief, front view, transparent outside, no words or numerals.",
+  "renderer": "Shared low-poly relief mesh with bilinear GLES2 texture sampling and matching CPU fallback",
+  "generated_firmware": false
+}

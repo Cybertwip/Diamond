@@ -34,14 +34,11 @@
  *
  * WHY XTEST AND NOT uinput.  uinput would be the other way to do this: build a
  * virtual mouse in the kernel and let X pick it up through udev like any other
- * device.  It was rejected for two reasons, one of them decisive.  The decisive
- * one is that CONFIG_INPUT_UINPUT is not set in the kernel this image ships, so
- * that route costs a kernel option, a rebuild, and a udev classification that has
- * to come out right on a device we invented -- for a result no better than this.
- * The second is that a uinput mouse is visible to EVERYTHING, including mixdash's
- * own pad reader and any game launched later; a pointer that appears system-wide
- * because a browser is open is a bug waiting for its bug report.  XTEST reaches
- * exactly one X server and stops existing when that server does.
+ * device.  A uinput mouse would be visible system-wide, including to the
+ * dashboard and other applications. XTEST reaches exactly one X server and
+ * stops existing when that server does. The kernel also enables uinput for the
+ * app runner's private gamepad proxies, which serve a different purpose: gating
+ * game controls while an interactive notification owns input.
  *
  * THE PAD IS GRABBED, and that is not an optimisation.  mixdash is still running
  * behind the X server -- it is the process that launched it -- and its own reader

@@ -6,6 +6,8 @@
 #![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
 #[path = "../shared_dashboard.rs"]
 mod shared_dashboard;
+#[path = "../notifications.rs"]
+mod phone_notifications;
 #[path = "../wifi.rs"]
 mod wifi;
 #[cfg(target_os="linux")]
@@ -144,7 +146,7 @@ impl Gpu {
             .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
             .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
             .env("MESA_SHADER_CACHE_DISABLE", "true");
-        Self::spawn(command, 3)
+        Self::spawn(command, 5)
     }
     #[cfg(feature = "alcatel-9006w")]
     fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
@@ -161,7 +163,7 @@ impl Gpu {
             .env("MESA_LOADER_DRIVER_OVERRIDE","msm").env("GALLIUM_DRIVER","freedreno")
             .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/mixos-gpu-cache")
             .env_remove("LIBGL_ALWAYS_SOFTWARE").env_remove("LD_PRELOAD");
-        Self::spawn(command,4)
+        Self::spawn(command,6)
     }
     fn spawn(mut command: Command, protocol: u8) -> io::Result<Self> {
         let (channel, worker) = UnixStream::pair()?;
@@ -175,6 +177,9 @@ impl Gpu {
         let mut child = child;
         let startup = channel.write_all(FONT_ATLAS).and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
             if status[0] == protocol { Ok(()) } else { Err(io::Error::other("GPU renderer protocol mismatch")) }
+        }).and_then(|_| channel.write_all(home_scene::alice_mesh::RGBA))
+          .and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
+            if status[0] == 1 {Ok(())} else {Err(io::Error::other("GPU icon texture initialization failed"))}
         });
         if let Err(error) = startup {
             let _ = child.kill();
@@ -1020,7 +1025,7 @@ impl PauseMenu {
         let _ = screen.file.read_exact_at(&mut snapshot,0);
         Self { snapshot, started: Instant::now(), selected: 0 }
     }
-    fn draw(&self, screen: &mut Screen, status: &wifi::Status) -> io::Result<()> {
+    fn draw(&self, screen: &mut Screen, status: &wifi::Status, alerts:&mut phone_notifications::Overlay) -> io::Result<()> {
         screen.pixels.copy_from_slice(&self.snapshot);
         let (w,h) = (screen.width as i32,screen.height as i32);
         let progress = (self.started.elapsed().as_secs_f32()*5.).min(1.);
@@ -1046,6 +1051,7 @@ impl PauseMenu {
             let label = fit_text(&label,scale,button_width-12);
             screen.text(x+(button_width-text_width(label,scale))/2,y+78+17,label,scale,0xffffff);
         }
+        alerts.draw(screen);
         screen.present()
     }
 }
@@ -1121,7 +1127,9 @@ fn discover_inputs(known: Vec<PathBuf>, found: mpsc::Sender<InputDevice>) {
     for path in paths {
         if let Ok(file) = OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
             let mut id = [0u16; 4];
-            let usb = unsafe { ioctl(file.as_raw_fd(), 0x8008_4502, id.as_mut_ptr()) } >= 0 && id[0] == 3;
+            let identified = unsafe { ioctl(file.as_raw_fd(), 0x8008_4502, id.as_mut_ptr()) } >= 0;
+            if identified && id[0] == 6 { continue; } // BUS_VIRTUAL managed application controller
+            let usb = identified && id[0] == 3;
             let mut device = InputDevice { path, file, usb, meta: 0 };
             device.sync_meta();
             if found.send(device).is_err() { break; }
@@ -1270,11 +1278,12 @@ struct Settings {
     show_hidden: bool,
     clock_configured: bool,
     warm_boot: bool,
+    notification_mode: phone_notifications::Mode,
     language: Option<usize>,
 }
 impl Settings {
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -1286,6 +1295,7 @@ impl Settings {
                 "auto_audio" => settings.auto_audio = value == "1",
                 "clock_configured" => settings.clock_configured = value == "1",
                 "warm_boot" => settings.warm_boot = value == "1",
+                "notifications" => settings.notification_mode = phone_notifications::Mode::parse(value).unwrap_or_default(),
                 "language" => settings.language = localization::parse(value),
                 _ => {}
             }
@@ -1302,6 +1312,7 @@ impl Settings {
             ("show_hidden", (self.show_hidden as u8).to_string()),
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
+            ("notifications",self.notification_mode.value().into()),
         ].into_iter().map(|(key, value)| (key.into(), value)).collect();
         if let Some(language) = self.language { fields.insert("language".into(), localization::CODES[language].into()); }
         fields
@@ -1362,8 +1373,22 @@ fn jack_inserted() -> Option<bool> {
 }
 
 #[derive(Clone, Copy)]
-enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox }
+enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications }
 fn icon(s: &mut Screen, x: i32, y: i32, size: i32, kind: Icon, color: u32) {
+    // New service icons are vector shapes, not indexes beyond the fixed atlas.
+    if matches!(kind,Icon::Alice|Icon::Notifications) {
+        let line=(size/16).max(1);
+        if matches!(kind,Icon::Alice) {
+            s.rounded(x+size/8,y+size/4,size*3/4,size/2,line*2,color);
+            s.rect(x+size/8+line,y+size/4+line,size*3/4-line*2,size/2-line*2,s.surface(0x17202e));
+            for step in 0..size*3/8 {s.rect(x+size/8+step,y+size/4+step/2,line,line,color);s.rect(x+size*7/8-step-line,y+size/4+step/2,line,line,color);}
+        } else {
+            s.rounded(x+size/4,y+size/5,size/2,size*3/5,size/5,color);
+            s.rect(x+size/5,y+size*7/10,size*3/5,line*2,color);
+            s.rounded(x+size*2/5,y+size*4/5,size/5,size/8,size/16,color);
+        }
+        return;
+    }
     // The lower atlas rows contain original 80px antialiased icon masks.
     let sx = kind as usize * 84 + 2;
     let sy = 802;
@@ -1397,6 +1422,7 @@ fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: I
         Icon::Storage => 0xe07832, Icon::Volume => 0x326bdc,
         Icon::Headphones => 0x9c4ddc, Icon::Brightness => 0xd68b23,
         Icon::Joystick => 0x0ba77e, Icon::Clock => 0x216ac4, Icon::Theme => 0x887bd9,
+        Icon::Alice => 0x60bdd2, Icon::Notifications => 0xe1b565,
     };
     let lift = (focus*4.) as i32;
     let (x,y,w,h) = (x-lift,y-lift,w+lift*2,h+lift*2);
@@ -1628,7 +1654,13 @@ mod power_button_tests {
     }
 }
 
+#[derive(Default)]
+struct NotificationControl {
+    runner:Option<u32>,revision:Option<u64>,captured:bool,
+    pending:Option<(u32,u64,bool,Instant)>,
+}
 struct AppControl {
+    notification:NotificationControl,
     channel: UnixStream,
     sequence: u32,
     incoming: Vec<u8>,
@@ -1649,7 +1681,15 @@ impl AppControl {
             b"L\n" => self.record_progress(),
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
-            _ => if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
+            _ => if let Some(value)=response.strip_prefix(b"N").and_then(|v|v.strip_suffix(b"\n")) {
+                self.notification.runner=std::str::from_utf8(value).ok().and_then(|v|v.parse::<u32>().ok()).filter(|pid|*pid>1);
+            } else if let Some(value)=response.strip_prefix(b"A").and_then(|v|v.strip_suffix(b"\n")) {
+                if let Some(sequence)=std::str::from_utf8(value).ok().and_then(|v|u32::from_str_radix(v,16).ok()) {
+                    if let Some((pending,revision,captured,_))=self.notification.pending {
+                        if sequence==pending {self.notification.revision=Some(revision);self.notification.captured=captured;self.notification.pending=None;}
+                    }
+                }
+            } else if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
                 if let Some(pid)=std::str::from_utf8(value).ok().and_then(|v| v.parse::<u32>().ok()).filter(|pid| *pid>1) {
                     self.app_pid=Some(pid);
                 }
@@ -1681,6 +1721,40 @@ impl AppControl {
         result
     }
 
+    fn notification(&mut self,screen:&mut Screen,alerts:&mut phone_notifications::Overlay)->io::Result<()> {
+        let Some(runner)=self.notification.runner else{return Ok(());};
+        if self.suspended||screen.gpu.is_some()||screen.retiring.is_some(){return Ok(());}
+        let revision=alerts.revision();
+        if self.notification.revision==Some(revision){return Ok(());}
+        if self.notification.pending.is_some_and(|(_,_,_,at)|at.elapsed()<Duration::from_millis(400)){return Ok(());}
+        let path=format!("/run/j36/notifications-{runner}");
+        let nofollow=if cfg!(any(target_arch="arm",target_arch="aarch64")){0x8000}else{0x20000};
+        let file=OpenOptions::new().write(true).custom_flags(nofollow|0x800).open(path)?;
+        let info=file.metadata()?;
+        if !info.is_file()||info.uid()!=0||info.mode()&0o077!=0 {return Err(io::ErrorKind::PermissionDenied.into());}
+        if unsafe {flock(file.as_raw_fd(),2|4)}!=0{return Ok(());}
+        let result:io::Result<()>=(||{
+            let rect=alerts.bounds(screen.width as i32,screen.height as i32);
+            alerts.draw(screen);
+            let(x,y,w,h)=rect.map(|r|(r.x as u32,r.y as u32,r.w as u32,r.h as u32)).unwrap_or((0,0,0,0));
+            self.sequence=self.sequence.wrapping_add(1);
+            let bytes=w.checked_mul(h).and_then(|v|v.checked_mul(4)).filter(|v|*v<=16*1024*1024).ok_or(io::ErrorKind::InvalidData)?;
+            let header=[0x31414c44u32,1,self.sequence,screen.width as u32,screen.height as u32,x,y,w,h,bytes];
+            let mut data=Vec::with_capacity(40+bytes as usize);
+            for word in header{data.extend_from_slice(&word.to_le_bytes());}
+            for row in y..y+h {
+                let start=row as usize*screen.stride+x as usize*4;
+                data.extend_from_slice(&screen.pixels[start..start+w as usize*4]);
+            }
+            file.write_all_at(&data,0)?;file.set_len(data.len() as u64)?;
+            self.notification.pending=Some((self.sequence,revision,rect.is_some(),Instant::now()));
+            Ok(())
+        })();
+        unsafe {flock(file.as_raw_fd(),8);}
+        result?;
+        self.channel.write_all(format!("A{:08x}\n",self.sequence).as_bytes())
+    }
+
     fn request(&mut self, pause: bool) -> io::Result<()> {
         self.sequence = self.sequence.wrapping_add(1);
         let command = format!("{}{:08x}\n", if pause { 'P' } else { 'R' }, self.sequence);
@@ -1706,6 +1780,12 @@ impl AppControl {
     }
 }
 
+impl Drop for AppControl {
+    fn drop(&mut self) {
+        if let Some(pid)=self.notification.runner {let _=fs::remove_file(format!("/run/j36/notifications-{pid}"));}
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn application_control_matches_acknowledgement_sequence() {
@@ -1720,7 +1800,7 @@ fn application_control_matches_acknowledgement_sequence() {
         assert_eq!(&command, b"R00000002\n");
         peer.write_all(&command).unwrap();
     });
-    let mut control = AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false };
+    let mut control = AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false };
     control.request(true).unwrap();
     control.request(false).unwrap();
     assert!(!control.ready, "a pause ACK is not a rendered frame");
@@ -2475,6 +2555,8 @@ fn main() -> io::Result<()> {
     let pending = preferences::read(Path::new(layout::SETTINGS_PENDING)).unwrap_or_default();
     fields.extend(pending.clone());
     let mut settings = Settings::from_fields(&fields);
+    let mut alerts=phone_notifications::Overlay::new(settings.notification_mode);
+    let alert_client=phone_notifications::Client::new();
     let (save_tx, save_rx) = mpsc::channel();
     let mut save = SettingsSave {
         changes: preferences::Changes { previous: settings.fields(), pending },
@@ -2572,9 +2654,9 @@ fn main() -> io::Result<()> {
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;home_scene::COUNT];
     let mut home_angles = [0.0f32;home_scene::COUNT];
-    let home_meshes = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox].map(home_scene::Model::new);
+    let home_meshes = shared_dashboard::HOME_ICONS.map(home_scene::Model::new);
     let mut carousel_position = 0.0;
-    let mut settings_focus = [0.0f32;14];
+    let mut settings_focus = [0.0f32;shared_dashboard::SETTINGS_COUNT];
     game_install::start();
     let animation_start = Instant::now();
     let mut page_started = Instant::now();
@@ -2629,6 +2711,7 @@ fn main() -> io::Result<()> {
     let mut storage_idle_since = None;
     let mut last_storage_refresh = Instant::now();
     loop {
+        alert_client.poll(&mut alerts,Instant::now());
         let frame = Instant::now();
         input_discovery.poll(&mut devices, frame);
         if exit_pending.is_none() {
@@ -3070,7 +3153,7 @@ fn main() -> io::Result<()> {
                         let (channel, peer) = UnixStream::pair()?;
                         channel.set_write_timeout(Some(Duration::from_millis(150)))?;
                         command.stdin(Stdio::from(OwnedFd::from(peer)));
-                        Ok(AppControl { channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false })
+                        Ok(AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false })
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
@@ -3299,7 +3382,8 @@ fn main() -> io::Result<()> {
         }
         if next.is_none_or(|(kind,_)| *kind != Sd) { sd_prompt = None; }
         if usb_token.is_some() || next.is_none() || other_modal {
-            if let Some(saved) = dialog_backdrop.take() { screen.pixels = saved; screen.present()?; }
+            if let Some(saved) = dialog_backdrop.take() { screen.pixels = saved; if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?; }
         }
         if allow_dialog && usb_prompt.is_none() && native_volume_snapshot.is_none() {
             if let Some(token) = usb_token.filter(|t| t.as_str() != usb_ack).cloned() {
@@ -3317,7 +3401,9 @@ fn main() -> io::Result<()> {
         }
         if let Some(prompt)=usb_prompt.as_mut().filter(|_|!other_modal && exit_pending.is_none()) {
             let mut dismiss=false;
+            let alert_keys=alerts.visible();
             for key in keys(&mut devices) {
+                if alert_keys {alerts.key(key,Instant::now());continue;}
                 match key {
                     103|105=>prompt.selected=(prompt.selected+2)%3,
                     106|108=>prompt.selected=(prompt.selected+1)%3,
@@ -3340,9 +3426,10 @@ fn main() -> io::Result<()> {
                 prompt.restore(&mut screen,&child,&mut app_control,paused.is_none());
             } else {
                 prompt.draw(&mut screen);
+                if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
             }
-            thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if allow_dialog && media_allowed {
@@ -3358,7 +3445,9 @@ fn main() -> io::Result<()> {
             }
             if let Some((_,update_offer)) = next.filter(|(kind,_)| *kind == Update) {
                 let signed=update_offer.split_once(' ').filter(|(id,_)| id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit()));
+                let alert_keys=alerts.visible();
                 for key in keys(&mut devices) {
+                    if alert_keys {alerts.key(key,Instant::now());continue;}
                     match key {
                         1|0x131=>update_seen=update_offer.clone(),
                         28|0x130 if signed.is_some() && Path::new(layout::PREFS_READY).is_file()=>{
@@ -3377,7 +3466,8 @@ fn main() -> io::Result<()> {
                 if &update_seen == update_offer {
                     dialogs.0.retain(|(kind,_)| *kind != Update);
                     screen.pixels = dialog_backdrop.take().unwrap();
-                    screen.present()?;
+                    if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
                     continue;
                 }
                 let x=(screen.width as i32-420)/2;
@@ -3386,13 +3476,16 @@ fn main() -> io::Result<()> {
                 screen.text(x+16,y+15,"PENDRIVE UPDATE",2,0xffffff);
                 screen.text(x+16,y+55,signed.map_or("INVALID UPDATE SIGNATURE",|(_,v)|v),2,0xffffff);
                 screen.text(x+16,y+95,if signed.is_none() {"B DISMISS"} else {"A RESTART AND INSTALL   B CANCEL"},1,0xffffff);
+                if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
                 thread::sleep(Duration::from_millis(32));
                 continue;
             }
             if let Some((id, confirm)) = &mut sd_prompt {
                 let mut dismissed = false;
+                let alert_keys=alerts.visible();
                 for key in keys(&mut devices) {
+                    if alert_keys {alerts.key(key,Instant::now());continue;}
                     match key {
                         1 | 0x131 => dismissed = true,
                         28 | 0x130 if !*confirm => *confirm = true,
@@ -3429,20 +3522,35 @@ fn main() -> io::Result<()> {
                     dialogs.0.retain(|(kind,_)| *kind != Sd);
                     screen.pixels = dialog_backdrop.take().unwrap();
                 }
+                if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
-                thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+                thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
                 continue;
+            }
+        }
+        if child.is_some()&&paused.is_none()&&!power_menu&&!standby {
+            if let Some(control)=&mut app_control {
+                let _=control.poll();
+                if let Err(error)=control.notification(&mut screen,&mut alerts) {
+                    if error.kind()!=io::ErrorKind::NotFound {eprintln!("Diamond notification presentation unavailable: {error}");}
+                }
             }
         }
         let gip = pad_controls && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
         if gip { gip_view.discover(frame,&devices); }
         let app_owns_keyboard = (child.is_some() || launch_pending.is_some()) && paused.is_none()
-            && !power_menu && pairing.is_none() && !standby;
+            && !power_menu && pairing.is_none() && !standby
+            && !(alerts.visible() && (child.is_none() || app_control.as_ref().is_some_and(|control|control.notification.runner.is_some())));
         let pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard);
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
+        let alert_keys=!power_menu&&alerts.visible()&&(child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.runner.is_some()));
         for key in pressed {
+            if alert_keys&&!matches!(key,114|115) {
+                if child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.captured) {alerts.key(key,Instant::now());}
+                continue;
+            }
             if key == KEY_MANAGE_APP && browser_keyboard.take().is_some() {
                 if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); }
             }
@@ -3734,9 +3842,9 @@ fn main() -> io::Result<()> {
                 let mut changed = false;
                 match key {
                     103 => setting_row = if setting_row < 2 { setting_row } else { setting_row - 2 },
-                    108 => setting_row = (setting_row+2).min(13),
+                    108 => setting_row = (setting_row+2).min(shared_dashboard::SETTINGS_COUNT-1),
                     105 => setting_row &= !1,
-                    106 => { if (0..14).contains(&setting_row) { setting_row |= 1; } },
+                    106 => setting_row = (setting_row|1).min(shared_dashboard::SETTINGS_COUNT-1),
                     1|0x131|0x13c|88 => {
                         settings_open = false;
                         if settings_dirty {
@@ -3773,6 +3881,7 @@ fn main() -> io::Result<()> {
                             10 => { settings.warm_boot = !settings.warm_boot; changed = true; },
                             12 => { power_menu = true; power_row = 0; },
                             13 => restore_menu = Some(RestoreMenu::new()),
+                            14 => { alerts.toggle_mode();settings.notification_mode=alerts.mode();changed=true; },
                             _ => {}
                         }
                     }
@@ -3835,6 +3944,7 @@ fn main() -> io::Result<()> {
                             }
                         }
                         3 => browsing = Some(FileBrowser::new(false)),
+                        6 => alerts.open_inbox(),
                         _ => { settings_open = true; setting_row = 0; },
                     },
                     0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),
@@ -3910,6 +4020,7 @@ fn main() -> io::Result<()> {
             } else if child.is_none() && screen.gpu_released() {
                 screen.rect(0,0,screen.width as i32,screen.height as i32,screen.surface(0x10192c));
                 notifications.draw(&mut screen, true);
+                if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
             }
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
@@ -3918,11 +4029,12 @@ fn main() -> io::Result<()> {
         if child.is_some() || (launch_pending.is_some() && paused.is_some()) {
             if power_menu { let _ = power_overlay(&mut screen,power_row,true); }
             else if let Some(menu) = &paused {
-                if let Err(error) = menu.draw(&mut screen, &status) { eprintln!("MixOS: application pause overlay: {error}"); }
+                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("MixOS: application pause overlay: {error}"); }
                 if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
             } else if let Some(snapshot) = &native_volume_snapshot {
                 screen.pixels.copy_from_slice(snapshot);
                 volume_overlay(&mut screen,&settings,false)?;
+                if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
             }
             thread::sleep(Duration::from_millis(40));
@@ -3930,8 +4042,9 @@ fn main() -> io::Result<()> {
         }
         if let Some(prompt)=pairing.as_ref().filter(|_| !power_menu && !standby) {
             prompt.draw(&mut screen);
-            screen.present()?;
-            thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if language_picker { screen.retire_gpu(); }
@@ -3968,8 +4081,9 @@ fn main() -> io::Result<()> {
                 button_hints(&mut screen,24,h-45,w-48,&[("MENU","SETTINGS")]);
             }
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if !wifi.active() { shared_dashboard::title(&mut screen,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" }); }
@@ -3977,8 +4091,9 @@ fn main() -> io::Result<()> {
             draw_language_picker(&mut screen,language_selected);
             notifications.draw(&mut screen, true);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if setup_required {
@@ -3990,8 +4105,9 @@ fn main() -> io::Result<()> {
             if !wifi.active() && mode_pending.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if device_info_open {
@@ -4002,16 +4118,18 @@ fn main() -> io::Result<()> {
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if settings_open && wifi.active() {
             wifi.draw(&mut screen);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if settings_open {
@@ -4031,12 +4149,15 @@ fn main() -> io::Result<()> {
                 (Icon::Theme,"THEME",if settings.light {"LIGHT"} else {"DARK"}.into()),
                 (Icon::Settings,"POWER",String::new()),
                 (Icon::Settings,"RESTORE",String::new()),
+                (Icon::Notifications,"NOTIFICATIONS",alerts.mode().title().into()),
             ];
-            shared_dashboard::settings(&mut screen,&rows,&settings_focus,slide);
+            let start=shared_dashboard::settings_start(setting_row,screen.height as i32);
+            shared_dashboard::settings_page(&mut screen,&rows,&settings_focus,start,slide);
             if let Some(menu)=&restore_menu {
                 menu.draw(&mut screen);
+                if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
-                thread::sleep(Duration::from_millis(32).saturating_sub(frame.elapsed()));
+                thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
                 continue;
             }
             if calibration {
@@ -4049,8 +4170,9 @@ fn main() -> io::Result<()> {
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if let Some(browser) = &browsing {
@@ -4060,8 +4182,9 @@ fn main() -> io::Result<()> {
             }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if let Some(selected) = recent_selection {
@@ -4077,8 +4200,9 @@ fn main() -> io::Result<()> {
             button_hints(&mut screen,40,h-47,w-80,&[("A","RESUME"),("X","CLOSE"),("B","BACK")]);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if home {
@@ -4101,15 +4225,17 @@ fn main() -> io::Result<()> {
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-            screen.present()?;
-            thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+            if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         games.draw(&mut screen,pc_mode,local_ready,usb_status,false);
         if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
-        screen.present()?;
-        thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed()));
+        if !power_menu {alerts.draw(&mut screen);}
+                screen.present()?;
+        thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
     }
 }

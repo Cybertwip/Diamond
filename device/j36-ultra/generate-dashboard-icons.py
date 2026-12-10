@@ -93,7 +93,15 @@ def update_atlas(atlas):
         atlas.paste(artwork(index),(x,Y+2))
 
 if __name__ == "__main__":
-    path = Path(__file__).resolve().parent / "assets/ui/font.a8"
-    atlas = Image.frombytes("L",(1024,1024),path.read_bytes())
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, default=Path(__file__).resolve().parent / "assets/ui/font.a8")
+    parser.add_argument("--output", type=Path, required=True, help="separate atlas output; committed assets use generate-localized-font.py --update-source")
+    args = parser.parse_args()
+    committed = Path(__file__).resolve().parent / "assets/ui/font.a8"
+    if args.output.resolve() == committed.resolve():
+        parser.error("refresh the committed font and provenance together with generate-localized-font.py --update-source")
+    atlas = Image.frombytes("L",(1024,1024),args.input.read_bytes())
     update_atlas(atlas)
-    path.write_bytes(atlas.tobytes())
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_bytes(atlas.tobytes())

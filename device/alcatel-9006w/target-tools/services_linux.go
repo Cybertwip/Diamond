@@ -311,7 +311,9 @@ func (m *serviceManager) startWifi() {
 	if err != nil {
 		return
 	}
-	if err := m.ready(wpa, func() bool { return isSocket("/run/wpa_supplicant/" + iface) }, 15*time.Second); err != nil {
+	if err := m.ready(wpa, func() bool {
+		return isSocket("/run/wpa_supplicant/"+iface) && m.busNameOwned("fi.w1.wpa_supplicant1")
+	}, 15*time.Second); err != nil {
 		m.state("wifi", err.Error())
 		return
 	}

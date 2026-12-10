@@ -137,8 +137,8 @@ The signed TCL/Qualcomm Firehose binary in
 `device/alcatel-9006w/firehose/prog_firehose.mbn` is an unmodified public collection
 artifact. That collection supplies no license grant for the binary. Its original
 firmware terms apply; it is outside both the MixOS dual grant and qdl's BSD license.
-The adjacent README, validation report and evidence JSON record its pinned source,
-original filename, cryptographic identity, and limits of the compatibility checks.
+The adjacent `evidence.json` and `SHA256SUMS` record its pinned source, original
+filename, cryptographic identity, and limits of the compatibility checks.
 
 `device/j36-ultra/mvii-board/` holds verbatim MediaTek/MVII board headers and driver
 sources, redistributed unmodified so the device tree generator can be seen to parse
@@ -150,8 +150,17 @@ in `MVII/LICENSE.md`. Original file hashes are in its provenance record.
 
 The local original J36 LK backup in `MVII/lk/stock/lk.bin` and its padded
 build artifact retain the original firmware terms. The backup is excluded
-from Git and is outside the MixOS source license. See
-`MVII/lk/stock/README.md` for its provenance and checksum.
+from Git and is outside the MixOS source license. Its original local source is
+`Hardware/Virtua/Standalone/lk.bin`: 248,268 bytes, including the 512-byte MTK
+header, SHA-256 `91bb0d3512ac150ddf7a816a34117f215b9444a8983135d76025ce80f93a4e06`.
+No source license or redistribution grant has been established for that binary.
+
+The original MediaTek connectivity firmware under
+`device/j36-ultra/firmware/mediatek/mt6592/` was obtained from the device's stock
+`/system/etc/firmware/`. These binary inputs retain MediaTek's original terms
+and are outside this repository's source license. Their packaged identities
+are recorded in `ARCHIVE_MANIFEST.json`; source-code changes do not relicense
+the firmware.
 
 ---
 

@@ -1,0 +1,35 @@
+{
+  "schema": "diamond.device-model.v1",
+  "id": "j36-ultra-mt6592",
+  "board": "j36-ultra",
+  "soc": "mediatek,mt6592",
+  "boot": {
+    "format": "android-legacy-mtk-component-headers",
+    "architecture": "arm",
+    "page_size": 2048,
+    "component_header_bytes": 512,
+    "partition_bytes": 9437184,
+    "kernel_address": 2147516416,
+    "ramdisk_address": 2214592512,
+    "second_address": 2163212288,
+    "tags_address": 2147483904,
+    "board_name": "j36-ultra"
+  },
+  "storage": {
+    "sector_size": 512,
+    "boot_partition": {
+      "name": "BOOTIMG",
+      "start_sector": 64000,
+      "num_sectors": 18432
+    },
+    "validation": "Existing live MediaTek device identity and PMT checks remain authoritative; this partial model is not a replacement partition table."
+  },
+  "provenance": {
+    "boot_fields": "Established create_boot_image.py stock-LK-compatible header contract.",
+    "boot_partition": "Established device/common/release_package.py J36_BOOT contract, checked by the existing MediaTek host flasher."
+  },
+  "policy": {
+    "unit_data": "No serials, firmware payloads, partition UUIDs, RF or other per-unit calibration.",
+    "scope": "Reviewed J36 boot model only; no new firmware capture or flash path is introduced."
+  }
+}

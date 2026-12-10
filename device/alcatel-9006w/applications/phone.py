@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 import tkinter as tk
+import uuid
 from touchui import Window, BG, PANEL, FG, MUTED, ACCENT
 
 
@@ -8,17 +9,33 @@ class Phone(Window):
     def __init__(self):
         super().__init__("Phone")
         self.phone = {}
+        self.pending_sms = None
+        self.saved_messages = None
         row = self.frame()
         row.pack(fill="x")
         self.state_label = self.label(row, "Phone", font=("DejaVu Sans", 20, "bold"), anchor="w")
         self.state_label.pack(side="left", fill="x", expand=True)
         for name in ("Dial", "Messages", "SIM"):
             self.button(row, name, lambda n=name: self.show(n)).pack(side="left", padx=3)
+        self.button(row, "Contacts", self.contacts).pack(side="left", padx=3)
         self.page = self.frame()
         self.page.pack(fill="both", expand=True, pady=8)
         self.page_name = ""
         self.show("Dial")
         self.status_callback = self.update_status
+
+    def contacts(self):
+        from contact_ui import ContactsPanel
+        if self.active_contacts is None:
+            ContactsPanel(self, on_message=self.contact_message,
+                          on_call=lambda value: self.request("phone.dial", {"number": value}))
+
+    def contact_message(self, value):
+        if self.page_name != "Messages":
+            self.show("Messages")
+        self.recipient.delete(0, "end")
+        self.recipient.insert(0, value)
+        self.message.set("SIM contact selected. Compose your message and press Send explicitly.")
 
     def show(self, name):
         self.hide_keyboard()
@@ -109,13 +126,34 @@ class Phone(Window):
         self.message.set(f"{item.get('timestamp','')} · Select and replace the text to reply.")
 
     def send_message(self):
-        args = {"number":self.recipient.get(), "text":self.body_text.get("1.0","end-1c")}
+        if getattr(self, "pending_sms", None):
+            self.message.set("The previous SMS is still completing; your draft is preserved.")
+            return
+        args = {"number":self.recipient.get(), "text":self.body_text.get("1.0","end-1c"),
+                "request_id": uuid.uuid4().hex}
         editor = self.body_text
-        def sent(result):
-            if self.page_name == "Messages" and self.body_text is editor and editor.winfo_exists():
-                editor.delete("1.0","end")
-            self.message.set("SMS accepted as sent by the modem.")
-        if self.request("phone.sms",args,callback=sent): self.hide_keyboard()
+        def accepted(result):
+            if result.get("accepted") is True and result.get("operation_id") == args["request_id"]:
+                self.pending_sms = {**args, "editor": editor}
+                self.message.set("Sending SMS… Your draft stays until the modem accepts it.")
+        if self.request("messages.send",args,callback=accepted): self.hide_keyboard()
+
+    def sms_outcome(self, result):
+        pending = self.pending_sms
+        if not pending or result.get("id") != pending["request_id"] or result.get("state") not in ("succeeded", "failed", "unknown"):
+            return
+        if (result["state"] == "succeeded" and self.page_name == "Messages"
+                and self.body_text is pending["editor"] and self.body_text.winfo_exists()
+                and self.body_text.get("1.0", "end-1c") == pending["text"]
+                and self.recipient.get() == pending["number"]):
+            self.body_text.delete("1.0", "end")
+        self.pending_sms = None
+        self.message.set(result.get("message", "SMS status updated."))
+
+    def update_inbox(self, result):
+        self.saved_messages = list(reversed(result.get("messages", [])))
+        self.phone["messages"] = self.saved_messages
+        self.render_phone()
 
     def sim_page(self):
         self.sim_status = self.label(self.page, "", anchor="w", justify="left", wraplength=850)
@@ -136,7 +174,14 @@ class Phone(Window):
 
     def update_status(self, state):
         self.phone = state.get("phone", {})
+        if self.saved_messages is not None:
+            self.phone["messages"] = self.saved_messages
         self.render_phone()
+        if self.pending_sms:
+            self.request("notifications.operation", {"request_id": self.pending_sms["request_id"]},
+                         callback=self.sms_outcome, quiet=True)
+        elif self.page_name == "Messages":
+            self.request("inbox.list", {"limit": 32}, callback=self.update_inbox, quiet=True)
 
     def render_phone(self):
         p = self.phone
@@ -150,7 +195,7 @@ class Phone(Window):
                 note += " Host call audio has not been configured; call control alone does not establish two-way audio."
         if self.page_name == "Dial":
             calls = [c for c in p.get("calls",[]) if c["state"] != "terminated"]
-            rows = [f"{c['number']} · {c['state']}" for c in calls]
+            rows = [f"{c.get('display_name') or c['number']} · {c['state']}" for c in calls]
             if tuple(rows) != self.call_list.get(0,"end"):
                 self.call_list.delete(0,"end")
                 for row in rows: self.call_list.insert("end",row)
@@ -162,7 +207,7 @@ class Phone(Window):
                 self.messages = messages
                 self.message_list.delete(0,"end")
                 for item in messages:
-                    self.message_list.insert("end",item["number"]+" · "+item["text"].replace("\n"," ")[:65])
+                    self.message_list.insert("end",(item.get("display_name") or item["number"])+" · "+item["text"].replace("\n"," ")[:65])
         else:
             self.sim_status.configure(text=note+f"\nSIM lock code: {p.get('unlock_required','unknown')}\nNetwork state: {p.get('state','unavailable')}")
 

@@ -1,0 +1,49 @@
+{
+  "scope": "Normal successful J36 firmware artwork and unchanged explicit boot prompts/error pixels",
+  "hardware_tested": false,
+  "command": [
+    "python3",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "device/common/splash/tests",
+    "-p",
+    "test_assets.py",
+    "-v"
+  ],
+  "exit_code": 0,
+  "source_sha256": {
+    "device/j36-ultra/rust/src/boot_splash.rs": "8018d055463d624b5879945116eb1d05a60c178383a96f21911cb434a1b672b9",
+    "MVII/lk/src/firmware.rs": "1358835bc310cf209be71159df8c0341b68f1097b0e8a50b18dcfa645f4cedd3",
+    "device/common/splash/tests/test_assets.py": "86405a4015b58ba3a10d440e51ca642dd42898c9eba4977237975c0e95d990b6"
+  },
+  "unchanged_after_tests": true,
+  "lk_cross_build": {
+    "command": [
+      "bash",
+      "/workspace/scratch/ddec3ce2b5f6/r22-fixed/Diamond/MVII/lk/build.sh",
+      "/workspace/scratch/ddec3ce2b5f6/validation/j36-clean-splash-r22-3-2/lk"
+    ],
+    "exit_code": 0,
+    "products": {
+      "mixos-lk.img": {
+        "bytes": 247808,
+        "sha256": "85041c6699519032a648cd9a0e128147f15036d1a475db3689f77c5c333c153a"
+      },
+      "mixos-lk.elf": {
+        "bytes": 1116736,
+        "sha256": "73258b2d4e98b576fa603686da40efe40ba16acf7b58a2d34df06185f4c8b29e"
+      },
+      "mixos-lk.bin": {
+        "bytes": 246872,
+        "sha256": "50998d51cd777a6fde8e942cdcf577c3bdc9c1794ff61ad104cd62d6bd6bd9b7"
+      },
+      "mixos-lk.map": {
+        "bytes": 160351,
+        "sha256": "33e4506f91c7e97a152a1d2d27d69a67a32a1580d3f5a7170c2f3963ce108905"
+      }
+    }
+  },
+  "source_unchanged_after_cross_build": true
+}

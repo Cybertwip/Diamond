@@ -397,6 +397,12 @@ verify_release() {
 
 main() {
     read_config || return 1
+    if [ -e "$ROOT/etc/mixos/device-layout.json" ] || [ -L "$ROOT/etc/mixos/device-layout.json" ]; then
+        "$BUSYBOX" timeout 15 "$ROOT/sbin/mixos-target" layout-check || {
+            fail 'Live board/GPT does not match the portable device model.'
+            return 1
+        }
+    fi
     attempt=0
     while true; do
         select_partition

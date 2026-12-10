@@ -117,6 +117,20 @@ def parse_stock(data: bytes) -> dict:
 def build_image(stock: bytes, kernel: bytes, ramdisk: bytes, dt: bytes, partition_size: int,
                 cmdline: str | None = None, *, kernel_memory_size: int | None = None) -> tuple[bytes, dict]:
     meta = parse_stock(stock)
+    return _build_image(meta, kernel, ramdisk, dt, partition_size, cmdline,
+                        kernel_memory_size=kernel_memory_size)
+
+
+def build_image_from_model(model: dict, kernel: bytes, ramdisk: bytes, dt: bytes, partition_size: int,
+                           cmdline: str | None = None, *, kernel_memory_size: int | None = None) -> tuple[bytes, dict]:
+    """Pack a new image from typed model fields; no stock image is synthesized."""
+    from device_profile import boot_metadata
+    return _build_image(boot_metadata(model), kernel, ramdisk, dt, partition_size, cmdline,
+                        kernel_memory_size=kernel_memory_size)
+
+
+def _build_image(meta: dict, kernel: bytes, ramdisk: bytes, dt: bytes, partition_size: int,
+                 cmdline: str | None = None, *, kernel_memory_size: int | None = None) -> tuple[bytes, dict]:
     if not kernel or not ramdisk:
         raise ValueError("kernel and ramdisk must not be empty")
     if kernel[:4] == MTK_MAGIC or ramdisk[:4] == MTK_MAGIC:
@@ -124,7 +138,7 @@ def build_image(stock: bytes, kernel: bytes, ramdisk: bytes, dt: bytes, partitio
     arch = kernel_architecture(kernel)
     if arch != meta["kernel_arch"]:
         raise ValueError(f"new kernel architecture {arch} differs from stock {meta['kernel_arch']}")
-    if meta["dt_size"]:
+    if meta["dt_layout"] == "separate-qcdt":
         dt_version = validate_qcdt(dt)
         if dt_version != meta["dt_version"]:
             raise ValueError("QCDT format version differs from this stock boot image")

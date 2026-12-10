@@ -57,8 +57,8 @@ def read_bounded(path: Path, maximum: int) -> bytes:
     return data
 
 
-def select_architecture(arch: str | None, stock: Path) -> str:
-    if stock.exists():
+def select_architecture(arch: str | None, stock: Path | None) -> str:
+    if stock is not None and stock.exists():
         measured = parse_stock(read_bounded(stock, MAX_STOCK_BYTES))["kernel_arch"]
         if arch is not None and measured != arch:
             raise ValueError(f"requested {arch} differs from stock kernel architecture {measured}")
@@ -167,9 +167,9 @@ def install_exclusive(path: Path, data: bytes, mode: int) -> bool:
             temporary.unlink(missing_ok=True)
 
 
-def prepare(arch: str | None, stock: Path, source: Path | None, output: Path) -> dict:
+def prepare(arch: str | None, stock: Path | None, source: Path | None, output: Path) -> dict:
     metadata_path = output.with_name(output.name + ".provenance.json")
-    check_output_paths([output, metadata_path], [stock] + ([source] if source is not None else []))
+    check_output_paths([output, metadata_path], ([stock] if stock is not None else []) + ([source] if source is not None else []))
     selected = select_architecture(arch, stock)
     if source is None:
         if selected != "arm":
@@ -205,13 +205,26 @@ def main() -> int:
     input_dir = Path(os.environ.get("ALCATEL_INPUT_DIR", FIRMWARE)).expanduser()
     output = Path(os.environ.get("ALCATEL_BUSYBOX", input_dir / "busybox")).expanduser()
     parser.add_argument("--arch", choices=("arm", "arm64"), help="Actual kernel architecture; checked against stock boot when present")
-    parser.add_argument("--stock-boot", type=Path, default=input_dir / "stock-boot.img")
+    parser.add_argument("--stock-boot", type=Path, help="Optional legacy stock architecture check")
+    parser.add_argument("--device", type=Path, help="Portable model architecture; no firmware input needed")
     parser.add_argument("--source", type=Path, help="Existing static ARM/ARM64 BusyBox; avoids network")
     parser.add_argument("--output", type=Path, default=output)
     parser.add_argument("--check-existing", action="store_true",
                         help="Validate an explicitly selected existing runtime without downloading or changing it")
     args = parser.parse_args()
     try:
+        if args.device is not None:
+            if args.stock_boot is not None:
+                raise ValueError("choose --device or --stock-boot")
+            from device_profile import load_device
+            architecture = load_device(args.device)["boot"]["architecture"]
+            if args.arch is not None and args.arch != architecture:
+                raise ValueError("BusyBox architecture differs from device.json")
+            args.arch = architecture
+        elif args.stock_boot is None and args.arch is None:
+            # Standalone legacy invocation preserves its existing capture
+            # discovery; the normal model build passes --device explicitly.
+            args.stock_boot = input_dir / "stock-boot.img"
         if args.check_existing:
             if args.source is not None:
                 raise ValueError("--check-existing does not accept --source")

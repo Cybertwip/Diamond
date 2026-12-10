@@ -86,6 +86,8 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
     """Resolve only board-specific locations; never reuse the J36 kernel/output."""
     args.input_dir = args.input_dir.expanduser().resolve()
     args.stage = args.stage.expanduser().resolve()
+    args.device = getattr(args, "device", None)
+    args.device_model = None
     if args.kernel_build_manifest:
         if args.kernel_source or args.kernel_image or args.dt_image:
             raise ValueError("--kernel-build-manifest supplies kernel and DT; do not combine it with separate kernel/DT inputs")
@@ -103,34 +105,54 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
         raise ValueError("select one of --kernel-source/ALCATEL_KERNEL_SOURCE or --kernel-image/ALCATEL_KERNEL_IMAGE")
     if args.ramdisk and args.busybox:
         raise ValueError("select --ramdisk/ALCATEL_RAMDISK or --busybox/ALCATEL_BUSYBOX, not both")
-    if args.capture is None and (args.input_dir / "capture.json").is_file():
-        args.capture = args.input_dir / "capture.json"
-    capture = None
-    if args.capture is not None:
-        # The capture validator rechecks both GPT CRCs/hashes and the complete
-        # stock boot partition before its measured capacity is trusted.
-        from gpt import load_capture
-        args.capture = args.capture.expanduser().resolve(strict=True)
-        capture = load_capture(args.capture)
-        captured_boot = args.capture.parent / capture["boot"]["filename"]
+    if args.device is None and args.kernel_build_manifest and args.kernel_build_report.get("input_kind") == "device-model":
+        from device_profile import DEFAULT
+        args.device = DEFAULT
+    if args.device is not None and (args.capture is not None or args.stock_boot is not None):
+        raise ValueError("choose portable --device or legacy --capture/--stock-boot inputs")
+    stock, meta, capture = None, None, None
+    if args.device is not None:
+        from device_profile import load_device, boot_metadata, binding
+        args.device = args.device.expanduser().resolve(strict=True)
+        args.device_model = load_device(args.device)
+        meta = boot_metadata(args.device_model)
+        boot_part = next(p for p in args.device_model["storage"]["partitions"] if p["name"] == "boot")
+        capacity = boot_part["num_sectors"] * args.device_model["storage"]["sector_size"]
+        if args.partition_size is not None and args.partition_size != capacity:
+            raise ValueError("--partition-size differs from the reviewed model boot capacity")
+        args.partition_size = capacity
+        if args.kernel_build_manifest and any(args.kernel_build_report.get(key) != value
+                                               for key, value in binding(args.device).items()):
+            raise ValueError("compiled kernel products were prepared for a different device.json")
+    else:
+        if args.capture is None and (args.input_dir / "capture.json").is_file():
+            args.capture = args.input_dir / "capture.json"
+        capture = None
+        if args.capture is not None:
+            # The capture validator rechecks both GPT CRCs/hashes and the complete
+            # stock boot partition before its measured capacity is trusted.
+            from gpt import load_capture
+            args.capture = args.capture.expanduser().resolve(strict=True)
+            capture = load_capture(args.capture)
+            captured_boot = args.capture.parent / capture["boot"]["filename"]
+            if args.stock_boot is None:
+                args.stock_boot = captured_boot
+            if args.partition_size is not None and args.partition_size != capture["boot"]["partition_size_bytes"]:
+                raise ValueError("--partition-size differs from the verified capture's boot partition capacity")
+            args.partition_size = capture["boot"]["partition_size_bytes"]
         if args.stock_boot is None:
-            args.stock_boot = captured_boot
-        if args.partition_size is not None and args.partition_size != capture["boot"]["partition_size_bytes"]:
-            raise ValueError("--partition-size differs from the verified capture's boot partition capacity")
-        args.partition_size = capture["boot"]["partition_size_bytes"]
-    if args.stock_boot is None:
-        args.stock_boot = unique_file([args.input_dir / "stock-boot.img", args.input_dir / "boot.img"],
-                                      "stock boot image", "--stock-boot")
-    stock, meta = None, None
-    if args.stock_boot is not None:
-        stock = args.stock_boot.read_bytes()
-        meta = parse_stock(stock)
-        if capture is not None and (hashlib.sha256(stock).hexdigest() != capture["boot"]["sha256"] or
-                                    len(stock) != capture["boot"]["partition_size_bytes"]):
-            raise ValueError("selected stock boot image does not match the verified capture")
-        if (args.kernel_build_manifest and
-                args.kernel_build_report.get("stock_boot_sha256") != hashlib.sha256(stock).hexdigest()):
-            raise ValueError("source-built kernel products were prepared from a different stock boot; rebuild for this capture")
+            args.stock_boot = unique_file([args.input_dir / "stock-boot.img", args.input_dir / "boot.img"],
+                                          "stock boot image", "--stock-boot")
+        if args.stock_boot is not None:
+            stock = args.stock_boot.read_bytes()
+            meta = parse_stock(stock)
+            if capture is not None and (hashlib.sha256(stock).hexdigest() != capture["boot"]["sha256"] or
+                                        len(stock) != capture["boot"]["partition_size_bytes"]):
+                raise ValueError("selected stock boot image does not match the verified capture")
+            if (args.kernel_build_manifest and
+                    args.kernel_build_report.get("stock_boot_sha256") != hashlib.sha256(stock).hexdigest()):
+                raise ValueError("source-built kernel products were prepared from a different stock boot; rebuild for this capture")
+    if meta is not None:
         if getattr(args, "mainline_config_report", None):
             memory = args.kernel_build_report.get("kernel_memory")
             fields = ("memory_size_bytes", "physical_start", "physical_end", "ramdisk_address")
@@ -171,8 +193,8 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
     if not (args.kernel_source or args.kernel_image or args.reuse_stock_kernel):
         missing.append("A stock boot backup, a prebuilt device kernel, or the exact device kernel source.")
     if not args.kernel_only:
-        if stock is None:
-            missing.append("The exact device's stock-boot.img, needed for its load addresses and device tree layout.")
+        if meta is None:
+            missing.append("A portable --device device.json or the legacy stock boot header is required.")
         if args.ramdisk is None and args.busybox is None:
             missing.append("A static ARM/ARM64 BusyBox as INPUT_DIR/busybox (matching the stock kernel), or explicit --ramdisk PATH. Staged ramdisks are not auto-reused.")
         if args.runtime == "diamond":
@@ -186,7 +208,7 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
             missing.append("Select --runtime diamond to package --dashboard.")
         if args.partition_size is None:
             missing.append("capture.json with measured boot capacity, or --partition-size VERIFIED_BYTES.")
-        if meta and meta["dt_size"] and not args.reuse_stock_kernel and not args.dt_image:
+        if meta and meta["dt_layout"] == "separate-qcdt" and not args.reuse_stock_kernel and not args.dt_image:
             missing.append("A matching --dt-image PATH for the selected replacement kernel's separate QCDT layout.")
     if missing:
         raise ValueError("9006W build inputs are incomplete:\n  - " + "\n  - ".join(missing) +
@@ -523,7 +545,8 @@ def main() -> int:
     p.add_argument("--kernel-only", action="store_true")
     p.add_argument("--input-dir", type=Path, default=env_path("ALCATEL_INPUT_DIR") or REPO / "firmware/alcatel-9006w",
                    help="Capture/stock/BusyBox directory (default: firmware/alcatel-9006w)")
-    p.add_argument("--capture", type=Path, default=env_path("ALCATEL_CAPTURE"), help="capture-device.py report; default INPUT_DIR/capture.json")
+    p.add_argument("--capture", type=Path, default=env_path("ALCATEL_CAPTURE"), help="Strict optional legacy per-unit capture")
+    p.add_argument("--device", type=Path, help="Portable model facts; no stock boot or GPT dump is needed")
     p.add_argument("--arch", choices=("arm", "arm64"), help="Defaults to inspected stock kernel or the unambiguous selected source defconfig")
     p.add_argument("--kernel-target", choices=("Image", "Image-dtb", "zImage", "zImage-dtb"), help="Exact vendor kernel image target")
     p.add_argument("--defconfig", help="Exact source defconfig; discovers lineage_9006w_defconfig or cyanogenmod_9006W_defconfig")
@@ -571,7 +594,7 @@ def main() -> int:
                                     args.kernel_source, args.kernel_build_manifest, getattr(args, "source_config", None),
                                     args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
                                     args.application_supervisor, args.firmware_profile, args.storage_profile, HERE, HERE / "runtime/init",
-                                    HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture,
+                                    HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture, args.device,
                                     args.capture.parent if args.capture else None) if path is not None]
         package_outputs = [] if args.kernel_only else [args.output, metadata_path]
         if not args.kernel_only and args.busybox:
@@ -647,6 +670,8 @@ def main() -> int:
                 runtime_command += ["--dashboard", str(args.dashboard)]
             if args.apps_config:
                 runtime_command += ["--apps-config", str(args.apps_config)]
+            if args.device is not None:
+                runtime_command += ["--device", str(args.device)]
             if args.bootlog_config:
                 runtime_command += ["--bootlog-config", str(args.bootlog_config)]
             for option, value in (("--application-supervisor", args.application_supervisor),
@@ -664,20 +689,37 @@ def main() -> int:
                 stock_meta["cmdline"] if command_line is None else command_line,
                 automatic=args.cmdline is None,
                 compiled_logger=bootlog_binding["compiled_logger"])
-        image, meta = build_image(stock, kernel.read_bytes(), args.ramdisk.read_bytes(),
-                                 args.dt_image.read_bytes() if args.dt_image else b"", args.partition_size, command_line,
-                                 kernel_memory_size=getattr(args, "kernel_memory_size", None))
+        display_handoff_command_line = None
+        if getattr(args, "mainline_config_report", None):
+            from mainline.display_handoff import validate_display_handoff_cmdline
+            display_handoff_command_line = validate_display_handoff_cmdline(
+                stock_meta["cmdline"] if command_line is None else command_line)
+        if args.device_model is not None:
+            from boot_image import build_image_from_model
+            image_builder, image_input = build_image_from_model, args.device_model
+        else:
+            image_builder, image_input = build_image, stock
+        image, meta = image_builder(image_input, kernel.read_bytes(), args.ramdisk.read_bytes(),
+                                   args.dt_image.read_bytes() if args.dt_image else b"", args.partition_size, command_line,
+                                   kernel_memory_size=getattr(args, "kernel_memory_size", None))
         bootlog_report = bootlog_image_report(bootlog_binding, len(image), bootlog_id)
         if bootlog_report is not None:
             meta["emmc_bootlog"] = bootlog_report
+        if display_handoff_command_line is not None:
+            meta["display_handoff_command_line"] = display_handoff_command_line
         meta["inputs"] = {"kernel": str(kernel), "ramdisk": str(args.ramdisk), "dt_image": str(args.dt_image),
-                          "stock_boot": str(args.stock_boot), "stock_boot_sha256": hashlib.sha256(stock).hexdigest(),
+                          "stock_boot": str(args.stock_boot) if args.stock_boot else None,
+                          "stock_boot_sha256": hashlib.sha256(stock).hexdigest() if stock is not None else args.device_model["provenance"]["stock_boot_sha256"],
                           "kernel_origin": origin,
                           "kernel_build_manifest_sha256": hashlib.sha256(args.kernel_build_manifest.read_bytes()).hexdigest()
                               if args.kernel_build_manifest else None,
                           "kernel_memory": args.kernel_build_report.get("kernel_memory") if args.kernel_build_manifest else None,
                           "capture": str(args.capture) if capture else None,
-                          "partition_capacity_source": "validated-gpt-capture" if capture else "explicit-partition-size"}
+                          "partition_capacity_source": "model-layout-with-live-validation" if args.device_model is not None else "validated-gpt-capture" if capture else "explicit-partition-size"}
+        if args.device_model is not None:
+            from device_profile import binding
+            meta["inputs"].update(binding(args.device), device_profile=str(args.device), stock_boot_source="provenance-only; no stock firmware input")
+            meta["persistent_boot_tail"] = {"enabled": False, "reason": "portable-model-without-unit-binding"}
         meta["drivers"] = {"report": str(stage / "driver-config-report.json"),
                            "configuration_available": driver_report["configuration_available"],
                            "configuration_source": driver_report["configuration_source"],

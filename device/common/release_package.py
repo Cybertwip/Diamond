@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -62,13 +63,30 @@ def image_record(directory, name, geometry):
 
 
 def alcatel_details(args, staged):
-    capture = json_file(args.capture)
+    board_input = Path(getattr(args, "board_input", None) or getattr(args, "device", None) or args.capture)
+    captured = json_file(board_input)
+    portable = captured.get("schema") == "diamond.device-model.v1"
+    if portable:
+        location = Path(__file__).resolve().parents[1] / "alcatel-9006w/device_profile.py"
+        spec = importlib.util.spec_from_file_location("diamond_release_device_profile", location)
+        profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(profile)
+        model = profile.load_device(board_input)
+        capture = {**model["storage"], "device": model["firmware"], "partitions": [
+            {key: part[key] for key in ("name", "start_sector", "num_sectors")} for part in model["storage"]["partitions"]]}
+        expected_binding = profile.binding(board_input)
+    else:
+        capture = captured
+        expected_binding = {"capture_sha256": sha256(board_input), "disk_guid": capture.get("disk_guid")}
     apps = json_file(staged / "apps-build.json")
     require(apps.get("schema") == "diamond.alcatel9006w.apps.v1" and apps.get("board") == args.target
             and apps.get("architecture") == args.architecture and apps.get("kernel_arch") == args.kernel_arch,
             "Alcatel apps report differs from the requested board architecture")
-    require(apps.get("capture_sha256") == sha256(args.capture) and apps.get("disk_guid") == capture.get("disk_guid"),
-            "Alcatel apps image is not bound to this validated device capture")
+    require(all(apps.get(key) == value for key, value in expected_binding.items()),
+            "Alcatel apps image is not bound to this validated device input")
+    if portable:
+        require(not any(key in apps for key in ("disk_guid", "capture_sha256")),
+                "portable apps report must not carry a per-unit binding")
     partitions = {}
     for label in ("boot", "system"):
         matches = [p for p in capture["partitions"] if p["name"] == label]
@@ -88,7 +106,8 @@ def alcatel_details(args, staged):
         found = [p for p in capture["partitions"] if p["name"] == "splash"]
         require(found == [{"name": "splash", "start_sector": 4915200, "num_sectors": 16384}],
                 "capture differs from the inspected 9006W splash layout")
-        require(splash.get("capture_sha256") == sha256(args.capture)
+        splash_binding = expected_binding if portable else {"capture_sha256": sha256(board_input)}
+        require(all(splash.get(key) == value for key, value in splash_binding.items())
                 and splash.get("partition") == found[0]
                 and splash.get("hardware_display_tested") is False,
                 "splash is not bound to this captured board")
@@ -134,6 +153,16 @@ def alcatel_details(args, staged):
     loader["read_mode"] = read_mode
     expected_loader = capture.get("device", {}).get("programmer_sha256")
     require(expected_loader == loader["sha256"], "Alcatel programmer differs from the validated capture programmer")
+    if portable:
+        layout = dict(profile.runtime_layout(model), validation="model-gpt-crc",
+                      device_profile_sha256=expected_binding["device_profile_sha256"])
+        gpt = model["storage"]["gpt"]
+        array_sectors = (gpt["entry_count"] * gpt["entry_size"] + 511) // 512
+        layout["gpt_primary"] = {"start_sector": 0, "num_sectors": gpt["primary_entries_lba"] + array_sectors}
+        layout["gpt_backup"] = {"start_sector": gpt["backup_entries_lba"],
+                                "num_sectors": layout["disk_sectors"] - gpt["backup_entries_lba"]}
+        require("emmc_bootlog" not in boot, "portable model must not enable an unbound persistent boot-tail writer")
+        return images, loader, layout
     layout = {"disk_guid": capture["disk_guid"], "disk_sectors": capture["disk_sectors"]}
     require(type(layout["disk_sectors"]) is int and 0 < layout["disk_sectors"] < 2**64,
             "Alcatel captured disk sector count is invalid")

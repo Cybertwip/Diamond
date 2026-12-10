@@ -81,7 +81,7 @@ int main(int argc, char **argv)
     fprintf(stderr,"MixOS renderer: %s\n",renderer);
     GLuint program = glCreateProgram();
     glAttachShader(program,shader(GL_VERTEX_SHADER,"attribute vec4 pos; attribute vec3 color; attribute vec2 uv; attribute float opacity; varying vec3 rgb; varying vec2 tex; varying float alpha; void main(){gl_Position=pos;rgb=color;tex=uv;alpha=opacity;}"));
-    glAttachShader(program,shader(GL_FRAGMENT_SHADER,"precision mediump float; uniform sampler2D glyphs; varying vec3 rgb; varying vec2 tex; varying float alpha; void main(){float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}"));
+    glAttachShader(program,shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}"));
     glBindAttribLocation(program,0,"pos");
     glBindAttribLocation(program,1,"color");
     glBindAttribLocation(program,2,"uv");
@@ -133,7 +133,26 @@ int main(int argc, char **argv)
     glBindTexture(GL_TEXTURE_2D,font_texture);
     size_t row = (size_t)w * 4;
     uint8_t *rgba = malloc(row*h), *scanout = calloc(fix.line_length,h);
-    if (!rgba || !scanout || putchar(3) == EOF || fflush(stdout) != 0) return 1;
+    if (!rgba || !scanout || putchar(5) == EOF || fflush(stdout) != 0) return 1;
+    /* Version 5 adds one bounded color texture after the font handshake.
+     * Old dashboard/worker pairs reject the version before sending pixels. */
+    enum { ARTWORK_SIDE = 128, ARTWORK_BYTES = ARTWORK_SIDE * ARTWORK_SIDE * 4 };
+    uint8_t *artwork = malloc(ARTWORK_BYTES);
+    if (!artwork || fread(artwork, 1, ARTWORK_BYTES, stdin) != ARTWORK_BYTES) return 1;
+    GLuint artwork_texture;
+    glGenTextures(1,&artwork_texture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D,artwork_texture);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_SIDE,ARTWORK_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,artwork);
+    free(artwork);
+    glUniform1i(glGetUniformLocation(program,"artwork"),1);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D,font_texture);
+    if (glGetError()!=GL_NO_ERROR || !ack()) return 1;
     uint32_t n;
     float *vertices = NULL;
     size_t capacity = 0;

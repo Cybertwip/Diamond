@@ -57,6 +57,17 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def alcatel_model_module():
+    spec = importlib.util.spec_from_file_location("diamond_device_profile", REPO / "device/alcatel-9006w/device_profile.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def alcatel_input_options(args):
+    return ["--device", args.device] if getattr(args, "device", None) else ["--capture", args.capture]
+
+
 def selected_environment(board, name, default=None):
     """Shared settings win; legacy board settings keep their previous meaning."""
     prefix = "ALCATEL" if board == "alcatel-pixi7" else "J36"
@@ -141,6 +152,7 @@ def parse_args(argv=None):
     parser.add_argument("--update-kernel", action="store_true")
     parser.add_argument("--input-dir", type=Path)
     parser.add_argument("--capture", type=Path)
+    parser.add_argument("--device", type=Path, help="Portable Alcatel model; defaults to the bundled device.json")
     parser.add_argument("--busybox", type=Path)
     parser.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"),
                         default=os.environ.get("ALCATEL_PANEL", "preferred"),
@@ -219,7 +231,14 @@ def parse_args(argv=None):
     if args.output_name in (".", "..", "SHA256SUMS", "kernel-source.json"):
         parser.error("boot output filename conflicts with package metadata")
     args.input_dir = (args.input_dir or Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w"))).expanduser().resolve()
-    args.capture = (args.capture or args.input_dir / "capture.json").expanduser().resolve()
+    if args.capture is not None and args.device is not None:
+        parser.error("choose --device or the legacy per-unit --capture")
+    if args.capture is not None:
+        args.capture = args.capture.expanduser().resolve()
+        args.board_input = args.capture
+    else:
+        args.device = (args.device or REPO / "device/alcatel-9006w/device.json").expanduser().resolve()
+        args.board_input = args.device
     args.busybox_explicit = args.busybox is not None or bool(os.environ.get("ALCATEL_BUSYBOX"))
     args.busybox = (args.busybox or Path(os.environ.get("ALCATEL_BUSYBOX") or args.input_dir / "busybox")).expanduser().absolute()
     args.cache = Path(os.environ.get("DIAMOND_KERNEL_CACHE", args.work_root / "kernel-cache")).expanduser().resolve()
@@ -228,7 +247,7 @@ def parse_args(argv=None):
         if args.host is None:
             parser.error("build on Linux or macOS with Multipass")
     for destination in (args.stage, args.package_dir, args.reports_dir):
-        for protected in (REPO / "device", REPO / "MVII", REPO / "apps", REPO / "tools", args.input_dir, args.capture.parent):
+        for protected in (REPO / "device", REPO / "MVII", REPO / "apps", REPO / "tools", args.input_dir, args.board_input.parent):
             protected = protected.resolve()
             if destination == protected or destination in protected.parents or protected in destination.parents:
                 parser.error(f"build destination overlaps source or captured inputs: {destination}")
@@ -332,8 +351,15 @@ def validate_source_receipt(args, report):
 
 
 def validate_alcatel_package(args, directory, source_report):
-    """Bind compiled products to the selected source and this tablet's capture."""
-    capture = json.loads(args.capture.read_text())
+    """Bind compiled products to the selected source and checked board input."""
+    expected_binding = {}
+    if getattr(args, "device", None):
+        model = alcatel_model_module().load_device(args.device)
+        stock_sha256 = model["provenance"]["stock_boot_sha256"]
+        expected_binding = alcatel_model_module().binding(args.device)
+    else:
+        capture = json.loads(args.capture.read_text())
+        stock_sha256 = capture["boot"]["sha256"]
     manifest_path = directory / "kernel-build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     if (manifest.get("schema") != "diamond.alcatel9006w.kernel-build.v1"
@@ -342,14 +368,16 @@ def validate_alcatel_package(args, directory, source_report):
     source = manifest.get("source", {})
     if source.get("commit") != source_report["commit"] or source.get("url") != source_report["url"]:
         raise ValueError("Alcatel compiled source differs from the shared pipeline selection")
-    if manifest.get("stock_boot_sha256") != capture["boot"]["sha256"]:
-        raise ValueError("Alcatel kernel products do not match the validated stock capture")
+    if (manifest.get("stock_boot_sha256") != stock_sha256 or
+            any(manifest.get(key) != value for key, value in expected_binding.items())):
+        raise ValueError("Alcatel kernel products do not match the validated board input")
     if args.kernel_only:
         return
     image = directory / args.output_name
     metadata = json.loads(image.with_suffix(image.suffix + ".json").read_text())
     inputs = metadata.get("inputs", {})
-    if (inputs.get("stock_boot_sha256") != capture["boot"]["sha256"]
+    if (inputs.get("stock_boot_sha256") != stock_sha256
+            or any(inputs.get(key) != value for key, value in expected_binding.items())
             or inputs.get("kernel_build_manifest_sha256") != sha256(manifest_path)):
         raise ValueError("Alcatel boot metadata is not bound to its capture and compiled kernel products")
     if inputs.get("kernel_origin") != "source-built" or metadata.get("runtime", {}).get("kind") != "diamond":
@@ -489,7 +517,7 @@ def prepare_j36_feed(args):
 
 
 def prepare_j36_host(args):
-    run([sys.executable, REPO / "device/j36-ultra/generate-localized-font.py"], cwd=REPO)
+    run([sys.executable, REPO / "device/j36-ultra/generate-localized-font.py", "--check"], cwd=REPO)
     environment = dict(os.environ, LK_HEADLESS="0", LK_DISPLAY_TEST="0",
                        LK_STOCK_RECOVERY="0", LK_PANEL="jd9365", CARGO_BUILD_JOBS=str(args.jobs))
     run(["bash", REPO / "MVII/lk/build.sh", args.stage / "release-lk"], env=environment, cwd=REPO)
@@ -550,7 +578,7 @@ def linux_build(args, destination, loader_id=None):
         command = [sys.executable, REPO / "device/alcatel-9006w/build-diamond.py", "--host", "linux",
                    "--architecture", str(args.architecture),
                    "--kernel-source", report["source_directory"], "--input-dir", args.input_dir,
-                   "--capture", args.capture, "--busybox", args.busybox,
+                   *alcatel_input_options(args), "--busybox", args.busybox,
                    "--stage", args.stage / "runtime", "--output", destination / args.output_name,
                    "--jobs", args.jobs, "--go", args.go, "--panel", args.panel]
         if args.kernel_only:
@@ -565,18 +593,22 @@ def linux_build(args, destination, loader_id=None):
 
 
 def capture_files(args, include_busybox=True):
-    spec = importlib.util.spec_from_file_location("diamond_capture_gpt", REPO / "device/alcatel-9006w/gpt.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    capture = module.load_capture(args.capture)
-    files = {"capture.json": args.capture}
-    for record in (capture["boot"], *capture["gpt"].values()):
-        if isinstance(record, dict) and "filename" in record:
-            name = record["filename"]
-            if Path(name).name != name:
-                raise ValueError("capture filenames must be flat for VM transfer")
-            files[name] = args.capture.parent / name
+    if getattr(args, "device", None):
+        alcatel_model_module().load_device(args.device)
+        files = {"device.json": args.device}
+    else:
+        spec = importlib.util.spec_from_file_location("diamond_capture_gpt", REPO / "device/alcatel-9006w/gpt.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        capture = module.load_capture(args.capture)
+        files = {"capture.json": args.capture}
+        for record in (capture["boot"], *capture["gpt"].values()):
+            if isinstance(record, dict) and "filename" in record:
+                name = record["filename"]
+                if Path(name).name != name:
+                    raise ValueError("capture filenames must be flat for VM transfer")
+                files[name] = args.capture.parent / name
     if not args.kernel_only and include_busybox:
         if not args.busybox.is_file():
             raise ValueError("matching BusyBox is missing after runtime preparation; rerun make alcatel-pixi7")
@@ -587,12 +619,14 @@ def capture_files(args, include_busybox=True):
 def prepare_alcatel_runtime(args):
     if args.kernel_only:
         return
-    # load_capture has already validated this filename and the stock image's
-    # complete hash. Select its actual file, including a custom capture path.
-    capture = json.loads(args.capture.read_text())
-    stock = args.capture.parent / capture["boot"]["filename"]
     command = [sys.executable, REPO / "device/alcatel-9006w/prepare-busybox.py",
-               "--arch", args.kernel_arch, "--stock-boot", stock, "--output", args.busybox]
+               "--arch", args.kernel_arch, "--output", args.busybox]
+    if getattr(args, "device", None):
+        command += ["--device", args.device]
+    else:
+        # capture_files validated the actual stock image and complete hash.
+        capture = json.loads(args.capture.read_text())
+        command += ["--stock-boot", args.capture.parent / capture["boot"]["filename"]]
     if args.busybox_explicit:
         # An explicit local runtime is validated without replacing it or its
         # provenance. Default preparation uses the pinned, idempotent download.
@@ -661,7 +695,8 @@ def vm_worker_command(args, remote, loader_id=None):
     if args.kernel_only:
         command.append("--kernel-only")
     if args.target == "alcatel-pixi7":
-        command += ["--input-dir", remote + "/inputs", "--capture", remote + "/inputs/capture.json",
+        board_input = ["--device", remote + "/inputs/device.json"] if getattr(args, "device", None) else ["--capture", remote + "/inputs/capture.json"]
+        command += ["--input-dir", remote + "/inputs", *board_input,
                     "--busybox", remote + "/inputs/busybox", "--output", remote + "/export/" + args.output_name,
                     "--go", args.go, "--panel", args.panel]
         for name in ("cross_compile", "cargo", "rustc"):

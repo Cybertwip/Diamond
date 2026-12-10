@@ -22,6 +22,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -91,7 +92,8 @@ def archive_keyring():
 
 def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
     """Resolve a full ARMhf closure with no reliance on host installed packages."""
-    for name in ("lists/partial", "archives/partial", "log"):
+    work = Path(work).resolve()
+    for name in ("lists/partial", "archives/partial", "cache", "log"):
         (work / name).mkdir(parents=True, exist_ok=True)
     keyring, _ = archive_keyring()
     sources = work / "sources.list"
@@ -106,6 +108,9 @@ def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
     options = ["-o", "APT::Architecture=armhf", "-o", "APT::Architectures=armhf",
                "-o", f"Dir::Etc::sourcelist={sources}", "-o", "Dir::Etc::sourceparts=-",
                "-o", f"Dir::State::lists={work / 'lists'}", "-o", f"Dir::State::status={work / 'status'}",
+               "-o", f"Dir::Cache={work / 'cache'}",
+               "-o", f"Dir::Cache::pkgcache={work / 'cache/pkgcache.bin'}",
+               "-o", f"Dir::Cache::srcpkgcache={work / 'cache/srcpkgcache.bin'}",
                "-o", f"Dir::Cache::archives={work / 'archives'}", "-o", f"Dir::Log={work / 'log'}",
                "-o", "Debug::NoLocking=true", "-o", "Acquire::Languages=none",
                "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false"]
@@ -242,6 +247,34 @@ def prepare_certificate_bundle(root: Path):
     previous.write_text(json.dumps(aliases, indent=2) + "\n")
 
 
+def configure_supervised_system_bus(root: Path):
+    """Match Debian's policy configuration to our explicit service manager.
+
+    The image is nosuid and contains no setuid programs. Retaining Debian's
+    helper-based activation advertised a launch mechanism that could never
+    work. PolicyKit, supplicant and ModemManager are supervised separately;
+    their packaged name-ownership/authorization policies remain unchanged.
+    """
+    path = root / "usr/share/dbus-1/system.conf"
+    if not path.is_file() or path.is_symlink():
+        raise RuntimeError("Packaged D-Bus system policy is missing")
+    config = ET.fromstring(path.read_text())
+    if config.tag != "busconfig" or [node.text for node in config.findall("user")] != ["messagebus"]:
+        raise RuntimeError("Unexpected packaged system bus identity")
+    if [node.text for node in config.findall("auth")] != ["EXTERNAL"]:
+        raise RuntimeError("Unexpected packaged system bus authentication")
+    if [node.text for node in config.findall("listen")] != ["unix:path=/run/dbus/system_bus_socket"]:
+        raise RuntimeError("Unexpected packaged system bus listener")
+    for node in list(config):
+        if node.tag in ("standard_system_servicedirs", "servicehelper"):
+            config.remove(node)
+    if config.findall("servicedir") or config.findall("standard_session_servicedirs"):
+        raise RuntimeError("Unexpected system-service activation directory")
+    path.write_text('<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"\n'
+                    ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+                    + ET.tostring(config, encoding="unicode") + "\n")
+
+
 def prepare_runtime(root: Path, records):
     normalize_links(root, remove_dangling=True)
     # Copyright notices remain available even when optional documentation goes.
@@ -324,6 +357,7 @@ def prepare_runtime(root: Path, records):
         shell.symlink_to("dash")
     for path in applications.glob("*.conf"):
         shutil.copyfile(path, root / "etc/dbus-1/system.d" / path.name)
+    configure_supervised_system_bus(root)
     (root / "opt/mixos/debian-packages.json").write_text(json.dumps(records, indent=2) + "\n")
     normalize_links(root, remove_dangling=True)
 
@@ -506,7 +540,8 @@ def validate_runtime(root: Path):
     normalize_links(root)
     for name in REQUIRED_ELF:
         require_arm_elf(root / name)
-    for name in ("phone.py", "network.py", "services.py", "device_api.py", "touchui.py", "audio.py", "dhcp-hook.sh"):
+    for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "audio.py", "dhcp-hook.sh",
+                 "sim_contacts.py", "sim_uim.py", "sim_records.py", "contact_transfer.py", "contact_ui.py"):
         if not (root / "opt/mixos/libexec" / name).is_file():
             raise RuntimeError(f"Native application/service source missing: {name}")
     if not (root / "etc/dbus-1/system.d/org.diamond.Services1.conf").is_file():
@@ -585,8 +620,9 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
-              "applications": ["Firefox ESR", "openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi"],
+              "applications": ["Firefox ESR", "openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)"],
               "native_apps_uid": 1000, "external_apps_uid": 65534,
+              "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),
               "project_sources": {p.relative_to(HERE).as_posix(): sha256(p) for p in
                                   sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c", HERE / "runtime/gpu-render.c",

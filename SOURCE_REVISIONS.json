@@ -73,10 +73,10 @@
       }
     }
   },
-  "qdl_scope": "native Go core single-programmer Sahara/Firehose block-storage port; see PORTING.md",
+  "qdl_scope": "Native Go core single-programmer Sahara/Firehose block-storage transport; current use and compatibility checks are in README.md.",
   "hardware_validation": false,
-  "alcatel_status": "r22.2 common dashboard, raw-basis touch calibration, landscape transforms, BusyBox firmware startup, private app device permissions, preserved-panel handoff, captured Kionix support and captured-cell PM8916 charging policy. Current physical validation pending; SMP/GPU, in-call voice audio and battery percentage remain unresolved.",
-  "imported_device_tree_files": 236,
+  "alcatel_status": "Shared native Wi-Fi and battery presentation, landscape touch/controller navigation, Phone reachable while modem offline, Alice/SIM contacts and background notifications. Model-based builds default to device.json. Physical radio/audio, calibrated capacity, secondary CPUs and sustained frame rate remain unverified or unresolved.",
+  "imported_device_tree_files": 233,
   "user_reported_usb_enumeration": {
     "host": "macOS",
     "vendor_id": "05c6",
@@ -93,7 +93,7 @@
     "result": "Sahara accepted programmer (END_OF_IMAGE success); Firehose configure ACK TargetName8916/eMMC; actual GPT and full stock boot capture subsequently validated",
     "fixed_source_hardware_retest": "OEM EDL transfers and stock BusyBox USB shell confirmed. r20 mainline Diamond display, configfs USB shell, Goodix registration, apps activation and saved logging confirmed by the user. r21 expanded runtime is compiled/assembled; physical test pending."
   },
-  "revision": "diamond-shared-pipeline-r22.3.1",
+  "revision": "diamond-shared-pipeline-r22.3.2",
   "historical_follow_up_validation": {
     "go_top_level_tests_passed": 111,
     "go_packages": {
@@ -172,18 +172,20 @@
     "mac_vm_executed": false
   },
   "delivery": {
-    "archive": "Diamond_Dual_Board_r22_2_Source.zip",
+    "archive": "Diamond_Dual_Board_r22_3_2_Source.zip",
     "cumulative": true,
     "earlier_archives_required": false,
-    "numbered_guide": "QUICK_START_R22.md",
+    "numbered_guide": "README.md",
     "kernel_source_snapshot_included": false,
     "prebuilt_replacement_kernel_included": false,
     "private_captures_included": false,
     "private_signing_keys_included": false,
-    "flash_guide": "FLASHING.md",
-    "alcatel_update_guide": "QUICK_START_R21.md",
-    "current_diagnostic_guide": "ALCATEL_EMMC_LOGS.md",
-    "current_runtime_guide": "ALCATEL_RUNTIME_R21.md"
+    "flash_guide": "README.md",
+    "alcatel_update_guide": "README.md",
+    "current_diagnostic_guide": "README.md",
+    "current_runtime_guide": "README.md",
+    "unused_stock_images_included": false,
+    "required_transport_and_wifi_binary_inputs_retained": true
   },
   "r9_validation": {
     "build_host": "Linux x86_64",
@@ -1574,7 +1576,7 @@
     "details": "VALIDATION.md",
     "evidence": "device/alcatel-9006w/mainline/bootlog-numbering-evidence.json"
   },
-  "hardware_validation_scope": "Current r21 hardware untested. User r20 transcript confirms mainline Diamond rendering, USB shell, Goodix registration, verified apps mount and persistent logs; SCM EDL and secondary CPUs remain unavailable.",
+  "hardware_validation_scope": "Current r22.3.2 has focused software/ABI validation and no attached hardware validation. The user reports the earlier white bar is gone; no source/build ID was supplied for that observation.",
   "r19_validation": {
     "scope": "r19 Alcatel MDP5 ARM32 DMA-domain handoff; bounded userspace startup snapshots; uploaded r18 hardware log analysis",
     "normal_revision": "r19",
@@ -2000,17 +2002,32 @@
     "voice_audio_configured": false,
     "battery_percentage_implemented": false
   },
-  "current_validation": "VALIDATION_R22_3_1.json",
-  "baseline_validation": "VALIDATION_R22_2.json",
+  "current_validation": "VALIDATION_R22_3_2.json",
+  "baseline_validation": "VALIDATION_R22_3_1.json",
   "follow_up_scope": [
-    "J36 repeated patch-stack recognition",
-    "Alcatel A306 ARM DMA handoff and cleanup",
-    "GPU devfreq",
-    "KXTJ2-1009 ID and dashboard recognition",
-    "Consolidated normal-use and remaining-work guide"
+    "Quiet volume failures with application-preserving volume overlays",
+    "Further Alcatel ALSA/audio and two-way call-audio implementation",
+    "Universal Phone/Alice capability views on devices without a physical modem",
+    "Bottom-edge upward gesture for the MENU/pause overlay",
+    "Additional Alcatel graphics/visibility iteration with hardware evidence"
   ],
-  "release_state": "early-source-before-combined-kernel-build",
+  "release_state": "current-source-checkpoint-before-full-build-and-next-user-confirmation",
   "maintained_guide": "README.md",
   "r22_3_1_full_kernel_build_complete_at_delivery": false,
-  "r22_3_1_hardware_tested": false
+  "r22_3_1_hardware_tested": false,
+  "device_model_database": {
+    "alcatel": "device/alcatel-9006w/device.json",
+    "j36": "device/j36-ultra/device.json",
+    "normal_alcatel_build_requires_personal_capture": false,
+    "legacy_capture_explicit": true,
+    "unit_identifiers_or_calibration_in_models": false,
+    "portable_boot_tail_writer_enabled": false,
+    "evidence": "device/common/build-input-model-evidence.json"
+  },
+  "r22_3_2_validation": {
+    "record": "VALIDATION_R22_3_2.json",
+    "full_firmware_build_completed": false,
+    "hardware_tested": false,
+    "source_delivery_before_next_queued_scope": true
+  }
 }

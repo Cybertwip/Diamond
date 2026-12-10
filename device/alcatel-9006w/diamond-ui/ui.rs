@@ -13,7 +13,10 @@ mod frame_clock;
 mod boot_animation;
 mod native_splash;
 mod radio_status;
+mod physical_gamepad;
+mod native_wifi;
 
+use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
 use fbdev::{Framebuffer, Rotation};
 use input::{Event, Touch};
@@ -33,13 +36,13 @@ const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language }
+enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language, Wifi }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind { Storage, Media, Games }
 
 struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
-    preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool,
+    preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool, preview_controller:bool, preview_notification:Option<String>,
     calibrate_touch:bool,
     boot_splash:bool,
 }
@@ -48,7 +51,7 @@ fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidIn
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600,
-        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,calibrate_touch:false,boot_splash:false };
+        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,boot_splash:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
@@ -60,8 +63,9 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|settings|device|edl|power|calibration|touch|language] [--preview-select 0..5]\n\
-                          [--preview-theme dark|light] [--preview-phone on|off]\n\n\
+                          [--preview-page home|settings|device|edl|power|calibration|touch|language|wifi] [--preview-select 0..6]\n\
+                          [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
+                          [--preview-notification call|sms|reply|alice]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
                 and keeps the existing USB console independent. Preview renders the same\n\
                 Diamond artwork without opening devices, reading sysfs, or running services.");
@@ -71,7 +75,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         if option=="--boot-splash" {value.boot_splash=true;at+=1;continue;}
         at += 1;
         let argument = args.get(at).ok_or_else(|| invalid("missing option value"))?;
-        if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"|"--preview-theme"|"--preview-phone"){preview_arguments=true;}
+        if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"|"--preview-theme"|"--preview-phone"|"--preview-controller"|"--preview-notification"){preview_arguments=true;}
         match option {
             "--render-preview" => value.preview = Some(PathBuf::from(argument)),
             "--width" => value.width = argument.parse().map_err(|_| invalid("invalid preview width"))?,
@@ -81,11 +85,13 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             }),
             "--preview-select" => value.preview_select = argument.parse().map_err(|_| invalid("invalid preview selection"))?,
             "--preview-theme" => value.preview_light=match argument.as_str(){"dark"=>false,"light"=>true,_=>return Err(invalid("preview theme must be dark or light"))},
+            "--preview-notification" => value.preview_notification=Some(argument.clone()),
+            "--preview-controller"=>value.preview_controller=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview controller must be on or off"))},
             "--preview-phone" => value.preview_phone=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview phone capability must be on or off"))},
             "--preview-page" => value.preview_page = match argument.as_str() {
                 "home" => Page::Home, "settings" => Page::Settings,
                 "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
-                "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,
+                "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,
                 _ => return Err(invalid("unknown preview page")),
             },
             _ => return Err(invalid("unknown dashboard option; use --help")),
@@ -175,10 +181,8 @@ impl Battery {
         if self.present==Some(false) {return "NO BAT".into();}
         let charging=if self.charging{"+"}else{""};
         if let Some(value)=self.capacity {return format!("{charging}{value}%");}
-        // A PM8916 voltage/status monitor is a detected battery even when it
-        // does not provide a state-of-charge gauge. Show the actual reading;
-        // voltage alone is not a percentage estimate.
-        if let Some(value)=self.voltage {return format!("{charging}{:.2}V",value as f32/1_000_000.);}
+        // Keep the same battery symbol as J36. Voltage remains in Device Info;
+        // without a calibrated gauge it cannot establish a charge percentage.
         if self.present==Some(true) {format!("{charging}BAT")}else{"BAT ?".into()}
     }
 }
@@ -257,7 +261,7 @@ impl Status {
 }
 
 struct Background {width:usize,height:usize,stride:usize,light:bool,pixels:Vec<u8>}
-struct Assets { models: [home_scene::Model; 6],background:RefCell<Option<Background>> }
+struct Assets { models: [home_scene::Model; TILE_COUNT],background:RefCell<Option<Background>> }
 impl Assets {
     fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new),background:RefCell::new(None) } }
     fn paint_background(&self,screen:&mut Screen) {
@@ -276,9 +280,9 @@ impl Assets {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device,
+enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi,
     Brightness(i32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,Language,ChooseLanguage(usize),Info(&'static str) }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str) }
 
 struct Hit { rect: Rect, action: Action }
 struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32,files_scroll:usize }
@@ -294,6 +298,9 @@ fn back_rect()->Rect {Rect{x:24,y:40,w:84,h:32}}
 
 struct App {
     page: Page,
+    alerts:phone_notifications::Overlay,
+    wifi:native_wifi::Panel,
+    controller_available:bool,physical:physical_gamepad::Broker,
     selected: usize,
     carousel: f32,
     angles: [f32; TILE_COUNT],
@@ -337,7 +344,7 @@ struct App {
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { page: Page::Home, selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { page: Page::Home, alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             notice: String::new(), notice_until: Instant::now(), gesture: None, hits: Vec::new(),
@@ -375,7 +382,7 @@ impl App {
         match self.selected {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.launch("browser",None,width,height),3=>self.open_files(FileKind::Storage),
-            4=>self.page=Page::Settings,5=>self.launch("xbox",None,width,height),
+            4=>self.page=Page::Settings,5=>self.launch("xbox",None,width,height),6=>self.launch("alice",None,width,height),
             _=>{},
         }
     }
@@ -385,7 +392,7 @@ impl App {
     fn refresh_files(&mut self) {
         self.files.clear();
         let root=Path::new(FILE_ROOT);
-        if !self.file_directory.starts_with(root) {self.notice("File location outside Device storage");return;}
+        if !self.file_directory.starts_with(root)||mixos_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
             Ok(entries) => {
@@ -393,7 +400,7 @@ impl App {
                     let Ok(kind) = entry.file_type() else { continue; };
                     if !kind.is_file()&&!kind.is_dir() {continue;}
                     let Ok(canonical)=entry.path().canonicalize() else {continue;};
-                    if !canonical.starts_with(&canonical_root) {continue;}
+                    if !canonical.starts_with(&canonical_root)||mixos_j36::library::private_path(&canonical)||mixos_j36::library::private_path(&entry.path()) {continue;}
                     let path=entry.path();
                     let label = entry.file_name().to_string_lossy().chars()
                         .filter(|c| !c.is_control()).take(128).collect::<String>();
@@ -407,6 +414,7 @@ impl App {
     }
     fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
         if self.session.is_some() {self.notice("Close the current application first");return;}
+        let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
         self.keyboard.visible=false;self.gamepad=Gamepad::new();self.gamepad.visible=matches!(id,"xbox"|"games");
@@ -422,6 +430,7 @@ impl App {
         }
     }
     fn release_input(&mut self,width:i32,height:i32) {
+        let commands=self.physical.commands(false);self.send(commands);
         let commands=self.pointer.touch(Touch::Cancel,Instant::now());self.send(commands);
         self.gamepad.visible=false;let commands=self.gamepad.update(&[],width,height);self.send(commands);
         self.gesture=None;self.keyboard.visible=false;
@@ -474,6 +483,13 @@ impl App {
     }
     fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
         self.animate();
+        if self.page==Page::Wifi {
+            match event{
+                Event::Touch(touch)=>return self.wifi.touch(touch,width,height).then_some(Action::Back),
+                Event::Key(key) if !matches!(key,114|115|116)=>return self.wifi.key(key).then_some(Action::Back),
+                _=>{},
+            }
+        }
         if self.page==Page::Calibration {
             match event {
                 Event::CalibrationTouch(touch)=>{
@@ -492,25 +508,28 @@ impl App {
                 Event::Key(114|1|158)=>return Some(Action::CancelCalibration),
                 Event::Key(115)=>{if let Some(guide)=&mut self.calibration_guide{guide.restart();}return None;},
                 Event::Power(_)=>{},
-                Event::Touch(_)|Event::Key(_)=>return None,
+                Event::Touch(_)|Event::Key(_)|Event::Controller(_)=>return None,
             }
         }
         match event {
-            Event::CalibrationTouch(_)=>None,
+            Event::CalibrationTouch(_)|Event::Controller(_)=>None,
             Event::Power(down)=>{self.power_down=if down{Some(Instant::now())}else{None};None},
             Event::Key(code) => match code {
                 103=>Some(Action::Navigate(if self.page==Page::Settings{-2}else if self.page==Page::Language{-3}else{-1})),
                 105=>Some(Action::Navigate(-1)),106=>Some(Action::Navigate(1)),
                 108=>Some(Action::Navigate(if self.page==Page::Settings{2}else if self.page==Page::Language{3}else{1})),
                 114=>Some(Action::Volume("down")),115=>Some(Action::Volume("up")),
-                28 => Some(Action::Open),
-                1 | 158 => Some(Action::Back),116=>Some(Action::Power),139 => Some(Action::Settings),
+                28|0x130|0x13b => Some(Action::Open),
+                1 | 158|0x131|0x13a => Some(Action::Back),116=>Some(Action::Power),139|0x13c => Some(Action::Settings),
+                0x133 if self.page==Page::Settings=>Some(Action::AdjustSetting(-1)),
+                0x136=>Some(Action::Navigate(-1)),0x137=>Some(Action::Navigate(1)),
+                0x134 if matches!(self.page,Page::Application(_))=>Some(Action::Keyboard),
                 172 => Some(Action::Home), _ => None,
             },
             Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected as f32;None},
             Event::Touch(Touch::Down(x,y)) => {
                 self.gesture=Some(Gesture{start:(x,y),max:(0,0),at:Instant::now(),
-                    band:self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,files_scroll:if self.page==Page::Device{self.info_scroll}else{self.files_scroll}});None
+                    band:self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,files_scroll:if self.page==Page::Device{self.info_scroll}else if self.page==Page::Settings{self.setting_selected}else{self.files_scroll}});None
             },
             Event::Touch(Touch::Move(x,y)) => {
                 if let Some(gesture)=&mut self.gesture {
@@ -525,6 +544,9 @@ impl App {
                     }
                     if self.page==Page::Device&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18 {
                         self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,10usize.saturating_sub(view::info_visible(height)) as i32) as usize;
+                    }
+                    if self.page==Page::Settings&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18 {
+                        self.setting_selected=(gesture.files_scroll as i32-dy/view::settings_row_height(height)*2).clamp(0,view::SETTINGS_COUNT as i32-1) as usize;
                     }
                 }
                 None
@@ -571,12 +593,14 @@ fn load_preferences(app: &mut App) {
 
 fn preferences_text(app:&App)->String {
     let mut text=format!("theme={}\nrotation={}\nauto_rotate={}\nshow_hidden={}\nlanguage={}\n",if app.light{"light"}else{"dark"},app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"},app.show_hidden,super::localization::current());
+    text.push_str(&format!("notifications={}\n",app.alerts.mode().value()));
     if app.calibrated{text.push_str(&format!("touch_calibration={}\n",app.calibration.encode()));}
     text
 }
 
 fn apply_preferences(app:&mut App,text:&str) {
     for line in text.lines() {
+        if let Some(mode)=line.strip_prefix("notifications=").and_then(phone_notifications::Mode::parse){app.alerts=phone_notifications::Overlay::new(mode);}
         if line == "theme=light" { app.light = true; }
         if line == "show_hidden=true"{app.show_hidden=true;}
         if let Some(language)=line.strip_prefix("language=").and_then(|v|v.parse::<usize>().ok()).filter(|v|*v<super::localization::NAMES.len()){super::localization::set(language);}
@@ -622,14 +646,15 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
 fn page_title(page:Page)->&'static str {
     match page {
         Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",
-        Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",
+        Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi",_=>"Application"},
+        Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice",_=>"Application"},
     }
 }
 
 fn footer(screen:&mut Screen,app:&mut App,hints:&[(&str,&str)],actions:&[Option<Action>]) {
-    let areas=view::hints(screen,24,screen.height as i32-45,screen.width as i32-48,hints);
+    let labels:Vec<_>=hints.iter().map(|&(key,label)|if !app.controller_available&&key=="PAD"{(key,if label=="SELECT"{"NEXT"}else{label})}else{(key,label)}).collect();
+    let areas=view::hints_for(screen,24,screen.height as i32-45,screen.width as i32-48,&labels,app.controller_available);
     for(area,action)in areas.into_iter().zip(actions){if let Some(action)=action {app.hit(touch_rect(area),*action);}}
 }
 
@@ -649,6 +674,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         (Icon::Theme,"THEME",if app.light{"LIGHT"}else{"DARK"}.into()),
         (Icon::Settings,"POWER",String::new()),
         (Icon::Settings,"RESTORE","USB FLASHING MODE".into()),
+        (Icon::Notifications,"NOTIFICATIONS",app.alerts.mode().title().into()),
     ]
 }
 
@@ -657,9 +683,9 @@ fn setting_action(index:usize,change:i32)->Action {
         0=>Action::Volume(if change<0{"down"}else{"up"}),1=>Action::ToggleHidden,
         2=>Action::Info("Audio output is selected by the system audio route."),
         3=>Action::Brightness(if change<0{-10}else{10}),4=>Action::TouchSettings,
-        5=>Action::Info("USB console status is shown in Device Info."),6=>Action::Launch("network"),
+        5=>Action::Info("USB console status is shown in Device Info."),6=>Action::Wifi,
         7=>Action::Info("Clock editing is unavailable on this device."),8=>Action::Device,9=>Action::Language,
-        10=>Action::Info("Warm boot is unavailable on this device."),11=>Action::Theme,12=>Action::Power,13=>Action::Edl,
+        10=>Action::Info("Warm boot is unavailable on this device."),11=>Action::Theme,12=>Action::Power,13=>Action::Edl,14=>Action::ToggleNotifications,
         _=>Action::Info("Setting unavailable"),
     }
 }
@@ -685,21 +711,20 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delt
             let areas=view::home(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
                 focus:&app.focus,phase:app.angles[5],slide:0,storage});
             for(index,rect)in areas {app.hit(touch_rect(rect),Action::Activate(index));}
-            footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[None,Some(Action::Open)]);
+            footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
         },
         Page::Settings=>{
-            let areas=view::settings(screen,&setting_rows(app),&app.setting_focus,0);
-            for(index,rect)in areas.into_iter().enumerate(){app.hit(touch_rect(rect),Action::Setting(index));}
+            let areas=view::settings_page(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0);
+            for(index,rect)in areas{app.hit(touch_rect(rect),Action::Setting(index));}
             if app.setting_selected==11 {footer(screen,app,&[("A","THEME"),("B","BACK")],&[Some(Action::Theme),Some(Action::Back)]);}
             else {footer(screen,app,&[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")],
-                &[None,Some(Action::AdjustSetting(1)),Some(Action::AdjustSetting(-1)),Some(Action::Back)]);}
+                &[Some(Action::Navigate(1)),Some(Action::AdjustSetting(1)),Some(Action::AdjustSetting(-1)),Some(Action::Back)]);}
         },
         Page::Language=>{
             super::draw_language_picker(screen,app.language_selected);
             for index in 0..super::localization::NAMES.len(){app.hit(touch_rect(view::language_rect(w,h,index)),Action::ChooseLanguage(index));}
-            // The J36 picker's existing A SELECT / B BACK text is tappable.
-            app.hit(Rect{x:24,y:h-53,w:104,h:32},Action::ChooseLanguage(app.language_selected));
-            app.hit(Rect{x:132,y:h-53,w:100,h:32},Action::Back);
+            screen.rect(0,h-60,w,60,screen.surface(0x080808));
+            footer(screen,app,&[("A","SELECT"),("B","BACK")],&[Some(Action::ChooseLanguage(app.language_selected)),Some(Action::Back)]);
         },
         Page::TouchSettings=>{
             let rows=[
@@ -737,8 +762,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delt
             ];
             app.info_scroll=app.info_scroll.min(rows.len().saturating_sub(view::info_visible(h)));
             view::device_info(screen,&rows,app.info_scroll);
-            footer(screen,app,&[("PAD","SCROLL"),("B","BACK")],&[None,Some(Action::Back)]);
+            footer(screen,app,&[("LB","UP"),("RB","DOWN"),("B","BACK")],&[Some(Action::Navigate(-1)),Some(Action::Navigate(1)),Some(Action::Back)]);
         },
+        Page::Wifi=>app.wifi.draw(screen,app.controller_available),
         Page::Edl=>{
             let y=(h-280)/2+20;let x=(w-680).max(32)/2;let cw=w-2*x;
             screen.rounded(x,y,cw,280,22,0x292929);
@@ -806,27 +832,30 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, _phase: f32, delt
         if let Some(rect)=phone {app.hit(touch_rect(rect),Action::Launch("phone"));}
         view::divider(screen);
         if let Page::Application(id)=page {
-            let areas=view::hints(screen,24,44,96,&[("B","BACK")]);
+            let pad=matches!(id,"xbox"|"games");
+            let areas=view::hints_for(screen,24,44,96,&[(if pad{"MENU"}else{"B"},"BACK")],app.controller_available);
             app.hit(touch_rect(areas[0]),Action::Back);
             screen.text_case(128,49,fit_text(page_title(page),2,(w-360).max(48)),2,0xb7c4d9);
-            let pad=matches!(id,"xbox"|"games");
-            let hints:&[(&str,&str)]=if pad {&[("Y","KEYBOARD"),("X","PAD")]}else{&[("Y","KEYBOARD")]};
-            let areas=view::hints(screen,w-224,44,200,hints);
+            let hints:&[(&str,&str)]=if pad {&[("","KEYBOARD"),("","PAD")]}else{&[("Y","KEYBOARD")]};
+            let areas=view::hints_for(screen,w-224,44,200,hints,app.controller_available);
             for(rect,action)in areas.into_iter().zip([Action::Keyboard,Action::Pad]) {app.hit(touch_rect(rect),action);}
         }else{view::title(screen,page_title(page));}
+        if page==Page::Home&&app.phone_capable{button(screen,app,Rect{x:w-132,y:40,w:108,h:32},"Phone",Action::Launch("phone"),false);}
     }
     if app.page==Page::Power {
         app.hits.clear();
-        view::power(screen,app.power_selected);
+        view::power_for(screen,app.power_selected,app.controller_available);
         let layout=view::power_layout(w,h);
         for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::Suspend]){app.hit(touch_rect(rect),action);}
         app.hit(touch_rect(layout.cancel),Action::Back);
+        app.hit(touch_rect(layout.confirm),Action::Open);
     }
     if app.busy||Instant::now()<app.notice_until {
         let text=if app.busy{"Closing applications and applying system action..."}else{app.notice.as_str()};
         screen.rounded(18,TITLE_HEIGHT+7,w-36,40,10,0x36413f);
         screen.text_case(30,TITLE_HEIGHT+22,fit_text(text,1,w-60),1,0xffffff);
     }
+    app.alerts.draw(screen);
 }
 
 fn write_ppm(file: &mut File, screen: &Screen) -> io::Result<()> {
@@ -849,11 +878,13 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         return write_ppm(&mut output,&screen);
     }
     let mut app=App::new(true,options.rotation.unwrap_or(Rotation::R90));
-    app.page=options.preview_page; app.selected=options.preview_select;app.light=options.preview_light;app.phone_capable=options.preview_phone;
+    app.page=options.preview_page; app.selected=options.preview_select;app.light=options.preview_light;app.phone_capable=options.preview_phone;app.controller_available=options.preview_controller;app.alerts.set_controller(app.controller_available);
+    if app.page==Page::Wifi{app.wifi.open();}
     app.setting_focus[app.setting_selected]=1.;
     app.carousel=app.selected as f32; app.focus[app.selected]=1.;
     app.display=format!("{}x{} preview canvas; no fbdev opened",options.width,options.height);
     if app.page==Page::Calibration{app.start_calibration(options.width,options.height);}
+    if let Some(fixture)=&options.preview_notification{app.alerts.preview(fixture).map_err(invalid)?;}
     render(&mut screen,&mut app,&Assets::new(),0.65,0.);
     write_ppm(&mut output,&screen)
 }
@@ -897,6 +928,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
     app.animate();
     let(w,h)=(width as i32,height as i32);
     match action {
+        Action::ToggleNotifications=>{app.alerts.toggle_mode();save_preferences(app)?;},
         Action::Select(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;}},
         Action::Activate(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;app.activate(width,height);}},
         Action::Open=>match app.page {
@@ -928,6 +960,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Info(text)=>app.notice(text),
         Action::Suspend=>{if app.page==Page::Power{app.notice("Suspend is unavailable: this device has no verified resume support.");}},
         Action::Back=>match app.page {
+            Page::Wifi=>{app.wifi.close();app.page=Page::Settings;},
             Page::Calibration=>app.cancel_calibration(),
             Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
             Page::Application(_)=>app.close_to(app.app_return,w,h),
@@ -940,6 +973,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Home=>app.close_to(Page::Home,w,h),
         Action::Settings=>app.close_to(Page::Settings,w,h),
         Action::Device=>app.page=Page::Device,
+        Action::Wifi=>{app.wifi.open();app.page=Page::Wifi;},
         Action::Calibrate=>{if app.session.is_none(){app.start_calibration(width,height);}else{app.notice("Close the application before touch setup.");}},
         Action::CancelCalibration=>{if app.page==Page::Calibration{app.cancel_calibration();}},
         Action::Edl=>app.page=Page::Edl,
@@ -979,6 +1013,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let Page::Files(kind)=app.page else{return Ok(());};
             let Some(entry)=app.files.get(index) else{return Ok(());};
             let path=entry.path.clone();
+            if mixos_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
             else{
                 let app_id=match kind {
@@ -1074,6 +1109,9 @@ fn run_live(options: Options) -> io::Result<()> {
     let (width,height)=framebuffer.dimensions();
     let mut screen=new_screen(framebuffer.file_clone()?,width,height);
     screen.gpu_scanout_unconfirmed=Path::new(super::GPU_SCANOUT_UNCONFIRMED).is_file();
+    let alert_client=phone_notifications::Client::new();
+    let wifi_client=native_wifi::Client::new();
+    let mut alert_input_blocked=false;
     let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
     if options.calibrate_touch||!app.calibrated{app.start_calibration(width,height);}
     else{inputs.set_calibration(app.calibration);}
@@ -1081,7 +1119,7 @@ fn run_live(options: Options) -> io::Result<()> {
         framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
     eprintln!("Diamond Alcatel UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
-    eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank, CPU fallback has a 33 ms ceiling",if app.calibrated{"calibration restored"}else{"first-use setup"});
+    eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank, CPU fallback targets 60 Hz without adding a second GPU frame delay",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let assets=Assets::new();let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || loop {
         if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
@@ -1094,6 +1132,15 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut splash_released=false;let mut ownership_block_reported=false;let mut input_enabled=false;
     loop {
         let polled=Instant::now();
+        if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
+        if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
+        if app.alerts.visible()&&!alert_input_blocked {
+            app.gesture=None;
+            let commands=app.pointer.touch(Touch::Cancel,polled);app.send(commands);
+            let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
+            let commands=app.physical.commands(false);app.send(commands);
+            alert_input_blocked=true;
+        }
         if !splash_released {
             match boot_animation::release_state() {
                 boot_animation::Release::Confirmed=>{splash_released=true;frame_clock.invalidate();},
@@ -1146,7 +1193,7 @@ fn run_live(options: Options) -> io::Result<()> {
         while let Ok(status)=status_rx.try_recv(){
             frame_clock.invalidate();
             if app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!app.busy
-                &&app.gesture.is_none()&&!app.pointer.active()&&inputs.contacts().is_empty() {
+                &&!alert_input_blocked&&app.gesture.is_none()&&!app.pointer.active()&&inputs.contacts().is_empty() {
                 if let Some(rotation)=app.orientation_stability.sample(status.landscape,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
@@ -1182,10 +1229,34 @@ fn run_live(options: Options) -> io::Result<()> {
             input_enabled=accept_actions;
         }
         let mut calibration_transition=false;
-        for event in inputs.poll(){
+        let mut events:std::collections::VecDeque<_>=inputs.poll().into();
+        let connected=inputs.controller_connected();
+        if app.controller_available!=connected{
+            app.controller_available=connected;app.alerts.set_controller(connected);frame_clock.invalidate();
+            if connected&&app.gamepad.visible{app.gamepad.visible=false;let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);}
+        }
+        while let Some(event)=events.pop_front(){
             frame_clock.invalidate();
+            if let Event::Controller(report)=event{
+                let mut keys=app.physical.report(report);
+                let game=matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
+                let commands=app.physical.commands(game&&accept_actions&&!alert_input_blocked&&!app.busy&&!keys.contains(&0x13c));app.send(commands);
+                if game&&!alert_input_blocked{keys.retain(|key|*key==0x13c);for key in &mut keys{*key=158;}}
+                for key in keys.into_iter().rev(){events.push_front(Event::Key(key));}
+                continue;
+            }
             if !accept_actions&&!matches!(event,Event::Power(_)){continue;}
             if app.busy{continue;}
+            if app.page!=Page::Calibration&&alert_input_blocked {
+                match event {
+                    Event::Touch(touch)=>{
+                        let(phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
+                        app.alerts.touch(phase,x,y,screen.width as i32,screen.height as i32,Instant::now());continue;
+                    },
+                    Event::Key(key) if !matches!(key,114|115)=>{app.alerts.key(key,Instant::now());continue;},
+                    _=>{},
+                }
+            }
             let was_calibrating=app.page==Page::Calibration;let event_rotation=app.rotation;
             if let Event::Touch(touch)=event{if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}}
             if let Some(action)=app.input(event,screen.width as i32,screen.height as i32){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
@@ -1206,12 +1277,16 @@ fn run_live(options: Options) -> io::Result<()> {
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed);
-        if accept_actions&&matches!(app.page,Page::Application(_)) {
+        if accept_actions&&!alert_input_blocked&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
             }
             let commands=app.gamepad.update(&inputs.contacts(),screen.width as i32,screen.height as i32);app.send(commands);
+        }
+        if alert_input_blocked {
+            inputs.take_contact_frames();
+            if !app.alerts.visible()&&inputs.contacts().is_empty(){alert_input_blocked=false;}
         }
         if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
         let now=Instant::now();
@@ -1412,14 +1487,14 @@ mod tests {
         fixture.write("another/type",b"Battery\n");assert!(battery_state(&fixture.0).is_err());
     }
     #[test]
-    fn present_charging_battery_without_capacity_displays_voltage_not_missing_battery() {
+    fn present_charging_battery_without_capacity_has_a_meter_and_voltage_in_details() {
         let fixture=SysfsFixture::new();
         fixture.write("pm8916-battery/type",b"Battery\n");fixture.write("pm8916-battery/present",b"1\n");
         fixture.write("pm8916-battery/status",b"Charging\n");fixture.write("pm8916-battery/voltage_now",b"3695241\n");
         let battery=battery_read(&fixture.0).unwrap();
-        assert_eq!(battery.capacity,None);assert_eq!(battery.meter(),"+3.70V");
+        assert_eq!(battery.capacity,None);assert_eq!(battery.meter(),"+BAT");assert!(battery.description.contains("3.70V"));
         fixture.write("pm8916-battery/status",b"Not charging\n");
-        assert_eq!(battery_read(&fixture.0).unwrap().meter(),"3.70V");
+        assert_eq!(battery_read(&fixture.0).unwrap().meter(),"BAT");
         fixture.write("pm8916-battery/voltage_now",b"99999999\n");
         assert_eq!(battery_read(&fixture.0).unwrap().meter(),"BAT");
         fixture.write("pm8916-battery/present",b"0\n");fixture.write("pm8916-battery/capacity",b"63\n");
@@ -1439,12 +1514,13 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,6);
+                    assert_eq!(TILE_COUNT,7);
+                    assert_eq!(view::HOME_LABELS[6],"Alice");
                     assert!(app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else {assert!(app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back must remain reachable");}
-                if matches!(page,Page::Application(_)) {assert!(app.hits.iter().any(|hit|hit.action==Action::Back&&hit.rect==back_rect()));}
+                if matches!(page,Page::Application(_)) {assert!(app.hits.iter().any(|hit|hit.action==Action::Back&&hit.rect.contains(40,56)));}
                 if page==Page::Power {
-                    assert_eq!(app.hits.len(),4);
+                    assert_eq!(app.hits.len(),5);
                     assert_eq!(app.hits[2].action,Action::Suspend);
                 }
             }
@@ -1464,25 +1540,68 @@ mod tests {
         assert_eq!(app.page,Page::Home);assert_eq!(app.status.active_calls,1);
     }
     #[test]
+    fn phone_is_visible_when_capable_even_while_the_modem_is_offline(){
+        let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
+        let mut app=App::new(true,Rotation::R90);assert!(!app.status.radio.available);
+        render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Launch("phone")&&hit.rect.y==40));
+        app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
+    }
+    #[test]
+    fn footer_controls_are_touchable_with_and_without_a_controller(){
+        let assets=Assets::new();
+        for controller in [false,true]{for(width,height)in [(640,480),(1024,600)]{
+            let mut screen=new_screen(File::open("/dev/null").unwrap(),width,height);
+            for page in [Page::Home,Page::Settings,Page::Device,Page::Language,Page::Power]{
+                let mut app=App::new(true,Rotation::R90);app.page=page;app.controller_available=controller;
+                render(&mut screen,&mut app,&assets,0.,0.);
+                let targets:Vec<_>=app.hits.iter().filter(|hit|hit.rect.y>=height as i32-60||page==Page::Power&&matches!(hit.action,Action::Back|Action::Open)).map(|hit|(hit.rect,hit.action)).collect();
+                assert!(!targets.is_empty(),"{page:?}");
+                for pair in targets.windows(2){
+                    let(a,b)=(pair[0].0,pair[1].0);
+                    assert!(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,"footer hit regions overlap: {page:?}, controller={controller}: {a:?}, {b:?}");
+                }
+                for(rect,action)in targets{
+                    let(x,y)=(rect.x+rect.w/2,rect.y+rect.h/2);
+                    app.input(Event::Touch(Touch::Down(x,y)),width as i32,height as i32);
+                    assert_eq!(app.input(Event::Touch(Touch::Up(x,y)),width as i32,height as i32),Some(action),"{page:?}, controller={controller}");
+                }
+            }
+        }}
+    }
+    #[test]
+    fn settings_scroll_keeps_the_last_row_reachable_and_below_the_title(){
+        let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
+        let mut app=App::new(true,Rotation::R90);app.page=Page::Settings;app.setting_selected=view::SETTINGS_COUNT-1;
+        render(&mut screen,&mut app,&assets,0.,0.);
+        let last=app.hits.iter().find(|hit|hit.action==Action::Setting(view::SETTINGS_COUNT-1)).unwrap();
+        assert!(last.rect.y>=TITLE_HEIGHT&&last.rect.y+last.rect.h<420);
+        app.input(Event::Touch(Touch::Down(300,180)),640,480);
+        app.input(Event::Touch(Touch::Move(300,300)),640,480);
+        assert_eq!(app.input(Event::Touch(Touch::Up(300,300)),640,480),None);
+        assert!(app.setting_selected<view::SETTINGS_COUNT-1);
+    }
+    #[test]
+    fn private_contact_cache_cannot_be_opened_from_a_stale_file_selection(){
+        let mut app=App::new(true,Rotation::R90);app.page=Page::Files(FileKind::Storage);
+        app.files.push(FileEntry{name:"private".into(),path:"/storage/Device/.Diamond-contacts".into(),directory:true});
+        let(tx,_rx)=mpsc::channel();dispatch(&mut app,Action::File(0),640,480,&tx).unwrap();
+        assert_eq!(app.file_directory,Path::new(FILE_ROOT));assert!(app.session.is_none());
+    }
+    #[test]
     fn unavailable_storage_never_claims_successful_ram_or_persistent_preferences() {
         assert_eq!(storage_description(Some("unavailable"),Some("ram")),"Application data unavailable; RAM preferences");
         assert_eq!(storage_description(Some("emmc"),Some("ram")),"Application data: eMMC; RAM preferences");
         assert_eq!(storage_description(Some("emmc"),Some("emmc")),"Application data: eMMC; eMMC preferences");
     }
-    // Independent layout oracle transcribed from the J36 renderer before the
-    // extraction. Values are fixture inputs; no hardware is opened by a preview.
+    // Independent card/home/power geometry oracle, updated for the shared
+    // scrolling viewport. The common status bar is tested separately.
     fn original_j36_layout(screen:&mut Screen,app:&App,assets:&Assets) {
         let(w,h)=(screen.width as i32,screen.height as i32);screen.light=app.light;
         screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
         screen.rounded_gradient(w-180,-90,300,240,100,0x252525,0x151515);
-        for i in 0..4 {screen.rect(24+i*5,20-i*3,3,3+i*3,0x55566f);}
-        let(clock,battery,connection)=("DATE/TIME ?","BAT ?","OFFLINE");
-        let scale=if text_width(clock,2)+text_width(connection,2)+text_width(battery,2)+96<=w{2}else{1};
-        let battery_x=w-24-text_width(battery,scale);
-        let center=(w/2-text_width(clock,scale)/2).max(56);let y=16-7*scale/2;
-        screen.text_case(48,y,fit_text(connection,scale,center-56),scale,0xa3a4c8);
-        screen.text_case(center,y,fit_text(clock,scale,battery_x-center-8),scale,0xf0efff);
-        screen.text_case(battery_x,y,battery,scale,0x71e6ba);
+        view::status_bar(screen,view::StatusBar{clock:"DATE/TIME ?",battery:"BAT ?",connected:false,signal:None,cellular:None});
         screen.rect(24,35,w-48,1,0x383838);
         let page=if app.page==Page::Power{app.power_return}else{app.page};
         screen.text(24,49,page_title(page),2,0xb7c4d9);
@@ -1496,9 +1615,10 @@ mod tests {
                 super::super::button_hints(screen,24,h-45,w-48,&[("PAD","SELECT"),("A","OPEN")]);
             },
             Page::Settings=>{
-                let width=(w-56)/2;let row_height=((h-154)/7).max(28);
-                for(i,(kind,label,value))in setting_rows(app).iter().enumerate(){
-                    menu_card(screen,24+(i%2) as i32*(width+8),82+(i/2) as i32*row_height,width,row_height-8,app.setting_focus[i],*kind,label,value);
+                let width=(w-56)/2;let row_height=((h-154)/view::SETTINGS_COUNT.div_ceil(2) as i32).max(48);
+                let visible=((h-154)/row_height).max(1) as usize;let start=(app.setting_selected/2).saturating_sub(visible-1).min(view::SETTINGS_COUNT.div_ceil(2).saturating_sub(visible))*2;
+                for(i,(kind,label,value))in setting_rows(app).iter().enumerate().skip(start).take(visible*2){
+                    menu_card(screen,24+(i%2) as i32*(width+8),82+((i-start)/2) as i32*row_height,width,row_height-8,app.setting_focus[i],*kind,label,value);
                 }
                 super::super::button_hints(screen,24,h-45,w-48,&[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")]);
             },
@@ -1529,7 +1649,7 @@ mod tests {
         for(width,height)in [(640,480),(1024,600)] {for light in [false,true] {
             for page in [Page::Home,Page::Settings,Page::Power] {for selected in 0..TILE_COUNT {
                 if page!=Page::Home&&selected!=0{continue;}
-                let mut app=App::new(true,Rotation::R90);app.page=page;app.phone_capable=false;app.light=light;
+                let mut app=App::new(true,Rotation::R90);app.page=page;app.phone_capable=false;app.light=light;app.controller_available=true;
                 app.selected=selected;app.carousel=selected as f32;app.focus[selected]=1.;app.setting_focus[0]=1.;
                 let mut actual=new_screen(File::open("/dev/null").unwrap(),width,height);
                 let mut expected=new_screen(File::open("/dev/null").unwrap(),width,height);
@@ -1546,7 +1666,7 @@ mod tests {
                 }}
             }}
         }}
-        assert_eq!(comparisons,32);
+        assert_eq!(comparisons,4*(TILE_COUNT+2));
     }
     #[test]
     fn antenna_is_immediately_before_battery_and_has_no_fabricated_strength() {
@@ -1559,7 +1679,7 @@ mod tests {
         let area=draw(&mut unknown,None);let other=draw(&mut measured,Some(67));
         assert_eq!(area,other);assert!(area.x>=0&&area.y==0&&area.h<=35);
         // The chosen full clock fits this 640px layout at scale 2.
-        assert_eq!(area.x+area.w+3,640-24-text_width("BAT ?",2));
+        assert_eq!(area.x+area.w+3,640-24-view::battery_width("BAT ?"));
         assert_ne!(unknown.pixels,measured.pixels);
         assert_eq!(battery_read(&SysfsFixture::new().0).err().unwrap().kind(),io::ErrorKind::NotFound);
     }

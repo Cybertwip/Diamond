@@ -13,6 +13,12 @@ from safe_output import check_output_paths, write_atomic
 def prepare_config(args, stage: Path, protected: list[Path]) -> dict | None:
     requested = getattr(args, "bootlog_config", None)
     built = getattr(args, "kernel_build_report", {}).get("emmc_bootlog")
+    if (getattr(args, "kernel_build_report", {}).get("input_kind") == "device-model"
+            and isinstance(built, dict) and built.get("enabled") is False and built.get("compiled") is False
+            and built.get("reason") == "portable-model-without-unit-binding"):
+        if requested is not None:
+            raise ValueError("portable model build has no per-unit boot-tail writer; use a validated --capture build")
+        return None
     if requested is None and built is None:
         return None
     if args.capture is None:

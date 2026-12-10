@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 set -euo pipefail
 work=$1 sysroot=$2 output=$3
+source "$(dirname "$0")/../common/apt-cache.sh"
+diamond_apt_cache_options "$work/apt-cache/virtualgl"
 version=3.1.5
 archive="$work/virtualgl-$version.tar.gz"
 if [[ ! -f "$archive" ]]; then
@@ -20,7 +22,7 @@ build="$work/virtualgl-armhf-$version"
 dev="$build/dev"
 cache="$build/debs"
 mkdir -p "$cache/partial" "$dev"
-apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
+apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
     -o APT::Architecture=armhf -o Dir::Etc="$sysroot/etc/apt" -o Dir::State::Lists="$sysroot/var/lib/apt/lists" \
     -o Dir::State::status="$sysroot/var/lib/dpkg/status" -o Dir::Cache::archives="$cache" \
     install libturbojpeg0-dev:armhf libglu1-mesa-dev:armhf libxkbfile-dev:armhf libxv-dev:armhf libxt-dev:armhf

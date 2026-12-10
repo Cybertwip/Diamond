@@ -15,16 +15,20 @@
 
 int diamond_pixi7_splash_guard(struct device *dev)
 {
-	struct device_node *panel_node, *backlight_node;
+	struct device_node *panel_node, *backlight_node, *supplier_node;
+	bool mdss;
 	struct backlight_device *backlight;
 	int ret;
 
 	if (!of_machine_is_compatible("alcatel,9006w"))
 		return 0;
-	/* MDP5 must stop the old video stream before changing IOMMU ownership.
-	 * The later DSI pre-enable also resets its PHY/controller before panel
-	 * prepare can read power mode. Guard that earlier interval through the
-	 * bound backlight driver, without guessing at PWM/PMIC registers.
+	mdss = of_device_is_compatible(dev->of_node, "qcom,mdss");
+	if (!mdss && !of_device_is_compatible(dev->of_node, "qcom,msm8916-mdp5"))
+		return 0;
+	/* The MDSS caller runs before resetting the boot stream or creating
+	 * MDP/DSI children. Its explicit backlight supplier link makes the
+	 * driver core wait before parent PM attachment. MDP5 repeats the guard
+	 * before its later timing/IOMMU handoff. No OEM pixels are rewritten.
 	 */
 	panel_node = of_find_compatible_node(NULL, NULL, "alcatel,9006w-hx8279a");
 	if (!panel_node)
@@ -37,6 +41,16 @@ int diamond_pixi7_splash_guard(struct device *dev)
 	of_node_put(panel_node);
 	if (!backlight_node)
 		return dev_err_probe(dev, -EINVAL, "Diamond takeover backlight link is missing\n");
+	if (mdss) {
+		supplier_node = of_parse_phandle(dev->of_node, "backlight", 0);
+		if (supplier_node != backlight_node) {
+			of_node_put(supplier_node);
+			of_node_put(backlight_node);
+			return dev_err_probe(dev, -EINVAL,
+				"Diamond MDSS backlight supplier differs from panel\n");
+		}
+		of_node_put(supplier_node);
+	}
 	backlight = of_find_backlight_by_node(backlight_node);
 	of_node_put(backlight_node);
 	if (!backlight)

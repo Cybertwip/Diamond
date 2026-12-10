@@ -26,7 +26,8 @@ class ReleasePublicationTests(unittest.TestCase):
         self.addCleanup(self.env_patch.stop)
 
     def fixture(self, board, kernel_only=False):
-        args = build.parse_args([board, "--host", "linux", "--jobs", "2", *(("--kernel-only",) if kernel_only else ())])
+        args = build.parse_args([board, "--host", "linux", "--jobs", "2", *(("--kernel-only",) if kernel_only else ()),
+                                 *(("--capture", str(self.root / "legacy-input/capture.json")) if board == "alcatel-pixi7" else ())])
         args.stage.mkdir(parents=True, exist_ok=True)
         staged = args.stage / "complete-export"
         staged.mkdir()
@@ -125,7 +126,7 @@ class ReleasePublicationTests(unittest.TestCase):
         args.package_dir.mkdir(parents=True)
         (args.package_dir / "boot.img").write_bytes(b"previous image")
         apps = json.loads((staged / "apps-build.json").read_text())
-        for changes, reason in (({"capture_sha256": "f" * 64}, "validated device capture"),
+        for changes, reason in (({"capture_sha256": "f" * 64}, "validated device input"),
                                 ({"partition": {"name": "system", "start_sector": 2001, "num_sectors": 200}}, "system partition"),
                                 ({"image": {"filename": "mixos-apps.img", "sha256": "f" * 64, "size_bytes": 1024}}, "build report"),
                                 ({"read_mode": "guess"}, "read mode"),
@@ -256,6 +257,50 @@ class ReleasePublicationTests(unittest.TestCase):
             build.publish_release(args, staged)
         self.assertEqual((args.package_dir / "old.img").read_bytes(), b"preserved")
 
+
+    def test_model_release_needs_no_stock_boot_or_unit_gpt_dump(self):
+        args, staged = self.fixture("alcatel-pixi7")
+        source = Path(__file__).resolve().parents[1] / "device/alcatel-9006w"
+        model_path = self.root / "device.json"
+        model_path.write_bytes((source / "device.json").read_bytes())
+        model = json.loads(model_path.read_text())
+        args.device = args.board_input = model_path
+        args.capture = None
+        (staged / "prog_firehose.mbn").write_bytes((source / "firehose/prog_firehose.mbn").read_bytes())
+        apps = json.loads((staged / "apps-build.json").read_text())
+        apps.pop("capture_sha256"); apps.pop("disk_guid")
+        apps.update(input_kind="device-model", device_profile_id=model["id"], device_profile_sha256=build.sha256(model_path))
+        system = next(p for p in model["storage"]["partitions"] if p["name"] == "system")
+        apps["partition"] = {key: system[key] for key in ("name", "start_sector", "num_sectors")}
+        config_path = staged / "apps-runtime.conf"
+        config = dict(line.split("=", 1) for line in config_path.read_text().splitlines())
+        config.update(start_sector=str(system["start_sector"]), num_sectors=str(system["num_sectors"]))
+        config_path.write_text("".join(f"{key}={value}\n" for key, value in sorted(config.items())))
+        apps["runtime_config_sha256"] = build.sha256(config_path)
+        (staged / "apps-build.json").write_text(json.dumps(apps))
+        boot_path = staged / "boot.img.json"
+        boot = json.loads(boot_path.read_text())
+        boot["runtime"]["apps_mount_config_sha256"] = apps["runtime_config_sha256"]
+        boot_path.write_text(json.dumps(boot))
+        images, loader, layout = build.release_package.alcatel_details(args, staged)
+        self.assertEqual(layout["validation"], "model-gpt-crc")
+        self.assertNotIn("disk_guid", layout)
+        self.assertNotIn("sha256", layout["gpt_primary"])
+        self.assertEqual(len(layout["partitions"]), 36)
+        self.assertEqual(layout["gpt_primary"], {"start_sector": 0, "num_sectors": 11})
+        self.assertEqual(layout["gpt_backup"], {"start_sector": 15269855, "num_sectors": 33})
+        self.assertEqual(images["diamond"]["start_sector"], 400480)
+        self.assertEqual(loader["sha256"], model["firmware"]["programmer_sha256"])
+        # No stock boot, raw GPT, serial or unit UUID is part of this input.
+        apps["disk_guid"] = "00000000-0000-0000-0000-000000000001"
+        (staged / "apps-build.json").write_text(json.dumps(apps))
+        with self.assertRaisesRegex(ValueError, "per-unit binding"):
+            build.release_package.alcatel_details(args, staged)
+        apps.pop("disk_guid"); (staged / "apps-build.json").write_text(json.dumps(apps))
+        boot["emmc_bootlog"] = {"unbound": True}
+        boot_path.write_text(json.dumps(boot))
+        with self.assertRaisesRegex(ValueError, "unbound persistent"):
+            build.release_package.alcatel_details(args, staged)
 
 if __name__ == "__main__":
     unittest.main()

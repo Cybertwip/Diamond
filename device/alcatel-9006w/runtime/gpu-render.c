@@ -248,12 +248,23 @@ int main(int argc,char **argv) {
     context=eglCreateContext(display,config,EGL_NO_CONTEXT,context_attributes);
     window=eglCreateWindowSurface(display,config,(EGLNativeWindowType)surface,NULL);
     if (context==EGL_NO_CONTEXT || window==EGL_NO_SURFACE || !eglMakeCurrent(display,window,window,context)) goto out;
+    EGLint surface_width=0,surface_height=0,minimum_swap=0;
+    if (!eglQuerySurface(display,window,EGL_WIDTH,&surface_width) ||
+        !eglQuerySurface(display,window,EGL_HEIGHT,&surface_height) ||
+        surface_width!=height || surface_height!=width) {
+        fprintf(stderr,"Diamond Adreno: native surface dimensions do not match the full scanout\n");goto out;
+    }
+    /* The DRM page flip below owns vblank pacing. Do not add EGL's default
+     * swap interval on top; report implementations that clamp it to >0. */
+    eglGetConfigAttrib(display,config,EGL_MIN_SWAP_INTERVAL,&minimum_swap);
+    if (!eglSwapInterval(display,0)) goto out;
+    if (minimum_swap>0) fprintf(stderr,"Diamond Adreno: EGL minimum swap interval=%d; KMS remains authoritative\n",minimum_swap);
     renderer=(const char *)glGetString(GL_RENDERER);
     if (!hardware_renderer(renderer)) {fprintf(stderr,"Diamond Adreno: rejected renderer %s\n",renderer?renderer:"none");goto out;}
     EGLint actual_samples=0;eglGetConfigAttrib(display,config,EGL_SAMPLES,&actual_samples);samples=actual_samples;
     fprintf(stderr,"Diamond renderer: %s; native %ldx%ld; %d samples; GBM/KMS vblank page flips; no readback\n",renderer,height,width,samples);
     GLuint vs=shader(GL_VERTEX_SHADER,"attribute vec4 pos;attribute vec3 color;attribute vec2 uv;attribute float opacity;uniform int turn;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){gl_Position=turn==1?vec4(pos.y,-pos.x,pos.z,pos.w):vec4(-pos.y,pos.x,pos.z,pos.w);rgb=color;tex=uv;alpha=opacity;}");
-    GLuint fs=shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}");
+    GLuint fs=shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}");
     if (!vs || !fs) goto out;
     GLuint program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);
     glBindAttribLocation(program,0,"pos");glBindAttribLocation(program,1,"color");
@@ -271,7 +282,20 @@ int main(int argc,char **argv) {
     for (int i=0;i<4;i++) glEnableVertexAttribArray((GLuint)i);
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,40,0);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,40,(void *)16);
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,40,(void *)28);glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,40,(void *)36);
-    if (glGetError()!=GL_NO_ERROR || reply(4)) goto out;
+    if (glGetError()!=GL_NO_ERROR || reply(6)) goto out;
+    /* Protocol 6 keeps the frame layout and adds a fixed-size RGBA icon after
+     * checking the version. No extra texture upload happens per frame. */
+    enum { ARTWORK_SIDE=128, ARTWORK_BYTES=ARTWORK_SIDE*ARTWORK_SIDE*4 };
+    atlas=malloc(ARTWORK_BYTES);
+    if (!atlas || exact(STDIN_FILENO,atlas,ARTWORK_BYTES,0)) goto out;
+    GLuint artwork_texture;
+    glGenTextures(1,&artwork_texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,artwork_texture);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_SIDE,ARTWORK_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,atlas);
+    free(atlas);atlas=NULL;glUniform1i(glGetUniformLocation(program,"artwork"),1);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
+    if (glGetError()!=GL_NO_ERROR || reply(1)) goto out;
     report(renderer,role,(int)width,(int)height,samples,0,started,"ready-before-first-frame");
     while (!stopping) {
         uint32_t n=0;if (exact(STDIN_FILENO,&n,sizeof(n),0)) {result=0;break;}

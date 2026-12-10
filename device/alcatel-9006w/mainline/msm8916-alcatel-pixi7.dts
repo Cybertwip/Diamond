@@ -130,6 +130,8 @@
 
 &mdss {
 	status = "okay";
+	/* Supplier must bind before parent PM attach/reset, not only the panel. */
+	backlight = <&backlight>;
 };
 
 /* The MSM8916 base tree deliberately disables Adreno until a board opts in.

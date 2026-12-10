@@ -76,10 +76,19 @@ type boardRelease struct {
 		ReadMode string `json:"read_mode,omitempty"`
 	} `json:"loader"`
 	Layout struct {
-		DiskGUID    string         `json:"disk_guid"`
-		DiskSectors uint64         `json:"disk_sectors"`
-		Primary     boardGPTRecord `json:"gpt_primary"`
-		Backup      boardGPTRecord `json:"gpt_backup"`
+		Schema            string                `json:"schema,omitempty"`
+		Validation        string                `json:"validation,omitempty"`
+		ModelID           string                `json:"model_id,omitempty"`
+		ProfileSHA        string                `json:"device_profile_sha256,omitempty"`
+		Identity          boardModelIdentity    `json:"identity,omitempty"`
+		SectorSize        uint64                `json:"sector_size,omitempty"`
+		PhysicalPartition uint32                `json:"physical_partition,omitempty"`
+		GPT               boardModelGPT         `json:"gpt,omitempty"`
+		Partitions        []boardModelPartition `json:"partitions,omitempty"`
+		DiskGUID          string                `json:"disk_guid"`
+		DiskSectors       uint64                `json:"disk_sectors"`
+		Primary           boardGPTRecord        `json:"gpt_primary"`
+		Backup            boardGPTRecord        `json:"gpt_backup"`
 	} `json:"layout"`
 }
 
@@ -789,11 +798,17 @@ func validateBoardRelease(r boardRelease, board string) error {
 		if r.Loader.ReadMode != "direct" && r.Loader.ReadMode != "standard" {
 			return errors.New("Alcatel release must record standard or direct read framing")
 		}
-		if r.Layout.DiskSectors < 34 || r.Layout.DiskGUID == "" {
+		if r.Layout.Validation != "" {
+			if err := validateBoardDeviceModel(r); err != nil {
+				return err
+			}
+		} else if r.Layout.Schema != "" || r.Layout.ModelID != "" || r.Layout.ProfileSHA != "" || len(r.Layout.Partitions) != 0 {
+			return errors.New("Alcatel model layout lacks its validation mode")
+		} else if r.Layout.DiskSectors < 34 || r.Layout.DiskGUID == "" {
 			return errors.New("Alcatel captured disk identity is missing")
 		}
 		for _, g := range []boardGPTRecord{r.Layout.Primary, r.Layout.Backup} {
-			if g.NumSectors == 0 || g.NumSectors > boardGPTLimit/512 || !validBoardSHA(g.SHA256) || g.StartSector > r.Layout.DiskSectors || g.NumSectors > r.Layout.DiskSectors-g.StartSector {
+			if g.NumSectors == 0 || g.NumSectors > boardGPTLimit/512 || (r.Layout.Validation == "" && !validBoardSHA(g.SHA256)) || g.StartSector > r.Layout.DiskSectors || g.NumSectors > r.Layout.DiskSectors-g.StartSector {
 				return errors.New("invalid captured GPT range or hash")
 			}
 		}

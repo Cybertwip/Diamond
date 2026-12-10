@@ -103,7 +103,7 @@ pub struct Session {
     pub error: Option<String>,
 }
 
-pub fn valid_app(id: &str) -> bool { matches!(id, "browser" | "xbox" | "media" | "games" | "phone" | "network") }
+pub fn valid_app(id: &str) -> bool { matches!(id, "browser" | "xbox" | "media" | "games" | "phone" | "network" | "alice") }
 
 impl Session {
     pub fn spawn(id: &str, path: Option<&Path>, width: usize, height: usize) -> io::Result<Self> {
@@ -308,7 +308,7 @@ mod tests {
     }
     #[test]
     fn app_ids_are_explicit_without_shell_or_arbitrary_commands() {
-        for id in ["browser","xbox","media","games","phone","network"] { assert!(valid_app(id)); }
+        for id in ["browser","xbox","media","games","phone","network","alice"] { assert!(valid_app(id)); }
         for id in ["", "sh", "../browser", "browser;reboot", "reboot"] { assert!(!valid_app(id)); }
     }
     #[test]

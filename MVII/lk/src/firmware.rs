@@ -227,7 +227,7 @@ fn status(stage: usize, failed: bool) {
         if failed {
             unsafe { lk_splash_clock_stop() };
             paint_status(stage, true);
-        } else {
+        } else if cfg!(feature = "display-test") {
             let frame = unsafe { slice::from_raw_parts_mut(SPLASH_BACK as *mut u32, SPLASH_BYTES / 4) };
             boot_splash::update_boot_caption(frame, stage);
             let offset = 365 * boot_splash::WIDTH;
@@ -474,7 +474,7 @@ fn prepare_boot_pmic() -> bool {
 #[cfg(feature = "logo")]
 fn paint_boot_key_prompt(message: &str) {
     let frame = unsafe { slice::from_raw_parts_mut(SPLASH_BACK as *mut u32, SPLASH_BYTES / 4) };
-    boot_splash::render_boot_brand(frame, 1, false, "", message, 0, boot_splash::Style::DEFAULT);
+    boot_splash::render_boot_prompt(frame, message);
     unsafe {
         core::ptr::copy_nonoverlapping(frame.as_ptr(), FB as *mut u32, frame.len());
         if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {

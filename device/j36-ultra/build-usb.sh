@@ -3,6 +3,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 WORK="$1"
+source "$ROOT/../common/apt-cache.sh"
+diamond_apt_cache_options "$WORK/apt-cache/usb"
 ARTIFACTS="$2"
 # Reject stale kernel artifacts before the expensive application builds. The
 # complete build selects XZ in the kernel itself, while keeping the fixed
@@ -75,12 +77,12 @@ for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:lib
         mesa-vulkan-drivers:libvulkan_lvp.so libxkbcommon-x11-0:libxkbcommon-x11.so.0 libxcb-xkb1:libxcb-xkb.so.1; do
     package=${dependency%%:*}
     [[ -e "$SYSROOT/usr/lib/arm-linux-gnueabihf/${dependency#*:}" ]] && continue
-    version=$(apt-cache -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+    version=$(apt-cache "${DIAMOND_APT_CACHE_OPTIONS[@]}" -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
         -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" policy "$package:armhf" | awk '/Candidate:/ { print $2 }')
     archive="$game_debs/${package}_${version}_armhf.deb"
     if [[ ! -f "$archive" ]]; then
         mkdir -p "$stage/debs/$package"
-        (cd "$stage/debs/$package" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+        (cd "$stage/debs/$package" && apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
             -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download "$package:armhf=$version" &&
             mv ./*.deb "$archive")
     fi
@@ -88,11 +90,11 @@ for dependency in libglu1-mesa:libGLU.so.1 libopengl0:libOpenGL.so.0 libnss3:lib
 done
 if [[ ! -s "$SYSROOT/etc/ssl/certs/ca-certificates.crt" ]]; then
     apt_ca=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
-    version=$(apt-cache "${apt_ca[@]}" policy ca-certificates | awk '/Candidate:/ { print $2 }')
+    version=$(apt-cache "${DIAMOND_APT_CACHE_OPTIONS[@]}" "${apt_ca[@]}" policy ca-certificates | awk '/Candidate:/ { print $2 }')
     archive="$game_debs/ca-certificates_${version}_all.deb"
     if [[ ! -f "$archive" ]]; then
         mkdir -p "$stage/debs/ca-certificates"
-        (cd "$stage/debs/ca-certificates" && apt-get "${apt_ca[@]}" download "ca-certificates=$version" && mv ./*.deb "$archive")
+        (cd "$stage/debs/ca-certificates" && apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" "${apt_ca[@]}" download "ca-certificates=$version" && mv ./*.deb "$archive")
     fi
     dpkg-deb -x "$archive" "$game_libs"
 fi
@@ -100,10 +102,10 @@ browser="$SYSROOT/usr/lib/firefox-esr"
 if [[ ! -x "$browser/firefox-esr" ]]; then
     apt_options=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt"
         -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
-    version=$(apt-cache "${apt_options[@]}" policy firefox-esr:armhf | awk '/Candidate:/ { print $2 }')
+    version=$(apt-cache "${DIAMOND_APT_CACHE_OPTIONS[@]}" "${apt_options[@]}" policy firefox-esr:armhf | awk '/Candidate:/ { print $2 }')
     cache="$WORK/armhf-browser-debs/$version"
     mkdir -p "$cache/partial"
-    apt-get -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
+    apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
         "${apt_options[@]}" -o Dir::Cache::archives="$cache" install "firefox-esr:armhf=$version"
     for archive in "$cache"/*.deb; do dpkg-deb -x "$archive" "$game_libs"; done
     browser="$game_libs/usr/lib/firefox-esr"
@@ -121,7 +123,7 @@ if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/i
     music_headers="$WORK/armhf-music-dev"
     if [[ ! -f "$music_headers/usr/include/SDL2/SDL.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/mpg123.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libswscale/swscale.h" || ! -f "$music_headers/usr/include/arm-linux-gnueabihf/libavformat/avio.h" ]]; then
         mkdir -p "$stage/music-dev" "$music_headers"
-        (cd "$stage/music-dev" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+        (cd "$stage/music-dev" && apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
             -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libsdl2-dev:armhf libmpg123-dev:armhf libavformat-dev:armhf libavutil-dev:armhf libavcodec-dev:armhf libswresample-dev:armhf libswscale-dev:armhf)
         for deb in "$stage"/music-dev/*.deb; do dpkg-deb -x "$deb" "$music_headers"; done
     fi
@@ -152,7 +154,7 @@ mkdir -p "$stage/usb/system/bin"
 damage_headers="$WORK/armhf-display-dev"
 if [[ ! -f "$damage_headers/usr/include/X11/extensions/Xdamage.h" || ! -f "$damage_headers/usr/include/X11/extensions/Xfixes.h" ]]; then
     mkdir -p "$stage/display-dev" "$damage_headers"
-    (cd "$stage/display-dev" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+    (cd "$stage/display-dev" && apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
         -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libxdamage-dev:armhf libxfixes-dev:armhf)
     for archive in "$stage"/display-dev/*.deb; do dpkg-deb -x "$archive" "$damage_headers"; done
 fi
@@ -189,7 +191,7 @@ if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
     musl_root="$WORK/armhf-musl"
     if [[ ! -f "$musl_root/usr/lib/arm-linux-musleabihf/libc.a" ]]; then
         mkdir -p "$stage/musl" "$musl_root"
-        (cd "$stage/musl" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+        (cd "$stage/musl" && apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
             -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download musl-dev:armhf)
         dpkg-deb -x "$stage"/musl/musl-dev_*_armhf.deb "$musl_root"
     fi

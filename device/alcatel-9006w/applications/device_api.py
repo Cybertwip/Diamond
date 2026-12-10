@@ -90,7 +90,20 @@ class BusTransport:
         self.dbus, self.bus = dbus, bus
 
     def call(self, service, path, interface, method, *args, timeout=12):
-        obj = self.bus.get_object(service, path, introspect=False)
+        # Resolve only an already-owned name. Proxying an absent well-known
+        # name can invoke D-Bus StartServiceByName, whose Debian setuid launch
+        # helper is intentionally unavailable in the nosuid application root.
+        destination = service
+        if service != "org.freedesktop.DBus":
+            try:
+                destination = str(self.bus.get_name_owner(service))
+            except Exception:
+                if service == WPA:
+                    raise DeviceError("Wi-Fi service is not running; inspect supplicant startup in Diagnostics.") from None
+                if service == MM:
+                    raise DeviceError("Modem service is not running; inspect modem and PolicyKit startup in Diagnostics.") from None
+                raise DeviceError("The requested device service is not running.") from None
+        obj = self.bus.get_object(destination, path, introspect=False)
         return obj.get_dbus_method(method, interface)(*args, timeout=timeout)
 
     def props(self, service, path, interface, *, timeout=12):
@@ -111,12 +124,13 @@ class BusTransport:
 
 class DeviceAPI:
     def __init__(self, transport, *, state=Path("/run/mixos-data/system"),
-                 sys=Path("/sys"), run=Path("/run"), proc=Path("/proc")):
+                 sys=Path("/sys"), run=Path("/run"), proc=Path("/proc"), contact_resolver=None):
         self.t = transport
         self.state, self.sys, self.run, self.proc = map(Path, (state, sys, run, proc))
         self._wifi_path = None
         self._owned_networks = {}
         self._managed, self._managed_at = {}, 0
+        self.contact_resolver = contact_resolver
 
     def objects(self, refresh=False):
         if refresh or time.monotonic() - self._managed_at > 1:
@@ -133,8 +147,8 @@ class DeviceAPI:
                               "More than one modem is present; automatic selection is disabled.")
         return matches[0]
 
-    def wifi(self):
-        paths = self.t.props(WPA, WP, WPA).get("Interfaces", [])
+    def wifi(self, *, timeout=12):
+        paths = self.t.props(WPA, WP, WPA, timeout=timeout).get("Interfaces", [])
         if len(paths) != 1:
             raise DeviceError("Wi-Fi is not available yet. Check WCNSS firmware and calibration in Diagnostics." if not paths else
                               "More than one Wi-Fi interface is active; automatic selection is disabled.")
@@ -207,12 +221,15 @@ class DeviceAPI:
         return result
 
     def network_status(self):
-        path = self.wifi()
-        props = self.t.props(WPA, path, WI)
+        path = self.wifi(timeout=1)
+        props = self.t.props(WPA, path, WI, timeout=1)
+        deadline = time.monotonic() + 2
         bsss, seen = [], set()
         for bp in list(props.get("BSSs", []))[:128]:
+            if time.monotonic() >= deadline:
+                break
             try:
-                b = self.t.props(WPA, str(bp), WPA + ".BSS")
+                b = self.t.props(WPA, str(bp), WPA + ".BSS", timeout=1)
                 ssid = bytes(b.get("SSID", []))
                 if not 1 <= len(ssid) <= 32:
                     continue
@@ -238,7 +255,7 @@ class DeviceAPI:
         if re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", ifname):
             try:
                 reply = subprocess.run(["/usr/sbin/ip", "-j", "addr", "show", "dev", ifname],
-                                       capture_output=True, check=True, timeout=2)
+                                       capture_output=True, check=True, timeout=1)
                 if len(reply.stdout) <= 16384:
                     for item in json.loads(reply.stdout):
                         addresses += [str(a["local"]) for a in item.get("addr_info", []) if a.get("scope") == "global"]
@@ -273,6 +290,11 @@ class DeviceAPI:
                                            "timestamp": text(s.get("Timestamp", ""), 64)})
             except Exception:
                 continue
+        for item in status["calls"] + status["messages"]:
+            try:
+                item["display_name"] = text(self.contact_resolver(item["number"]), 64) if self.contact_resolver else ""
+            except Exception:
+                item["display_name"] = ""
         return status
 
     def status(self):

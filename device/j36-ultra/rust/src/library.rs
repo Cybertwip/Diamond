@@ -7,6 +7,10 @@ pub const MEDIA: &str = "/share/media";
 pub const DOWNLOADS: &str = "/share/downloads";
 pub type Entries = Vec<(PathBuf, bool)>;
 
+pub fn private_path(path:&Path)->bool {
+    path.components().any(|part|matches!(part,Component::Normal(name) if name.as_encoded_bytes().eq_ignore_ascii_case(b".Diamond-contacts")))
+}
+
 pub fn disk_sequence(sysfs_node: &Path) -> Option<u64> {
     let sequence = if sysfs_node.join("partition").exists() { "../diskseq" } else { "diskseq" };
     fs::read_to_string(sysfs_node.join(sequence)).ok()?.trim().parse().ok()
@@ -33,7 +37,7 @@ fn removable(path: &Path) -> Option<PathBuf> {
 }
 
 pub fn accepts(path: &Path, root: &Path) -> bool {
-    path.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))) &&
+    !private_path(path)&&path.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))) &&
         (path.starts_with(root) || path.starts_with(DOWNLOADS) || removable(path).is_some())
 }
 
@@ -62,8 +66,21 @@ pub fn dynamic_game(path: &Path) -> io::Result<bool> {
     Ok(table.chunks_exact(size).any(|ph| ph[..4] == [3,0,0,0]))
 }
 pub fn checked_local(path: &Path) -> io::Result<()> {
+    if private_path(path){return Err(io::ErrorKind::PermissionDenied.into());}
     if path.canonicalize()? != path { return Err(io::ErrorKind::PermissionDenied.into()); }
     Ok(())
+}
+
+#[cfg(test)]mod privacy_tests {
+    use super::*;
+    #[test]fn contact_cache_is_never_a_browser_location(){
+        for path in ["/share/.Diamond-contacts","/storage/Device/.Diamond-contacts/cache","/storage/Card/.diamond-contacts/sim"]{
+            assert!(private_path(Path::new(path)));assert!(!accepts(Path::new(path),Path::new("/")));
+            assert_eq!(checked_local(Path::new(path)).unwrap_err().kind(),io::ErrorKind::PermissionDenied);
+        }
+        assert!(!private_path(Path::new("/storage/Device/contacts.txt")));
+        assert!(!explorer_name(b".Diamond-contacts"));
+    }
 }
 
 pub fn explorer_name(name: &[u8]) -> bool {

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Small native touchscreen UI shared by Phone and Wi-Fi.
+"""Small native touchscreen UI shared by Phone, Wi-Fi and Alice.
 
 The Diamond compositor supplies the Back control outside this window. No client
 changes VT, framebuffer, orientation, device privileges or charging registers.
@@ -19,6 +19,9 @@ class Client:
         self.bus = None
 
     def request(self, method, args):
+        if method.startswith(("notifications.", "inbox.", "messages.", "contacts.")):
+            from notifications import client_request
+            return client_request(method, args)
         import dbus
         if self.bus is None:
             self.bus = dbus.SystemBus()
@@ -69,6 +72,7 @@ class Window:
         threading.Thread(target=self.worker, daemon=True, name="device-api").start()
         self.root.after(80, self.drain)
         self.status_callback = lambda state: None
+        self.active_contacts = None
         self.root.after(100, self.poll)
         self.draw_keyboard()
 
@@ -181,7 +185,10 @@ class Window:
             except tk.TclError: pass
 
     def poll(self):
-        self.request("status", callback=self.status_callback, quiet=True)
+        if self.active_contacts is not None:
+            self.active_contacts.poll()
+        else:
+            self.request("status", callback=self.status_callback, quiet=True)
         self.root.after(3000, self.poll)
 
     def run(self):

@@ -4,8 +4,9 @@
 
 This is the Alcatel board hook of the shared J36-derived build pipeline. The
 normal target compiles the selected upstream kernel, its board drivers and the
-Diamond UI. Captured stock data supplies bootloader layout and board selection,
-never a replacement kernel. macOS delegates to the shared Linux VM runner.
+Diamond UI. The bundled model supplies reviewed bootloader and board facts;
+explicit --capture preserves the older per-unit workflow. macOS delegates to
+the shared Linux VM runner.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from types import SimpleNamespace
 
 from build import default_jobs
 from gpt import load_capture
+from device_profile import DEFAULT, binding, is_device, load_device, load_layout
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
@@ -114,13 +116,23 @@ def checked_inputs(args):
     args.output = args.output.expanduser().resolve()
     if args.output.name in PACKAGE_FILES | {"SHA256SUMS"} or args.output.name + ".json" in PACKAGE_FILES:
         raise ValueError("boot output name conflicts with another required package file")
-    args.capture = (args.capture or args.input_dir / "capture.json").expanduser().resolve(strict=True)
-    capture = load_capture(args.capture)
-    stock = args.capture.parent / capture["boot"]["filename"]
+    args.device = getattr(args, "device", None)
+    if args.capture is not None and args.device is not None:
+        raise ValueError("choose --device or the legacy per-unit --capture")
+    if args.capture is not None:
+        args.capture = args.capture.expanduser().resolve(strict=True)
+        args.board_input = args.capture
+        capture = load_capture(args.capture)
+        stock = args.capture.parent / capture["boot"]["filename"]
+    else:
+        args.device = (args.device or DEFAULT).expanduser().resolve(strict=True)
+        args.board_input = args.device
+        capture = load_device(args.device)
+        stock = None
     args.busybox = (args.busybox or args.input_dir / "busybox").expanduser().resolve()
     if not args.kernel_only and not args.busybox.is_file():
         raise ValueError("matching static BusyBox is missing; run make alcatel-busybox first")
-    protected = [HERE, REPO / "device/j36-ultra/rust", REPO / "device/j36-ultra/assets", args.capture.parent]
+    protected = [HERE, REPO / "device/j36-ultra/rust", REPO / "device/j36-ultra/assets", args.input_dir, args.board_input.parent]
     if args.stage == REPO.resolve() or args.stage in REPO.resolve().parents:
         raise ValueError("build stage must not be the repository root or one of its ancestors")
     for root in protected:
@@ -128,11 +140,19 @@ def checked_inputs(args):
             raise ValueError(f"build stage must not be inside sources or captures: {args.stage}")
         if args.output == root.resolve() or root.resolve() in args.output.parents:
             raise ValueError("boot output must not be inside sources or captured inputs")
-    if args.stage in args.capture.parents:
-        raise ValueError("build stage must not contain the captured inputs")
+    if args.stage in args.board_input.parents:
+        raise ValueError("build stage must not contain the board inputs")
     check_output_paths([args.output, args.output.with_suffix(args.output.suffix + ".json")],
-                       protected + [args.capture, stock, args.busybox])
+                       protected + [p for p in (args.board_input, stock, args.busybox) if p is not None])
     return capture, stock
+
+
+def input_options(args):
+    return ["--device", args.device] if getattr(args, "device", None) else ["--capture", args.capture]
+
+
+def board_input(args):
+    return getattr(args, "board_input", None) or getattr(args, "device", None) or args.capture
 
 
 def linux_build(args, stock):
@@ -153,13 +173,13 @@ def linux_build(args, stock):
     source = source.expanduser().resolve(strict=True)
     kernel_work = (args.kernel_work or args.stage / "kernel-products").expanduser().resolve()
     run([sys.executable, HERE / "mainline/build.py", "--source", source, "--cross-compile", cross,
-         "--output-dir", kernel_work, "--stock-boot", stock, "--jobs", str(args.jobs),
-         "--capture", args.capture,
+         "--output-dir", kernel_work, "--jobs", str(args.jobs),
+         *input_options(args), *(["--stock-boot", stock] if stock is not None else []),
          "--panel", getattr(args, "panel", "preferred")])
     kernel_manifest = kernel_work / "manifest.json"
     if args.kernel_only:
         export_kernel_products(kernel_manifest, args.output.parent,
-                               [stock, args.capture, args.busybox, HERE, source])
+                               [p for p in (stock, board_input(args), args.busybox, HERE, source) if p is not None])
         print(f"Compiled kernel and driver products: {args.output.parent}", flush=True)
         return
 
@@ -170,7 +190,7 @@ def linux_build(args, stock):
     go = prepare_go(args.go, args.stage, ui_builder)
     boot_builder = module("alcatel_apps_boot_builder", "build.py")
     helper_args = SimpleNamespace(go=go, arch="arm", stage=args.stage / "runtime")
-    helper = boot_builder.build_target_helper(helper_args, [stock, args.capture, args.busybox, dashboard])
+    helper = boot_builder.build_target_helper(helper_args, [p for p in (stock, board_input(args), args.busybox, dashboard) if p is not None])
     from kernel_products import load_products
     products, kernel_report = load_products(kernel_manifest)
     application_builder = module("alcatel_application_builder", "application_runtime.py")
@@ -193,8 +213,8 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     write_atomic(runtime_report, (json.dumps(application_report, indent=2) + "\n").encode())
     from radio_firmware import profile_for_capture as firmware_profile_for_capture, render_profile as render_firmware_profile
     from storage_profile import profile_for_capture as storage_profile_for_capture, render_profile as render_storage_profile
-    firmware_report = firmware_profile_for_capture(args.capture)
-    data_report = storage_profile_for_capture(args.capture)
+    firmware_report = firmware_profile_for_capture(board_input(args))
+    data_report = storage_profile_for_capture(board_input(args))
     firmware_profile = args.stage / "firmware-profile.conf"
     storage_profile = args.stage / "storage-profile.conf"
     write_atomic(firmware_profile, render_firmware_profile(firmware_report).encode("ascii"))
@@ -203,10 +223,10 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     write_atomic(args.stage / "storage-profile.json", (json.dumps(data_report, indent=2) + "\n").encode())
     apps_builder = module("alcatel_apps_builder", "apps.py")
     apps_report, apps_config = apps_builder.build_apps(
-        args.capture, dashboard, helper, args.busybox, kernel_report, args.output.parent, args.stage / "apps",
+        board_input(args), dashboard, helper, args.busybox, kernel_report, args.output.parent, args.stage / "apps",
         application_runtime=application_tree, application_report=application_report)
     run([sys.executable, HERE / "build.py", "--kernel-build-manifest", kernel_manifest,
-         "--input-dir", args.input_dir, "--capture", args.capture, "--busybox", args.busybox,
+         "--input-dir", args.input_dir, *input_options(args), "--busybox", args.busybox,
          "--runtime", "diamond", "--dashboard", dashboard, "--target-helper", helper,
          "--apps-config", apps_config,
          "--application-supervisor", supervisor, "--firmware-profile", firmware_profile,
@@ -235,16 +255,16 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     if "emmc_bootlog_report" in products:
         exports["emmc-bootlog.json"] = products["emmc_bootlog_report"]
     check_output_paths([package / name for name in exports],
-                       [stock, args.capture, args.busybox, HERE, REPO / "device/j36-ultra/rust"])
+                       [p for p in (stock, board_input(args), args.busybox, HERE, REPO / "device/j36-ultra/rust") if p is not None])
     for name, source_file in exports.items():
         destination = package / name
         write_atomic(destination, source_file.read_bytes())
         destination.chmod(0o755 if name in ("dashboard", "mixos-target") else 0o644)
     xml = package / "rawprogram0.xml"
-    run([sys.executable, HERE / "generate-gpt-rawprogram.py", "--capture", args.capture,
+    run([sys.executable, HERE / "generate-gpt-rawprogram.py", *input_options(args),
          "--image", args.output, "--output", xml])
-    splash_report = build_microsoft_splash(package, args.capture)
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22.3.1",
+    splash_report = build_microsoft_splash(package, board_input(args))
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22.3.2",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
               "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
@@ -277,8 +297,9 @@ def build_microsoft_splash(package, capture_path):
     """
     import zlib
     import splash
-    capture = load_capture(capture_path)
-    found = [p for p in capture["partitions"] if p["name"] == "splash"]
+    capture = load_layout(capture_path) if is_device(capture_path) else load_capture(capture_path)
+    found = [{key: p[key] for key in ("name", "start_sector", "num_sectors")}
+             for p in capture["partitions"] if p["name"] == "splash"]
     if found != [{"name": "splash", "start_sector": 4915200, "num_sectors": 16384}]:
         raise ValueError("capture does not match the inspected 9006W splash partition")
     asset = REPO / "device/common/splash/alcatel-native-cw.rgb.zlib"
@@ -298,7 +319,7 @@ def build_microsoft_splash(package, capture_path):
         raise ValueError("Microsoft splash pixels differ from their generated inventory")
     data = splash.build_splash(pixels)
     report = splash.inspect_splash(data)
-    report.update(board="alcatel-pixi7", capture_sha256=sha256(capture_path),
+    report.update(board="alcatel-pixi7", **binding(capture_path),
                   partition=found[0], artifact="splash.img", rotation="cw",
                   artwork="Microsoft four-square and wordmark; generated artwork, not an OEM signature",
                   artwork_source="device/common/splash/alcatel-native-cw.rgb.zlib",
@@ -382,7 +403,7 @@ def mac_build(args, capture, stock):
         raise ValueError("a custom local kernel checkout is Linux-only; use DIAMOND_KERNEL_URL/DIAMOND_KERNEL_BRANCH for the shared VM source selection")
     command = [sys.executable, REPO / "device/common/build.py", "alcatel-pixi7",
                "--architecture", "32",
-               "--input-dir", args.input_dir, "--capture", args.capture,
+               "--input-dir", args.input_dir, *input_options(args),
                "--stage", args.stage, "--output", args.output, "--jobs", str(args.jobs),
                "--vm", args.vm, "--panel", getattr(args, "panel", "preferred")]
     if not args.kernel_only:
@@ -403,6 +424,7 @@ def main(argv=None):
                    help="Target architecture in bits; the current 9006W source-build profile supports 32")
     p.add_argument("--input-dir", type=Path, default=Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w")))
     p.add_argument("--capture", type=Path)
+    p.add_argument("--device", type=Path, help="Portable model; defaults to the bundled device.json")
     p.add_argument("--busybox", type=Path, default=Path(os.environ["ALCATEL_BUSYBOX"]) if os.environ.get("ALCATEL_BUSYBOX") else None)
     p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w-diamond")
     p.add_argument("--output", type=Path, default=REPO / "build/package/arm/alcatel-pixi7/boot.img")

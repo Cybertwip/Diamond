@@ -126,13 +126,14 @@ start() {
     directories "$RUN" || return 1
     if ! [ -r "$PROFILE" ] || [ -L "$PROFILE" ]; then fallback 'capture profile absent'; return; fi
     [ "$("$BB" stat -c %s "$PROFILE")" -le 2048 ] || { fallback 'capture profile too large'; return; }
-    DISK_SECTORS= START= SECTORS= GPT_SECTORS= GPT_SHA256= seen='|'
+    DISK_SECTORS= START= SECTORS= GPT_SECTORS= GPT_SHA256= LAYOUT_MODE= seen='|'
     while IFS='=' read -r key value; do
         case "$seen" in *"|$key|"*) fallback 'duplicate storage profile field'; return;; esac
         seen="$seen$key|"
         case "$key" in
             DISK_SECTORS) DISK_SECTORS=$value;; START) START=$value;; SECTORS) SECTORS=$value;;
             GPT_SECTORS) GPT_SECTORS=$value;; GPT_SHA256) GPT_SHA256=$value;;
+            LAYOUT_MODE) LAYOUT_MODE=$value;;
             *) fallback 'invalid storage profile field'; return;;
         esac
     done <"$PROFILE"
@@ -141,18 +142,28 @@ start() {
     done
     [ "$GPT_SECTORS" -ge 2 ] && [ "$GPT_SECTORS" -le 131072 ] &&
     [ "$GPT_SECTORS" -le "$START" ] && [ "$START" -lt "$DISK_SECTORS" ] &&
-    [ "$SECTORS" -lt "$((DISK_SECTORS - START))" ] && [ "${#GPT_SHA256}" = 64 ] || {
+    [ "$SECTORS" -lt "$((DISK_SECTORS - START))" ] || {
         fallback 'invalid GPT or userdata bound'; return;
     }
-    case "$GPT_SHA256" in *[!0-9a-f]*) fallback 'invalid GPT hash'; return;; esac
     "$BB" tr '\000' '\n' <"$PROC/device-tree/compatible" | "$BB" grep -qx alcatel,9006w || {
         fallback 'board identity differs'; return;
     }
     [ "$("$BB" cat "$SYS/class/block/mmcblk0/removable")" = 0 ] &&
     [ "$("$BB" cat "$SYS/class/block/mmcblk0/size")" = "$DISK_SECTORS" ] &&
     "$BB" test -b "$DEV/mmcblk0" || { fallback 'eMMC identity differs'; return; }
-    actual=$("$BB" timeout 15 "$BB" dd if="$DEV/mmcblk0" bs=512 count="$GPT_SECTORS" 2>/dev/null | "$BB" sha256sum)
-    [ "${actual%% *}" = "$GPT_SHA256" ] || { fallback 'GPT differs from capture'; return; }
+    case "$LAYOUT_MODE" in
+        model-crc)
+            [ -z "$GPT_SHA256" ] || { fallback 'model profile contains unit GPT hash'; return; }
+            "$BB" timeout 15 /sbin/mixos-target layout-check || { fallback 'live model GPT validation failed'; return; }
+            ;;
+        '')
+            [ "${#GPT_SHA256}" = 64 ] || { fallback 'invalid GPT hash'; return; }
+            case "$GPT_SHA256" in *[!0-9a-f]*) fallback 'invalid GPT hash'; return;; esac
+            actual=$("$BB" timeout 15 "$BB" dd if="$DEV/mmcblk0" bs=512 count="$GPT_SECTORS" 2>/dev/null | "$BB" sha256sum)
+            [ "${actual%% *}" = "$GPT_SHA256" ] || { fallback 'GPT differs from capture'; return; }
+            ;;
+        *) fallback 'invalid live-layout validation policy'; return;;
+    esac
     block=
     for entry in "$SYS"/class/block/mmcblk0p*/uevent; do
         "$BB" grep -qx PARTNAME=userdata "$entry" 2>/dev/null || continue

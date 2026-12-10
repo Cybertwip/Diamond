@@ -1,0 +1,135 @@
+{
+  "apt": {
+    "alcatel_apt_function_ast_sha256": "efbd56945cbd44cce1118c1812372748c9ca4965504c3e9bf46be81a5cf72a15",
+    "downloads_keep_authentication_and_package_sha_checks": true,
+    "private_pkgcache_and_srcpkgcache_verified": true,
+    "system_cache_modified": false
+  },
+  "fonts": {
+    "author_regeneration": "generate-localized-font.py --update-source",
+    "exact_renderer_check": "--verify-generation",
+    "external_generation": "--output-dir PATH",
+    "normal_build": "verify committed inputs/assets without rendering or touching source"
+  },
+  "kind": "host-tests-before-source-zip-and-full-arm-build",
+  "limitations": [
+    "No physical device was exercised by these tests.",
+    "No full ARM kernel or firmware build was run for this portable-model change; source ZIP precedes that work.",
+    "Hardware service and SOC behavior is not established by host fixtures."
+  ],
+  "model_equivalence": {
+    "boot_header_and_packaging_byte_identical_with_same_effective_cmdline": true,
+    "full_arm_build_run": false,
+    "hardware_tested": false,
+    "model_sha256": "81d4a129d077e6299ff6637788d840184f6522e2454fc9faee75199e397e78b2",
+    "panels": [
+      {
+        "matches_strict_stock_extraction": true,
+        "panel": "preferred",
+        "panel_header_sha256": "d1efd5c94bbeecbd8878f454b26dac33b8eb91c9b8c027760a90a9d546352cf1",
+        "reserved_memory_dtsi_sha256": "8165777799fa87aea0e44421fc09eb12aa84836adc9f8eb2c01ad29e3fe7a62b"
+      },
+      {
+        "matches_strict_stock_extraction": true,
+        "panel": "hx8279a",
+        "panel_header_sha256": "d1efd5c94bbeecbd8878f454b26dac33b8eb91c9b8c027760a90a9d546352cf1",
+        "reserved_memory_dtsi_sha256": "8165777799fa87aea0e44421fc09eb12aa84836adc9f8eb2c01ad29e3fe7a62b"
+      },
+      {
+        "matches_strict_stock_extraction": true,
+        "panel": "txd-boe",
+        "panel_header_sha256": "f6f09277b4a373fceb878f6598d814c2b9dcb2d2d95fd7e4697cf96ed9d8a98c",
+        "reserved_memory_dtsi_sha256": "8165777799fa87aea0e44421fc09eb12aa84836adc9f8eb2c01ad29e3fe7a62b"
+      }
+    ],
+    "raw_images_in_model": false,
+    "schema": "diamond.portable-model-host-validation.v1",
+    "source_capture_sha256": "bccf2f6330955185839331095914cd6bad3a57f07ee6dd7b5d21f0f9f0034cdd",
+    "stock_boot_sha256": "3ef71674442952d1b7ad1725debec3769406c3edfa9662206b02479d297fce90",
+    "strict_import_reproducible": true
+  },
+  "portable_policy": {
+    "battery": "exact stock OCV tables retained as provenance; no percentage derived from loaded voltage/design capacity",
+    "default_alcatel_build_requires_stock_boot_or_gpt_dump": false,
+    "j36": "declarative established LK/BOOTIMG model consumed by boot packer; existing PMT/identity checks unchanged",
+    "legacy_capture_validation": "unchanged strict file hashes plus primary/backup GPT CRC/identity",
+    "model_live_runtime_validation": "exact board/SoC; fixed non-removable eMMC identity and capacity; protective MBR, both header/array CRCs, full 36 model records; per-unit GUIDs must be nonzero/unique and agree across live copies",
+    "persistent_boot_tail": "disabled in portable model builds, no synthesized unit UUID",
+    "unit_nv": "read-only same-device sourcing; never imported into model"
+  },
+  "schema": "diamond.build-input-model-evidence.v1",
+  "source_sha256": {
+    "device/alcatel-9006w/apps.py": "89dacd1262ffa56864884114c57e7be219abfcbfd2651fac637237fb5f82a72c",
+    "device/alcatel-9006w/boot_image.py": "27670693b3172eb402f884cd9635cf63413426fe8491ec17ee192fa9535d3b57",
+    "device/alcatel-9006w/bootlog_build.py": "8cee77181f698154bd52e183e0f8ce4fac41b23504554be8cfc898c4bda29126",
+    "device/alcatel-9006w/build-diamond.py": "3b8916bbf6728c1bf91383fa7c6db1230433f5ac30e8df986bba640fdd9cdc86",
+    "device/alcatel-9006w/build-initramfs.py": "322508c8a66e4d573503324f4e8eebf9bae5d0242b9b28a3cb7b2cf92919c36c",
+    "device/alcatel-9006w/build.py": "91a8162620139369d8b5fe75c432faacfcd481b7240e259c82d0a7c27fded076",
+    "device/alcatel-9006w/device.json": "81d4a129d077e6299ff6637788d840184f6522e2454fc9faee75199e397e78b2",
+    "device/alcatel-9006w/device_profile.py": "37de9d7cb33dd6ae20f9e1812973fa02954e34e1211288746f1a1d650c1e631c",
+    "device/alcatel-9006w/generate-gpt-rawprogram.py": "f6757c878319185579c9077e2a6b79d764eb8c64db9f560378f06f81cb9f0815",
+    "device/alcatel-9006w/kernel_products.py": "47c679b3f2b50ae4694baa9608e717b93cc56348c70585de393c687d728e08c5",
+    "device/alcatel-9006w/mainline/build.py": "3d6d28de087a66a570018b8ab7f33c8a9253d6948536ed897c3c3beea231c374",
+    "device/alcatel-9006w/mainline/captured.py": "9b0018e85ad0383ae81290a690b608e0df8cddbbf5b5e638e2e51efeeab0c324",
+    "device/alcatel-9006w/prepare-busybox.py": "f0fabdb6599b2c84abd5b5674c75c8809cf260466e1b004667fddcb0f34b6706",
+    "device/alcatel-9006w/radio_firmware.py": "9e7fb4e76f54a32d604ba6db6d099ff1dd453692e977333aa7ca049ee637f0f8",
+    "device/alcatel-9006w/runtime/apps-mount.sh": "5da7d2a5aabf3278d63422686b6a4a38a60f7bdeb51178b467266bd787edbca0",
+    "device/alcatel-9006w/runtime/mixos-firmware.sh": "677f7862c6b758b34584269517d0ae72043016a6085cf71db22b3400dd08127d",
+    "device/alcatel-9006w/runtime/mixos-storage.sh": "23fdd1d5b2eb268f281a29be7bf617b2b288461aca83bff7b2d147b8292d1b8c",
+    "device/alcatel-9006w/storage_profile.py": "aeaf83be8789594b21e772faba6f275400ae10849d56611773cf2ee8cd11cdfa",
+    "device/alcatel-9006w/target-tools/device_layout.go": "9529576f5295425155b407434cf27dd74d9ab1b6d7ab24d523dcdb76e0500fb3",
+    "device/alcatel-9006w/target-tools/device_layout_test.go": "4726350ee87face8b18f513f9b5a3387a826400c5d8814c5c4418c072036aecc",
+    "device/common/apt-cache.sh": "d7238b4158f58975dc7ded3f73f61cec622b0a41b841f698f209bb2fe752c551",
+    "device/common/build.py": "7f0db1fe56bc53211ec1c7566b57abe966a8e783dbcfea7e26a7bbd16969c086",
+    "device/j36-ultra/assets/ui/font-assets.json": "e12db388dce664ea4bc005cb85453d5ee1179fdbd5607a095d4219eefd026275",
+    "device/j36-ultra/create_boot_image.py": "5d972df3f785d7c0685904f80288935a0799c7ae067e6a9226bb980c097b4243",
+    "device/j36-ultra/device.json": "8b3a8b9fe580fe80846d9a7597045902d2a6eb757d20fcf4e19dffde76074963",
+    "device/j36-ultra/generate-dashboard-icons.py": "e68b60d72689832b9eed10cabf3500c3ad6b9ca842ea1bbec499e5786b836665",
+    "device/j36-ultra/generate-localized-font.py": "82438f08a9640c542c6734a09e947f004d8a02a2e0acdb6be606b6906af250df"
+  },
+  "validation": [
+    {
+      "result": "pass",
+      "suite": "device/alcatel-9006w/tests/test_device_profile.py",
+      "tests": 10
+    },
+    {
+      "result": "pass",
+      "suite": "tests/test_common_build.py",
+      "tests": 31
+    },
+    {
+      "result": "pass",
+      "suite": "device/alcatel-9006w/tests/test_diamond_build.py",
+      "tests": 13
+    },
+    {
+      "result": "pass",
+      "suite": "device/j36-ultra/tests/test_boot_image.py",
+      "tests": 6
+    },
+    {
+      "result": "pass",
+      "suite": "device/common/test_build_inputs.py",
+      "tests": 6
+    },
+    {
+      "result": "pass",
+      "suite": "portable apps-mount gate and disabled-writer manifest regressions",
+      "tests": 2
+    },
+    {
+      "result": "pass; original 172-case run had only obsolete default-capture fixture failures; all 13 board-boundary cases were rerun after explicitly selecting legacy capture",
+      "suite": "remaining selected Alcatel build, bootlog, kernel-products, apps, firmware/storage, legacy GPT, mainline integration cases",
+      "tests": 159
+    },
+    {
+      "result": "pass; includes five live-model/GPT production-validator fixture cases",
+      "suite": "device/alcatel-9006w/target-tools: go test -count=1 ./..."
+    },
+    {
+      "result": "pass",
+      "suite": "modified Python compilation and runtime shell syntax"
+    }
+  ]
+}

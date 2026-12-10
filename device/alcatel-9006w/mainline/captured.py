@@ -81,6 +81,63 @@ def dcs_commands(data: bytes) -> list[dict]:
     return result
 
 
+def render_panel_header(stock_sha, panel_name, init_delay_us, dimensions, commands, reset):
+    hdisplay = dimensions["panel-width"]
+    hstart = hdisplay + dimensions["h-front-porch"]
+    hend = hstart + dimensions["h-pulse-width"]
+    htotal = hend + dimensions["h-back-porch"]
+    vdisplay = dimensions["panel-height"]
+    vstart = vdisplay + dimensions["v-front-porch"]
+    vend = vstart + dimensions["v-pulse-width"]
+    vtotal = vend + dimensions["v-back-porch"]
+    pixel_hz = htotal * vtotal * dimensions["panel-framerate"]
+    header = ["/* Generated from captured stock boot; do not hand-edit. */",
+              f"/* Stock SHA256: {stock_sha} */",
+              f"#define DIAMOND_HX_PANEL_NAME {json.dumps(panel_name)}",
+              f"#define DIAMOND_HX_INIT_DELAY_US {init_delay_us}"]
+    for state in ("on", "off"):
+        records = commands[state]
+        header.append(f"static const struct diamond_hx_command diamond_hx_{state}[] = {{")
+        for record in records:
+            payload = ", ".join(f"0x{value:02x}" for value in record["bytes"])
+            header.append(f"\t{{ {len(record['bytes'])}, {record['delay_ms']}, {{ {payload} }} }},")
+        header.append("};")
+    header += ["static const struct diamond_hx_reset diamond_hx_reset_sequence[] = {"]
+    header += [f"\t{{ {level}, {delay} }}," for level, delay in reset]
+    header += ["};", "static const struct drm_display_mode diamond_hx_mode = {",
+               f"\t.clock = {(pixel_hz + 500) // 1000},",
+               f"\t.hdisplay = {hdisplay}, .hsync_start = {hstart}, .hsync_end = {hend}, .htotal = {htotal},",
+               f"\t.vdisplay = {vdisplay}, .vsync_start = {vstart}, .vsync_end = {vend}, .vtotal = {vtotal},",
+               "};"]
+    return "\n".join(header) + "\n", pixel_hz
+
+
+def render_memory_dtsi(memory, radio_memory):
+    if memory["external"] != {"base": 0x86000000, "size": 0x800000} or memory["modem"]["base"] != 0x86800000:
+        raise ValueError("capture does not match the upstream MSM8916 trusted-memory layout")
+    dtsi = ["/* Generated from captured 9006W board selection and memory. */", "/ {",
+            "\tqcom,msm-id = <206 0>, <248 0>, <249 0>, <250 0>;",
+            "\tqcom,board-id = <8 0>;", "\tqcom,pmic-id = <0 0 0 0>;",
+            "\treserved-memory {"]
+    dtsi += reserved_memory_dtsi(radio_memory)
+    # The stock peripheral reservation belongs to WCNSS. Keep one reservation,
+    # bind it to remoteproc, and do not allocate a second overlapping region.
+    for key in ("splash",):
+        base, size = memory[key]["base"], memory[key]["size"]
+        dtsi += [f"\t\t{key}@{base:x} {{", f"\t\t\treg = <0 0x{base:x} 0 0x{size:x}>;",
+                 "\t\t\tno-map;", "\t\t};"]
+    dtsi += ["\t};", "};", "&mpss_mem {",
+             f"\treg = <0 0x{memory['modem']['base']:x} 0 0x{memory['modem']['size']:x}>;", "};"]
+    if memory["peripheral"] != {"base": 0x8bd00000, "size": 0x600000}:
+        raise ValueError("captured WCNSS memory needs a new reviewed translation")
+    dtsi += ["&wcnss_mem {", "\t/delete-property/ size;", "\t/delete-property/ alignment;",
+             "\t/delete-property/ alloc-ranges;", "\treg = <0 0x8bd00000 0 0x600000>;",
+             '\tstatus = "okay";', "};", "&pm8916_0 {", "\tpower-monitor {",
+             "\t\talcatel,battery-id-pullup-ohms = <100000>;",
+             "\t\talcatel,battery-id-reference-microvolt = <1800000>;", "\t};", "};"]
+    return "\n".join(dtsi) + "\n"
+
+
 def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, dict, dict, list[dict]]:
     meta, qcdt, entries = stock_tree(stock)
     touch_mount = capture_touch_mount(stock)
@@ -174,33 +231,8 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
     reset = list(zip(reset_cells[::2], reset_cells[1::2]))
     if any(level not in (0, 1) or delay > 1000 for level, delay in reset):
         raise ValueError("unsupported reset level or delay")
-    hdisplay = dimensions["panel-width"]
-    hstart = hdisplay + dimensions["h-front-porch"]
-    hend = hstart + dimensions["h-pulse-width"]
-    htotal = hend + dimensions["h-back-porch"]
-    vdisplay = dimensions["panel-height"]
-    vstart = vdisplay + dimensions["v-front-porch"]
-    vend = vstart + dimensions["v-pulse-width"]
-    vtotal = vend + dimensions["v-back-porch"]
-    pixel_hz = htotal * vtotal * dimensions["panel-framerate"]
     panel_name = text(panel["qcom,mdss-dsi-panel-name"])
-    header = ["/* Generated from captured stock boot; do not hand-edit. */",
-              f"/* Stock SHA256: {sha(stock)} */",
-              f"#define DIAMOND_HX_PANEL_NAME {json.dumps(panel_name)}",
-              f"#define DIAMOND_HX_INIT_DELAY_US {scalar(panel, 'qcom,mdss-dsi-init-delay-us')}"]
-    for state, records in commands.items():
-        header.append(f"static const struct diamond_hx_command diamond_hx_{state}[] = {{")
-        for record in records:
-            payload = ", ".join(f"0x{value:02x}" for value in record["bytes"])
-            header.append(f"\t{{ {len(record['bytes'])}, {record['delay_ms']}, {{ {payload} }} }},")
-        header.append("};")
-    header += ["static const struct diamond_hx_reset diamond_hx_reset_sequence[] = {"]
-    header += [f"\t{{ {level}, {delay} }}," for level, delay in reset]
-    header += ["};", "static const struct drm_display_mode diamond_hx_mode = {",
-               f"\t.clock = {(pixel_hz + 500) // 1000},",
-               f"\t.hdisplay = {hdisplay}, .hsync_start = {hstart}, .hsync_end = {hend}, .htotal = {htotal},",
-               f"\t.vdisplay = {vdisplay}, .vsync_start = {vstart}, .vsync_end = {vend}, .vtotal = {vtotal},",
-               "};"]
+    header, pixel_hz = render_panel_header(sha(stock), panel_name, scalar(panel, "qcom,mdss-dsi-init-delay-us"), dimensions, commands, reset)
     memory = {}
     for name, path in [("external", "/memory/external_image__region@0"),
                        ("modem", "/memory/modem_adsp_region@0"),
@@ -210,28 +242,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         if len(values) != 4 or values[0] or values[2] or not values[3]:
             raise ValueError("unsupported captured memory carveout")
         memory[name] = {"base": values[1], "size": values[3]}
-    if memory["external"] != {"base": 0x86000000, "size": 0x800000} or memory["modem"]["base"] != 0x86800000:
-        raise ValueError("capture does not match the upstream MSM8916 trusted-memory layout")
-    dtsi = ["/* Generated from captured 9006W board selection and memory. */", "/ {",
-            "\tqcom,msm-id = <206 0>, <248 0>, <249 0>, <250 0>;",
-            "\tqcom,board-id = <8 0>;", "\tqcom,pmic-id = <0 0 0 0>;",
-            "\treserved-memory {"]
-    dtsi += reserved_memory_dtsi(radio_memory)
-    # The stock peripheral reservation belongs to WCNSS. Keep one reservation,
-    # bind it to remoteproc, and do not allocate a second overlapping region.
-    for key in ("splash",):
-        base, size = memory[key]["base"], memory[key]["size"]
-        dtsi += [f"\t\t{key}@{base:x} {{", f"\t\t\treg = <0 0x{base:x} 0 0x{size:x}>;",
-                 "\t\t\tno-map;", "\t\t};"]
-    dtsi += ["\t};", "};", "&mpss_mem {",
-             f"\treg = <0 0x{memory['modem']['base']:x} 0 0x{memory['modem']['size']:x}>;", "};"]
-    if memory["peripheral"] != {"base": 0x8bd00000, "size": 0x600000}:
-        raise ValueError("captured WCNSS memory needs a new reviewed translation")
-    dtsi += ["&wcnss_mem {", "\t/delete-property/ size;", "\t/delete-property/ alignment;",
-             "\t/delete-property/ alloc-ranges;", "\treg = <0 0x8bd00000 0 0x600000>;",
-             '\tstatus = "okay";', "};", "&pm8916_0 {", "\tpower-monitor {",
-             "\t\talcatel,battery-id-pullup-ohms = <100000>;",
-             "\t\talcatel,battery-id-reference-microvolt = <1800000>;", "\t};", "};"]
+    captured_dtsi = render_memory_dtsi(memory, radio_memory)
     power_evidence_bytes = Path(__file__).with_name("panel-power-evidence.json").read_bytes()
     power_evidence = json.loads(power_evidence_bytes)
     report = {
@@ -272,7 +283,42 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
         "hardware_boot_tested": False,
     }
-    return "\n".join(header) + "\n", "\n".join(dtsi) + "\n", report, meta, entries
+    return header, captured_dtsi, report, meta, entries
+
+
+def generate_from_profile(path, panel_choice="preferred"):
+    """Render the same panel/DT inputs from reviewed model facts, without firmware."""
+    import copy
+    from device_profile import load_device, boot_metadata, binding
+    model = load_device(path)
+    preferred = model["preferred_panel"]
+    if panel_choice == "preferred":
+        panel_choice = preferred
+    if panel_choice not in model["panels"]:
+        raise ValueError("unsupported model panel variant")
+    panel = model["panels"][panel_choice]
+    facts = copy.deepcopy(model["hardware"])
+    stock_sha = model["provenance"]["stock_boot_sha256"]
+    header, pixel_hz = render_panel_header(stock_sha, panel["name"], panel["init_delay_us"],
+                                           panel["timings"], panel["commands"], panel["reset"])
+    dtsi = render_memory_dtsi(facts["memory"], facts["radio_memory"])
+    report = {
+        "schema": "diamond.alcatel9006w.mainline-captured.v1",
+        **facts, **binding(path), "stock_boot_sha256": stock_sha,
+        "stock_qcdt_sha256": model["provenance"]["stock_qcdt_sha256"],
+        "panel_variant": panel_choice, "captured_preferred_panel_variant": preferred,
+        "panel_variant_selection": "captured preferred phandle" if panel_choice == preferred else "explicit override",
+        "live_bootloader_panel_selection_verified": False,
+        "panel_name": panel["name"], "panel_node": panel["node"], "panel_timings": panel["timings"],
+        "panel_pixel_clock_hz": pixel_hz, "panel_clock_khz_rounded": (pixel_hz + 500) // 1000,
+        "panel_command_counts": {key: len(value) for key, value in panel["commands"].items()},
+        "panel_command_sha256": panel["command_sha256"],
+        "panel_reset_physical_levels_ms": panel["reset"], "unmanaged_panel_power_bias_pins": [],
+        "hardware_boot_tested": False,
+        "model_profile_note": "Model facts imported from validated firmware evidence; no stock image or unit calibration is an input to this build.",
+    }
+    entries = [{"ids": tuple(ids)} for ids in facts["selection_ids"]]
+    return header, dtsi, report, boot_metadata(model), entries
 
 
 def validate_panel_power_dtb(dtb: bytes) -> dict:

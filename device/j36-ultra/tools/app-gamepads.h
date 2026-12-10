@@ -55,22 +55,5 @@ static bool app_gamepad(int fd)
     return !input_bit(axes, ABS_MT_POSITION_X);
 }
 
-/* Keep this private inode open for its whole published lifetime. evdev can
- * reuse a minor on unplug. The open file pins the inode's original cdev. */
-static int publish_gamepad(int directory, const char *name, dev_t device)
-{
-    if (mknodat(directory, name, S_IFCHR | 0400, device) < 0) return -1;
-    int fd = openat(directory, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (fd >= 0) {
-        /* The host device could have disconnected between discovery and open. */
-        if (!app_gamepad(fd)) errno = ENODEV;
-        else if (fchown(fd, 0, 65534) == 0 && fchmod(fd, 0440) == 0) return fd;
-    }
-    int error = errno;
-    unlinkat(directory, name, 0);
-    if (fd >= 0) close(fd);
-    errno = error;
-    return -1;
-}
 
 #endif

@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from boot_image import parse_stock
 from gpt import MAX_BOOT_BYTES, SECTOR_SIZE, file_sha256, load_capture
 from safe_output import check_output_paths, write_atomic
+from device_profile import DEFAULT, binding, boot_metadata, is_device, load_device, load_layout
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -26,18 +27,26 @@ def make_rawprogram(capture_path: Path, image: Path, output: Path,
                        [capture_path, image, image_report_path] +
                        [directory / name for name in ("stock-boot.img", "gpt_main0.bin", "gpt_backup0.bin",
                                                        "gpt_header.bin", "gpt_backup_header.bin")])
-    capture = load_capture(capture_path)
+    model_mode = is_device(capture_path)
+    capture = load_layout(capture_path)
+    model = load_device(capture_path) if model_mode else None
+    if model_mode:
+        part = next(p for p in capture["partitions"] if p["name"] == "boot")
+        boot = {"start_sector": part["start_sector"], "partition_size_bytes": part["num_sectors"] * SECTOR_SIZE,
+                "sha256": model["provenance"]["stock_boot_sha256"]}
+    else:
+        boot = capture["boot"]
     image = image.resolve(strict=True)
     if not image.is_file() or not 0 < image.stat().st_size <= MAX_BOOT_BYTES:
         raise ValueError("selected boot image is missing, empty, or exceeds 256 MiB")
     image_size = image.stat().st_size
     sectors = (image_size + SECTOR_SIZE - 1) // SECTOR_SIZE
-    if sectors * SECTOR_SIZE > capture["boot"]["partition_size_bytes"]:
+    if sectors * SECTOR_SIZE > boot["partition_size_bytes"]:
         raise ValueError("selected boot image exceeds the measured boot partition")
     image_sha256 = file_sha256(image)
     automatic_images = {DEFAULT_IMAGE.resolve(),
                         (REPO / "build/package/arm64/alcatel-pixi7/boot.img").resolve()}
-    provenance_required = require_build_provenance or image in automatic_images
+    provenance_required = require_build_provenance or image in automatic_images or model_mode
     build_report = None
     if image_report_path.exists():
         if not image_report_path.is_file() or image_report_path.stat().st_size > 4 * 1024 * 1024:
@@ -46,14 +55,16 @@ def make_rawprogram(capture_path: Path, image: Path, output: Path,
         if not isinstance(build_report, dict) or build_report.get("sha256") != image_sha256:
             raise ValueError("selected boot image does not match its build report SHA-256")
         if (not isinstance(build_report.get("inputs"), dict) or
-                build_report["inputs"].get("stock_boot_sha256") != capture["boot"]["sha256"]):
+                build_report["inputs"].get("stock_boot_sha256") != boot["sha256"]):
             raise ValueError("selected boot image build report does not match this captured stock boot; rebuild with make alcatel-9006w")
-        if build_report.get("partition_size") != capture["boot"]["partition_size_bytes"]:
+        if model_mode and any(build_report["inputs"].get(key) != value for key, value in binding(capture_path).items()):
+            raise ValueError("selected boot image was built from a different device.json")
+        if build_report.get("partition_size") != boot["partition_size_bytes"]:
             raise ValueError("selected boot image build report has a different measured boot partition size")
     elif provenance_required:
         raise ValueError("default boot.img needs its matching boot.img.json build report; run make alcatel-9006w first")
     selected = parse_stock(image.read_bytes())
-    stock = parse_stock((capture_path.resolve().parent / "stock-boot.img").read_bytes())
+    stock = boot_metadata(model) if model_mode else parse_stock((capture_path.resolve().parent / "stock-boot.img").read_bytes())
     for key in ("page_size", "kernel_address", "ramdisk_address", "tags_address", "kernel_arch", "dt_layout", "dt_version"):
         if selected[key] != stock[key]:
             raise ValueError(f"selected boot image {key} differs from this device's stock boot")
@@ -65,32 +76,38 @@ def make_rawprogram(capture_path: Path, image: Path, output: Path,
     ET.SubElement(root, "program", {
         "SECTOR_SIZE_IN_BYTES": str(SECTOR_SIZE), "file_sector_offset": "0",
         "filename": filename, "label": "boot", "num_partition_sectors": str(sectors),
-        "physical_partition_number": "0", "start_sector": str(capture["boot"]["start_sector"]),
+        "physical_partition_number": "0", "start_sector": str(boot["start_sector"]),
         "sparse": "false",
     })
     ET.indent(root)
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
     metadata = {
-        "schema": "diamond.rawprogram-provenance.v1", "source": "qdl-gpt",
-        "device_id": capture["device_id"], "capture_sha256": file_sha256(capture_path),
-        "disk_guid": capture["disk_guid"], "gpt": capture["gpt"],
+        "schema": "diamond.rawprogram-provenance.v2" if model_mode else "diamond.rawprogram-provenance.v1",
+        "source": "device-model" if model_mode else "qdl-gpt", **binding(capture_path), "gpt": capture["gpt"],
         "entries": [{"partition": "boot", "filename": filename, "size_bytes": image_size,
-                     "sha256": image_sha256, "start_sector": capture["boot"]["start_sector"],
+                     "sha256": image_sha256, "start_sector": boot["start_sector"],
                      "sector_size": SECTOR_SIZE, "num_partition_sectors": sectors,
-                     "partition_size_bytes": capture["boot"]["partition_size_bytes"]}],
+                     "partition_size_bytes": boot["partition_size_bytes"]}],
         "patch_required": False,
         "build_report_sha256": file_sha256(image_report_path) if build_report is not None else None,
         "note": "Only boot is programmed within the existing validated GPT; no GPT, erase, calibration, modem or identity operations are emitted.",
     }
+    if model_mode:
+        metadata["live_validation_required"] = "primary-and-backup-gpt-crc-and-model-geometry"
+    else:
+        metadata["device_id"] = capture["device_id"]
     return xml, metadata
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture", type=Path, default=REPO / "firmware/alcatel-9006w/capture.json")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--capture", type=Path, help="Strict optional legacy capture")
+    inputs.add_argument("--device", type=Path, help="Portable model; default bundled device.json")
     parser.add_argument("--image", type=Path, default=DEFAULT_IMAGE)
     parser.add_argument("--output", type=Path, help="Default: rawprogram0.xml beside the selected boot image")
     args = parser.parse_args()
+    args.capture = args.capture or args.device or DEFAULT
     if args.output is None:
         args.output = args.image.parent / "rawprogram0.xml"
     try:

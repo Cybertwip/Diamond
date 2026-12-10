@@ -1,0 +1,44 @@
+{
+  "inputs": {
+    "assets/ui/firefox-esr-mark.png": {
+      "bytes": 4599,
+      "sha256": "d4da8e7ee3274762be61fbe2ed4e2c8dfec662a9ce6992edb2706c598cc557ba"
+    },
+    "assets/ui/latin-font.a8": {
+      "bytes": 262144,
+      "sha256": "c265f60120e0dbe1b93e58c646e61701280c1d745e87ede7e82a12042197ec0b"
+    },
+    "assets/ui/unifont.otf": {
+      "bytes": 5105304,
+      "sha256": "2498b80f9664fef91e6988d7e082146a2082a7e7bb4a2deb2fbf9a365aa2970c"
+    },
+    "generate-dashboard-icons.py": {
+      "bytes": 4429,
+      "sha256": "e68b60d72689832b9eed10cabf3500c3ad6b9ca842ea1bbec499e5786b836665"
+    },
+    "generate-localized-font.py": {
+      "bytes": 7959,
+      "sha256": "82438f08a9640c542c6734a09e947f004d8a02a2e0acdb6be606b6906af250df"
+    },
+    "rust/src/localization.tsv": {
+      "bytes": 41997,
+      "sha256": "a324c3f6625468c9ea2025ce956fd4b9673556f499bc26dd2bae2ee4ad6a077c"
+    }
+  },
+  "outputs": {
+    "font.a8": {
+      "bytes": 1048576,
+      "sha256": "88e5b5c2e18921d9739e89bdf5973167dae62dfb1782bfba77f84535b0cef6b7"
+    },
+    "localized-glyphs.bin": {
+      "bytes": 29736,
+      "sha256": "02f69cb2cc83b226ea0b6a88f22a033fdbc4b6a7747aff4794de93035a55bd39"
+    }
+  },
+  "policy": "Normal builds consume and hash-check committed outputs; no host rasterization.",
+  "renderer": {
+    "freetype": "2.14.3",
+    "pillow": "13.0.0"
+  },
+  "schema": "diamond.font-assets.v1"
+}

@@ -4,12 +4,12 @@
 use std::time::{Duration,Instant};
 
 pub const POLL_INTERVAL:Duration=Duration::from_millis(8);
-pub const FRAME_INTERVAL:Duration=Duration::from_millis(33);
+pub const FRAME_INTERVAL:Duration=Duration::from_nanos(16_666_667);
 
 pub struct FrameClock { dirty:bool, next:Instant, interval:Duration }
 impl FrameClock {
     pub fn new(now:Instant)->Self {Self{dirty:true,next:now,interval:FRAME_INTERVAL}}
-    // A completed KMS flip already waits for vblank. Adding 33 ms afterwards
+    // A completed KMS flip already waits for vblank. Adding a software frame afterwards
     // halves the animation rate and adds avoidable touch latency.
     pub fn hardware_pacing(&mut self,enabled:bool){self.interval=if enabled{Duration::ZERO}else{FRAME_INTERVAL};self.dirty=true;}
     pub fn invalidate(&mut self){self.dirty=true;}
@@ -28,8 +28,8 @@ mod tests {
         clock.invalidate();assert!(!clock.due(now+POLL_INTERVAL,false));
         assert!(clock.due(now+FRAME_INTERVAL,false));
         clock.presented(now+FRAME_INTERVAL);
-        assert!(!clock.due(now+Duration::from_millis(65),true));
-        assert!(clock.due(now+Duration::from_millis(66),true));
+        assert!(!clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL-Duration::from_nanos(1),true));
+        assert!(clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL,true));
     }
     #[test]
     fn completed_gpu_flip_does_not_wait_an_extra_software_frame(){

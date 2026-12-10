@@ -1,0 +1,231 @@
+{
+  "cache_migration": {
+    "canonical_patch": "drm-takeover-backlight.patch",
+    "mechanism": "same isolated canonical-projection proof; read-only complete preflight, preserve unrelated edits, reject conflicting edits",
+    "migration_patch": "drm-takeover-backlight-r22.3.1-to-r22.3.2.patch",
+    "recognized_inputs": [
+      "clean Linux HEAD",
+      "r22.3 complete patch stack",
+      "r22.3.1 complete patch stack",
+      "current complete patch stack"
+    ]
+  },
+  "classification": "source-confirmed ordering gaps; physical white flash/bar origin is unproven",
+  "compiled_device_tree": {
+    "bytes": 54011,
+    "sha256": "7262c30d8109ec6ea3c70ad3068246e0b5840482614851dd43d3630da712a947",
+    "tool": "existing Linux scripts/dtc/dtc; C preprocessed project board source and existing captured includes; no shared kernel mutation",
+    "validation": {
+      "backlight": "/backlight",
+      "hardware_flash_tested": false,
+      "mdp": "/soc@0/display-subsystem@1a00000/display-controller@1a01000",
+      "mdss": "/soc@0/display-subsystem@1a00000",
+      "ordering": "fw_devlink supplier readiness before platform PM attach; MDSS guard before reset/child creation",
+      "panel": "/soc@0/display-subsystem@1a00000/dsi@1a98000/panel@0",
+      "release": "panel enable after two observed fresh vblanks",
+      "supplier_nodes_checked": [
+        "/",
+        "/backlight",
+        "/soc@0",
+        "/soc@0/interrupt-controller@b000000",
+        "/soc@0/spmi@200f000",
+        "/soc@0/spmi@200f000/pmic@0",
+        "/soc@0/spmi@200f000/pmic@0/mpps@a000",
+        "/soc@0/spmi@200f000/pmic@0/mpps@a000/panel-pwm-state",
+        "/soc@0/spmi@200f000/pmic@1",
+        "/soc@0/spmi@200f000/pmic@1/pwm"
+      ],
+      "validated": true
+    }
+  },
+  "correction": {
+    "bound_api": "backlight_disable and reference-balanced device/OF helpers; no raw PWM/PMIC writes",
+    "command_line": "effective packaged mainline arguments must keep managed fw_devlink ordering; defaults require no extra argument; off/permissive are rejected, no override rewritten",
+    "dependencies": "compiled DT validates captured parent topology, matching backlight and no supplier path into MDSS",
+    "early_caller": "mdss_probe, before msm_mdss_init and of_platform_populate",
+    "guard_scope": "alcatel,9006w with qcom,mdss or qcom,msm8916-mdp5 only",
+    "pixel_policy": "OEM framebuffer is not rewritten. Existing native Microsoft frame preparation precedes first DRM commit.",
+    "release": "existing panel enable callback requires two observed fresh vblanks; failure or timeout does not unblank",
+    "supplier": "standard backlight phandle on MDSS, checked equal to the captured panel supplier",
+    "unchanged": [
+      "GPU acceleration enablement",
+      "GPU private-domain fix",
+      "panel DCS commands/timing",
+      "captured power/bias rails",
+      "other boards/devices"
+    ]
+  },
+  "observed_input": {
+    "filename": "Pasted text(8).txt",
+    "saved_console": "no framebuffer; GPU component bind failed before old MDP KMS guard; backlight remained enabled",
+    "saved_console_limits": "structure-only integrity; matching image does not establish current boot attempt",
+    "sha256": "284c79e77fa432c70a61167540e6119d605b73303d07a90c302dc6c10ce77cf8"
+  },
+  "ordering_gap": [
+    "r22.3.1 guard ran at mdp5_kms_init, after platform-child DMA setup and after MDSS reset.",
+    "msm_mdss_init invokes msm_mdss_reset, asserting/deasserting MDSS_CORE before child population.",
+    "MDSS creates MDP/DSI children with of_platform_populate; the exact qcom,mdss parent is not a default simple-bus.",
+    "A child can receive automatic ARM DMA/IOMMU setup before its probe callback.",
+    "platform_probe attaches the MDSS power domain before mdss_probe; deferral there alone can power-detach while lit.",
+    "A managed MDSS backlight supplier link is checked before platform PM attach and DMA configuration."
+  ],
+  "release": "r22.3.2",
+  "schema": "diamond.alcatel9006w.early-display-guard-evidence.v1",
+  "source_deliverables": [
+    {
+      "path": "device/alcatel-9006w/mainline/drm-takeover-backlight.patch",
+      "sha256": "d7022cb162f5fb46db8e257c02d689f861c8a9d8c401cb5f08158edf5b93b416"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/drm-takeover-backlight-r22.3.1-to-r22.3.2.patch",
+      "sha256": "396b48859cedd6b1ad7ed2b2472868c664166dbd02334d3e4aa7f52fa2f81362"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/diamond-pixi7-splash.c",
+      "sha256": "e3c25043929465399b7f930d0af7ca0cd10d0d17e761ec3cd6e72ff173ad8f53"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/msm8916-alcatel-pixi7.dts",
+      "sha256": "a61a2af632f249cb980a44ee9d4f9cb9496e10c88b355e38682a17ace2b07a10"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/display_handoff.py",
+      "sha256": "ba9afaf672c48ee3ffaba0f1a16108b98d194854e4470da60f65aeb0d71fe7a0"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/build.py",
+      "sha256": "b368d25951386a297270efa3d685224f943e36b2e8f56abad102d67165f4aedd"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_takeover_backlight.py",
+      "sha256": "7386b3f4844601da6d3bafed34a8be625eada4ab8405c5a1ff623467e4a85db2"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/tests/takeover_backlight_harness.c",
+      "sha256": "23cddddc20c06e11cc67841029582151b9c416a5ab58be48c582b1c4ba3e283e"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/tests/fixtures/drm-takeover-backlight-r22.3.1.patch",
+      "sha256": "e7f139bf8e4e8df3ac85fe311b3b1b7d5fb17c1b35ca2efd129ccd8cd69215ec"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_kernel_patch_migrations.py",
+      "sha256": "c865802182536c918fe11ac7a7f01a9466311ff7049a9bb54963211d98131d6e"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_display_handoff.py",
+      "sha256": "681c1e4fc54f974fa586285476333e292ef4336e865eb48153209aa46c52e3f7"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/panel-diamond-hx8279a.c",
+      "sha256": "990e7d9d92333e06956992b431b49fba79dea99b7c41f283e7e0ddd3fcec773e"
+    },
+    {
+      "path": "device/alcatel-9006w/mainline/test_panel_power.py",
+      "sha256": "36cc51cffeb87da3916c2753ddbf4219f8809eeaeb4d19d51913d59372f57ec1"
+    },
+    {
+      "path": "device/alcatel-9006w/build.py",
+      "sha256": "9ffb7ee93a7965634afc2d5f5684d9f334214d01a798a3a0cf397d336ffd9ef4"
+    },
+    {
+      "path": "device/alcatel-9006w/tests/test_mainline_integration.py",
+      "sha256": "ce504df56e58f9cde83e480ce25aa8c3a88068f95a7dc9e2332ee5b26e5ef75e"
+    }
+  ],
+  "source_revision": {
+    "commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
+    "files": [
+      {
+        "path": "drivers/base/dd.c",
+        "upstream_sha256": "2289fbfafd749fccbb0337c352b5a064172e95d21947ec758644578994dc2752",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/dd.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/base/platform.c",
+        "upstream_sha256": "511ebc60fc423bfb83442b6aa1b01494dc78255e6e4dbd3f0258432c2d2f40c7",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/platform.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/base/core.c",
+        "upstream_sha256": "3adb53fc4c5245206f786252d922f23848cf60df6e1b68385e7cfea419b445f7",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/core.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/of/property.c",
+        "upstream_sha256": "b45e845cb5e4bac845ce7af1211657ab18c38126c922efaedaeb2945634dd620",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/of/property.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/of/platform.c",
+        "upstream_sha256": "b38c5f6665f3963291cd36487d0304ae9dd3baae794094ea41f92e457cdb70b2",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/of/platform.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/of/device.c",
+        "upstream_sha256": "cf8f77133cf15587976eeb4adf0d4116f1890fe93770ddc98da7c378d06cb2a8",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/of/device.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "arch/arm/mm/dma-mapping.c",
+        "upstream_sha256": "c11d1426e65294c4b6fb050f2ca18346052d51cc1a09bc961b38e6ba066434fc",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/arm/mm/dma-mapping.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/msm_mdss.c",
+        "upstream_sha256": "7633343141c618efeeb46abd186d70ee0d487f956f6f7b84186de6a86d9d72e9",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/msm/msm_mdss.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c",
+        "upstream_sha256": "3837802e17dcc2c210d1925ff88a5f73ab992158358b63e40aec69a0deb2addf",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      },
+      {
+        "path": "Documentation/devicetree/bindings/display/msm/qcom,mdss.yaml",
+        "upstream_sha256": "7eaffff65f6e0906fa2467b460ffb5f9d774b41c8f881c4d765755972ce8eed7",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/Documentation/devicetree/bindings/display/msm/qcom,mdss.yaml?id=9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4"
+      }
+    ],
+    "version": "6.12.121"
+  },
+  "validation": {
+    "ARM_kernel_build": "pending parent combined r22.3.2 build; source delivery precedes that build",
+    "commands": [
+      {
+        "command": "python3 -m unittest test_drm_dma_domain test_kernel_patch_migrations test_boot_keys.EdlPatchUpgrade test_takeover_backlight test_panel_power test_display_handoff -v",
+        "cwd": "device/alcatel-9006w/mainline",
+        "environment": {
+          "ALCATEL_TEST_HANDOFF_DTB": "scratch compiled current board DTB",
+          "ALCATEL_TEST_KERNEL_SOURCE": "resolved Linux 6.12.121 checkout"
+        },
+        "passed": 73
+      },
+      {
+        "command": "python3 -m unittest test_mainline_integration.MainlineIntegrationTests.test_mainline_packaging_adapts_defaults_but_preserves_complete_cmdline_overrides -v",
+        "cwd": "device/alcatel-9006w/tests",
+        "passed": 1
+      }
+    ],
+    "hardware_tested": false,
+    "limits": [
+      "No physical device was accessed.",
+      "No claim of continuous splash visibility: a dark takeover interval is possible.",
+      "White flash/bar cause has not been measured on hardware.",
+      "Bootloader-added arguments after packaging are outside the command-line validator scope."
+    ],
+    "native_compilation": "C11 -Wall -Wextra -Werror fixtures include extracted actual guard, MDSS and MDP callbacks, plus full actual panel driver; host execution with deterministic hardware stand-ins",
+    "regression_proof": "Frozen r22.3.1 MDSS callback reaches reset/child automatic DMA while lit; extracted updated production callback guards before either. Full actual panel driver keeps guard for zero/one fresh vblank and releases after two.",
+    "test_groups": {
+      "compiled_DT_and_cmdline": 13,
+      "early_guard_actual_C": 12,
+      "existing_EDL_migration": 3,
+      "full_patch_stack_clean_cached_conflict_repeat": 7,
+      "gpu_iommu_actual_C": 22,
+      "packaging_subprocess": 1,
+      "panel_full_production_C": 16
+    },
+    "tests_passed": 74,
+    "tests_skipped": 0
+  }
+}

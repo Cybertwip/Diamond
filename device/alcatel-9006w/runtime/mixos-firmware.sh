@@ -20,7 +20,7 @@ load_profile() {
     $BB tr '\000' '\n' < /proc/device-tree/compatible | $BB grep -qx 'alcatel,9006w' || fail 'not the captured 9006W board'
     [ -f "$PROFILE" ] && [ ! -L "$PROFILE" ] || fail 'capture-bound firmware profile is absent'
     seen='|'
-    SCHEMA= DISK_SECTORS= GPT_PREFIX_SECTORS= GPT_PREFIX_SHA256=
+    SCHEMA= DISK_SECTORS= GPT_PREFIX_SECTORS= GPT_PREFIX_SHA256= LAYOUT_MODE=
     MODEM_START= MODEM_SECTORS= PERSIST_START= PERSIST_SECTORS=
     TCTPERSIST_START= TCTPERSIST_SECTORS=
     MODEMST1_START= MODEMST1_SECTORS= MODEMST2_START= MODEMST2_SECTORS=
@@ -34,6 +34,7 @@ load_profile() {
             DISK_SECTORS) DISK_SECTORS=$value;;
             GPT_PREFIX_SECTORS) GPT_PREFIX_SECTORS=$value;;
             GPT_PREFIX_SHA256) GPT_PREFIX_SHA256=$value;;
+            LAYOUT_MODE) LAYOUT_MODE=$value;;
             MODEM_START) MODEM_START=$value;; MODEM_SECTORS) MODEM_SECTORS=$value;;
             PERSIST_START) PERSIST_START=$value;; PERSIST_SECTORS) PERSIST_SECTORS=$value;;
             TCTPERSIST_START) TCTPERSIST_START=$value;; TCTPERSIST_SECTORS) TCTPERSIST_SECTORS=$value;;
@@ -44,7 +45,11 @@ load_profile() {
             *) fail 'unknown firmware profile key';;
         esac
     done < "$PROFILE"
-    [ "$SCHEMA" = diamond.pixi7.oem-firmware.v1 ] || fail 'firmware profile schema differs'
+    case "$SCHEMA:$LAYOUT_MODE" in
+        diamond.pixi7.oem-firmware.v1:) ;;
+        diamond.pixi7.oem-firmware.v2:model-crc) ;;
+        *) fail 'firmware profile schema or live-layout policy differs';;
+    esac
     for value in "$DISK_SECTORS" "$GPT_PREFIX_SECTORS" "$MODEM_START" "$MODEM_SECTORS" \
                  "$PERSIST_START" "$PERSIST_SECTORS" "$MODEMST1_START" "$MODEMST1_SECTORS" \
                  "$MODEMST2_START" "$MODEMST2_SECTORS" "$FSG_START" "$FSG_SECTORS" "$FSC_START" "$FSC_SECTORS" \
@@ -52,13 +57,18 @@ load_profile() {
         numeric "$value" || fail 'firmware profile has invalid measured geometry'
     done
     [ "$GPT_PREFIX_SECTORS" -le 131072 ] || fail 'GPT validation read exceeds its bound'
-    [ "${#GPT_PREFIX_SHA256}" = 64 ] || fail 'invalid GPT hash'
-    case "$GPT_PREFIX_SHA256" in *[!0-9a-f]*) fail 'invalid GPT hash';; esac
     [ "$($BB cat /sys/class/block/mmcblk0/removable)" = 0 ] || fail 'mmcblk0 is removable'
     [ "$($BB cat /sys/class/block/mmcblk0/size)" = "$DISK_SECTORS" ] || fail 'eMMC capacity differs from capture'
     [ -b /dev/mmcblk0 ] || fail 'eMMC block device is absent'
-    actual=$($BB timeout 15 $BB dd if=/dev/mmcblk0 bs=512 count="$GPT_PREFIX_SECTORS" 2>/dev/null | $BB sha256sum)
-    [ "${actual%% *}" = "$GPT_PREFIX_SHA256" ] || fail 'live GPT does not match the measured capture; no firmware mount attempted'
+    if [ "$LAYOUT_MODE" = model-crc ]; then
+        [ -z "$GPT_PREFIX_SHA256" ] || fail 'model firmware profile must not pin a donor GPT hash'
+        $BB timeout 15 /sbin/mixos-target layout-check || fail 'live GPT/board differs from device.json; no firmware mount attempted'
+    else
+        [ "${#GPT_PREFIX_SHA256}" = 64 ] || fail 'invalid GPT hash'
+        case "$GPT_PREFIX_SHA256" in *[!0-9a-f]*) fail 'invalid GPT hash';; esac
+        actual=$($BB timeout 15 $BB dd if=/dev/mmcblk0 bs=512 count="$GPT_PREFIX_SECTORS" 2>/dev/null | $BB sha256sum)
+        [ "${actual%% *}" = "$GPT_PREFIX_SHA256" ] || fail 'live GPT does not match the measured capture; no firmware mount attempted'
+    fi
 }
 
 partition() {

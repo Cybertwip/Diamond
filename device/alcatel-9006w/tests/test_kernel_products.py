@@ -70,6 +70,22 @@ class KernelProductsTests(unittest.TestCase):
         resolved, _ = products.load_products(self.manifest)
         self.assertIsNone(resolved["modules"])
 
+    def test_portable_disabled_log_report_cannot_smuggle_an_unbound_writer(self):
+        self.report.update(profile="msm8916-mainline", input_kind="device-model")
+        config = {symbol: "y" for symbol in products.MAINLINE_RUNTIME_REQUIRED}
+        config["CONFIG_TOUCHSCREEN_GOODIX"] = "y"
+        log = {"enabled": False, "compiled": False, "reason": "portable-model-without-unit-binding"}
+        self.report["emmc_bootlog"] = log
+        self.report["emmc_bootlog_report"] = self.record("emmc-bootlog.json", json.dumps(log).encode())
+        self.report["config"] = self.record("kernel.config", ("".join(f"{k}={v}\n" for k, v in config.items())
+                                                            + "# CONFIG_DIAMOND_BOOTLOG is not set\n").encode())
+        self.write()
+        resolved, _ = products.load_products(self.manifest)
+        self.assertIn("emmc_bootlog_report", resolved)
+        self.report["config"] = self.record("kernel.config", ("".join(f"{k}={v}\n" for k, v in config.items())
+                                                            + "CONFIG_DIAMOND_BOOTLOG=y\n").encode())
+        self.rejected(message="unbound eMMC boot writer")
+
     def test_every_product_and_optional_report_hash_is_checked(self):
         for name in ("kernel", "dt_image", "config", "config_report", "dt_report"):
             with self.subTest(product=name):

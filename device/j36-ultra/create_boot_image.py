@@ -14,8 +14,33 @@ from pathlib import Path
 
 ANDROID_MAGIC = b"ANDROID!"
 MTK_MAGIC = b"\x88\x16\x88\x58"
-PAGE_SIZE = 2048
-BOOTIMG_LIMIT = 0x900000
+
+
+def load_device_model(path: Path | None = None) -> dict:
+    """Use reviewed model facts without widening the established LK ABI."""
+    path = path or Path(__file__).with_name("device.json")
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 16384:
+        raise ValueError("J36 device.json must be bounded regular JSON")
+    model = json.loads(path.read_text())
+    expected_boot = {
+        "format": "android-legacy-mtk-component-headers", "architecture": "arm",
+        "page_size": 2048, "component_header_bytes": 512, "partition_bytes": 0x900000,
+        "kernel_address": 0x80008000, "ramdisk_address": 0x84000000,
+        "second_address": 0x80F00000, "tags_address": 0x80000100, "board_name": "j36-ultra",
+    }
+    if (model.get("schema") != "diamond.device-model.v1" or model.get("id") != "j36-ultra-mt6592"
+            or model.get("board") != "j36-ultra" or model.get("soc") != "mediatek,mt6592"
+            or model.get("boot") != expected_boot
+            or model.get("storage", {}).get("sector_size") != 512
+            or model.get("storage", {}).get("boot_partition") != {
+                "name": "BOOTIMG", "start_sector": 0x1F40000 // 512, "num_sectors": 0x900000 // 512}):
+        raise ValueError("J36 device.json differs from the established LK/BOOTIMG contract")
+    return model
+
+
+DEVICE_MODEL = load_device_model()
+PAGE_SIZE = DEVICE_MODEL["boot"]["page_size"]
+BOOTIMG_LIMIT = DEVICE_MODEL["boot"]["partition_bytes"]
 
 
 def pad(data: bytes) -> bytes:
@@ -113,10 +138,10 @@ def main() -> int:
     header = bytearray(PAGE_SIZE)
     header[:8] = ANDROID_MAGIC
     values = (
-        len(kernel_payload), 0x80008000,
-        len(ramdisk_payload), 0x84000000,
-        0, 0x80F00000,
-        0x80000100, PAGE_SIZE,
+        len(kernel_payload), DEVICE_MODEL["boot"]["kernel_address"],
+        len(ramdisk_payload), DEVICE_MODEL["boot"]["ramdisk_address"],
+        0, DEVICE_MODEL["boot"]["second_address"],
+        DEVICE_MODEL["boot"]["tags_address"], PAGE_SIZE,
         0, 0,
     )
     for index, value in enumerate(values):

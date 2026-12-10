@@ -55,7 +55,7 @@ class AppsMountTests(unittest.TestCase):
         self.add_partition("mmcblk0", 25)
         commands = {name: shutil.which(name) for name in (
             "cat", "grep", "readlink", "stat", "awk", "mkdir", "mktemp", "find",
-            "sort", "cmp", "sha256sum", "rm", "sh", "test",
+            "sort", "cmp", "sha256sum", "rm", "sh", "test", "timeout",
         )}
         self.mock = self.root / "mock-busybox"
         self.mock.write_text(f'''#!{sys.executable}
@@ -194,6 +194,17 @@ os.execv(command[0], command)
         self.assertEqual(len(self.mounts()), 1, self.read_calls())
         self.assertEqual((self.root / "proc/mounts").read_text(), "")
         self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
+
+    def test_portable_layout_gate_runs_before_any_mount_and_failure_keeps_fallback(self):
+        (self.root / "etc/mixos").mkdir()
+        (self.root / "etc/mixos/device-layout.json").write_text("layout checked by the helper fixture\n")
+        (self.root / "sbin").mkdir()
+        helper = self.root / "sbin/mixos-target"
+        helper.write_text("#!/bin/sh\n[ \"$1\" = layout-check ] || exit 91\nexit 73\n")
+        helper.chmod(0o755)
+        result = self.run_helper()
+        self.assert_failed_without_mount(result)
+        self.assertIn(["timeout", "15", str(helper), "layout-check"], self.read_calls())
 
     def test_mounts_exact_captured_device_readonly_and_verifies_before_binding(self):
         result = self.run_helper()

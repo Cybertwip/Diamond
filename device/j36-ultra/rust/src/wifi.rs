@@ -545,34 +545,16 @@ impl Wifi {
         }
     }
     pub fn draw(&self, s: &mut super::Screen) {
-        let w = s.width as i32; let h = s.height as i32;
+        let h = s.height as i32;
         if let Some((net, keyboard)) = &self.keyboard {
             keyboard.draw(s, &net.ssid, 8);
             if self.state.message == "WI-FI BUSY / RETRY" { s.text(24,170,&self.state.message,1,0xffad99); }
         } else {
-            s.rounded(12,86,w-24,h-100,16,0x101e34);
-            s.text(24,98,"WI-FI",3,0xf0efff);
-            s.text_case(24,128,super::fit_text(super::localization::translate(&self.state.message),1,w-48),1,0x71e6ba);
-            let row = 42;
-            let visible = ((h-196)/row).max(1) as usize;
-            let start = self.selection.saturating_sub(visible.saturating_sub(1));
-            for (i, net) in self.state.networks.iter().enumerate().skip(start).take(visible) {
-                let y = 150+(i-start) as i32*row;
-                let selected = self.selection == i;
-                let connected = self.state.bssid.as_deref() == Some(net.bssid.as_str());
-                s.rounded_gradient(24,y,w-48,row-5,10,if selected {0x287cba} else {0x304867},if selected {0x174f91} else {0x1d2d49});
-                let level = if net.signal >= -55 {4} else if net.signal >= -67 {3} else if net.signal >= -78 {2} else {1};
-                for bar in 0..4 { s.rounded(36+bar*5,y+26-bar*4,3,4+bar*4,1,if bar<level {0x71e6ba} else {0x596780}); }
-                let right = if net.secure {w-65} else {w-35};
-                s.text_case(66,y+7,super::fit_text(&net.ssid,2,(right-66).max(6)),2,0xffffff);
-                if connected { s.text(66,y+24,"CONNECTED",1,0x71e6ba); }
-                if net.secure {
-                    s.rounded(w-52,y+9,12,12,5,0xdbe8ff);
-                    s.rounded(w-49,y+12,6,9,2,0x243955);
-                    s.rounded(w-55,y+16,18,14,3,0xdbe8ff);
-                    s.rounded(w-48,y+20,4,6,2,0x243955);
-                }
-            }
+            let networks:Vec<_>=self.state.networks.iter().map(|net|super::shared_dashboard::WifiNetwork{
+                ssid:&net.ssid,secure:net.secure,supported:net.supported,signal:net.signal,
+                connected:self.state.bssid.as_deref()==Some(net.bssid.as_str()),
+            }).collect();
+            super::shared_dashboard::wifi_panel(s,&self.state.message,&networks,self.selection);
             s.text(24,h-35,"A SELECT  B BACK",2,0xa3a4c8);
         }
     }

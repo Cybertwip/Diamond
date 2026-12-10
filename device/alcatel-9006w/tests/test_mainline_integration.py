@@ -248,7 +248,11 @@ class MainlineIntegrationTests(unittest.TestCase):
         cases = ((None, 'lpm_levels.sleep_disabled=1 console=tty0 cpuidle.off=1'),
                  ('console=ttyMSM0 cpuidle.off=0 lpm_levels.sleep_disabled=invalid',
                   'console=ttyMSM0 cpuidle.off=0 lpm_levels.sleep_disabled=invalid'),
-                 ('', ''))
+                 ('', ''),
+                 ('fw_devlink=on', 'fw_devlink=on'),
+                 ('fw_devlink=off fw_devlink=rpm', 'fw_devlink=off fw_devlink=rpm'),
+                 ('fw_devlink=off', None), ('fw_devlink=permissive', None),
+                 ('quiet\tfw_devlink=off', None))
         for index, (override, expected) in enumerate(cases):
             with self.subTest(override=override):
                 output = self.root / f'case-{index}/boot.img'
@@ -259,8 +263,33 @@ class MainlineIntegrationTests(unittest.TestCase):
                 if override is not None:
                     command += ['--cmdline', override]
                 result = subprocess.run(command, capture_output=True, text=True, env=environment)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('backlight supplier ordering', result.stderr)
+                    self.assertFalse(output.exists())
+                    continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(parse_stock(output.read_bytes())['cmdline'], expected)
+        # The same gate must see inherited stock arguments, not only an
+        # explicit --cmdline. An explicit valid override still replaces them.
+        unsafe_stock = bytearray(stock)
+        unsafe_stock[64:576] = b'quiet fw_devlink=off'.ljust(512, b'\0')
+        (inputs / 'stock-boot.img').write_bytes(unsafe_stock)
+        manifest['stock_boot_sha256'] = hashlib.sha256(unsafe_stock).hexdigest()
+        (products / 'manifest.json').write_text(json.dumps(manifest))
+        command = [sys.executable, str(builder.HERE / 'build.py'),
+                   '--input-dir', str(inputs), '--kernel-build-manifest', str(products / 'manifest.json'),
+                   '--ramdisk', str(ramdisk), '--partition-size', '32768',
+                   '--stage', str(self.root / 'stage-inherited'),
+                   '--output', str(self.root / 'inherited/boot.img')]
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('backlight supplier ordering', result.stderr)
+        self.assertFalse((self.root / 'inherited/boot.img').exists())
+        command += ['--cmdline', 'fw_devlink=on']
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(parse_stock((self.root / 'inherited/boot.img').read_bytes())['cmdline'], 'fw_devlink=on')
 
     def test_receipt_cannot_restore_the_hardware_uart_console(self):
         self.config.write_text(self.config.read_text() + "CONFIG_SERIAL_MSM_CONSOLE=y\n")

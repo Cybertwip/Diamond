@@ -1,0 +1,25 @@
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -18,6 +18,7 @@
+ #include "msm_gem.h"
+ #include "msm_mmu.h"
+ #include "mdp5_kms.h"
++#include "diamond-pixi7-splash.h"
+ 
+ static int mdp5_hw_init(struct msm_kms *kms)
+ {
+@@ -503,6 +504,14 @@
+ 	struct msm_gem_address_space *aspace;
+ 	int i, ret;
+ 
++	/* The 9006W video panel can expose white while its old stream stops.
++	 * Guard before clock, timing-engine or IOMMU changes. The panel's
++	 * enable callback releases illumination only after complete scanout.
++	 */
++	ret = diamond_pixi7_splash_guard(dev->dev);
++	if (ret)
++		return ret;
++
+ 	ret = mdp5_init(to_platform_device(dev->dev), dev);
+ 	if (ret)
+ 		return ret;

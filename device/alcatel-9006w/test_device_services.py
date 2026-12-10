@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -60,6 +61,31 @@ class DeviceServicesTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.bus = FakeBus()
         self.api = api.DeviceAPI(self.bus,state=self.root/"state",sys=self.root/"sys",run=self.root/"run",proc=self.root/"proc")
+    def test_transport_targets_current_unique_owner_without_service_activation(self):
+        seen = []
+        proxy = SimpleNamespace(get_dbus_method=lambda method, interface:
+                                lambda *args, **kwargs: seen.append((method, interface, args)) or {})
+        bus = SimpleNamespace(get_name_owner=lambda service: ":1.77",
+                              get_object=lambda destination, path, **kwargs:
+                              seen.append((destination, path)) or proxy)
+        transport = object.__new__(api.BusTransport)
+        transport.bus = bus
+        transport.props(api.MM, api.MP, api.MODEM)
+        self.assertEqual(seen[0], (":1.77", api.MP))
+        self.assertEqual(seen[1][0], "GetAll")
+        self.assertNotIn("StartServiceByName", repr(seen))
+
+    def test_absent_radio_name_is_reported_without_creating_activating_proxy(self):
+        seen = []
+        def absent(_service):
+            raise RuntimeError("No owner")
+        transport = object.__new__(api.BusTransport)
+        transport.bus = SimpleNamespace(get_name_owner=absent,
+                                        get_object=lambda *args, **kwargs: seen.append(args))
+        for service in (api.MM, api.WPA):
+            with self.assertRaisesRegex(api.DeviceError, "service is not running"):
+                transport.props(service, "/", service)
+        self.assertEqual(seen, [])
     def test_phone_actions_use_modem_manager_objects(self):
         reply = self.api.dispatch("phone.dial", {"number":"+15551234567"})
         self.assertEqual(reply["path"],api.MP+"/Call/4")

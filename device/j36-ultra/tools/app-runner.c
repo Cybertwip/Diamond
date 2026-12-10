@@ -37,12 +37,19 @@
 
 #include "debug-app.h"
 #include "app-gamepads.h"
+#include "app-input-proxy.h"
+#include "notification-overlay.h"
 #include "video-scanout.h"
 #define ROOT "/usb/system/apps"
 static volatile sig_atomic_t resumed;
 static int volume_level = -1;
 static uint64_t volume_until;
 static int keyboard_fd = -1;
+static int notification_fd=-1, host_devices=-1;
+static struct notification_header notification_frame;
+static char *notification_pixels;
+static bool notification_captured;
+static bool notification_changed;
 #include "media-controls.h"
 static int media_focus;
 static bool music_controls, media_paused;
@@ -67,6 +74,29 @@ static bool read_exact_at(int fd, void *data, size_t size, off_t offset)
         offset += n;
     }
     return true;
+}
+
+static bool update_notification(unsigned sequence)
+{
+    if(notification_fd<0||flock(notification_fd,LOCK_SH|LOCK_NB)<0)return false;
+    struct notification_header header;
+    struct stat info;
+    bool valid=fstat(notification_fd,&info)==0&&info.st_size>=0&&
+        (uint64_t)info.st_size<=sizeof header+NOTIFICATION_MAX_BYTES&&
+        read_exact_at(notification_fd,&header,sizeof header,0)&&header.sequence==sequence&&
+        notification_valid(&header,browser_width,browser_height,(size_t)info.st_size);
+    char *next=NULL;
+    if(valid&&header.bytes){next=malloc(header.bytes);valid=next&&read_exact_at(notification_fd,next,header.bytes,sizeof header);}
+    (void)flock(notification_fd,LOCK_UN);
+    if(!valid){free(next);return false;}
+    free(notification_pixels);notification_pixels=next;notification_frame=header;
+    notification_changed=true;return true;
+}
+static void draw_notification(XImage *image)
+{
+    if(notification_pixels&&image->bits_per_pixel==32)
+        (void)notification_copy(image->data,(size_t)image->bytes_per_line*image->height,
+            image->bytes_per_line,image->width,image->height,&notification_frame,notification_pixels,notification_frame.bytes);
 }
 
 static void update_keyboard(Display *display)
@@ -474,6 +504,9 @@ struct InputDevice {
     unsigned meta;
     float x, y;
     struct input_absinfo axes[2];
+    struct app_input_proxy proxy;
+    unsigned long blocked_keys[INPUT_WORDS(KEY_CNT)];
+    bool blocked_axes[ABS_CNT];
 };
 
 static float stick_value(const struct input_absinfo *axis, int value) {
@@ -490,7 +523,7 @@ static float stick_value(const struct input_absinfo *axis, int value) {
 
 static void close_input(struct InputDevice *input, int gamepads) {
     if (input->published) {
-        fchmod(input->fd, 0400);
+        proxy_close(&input->proxy);
         unlinkat(gamepads, input->name, 0);
     }
     close(input->fd);
@@ -503,9 +536,10 @@ static void sync_keyboard(struct InputDevice *input) {
     input->management_key = input->meta && input_bit(keys,KEY_M);
 }
 
-/* Only the supervisor retains the host directory across chroot. Games open
- * their own read-only evdev nodes; Browser and media use the X11 translator. */
+/* Only the supervisor retains host input. Games see brokered virtual pads;
+ * Browser and media use the X11 translator. Both paths share the alert gate. */
 static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct InputDevice *inputs, unsigned count) {
+    (void)xbox;
     if (directory < 0) return count;
     for (unsigned i = 0; i < count;) {
         struct stat current;
@@ -535,13 +569,14 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
             close(fd);
             continue;
         }
-        struct InputDevice device = { .fd = fd, .host_inode = host.st_ino, .host_rdev = host.st_rdev };
+        struct InputDevice device = { .fd = fd, .host_inode = host.st_ino, .host_rdev = host.st_rdev, .proxy={.fd=-1} };
         struct input_id id;
         unsigned long keys[INPUT_WORDS(KEY_CNT)] = {0};
         device.keyboard = ioctl(fd,EVIOCGID,&id) == 0 && id.bustype == BUS_USB &&
             ioctl(fd,EVIOCGBIT(EV_KEY,sizeof keys),keys) >= 0 &&
             (input_bit(keys,KEY_A) || input_bit(keys,KEY_ENTER) || input_bit(keys,KEY_KPENTER) ||
              input_bit(keys,KEY_TAB) || input_bit(keys,KEY_ESC) || input_bit(keys,KEY_M));
+        if(ioctl(fd,EVIOCGID,&id)==0&&id.bustype==BUS_VIRTUAL){close(fd);continue;}
         strcpy(device.name, name);
         if (device.keyboard) {
             sync_keyboard(&device);
@@ -550,13 +585,10 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
         }
         if (gamepads >= 0) {
             if (!app_gamepad(fd)) { close(fd); continue; }
-            device.fd = publish_gamepad(gamepads, name, host.st_rdev);
-            close(fd);
-            if (device.fd < 0) { perror("Publish game controller"); continue; }
+            if(proxy_open(&device.proxy,fd,host_devices,gamepads,name)<0) {
+                perror("Managed game controller unavailable (uinput required)");close(fd);continue;
+            }
             device.published=true;
-            /* gilrs opens evdev O_RDWR for force feedback. Only the built-in
-             * cloud client gets this permission in its private /dev. */
-            if (xbox && fchmod(device.fd,0660)<0) { close_input(&device,gamepads); continue; }
             inputs[count++] = device;
             continue;
         }
@@ -600,9 +632,31 @@ static void forward_key(Display *display, struct InputDevice *input, struct inpu
         XTestFakeKeyEvent(display,event.code+8,event.value!=0,CurrentTime);
 }
 
-static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool browser, bool keyboards_only, int *mx, int *my, int width, int height, float dt) {
+static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool captured, bool browser, bool keyboards_only, int *mx, int *my, int width, int height, float dt) {
     struct input_event event;
     for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
+        if(inputs[i].published) {
+            if(event.type==EV_SYN&&event.code==SYN_DROPPED)proxy_capture(&inputs[i].proxy,inputs[i].fd);
+            if(proxy_event_allowed(&inputs[i].proxy,&event,captured))
+                (void)proxy_write(&inputs[i].proxy,event.type,event.code,event.value);
+            continue;
+        }
+        if(event.type==EV_KEY&&event.code<KEY_CNT) {
+            if(captured){proxy_bit(inputs[i].blocked_keys,event.code,event.value!=0);continue;}
+            if(input_bit(inputs[i].blocked_keys,event.code)) {
+                if(!event.value)proxy_bit(inputs[i].blocked_keys,event.code,false);
+                continue;
+            }
+        }
+        if(event.type==EV_ABS&&event.code<ABS_CNT&&inputs[i].pad) {
+            unsigned axis=event.code==ABS_X?0:1;
+            if(event.code==ABS_X||event.code==ABS_Y) {
+                bool neutral=stick_value(&inputs[i].axes[axis],event.value)==0;
+                if(captured){inputs[i].blocked_axes[event.code]=!neutral;continue;}
+                if(inputs[i].blocked_axes[event.code]){if(neutral)inputs[i].blocked_axes[event.code]=false;continue;}
+            }
+        }
+        if(captured)continue;
         if (inputs[i].keyboard) {
             if (event.type==EV_KEY && event.code<BTN_MISC) { forward_key(display,&inputs[i],event); continue; }
             if (event.type==EV_SYN && event.code==SYN_DROPPED) sync_keyboard(&inputs[i]);
@@ -682,7 +736,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
             }
         }
     }
-    if (browser && !keyboards_only) {
+    if (browser && !keyboards_only && !captured) {
         for (unsigned i = 0; i < count; i++) if (inputs[i].pad) {
             *mx += (int)(inputs[i].x * dt * 260.f);
             *my += (int)(inputs[i].y * dt * 260.f);
@@ -711,10 +765,24 @@ static void type_text(Display *display,const char *line) {
     if (*line=='U') tap(display,XK_Return);
     XFlush(display);
 }
+static void capture_notification_input(struct InputDevice *inputs,unsigned count)
+{
+    for(unsigned i=0;i<count;i++) {
+        if(inputs[i].published)proxy_capture(&inputs[i].proxy,inputs[i].fd);
+        (void)ioctl(inputs[i].fd,EVIOCGKEY(sizeof inputs[i].blocked_keys),inputs[i].blocked_keys);
+        if(inputs[i].pad)for(unsigned axis=0;axis<2;axis++) {
+            unsigned code=axis?ABS_Y:ABS_X;struct input_absinfo current=inputs[i].axes[axis];
+            (void)ioctl(inputs[i].fd,EVIOCGABS(code),&current);
+            inputs[i].blocked_axes[code]=stick_value(&inputs[i].axes[axis],current.value)!=0;
+        }
+        inputs[i].x=inputs[i].y=0;
+    }
+}
 static void discard_input(Display *display, struct InputDevice *inputs, unsigned count) {
     struct input_event event;
     for (unsigned i=0; i<count; i++) {
         for (unsigned n=0; n<512 && read(inputs[i].fd,&event,sizeof event)==sizeof event; n++) {}
+        if (inputs[i].published) proxy_capture(&inputs[i].proxy,inputs[i].fd);
         if (inputs[i].keyboard) sync_keyboard(&inputs[i]);
         if (inputs[i].pad) {
             for (unsigned axis=0; axis<2; axis++) {
@@ -790,10 +858,21 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
                     line[length]='\n';
                     (void)send(STDIN_FILENO,line,length+1,MSG_NOSIGNAL);
                 }
+            } else if(length==9&&line[0]=='A'&&strspn(line+1,"0123456789abcdef")==8) {
+                unsigned sequence=(unsigned)strtoul(line+1,NULL,16);
+                bool previous=notification_captured;
+                if(update_notification(sequence)) {
+                    notification_captured=notification_frame.bytes!=0;
+                    if(notification_captured!=previous) {
+                        discard_input(display,inputs,count);
+                        capture_notification_input(inputs,count);
+                    }
+                    line[length]='\n';(void)send(STDIN_FILENO,line,length+1,MSG_NOSIGNAL);
+                }
             } else if (length == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '6') {
                 volume_level = line[1] - '0';
                 volume_until = monotonic_ms() + 2000;
-            } else if (length && !*paused && display && app > 0) {
+            } else if (length && !*paused && !notification_captured && display && app > 0) {
                 if (length == 1 && line[0] == 'K' && keyboard_fd >= 0) {
                     if (!keyboard_open) discard_input(display,inputs,count);
                     keyboard_pending=true;
@@ -1154,6 +1233,19 @@ int main(int argc,char **argv) {
     if(!var.xres || !var.yres || var.xres>4096 || var.yres>4096 || fix.line_length/4<var.xres || var.bits_per_pixel!=32) { fprintf(stderr,"Unsupported framebuffer depth: %u\n",var.bits_per_pixel); return 1; }
     browser_width = var.xres;
     browser_height = var.yres;
+    if((mkdir("/run",0755)<0&&errno!=EEXIST)||(mkdir("/run/j36",0755)<0&&errno!=EEXIST)){perror("Notification runtime directory");return 1;}
+    char notification_path[96];
+    snprintf(notification_path,sizeof notification_path,"/run/j36/notifications-%ld",(long)getpid());
+    notification_fd=open(notification_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+    if(notification_fd<0){perror("Notification overlay");return 1;}
+    host_devices=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(debug_app||xbox) {
+        int check=host_devices<0?-1:openat(host_devices,"uinput",O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+        if(check<0){fprintf(stderr,"Managed game controllers require /dev/uinput in the matching Diamond kernel.\n");return 1;}
+        close(check);
+    }
+    char notification_ready[48];int ready_length=snprintf(notification_ready,sizeof notification_ready,"N%ld\n",(long)getpid());
+    (void)send(STDIN_FILENO,notification_ready,(size_t)ready_length,MSG_NOSIGNAL);
     if (browser) {
         // The browser may be the first service to use this volatile directory.
         if ((mkdir("/run",0755)<0 && errno!=EEXIST) ||
@@ -1277,6 +1369,9 @@ int main(int argc,char **argv) {
         // They run without root privileges inside the isolated runtime.
         close(ConnectionNumber(display));
         if (keyboard_fd >= 0) close(keyboard_fd);
+        if(notification_fd>=0)close(notification_fd);
+        if(host_devices>=0)close(host_devices);
+        for(unsigned i=0;i<count;i++)if(inputs[i].proxy.fd>=0)close(inputs[i].proxy.fd);
         if (input_directory >= 0) close(input_directory);
         for (unsigned i = 0; i < count; i++) close(inputs[i].fd);
         if(setgroups(0,NULL)<0 || setgid(65534)<0 || setuid(65534)<0) { perror("Application credentials"); _exit(126); }
@@ -1463,9 +1558,10 @@ int main(int argc,char **argv) {
             }
             has_frame=true;
         }
-        send_input(display,inputs,count,browser,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
+        send_input(display,inputs,count,notification_captured,browser,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
-        bool active_overlay=show_buttons || keyboard_open || monotonic_ms()<volume_until;
+        bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
+        if(notification_changed){redraw=true;notification_changed=false;}
         bool cursor_moved=browser && (mx!=last_x || my!=last_y);
         if ((damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
@@ -1505,6 +1601,7 @@ int main(int argc,char **argv) {
                 if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused);
                 draw_keyboard(image);
                 draw_volume(image);
+                draw_notification(image);
                 if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) {
                     heartbeat(&last_heartbeat);
                     redraw=false;
@@ -1529,6 +1626,9 @@ int main(int argc,char **argv) {
     if(video_fd>=0) close(video_fd);
     if(overlay) XDestroyImage(overlay);
     free(keyboard_pixels);
+    free(notification_pixels);
+    if(notification_fd>=0)close(notification_fd);
+    if(host_devices>=0)close(host_devices);
     if(mapped) munmap(mapped,(size_t)visible_end);
     if(scan.pixels) munmap(scan.mapping,scan.length);
     if(server>0) { XCloseDisplay(display); terminate_child(server,SIGTERM); }

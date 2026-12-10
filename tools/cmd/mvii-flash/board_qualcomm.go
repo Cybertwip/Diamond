@@ -134,7 +134,7 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 			return errors.New("live GPT read length differs; no image write was requested")
 		}
 		digest := sha256.Sum256(data.Bytes())
-		if hex.EncodeToString(digest[:]) != record.SHA256 {
+		if p.release.Layout.Validation == "" && hex.EncodeToString(digest[:]) != record.SHA256 {
 			return errors.New("connected device GPT differs from this package's capture; no image write was requested")
 		}
 		headerLBA := uint64(1)
@@ -155,6 +155,19 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 	if evidence[0] != evidence[1] {
 		return errors.New("live primary and backup GPT disagree; no image write was requested")
 	}
+	if p.release.Layout.Validation == "model-gpt-crc" {
+		// Model facts deliberately omit unit UUIDs. Read the existing OEM
+		// bootloader to establish this supported board revision independently
+		// of the model's partition geometry. This never writes aboot or NV.
+		var bootloader bytes.Buffer
+		if err := session.Read(ctx, 0, alcatelSplashAboot.StartSector, alcatelSplashAboot.PartitionSectors, 512, &bootloader); err != nil {
+			return fmt.Errorf("read model bootloader compatibility: %w; no image write was requested", err)
+		}
+		value := sha256.Sum256(bootloader.Bytes())
+		if uint64(bootloader.Len()) != alcatelSplashAboot.PartitionSectors*512 || hex.EncodeToString(value[:]) != alcatelSplashAbootSHA256 {
+			return errors.New("connected bootloader revision is not in this device model; no image write was requested")
+		}
+	}
 	if err := p.revalidate(); err != nil {
 		return err
 	}
@@ -163,7 +176,7 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 			return err
 		}
 	}
-	fmt.Fprintf(out, "Verified captured GPT and %s partition. Writing %d bytes...\n", p.selected.Partition, p.bytes)
+	fmt.Fprintf(out, "Verified live GPT and %s partition. Writing %d bytes...\n", p.selected.Partition, p.bytes)
 	if err := session.Execute(ctx, p.qualcomm); err != nil {
 		return fmt.Errorf("flash stopped: %w; no reset was requested", err)
 	}
@@ -227,8 +240,11 @@ func validateBoardGPT(data []byte, record boardGPTRecord, headerLBA uint64, rele
 		return fail("invalid GPT usable interval")
 	}
 	guid := fmt.Sprintf("%08x-%04x-%04x-%x-%x", binary.LittleEndian.Uint32(header[56:60]), binary.LittleEndian.Uint16(header[60:62]), binary.LittleEndian.Uint16(header[62:64]), header[64:66], header[66:72])
-	if guid != strings.ToLower(release.Layout.DiskGUID) {
+	if release.Layout.Validation == "" && guid != strings.ToLower(release.Layout.DiskGUID) {
 		return fail("GPT disk GUID differs from package")
+	}
+	if bytes.Equal(header[56:72], make([]byte, 16)) {
+		return fail("GPT disk GUID is empty")
 	}
 	entriesLBA := binary.LittleEndian.Uint64(header[72:80])
 	count := uint64(binary.LittleEndian.Uint32(header[80:84]))
@@ -247,6 +263,11 @@ func validateBoardGPT(data []byte, record boardGPTRecord, headerLBA uint64, rele
 	entries := data[entriesOffset : entriesOffset+length]
 	if crc32.ChecksumIEEE(entries) != binary.LittleEndian.Uint32(header[88:92]) {
 		return fail("GPT partition array CRC mismatch")
+	}
+	if release.Layout.Validation == "model-gpt-crc" {
+		if err := validateLiveBoardModel(header, entries, headerLBA, release); err != nil {
+			return fail(err.Error())
+		}
 	}
 	matches := 0
 	for index := uint64(0); index < count; index++ {

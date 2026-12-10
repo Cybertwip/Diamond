@@ -101,6 +101,44 @@ class ArchiveKeyringTests(unittest.TestCase):
                     runtime.archive_keyring()
 
 
+class SupervisedSystemBusTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.path = self.root / "usr/share/dbus-1/system.conf"
+        self.path.parent.mkdir(parents=True)
+        self.original = '''<busconfig><type>system</type><user>messagebus</user>
+          <auth>EXTERNAL</auth><listen>unix:path=/run/dbus/system_bus_socket</listen>
+          <standard_system_servicedirs/>
+          <servicehelper>/usr/lib/dbus-1.0/dbus-daemon-launch-helper</servicehelper>
+          <policy context="default"><deny own="*"/><deny send_type="method_call"/></policy>
+          <includedir>system.d</includedir><includedir>/etc/dbus-1/system.d</includedir>
+        </busconfig>'''
+        self.path.write_text(self.original)
+
+    def test_nosuid_runtime_uses_supervised_services_and_preserves_authorization(self):
+        before = runtime.ET.fromstring(self.original)
+        runtime.configure_supervised_system_bus(self.root)
+        after = runtime.ET.fromstring(self.path.read_text())
+        self.assertEqual(after.findall("servicehelper"), [])
+        self.assertEqual(after.findall("standard_system_servicedirs"), [])
+        for tag in ("type", "user", "auth", "listen", "policy", "includedir"):
+            self.assertEqual([runtime.ET.tostring(node) for node in before.findall(tag)],
+                             [runtime.ET.tostring(node) for node in after.findall(tag)])
+        first = self.path.read_bytes()
+        runtime.configure_supervised_system_bus(self.root)
+        self.assertEqual(self.path.read_bytes(), first)
+
+    def test_unexpected_identity_authentication_or_network_listener_fails_build(self):
+        for original, changed in (("messagebus", "root"), ("EXTERNAL", "ANONYMOUS"),
+                                  ("unix:path=/run/dbus/system_bus_socket", "tcp:host=localhost,port=0")):
+            with self.subTest(changed=changed):
+                self.path.write_text(self.original.replace(original, changed))
+                with self.assertRaises(RuntimeError):
+                    runtime.configure_supervised_system_bus(self.root)
+
+
 class RuntimeMountLinkTests(unittest.TestCase):
     def setUp(self):
         self.fixture = test_apps_mount.AppsMountTests()
@@ -334,7 +372,7 @@ int main(void) {
         return subprocess.run([str(self.binary), "--plan", *arguments], text=True, capture_output=True)
 
     def test_external_apps_and_native_service_clients_have_distinct_uids(self):
-        for name, uid in (("browser", 65534), ("xbox", 65534), ("phone", 1000), ("network", 1000)):
+        for name, uid in (("browser", 65534), ("xbox", 65534), ("phone", 1000), ("network", 1000), ("alice", 1000)):
             result = self.command("launch", name, "--width", "1024", "--height", "522")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"uid={uid}", result.stdout)

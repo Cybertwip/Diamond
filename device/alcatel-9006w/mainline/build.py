@@ -20,6 +20,7 @@ from hardware import validate_hardware_dtb
 from boot_keys import validate_boot_recovery_dtb
 from gpu import validate_gpu_dtb, validate_gpu_config
 from touch import validate_touch_dtb
+from display_handoff import validate_display_handoff_dtb
 from radio_memory import validate_radio_memory_dtb
 from splash_asset import header as splash_header
 
@@ -97,6 +98,7 @@ DRIVERS = [
     ("Adreno GPU devfreq", "CONFIG_PM_DEVFREQ", "drivers/devfreq/devfreq.o"),
     ("Adreno GPU ondemand governor", "CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND", "drivers/devfreq/governor_simpleondemand.o"),
     ("Adreno GPU thermal cooling", "CONFIG_DEVFREQ_THERMAL", "drivers/thermal/devfreq_cooling.o"),
+    ("9006W early MDSS backlight guard", "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "drivers/gpu/drm/msm/msm_mdss.o"),
     ("9006W Microsoft initial display frame", "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "drivers/gpu/drm/msm/diamond-pixi7-splash.o"),
     ("ARM32 display and GPU IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
     ("Framebuffer userspace character driver", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fb_chrdev.o"),
@@ -151,7 +153,7 @@ FEATURES = {
     "kernel_logging": {"symbols": ["CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE"],
                        "note": "Kernel ring buffer, persistent logger and virtual-console ABI retained. Framebuffer text console and unverified UART polling are disabled; the configfs USB shell is independent."},
     "initial_display": {"symbols": ["CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "CONFIG_ZLIB_INFLATE"],
-                        "note": "Same native Microsoft artwork prepared before initial DRM scanout. No repaint worker; userspace owns the later Diamond spinner. Physical handoff timing needs a device test."},
+                        "note": "The backlight supplier binds before MDSS probe; illumination is guarded before MDSS reset/child DMA setup, and native Microsoft artwork is prepared before initial DRM scanout. No repaint worker; userspace owns the later Diamond spinner. Physical handoff timing needs a device test."},
     "cpu_clock_provider": {"symbols": ["CONFIG_QCOM_A53PLL", "CONFIG_QCOM_CLK_APCS_MSM8916", "CONFIG_QCOM_APCS_IPC"],
                            "note": "The enabled A53 PLL supplies the APCS clock. Its omission can defer APCS mailbox/RPM supplier probing; compiling it does not establish hardware boot success."},
     "userspace_abi": {"symbols": ["CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"],
@@ -512,6 +514,7 @@ def install_kernel_patch(source: Path, filename: str, description: str, *, prefl
                 "edl.patch": "edl-v1-to-v2.patch",
                 "drm-arm32-dma-domain.patch": "drm-arm32-dma-domain-r22.3-to-r22.3.1.patch",
                 "kxtj9-iio.patch": "kxtj9-iio-v1-to-v2.patch",
+                "drm-takeover-backlight.patch": "drm-takeover-backlight-r22.3.1-to-r22.3.2.patch",
             }.get(filename)
             if migration_name is not None:
                 migration = HERE / migration_name
@@ -610,10 +613,19 @@ def kernel_memory_span(defined_symbols: dict, metadata: dict) -> dict:
 def compile_kernel(args):
     source = args.source.resolve(strict=True)
     output = args.output_dir.resolve()
-    stock_path = args.stock_boot.resolve(strict=True)
+    from device_profile import DEFAULT, binding, load_device
+    device_path = getattr(args, "device", None)
+    capture_path = getattr(args, "capture", None)
+    if device_path is not None and capture_path is not None:
+        raise ValueError("choose --device for portable model facts or --capture for a strict per-unit build")
+    if device_path is None and capture_path is None:
+        device_path = DEFAULT
+    stock_path = args.stock_boot.resolve(strict=True) if getattr(args, "stock_boot", None) else None
+    if device_path is not None and stock_path is not None:
+        raise ValueError("--device builds use declarative boot facts; do not combine them with --stock-boot")
     if output == source or output.is_relative_to(source) or source.is_relative_to(output):
         raise ValueError("kernel products and kernel checkout must be separate directories")
-    if stock_path.is_relative_to(output) or stock_path.stat().st_size > 64 * 1024 * 1024:
+    if stock_path is not None and (stock_path.is_relative_to(output) or stock_path.stat().st_size > 64 * 1024 * 1024):
         raise ValueError("stock boot must be a bounded input outside the kernel output directory")
     if args.jobs < 1 or args.jobs > 128:
         raise ValueError("--jobs must be between 1 and 128")
@@ -634,13 +646,31 @@ def compile_kernel(args):
     target = subprocess.check_output([str(compiler), "-dumpmachine"], text=True).strip()
     if not target.startswith("arm") or target.startswith("aarch64"):
         raise ValueError("cross compiler must target ARM32")
-    stock = stock_path.read_bytes()
-    capture = load_capture(args.capture)
-    if sha(stock) != capture["boot"]["sha256"]:
-        raise ValueError("persistent console capture does not match the selected stock boot")
-    bootlog_profile = profile_for_capture(args.capture)
-    header, captured_dtsi, capture_report, metadata, entries = generate(stock, args.panel)
-    generated_bootlog = bootlog_header(bootlog_profile, metadata["page_size"])
+    if device_path is not None:
+        from captured import generate_from_profile
+        device_path = Path(device_path).resolve(strict=True)
+        if device_path.is_relative_to(output):
+            raise ValueError("device.json must be outside the kernel output directory")
+        model = load_device(device_path)
+        header, captured_dtsi, capture_report, metadata, entries = generate_from_profile(device_path, args.panel)
+        input_binding = binding(device_path)
+        stock_sha = model["provenance"]["stock_boot_sha256"]
+        bootlog_profile = None
+        generated_bootlog = ('/* No unit GPT identity is present in a portable model build. */\n'
+                             '#error "DIAMOND_BOOTLOG requires an explicit validated per-unit capture"\n')
+    else:
+        capture = load_capture(capture_path)
+        stock_path = stock_path or Path(capture_path).resolve().parent / capture["boot"]["filename"]
+        if stock_path.is_relative_to(output) or stock_path.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("stock boot must be a bounded input outside the kernel output directory")
+        stock = stock_path.read_bytes()
+        stock_sha = sha(stock)
+        if stock_sha != capture["boot"]["sha256"]:
+            raise ValueError("persistent console capture does not match the selected stock boot")
+        input_binding = binding(capture_path)
+        bootlog_profile = profile_for_capture(capture_path)
+        header, captured_dtsi, capture_report, metadata, entries = generate(stock, args.panel)
+        generated_bootlog = bootlog_header(bootlog_profile, metadata["page_size"])
     output.mkdir(parents=True, exist_ok=True)
     # An old successful manifest must not survive a failed rebuild.
     (output / "manifest.json").unlink(missing_ok=True)
@@ -655,7 +685,7 @@ def compile_kernel(args):
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display and GPU IOMMU ownership"),
                     ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"),
-                    ("drm-takeover-backlight.patch", "9006W backlight guard before MDP/DSI takeover"))
+                    ("drm-takeover-backlight.patch", "9006W backlight guard before MDSS reset and child DMA setup"))
     for filename, description in patch_inputs:
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
@@ -669,9 +699,14 @@ def compile_kernel(args):
     atomic(output / "generated" / "panel-diamond-hx8279a-data.h", header.encode())
     atomic(output / "generated" / "msm8916-alcatel-pixi7-captured.dtsi", captured_dtsi.encode())
     atomic(output / "generated" / "diamond-bootlog-profile.h", generated_bootlog.encode())
-    requested = settings((HERE / "pixi7.config").read_text())
+    config_text = (HERE / "pixi7.config").read_text()
+    if bootlog_profile is None:
+        config_text = re.sub(r"^CONFIG_DIAMOND_BOOTLOG=y$", "# CONFIG_DIAMOND_BOOTLOG is not set", config_text, flags=re.M)
+    effective_config = output / "generated/pixi7-build.config"
+    atomic(effective_config, config_text.encode())
+    requested = settings(config_text)
     environment = dict(os.environ, LC_ALL="C", KBUILD_BUILD_USER="diamond", KBUILD_BUILD_HOST="builder",
-                       KBUILD_BUILD_VERSION="1", KCONFIG_ALLCONFIG=str(HERE / "pixi7.config"))
+                       KBUILD_BUILD_VERSION="1", KCONFIG_ALLCONFIG=str(effective_config))
     environment.pop("KCONFIG_CONFIG", None)
     make = ["make", "-C", str(source), f"O={output}", "ARCH=arm", f"CROSS_COMPILE={prefix}"]
     log_path = output / "build.log"
@@ -685,7 +720,7 @@ def compile_kernel(args):
                     errors.seek(max(0, log_path.stat().st_size - 12000))
                     print(errors.read().decode(errors="replace"), file=sys.stderr)
                 raise ValueError(f"{name} failed with status {result.returncode}; see {log_path}")
-        fingerprint = sha((json.dumps([installed, patches], sort_keys=True) + commit + (HERE / "pixi7.config").read_text()).encode())
+        fingerprint = sha((json.dumps([installed, patches], sort_keys=True) + commit + config_text).encode())
         fingerprint_path = output / "configuration-input.sha256"
         if (not (output / ".config").exists() or not fingerprint_path.exists()
                 or fingerprint_path.read_text().strip() != fingerprint):
@@ -719,6 +754,7 @@ def compile_kernel(args):
     hardware_wiring = validate_hardware_dtb(dtb, parse_fdt)
     hardware_wiring["gpu"] = validate_gpu_dtb(dtb, parse_fdt)
     hardware_wiring["touch"] = validate_touch_dtb(dtb, parse_fdt)
+    hardware_wiring["display_handoff"] = validate_display_handoff_dtb(dtb, parse_fdt)
     hardware_wiring["radio_memory"] = validate_radio_memory_dtb(dtb, parse_fdt)
     boot_recovery = validate_boot_recovery_dtb(dtb, parse_fdt)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
@@ -742,6 +778,10 @@ def compile_kernel(args):
 
     compiled = []
     for name, config, relative in DRIVERS:
+        if config == "CONFIG_DIAMOND_BOOTLOG" and bootlog_profile is None:
+            if actual.get(config, "n") != "n":
+                raise ValueError("portable model build unexpectedly enabled an unbound eMMC writer")
+            continue
         path = output / relative
         if actual.get(config) != "y" or not path.is_file():
             raise ValueError(f"required driver was not built in: {name}: {config}, {relative}")
@@ -776,7 +816,8 @@ def compile_kernel(args):
     config_report = {
         "profile": "msm8916-mainline", "required": {key: value for key, value in requested.items() if value in ("y", "m")},
         "requested_options": requested, "all_requested_options_resolved": True,
-        "features": FEATURES,
+        "features": {**FEATURES, "persistent_console": FEATURES["persistent_console"] if bootlog_profile is not None else {
+            "symbols": [], "enabled": False, "reason": "portable model has no per-unit GPT/partition identity"}},
         "userspace_abi": userspace_abi,
         "framebuffer_device": framebuffer_device,
         "gpu_configuration": gpu_configuration,
@@ -801,6 +842,9 @@ def compile_kernel(args):
         "initcall": "fs_initcall_sync worker; pstore filesystem at fs_initcall when CONFIG_DIAMOND_BOOTLOG=y",
         "attach_attempts": 120, "retry_seconds": 1,
         "early_log_limit": "Only after eMMC and worker scheduling are available; printk console replay cannot recover messages already overwritten in RAM.",
+    } if bootlog_profile is not None else {
+        "enabled": False, "compiled": False, "reason": "portable-model-without-unit-binding",
+        "policy": "No persistent BOOT-tail writes; RAM/USB diagnostics remain available. Use explicit --capture only when per-unit logging is required.",
     }
     write_json(output / "emmc-bootlog.json", bootlog_report)
     source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()
@@ -814,7 +858,7 @@ def compile_kernel(args):
         "kernel": product("zImage"), "dt_image": product("dt.img"), "config": product("kernel.config"),
         "vmlinux": product("vmlinux"), "config_report": product("config-report.json"), "dt_report": product("dt-report.json"),
         "modules": {"path": "modules", "files": module_files} if module_files else None,
-        "stock_boot_sha256": sha(stock), "compiled_drivers": compiled,
+        **input_binding, "stock_boot_sha256": stock_sha, "compiled_drivers": compiled,
         "kernel_memory": kernel_memory,
         "emmc_bootlog": bootlog_report,
         "emmc_bootlog_report": product("emmc-bootlog.json"),
@@ -831,8 +875,9 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--cross-compile", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--stock-boot", type=Path, required=True)
-    parser.add_argument("--capture", type=Path, required=True)
+    parser.add_argument("--stock-boot", type=Path, help="Legacy capture input only")
+    parser.add_argument("--capture", type=Path, help="Strict legacy per-unit capture (optional)")
+    parser.add_argument("--device", type=Path, help="Portable model database; defaults to the bundled device.json")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"), default="preferred")
     args = parser.parse_args()

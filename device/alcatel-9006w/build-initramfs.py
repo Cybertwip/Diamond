@@ -92,7 +92,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                     bootlog_config: Path | None = None,
                     application_supervisor: Path | None = None,
                     firmware_profile: Path | None = None,
-                    storage_profile: Path | None = None) -> list[tuple[str, bytes, int]]:
+                    storage_profile: Path | None = None,
+                    device: Path | None = None) -> list[tuple[str, bytes, int]]:
     if usb_stack not in ("android", "configfs"):
         raise ValueError("unknown USB gadget stack")
     binary = busybox.read_bytes()
@@ -122,6 +123,13 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
     if helper_binary is not None:
         entries["sbin/mixos-target"] = helper_binary, stat.S_IFREG | 0o755
         entries["sbin/mixos-status"] = b"mixos-target", stat.S_IFLNK | 0o777
+    if device is not None:
+        if helper_binary is None or arch != "arm" or usb_stack != "configfs":
+            raise ValueError("Portable device layout checks require the ARM32 mainline target helper")
+        from device_profile import load_device, runtime_layout
+        model = load_device(device)
+        entries["etc/mixos"] = b"", stat.S_IFDIR | 0o755
+        entries["etc/mixos/device-layout.json"] = (json.dumps(runtime_layout(model), sort_keys=True) + "\n").encode(), stat.S_IFREG | 0o644
     if bootlog_config is not None:
         if helper_binary is None:
             raise ValueError("Persistent boot-log status requires the matching target helper")
@@ -215,6 +223,7 @@ def main() -> int:
     p.add_argument("--dashboard", type=Path, help="Static ARM32 Diamond dashboard built with the alcatel-9006w feature")
     p.add_argument("--apps-config", type=Path, help="Validated read-only apps filesystem contract from this board build")
     p.add_argument("--bootlog-config", type=Path, help="Validated BOOT-tail console-log geometry for mixos-status")
+    p.add_argument("--device", type=Path, help="Portable model database for live, read-only GPT validation")
     p.add_argument("--application-supervisor", type=Path, help="Static ARM application/service supervisor")
     p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware partition profile")
     p.add_argument("--storage-profile", type=Path, help="Capture-bound existing userdata profile; never formats")
@@ -225,7 +234,7 @@ def main() -> int:
     try:
         check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
                            args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
-                           args.application_supervisor, args.firmware_profile, args.storage_profile,
+                           args.application_supervisor, args.firmware_profile, args.storage_profile, args.device,
                            HERE / "runtime/init", HERE / "runtime/usb-console.sh",
                            HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh",
                            HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh",
@@ -234,7 +243,7 @@ def main() -> int:
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
         entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config,
-                                  args.application_supervisor, args.firmware_profile, args.storage_profile)
+                                  args.application_supervisor, args.firmware_profile, args.storage_profile, args.device)
         buf = io.BytesIO()
         for inode, (name, data, mode) in enumerate(entries, 1):
             cpio_entry(buf, name, data, mode, inode)

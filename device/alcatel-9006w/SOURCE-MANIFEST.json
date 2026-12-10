@@ -984,11 +984,6 @@
       "sha256": "a275d66a0f37894d8c6178afb39686eef56a632b0adf7aed9d24e65dc0cae73e"
     },
     {
-      "path": "upstream/recovery/root/etc/firmware/ft_fw.bin",
-      "size_bytes": 52866,
-      "sha256": "6db953898bd7c7f289ddc16e94073e8bb546d83036d6d61c9150b23acd8f4117"
-    },
-    {
       "path": "upstream/recovery/root/etc/twrp.fstab",
       "size_bytes": 726,
       "sha256": "eb27859f1f03b8bfcd7645a694f8157f3865e7b739ae6dbce88bc57d0228e75a"
@@ -1129,11 +1124,6 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
-      "path": "upstream/touch/ft_fw.bin",
-      "size_bytes": 52866,
-      "sha256": "6db953898bd7c7f289ddc16e94073e8bb546d83036d6d61c9150b23acd8f4117"
-    },
-    {
       "path": "upstream/wcnss/WCNSS_cfg.dat",
       "size_bytes": 11514,
       "sha256": "66d8aa043111f6bdce04cfb5c8d09d43f65f853506f996da357d89122e0ac1ae"
@@ -1142,11 +1132,6 @@
       "path": "upstream/wcnss/WCNSS_qcom_cfg.ini",
       "size_bytes": 8028,
       "sha256": "7ab26b9adc43c002e1f42fc540bde4d6107817f90279c8d7750d66ff25044755"
-    },
-    {
-      "path": "upstream/wcnss/WCNSS_qcom_wlan_nv.bin",
-      "size_bytes": 29816,
-      "sha256": "88e46cabb951d8271d6a243d2a7f31c69a81b0dcd68640e26529c2b3f3885f3c"
     },
     {
       "path": "upstream/wcnss/hostapd.accept",
@@ -1183,5 +1168,29 @@
       "size_bytes": 1571,
       "sha256": "c97d7014b9f20838443450b574e512ca2a9566688818187c0128bfbde61d13c3"
     }
-  ]
+  ],
+  "excluded_artifacts": [
+    {
+      "path": "upstream/recovery/root/etc/firmware/ft_fw.bin",
+      "size_bytes": 52866,
+      "sha256": "6db953898bd7c7f289ddc16e94073e8bb546d83036d6d61c9150b23acd8f4117",
+      "included": false,
+      "reason": "Unused by Diamond; omitted from source delivery. OEM radio/calibration data is read only from the same device at runtime."
+    },
+    {
+      "path": "upstream/touch/ft_fw.bin",
+      "size_bytes": 52866,
+      "sha256": "6db953898bd7c7f289ddc16e94073e8bb546d83036d6d61c9150b23acd8f4117",
+      "included": false,
+      "reason": "Unused by Diamond; omitted from source delivery. OEM radio/calibration data is read only from the same device at runtime."
+    },
+    {
+      "path": "upstream/wcnss/WCNSS_qcom_wlan_nv.bin",
+      "size_bytes": 29816,
+      "sha256": "88e46cabb951d8271d6a243d2a7f31c69a81b0dcd68640e26529c2b3f3885f3c",
+      "included": false,
+      "reason": "Unused by Diamond; omitted from source delivery. OEM radio/calibration data is read only from the same device at runtime."
+    }
+  ],
+  "distribution_note": "Retained imported Android source reference; unused touch firmware and WCNSS NV blobs are not distributed in this source snapshot."
 }

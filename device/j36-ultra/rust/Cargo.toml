@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 license = "MPL-2.0 OR GPL-2.0-or-later"
 
+[dependencies]
+serde_json = "=1.0.154"
+
 [features]
 default = []
 # Reuses Diamond's renderer and home artwork with an isolated Qualcomm board

@@ -3,6 +3,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 WORK="$1"
+source "$ROOT/../common/apt-cache.sh"
+diamond_apt_cache_options "$WORK/apt-cache/mesa"
 OUT="$2"
 SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
 SOURCE="$WORK/mesa-source"
@@ -129,7 +131,7 @@ if [[ -n ${3:-} ]]; then
     glvnd="$WORK/mesa-glvnd-dev"
     if [[ ! -f "$glvnd/usr/include/glvnd/libeglabi.h" ]]; then
         mkdir -p "$glvnd"
-        (cd "$glvnd" && apt-get -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
+        (cd "$glvnd" && apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt" \
             -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" download libglvnd-core-dev:armhf &&
             dpkg-deb -x ./libglvnd-core-dev_*.deb .)
     fi

@@ -20,6 +20,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from gpt import SECTOR_SIZE, file_sha256, load_capture
+from device_profile import binding, is_device, load_device, load_layout
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
@@ -99,9 +100,9 @@ def make_apps_xml(capture_path, capture, partition, image, output, build_report)
     })
     ET.indent(root)
     write_atomic(output, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n")
-    metadata = {"schema": "diamond.rawprogram-provenance.v1", "source": "qdl-gpt",
-                "device_id": capture["device_id"], "capture_sha256": file_sha256(capture_path),
-                "disk_guid": capture["disk_guid"], "gpt": capture["gpt"],
+    model_mode = is_device(capture_path)
+    metadata = {"schema": "diamond.rawprogram-provenance.v2" if model_mode else "diamond.rawprogram-provenance.v1",
+                "source": "device-model" if model_mode else "qdl-gpt", **binding(capture_path), "gpt": capture["gpt"],
                 "disk_sectors": capture["disk_sectors"],
                 "entries": [{"partition": "system", "filename": image.name, "size_bytes": size,
                              "sha256": file_sha256(image), "start_sector": partition["start_sector"],
@@ -109,6 +110,10 @@ def make_apps_xml(capture_path, capture, partition, image, output, build_report)
                              "partition_size_bytes": capacity}],
                 "patch_required": False, "build_report_sha256": file_sha256(build_report),
                 "note": "Only the existing captured system partition contains the Diamond apps payload; no GPT or other partition is written."}
+    if not model_mode:
+        metadata["device_id"] = capture["device_id"]
+    else:
+        metadata["live_validation_required"] = "primary-and-backup-gpt-crc-and-model-geometry"
     write_atomic(output.with_suffix(output.suffix + ".json"), (json.dumps(metadata, indent=2) + "\n").encode())
 
 
@@ -116,13 +121,15 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
                *, application_runtime=None, application_report=None):
     """Build a real checked ext4 image and the exact mount contract for boot.img."""
     capture_path = Path(capture_path).resolve(strict=True)
-    capture = load_capture(capture_path)
+    model_mode = is_device(capture_path)
+    capture = load_layout(capture_path)
+    input_binding = binding(capture_path)
     partition = system_partition(capture)
     if kernel_report.get("profile") != "msm8916-mainline" or kernel_report.get("arch") != "arm":
         raise ValueError("Alcatel apps require the matching compiled mainline ARM32 kernel profile")
     if not re.fullmatch(r"[0-9a-f]{64}", kernel_report.get("kernel", {}).get("sha256", "")):
         raise ValueError("Compiled kernel report has no valid image hash")
-    read_mode = capture.get("device", {}).get("read_mode", "direct")
+    read_mode = load_device(capture_path)["firmware"]["read_mode"] if model_mode else capture.get("device", {}).get("read_mode", "direct")
     if read_mode not in ("standard", "direct"):
         raise ValueError("Captured Firehose read framing is unsupported")
     runtime = load_module("alcatel_apps_initramfs", HERE / "build-initramfs.py")
@@ -149,7 +156,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     version = "MixOS Diamond alcatel-pixi7 " + kernel_release
     identity = {"board": "alcatel-pixi7", "architecture": 32, "kernel_release": kernel_release,
                 "kernel": kernel_report["kernel"]["sha256"], "executables": identities,
-                "disk_guid": capture["disk_guid"], "partition": partition,
+                **input_binding, "partition": partition,
                 "application_runtime": application_report.get("runtime_sha256")}
     release_id = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     package, stage = Path(package).resolve(), Path(stage).resolve()
@@ -206,7 +213,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     report = {"schema": "diamond.alcatel9006w.apps.v1", "board": "alcatel-pixi7",
               "architecture": 32, "kernel_arch": "arm", "release_id": release_id,
               "kernel_release": kernel_release, "kernel_sha256": kernel_report["kernel"]["sha256"],
-              "capture_sha256": file_sha256(capture_path), "disk_guid": capture["disk_guid"],
+              **input_binding,
               "disk_sectors": capture["disk_sectors"], "gpt": capture["gpt"], "read_mode": read_mode,
               "partition": partition,
               "image": {"filename": image.name, "sha256": file_sha256(image), "size_bytes": image.stat().st_size},

@@ -193,7 +193,7 @@ static bool number(const char *text, unsigned *value) {
 }
 static bool supported_app(const char *id) {
     return !strcmp(id, "browser") || !strcmp(id, "xbox") || !strcmp(id, "media") ||
-           !strcmp(id, "games") || !strcmp(id, "phone") || !strcmp(id, "network");
+           !strcmp(id, "games") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
 }
 static bool storage_ready(const char *path, uid_t owner) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -207,7 +207,7 @@ static bool storage_ready(const char *path, uid_t owner) {
     return (length == 4 && !memcmp(state, "ram\n", 4)) ||
            (length == 5 && !memcmp(state, "emmc\n", 5));
 }
-static bool native_app(void) { return !strcmp(app_id, "phone") || !strcmp(app_id, "network"); }
+static bool native_app(void) { return !strcmp(app_id, "phone") || !strcmp(app_id, "network") || !strcmp(app_id, "alice"); }
 static const char *service_binary(const char *name) {
     static const char *const services[][2] = {
         {"dbus-daemon", "/usr/bin/dbus-daemon"}, {"dbus-uuidgen", "/usr/bin/dbus-uuidgen"},

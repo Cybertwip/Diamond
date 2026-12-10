@@ -5,8 +5,9 @@
 
 use super::fbdev::Rotation;
 use super::calibration::Calibration;
+use super::physical_gamepad;
 use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write},
-    os::{fd::AsRawFd, raw::{c_int, c_long, c_ulong}, unix::fs::OpenOptionsExt},
+    os::{fd::AsRawFd, raw::{c_int, c_long, c_ulong}, unix::fs::{MetadataExt,OpenOptionsExt}},
     path::PathBuf, time::{Duration, Instant}};
 
 extern "C" { fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int; }
@@ -77,7 +78,7 @@ pub enum Event {
     Touch(Touch),
     // Raw normalized samples for the guide; never dashboard/app coordinates.
     CalibrationTouch(Touch),
-    Key(u16),Power(bool),
+    Key(u16),Power(bool),Controller(physical_gamepad::Report),
 }
 fn touch_event(touch:Touch,capture:bool)->Event {if capture {Event::CalibrationTouch(touch)}else{Event::Touch(touch)}}
 
@@ -449,6 +450,7 @@ struct Device {
     file: File,
     path: PathBuf,
     touch: Option<Decoder>,
+    controller:Option<physical_gamepad::Decoder>,id:u64,
     resync_pending: bool,
 }
 
@@ -464,14 +466,16 @@ pub struct Input {
     pub description: String,
     contact_frames:Vec<Vec<ContactPoint>>,
     trace:TraceLog,
+    pending:Vec<Event>,next_device_id:u64,
 }
 
 impl Input {
     pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
         Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
             calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
-            description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new(),trace:TraceLog::new() }
+            description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new(),trace:TraceLog::new(),pending:Vec::new(),next_device_id:1 }
     }
+    pub fn controller_connected(&self)->bool{self.devices.iter().any(|device|device.controller.is_some())}
 
     pub fn set_rotation(&mut self,rotation:Rotation) {
         if self.rotation==rotation{return;}
@@ -541,6 +545,11 @@ impl Input {
                 self.trace.record(format!("device={} {}",device.path.display(),touch.trace_metadata()));
             }}
         }
+        self.devices.retain(|device|{
+            let present=fs::metadata(&device.path).ok().zip(device.file.metadata().ok()).is_some_and(|(path,file)|path.ino()==file.ino()&&path.rdev()==file.rdev());
+            if !present&&device.controller.is_some(){self.pending.push(Event::Controller(physical_gamepad::Report{id:device.id,state:physical_gamepad::State::default(),connected:false}));}
+            present
+        });
         let Ok(entries) = fs::read_dir("/dev/input") else { return; };
         let mut paths: Vec<_> = entries.take(128).filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().strip_prefix("event")
@@ -553,10 +562,11 @@ impl Input {
             let name = fs::read_to_string(sys_name).unwrap_or_default().trim().to_owned();
             let is_touch = name.to_ascii_lowercase().contains("goodix");
             let is_keys = is_key_device(&name);
-            if !is_touch && !is_keys { continue; }
             let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
                 Ok(file)=>file,Err(error)=>{self.trace.record(format!("device={} open failed: {error}\n",path.display()));continue;},
             };
+            let controller=if is_touch{None}else{physical_gamepad::Decoder::open(&file)};
+            if !is_touch&&!is_keys&&controller.is_none(){continue;}
             let touch = if is_touch {
                 let mut bits = [0u8; 16];
                 if unsafe { ioctl(file.as_raw_fd(), 0x8010_4523 as c_ulong, bits.as_mut_ptr()) } < 0 { continue; }
@@ -596,13 +606,14 @@ impl Input {
                     Err(_) => continue,
                 }
             } else { None };
-            self.devices.push(Device { file, path, touch, resync_pending: false });
+            let id=self.next_device_id;self.next_device_id=self.next_device_id.wrapping_add(1);
+            self.devices.push(Device { file, path, touch, controller,id,resync_pending: false });
         }
     }
 
     pub fn poll(&mut self) -> Vec<Event> {
         if Instant::now() >= self.next_scan { self.scan(); }
-        let mut result = Vec::new();
+        let mut result = std::mem::take(&mut self.pending);
         self.contact_frames.clear();
         let contact_frames=&mut self.contact_frames;let capture=self.capture;let trace=&mut self.trace;
         let word_bytes = std::mem::size_of::<c_long>();
@@ -611,10 +622,11 @@ impl Input {
         self.devices.retain_mut(|device| {
             for _ in 0..4 {
                 match device.file.read(bytes) {
-                    Ok(0) => { result.push(touch_event(Touch::Cancel,capture)); return false; }
+                    Ok(0) => { result.push(touch_event(Touch::Cancel,capture));if device.controller.is_some(){result.push(Event::Controller(physical_gamepad::Report{id:device.id,state:physical_gamepad::State::default(),connected:false}));} return false; }
                     Ok(count) => {
                         if count % event_bytes != 0 {
                             eprintln!("Diamond: malformed evdev event boundary at {}", device.path.display());
+                            if device.controller.is_some(){result.push(Event::Controller(physical_gamepad::Report{id:device.id,state:physical_gamepad::State::default(),connected:false}));}
                             result.push(touch_event(Touch::Cancel,capture)); return false;
                         }
                         if device.resync_pending {
@@ -631,12 +643,17 @@ impl Input {
                             device.resync_pending = resync;
                             continue;
                         }
+                        if let Some(controller)=&mut device.controller{
+                            for record in bytes[..count].chunks_exact(event_bytes){if let Some(raw)=decode_event(record,word_bytes){
+                                if let Some(state)=controller.feed(&device.file,raw.kind,raw.code,raw.value){result.push(Event::Controller(physical_gamepad::Report{id:device.id,state,connected:true}));}
+                            }}
+                            continue;
+                        }
                         for record in bytes[..count].chunks_exact(event_bytes) {
                             let Some(raw) = decode_event(record, word_bytes) else { continue; };
                             if raw.kind==EV_KEY&&raw.code==116&&matches!(raw.value,0|1) {
                                 result.push(Event::Power(raw.value==1));
-                            }else if raw.kind == EV_KEY && raw.value == 1
-                                && matches!(raw.code, 1 | 28 | 103 | 105 | 106 | 108 | 114 | 115 | 116 | 139 | 158 | 172) {
+                            }else if raw.kind == EV_KEY && raw.value == 1&&(1..=255).contains(&raw.code) {
                                 result.push(Event::Key(raw.code));
                             }
                         }
@@ -651,7 +668,7 @@ impl Input {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(error) => {
                         eprintln!("Diamond: input {} disconnected: {}", device.path.display(), error);
-                        result.push(touch_event(Touch::Cancel,capture)); return false;
+                        result.push(touch_event(Touch::Cancel,capture));if device.controller.is_some(){result.push(Event::Controller(physical_gamepad::Report{id:device.id,state:physical_gamepad::State::default(),connected:false}));}return false;
                     }
                 }
             }
@@ -673,10 +690,10 @@ mod tests {
         event(&mut decoder,EV_ABS,ABS_MT_POSITION_Y,800);
         assert_eq!(event(&mut decoder,EV_SYN,SYN_REPORT,0),Some(Touch::Down(800,300)));
         let mut input=Input{devices:vec![Device{file:File::open("/dev/null").unwrap(),path:"test-evdev".into(),
-                touch:Some(decoder),resync_pending:false}],next_scan:Instant::now(),width:600,height:1024,
+                touch:Some(decoder),controller:None,id:1,resync_pending:false}],next_scan:Instant::now(),width:600,height:1024,
             rotation:Rotation::R90,calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
             description:String::new(),contact_frames:vec![vec![ContactPoint{id:1,x:800,y:300}]],
-            trace:TraceLog{file:None,bytes:0,remaining:0}};
+            trace:TraceLog{file:None,bytes:0,remaining:0},pending:Vec::new(),next_device_id:2};
         input.discard_pending_contacts();
         assert!(input.contact_frames.is_empty());assert!(input.contacts().is_empty());
         assert!(input.devices[0].resync_pending,"queued events must drain before a live-state query");
@@ -1042,7 +1059,7 @@ mod tests {
             assert_eq!(action,Some(Action::Select(1)));assert_eq!(app.page,Page::Home);
             let mut right=horizontal;right.reverse();let mut action=None;let mut app=App::new(true,rotation);
             for event in portrait_trace(rotation,swapped,&right,word){action=app.input(event,1024,600).or(action);}
-            assert_eq!(action,Some(Action::Select(5)));
+            assert_eq!(action,Some(Action::Select(super::super::TILE_COUNT-1)));
             let down=portrait_trace(rotation,swapped,&vertical,word);
             assert_eq!(down,vec![Event::Touch(Touch::Down(512,150)),Event::Touch(Touch::Move(512,300)),Event::Touch(Touch::Move(512,450)),Event::Touch(Touch::Up(512,450))]);
             let mut app=App::new(true,rotation);
