@@ -701,7 +701,10 @@ def compile_kernel(args):
     atomic(output / "generated" / "diamond-bootlog-profile.h", generated_bootlog.encode())
     config_text = (HERE / "pixi7.config").read_text()
     if bootlog_profile is None:
-        config_text = re.sub(r"^CONFIG_DIAMOND_BOOTLOG=y$", "# CONFIG_DIAMOND_BOOTLOG is not set", config_text, flags=re.M)
+        # PSTORE_ZONE is a hidden Kconfig symbol selected by the per-unit backend.
+        # The portable profile has no such backend; retain the generic pstore frontend.
+        for symbol in ("DIAMOND_BOOTLOG", "PSTORE_ZONE"):
+            config_text = re.sub(rf"^CONFIG_{symbol}=y$", f"# CONFIG_{symbol} is not set", config_text, flags=re.M)
     effective_config = output / "generated/pixi7-build.config"
     atomic(effective_config, config_text.encode())
     requested = settings(config_text)
