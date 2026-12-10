@@ -162,7 +162,7 @@ func (m *serviceManager) prepareWifiAddress(iface string) error {
 	result, err := prepareWifiAddress(wifiAddressOperations{
 		current: func() ([]byte, error) { return os.ReadFile("/sys/class/net/" + iface + "/address") },
 		factory: func() ([]byte, error) {
-			return m.run(20*time.Second, "/bin/sh", "/sbin/mixos-firmware", "wifi-address")
+			return m.queryFirmware("wifi-address")
 		},
 		local: func() (net.HardwareAddr, error) {
 			return localWifiAddress(m.ctx, "/run/mixos-data/system/wifi-mac", randomWithContext)

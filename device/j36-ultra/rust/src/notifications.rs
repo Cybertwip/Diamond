@@ -158,7 +158,7 @@ impl Client {
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Button { Reply,Answer,Decline,Dismiss,Send,Cancel,Back,Inbox(usize) }
-struct Active {item:Item,until:Instant,presented:bool,editor:Option<keyboard::Keyboard>,buttons:bool,focus:usize,
+struct Active {item:Item,until:Instant,presented:bool,started:Instant,editor:Option<keyboard::Keyboard>,buttons:bool,focus:usize,
     operation:Option<String>,status:String,uncertain:bool}
 pub struct Overlay {
     mode:Mode,pending_mode:bool,latest:Option<Snapshot>,received:Option<Instant>,
@@ -180,6 +180,16 @@ impl Overlay {
     pub fn set_controller(&mut self,available:bool){if self.controller!=available{self.controller=available;self.generation+=1;}}
     pub fn visible(&self)->bool {self.active.is_some()||self.inbox_open||self.phone_open}
     pub fn editing(&self)->bool {self.active.as_ref().is_some_and(|v|v.editor.is_some())}
+    #[cfg(feature="alcatel-9006w")]
+    pub fn modal(&self)->bool {self.editing()||self.inbox_open||self.phone_open||self.controller&&self.active.is_some()}
+    #[cfg(feature="alcatel-9006w")]
+    pub fn cancel_touch(&mut self) {self.touch=None;self.hits.clear();}
+    #[cfg(feature="alcatel-9006w")]
+    pub fn animating(&self,now:Instant)->bool {
+        self.active.as_ref().is_some_and(|a|a.editor.is_none()&&
+            (now.saturating_duration_since(a.started)<Duration::from_millis(450)||
+             a.item.kind==Kind::Sms&&a.operation.is_none()&&a.presented&&a.until.saturating_duration_since(now)<Duration::from_millis(350)))
+    }
     pub fn toggle_mode(&mut self) {
         self.mode=if self.mode==Mode::Alert{Mode::None}else{Mode::Alert};self.pending_mode=true;
         self.next_mode_retry=Instant::now()+Duration::from_secs(5);
@@ -208,6 +218,7 @@ impl Overlay {
             "alice"=>{self.inbox_open=true;self.inbox=vec![entry];},
             _=>return Err("notification preview must be call, sms, reply or alice"),
         }
+        if let Some(active)=&mut self.active {active.started=now-Duration::from_secs(1);}
         self.outbox.clear();Ok(())
     }
     fn remember(&mut self,id:&str)->bool {
@@ -218,7 +229,7 @@ impl Overlay {
     }
     fn activate(&mut self,item:Item,now:Instant) {
         self.active=if let Some(index)=self.parked.iter().position(|v|v.item.id==item.id){Some(self.parked.remove(index))}
-            else {Some(Active{item,until:now+Duration::from_secs(12),presented:false,editor:None,buttons:true,focus:0,operation:None,status:String::new(),uncertain:false})};
+            else {Some(Active{item,until:now+Duration::from_secs(12),presented:false,started:now,editor:None,buttons:true,focus:0,operation:None,status:String::new(),uncertain:false})};
         self.touch=None;self.generation+=1;
     }
     fn apply(&mut self,value:Snapshot,now:Instant) {
@@ -356,6 +367,8 @@ impl Overlay {
     #[cfg_attr(not(feature="alcatel-9006w"),allow(dead_code))]
     pub fn touch(&mut self,phase:u8,x:i32,y:i32,width:i32,height:i32,now:Instant)->bool {
         if !self.visible()&&self.touch.is_none(){return false;}
+        #[cfg(feature="alcatel-9006w")]
+        if !self.modal()&&self.touch.is_none()&&(phase!=0||!self.bounds(width,height).is_some_and(|r|inside(r,x,y))){return false;}
         if phase==0 {let hit=self.hits.iter().rev().find(|(r,_)|inside(*r,x,y)).map(|(_,b)|*b);self.touch=Some((x,y,hit));}
         else if phase==1 {if let Some((sx,sy,_))=self.touch {if (sx-x).abs()>18||(sy-y).abs()>18 {self.touch=Some((sx,sy,None));}}}
         else if phase==2 {
@@ -407,14 +420,27 @@ impl Overlay {
     }
     pub fn bounds(&self,width:i32,height:i32)->Option<Rect> {
         if self.editing(){let y=(height-380).max(40);Some(Rect{x:0,y,w:width,h:height-y})}
-        else if self.inbox_open||self.phone_open{Some(Rect{x:0,y:40,w:width,h:height-40})}
-        else if self.active.is_some(){Some(Rect{x:24,y:44,w:width-48,h:164.min(height-52)})}else{None}
+        else if let Some(active)=&self.active{
+            let w=(width-32).min(540);let h=146.min(height-24);
+            // Match the existing J36 system notification's top-entry smoothstep.
+            // Its separate app-runner transport requires nonnegative copy bounds.
+            #[cfg(feature="alcatel-9006w")]
+            let y={let now=Instant::now();let enter=(now.saturating_duration_since(active.started).as_secs_f32()/0.45).clamp(0.,1.);
+                let exit=if active.item.kind==Kind::Sms&&active.operation.is_none()&&active.presented{(active.until.saturating_duration_since(now).as_secs_f32()/0.35).clamp(0.,1.)}else{1.};
+                let t=enter.min(exit);-h+((h+12) as f32*t*t*(3.-2.*t)).round() as i32};
+            #[cfg(not(feature="alcatel-9006w"))]
+            let y={let _=active.started;12};
+            Some(Rect{x:(width-w)/2,y,w,h})
+        }else if self.inbox_open||self.phone_open{Some(Rect{x:0,y:40,w:width,h:height-40})}else{None}
     }
     pub fn draw(&mut self,screen:&mut Screen) {
         self.hits.clear();let(w,h)=(screen.width as i32,screen.height as i32);
         if let Some(active)=self.active.as_mut().filter(|v|!v.presented){active.presented=true;active.until=Instant::now()+Duration::from_secs(12);}
         let Some(rect)=self.bounds(w,h)else{return;};
-        screen.rect(rect.x,rect.y,rect.w,rect.h,screen.surface(0x18283c));
+        if self.active.is_some()&&!self.editing() {
+            screen.rounded_gradient(rect.x,rect.y,rect.w,rect.h,13,0x355d86,0x182c48);
+            screen.rounded(rect.x+9,rect.y+10,4,rect.h-20,2,0x79e9c4);
+        }else{screen.rect(rect.x,rect.y,rect.w,rect.h,screen.surface(0x18283c));}
         if self.phone_open&&self.active.is_none() {
             screen.text_case(24,54,"Phone",3,0xd9f4ff);
             self.draw_button(screen,Rect{x:w-110,y:48,w:90,h:34},Button::Back,"Back",false);
@@ -439,7 +465,7 @@ impl Overlay {
         let Some(active)=&self.active else{return;};
         let title=if active.item.kind==Kind::Call{match active.item.state.as_str(){"incoming"=>"Incoming call","waiting"=>"Call waiting","active"=>"Call in progress","held"=>"Call on hold",_=>"Call"}}else{"Alice / Message"};
         let editor=active.editor.is_some();let compact=editor&&h<400;
-        let x=rect.x+16;let y=rect.y+if compact{6}else{12};
+        let x=rect.x+if editor{16}else{24};let y=rect.y+if compact{6}else{12};
         let sender=if active.item.display_name.is_empty(){&active.item.number}else{&active.item.display_name};
         if editor{let title=format!("Reply to {sender}");screen.text_case(x,y,fit_text(&title,if compact{1}else{2},rect.w-32),if compact{1}else{2},0x8de4ef);}
         else {
@@ -531,10 +557,16 @@ mod tests {
         let id=o.active.as_ref().unwrap().operation.clone().unwrap();let mut s=state(vec![sms("1")]);s.operations.push(Operation{id,state:"succeeded".into(),message:String::new()});o.apply(s,now);
         assert!(o.active.as_ref().unwrap().editor.is_none());
     }
-    #[test]fn overlay_captures_outside_touch_and_drag_never_activates() {
-        let now=Instant::now();let mut o=Overlay::new(Mode::Alert);o.apply(state(vec![sms("1")]),now);o.hits.push((Rect{x:10,y:10,w:100,h:40},Button::Reply));
-        assert!(o.touch(0,0,0,640,480,now));assert!(o.touch(2,0,0,640,480,now));assert!(!o.editing());
-        o.touch(0,20,20,640,480,now);o.touch(1,200,200,640,480,now);o.touch(2,20,20,640,480,now);assert!(!o.editing());
+    #[test]fn notification_touch_routing_and_drag_never_activates() {
+        let now=Instant::now();let mut o=Overlay::new(Mode::Alert);o.apply(state(vec![sms("1")]),now);
+        o.active.as_mut().unwrap().started=now-Duration::from_secs(1);
+        let bounds=o.bounds(640,480).unwrap();
+        let hit=Rect{x:bounds.x+25,y:bounds.y+30,w:100,h:40};o.hits.push((hit,Button::Reply));
+        let outside=o.touch(0,0,400,640,480,now);
+        assert_eq!(outside,!cfg!(feature="alcatel-9006w"));
+        assert_eq!(o.touch(2,0,400,640,480,now),outside);assert!(!o.editing());
+        let (x,y)=(hit.x+10,hit.y+10);
+        assert!(o.touch(0,x,y,640,480,now));o.touch(1,x+120,y+120,640,480,now);o.touch(2,x,y,640,480,now);assert!(!o.editing());
     }
     #[test]fn malformed_or_oversized_snapshot_rejected() {
         let value=json!({"version":1,"epoch":"e","revision":1,"mode":"alert","available":true,"unread":0,"items":[],"operations":[]});

@@ -62,7 +62,7 @@ load_profile() {
     [ -b /dev/mmcblk0 ] || fail 'eMMC block device is absent'
     if [ "$LAYOUT_MODE" = model-crc ]; then
         [ -z "$GPT_PREFIX_SHA256" ] || fail 'model firmware profile must not pin a donor GPT hash'
-        $BB timeout 15 /sbin/mixos-target layout-check || fail 'live GPT/board differs from device.json; no firmware mount attempted'
+        $BB timeout 15 /sbin/mixos-target layout-check >/dev/null || fail 'live GPT/board differs from device.json; no firmware mount attempted'
     else
         [ "${#GPT_PREFIX_SHA256}" = 64 ] || fail 'invalid GPT hash'
         case "$GPT_PREFIX_SHA256" in *[!0-9a-f]*) fail 'invalid GPT hash';; esac

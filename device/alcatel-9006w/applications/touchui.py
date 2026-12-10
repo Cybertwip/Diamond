@@ -9,7 +9,8 @@ import queue
 import threading
 import tkinter as tk
 
-BG, PANEL, FG, MUTED, ACCENT, ERROR = "#111923", "#203043", "#f3f6fb", "#b1c3d7", "#49bcd5", "#ffad9d"
+BG, PANEL, FG, MUTED, ACCENT, ERROR = "#111319", "#262c36", "#f3f6fb", "#a8b6c7", "#79e9c4", "#ffad9d"
+CARD, BORDER, PRIMARY, POSITIVE, DANGER = "#1b2029", "#333d4a", "#315e85", "#237459", "#85434b"
 LETTER_ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm@.-")
 SYMBOL_ROWS = ("!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~")
 
@@ -65,6 +66,14 @@ class Window:
         self.root.option_add("*Entry.background", PANEL)
         self.root.option_add("*Entry.foreground", FG)
         self.root.option_add("*Entry.insertBackground", FG)
+        self.root.option_add("*Entry.relief", "flat")
+        self.root.option_add("*Entry.borderWidth", 0)
+        self.root.option_add("*Listbox.relief", "flat")
+        self.root.option_add("*Listbox.borderWidth", 0)
+        self.root.option_add("*Listbox.highlightThickness", 0)
+        self.root.option_add("*Listbox.selectBorderWidth", 0)
+        self.root.option_add("*Text.borderWidth", 0)
+        self.root.option_add("*Text.highlightThickness", 0)
         self.root.option_add("*Text.background", PANEL)
         self.root.option_add("*Text.foreground", FG)
         self.message = tk.StringVar(value="Connecting to device services…")
@@ -88,16 +97,41 @@ class Window:
         self.draw_keyboard()
 
     def frame(self, parent=None):
-        return tk.Frame(parent or self.body, bg=BG)
+        parent = parent or self.body
+        return tk.Frame(parent, bg=parent.cget("bg"))
+
+    def card(self, parent, title=None, subtitle=None):
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1,
+                         padx=14, pady=10)
+        if title:
+            self.label(outer, title, font=("DejaVu Sans", 16, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        if subtitle:
+            self.label(outer, subtitle, font=("DejaVu Sans", 10), fg=MUTED, anchor="w").pack(fill="x", pady=(0, 8))
+        return outer
+
+    def list_scroll(self, parent, widget):
+        bar = tk.Scrollbar(parent, orient="vertical", command=widget.yview, bg=CARD,
+                           troughcolor=BG, relief="flat", width=16, highlightthickness=0)
+        widget.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        widget.pack(side="left", fill="both", expand=True)
 
     def label(self, parent, text="", **kwargs):
-        kwargs.setdefault("bg", BG)
+        kwargs.setdefault("bg", parent.cget("bg"))
         kwargs.setdefault("fg", FG)
         return tk.Label(parent, text=text, **kwargs)
 
     def button(self, parent, label, command, **kwargs):
+        tone = kwargs.pop("tone", "normal")
+        color = {"primary": PRIMARY, "positive": POSITIVE, "danger": DANGER}.get(tone, PANEL)
         kwargs.setdefault("padx", 12)
-        kwargs.setdefault("pady", 8)
+        kwargs.setdefault("pady", 7)
+        kwargs.setdefault("bg", color)
+        kwargs.setdefault("fg", FG)
+        kwargs.setdefault("activebackground", ACCENT)
+        kwargs.setdefault("activeforeground", BG)
+        kwargs.setdefault("disabledforeground", MUTED)
+        kwargs.setdefault("font", ("DejaVu Sans", 13, "bold"))
         return tk.Button(parent, text=label, command=command, **kwargs)
 
     def entry(self, parent, *, secret=False, numeric=False, **kwargs):

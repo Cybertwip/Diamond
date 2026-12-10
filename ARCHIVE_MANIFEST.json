@@ -2,8 +2,8 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-shared-pipeline-r22.3.5-source-checkpoint",
-  "delivery": "Cumulative source-only checkpoint based on r22.3.4; no new firmware images.",
+  "revision": "diamond-shared-pipeline-r22.3.6-source-checkpoint",
+  "delivery": "Cumulative source-only checkpoint based on r22.3.5; no new firmware images.",
   "build_guide": "README.md",
   "flash_guide": "README.md",
   "alcatel_update_guide": "README.md",
@@ -381,14 +381,14 @@
     },
     {
       "path": "Makefile",
-      "sha256": "0b7581c57b9f1d13e3fd630ebfce401dff95641e9b86fb0aa9f8c99a233e82c8",
-      "size_bytes": 4793,
+      "sha256": "afbd3b100292fb6d527e231faf3b316d7d504994b5152013549f928f92b48c09",
+      "size_bytes": 4788,
       "mode": "0o644"
     },
     {
       "path": "README.md",
-      "sha256": "611b9148f4b1fe1ffd5512f40c4094c0941abd0c882b6055788ff5153f787f94",
-      "size_bytes": 12672,
+      "sha256": "83b62f7c4cf6aebe8ee1e690667b1fb4108b2e1dced2968fc52b533dd1ce77df",
+      "size_bytes": 14534,
       "mode": "0o644"
     },
     {
@@ -467,6 +467,12 @@
       "path": "VALIDATION_R22_3_5.json",
       "sha256": "464025885a4ecfc5701eb5492cc1599b9d8b956d65d39c9f27a13da02a14d9f7",
       "size_bytes": 6059,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_6.json",
+      "sha256": "a27955155c88cc460f5cbdb067e773f038c1ba7536224060ea77bd1ae237cfe2",
+      "size_bytes": 1822,
       "mode": "0o644"
     },
     {
@@ -1497,8 +1503,8 @@
     },
     {
       "path": "device/alcatel-9006w/applications/alice.py",
-      "sha256": "01c2ee983728b882b07deeb4b284772fdeb82d9b47369cb7ce326b6c63a924c8",
-      "size_bytes": 11606,
+      "sha256": "fab3702ba1b288e1c7f5a9013ed3e66c6779d712fa705eabae1c9d8a8ed36acc",
+      "size_bytes": 11943,
       "mode": "0o644"
     },
     {
@@ -1551,14 +1557,14 @@
     },
     {
       "path": "device/alcatel-9006w/applications/phone.py",
-      "sha256": "dbbbe3be63bfdaa308a4ad72f35578d6187427b3e98fa4d6c30cb273ed51f87a",
-      "size_bytes": 11905,
+      "sha256": "c93c2b2b1596979a6cee57d45c941af0ba76c11146c0084ad49f8ed4ea7c452a",
+      "size_bytes": 12475,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/applications/services.py",
-      "sha256": "b35e653814d0ffe5a1be92308581cb042e209559614f01d2c7a2bf40a79c7df0",
-      "size_bytes": 10747,
+      "sha256": "cb46fd35ae19998b6705dc5a8e203a16700a4f7575c697ca21efa285c9fb28be",
+      "size_bytes": 11869,
       "mode": "0o644"
     },
     {
@@ -1581,8 +1587,8 @@
     },
     {
       "path": "device/alcatel-9006w/applications/touchui.py",
-      "sha256": "96c5362b1a53a06ba6506384cafff3ae48ff861643fd6d8a24f44320a75ba099",
-      "size_bytes": 9055,
+      "sha256": "3f9792cd360fa6e1cced5b1ef4f81e6c76240c3d6e049c945abd81f14efda285",
+      "size_bytes": 10944,
       "mode": "0o644"
     },
     {
@@ -1713,8 +1719,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
-      "sha256": "a8a8ab9c4a9e7bc463fa5f26024ad4588105593c59d1dced882643a946849552",
-      "size_bytes": 24891,
+      "sha256": "1deabb0749bd63846599105d7598b9f6a86fb24468d250cb9617b177e9386224",
+      "size_bytes": 27817,
       "mode": "0o644"
     },
     {
@@ -1743,8 +1749,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/orientation.rs",
-      "sha256": "623b3c60d5e973059bf26022c6a71cadd54b18b50f68e8de6c54c51c85594b54",
-      "size_bytes": 7968,
+      "sha256": "1f7f0e2bb2774a123ec8d323ac5b1cd225d56071444f035978747f873616133e",
+      "size_bytes": 8377,
       "mode": "0o644"
     },
     {
@@ -1767,8 +1773,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/ui.rs",
-      "sha256": "3d16220e2100cf4c2d861116fe83ae721f28774c33d1b642baf3fc32ee4e5b6a",
-      "size_bytes": 115178,
+      "sha256": "96a446f82354e70389b301006ac49ae4b81ad07ff4b544589b2223809eabb186",
+      "size_bytes": 116377,
       "mode": "0o644"
     },
     {
@@ -2571,8 +2577,8 @@
     },
     {
       "path": "device/alcatel-9006w/runtime/mixos-firmware.sh",
-      "sha256": "677f7862c6b758b34584269517d0ae72043016a6085cf71db22b3400dd08127d",
-      "size_bytes": 14403,
+      "sha256": "b0455a379a330b41b6ce3b37aa30922648aea5bbcc7975a11a620a627c7db7a1",
+      "size_bytes": 14414,
       "mode": "0o644"
     },
     {
@@ -2751,7 +2757,7 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/probe.go",
-      "sha256": "94cefd5f6e7c329de3c57b0c91859cbd1a50a1fb59da71b5a9f1de9e889b76bb",
+      "sha256": "72023fb8e36b1fe4f3112e00b533630cbb7c2ba4d1c3cd5d91b8cc878eb1d385",
       "size_bytes": 10045,
       "mode": "0o644"
     },
@@ -2787,8 +2793,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_linux.go",
-      "sha256": "9fc0143c082a32bbdbdf50b3c3f2b18982b8cfea0b9218168092dcec9071ed16",
-      "size_bytes": 25743,
+      "sha256": "9af636b8b233e0f26435e5a99f6bc2abddce62acc0b174a9cfe85eac748dc6a8",
+      "size_bytes": 26908,
       "mode": "0o644"
     },
     {
@@ -2811,8 +2817,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_wifi_linux.go",
-      "sha256": "1f34bc1c5de01af0f9bf429822aab127c5a6ac6c7d3442e950eb06c641040f02",
-      "size_bytes": 6153,
+      "sha256": "edc8934bd0473588e42224dd337b5ba3cff46921bfcd3f8a3a31f6fb1993fe1b",
+      "size_bytes": 6112,
       "mode": "0o644"
     },
     {
@@ -3045,8 +3051,8 @@
     },
     {
       "path": "device/alcatel-9006w/tests/test_radio_firmware.py",
-      "sha256": "cdbd10bb3f6fd343635c4cabc6abbf658f53aaeb23758efc5a7c86fd68afa020",
-      "size_bytes": 15463,
+      "sha256": "56e8fd94f523b0c782f36b8bca3bd0b020b603668527b965728023890e2dea38",
+      "size_bytes": 16613,
       "mode": "0o644"
     },
     {
@@ -5355,8 +5361,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/notifications.rs",
-      "sha256": "52e35968b6e1347c34160e91951d62aaef7056678fa021e97ce27a40216f69f7",
-      "size_bytes": 43133,
+      "sha256": "324e98b5e5adad4c67715845d1013451b07d53ba3be7c672cb6877a576e9a78c",
+      "size_bytes": 45368,
       "mode": "0o644"
     },
     {
@@ -5715,14 +5721,14 @@
     },
     {
       "path": "device/joinet-j13/collect-hardware.sh",
-      "sha256": "edf7e965737328693cebaa373cf91a5f89082a196cb721a5d70e87abe1835d7c",
-      "size_bytes": 2192,
+      "sha256": "5cc10c30108d0fcdb4cf2e2e9e3152b3b16c73e65f3db004b866e66346ee1527",
+      "size_bytes": 2905,
       "mode": "0o755"
     },
     {
       "path": "device/joinet-j13/device.json",
-      "sha256": "8ad90a8792dece19f66250fa67f3072c27256f1084b471b133a1b5bf290fd2c7",
-      "size_bytes": 704,
+      "sha256": "42de2a81dd98615b4ac228c68585d562bd7e04a93e293d52116f232514b0fb23",
+      "size_bytes": 2812,
       "mode": "0o644"
     },
     {
@@ -5733,8 +5739,8 @@
     },
     {
       "path": "device/joinet-j13/target-tools/main.go",
-      "sha256": "458fe3ad6b4129dbcfd94f789b5977f6d66de4546e804b7a3f004d66c0997047",
-      "size_bytes": 1238,
+      "sha256": "59a35a410e2bc72df3c8b6561eb30bf06f5c11e7d3144c32c28c5a830d46a012",
+      "size_bytes": 1374,
       "mode": "0o644"
     },
     {
@@ -8243,7 +8249,7 @@
   "r21_hardware_tested": false,
   "j36_sources_changed_from_r20": true,
   "qdl_transport_changed_from_r20": false,
-  "current_validation": "VALIDATION_R22_3_5.json",
+  "current_validation": "VALIDATION_R22_3_6.json",
   "historical_r21_validation": {
     "normal_revision": "r21",
     "record": "VALIDATION_R21.json",
@@ -8255,20 +8261,19 @@
     "battery_percentage_implemented": false
   },
   "validation": {
-    "record": "VALIDATION_R22_3_5.json",
-    "revision": "r22.3.5",
+    "record": "VALIDATION_R22_3_6.json",
+    "revision": "r22.3.6",
     "hardware_tested": false,
     "firmware_images_delivered": false,
     "full_arm_build": false
   },
-  "baseline_validation": "VALIDATION_R22_3_4.json",
+  "baseline_validation": "VALIDATION_R22_3_5.json",
   "follow_up_scope": [
-    "Hash plans operate on regular local files only; live incremental flashing and USB throughput changes are not implemented.",
-    "J36 live PMTv1 decoding/read failure remains unresolved; flash guards unchanged.",
-    "J13 discovery only: exact board identity, firmware, HDMI, kernel, recovery and layout not verified.",
-    "Shared camera probe only; dashboard Camera integration, preview and camera drivers remain incomplete.",
-    "No Rust compiler, full kernel/firmware build, or physical device test. 60 FPS, actual splash handoff, modem/audio/Wi-Fi and battery estimates require hardware tests.",
-    "Battery estimate is approximate, uses only validated sensor ranges and the stock cell table; charging policy unchanged."
+    "Rust source compilation",
+    "full firmware build or boot",
+    "physical touch and rotation performance including 60 FPS",
+    "WCNSS stability, modem registration and calling, sound card, actual charge capacity",
+    "J13 exact SoC die, partition offsets, GPU, HDMI hotplug, onboard camera, kernel port and OEM ADFU round-trip"
   ],
   "release_state": "source-checkpoint-before-arm-build",
   "maintained_guide": "README.md",

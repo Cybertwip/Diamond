@@ -232,7 +232,7 @@ fn storage_description(application:Option<&str>,preferences:Option<&str>)->Strin
 struct Status {
     kernel: String, battery: String, usb: String, uptime: String,
     brightness: Option<u32>, backlight: String,
-    landscape:Option<Rotation>,orientation:String,
+    orientation:String,
     storage:String,
     active_calls:u32,
     battery_meter:String,clock:String,radio:radio_status::Radio,
@@ -242,7 +242,7 @@ impl Status {
     fn preview() -> Self {
         Self { kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
-            brightness: None, backlight: "Not probed in preview".into(),landscape:None,orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
+            brightness: None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
             battery_meter:"BAT ?".into(),clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
     }
     fn read() -> Self {
@@ -250,7 +250,6 @@ impl Status {
         let battery=battery_read(Path::new("/sys/class/power_supply"));
         let uptime=attribute("/proc/uptime");
         let radio=radio_status::read(Path::new("/run/mixos-radio-status"),radio_status::uptime_ms(&uptime));
-        let (landscape,orientation)=orientation::read(Path::new("/sys/bus/iio/devices"));
         Self {
             kernel: attribute("/proc/sys/kernel/osrelease"),
             battery_meter:battery.as_ref().map(Battery::meter).unwrap_or_else(|_|"BAT ?".into()),
@@ -261,7 +260,7 @@ impl Status {
             brightness: light.as_ref().ok().map(|(current, maximum)| current * 100 / maximum),
             backlight: light.map(|(current, maximum)| format!("{current} / {maximum}"))
                 .unwrap_or_else(|e| format!("Unavailable: {e}")),
-            landscape,orientation,
+            orientation:String::new(),
             storage:storage_description(bounded_text("/run/mixos-storage-kind",16).ok().as_deref(),
                 bounded_text("/run/mixos-preferences-ready",16).ok().as_deref()),
             active_calls:bounded_text("/run/mixos-call-active",16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=64).unwrap_or(0),
@@ -380,6 +379,7 @@ impl App {
     }
     fn animate(&mut self) {self.animation_until=Instant::now()+Duration::from_millis(450);}
     fn animating(&self,now:Instant)->bool {
+        if self.alerts.animating(now){return true;}
         match self.page {
             Page::Home=>true,
             Page::Settings=>now<self.animation_until&&self.setting_focus.iter().enumerate().any(|(i,&v)|(v-if i==self.setting_selected{1.}else{0.}).abs()>0.01),
@@ -453,7 +453,7 @@ impl App {
     }
     fn rotate_to(&mut self,rotation:Rotation,width:i32,height:i32) {
         let controls=(self.keyboard.visible,self.gamepad.visible);
-        self.release_input(width,height);self.rotation=rotation;
+        self.release_input(width,height);self.alerts.cancel_touch();self.rotation=rotation;
         self.keyboard.visible=controls.0;self.gamepad.visible=controls.1;
     }
     fn poll_session(&mut self,width:usize,height:usize) {
@@ -1154,6 +1154,7 @@ fn synchronize_landscape(app:&mut App,framebuffer:&mut Framebuffer,inputs:&mut i
     screen.gpu_failed=gpu_failed;frame_clock.hardware_pacing(false);
     render(screen,app,assets,0.,0.);
     framebuffer.rotation=app.rotation;
+    framebuffer.start_landscape_turn();
     if let Err(error)=present_frame(framebuffer,screen,display_lock,frame_clock,ready,Instant::now()) {
         framebuffer.rotation=previous_rotation;return Err(error);
     }
@@ -1187,6 +1188,11 @@ fn run_live(options: Options) -> io::Result<()> {
         if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
         thread::sleep(Duration::from_secs(1));
     });
+    let (orientation_tx,orientation_rx)=mpsc::sync_channel(1);
+    thread::spawn(move || loop {
+        if let Err(mpsc::TrySendError::Disconnected(_))=orientation_tx.try_send(orientation::read(Path::new("/sys/bus/iio/devices"))){break;}
+        thread::sleep(Duration::from_millis(125));
+    });
     let (work,result)=action_worker();let started=Instant::now();let mut previous=started;let mut ready=false;
     let mut frame_clock=FrameClock::new(started);let mut notice_visible=false;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
@@ -1196,7 +1202,7 @@ fn run_live(options: Options) -> io::Result<()> {
         let polled=Instant::now();
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
-        if app.alerts.visible()&&!alert_input_blocked {
+        if app.alerts.modal()&&!alert_input_blocked {
             app.gesture=None;app.edge_gesture=None;
             let commands=app.pointer.touch(Touch::Cancel,polled);app.send(commands);
             let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
@@ -1244,7 +1250,7 @@ fn run_live(options: Options) -> io::Result<()> {
         // retirement. A cached true value could create two DRM owners.
         let had_retiring_owner=was_retiring||screen.retiring.is_some();
         let gpu_released=screen.gpu_released();
-        if ready&&splash_released&&app.rotation==framebuffer.rotation&&app.session.is_none()
+        if ready&&splash_released&&app.rotation==framebuffer.rotation&&app.session.is_none()&&!framebuffer.turning()
             &&screen.gpu.is_none()&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed&&gpu_released
             &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/mixos-gpu-firmware-ready").is_file() {
             let(tx,rx)=mpsc::sync_channel(1);let rotation=app.rotation;
@@ -1252,15 +1258,16 @@ fn run_live(options: Options) -> io::Result<()> {
             thread::spawn(move||{let _=tx.send(super::Gpu::open_alcatel(width,height,rotation.degrees(),"dashboard"));});
             gpu_pending=Some((rotation,rx));
         }
-        while let Ok(status)=status_rx.try_recv(){
-            frame_clock.invalidate();
-            if app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!app.busy
-                &&!alert_input_blocked&&app.gesture.is_none()&&!app.pointer.active()&&inputs.contacts().is_empty() {
-                if let Some(rotation)=app.orientation_stability.sample(status.landscape,app.rotation,Instant::now()) {
+        while let Ok(mut status)=status_rx.try_recv(){
+            frame_clock.invalidate();status.orientation=app.status.orientation.clone();app.status=status;
+        }
+        while let Ok((side,description))=orientation_rx.try_recv(){
+            if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
+            if app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
+                if let Some(rotation)=app.orientation_stability.sample(side,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
             }else{app.orientation_stability.reset();}
-            app.status=status;
         }
         while let Ok((kind,result))=result.try_recv(){
             if matches!(kind,Work::Volume(_)) {
@@ -1290,7 +1297,7 @@ fn run_live(options: Options) -> io::Result<()> {
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
         }
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
-            screen.retiring.is_some(),screen.gpu_scanout_unconfirmed);
+            screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
         if input_enabled!=accept_actions {
             inputs.discard_pending_contacts();app.gesture=None;app.edge_gesture=None;
             if let Some(guide)=&mut app.calibration_guide {let _=guide.touch_raw(Touch::Cancel);}
@@ -1317,6 +1324,16 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             if !accept_actions&&!matches!(event,Event::Power(_)){continue;}
             if app.busy{continue;}
+            if app.page!=Page::Calibration&&!alert_input_blocked {
+                if let Event::Touch(Touch::Down(x,y))=event {
+                    if app.alerts.touch(0,x,y,screen.width as i32,screen.height as i32,Instant::now()) {
+                        app.gesture=None;app.edge_gesture=None;
+                        let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
+                        let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
+                        alert_input_blocked=true;continue;
+                    }
+                }
+            }
             if app.page!=Page::Calibration&&alert_input_blocked {
                 match event {
                     Event::Touch(touch)=>{
@@ -1353,7 +1370,7 @@ fn run_live(options: Options) -> io::Result<()> {
         if let Some(action)=app.power_tick(Instant::now()){frame_clock.invalidate();dispatch(&mut app,action,screen.width,screen.height,&work)?;}
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
-            screen.retiring.is_some(),screen.gpu_scanout_unconfirmed);
+            screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
         if accept_actions&&!alert_input_blocked&&!app.app_menu&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
@@ -1364,13 +1381,13 @@ fn run_live(options: Options) -> io::Result<()> {
         if app.app_menu||app.edge_gesture.is_some(){inputs.take_contact_frames();}
         if alert_input_blocked {
             inputs.take_contact_frames();
-            if !app.alerts.visible()&&inputs.contacts().is_empty(){alert_input_blocked=false;}
+            if !app.alerts.modal()&&inputs.contacts().is_empty(){alert_input_blocked=false;}
         }
         if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
         let now=Instant::now();
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
-        let animated=app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
+        let animated=framebuffer.turning()||app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
         if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);

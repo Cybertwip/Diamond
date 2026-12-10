@@ -72,16 +72,17 @@ lk:
 # J13 is intentionally not registered with the flashing pipeline until its
 # actual board identity, stock layout and supported recovery are verified.
 .PHONY: joinet-j13 joinet-j13-busybox joinet-j13-inventory joinet-j13-target
+J13_BUSYBOX_ARCH ?= arm
 joinet-j13:
-	@echo 'J13 inventory is required before selecting a kernel, boot format or recovery backend.'
-	@echo 'Run make joinet-j13-inventory on the host first.'
+	@echo 'J13 ATM702X identified; exact OEM boot format and recovery are not verified.'
+	@echo 'Use make joinet-j13-busybox and make joinet-j13-target for local diagnostic binaries only.'
 	@exit 1
 joinet-j13-inventory:
 	bash device/joinet-j13/collect-hardware.sh $(J13_ADB_SERIAL)
 joinet-j13-busybox:
-	@test "$(J13_BUSYBOX_ARCH)" = arm -o "$(J13_BUSYBOX_ARCH)" = arm64 || { echo 'Set J13_BUSYBOX_ARCH=arm or arm64 only after confirming hardware.' >&2; exit 2; }
+	@test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7; use J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
 	$(PYTHON) device/alcatel-9006w/prepare-busybox.py --arch "$(J13_BUSYBOX_ARCH)" --output build/stage/joinet-j13/busybox $(J13_BUSYBOX_ARGS)
 joinet-j13-target:
-	@test "$(J13_BUSYBOX_ARCH)" = arm -o "$(J13_BUSYBOX_ARCH)" = arm64 || { echo 'Confirm J13_BUSYBOX_ARCH first.' >&2; exit 2; }
+	@test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7; use J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
 	mkdir -p build/stage/joinet-j13
-	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=$(J13_BUSYBOX_ARCH) $(GO) build -trimpath -o ../../../build/stage/joinet-j13/mixos-target .
+	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -trimpath -o ../../../build/stage/joinet-j13/mixos-target .

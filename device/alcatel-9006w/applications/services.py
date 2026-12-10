@@ -129,7 +129,8 @@ def main():
     try:
         inbox = Inbox(Path("/run/mixos-data/system"))
         notifications = NotificationBackend(inbox, api_factory, contact_resolver=contact_name)
-    except Exception:
+    except Exception as error:
+        print("Diamond broker: private inbox unavailable (" + type(error).__name__ + "); preserving messages", flush=True)
         inbox = None
         notifications = UnavailableBackend()
     wifi = WifiBackend(api_factory)
@@ -168,11 +169,10 @@ def main():
     ready = Path("/run/mixos-services/broker-ready")
     ready.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     write_radio_status(RADIO_STATUS, empty_radio_status())
-    server.start()
-    notifications.start()
-    wifi.start()
-    contacts.start()
-    requests.thread.start()
+    for label, start in (("private socket", server.start), ("notifications", notifications.start),
+                         ("Wi-Fi", wifi.start), ("contacts", contacts.start), ("requests", requests.thread.start)):
+        print("Diamond broker: starting " + label, flush=True)
+        start()
     ready.write_text(str(os.getpid()) + "\n")
     print("Diamond broker: D-Bus and private socket ready; radio workers running", flush=True)
 
@@ -180,9 +180,16 @@ def main():
         notifications.wake.set()
     # Signals accelerate reception; one-second reconciliation also repairs
     # missed signals, ModemManager restarts, and multipart completion.
-    signal_matches = [bus.add_signal_receiver(changed, bus_name=MM),
-                      bus.add_signal_receiver(changed, signal_name="NameOwnerChanged",
-                                              dbus_interface="org.freedesktop.DBus", arg0=MM)]
+    signal_matches = []
+    for options in ({"bus_name": MM}, {"signal_name": "NameOwnerChanged",
+                    "dbus_interface": "org.freedesktop.DBus", "arg0": MM}):
+        try:
+            signal_matches.append(bus.add_signal_receiver(changed, **options))
+        except dbus.DBusException as error:
+            # Periodic reconciliation is authoritative even if the modem
+            # has not yet claimed its name. Never exit the entire broker.
+            print("Diamond broker: optional signal subscription unavailable (" +
+                  type(error).__name__ + "); polling remains active", flush=True)
     def radio_worker():
         api = None
         while not requests.stop.is_set():
@@ -241,4 +248,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # Record the startup failure type and stage, not private request data.
+        import traceback
+        print("Diamond broker startup/runtime failure: " + type(error).__name__, flush=True)
+        for frame in traceback.extract_tb(error.__traceback__):
+            print(f"  {Path(frame.filename).name}:{frame.lineno} in {frame.name}", flush=True)
+        raise SystemExit(1) from None

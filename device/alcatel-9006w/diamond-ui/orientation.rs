@@ -29,7 +29,10 @@ fn gravity_side(raw:[f32;3],scale:f32,matrix:[f32;9])->Option<Rotation> {
     let corrected:[f32;3]=std::array::from_fn(|row|(0..3).map(|column|matrix[row*3+column]*raw[column]*scale).sum());
     let [x,y,z]=corrected;let length=(x*x+y*y+z*z).sqrt();
     // Reject flat/portrait positions, free fall and a strong transient impact.
-    if !(6.5..=12.5).contains(&length)||x.abs()<7.||x.abs()<y.abs()+2.||x.abs()<z.abs()+1. {return None;}
+    // A nearly flat tablet cannot infer a 180-degree yaw from gravity.
+    // For an inclined device, require in-plane dominance and hysteresis,
+    // not that the in-plane component also exceed the normal component.
+    if !(6.5..=12.5).contains(&length)||x.abs()<3.8||x.abs()<y.abs()+1.5 {return None;}
     // An accelerometer reports support acceleration upwards; logical screen
     // +Y points down. R90 maps logical +Y onto physical -X.
     Some(if x>0.{Rotation::R90}else{Rotation::R270})
@@ -52,7 +55,7 @@ pub fn read(root:&Path)->(Option<Rotation>,String) {
         let number=|name:&str|->io::Result<f32>{text(&path.join(name))?.parse().map_err(|_|io::Error::other("invalid accelerometer value"))};
         let raw=[number("in_accel_x_raw")?,number("in_accel_y_raw")?,number("in_accel_z_raw")?];
         let side=gravity_side(raw,number("in_accel_scale")?,matrix);
-        Ok((side,format!("{name}: {}",if side.is_some(){"stable landscape candidate"}else{"holding landscape orientation"})))
+        Ok((side,format!("{name}: {} (raw {:.0}, {:.0}, {:.0})",if side.is_some(){"landscape candidate"}else{"holding: flat or portrait"},raw[0],raw[1],raw[2])))
     })();
     result.unwrap_or_else(|error|(None,format!("Auto rotation unavailable: {error}")))
 }
@@ -64,9 +67,9 @@ impl Stability {
     pub fn sample(&mut self,side:Option<Rotation>,current:Rotation,now:Instant)->Option<Rotation> {
         let Some(side)=side.filter(|side|matches!(side,Rotation::R90|Rotation::R270))else{self.reset();return None;};
         if side==current {self.reset();return None;}
-        if self.last_change.is_some_and(|previous|now.duration_since(previous)<Duration::from_secs(2)){self.reset();return None;}
+        if self.last_change.is_some_and(|previous|now.duration_since(previous)<Duration::from_millis(900)){self.reset();return None;}
         match self.candidate {
-            Some((candidate,started))if candidate==side&&now.duration_since(started)>=Duration::from_millis(1200)=>{
+            Some((candidate,started))if candidate==side&&now.duration_since(started)>=Duration::from_millis(500)=>{
                 self.candidate=None;self.last_change=Some(now);Some(side)
             },Some((candidate,_))if candidate==side=>None,
             _=>{self.candidate=Some((side,now));None},
@@ -96,6 +99,8 @@ mod tests {
         assert_eq!(gravity_side([0.,-9.81,0.],1.,KIONIX_MATRIX),Some(Rotation::R270));
         assert_eq!(gravity_side([9.81,0.,0.],1.,KIONIX_MATRIX),None);
         assert_eq!(gravity_side([0.,0.,9.81],1.,KIONIX_MATRIX),None);
+        assert_eq!(gravity_side([0.,4.9,8.5],1.,KIONIX_MATRIX),Some(Rotation::R90));
+        assert_eq!(gravity_side([0.,-4.9,8.5],1.,KIONIX_MATRIX),Some(Rotation::R270));
         assert!(sensor_matrix("unidentified-accelerometer").is_none());
     }
     #[test]
@@ -127,9 +132,9 @@ mod tests {
     fn side_must_hold_still_and_recent_changes_have_hysteresis() {
         let mut state=Stability::new();let now=Instant::now();
         assert_eq!(state.sample(Some(Rotation::R270),Rotation::R90,now),None);
-        assert_eq!(state.sample(Some(Rotation::R270),Rotation::R90,now+Duration::from_millis(1199)),None);
-        assert_eq!(state.sample(Some(Rotation::R270),Rotation::R90,now+Duration::from_millis(1200)),Some(Rotation::R270));
-        assert_eq!(state.sample(Some(Rotation::R90),Rotation::R270,now+Duration::from_millis(1500)),None);
+        assert_eq!(state.sample(Some(Rotation::R270),Rotation::R90,now+Duration::from_millis(499)),None);
+        assert_eq!(state.sample(Some(Rotation::R270),Rotation::R90,now+Duration::from_millis(500)),Some(Rotation::R270));
+        assert_eq!(state.sample(Some(Rotation::R90),Rotation::R270,now+Duration::from_millis(800)),None);
         assert_eq!(state.sample(Some(Rotation::R0),Rotation::R270,now+Duration::from_secs(5)),None);
         assert_eq!(state.sample(None,Rotation::R270,now+Duration::from_secs(6)),None);
     }

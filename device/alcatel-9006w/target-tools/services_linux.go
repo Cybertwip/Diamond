@@ -138,6 +138,29 @@ func (m *serviceManager) run(timeout time.Duration, path string, args ...string)
 	return cmd.CombinedOutput()
 }
 
+// Machine-readable firmware queries must not interpret diagnostics as a path or MAC.
+// Keep the same timeout, identity and layout checks; stderr stays in a private log.
+func (m *serviceManager) queryFirmware(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"/sbin/mixos-firmware"}, args...)...)
+	cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	f, err := os.OpenFile("/run/diagnostics/firmware-query.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	remaining := int64(1024 * 1024)
+	if info, err := f.Stat(); err == nil {
+		remaining -= info.Size()
+	}
+	cmd.Stderr = &boundedLog{f: f, remaining: remaining}
+	return cmd.Output()
+}
+
 func (m *serviceManager) ready(p *serviceProcess, check func() bool, maximum time.Duration) error {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -290,8 +313,12 @@ func (m *serviceManager) startup() {
 	}
 	// PolicyKit is required by ModemManager, not by the independent broker.
 	m.startPolicyKit()
-	m.startWifi()
-	m.startModem()
+	// Wi-Fi readiness must not postpone cellular initialization (and vice versa).
+	var radioWG sync.WaitGroup
+	radioWG.Add(2)
+	go func() { defer radioWG.Done(); m.startWifi() }()
+	go func() { defer radioWG.Done(); m.startModem() }()
+	radioWG.Wait()
 }
 
 // Restart only an owned child which has actually exited. A slow but still
@@ -491,7 +518,7 @@ func (m *serviceManager) prepareNV() error {
 	}
 	receipt := map[string]map[string]interface{}{}
 	for _, pair := range [][2]string{{"modemst1", "modem_fs1"}, {"modemst2", "modem_fs2"}, {"fsg", "modem_fsg"}, {"fsc", "modem_fsc"}} {
-		out, err := m.run(20*time.Second, "/bin/sh", "/sbin/mixos-firmware", "partition", pair[0])
+		out, err := m.queryFirmware("partition", pair[0])
 		if err != nil {
 			return fmt.Errorf("NV %s: %v", pair[0], err)
 		}

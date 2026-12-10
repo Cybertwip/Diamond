@@ -11,12 +11,15 @@ class Phone(Window):
         self.phone = {}
         self.pending_sms = None
         self.saved_messages = None
-        row = self.frame()
+        row = self.card(self.body)
         row.pack(fill="x")
         self.state_label = self.label(row, "Phone", font=("DejaVu Sans", 20, "bold"), anchor="w")
         self.state_label.pack(side="left", fill="x", expand=True)
+        self.tabs = {}
         for name in ("Dial", "Messages", "SIM"):
-            self.button(row, name, lambda n=name: self.show(n)).pack(side="left", padx=3)
+            tab = self.button(row, name, lambda n=name: self.show(n))
+            tab.pack(side="left", padx=3)
+            self.tabs[name] = tab
         self.button(row, "Contacts", self.contacts).pack(side="left", padx=3)
         self.page = self.frame()
         self.page.pack(fill="both", expand=True, pady=8)
@@ -41,38 +44,42 @@ class Phone(Window):
         self.hide_keyboard()
         for child in self.page.winfo_children(): child.destroy()
         self.page_name = name
+        for title, tab in self.tabs.items():
+            tab.configure(bg="#315e85" if title == name else PANEL)
         if name == "Dial": self.dial_page()
         elif name == "Messages": self.messages_page()
         else: self.sim_page()
         self.render_phone()
 
     def dial_page(self):
-        left = self.frame(self.page)
-        left.pack(side="left", fill="both", expand=True)
+        left = self.card(self.page, "Keypad")
+        left.pack(side="left", fill="both", expand=True, padx=(0,6))
         self.number = tk.Entry(left, font=("DejaVu Sans", 24), width=22)
-        self.number.pack(fill="x", pady=5, ipady=6)
+        self.number.pack(fill="x", pady=(2,7), ipady=6)
         keys = self.frame(left)
         keys.pack(fill="both", expand=True)
         for i, chars in enumerate(("123", "456", "789", "*0#")):
             keys.rowconfigure(i, weight=1)
             for j, char in enumerate(chars):
                 keys.columnconfigure(j, weight=1)
-                self.button(keys, char, lambda c=char: self.dial_key(c), font=("DejaVu Sans", 22)).grid(row=i,column=j,sticky="nsew",padx=2,pady=2)
+                self.button(keys, char, lambda c=char: self.dial_key(c), font=("DejaVu Sans", 22), pady=3).grid(row=i,column=j,sticky="nsew",padx=2,pady=2)
         controls = self.frame(left)
         controls.pack(fill="x", pady=4)
         self.button(controls, "+", lambda: self.number.insert("insert", "+")).pack(side="left", padx=2)
         self.button(controls, "⌫", self.delete_digit).pack(side="left", padx=2)
-        self.button(controls, "Call", lambda: self.request("phone.dial", {"number": self.number.get()})).pack(side="right", fill="x", expand=True, padx=2)
-        right = self.frame(self.page)
-        right.pack(side="left", fill="both", expand=True, padx=15)
-        self.call_list = tk.Listbox(right, bg=PANEL, fg=FG, selectbackground=ACCENT,
+        self.button(controls, "Call", lambda: self.request("phone.dial", {"number": self.number.get()}), tone="positive").pack(side="right", fill="x", expand=True, padx=2)
+        right = self.card(self.page, "Calls", "Current and incoming calls")
+        right.pack(side="left", fill="both", expand=True, padx=(6,0))
+        call_area = self.frame(right)
+        call_area.pack(fill="both", expand=True)
+        self.call_list = tk.Listbox(call_area, bg=PANEL, fg=FG, selectbackground=ACCENT,
                                    exportselection=False, height=4, width=27, font=("DejaVu Sans",16))
-        self.call_list.pack(fill="both", expand=True)
+        self.list_scroll(call_area, self.call_list)
         self.call_paths = []
         row = self.frame(right)
         row.pack(fill="x", pady=5)
-        self.button(row, "Answer", lambda: self.call_action("answer")).pack(side="left", fill="x", expand=True, padx=2)
-        self.button(row, "Hang up", lambda: self.call_action("hangup")).pack(side="left", fill="x", expand=True, padx=2)
+        self.button(row, "Answer", lambda: self.call_action("answer"), tone="positive").pack(side="left", fill="x", expand=True, padx=2)
+        self.button(row, "Hang up", lambda: self.call_action("hangup"), tone="danger").pack(side="left", fill="x", expand=True, padx=2)
         self.voice_note = self.label(right, "", wraplength=360, justify="left", fg=MUTED, font=("DejaVu Sans",12))
         self.voice_note.pack(fill="x", pady=4)
 
@@ -97,14 +104,16 @@ class Phone(Window):
             self.request("phone."+name, {"path": self.call_paths[index]})
 
     def messages_page(self):
-        left = self.frame(self.page)
-        left.pack(side="left", fill="both", expand=True)
-        self.message_list = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground=ACCENT,
+        left = self.card(self.page, "Messages")
+        left.pack(side="left", fill="both", expand=True, padx=(0,6))
+        message_area = self.frame(left)
+        message_area.pack(fill="both", expand=True)
+        self.message_list = tk.Listbox(message_area, bg=PANEL, fg=FG, selectbackground=ACCENT,
                                       exportselection=False, width=30, font=("DejaVu Sans",13))
-        self.message_list.pack(fill="both", expand=True)
+        self.list_scroll(message_area, self.message_list)
         self.message_list.bind("<<ListboxSelect>>", self.select_message)
-        right = self.frame(self.page)
-        right.pack(side="left", fill="both", expand=True, padx=(12,0))
+        right = self.card(self.page, "Compose")
+        right.pack(side="left", fill="both", expand=True, padx=(6,0))
         self.label(right, "Recipient").pack(anchor="w")
         self.recipient = self.entry(right, numeric=True)
         self.recipient.pack(fill="x", pady=4, ipady=5)
@@ -112,7 +121,7 @@ class Phone(Window):
         self.body_text.pack(fill="both", expand=True, pady=4)
         self.body_text.bind("<FocusIn>", lambda e: self.show_keyboard(self.body_text))
         self.body_text.bind("<Button-1>", lambda e: self.show_keyboard(self.body_text))
-        self.button(right, "Send SMS", self.send_message).pack(fill="x", pady=4)
+        self.button(right, "Send SMS", self.send_message, tone="primary").pack(fill="x", pady=4)
         self.messages = []
 
     def select_message(self, event=None):
@@ -186,12 +195,12 @@ class Phone(Window):
     def render_phone(self):
         p = self.phone
         if not p.get("available"):
-            self.state_label.configure(text="Phone · modem unavailable")
+            self.state_label.configure(text="Phone  /  No modem", fg=MUTED)
             note = p.get("error","Waiting for modem service…")
         else:
             quality = p.get("signal_percent")
             signal = f"{quality}%" if p.get("signal_recent") and quality is not None else "Signal unknown"
-            self.state_label.configure(text=f"{p.get('operator') or 'Phone'} · {p.get('state')} · {signal}")
+            self.state_label.configure(text=f"{p.get('operator') or 'Phone'} · {p.get('state')} · {signal}", fg=FG)
             note = "Voice service available." if p.get("voice_supported") else "Modem has not exposed voice service."
             if not p.get("audio_route_ready"):
                 note += " Host call audio has not been configured; call control alone does not establish two-way audio."

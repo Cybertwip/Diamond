@@ -19,22 +19,24 @@ class Alice(Window):
         self.pending = None
         self.received_signature = None
 
-        heading = self.frame(self.body)
-        heading.pack(fill="x")
+        heading = self.card(self.body)
+        heading.pack(fill="x", pady=(0,8))
         self.label(heading, "Alice", font=("DejaVu Sans", 20)).pack(side="left", padx=12, pady=6)
         self.label(heading, "SMS", fg=ACCENT).pack(side="left", padx=8)
         self.button(heading, "Contacts", self.contacts).pack(side="left", padx=8)
-        self.status_label = self.label(heading, "Waiting for the SMS service…", fg=MUTED)
+        self.status_label = self.label(heading, "Waiting for SMS…", fg=MUTED, font=("DejaVu Sans", 10), wraplength=310, justify="right")
         self.status_label.pack(side="right", padx=12)
 
         content = self.frame(self.body)
         content.pack(fill="both", expand=True)
-        left = self.frame(content)
-        left.pack(side="left", fill="both", expand=False, padx=8, pady=6)
-        self.listbox = tk.Listbox(left, width=27, bg=PANEL, fg=FG,
+        left = self.card(content, "Inbox")
+        left.pack(side="left", fill="both", expand=False, padx=(0,6))
+        list_area = self.frame(left)
+        list_area.pack(fill="both", expand=True)
+        self.listbox = tk.Listbox(list_area, width=22, bg=PANEL, fg=FG,
                                  selectbackground=ACCENT, selectforeground=BG,
                                  font=("DejaVu Sans", 13), activestyle="none", exportselection=False)
-        self.listbox.pack(fill="both", expand=True)
+        self.list_scroll(list_area, self.listbox)
         self.listbox.bind("<<ListboxSelect>>", self.select_message)
         paging = self.frame(left)
         paging.pack(fill="x", pady=4)
@@ -42,31 +44,32 @@ class Alice(Window):
         self.older_button = self.button(paging, "Older", self.older)
         self.older_button.pack(side="left", fill="x", expand=True)
 
-        right = self.frame(content)
-        right.pack(side="left", fill="both", expand=True, padx=8, pady=6)
-        self.detail_title = self.label(right, "Select a message", fg=MUTED)
+        right = self.card(content, "Conversation")
+        right.pack(side="left", fill="both", expand=True, padx=(6,0))
+        self.detail_title = self.label(right, "Select a message", fg=MUTED, anchor="w", font=("DejaVu Sans", 14, "bold"))
         self.detail_title.pack(fill="x")
-        self.detail = tk.Text(right, height=6, wrap="word", bg=PANEL, fg=FG,
+        self.detail = tk.Text(right, height=3, width=27, wrap="word", bg=PANEL, fg=FG,
                               font=("DejaVu Sans", 13), relief="flat", state="disabled")
-        self.detail.pack(fill="both", expand=True, pady=4)
         actions = self.frame(right)
-        actions.pack(fill="x")
+        actions.pack(side="top", fill="x")
         self.button(actions, "Reply", self.reply).pack(side="left", padx=2)
         self.more_button = self.button(actions, "More text", self.more_text)
         self.more_button.pack(side="left", padx=2)
-        self.button(actions, "New message", self.new_message).pack(side="right", padx=2)
+        self.button(actions, "New message", self.new_message, tone="primary").pack(side="right", padx=2)
 
         compose = self.frame(right)
-        compose.pack(fill="x", pady=4)
+
         self.label(compose, "To").pack(side="left", padx=4)
         self.recipient = self.entry(compose)
         self.recipient.pack(side="left", fill="x", expand=True)
-        self.editor = tk.Text(right, height=3, wrap="word", bg=PANEL, fg=FG,
+        self.editor = tk.Text(right, height=2, width=27, wrap="word", bg=PANEL, fg=FG,
                               insertbackground=FG, font=("DejaVu Sans", 14), relief="flat")
-        self.editor.pack(fill="x", pady=4)
         self.editor.bind("<FocusIn>", lambda _e: self.show_keyboard(self.editor))
-        self.send_button = self.button(right, "Send SMS", self.send_message)
-        self.send_button.pack(anchor="e")
+        self.send_button = self.button(right, "Send SMS", self.send_message, tone="positive")
+        self.send_button.pack(side="bottom", anchor="e")
+        self.editor.pack(side="bottom", fill="x", pady=4)
+        compose.pack(side="bottom", fill="x", pady=4)
+        self.detail.pack(fill="both", expand=True, pady=4, ipadx=5, ipady=5)
         # Neither Return, keyboard Done, focus changes nor polling sends SMS.
 
     def poll(self):

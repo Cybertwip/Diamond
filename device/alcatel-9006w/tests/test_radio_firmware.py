@@ -54,6 +54,24 @@ class FirmwareProfile(unittest.TestCase):
         self.assertIn("SCHEMA=diamond.pixi7.oem-firmware.v1\n", render_profile(profile))
 
 
+class MachineReadableProfile(unittest.TestCase):
+    def test_model_validation_preserves_exit_status_and_silences_success_banner(self):
+        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        line = next(line.strip() for line in source.splitlines() if "/sbin/mixos-target layout-check" in line)
+        # Run the exact shell line with an innocuous shim for BusyBox, then
+        # simulate a machine-readable result. Never open a real device.
+        with tempfile.TemporaryDirectory() as td:
+            shim = Path(td) / "bb"
+            shim.write_text('#!/bin/sh\nprintf "Validated board and GPT\\n"\nexit "${RESULT:-0}"\n')
+            shim.chmod(0o755)
+            command = 'set -e\nfail() { exit 1; }\nBB="$1"\n' + line + '\nprintf "%s\\n" "/dev/example"\n'
+            for rc in (0, 1):
+                result = subprocess.run(["sh", "-c", command, "test", str(shim)],
+                                        env=dict(os.environ, RESULT=str(rc)), capture_output=True, text=True)
+                self.assertEqual(result.returncode, rc)
+                self.assertEqual(result.stdout, "/dev/example\n" if rc == 0 else "")
+
+
 class FirmwareView(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

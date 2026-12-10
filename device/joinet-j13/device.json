@@ -3,12 +3,103 @@
   "id": "joinet-j13",
   "manufacturer": "Joinet",
   "model": "J13",
-  "status": "inventory-required",
-  "architecture": null,
-  "soc": null,
+  "status": "hardware-identified-storage-and-recovery-unverified",
+  "architecture": "arm",
+  "soc": {
+    "vendor": "Actions",
+    "platform": "ATM702X",
+    "hardware": "gs702c",
+    "board": "atm7051H_demo_q88_hd",
+    "device": "q88_hd",
+    "android_release": "5.1.1",
+    "cpu_abi": "ARMv7",
+    "exact_soc_silicon_unverified": true
+  },
   "board_revision": null,
-  "boot": {"format": null, "partition_layout": null, "recovery_transport": null, "recovery_verified": false, "flash_enabled": false},
-  "capabilities": {"touch": true, "camera": true, "hdmi": true, "telephony": null},
-  "capability_provenance": "Owner-reported features; exact controllers and modes must be verified on the physical device.",
-  "notes": "J13 is a product family. Never infer recovery transport, partition addresses, display timings or camera sensor IDs from the model name."
+  "boot": {
+    "format": null,
+    "partition_layout": null,
+    "recovery_transport": "Actions ADFU (family; board procedure unverified)",
+    "recovery_verified": false,
+    "flash_enabled": false
+  },
+  "capabilities": {
+    "touch": true,
+    "camera": true,
+    "hdmi": true,
+    "telephony": null
+  },
+  "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem.",
+  "notes": "No verified board-specific boot image, raw partition offsets, ADFU recovery round-trip or kernel port. Keep flashing disabled. Do not reuse MediaTek BROM or Qualcomm EDL. Confirm the physical board revision and exact matching OEM firmware.",
+  "memory": {
+    "reported_ram_kib": 524288
+  },
+  "display": {
+    "native_landscape": [
+      1024,
+      600
+    ],
+    "android_reported_refresh_hz": 55.921,
+    "framebuffer_driver": "act_fb",
+    "hdmi_controller": "asoc_hdmi",
+    "hdmi_hotplug": "hdmi_plug",
+    "hdmi_audio": "hdmi_audio",
+    "gpu": "unverified (mali0 and pvrsrvkm registered; neither proves active rendering)"
+  },
+  "drivers": {
+    "touch": {
+      "driver": "gslX680",
+      "bus": 1,
+      "address": "0x40"
+    },
+    "accelerometer": {
+      "driver": "mc3230",
+      "bus": 2,
+      "address": "0x4c",
+      "interface": "evdev ABS_X/Y/Z",
+      "mount_matrix": null
+    },
+    "wifi": {
+      "driver": "rtl8723cs",
+      "bus": "SDIO",
+      "id": "024c:b703"
+    },
+    "camera": {
+      "sensor": "camera_gc0309",
+      "bus": 2,
+      "address": "0x42 (stock Linux I2C device label)",
+      "capture_node": "camera_host",
+      "front_and_back_advertised": true,
+      "output_nodes_not_cameras": [
+        "act_vout"
+      ]
+    },
+    "pmic": {
+      "driver": "act260x",
+      "bus": 0,
+      "address": "0x65",
+      "battery": "atc260x-battery"
+    },
+    "audio": {
+      "platform": "actsnd",
+      "codec": "atc260x-audio",
+      "alsa_cards_observed": false
+    },
+    "usb": {
+      "gadget": "aotg_udc.0"
+    }
+  },
+  "storage": {
+    "layout_type": "Actions proprietary act block devices",
+    "observed_sizes_kib": {
+      "acta": 49152,
+      "actb": 49152,
+      "actc": 786432,
+      "actd": 6610944,
+      "acte": 73728,
+      "actg": 36864,
+      "acth": 245760
+    },
+    "offsets_verified": false
+  }
 }

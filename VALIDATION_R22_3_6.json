@@ -1,0 +1,36 @@
+{
+  "revision": "r22.3.6",
+  "base": "r22.3.5",
+  "delivery": "source only, prior to full firmware builds",
+  "checks": {
+    "focused_python_service_radio_ui_tests": {
+      "passed": 125,
+      "skipped": 2,
+      "failed": 0
+    },
+    "alcatel_target_tools_go_tests": "passed",
+    "j13_target_tools_go_tests": "passed",
+    "j13_target_tools_armv7_cross_build": "passed; diagnostic executable tested for ELF architecture, not shipped",
+    "shell_syntax_python_syntax": "passed",
+    "phone_alice_tk_viewport": "1024x522 Xvfb startup, Phone Dial/Messages/SIM navigation, Alice send button mapped with and without keyboard"
+  },
+  "changes": [
+    "Clean portable-profile radio query output; separated diagnostic stderr; independent Wi-Fi/modem startup after prerequisites",
+    "Broker startup stage logging and optional signal handler tolerance",
+    "Touch notification top-entry/exit animation; separate sensor polling and whole-scene landscape transition with overshoot",
+    "Styled Phone and Alice cards, scroll controls, keyboard-aware Alice send layout",
+    "J13 observed hardware profile, read-only inventory and ARMv7 diagnostic target; no physical offsets or verified recovery route"
+  ],
+  "not_verified": [
+    "Rust source compilation",
+    "full firmware build or boot",
+    "physical touch and rotation performance including 60 FPS",
+    "WCNSS stability, modem registration and calling, sound card, actual charge capacity",
+    "J13 exact SoC die, partition offsets, GPU, HDMI hotplug, onboard camera, kernel port and OEM ADFU round-trip"
+  ],
+  "safety": [
+    "No new firmware image or compiled diagnostic executable",
+    "No J13 raw flash offsets or enabled writes; brom command unsupported and no device-state change",
+    "Existing battery charging policy and flash validation retained"
+  ]
+}

@@ -296,6 +296,8 @@ pub struct Framebuffer {
     pub rotation: Rotation,
     previous:Vec<u8>,
     previous_rotation:Option<Rotation>,
+    turn_started:Option<std::time::Instant>,
+    turn_frame:Vec<u8>,
 }
 
 impl Framebuffer {
@@ -338,7 +340,7 @@ impl Framebuffer {
         };
         let mut framebuffer = Self { file, mapped, console: None, layout, var, path,
             id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation,
-            previous:Vec::new(),previous_rotation:None };
+            previous:Vec::new(),previous_rotation:None,turn_started:None,turn_frame:Vec::new() };
         if take_console {
             framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
         }
@@ -377,7 +379,24 @@ impl Framebuffer {
         Ok(())
     }
 
+    pub fn start_landscape_turn(&mut self){self.turn_started=Some(std::time::Instant::now());self.invalidate();}
+    pub fn turning(&self)->bool {self.turn_started.is_some()}
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
+        if let Some(started)=self.turn_started {
+            let elapsed=started.elapsed().as_secs_f32();
+            if elapsed<0.32 {
+                let (w,h)=self.dimensions();
+                let mut frame=std::mem::take(&mut self.turn_frame);
+                turn_scene(pixels,&mut frame,w,h,elapsed/0.32)?;
+                let result=self.present_raw(&frame);
+                self.turn_frame=frame;
+                return result;
+            }
+            self.turn_started=None;self.invalidate();
+        }
+        self.present_raw(pixels)
+    }
+    fn present_raw(&mut self, pixels: &[u8]) -> io::Result<()> {
         // Static X11 pages may be sampled more often than they change. Do not
         // transpose/write/commit an identical frame to the display again.
         if self.previous_rotation==Some(self.rotation)&&self.previous==pixels{return Ok(());}
@@ -393,6 +412,39 @@ impl Framebuffer {
     }
 }
 
+// Render the complete logical landscape into the new scanout orientation.
+// At t=0 the reversed frame has the old physical orientation; the final
+// frame is unmodified. Fit the intermediate rotated rectangle in the panel.
+fn turn_scene(source:&[u8],target:&mut Vec<u8>,w:usize,h:usize,t:f32)->io::Result<()> {
+    let len=w.checked_mul(h).and_then(|n|n.checked_mul(4)).ok_or_else(||invalid("rotation frame overflow"))?;
+    if source.len()!=len||w==0||h==0{return Err(invalid("rotation frame size mismatch"));}
+    target.resize(len,0);
+    let t=t.clamp(0.,1.);
+    if t>=1. {target.copy_from_slice(source);return Ok(());}
+    // Small damped overshoot in angle; do not crop intermediate content.
+    let q=1.-(1.-t)*(1.-t)*(1.-t);
+    let angle=std::f32::consts::PI*(1.-q)-0.085*(std::f32::consts::PI*t).sin()*t;
+    let (sn,cs)=angle.sin_cos();
+    let (wf,hf)=(w as f32,h as f32);
+    let scale=(wf/(wf*cs.abs()+hf*sn.abs())).min(hf/(wf*sn.abs()+hf*cs.abs())).min(1.);
+    let (cx,cy)=((wf-1.)*0.5,(hf-1.)*0.5);
+    let (dx,dy)=(cs/scale,-sn/scale);
+    for y in 0..h {
+        let off=y as f32-cy;
+        let mut sx=-cx*dx+off*sn/scale+cx;
+        let mut sy=-cx*dy+off*cs/scale+cy;
+        for x in 0..w {
+            let i=(y*w+x)*4;
+            let (ix,iy)=(sx.round() as i32,sy.round() as i32);
+            if ix>=0&&iy>=0&&(ix as usize)<w&&(iy as usize)<h {
+                let p=(iy as usize*w+ix as usize)*4;target[i..i+4].copy_from_slice(&source[p..p+4]);
+            }else{target[i..i+4].copy_from_slice(&[18,14,11,0]);}
+            sx+=dx;sy+=dy;
+        }
+    }
+    Ok(())
+}
+
 impl Drop for Framebuffer {
     fn drop(&mut self) { unsafe { munmap(self.mapped.as_ptr().cast(), self.layout.mapped_len); } }
 }
@@ -400,6 +452,14 @@ impl Drop for Framebuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_scene_turn_preserves_endpoints_and_bounds() {
+        let src:Vec<u8>=(0..24).collect();let mut dst=Vec::new();
+        turn_scene(&src,&mut dst,3,2,0.).unwrap();
+        assert_eq!(&dst[..4],&src[20..24]);assert_eq!(&dst[20..24],&src[..4]);
+        turn_scene(&src,&mut dst,3,2,0.5).unwrap();assert_eq!(dst.len(),src.len());
+        turn_scene(&src,&mut dst,3,2,1.).unwrap();assert_eq!(dst,src);
+    }
     #[test]
     fn tiled_scanout_matches_scalar_reference_for_all_rotations_formats_and_padding() {
         let channel=|offset,length|Bitfield{offset,length,msb_right:0};
