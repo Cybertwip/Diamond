@@ -17,6 +17,7 @@ class FakeADB:
     def __init__(self, *, mismatch=False, corrupt=False, status_error=False):
         self.calls = []
         self.remote = {}
+        self.directories = set()
         self.mismatch = mismatch
         self.corrupt = corrupt
         self.status_error = status_error
@@ -30,7 +31,16 @@ class FakeADB:
             self.remote[args[2]] = Path(args[1]).read_bytes()
         elif args[0] == 'pull':
             Path(args[2]).write_bytes(self.remote[args[1]] + (b'bad' if self.corrupt else b''))
-        elif args[:2] == ('shell', 'mkdir') or args[:2] == ('shell', 'chmod'):
+        elif args[:2] == ('shell', 'test'):
+            if args[2] == '-d' and args[3] not in self.directories:
+                raise j13.DeploymentError('directory missing')
+            if args[2] == '-f' and args[3] not in self.remote:
+                raise j13.DeploymentError('file missing')
+        elif args[:2] == ('shell', 'mkdir'):
+            if args[2] in self.directories:
+                raise j13.DeploymentError('directory exists')
+            self.directories.add(args[2])
+        elif args[:2] == ('shell', 'chmod'):
             pass
         elif args[0] == 'shell' and args[1].endswith('/busybox'):
             return 'armv7l'
@@ -79,6 +89,19 @@ class DeployTests(unittest.TestCase):
         self.assertTrue(remote.startswith('/data/local/tmp/diamond-j13-'))
         self.assertEqual(a.calls[-1],('reboot',))
         self.assertEqual(sum(c[0]=='pull' for c in a.calls),2)
+    def test_identical_second_deploy_no_push(self):
+        a=FakeADB(); first=j13.deploy(a,self.stage,yes=True)
+        a.calls.clear(); second=j13.deploy(a,self.stage,yes=True)
+        self.assertEqual(first,second)
+        self.assertEqual(sum(c[0]=='pull' for c in a.calls),2)
+        self.assertFalse(any(c[0]=='push' for c in a.calls))
+    def test_corrupt_cached_file_requires_fresh_directory(self):
+        a=FakeADB(); first=j13.deploy(a,self.stage,yes=True)
+        a.remote[first+'/busybox']=b'bad'
+        a.calls.clear(); second=j13.deploy(a,self.stage,yes=True)
+        self.assertNotEqual(first,second)
+        self.assertEqual(a.remote[first+'/busybox'],b'bad')
+        self.assertEqual(sum(c[0]=='push' for c in a.calls),2)
     def test_default_no_reboot(self):
         a=FakeADB(); j13.deploy(a,self.stage,yes=True)
         self.assertNotIn(('reboot',),a.calls)

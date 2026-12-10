@@ -59,17 +59,19 @@ Install the appropriate board's matching pair in download mode. Wait for success
 
 Update the splash separately if needed: `./flash <board> splash --yes`. `--yes` skips the interactive confirmation only; layout checks and readback remain required. `./flash list <board>` lists compatible connected devices. `./flash <board> --reboot` requests a normal restart using its supported download transport without writing an image (Alcatel/J36 only; J13 supports a normal Android reboot after verified diagnostic deployment). Use `--dry-run` to check local flash inputs. Never proceed after a verification or identity mismatch.
 
-### Incremental image plans and delta archives (local files only)
+### Automatic in-memory image planning
 
-The common planner uses fixed SHA-256 blocks (1 MiB default), and the flash launcher now offers local plan and compressed delta-archive commands with groups up to 64 MiB. The archive contains only changed blocks and a board/role-bound manifest. Apply it to an unchanged local baseline to produce a new file; reconstruction verifies all blocks and the full final SHA-256 before publication. Existing outputs are never overwritten. For example:
+Use the existing commands; no manual plan or JSON file is required. Rebuild the native tool after applying the source update (`make tools`). Every Alcatel/J36 image action, including diagnostic, splash and dry-run, automatically computes 1 MiB SHA-256 blocks and logical groups up to 64 MiB. The digest is compared with the selected package before opening USB. Until the transport supplies a verified live baseline, the conservative plan selects the complete image; this does not implement differential raw writes or increase the 512 KiB J36 transaction limit. The existing device and partition checks, confirmation and post-write verification remain unchanged. List, backup, probe and reboot-only commands are not image writes and do not need an image plan.
 
 ```sh
-./flash alcatel-pixi7 plan apps new-apps.img verified-readback.img > flash-plan.json
-./flash alcatel-pixi7 delta apps new-apps.img verified-readback.img --output apps-delta.zip
-./flash alcatel-pixi7 apply-delta apps verified-readback.img apps-delta.zip --output rebuilt-apps.img
+./flash j36-ultra diamond --yes
+./flash j36-ultra apps --yes --reboot
+./flash alcatel-pixi7 apps --yes
+./flash alcatel-pixi7 diamond --yes --reboot
+./flash joinet-j13 --yes
 ```
 
-The same commands accept `j36-ultra` and `joinet-j13`. The previous `device/common/image_manifest.py compare` interface still works. Image offsets are logical, not physical. The local plan and reconstructed file do not authorize device writes. Live incremental flashing, the J36 512 KiB transaction cap, and 64 KiB transfer chunks are unchanged. A stored hash list is not proof of installed bytes; firmware updating requires a validated partition layout and supported programmer contract. The J36 PMTv1 signature alone is insufficient to establish a named bootloader partition. No bypass or automatic raw-offset writes have been added. Changed file placement can change image hashes even when the contents are identical.
+J13 diagnostic deployment automatically reuses an identical diagnostic pair only after fresh byte-for-byte ADB readback. A missing, corrupt or incomplete cached pair is transferred into a new directory without overwriting the old files. J13 ADFU firmware writes remain disabled. The manual local `plan`, `delta` and `apply-delta` utilities are retained for offline image analysis; they are optional. They cannot establish device identity or authorize raw writes.
 
 ### Joinet J13 discovery and cameras
 
@@ -93,7 +95,7 @@ make joinet-j13
 ./flash joinet-j13 diagnostic --yes --reboot
 ```
 
-`./flash joinet-j13` defaults to diagnostics, checks the complete observed stock identity, prompts unless `--yes` is given, stages only BusyBox and mixos-target in a new `/data/local/tmp/diamond-j13-*` directory and verifies both by ADB readback before execution. `--serial` selects one authorized device if multiple are connected. It never writes firmware partitions; `diamond`, `apps`, `splash` and `firmware` are explicitly rejected. `--reboot` requests a normal Android reboot, not ADFU. No J13 boot image is generated. Request the exact stock `.fw` package and documented recovery procedure from <https://joinet.com/contacto/>; the different RTL8703AS/MediaTek firmware variants are not compatible evidence. `mixos-target brom` and `mixos-target adfu` return a clear unsupported-programmatic-recovery result; it does not change device state. The verified OEM recovery round-trip is a prerequisite to an installable port.
+`./flash joinet-j13` defaults to diagnostics, checks the complete observed stock identity, prompts unless `--yes` is given, stages only BusyBox and mixos-target in a content-addressed `/data/local/tmp/diamond-j13-*` directory and verifies both by ADB readback before execution. An identical pair is reused; incomplete or damaged copies are never overwritten. `--serial` selects one authorized device if multiple are connected. It never writes firmware partitions; `diamond`, `apps`, `splash` and `firmware` are explicitly rejected. `--reboot` requests a normal Android reboot, not ADFU. No J13 boot image is generated. Request the exact stock `.fw` package and documented recovery procedure from <https://joinet.com/contacto/>; the different RTL8703AS/MediaTek firmware variants are not compatible evidence. `mixos-target brom` and `mixos-target adfu` return a clear unsupported-programmatic-recovery result; it does not change device state. The verified OEM recovery round-trip is a prerequisite to an installable port.
 
 Read-only J13 storage inventory and backups (authorized ADB, no firmware writes):
 

@@ -86,20 +86,54 @@ def deploy(call, stage, *, yes=False, reboot=False, dry_run=False, confirm=input
         raise DeploymentError('BusyBox does not match the pinned build already tested on the J13.')
     if not yes and confirm('Deploy diagnostics to Android temporary storage' + (' and reboot Android' if reboot else '') + '? [y/N] ').strip().lower() not in ('y', 'yes'):
         raise DeploymentError('Cancelled before deployment.')
-    # A fresh directory means existing diagnostics are never overwritten.
-    remote = '/data/local/tmp/diamond-j13-' + secrets.token_hex(8)
-    call('shell', 'mkdir', remote)
+    # Content-addressed diagnostic deployment, on the already authorized
+    # Android filesystem only. The name is a lookup hint, not a proof of
+    # installed bytes. Verify live bytes before reusing an existing directory.
+    identity = hashlib.sha256(b'diamond-j13-diagnostics-v1\0')
+    for name, data in binaries.items():
+        identity.update(name.encode() + b'\0' + hashlib.sha256(data).digest())
+    remote = '/data/local/tmp/diamond-j13-' + identity.hexdigest()
     with tempfile.TemporaryDirectory(prefix='diamond-j13-') as tmp:
+        local = Path(tmp)
+        def matches(directory):
+            try:
+                call('shell', 'test', '-d', directory)
+                call('shell', 'test', '!', '-L', directory)
+                for name, data in binaries.items():
+                    dest = directory + '/' + name
+                    call('shell', 'test', '-f', dest)
+                    call('shell', 'test', '!', '-L', dest)
+                    readback = local / (name + '.cached')
+                    readback.unlink(missing_ok=True)
+                    call('pull', dest, str(readback), timeout=120)
+                    if not readback.is_file() or readback.read_bytes() != data:
+                        return False
+                return True
+            except DeploymentError:
+                return False
+        reuse = matches(remote)
+        print(f'Automatic plan (in memory): {0 if reuse else len(binaries)} files to transfer; '
+              f'{len(binaries) if reuse else 0} verified unchanged.')
+        if not reuse:
+            # Never replace a damaged or partly populated prior directory.
+            # mkdir is exclusive; collisions use a fresh staging directory.
+            try:
+                call('shell', 'mkdir', remote)
+            except DeploymentError:
+                remote += '-' + secrets.token_hex(8)
+                call('shell', 'mkdir', remote)
+            for name, data in binaries.items():
+                source = local / name
+                source.write_bytes(data)
+                dest = remote + '/' + name
+                call('push', str(source), dest, timeout=120)
+                readback = local / (name + '.readback')
+                call('pull', dest, str(readback), timeout=120)
+                if not readback.is_file() or readback.read_bytes() != data:
+                    raise DeploymentError(f'Readback mismatch: {name}. No execution or reboot.')
+        # Permissions and execution are restricted to the verified files.
         for name, data in binaries.items():
-            # Copy the exact checked bytes to avoid racing a concurrent local rebuild.
-            source = Path(tmp) / name
-            source.write_bytes(data)
             dest = remote + '/' + name
-            call('push', str(source), dest, timeout=120)
-            readback = Path(tmp) / (name + '.readback')
-            call('pull', dest, str(readback), timeout=120)
-            if not readback.is_file() or readback.read_bytes() != data:
-                raise DeploymentError(f'Readback mismatch: {name}. No execution or reboot.')
             call('shell', 'chmod', '755', dest)
             print(f'{name}: SHA-256 {hashlib.sha256(data).hexdigest()} (readback matched)')
     result = call('shell', remote + '/busybox', 'uname', '-m')

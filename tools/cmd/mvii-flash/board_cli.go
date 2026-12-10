@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"powerengine/deployment/internal/imageplan"
 	"powerengine/deployment/internal/qdl"
 )
 
@@ -131,7 +132,9 @@ Usage:
   flash alcatel-pixi7 diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
-Images come from build/package/arm/<board>. Each write checks its package,
+Images come from build/package/arm/<board>. Every image action computes an in-memory
+SHA-256 block plan. Without a verified live baseline the full image remains selected.
+Each write checks its package,
 asks for confirmation before waiting, then waits until a device connects.
 Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
 connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
@@ -343,6 +346,29 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		reboot = "enabled after successful readback (--reboot)"
 	}
 	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: %s\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash, reboot)
+	// Plan every image action automatically, including dry runs. The plan is
+	// logical-only: until a transport supplies an authenticated live baseline,
+	// no bytes can be skipped. The existing write contract remains unchanged.
+	image, err := os.Open(plan.image)
+	if err != nil {
+		return err
+	}
+	manifest, hashErr := imageplan.Hash(image, plan.bytes)
+	closeErr := image.Close()
+	if hashErr != nil {
+		return hashErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if hex.EncodeToString(manifest.Digest[:]) != plan.imageHash {
+		return errors.New("image changed during automatic planning")
+	}
+	autoPlan, err := imageplan.Compare(manifest, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Automatic plan (in memory): %d SHA-256 blocks, %d logical groups, %d bytes selected; no verified live baseline, full image required.\n", len(manifest.Blocks), len(autoPlan.Ranges), autoPlan.Bytes)
 	if o.dryRun {
 		fmt.Fprintln(out, "Dry run passed. No device was opened or modified.")
 		return nil
