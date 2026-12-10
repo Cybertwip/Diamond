@@ -1,0 +1,21 @@
+{
+  "revision": "r22.3.15",
+  "scope": "Alcatel GPU startup handoff and diagnostics; shared GPU worker startup cleanup",
+  "base": "Diamond_r22_3_14_Source.zip",
+  "evidence": {
+    "renderer": "FD307",
+    "completed_frames": 0,
+    "startup_stage": "shader-and-texture-setup",
+    "dashboard_last_exit": "exit=1 stage=first-frame-committed",
+    "diagnosis": "Source contains competing fbdev pan requests while GPU startup can own DRM master. This is a concrete race, but the device log does not prove it is the only failure."
+  },
+  "checks": {
+    "mocked_drm_cleanup_and_presentation_c_tests": 17,
+    "source_contract_python_tests": 4,
+    "mocked_spinner_handoff_python_tests": 4,
+    "go_target_tools": "passed",
+    "host_mesa_surfaceless_shader_smoke_test": "both production shaders compiled and linked; uniform setup passed with llvmpipe, not device GPU"
+  },
+  "not_verified": ["Rust compilation", "complete ARM GPU worker build", "device GPU shader and texture execution", "actual hardware page flips and touch responsiveness", "sustained 60 FPS"],
+  "unchanged": ["early CPU spinner policy", "radio and charging code", "flash transport", "no firmware binaries"]
+}

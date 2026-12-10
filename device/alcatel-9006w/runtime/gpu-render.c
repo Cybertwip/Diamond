@@ -33,7 +33,7 @@ static int exact(int fd, void *buffer, size_t count, int writing) {
     while (count && !stopping) {
         ssize_t got=writing?write(fd,at,count):read(fd,at,count);
         if (got<0 && errno==EINTR) continue;
-        if (got<=0) return -1;
+        if (got<=0) { if (!got) errno=EPIPE; return -1; }
         at+=got; count-=(size_t)got;
     }
     return count?-1:0;
@@ -60,12 +60,22 @@ static void report(const char *renderer, const char *role, int w, int h, int sam
     if (fclose(file)==0) { if (rename(path,"/run/diagnostics/renderer.json")) unlink(path); }
     else unlink(path);
 }
+static GLenum last_gl_error=GL_NO_ERROR;
+static int check_gl(const char *stage) {
+    GLenum error=glGetError();
+    if (error==GL_NO_ERROR) return 0;
+    last_gl_error=error;
+    fprintf(stderr,"Diamond Adreno GL error at %s: 0x%x\n",stage,(unsigned)error);
+    errno=EIO;
+    return -1;
+}
 static GLuint shader(GLenum type,const char *source) {
     GLuint id=glCreateShader(type); GLint good=0;
+    if (!id) { check_gl("create-shader"); return 0; }
     glShaderSource(id,1,&source,NULL); glCompileShader(id); glGetShaderiv(id,GL_COMPILE_STATUS,&good);
     if (!good) {
         char log[512]={0}; glGetShaderInfoLog(id,sizeof(log),NULL,log);
-        fprintf(stderr,"Diamond Adreno shader: %s\n",log); glDeleteShader(id); return 0;
+        fprintf(stderr,"Diamond Adreno shader 0x%x: %s\n",(unsigned)type,log); check_gl("compile-shader"); glDeleteShader(id); return 0;
     }
     return id;
 }
@@ -190,6 +200,17 @@ static int find_panel(int fd,int physical_w,int physical_h,uint32_t *connector,d
     }
     drmModeFreeResources(res); return matches==1?0:-1;
 }
+/* Publish before potentially blocking calls, so a terminated worker still
+ * leaves a useful phase even if it cannot reach the cleanup handler. */
+static void startup_phase(const char *role,const char *stage) {
+    char path[128],temp[160];
+    snprintf(path,sizeof(path),"/run/diagnostics/gpu-%s-phase",role);
+    snprintf(temp,sizeof(temp),"%s.%ld.tmp",path,(long)getpid());
+    FILE *f=fopen(temp,"w");
+    if (!f) return;
+    fprintf(f,"%s\n",stage);
+    if (fclose(f)==0) {if (rename(temp,path)) unlink(temp);} else unlink(temp);
+}
 static void startup_report(const char *role,const char *stage,int result,unsigned long frames) {
     if (result) {
         int saved_errno=errno; EGLint egl_error=eglGetError();
@@ -198,11 +219,11 @@ static void startup_report(const char *role,const char *stage,int result,unsigne
         snprintf(temp,sizeof(temp),"%s.%ld.tmp",path,(long)getpid());
         FILE *f=fopen(temp,"w");
         if (f) {
-            fprintf(f,"{\"stage\":\"%s\",\"errno\":%d,\"egl_error\":%d,\"completed_frames\":%lu}\n",stage,saved_errno,(int)egl_error,frames);
+            fprintf(f,"{\"stage\":\"%s\",\"errno\":%d,\"egl_error\":%d,\"gl_error\":%u,\"completed_frames\":%lu}\n",stage,saved_errno,(int)egl_error,(unsigned)last_gl_error,frames);
             if (fclose(f)==0) {if (rename(temp,path)) unlink(temp);} else unlink(temp);
         }
-        fprintf(stderr,"Diamond Adreno: %s failed at %s (errno=%d, EGL=0x%x)\n",role,stage,saved_errno,egl_error);
-    } else {
+        fprintf(stderr,"Diamond Adreno: %s failed at %s (errno=%d, EGL=0x%x, GL=0x%x)\n",role,stage,saved_errno,egl_error,(unsigned)last_gl_error);
+    } else if (frames) {
         char path[128];snprintf(path,sizeof(path),"/run/diagnostics/gpu-%s-startup.json",role);unlink(path);
     }
 }
@@ -220,9 +241,10 @@ int main(int argc,char **argv) {
     EGLDisplay display=EGL_NO_DISPLAY; EGLSurface window=EGL_NO_SURFACE; EGLContext context=EGL_NO_CONTEXT;
     unsigned char *atlas=NULL; float *vertices=NULL; size_t capacity=0;
     const char *renderer=NULL,*stage="ownership"; double started=seconds(),last_report=started; unsigned long frames=0;
+    startup_phase(role,stage);
     owner=open("/run/mixos-gpu-owner.lock",O_RDWR|O_CREAT|O_CLOEXEC,0600);
     if (owner<0 || flock(owner,LOCK_EX|LOCK_NB)) { fprintf(stderr,"Diamond Adreno: previous presenter still owns scanout\n");goto out; }
-    stage="find-native-panel";
+    stage="find-native-panel"; startup_phase(role,stage);
     for (int i=0;i<16;i++) {
         char path[64];snprintf(path,sizeof(path),"/dev/dri/card%d",i);
         int candidate=open(path,O_RDWR|O_CLOEXEC);if (candidate<0) continue;
@@ -234,25 +256,25 @@ int main(int argc,char **argv) {
         close(candidate);
     }
     if (fd<0) {fprintf(stderr,"Diamond Adreno: active native DSI scanout unavailable\n");goto out;}
-    stage="drm-master";
+    stage="drm-master"; startup_phase(role,stage);
     if (!drmIsMaster(fd) && drmSetMaster(fd)) {perror("Diamond Adreno DRM master");goto out;}
     /* Object zero is never a valid framebuffer. ENOENT proves the non-removing
      * CLOSEFB ioctl exists without altering a framebuffer owned by fbdev. */
-    stage="closefb";
+    stage="closefb"; startup_phase(role,stage);
     if (!closefb_supported(fd)) {
         fprintf(stderr,"Diamond Adreno: non-disruptive CLOSEFB support unavailable\n");goto out;
     }
-    stage="gbm-device";
+    stage="gbm-device"; startup_phase(role,stage);
     gbm=gbm_create_device(fd);if (!gbm) goto out;
-    stage="gbm-surface";
+    stage="gbm-surface"; startup_phase(role,stage);
     surface=gbm_surface_create(gbm,(uint32_t)height,(uint32_t)width,GBM_FORMAT_XRGB8888,
                               GBM_BO_USE_SCANOUT|GBM_BO_USE_RENDERING|GBM_BO_USE_LINEAR);
     if (!surface) goto out;
     PFNEGLGETPLATFORMDISPLAYEXTPROC platform=(PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     display=platform?platform(EGL_PLATFORM_GBM_KHR,gbm,NULL):eglGetDisplay((EGLNativeDisplayType)gbm);
-    stage="egl-initialize";
+    stage="egl-initialize"; startup_phase(role,stage);
     if (!eglInitialize(display,NULL,NULL) || !eglBindAPI(EGL_OPENGL_ES_API)) goto out;
-    stage="egl-config";
+    stage="egl-config"; startup_phase(role,stage);
     EGLConfig config=NULL;
     for (int requested=4;requested>=0;requested-=2) {
         EGLint attributes[]={EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
@@ -267,12 +289,12 @@ int main(int argc,char **argv) {
         if (config) break;
     }
     if (!config) goto out;
-    stage="egl-context";
+    stage="egl-context"; startup_phase(role,stage);
     EGLint context_attributes[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     context=eglCreateContext(display,config,EGL_NO_CONTEXT,context_attributes);
     window=eglCreateWindowSurface(display,config,(EGLNativeWindowType)surface,NULL);
     if (context==EGL_NO_CONTEXT || window==EGL_NO_SURFACE || !eglMakeCurrent(display,window,window,context)) goto out;
-    stage="native-dimensions";
+    stage="native-dimensions"; startup_phase(role,stage);
     EGLint surface_width=0,surface_height=0,minimum_swap=0;
     if (!eglQuerySurface(display,window,EGL_WIDTH,&surface_width) ||
         !eglQuerySurface(display,window,EGL_HEIGHT,&surface_height) ||
@@ -282,40 +304,80 @@ int main(int argc,char **argv) {
     /* The DRM page flip below owns vblank pacing. Do not add EGL's default
      * swap interval on top; report implementations that clamp it to >0. */
     eglGetConfigAttrib(display,config,EGL_MIN_SWAP_INTERVAL,&minimum_swap);
-    stage="swap-interval";
+    stage="swap-interval"; startup_phase(role,stage);
     if (!eglSwapInterval(display,0)) goto out;
     if (minimum_swap>0) fprintf(stderr,"Diamond Adreno: EGL minimum swap interval=%d; KMS remains authoritative\n",minimum_swap);
-    stage="hardware-renderer-identity";
+    stage="hardware-renderer-identity"; startup_phase(role,stage);
     renderer=(const char *)glGetString(GL_RENDERER);
     if (!hardware_renderer(renderer)) {fprintf(stderr,"Diamond Adreno: rejected renderer %s\n",renderer?renderer:"none");goto out;}
     EGLint actual_samples=0;eglGetConfigAttrib(display,config,EGL_SAMPLES,&actual_samples);samples=actual_samples;
     fprintf(stderr,"Diamond renderer: %s; native %ldx%ld; %d samples; GBM/KMS vblank page flips; no readback\n",renderer,height,width,samples);
-    stage="shader-and-texture-setup";
+    /* EGL success does not imply successful GLES setup. Clear stale GL state
+     * before reporting individual failures. */
+    (void)glGetError(); errno=0;
+    stage="vertex-shader-compile"; startup_phase(role,stage);
     GLuint vs=shader(GL_VERTEX_SHADER,"attribute vec4 pos;attribute vec3 color;attribute vec2 uv;attribute float opacity;uniform int turn;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){gl_Position=turn==1?vec4(pos.y,-pos.x,pos.z,pos.w):vec4(-pos.y,pos.x,pos.z,pos.w);rgb=color;tex=uv;alpha=opacity;}");
+    if (!vs || check_gl(stage)) goto out;
+    stage="fragment-shader-compile"; startup_phase(role,stage);
     GLuint fs=shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}");
-    if (!vs || !fs) goto out;
-    GLuint program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);
+    if (!fs || check_gl(stage)) goto out;
+    stage="shader-program-link"; startup_phase(role,stage);
+    GLuint program=glCreateProgram();if (!program) {check_gl(stage);goto out;}
+    glAttachShader(program,vs);glAttachShader(program,fs);
     glBindAttribLocation(program,0,"pos");glBindAttribLocation(program,1,"color");
     glBindAttribLocation(program,2,"uv");glBindAttribLocation(program,3,"opacity");glLinkProgram(program);
-    GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);if (!linked) goto out;
+    GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);
+    if (!linked) {
+        char log[1024]={0};glGetProgramInfoLog(program,sizeof(log),NULL,log);
+        fprintf(stderr,"Diamond Adreno link: %s\n",log);check_gl(stage);goto out;
+    }
+    glDeleteShader(vs);glDeleteShader(fs);
+    stage="shader-uniforms"; startup_phase(role,stage);
     glUseProgram(program);glUniform1i(glGetUniformLocation(program,"turn"),rotation==90?1:3);
+    glUniform1i(glGetUniformLocation(program,"glyphs"),0);
+    glUniform1i(glGetUniformLocation(program,"artwork"),1);
+    if (check_gl(stage)) goto out;
+    stage="font-atlas-transfer"; startup_phase(role,stage);
     atlas=malloc(ATLAS_SIDE*ATLAS_SIDE);if (!atlas || exact(STDIN_FILENO,atlas,ATLAS_SIDE*ATLAS_SIDE,0)) goto out;
+    stage="font-atlas-upload"; startup_phase(role,stage);
     GLuint texture,vbo;glGenTextures(1,&texture);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS_SIDE,ATLAS_SIDE,0,GL_ALPHA,GL_UNSIGNED_BYTE,atlas);free(atlas);atlas=NULL;
-    glUniform1i(glGetUniformLocation(program,"glyphs"),0);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    if (check_gl(stage)) goto out;
+    glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS_SIDE,ATLAS_SIDE,0,GL_ALPHA,GL_UNSIGNED_BYTE,atlas);
+    if (check_gl(stage)) {
+        // Some legacy driver paths reject the single-channel upload. Keep
+        // precisely the same glyph coverage using a conventional RGBA atlas.
+        stage="font-atlas-rgba-retry"; startup_phase(role,stage);
+        unsigned char *rgba=malloc((size_t)ATLAS_SIDE*ATLAS_SIDE*4);
+        if (!rgba) goto out;
+        for (size_t i=0;i<(size_t)ATLAS_SIDE*ATLAS_SIDE;i++) {
+            rgba[i*4]=rgba[i*4+1]=rgba[i*4+2]=255;rgba[i*4+3]=atlas[i];
+        }
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ATLAS_SIDE,ATLAS_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+        free(rgba);if (check_gl(stage)) goto out;
+        last_gl_error=GL_NO_ERROR;errno=0;
+        fprintf(stderr,"Diamond Adreno: RGBA glyph atlas fallback accepted\n");
+    }
+    free(atlas);atlas=NULL;
+    stage="vertex-buffer-and-state"; startup_phase(role,stage);
+    glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glDepthFunc(GL_LEQUAL);glViewport(0,0,(GLsizei)height,(GLsizei)width);
     glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
     for (int i=0;i<4;i++) glEnableVertexAttribArray((GLuint)i);
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,40,0);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,40,(void *)16);
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,40,(void *)28);glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,40,(void *)36);
-    if (glGetError()!=GL_NO_ERROR || reply(6)) goto out;
+    if (check_gl(stage)) goto out;
+    stage="protocol-version-reply"; startup_phase(role,stage);
+    if (reply(6)) goto out;
     /* Protocol 6 keeps the frame layout and adds a fixed-size RGBA icon after
      * checking the version. No extra texture upload happens per frame. */
     enum { ARTWORK_SIDE=128, ARTWORK_BYTES=ARTWORK_SIDE*ARTWORK_SIDE*4 };
+    stage="artwork-transfer"; startup_phase(role,stage);
     atlas=malloc(ARTWORK_BYTES);
     if (!atlas || exact(STDIN_FILENO,atlas,ARTWORK_BYTES,0)) goto out;
+    stage="artwork-upload"; startup_phase(role,stage);
     GLuint artwork_texture;
     glGenTextures(1,&artwork_texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,artwork_texture);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -323,8 +385,11 @@ int main(int argc,char **argv) {
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_SIDE,ARTWORK_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,atlas);
     free(atlas);atlas=NULL;glUniform1i(glGetUniformLocation(program,"artwork"),1);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
-    if (glGetError()!=GL_NO_ERROR || reply(1)) goto out;
+    if (check_gl(stage)) goto out;
+    stage="startup-ready-reply"; startup_phase(role,stage);
+    if (reply(1)) goto out;
     report(renderer,role,(int)width,(int)height,samples,0,started,"ready-before-first-frame");
+    startup_phase(role,"awaiting-first-frame");
     stage="frame-present";
     while (!stopping) {
         uint32_t n=0;if (exact(STDIN_FILENO,&n,sizeof(n),0)) {result=0;break;}
@@ -342,20 +407,29 @@ int main(int argc,char **argv) {
             if (depth) {glEnable(GL_DEPTH_TEST);glClear(GL_DEPTH_BUFFER_BIT);}else glDisable(GL_DEPTH_TEST);
             glDrawArrays(GL_TRIANGLES,(GLint)first,(GLsizei)(end-first));first=end;
         }
-        if (glGetError()!=GL_NO_ERROR || !eglSwapBuffers(display,window)) goto out;
+        stage="frame-draw"; if (!frames) startup_phase(role,stage);
+        if (check_gl(stage)) goto out;
+        stage="egl-swap-buffers"; if (!frames) startup_phase(role,stage);
+        if (!eglSwapBuffers(display,window)) goto out;
+        stage="gbm-lock-front-buffer"; if (!frames) startup_phase(role,stage);
         struct gbm_bo *next=gbm_surface_lock_front_buffer(surface);if (!next) goto out;
+        stage="kms-register-framebuffer"; if (!frames) startup_phase(role,stage);
         uint32_t fb=framebuffer_id(fd,next);
         if (!fb) {gbm_surface_release_buffer(surface,next);goto out;}
         pending_bo=next;
+        stage="kms-page-flip"; if (!frames) startup_phase(role,stage);
         int present_result=page_flip(fd,saved->crtc_id,fb);
         if (!present_result || flip_pending) shown=1;
         if (present_result) goto out;
         pending_bo=NULL;
         shown=1;if (front) gbm_surface_release_buffer(surface,front);front=next;
-        frames++;if (frames==1 || seconds()-last_report>=1) {
+        frames++;if (frames==1) startup_phase(role,"first-page-flip-completed");
+        if (frames==1 || seconds()-last_report>=1) {
             report(renderer,role,(int)width,(int)height,samples,frames,started,"presenting");last_report=seconds();
         }
+        stage="frame-acknowledgment"; if (!frames) startup_phase(role,stage);
         if (reply(1)) goto out;
+        stage="frame-present";
     }
 out:
     startup_report(role,stage,result,frames);
@@ -371,7 +445,7 @@ out:
         }
     }
     if (renderer && hardware_renderer(renderer)) report(renderer,role,(int)width,(int)height,samples,frames,started,
-        preservation_failed?"preservation-failed":result==EXIT_RETAINED?"retained-unconfirmed":result?"failed-restored":"released");
+        preservation_failed?"preservation-failed":result==EXIT_RETAINED?"retained-unconfirmed":result?"failed-restored":frames?"released":"released-before-first-frame");
     if (result) fprintf(stderr,"Diamond Adreno unavailable/failed: errno=%d EGL=0x%x\n",errno,eglGetError());
     if (front && surface) gbm_surface_release_buffer(surface,front);
     if (pending_bo && surface) gbm_surface_release_buffer(surface,pending_bo);

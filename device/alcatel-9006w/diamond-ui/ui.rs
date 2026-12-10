@@ -1116,11 +1116,20 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
 }
 
 fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&boot_animation::DisplayLock,
-                 frame_clock:&mut FrameClock,ready:&mut bool,now:Instant)->io::Result<()> {
+                 frame_clock:&mut FrameClock,ready:&mut bool,now:Instant,gpu_starting:bool)->io::Result<()> {
     if !screen.gpu_released()||screen.gpu_scanout_unconfirmed {
         frame_clock.invalidate();return Ok(());
     }
     let _display_guard=display_lock.acquire()?;
+    // While the startup thread holds (or may acquire) DRM master, do not
+    // make a competing fbdev modeset. The old framebuffer remains scanned
+    // out until the first GPU page flip. Continue drawing to its mapped GEM.
+    if gpu_starting {
+        debug_assert!(*ready && screen.gpu.is_none());
+        framebuffer.present_during_gpu_startup(&screen.pixels)?;
+        frame_clock.submitted(now);
+        return Ok(());
+    }
     if let Some(gpu)=&mut screen.gpu {
         match gpu.submit_alcatel() {
             Ok(true)=>frame_clock.submitted(now),
@@ -1167,7 +1176,7 @@ fn synchronize_landscape(app:&mut App,framebuffer:&mut Framebuffer,inputs:&mut i
     render(screen,app,assets,0.,0.);
     framebuffer.rotation=app.rotation;
     framebuffer.start_landscape_turn();
-    if let Err(error)=present_frame(framebuffer,screen,display_lock,frame_clock,ready,Instant::now()) {
+    if let Err(error)=present_frame(framebuffer,screen,display_lock,frame_clock,ready,Instant::now(),false) {
         framebuffer.rotation=previous_rotation;return Err(error);
     }
     inputs.set_rotation(app.rotation);app.gesture=None;app.edge_gesture=None;
@@ -1210,7 +1219,7 @@ fn run_live(options: Options) -> io::Result<()> {
     startup_stage("acquiring-dashboard-scanout");
     framebuffer.take_console()?;
     startup_stage("committing-first-frame");
-    present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
+    present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now(),false)?;
     if !ready {return Err(io::Error::other("initial framebuffer was not committed"));}
     startup_stage("first-frame-committed");
     // Services, radio queries and input probing are not boot-display gates.
@@ -1292,10 +1301,10 @@ fn run_live(options: Options) -> io::Result<()> {
                 },
                 Ok(Err(error))=>{
                     eprintln!("Diamond dashboard: GPU not ready ({error}); CPU remains available");
-                    gpu_pending=None;gpu_start_failures=gpu_start_failures.saturating_add(1);
+                    gpu_pending=None;framebuffer.invalidate();frame_clock.invalidate();gpu_start_failures=gpu_start_failures.saturating_add(1);
                     gpu_attempted=gpu_start_failures>=3;gpu_retry=polled+Duration::from_secs(5*u64::from(gpu_start_failures));
                 },
-                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;gpu_start_failures=gpu_start_failures.saturating_add(1);
+                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;framebuffer.invalidate();frame_clock.invalidate();gpu_start_failures=gpu_start_failures.saturating_add(1);
                     gpu_attempted=gpu_start_failures>=3;gpu_retry=polled+Duration::from_secs(5*u64::from(gpu_start_failures));},
                 Err(mpsc::TryRecvError::Empty)=>{},
             }
@@ -1347,10 +1356,11 @@ fn run_live(options: Options) -> io::Result<()> {
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
         if had_retiring_owner&&gpu_released&&splash_released&&!screen.gpu_scanout_unconfirmed
             &&app.rotation==framebuffer.rotation&&screen.gpu.is_none() {
+            framebuffer.invalidate();
             // App/CPU fallback also needs its complete prepared frame visible
             // before a tap can act on the newly exposed application controls.
             render(&mut screen,&mut app,&assets,0.,0.);
-            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
+            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now(),gpu_pending.is_some())?;
         }
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
@@ -1420,7 +1430,7 @@ fn run_live(options: Options) -> io::Result<()> {
             // use its new raw/mapped event basis. No extra touch is consumed.
             inputs.set_calibration_capture(app.page==Page::Calibration);inputs.set_calibration(app.calibration);
             render(&mut screen,&mut app,&assets,0.,0.);
-            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now())?;
+            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now(),gpu_pending.is_some())?;
             previous=Instant::now();
         }
         if let Some(action)=app.power_tick(Instant::now()){frame_clock.invalidate();dispatch(&mut app,action,screen.width,screen.height,&work)?;}
@@ -1448,7 +1458,7 @@ fn run_live(options: Options) -> io::Result<()> {
             &&!screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now)?;
+            present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now,gpu_pending.is_some())?;
         }
         // Input and application lifecycle checks continue while a static page
         // sleeps. A redraw never makes us wait an additional whole frame.

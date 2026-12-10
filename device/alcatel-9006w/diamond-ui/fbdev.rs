@@ -388,6 +388,20 @@ impl Framebuffer {
         Ok(())
     }
 
+    // The first CPU frame is already committed and the MSM fbdev mmap is
+    // its GEM backing object. During GPU startup the worker may hold DRM
+    // master but has not received any frame, so keep updating the current
+    // buffer without FBIOPAN_DISPLAY (which would attempt another modeset).
+    // Do not update the committed-frame cache: a normal CPU commit is required
+    // after a failed startup or GPU retirement.
+    pub fn present_during_gpu_startup(&mut self, pixels: &[u8]) -> io::Result<()> {
+        let target = unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.layout.mapped_len) };
+        self.layout.copy_rgb(target, pixels, self.rotation)?;
+        fence(Ordering::SeqCst);
+        self.invalidate();
+        Ok(())
+    }
+
     pub fn start_landscape_turn(&mut self){self.turn_started=Some(std::time::Instant::now());self.invalidate();}
     pub fn turning(&self)->bool {self.turn_started.is_some()}
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {

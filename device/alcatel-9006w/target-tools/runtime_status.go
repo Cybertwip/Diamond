@@ -21,6 +21,7 @@ var runtimeStatusPaths = [...]string{
 	"run/diagnostics/dashboard-last-exit",
 	"run/diagnostics/renderer.json",
 	"run/diagnostics/gpu-dashboard-startup.json",
+	"run/diagnostics/gpu-dashboard-phase",
 	"run/diagnostics/modem-health.json",
 	"run/diagnostics/wifi-regdb.json",
 	"run/diagnostics/services-state.json",

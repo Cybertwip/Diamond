@@ -185,13 +185,24 @@ impl Gpu {
           .and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
             if status[0] == 1 {Ok(())} else {Err(io::Error::other("GPU icon texture initialization failed"))}
         });
+        let startup = startup.and_then(|_| channel.set_read_timeout(Some(Duration::from_secs(2))))
+            .and_then(|_| channel.set_write_timeout(Some(Duration::from_secs(3))));
         if let Err(error) = startup {
-            let _ = child.kill();
-            thread::spawn(move || { let _ = child.wait(); });
+            // No frame was sent yet. Close both sides of the protocol, let
+            // the worker log the exact startup failure, then reap it before
+            // returning Err. The Alcatel UI may resume fbdev modesets only
+            // after this background handshake returns.
+            drop(channel);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => { eprintln!("Diamond: GPU startup worker exited: {status}"); break; },
+                    Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    _ => { let _ = child.kill(); let _ = child.wait(); break; },
+                }
+            }
             return Err(error);
         }
-        channel.set_read_timeout(Some(Duration::from_secs(2)))?;
-        channel.set_write_timeout(Some(Duration::from_secs(3)))?;
         let (frames, incoming) = mpsc::sync_channel::<Vec<u8>>(1);
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
