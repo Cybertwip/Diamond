@@ -474,7 +474,7 @@ class CommonBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source differs"):
             build.validate_alcatel_package(args, directory, wrong_source)
 
-    def test_publication_preserves_previous_package_and_removes_stale_image_from_current(self):
+    def test_publication_discards_previous_package_and_removes_stale_image_from_current(self):
         args = self.args("j36-ultra", "--kernel-only")
         staged = self.root / "ready"
         staged.mkdir()
@@ -485,9 +485,30 @@ class CommonBuildTests(unittest.TestCase):
         build.publish(staged, args.package_dir, args.stage)
         self.assertEqual((args.package_dir / "zImage").read_bytes(), b"fresh kernel")
         self.assertFalse((args.package_dir / "boot.img").exists())
-        old = list((args.stage / "previous-packages").glob("*/boot.img"))
-        self.assertEqual(len(old), 1)
-        self.assertEqual(old[0].read_bytes(), b"old boot")
+        self.assertFalse((args.stage / "previous-packages").exists())
+        self.assertFalse(list(args.package_dir.parent.glob(".diamond-previous-*")))
+
+    def test_worker_publication_failure_restores_previous_package(self):
+        args = self.args("j36-ultra")
+        staged = self.root / "ready"
+        staged.mkdir()
+        (staged / "boot.img").write_bytes(b"fresh")
+        build.write_checksums(staged)
+        args.package_dir.mkdir(parents=True)
+        (args.package_dir / "boot.img").write_bytes(b"current")
+        replace = os.replace
+
+        def fail_install(source, destination):
+            if Path(source).name.startswith("diamond-package-") and destination == args.package_dir:
+                raise OSError("modeled install failure")
+            return replace(source, destination)
+
+        with patch.object(build.os, "replace", side_effect=fail_install), \
+             self.assertRaisesRegex(OSError, "modeled install failure"):
+            build.publish(staged, args.package_dir, args.stage)
+        self.assertEqual((args.package_dir / "boot.img").read_bytes(), b"current")
+        self.assertFalse((args.stage / "previous-packages").exists())
+        self.assertFalse(list(args.package_dir.parent.glob(".diamond-previous-*")))
 
     def test_checksum_failure_preserves_current_package(self):
         args = self.args("j36-ultra")

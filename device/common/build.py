@@ -393,31 +393,31 @@ def validate_alcatel_package(args, directory, source_report):
 
 
 def publish(staged, destination, work):
-    """Publish a complete directory; retain the preceding package in board work."""
+    """Publish a complete directory with temporary rollback only."""
     verify_checksums(staged)
     destination.parent.mkdir(parents=True, exist_ok=True)
     new = Path(tempfile.mkdtemp(prefix="diamond-package-", dir=destination.parent))
     previous = None
     try:
         shutil.copytree(staged, new, dirs_exist_ok=True)
+        verify_checksums(new)
         if destination.exists() or destination.is_symlink():
             if destination.is_symlink() or not destination.is_dir():
                 raise ValueError(f"package output is not a regular directory: {destination}")
-            previous = work / "previous-packages" / uuid.uuid4().hex
-            previous.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(destination), str(previous))
+            previous = destination.parent / (".diamond-previous-" + uuid.uuid4().hex + "-" + destination.name)
+            os.replace(destination, previous)
         try:
             os.replace(new, destination)
         except BaseException:
             if previous is not None and not destination.exists():
-                shutil.move(str(previous), str(destination))
+                os.replace(previous, destination)
             raise
     finally:
         if new.exists():
             shutil.rmtree(new)
     print(f"Published {destination}", flush=True)
-    if previous:
-        print(f"Previous package preserved in {previous}", flush=True)
+    if previous is not None:
+        release_package.discard_previous(previous)
 
 
 def publish_release(args, staged):

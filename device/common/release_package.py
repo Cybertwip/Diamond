@@ -303,15 +303,19 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
             if new.exists():
                 shutil.rmtree(new)
     if committed:
-        saved = work / "previous-releases" / token
-        for backup, destination in previous:
-            label = "package" if destination == package_destination else "reports"
-            try:
-                saved.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(backup), str(saved / label))
-            except OSError:
-                print(f"Previous {label} preserved in {backup}", flush=True)
+        # Rollback copies are transaction-local, not historical releases.
+        # Both verified outputs are now installed; discard the old pair.
+        for backup, _ in previous:
+            discard_previous(backup)
         print(f"Published images: {package_destination}", flush=True)
         print(f"Build reports: {reports_destination}", flush=True)
-        if previous and saved.exists():
-            print(f"Previous release preserved in {saved}", flush=True)
+
+
+def discard_previous(backup):
+    """Delete only this transaction's rollback directory after commitment."""
+    try:
+        shutil.rmtree(backup)
+    except OSError as exc:
+        # The new publication is already committed. Report a cleanup failure
+        # without rolling it back or creating another archival copy.
+        print(f"Warning: previous release cleanup failed for {backup}: {exc}", flush=True)

@@ -213,9 +213,26 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertTrue(manifest["kernel_only"])
         self.assertEqual(manifest["images"], {})
         self.assertEqual((args.reports_dir / "zImage").read_bytes(), b"kernel fixture")
-        prior = list((args.stage / "previous-releases").glob("*/package/boot.img"))
-        self.assertEqual(len(prior), 1)
-        self.assertEqual(prior[0].read_bytes(), b"preceding full release")
+        self.assertFalse((args.stage / "previous-releases").exists())
+        self.assertFalse(list(args.package_dir.parent.glob(".diamond-previous-*")))
+
+    def test_repeated_publication_keeps_only_current_pair(self):
+        for board in build.BOARDS:
+            with self.subTest(board=board):
+                args, staged = self.fixture(board)
+                for revision in range(3):
+                    image = str(revision).encode().ljust(512, b"\0")
+                    (staged / "boot.img").write_bytes(image)
+                    (staged / "kernel.config").write_text(f"CONFIG_FIXTURE={revision}\n")
+                    build.write_checksums(staged)
+                    build.publish_release(args, staged)
+                    self.assertEqual((args.package_dir / "boot.img").read_bytes(), image)
+                    self.assertEqual((args.reports_dir / "kernel.config").read_text(), f"CONFIG_FIXTURE={revision}\n")
+                    build.verify_checksums(args.package_dir)
+                    build.verify_checksums(args.reports_dir)
+                    self.assertFalse((args.stage / "previous-releases").exists())
+                    for parent in (args.package_dir.parent, args.reports_dir.parent):
+                        self.assertFalse(list(parent.glob(".diamond-*")))
 
     def test_failure_during_second_publication_restores_both_previous_directories(self):
         args, staged = self.fixture("j36-ultra")
