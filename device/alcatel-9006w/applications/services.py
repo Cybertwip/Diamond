@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Root service broker. Only the trusted native GUI UID can issue operations."""
 import argparse
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -104,9 +105,13 @@ def main():
     p.parse_args()
     if os.getuid() != 0 or os.geteuid() != 0:
         raise SystemExit("The Diamond service broker must run as root, without setuid.")
+    # Native SIGABRT bypasses Python exception handlers; preserve thread
+    # stacks in the supervisor's private log, without printing arguments.
+    faulthandler.enable(all_threads=True)
     print("Diamond broker: loading runtime dependencies", flush=True)
     import dbus
     import dbus.service
+    from dbus.mainloop import NULL_MAIN_LOOP
     from dbus.mainloop.glib import DBusGMainLoop, threads_init
     from gi.repository import GLib
     from notifications import Inbox, NotificationBackend, PrivateServer, UnavailableBackend
@@ -114,8 +119,10 @@ def main():
     from sim_contacts import ContactsBackend
     os.umask(0o077)
     threads_init()
-    DBusGMainLoop(set_as_default=True)
-    bus = dbus.SystemBus()
+    # Only the exported object/signal connection belongs to GLib. Worker
+    # connections issue synchronous requests and must not attach themselves
+    # to the same default GLib context while another thread dispatches it.
+    bus = dbus.SystemBus(private=True, mainloop=DBusGMainLoop())
     loop = GLib.MainLoop()
     # Each worker owns a separate connection and DeviceAPI cache. Long SMS or
     # Wi-Fi operations cannot hold the signal loop or notification collector.
@@ -123,7 +130,8 @@ def main():
     def contact_name(number):
         return contacts_ref[0].resolve(number) if contacts_ref[0] is not None else ""
     def api_factory():
-        return DeviceAPI(BusTransport(dbus.SystemBus(private=True)), contact_resolver=contact_name)
+        return DeviceAPI(BusTransport(dbus.SystemBus(private=True, mainloop=NULL_MAIN_LOOP)),
+                         contact_resolver=contact_name)
     contacts = ContactsBackend(api_factory)
     contacts_ref[0] = contacts
     try:
@@ -169,20 +177,16 @@ def main():
     ready = Path("/run/mixos-services/broker-ready")
     ready.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     write_radio_status(RADIO_STATUS, empty_radio_status())
-    for label, start in (("private socket", server.start), ("notifications", notifications.start),
-                         ("Wi-Fi", wifi.start), ("contacts", contacts.start), ("requests", requests.thread.start)):
-        print("Diamond broker: starting " + label, flush=True)
-        start()
-    ready.write_text(str(os.getpid()) + "\n")
-    print("Diamond broker: D-Bus and private socket ready; radio workers running", flush=True)
-
     def changed(*_args, **_kwargs):
         notifications.wake.set()
     # Signals accelerate reception; one-second reconciliation also repairs
     # missed signals, ModemManager restarts, and multipart completion.
     signal_matches = []
-    for options in ({"bus_name": MM}, {"signal_name": "NameOwnerChanged",
-                    "dbus_interface": "org.freedesktop.DBus", "arg0": MM}):
+    # Do not install an owner-dependent subscription to a service which
+    # may be absent or crash during startup. Reconciliation handles radio
+    # events; the bus daemon's owner signal only accelerates recovery.
+    for options in ({"signal_name": "NameOwnerChanged",
+                    "dbus_interface": "org.freedesktop.DBus", "arg0": MM},):
         try:
             signal_matches.append(bus.add_signal_receiver(changed, **options))
         except dbus.DBusException as error:
@@ -190,6 +194,13 @@ def main():
             # has not yet claimed its name. Never exit the entire broker.
             print("Diamond broker: optional signal subscription unavailable (" +
                   type(error).__name__ + "); polling remains active", flush=True)
+    for label, start in (("private socket", server.start), ("notifications", notifications.start),
+                         ("Wi-Fi", wifi.start), ("contacts", contacts.start), ("requests", requests.thread.start)):
+        print("Diamond broker: starting " + label, flush=True)
+        start()
+    ready.write_text(str(os.getpid()) + "\n")
+    print("Diamond broker: D-Bus and private socket ready; radio workers running", flush=True)
+
     def radio_worker():
         api = None
         while not requests.stop.is_set():

@@ -12,10 +12,23 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
+
+// Multiple WCN36xx firmware exchanges can precede IFF_UP. Allow the
+// driver to finish or report its own error, without unbounded retries.
+const wifiLinkDeadline = 45 * time.Second
+
+func wifiLinkIsUp(data []byte) bool {
+	if len(data) > 32 {
+		return false
+	}
+	flags, err := strconv.ParseUint(strings.TrimSpace(string(data)), 0, 32)
+	return err == nil && flags&syscall.IFF_UP != 0
+}
 
 // The link preflight contains no credentials. Keep the kernel/ip diagnostic
 // bounded and single-line so the broker can report it without log flooding.
@@ -27,6 +40,12 @@ func wifiLinkFailure(err error, output []byte) string {
 	detail := strings.Join(strings.Fields(string(output)), " ")
 	if detail == "" {
 		detail = err.Error()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Wi-Fi link deadline expired; completion unknown, no retry: " + detail
+	}
+	if errors.Is(err, context.Canceled) {
+		return "Wi-Fi link cancelled; completion unknown: " + detail
 	}
 	return "Wi-Fi driver could not enable interface: " + detail
 }

@@ -98,6 +98,11 @@ func (m *serviceManager) monitorModem(processor string) {
 			if state != "running" {
 				m.state("modem", fmt.Sprintf("Modem processor %s; no automatic restart. Inspect rmtfs.log, modem-start.log and kernel log.", state))
 			}
+			if state == "crashed" {
+				// Capture the crash-time kernel ring, not the stale early-boot dump.
+				// This is read-only and kept private; never restart a crashed DSP.
+				m.captureRadioKernel("modem-crash")
+			}
 			previous = state
 		}
 		select {

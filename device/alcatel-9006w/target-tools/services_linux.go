@@ -135,7 +135,11 @@ func (m *serviceManager) run(timeout time.Duration, path string, args ...string)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
-	return cmd.CombinedOutput()
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return output, fmt.Errorf("command interrupted: %w (process result: %v)", ctx.Err(), err)
+	}
+	return output, err
 }
 
 // Machine-readable firmware queries must not interpret diagnostics as a path or MAC.
@@ -379,6 +383,7 @@ func (m *serviceManager) startWifi() {
 	iface := waitWifiInterface(m.ctx, wifiInterface, 20*time.Second)
 	if iface == "" {
 		m.state("wifi", "No unique wireless interface. Inspect WCNSS firmware/calibration logs.")
+		m.captureRadioKernel("wifi-link")
 		return
 	}
 	if err := m.prepareWifiAddress(iface); err != nil {
@@ -388,8 +393,18 @@ func (m *serviceManager) startWifi() {
 	// Ask the kernel to enable the selected, validated interface before
 	// launching the supplicant. A driver/firmware rejection is not an
 	// authentication failure and must not be reported as a generic timeout.
-	if out, err := m.run(5*time.Second, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up"); err != nil {
+	// WCN36xx HAL transactions may each wait 10 seconds. A five-second
+	// userspace timeout killed ip before the kernel could report the result.
+	// Do not retry a failed or timed-out operation with uncertain completion.
+	if out, err := m.run(wifiLinkDeadline, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up"); err != nil {
 		m.state("wifi", wifiLinkFailure(err, out))
+		m.captureRadioKernel("wifi-link")
+		return
+	}
+	flags, err := os.ReadFile(filepath.Join("/sys/class/net", iface, "flags"))
+	if err != nil || !wifiLinkIsUp(flags) {
+		m.state("wifi", "Link command returned but kernel IFF_UP is not confirmed; supplicant not started")
+		m.captureRadioKernel("wifi-link")
 		return
 	}
 	config := "ctrl_interface=DIR=/run/wpa_supplicant\nupdate_config=0\n"
@@ -605,6 +620,7 @@ func (m *serviceManager) startModem() {
 	_ = os.WriteFile("/run/diagnostics/modem-start.log", out, 0600)
 	if err != nil {
 		m.state("modem", err.Error())
+		m.captureRadioKernel("modem-start")
 		return
 	}
 	go m.monitorModem(processor)
@@ -614,6 +630,7 @@ func (m *serviceManager) startModem() {
 		return modemHealthState(data, err)
 	}, 2*time.Second, 8*time.Second); err != nil {
 		m.state("modem", "Modem not stable: "+err.Error()+"; inspect modem-health.json and rmtfs.log")
+		m.captureRadioKernel("modem-start")
 		return
 	}
 	if !m.busNameOwned("org.freedesktop.PolicyKit1") {
