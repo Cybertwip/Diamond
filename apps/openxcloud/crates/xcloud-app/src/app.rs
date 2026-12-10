@@ -591,7 +591,7 @@ impl App {
             self.service_error_dialog = Some(message);
         }
         if let Some(message) = self.service_error_dialog {
-            let modal = egui::Modal::new(egui::Id::new("diamond-xbox-service-error")).show(ctx, |ui| {
+            let modal = egui::Modal::new(egui::Id::unique("diamond-xbox-service-error")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 ui.heading("Xbox Cloud Gaming");
                 ui.add_space(8.0);

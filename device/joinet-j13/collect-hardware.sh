@@ -35,6 +35,15 @@ for d in /sys/class/graphics/fb*; do echo "$d"; cat "$d/name" "$d/virtual_size" 
 for d in /sys/class/power_supply/atc260x-battery; do cat "$d/present" "$d/status" "$d/capacity" "$d/voltage_now" "$d/temp" 2>/dev/null; done
 cat /proc/mounts | grep -e "^/dev/block/act" -e "^/dev/act"
 ls -l /dev/block/act* /sys/class/block/act* 2>/dev/null
+echo "=== EXPOSED LOGICAL STORAGE GEOMETRY ==="
+cat /proc/mtd 2>/dev/null
+for d in /sys/class/block/act*; do
+  [ -d "$d" ] || continue
+  echo "$d"
+  for f in size start partition; do
+    if [ -r "$d/$f" ]; then echo "$f=$(cat "$d/$f")"; fi
+  done
+done
 echo "=== STORAGE / POWER / USB ==="
 ls -l /dev/block/by-name /dev/block/platform/*/by-name /sys/class/mmc_host /sys/class/power_supply /sys/class/remoteproc /sys/class/udc /sys/class/usb_role
 true'

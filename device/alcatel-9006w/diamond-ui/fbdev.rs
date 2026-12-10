@@ -342,7 +342,11 @@ impl Framebuffer {
             id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation,
             previous:Vec::new(),previous_rotation:None,turn_started:None,turn_frame:Vec::new() };
         if take_console {
-            framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
+            if console::can_keep_scanout(&framebuffer.id, std::path::Path::new("/sys")) {
+                eprintln!("Diamond: retaining illuminated MSM scanout; skipping redundant VT and blanking transition");
+            } else {
+                framebuffer.console = console::acquire_and_unblank(console::LinuxConsole, || framebuffer.unblank())?;
+            }
         }
         // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
         // the current scanout; upstream MSM's fbdev helper performs a DRM

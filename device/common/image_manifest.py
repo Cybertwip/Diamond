@@ -17,6 +17,9 @@ SCHEMA = 'diamond.image-chunks.v1'
 BLOCK = 1024 * 1024
 MAX_BLOCK = 8 * BLOCK
 DEFAULT_GROUP = 16 * BLOCK
+BOARDS = {"alcatel-pixi7", "j36-ultra", "joinet-j13"}
+BOARD_ALIASES = {"alcatel-9006w": "alcatel-pixi7"}
+ROLES = {"apps", "diamond", "splash", "diagnostic", "local-image"}
 
 
 def valid_block_size(value):
@@ -64,7 +67,13 @@ def validate_manifest(manifest):
         raise ValueError('Invalid SHA-256 digest')
 
 
-def compare(desired, baseline, max_group=DEFAULT_GROUP):
+def compare(desired, baseline, max_group=DEFAULT_GROUP, *, board=None, role=None):
+    if (board is None) != (role is None):
+        raise ValueError("Supply both board and role, or neither")
+    if board is not None:
+        board = BOARD_ALIASES.get(board, board)
+        if board not in BOARDS or role not in ROLES:
+            raise ValueError("Unknown board or image role")
     validate_manifest(desired)
     validate_manifest(baseline)
     if desired['bytes'] != baseline['bytes'] or desired['block_bytes'] != baseline['block_bytes']:
@@ -100,6 +109,10 @@ def compare(desired, baseline, max_group=DEFAULT_GROUP):
             'changed_blocks': changed_blocks, 'changed_bytes': changed,
             'unchanged_bytes': desired['bytes'] - changed, 'range_count': len(groups), 'ranges': groups,
             'warning': 'Local comparison only; not a device identity check or permission to write.'}
+    if board is not None:
+        # Labels bind the local plan to a declared target, not a detected unit.
+        # No raw address or transport permission is inferred from these labels.
+        plan.update(board=board, image_role=role, target_verified=False)
     plan['plan_sha256'] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return plan
 
@@ -125,6 +138,8 @@ def main():
             q.add_argument('readback', type=Path)
         if name == 'compare':
             q.add_argument('--group-bytes', type=int, default=DEFAULT_GROUP)
+            q.add_argument('--board', choices=sorted(BOARDS | set(BOARD_ALIASES)))
+            q.add_argument('--role', choices=sorted(ROLES))
     a = p.parse_args()
     try:
         desired = image_manifest(a.image, a.block_bytes)
@@ -132,7 +147,7 @@ def main():
             result = desired
         else:
             baseline = image_manifest(a.readback, a.block_bytes)
-            result = compare(desired, baseline, a.group_bytes) if a.command == 'compare' else verified_manifest(desired, baseline)
+            result = compare(desired, baseline, a.group_bytes, board=a.board, role=a.role) if a.command == 'compare' else verified_manifest(desired, baseline)
         print(json.dumps(result, indent=2))
     except (ValueError, OSError) as exc:
         p.exit(1, f'{exc}\n')

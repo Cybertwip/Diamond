@@ -62,3 +62,20 @@ class ImageManifestTest(unittest.TestCase):
             x=image_manifest(a,4096)
             for bad in (dict(x,chunks=[]),dict(x,sha256='oops'),dict(x,bytes=0),dict(x,block_bytes=3)):
                 with self.assertRaises(ValueError):compare(x,bad,4096)
+
+    def test_board_labels_are_neutral_and_bound_to_digest(self):
+        from image_manifest import BOARDS
+        with tempfile.TemporaryDirectory() as root:
+            a,b=Path(root)/'a',Path(root)/'b'
+            a.write_bytes(b'a'*8192); b.write_bytes(b'b'*4096+b'a'*4096)
+            x,y=image_manifest(a,4096),image_manifest(b,4096)
+            plans=[compare(y,x,4096,board=board,role='apps') for board in sorted(BOARDS)]
+            for plan in plans:
+                self.assertEqual(plan['ranges'],plans[0]['ranges'])
+                self.assertTrue(plan['planning_only'])
+                self.assertFalse(plan['target_verified'])
+                self.assertEqual(plan['image_role'],'apps')
+            self.assertEqual(len({p['plan_sha256'] for p in plans}),len(BOARDS))
+            self.assertEqual(compare(y,x,4096,board='alcatel-9006w',role='apps')['board'],'alcatel-pixi7')
+            for opts in ({'board':'j36-ultra'}, {'role':'apps'}, {'board':'unknown','role':'apps'}, {'board':'j36-ultra','role':'unknown'}):
+                with self.assertRaises(ValueError): compare(y,x,4096,**opts)

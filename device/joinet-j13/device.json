@@ -21,7 +21,8 @@
     "partition_layout": null,
     "recovery_transport": "Actions ADFU (family; board procedure unverified)",
     "recovery_verified": false,
-    "flash_enabled": false
+    "flash_enabled": false,
+    "matching_oem_firmware_verified": false
   },
   "capabilities": {
     "touch": true,
@@ -100,6 +101,49 @@
       "actg": 36864,
       "acth": 245760
     },
-    "offsets_verified": false
+    "offsets_verified": false,
+    "observed_mounts": {
+      "actb": {
+        "mount_point": "/misc",
+        "filesystem": "vfat",
+        "stock_mount_mode": "ro"
+      },
+      "actc": {
+        "mount_point": "/system",
+        "filesystem": "ext4",
+        "stock_mount_mode": "ro"
+      },
+      "actd": {
+        "mount_point": "/data",
+        "filesystem": "ext4",
+        "stock_mount_mode": "rw"
+      },
+      "acte": {
+        "mount_point": "/cache",
+        "filesystem": "ext4",
+        "stock_mount_mode": "rw"
+      },
+      "actg": {
+        "mount_point": "/mnt/media",
+        "filesystem": "vfat",
+        "stock_mount_mode": "ro"
+      },
+      "acth": {
+        "mount_point": "/system/vendor/app",
+        "filesystem": "vfat",
+        "stock_mount_mode": "ro"
+      }
+    },
+    "unidentified_devices": [
+      "acta"
+    ],
+    "provenance": "ADB /proc/partitions and /proc/mounts; logical volume sizes and roles only, no physical starts or boot role proven"
+  },
+  "stock_build": {
+    "display_id": "Joinet J13 QUAD CORE 20171218 GQ 0309",
+    "incremental": "eng.root.20170802.181907",
+    "kernel_release": "3.4.0+",
+    "compiler": "gcc 4.6.1 (Sourcery CodeBench Lite 2011.09-70)",
+    "kernel_build": "#14 SMP PREEMPT Wed Mar 22 15:02:42 CST 2017"
   }
 }

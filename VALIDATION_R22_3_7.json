@@ -1,0 +1,36 @@
+{
+  "revision": "r22.3.7",
+  "base": "r22.3.6",
+  "delivery": "source-only checkpoint",
+  "changes": [
+    "Replace deprecated egui::Id::new with Id::unique in shared OpenXCloud modal.",
+    "Add board and role labels to transport-independent local hash plans; J13 plans remain discovery-only.",
+    "Skip redundant VT graphics and FBIOBLANK transition only with confirmed Alcatel MSM framebuffer, dummy console and already illuminated panel.",
+    "Record owner-confirmed J13 stock build and logical mount mappings; expand read-only storage inventory."
+  ],
+  "checks": {
+    "python_hash_planner_tests": 7,
+    "python_initial_splash_tests": 5,
+    "python_init_handoff_tests": 3,
+    "j13_target_go_tests": "passed",
+    "j13_profile_assertions": "passed",
+    "j13_inventory_shell_syntax": "passed",
+    "all_three_OpenXCloud_board_patches": "applied cleanly; corrected modal remains in final source",
+    "deprecated_Id_new_source_scan": "no remaining matching calls",
+    "immediate_hotfix_apply_check": "passed"
+  },
+  "not_verified": [
+    "Rust compiler not installed; new console Rust fixture, dashboard, and OpenXCloud compile not run",
+    "macOS duplicate libusb linker warning not reproduced or fixed",
+    "full ARM builds, hardware boot or uninterrupted panel handoff",
+    "earlier OEM-to-kernel backlight guard still needed until continuous scanout can be proven",
+    "live incremental flashing is not implemented; plans are local comparisons only",
+    "J13 exact OEM firmware, physical storage mapping, ADFU recovery and boot image not verified",
+    "Alcatel modem, audio, Wi-Fi and battery accuracy remain hardware validation items"
+  ],
+  "safety": [
+    "Retain all existing partition checks, no new flash/recovery path or firmware binary",
+    "No guessed J13 offsets, recovery remains disabled",
+    "Preserve early white-flash guard and charger policy"
+  ]
+}

@@ -4,8 +4,9 @@
 // keep recording normally. No VT switching or device-node creation occurs.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
+    path::Path,
     os::{fd::AsRawFd, raw::{c_int, c_ulong}, unix::fs::{FileTypeExt, OpenOptionsExt}},
 };
 
@@ -99,6 +100,35 @@ fn acquire<O: ConsoleOps>(mut ops: O) -> io::Result<Option<GraphicsConsole<O>>> 
     }
 }
 
+// The verified mainline image has fbcon disabled. A dummy-only VT plus a
+// lit backlight means there is no console writer to retire. Skip BOTH the
+// KD_GRAPHICS switch (which can blank) and redundant FBIOBLANK in this case.
+// Any missing/unknown sysfs evidence falls back to the existing guarded path.
+pub(super) fn can_keep_scanout(id: &str, sys: &Path) -> bool {
+    fn checked(id: &str, sys: &Path) -> io::Result<bool> {
+        if id != "msmdrmfb" { return Ok(false); }
+        let compatible = fs::read(sys.join("firmware/devicetree/base/compatible"))?;
+        if !compatible.split(|b| *b == 0).any(|v| v == b"alcatel,9006w") {
+            return Ok(false);
+        }
+        let mut dummy = false;
+        for entry in fs::read_dir(sys.join("class/vtconsole"))? {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with("vtcon") { continue; }
+            let name = fs::read_to_string(entry.path().join("name"))?;
+            if !matches!(name.trim(), "(S) dummy device" | "(M) dummy device" | "dummy device") {
+                return Ok(false);
+            }
+            dummy = true;
+        }
+        let backlight = sys.join("class/backlight/backlight");
+        let power = fs::read_to_string(backlight.join("bl_power"))?;
+        let brightness = fs::read_to_string(backlight.join("actual_brightness"))?;
+        Ok(dummy && power.trim() == "0" && brightness.trim().parse::<u32>().map_or(false, |v| v > 0))
+    }
+    checked(id, sys).unwrap_or(false)
+}
+
 pub(super) fn acquire_and_unblank<O: ConsoleOps>(
     ops: O, unblank: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Option<GraphicsConsole<O>>> {
@@ -127,6 +157,29 @@ impl<O: ConsoleOps> Drop for GraphicsConsole<O> {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn retain_only_known_lit_alcatel_scanout_with_dummy_console() {
+        let root = std::env::temp_dir().join(format!("diamond-console-{}", std::process::id()));
+        let vt = root.join("class/vtconsole/vtcon0");
+        let light = root.join("class/backlight/backlight");
+        let dt = root.join("firmware/devicetree/base");
+        fs::create_dir_all(&vt).unwrap(); fs::create_dir_all(&light).unwrap(); fs::create_dir_all(&dt).unwrap();
+        fs::write(dt.join("compatible"), b"alcatel,9006w\0qcom,msm8916\0").unwrap();
+        fs::write(vt.join("name"), "(S) dummy device\n").unwrap();
+        fs::write(light.join("bl_power"), "0\n").unwrap();
+        fs::write(light.join("actual_brightness"), "8\n").unwrap();
+        assert!(can_keep_scanout("msmdrmfb", &root));
+        assert!(!can_keep_scanout("unknown", &root));
+        fs::write(vt.join("name"), "(M) frame buffer device\n").unwrap();
+        assert!(!can_keep_scanout("msmdrmfb", &root));
+        fs::write(vt.join("name"), "(S) dummy device\n").unwrap();
+        fs::write(light.join("actual_brightness"), "0\n").unwrap();
+        assert!(!can_keep_scanout("msmdrmfb", &root));
+        fs::remove_file(light.join("bl_power")).unwrap();
+        assert!(!can_keep_scanout("msmdrmfb", &root));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     type Trace = Rc<RefCell<Vec<String>>>;
 

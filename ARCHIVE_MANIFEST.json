@@ -2,8 +2,8 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-shared-pipeline-r22.3.6-source-checkpoint",
-  "delivery": "Cumulative source-only checkpoint based on r22.3.5; no new firmware images.",
+  "revision": "diamond-shared-pipeline-r22.3.7-source-checkpoint",
+  "delivery": "Cumulative source-only checkpoint based on r22.3.6; no new firmware images.",
   "build_guide": "README.md",
   "flash_guide": "README.md",
   "alcatel_update_guide": "README.md",
@@ -387,8 +387,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "83b62f7c4cf6aebe8ee1e690667b1fb4108b2e1dced2968fc52b533dd1ce77df",
-      "size_bytes": 14534,
+      "sha256": "cf188c912da5d7f75d1d7b094440efcd41a37249a5119f2c9d95c63c82e12e84",
+      "size_bytes": 15693,
       "mode": "0o644"
     },
     {
@@ -473,6 +473,12 @@
       "path": "VALIDATION_R22_3_6.json",
       "sha256": "a27955155c88cc460f5cbdb067e773f038c1ba7536224060ea77bd1ae237cfe2",
       "size_bytes": 1822,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_7.json",
+      "sha256": "fa7997a90873a3ac271544854ec84a5b4da7842e8caefcd20bb02fc363d589f1",
+      "size_bytes": 1887,
       "mode": "0o644"
     },
     {
@@ -777,8 +783,8 @@
     },
     {
       "path": "apps/openxcloud/crates/xcloud-app/src/app.rs",
-      "sha256": "ef5dfb2148a66ba23698ffbb334823a390d8ad1e7dd023d237084b7d54dde56f",
-      "size_bytes": 66237,
+      "sha256": "2a7873c697836f2707d4c1cbd3b53c226cb048a446c7d7b250f9071642307698",
+      "size_bytes": 66240,
       "mode": "0o644"
     },
     {
@@ -1713,14 +1719,14 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/console.rs",
-      "sha256": "8d1fe6511088fd546e97feb8094a5d6af9aa3829d9858412f9054bdff4eae9c5",
-      "size_bytes": 10657,
+      "sha256": "b6840ea961d10eae63473e1b220aaf71fcb9040e6e558d29d8bfb0853bdc6e61",
+      "size_bytes": 13519,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/fbdev.rs",
-      "sha256": "1deabb0749bd63846599105d7598b9f6a86fb24468d250cb9617b177e9386224",
-      "size_bytes": 27817,
+      "sha256": "56b64e5fdfc4c6ee402f60d5b0108dadc97ae9fdebf0ba47d51276a42674ffc8",
+      "size_bytes": 28066,
       "mode": "0o644"
     },
     {
@@ -4545,8 +4551,8 @@
     },
     {
       "path": "device/common/image_manifest.py",
-      "sha256": "b6c42658d0124cde4c9eb4df6b3d46fbcb688fac8cdbfb24e023b3c7a777ec81",
-      "size_bytes": 6553,
+      "sha256": "894e12f3f30d32f677e92734b122bc657094c340a297246f08188ea7cfedf1b3",
+      "size_bytes": 7477,
       "mode": "0o644"
     },
     {
@@ -4641,8 +4647,8 @@
     },
     {
       "path": "device/common/test_image_manifest.py",
-      "sha256": "c3cd105f9f6037fe70a8272561e208a3d291c7b73bb0169032d81c2bb45d6eba",
-      "size_bytes": 3387,
+      "sha256": "f3286af52ecd6656e3f431940579e4cdb9fae4d15df06237c7677e07061a8cb5",
+      "size_bytes": 4496,
       "mode": "0o644"
     },
     {
@@ -5721,14 +5727,14 @@
     },
     {
       "path": "device/joinet-j13/collect-hardware.sh",
-      "sha256": "5cc10c30108d0fcdb4cf2e2e9e3152b3b16c73e65f3db004b866e66346ee1527",
-      "size_bytes": 2905,
+      "sha256": "64701f22b9b4fbc9657c6757730265efe877a6df3b05a7b1353ee45cc2f62c6d",
+      "size_bytes": 3157,
       "mode": "0o755"
     },
     {
       "path": "device/joinet-j13/device.json",
-      "sha256": "42de2a81dd98615b4ac228c68585d562bd7e04a93e293d52116f232514b0fb23",
-      "size_bytes": 2812,
+      "sha256": "298f289a1e0157d5aa23a1f5ef95f48542188cccc0a8c10d7313149df9cee286",
+      "size_bytes": 4110,
       "mode": "0o644"
     },
     {
@@ -8249,7 +8255,7 @@
   "r21_hardware_tested": false,
   "j36_sources_changed_from_r20": true,
   "qdl_transport_changed_from_r20": false,
-  "current_validation": "VALIDATION_R22_3_6.json",
+  "current_validation": "VALIDATION_R22_3_7.json",
   "historical_r21_validation": {
     "normal_revision": "r21",
     "record": "VALIDATION_R21.json",
@@ -8275,7 +8281,7 @@
     "WCNSS stability, modem registration and calling, sound card, actual charge capacity",
     "J13 exact SoC die, partition offsets, GPU, HDMI hotplug, onboard camera, kernel port and OEM ADFU round-trip"
   ],
-  "release_state": "source-checkpoint-before-arm-build",
+  "release_state": "source-only, pre-build checkpoint",
   "maintained_guide": "README.md",
   "r22_3_1_full_kernel_build_complete_at_delivery": false,
   "r22_3_1_hardware_tested": false,
