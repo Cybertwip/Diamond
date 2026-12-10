@@ -2,7 +2,7 @@
 // Rasterize vector facets at the actual output dimensions. The CPU fallback
 // caches its static background and uses four coverage samples only at edges.
 use super::super::Screen;
-use mixos_j36::boot_splash::{self,Viewport,Facet,Style,VECTOR_SUBPIXEL};
+use mixos_j36::boot_splash::{self,Viewport,Facet,Style};
 
 pub struct Scene {viewport:Viewport,base:Vec<u8>,width:usize,height:usize,first:bool}
 impl Scene {
@@ -31,7 +31,7 @@ impl Scene {
                 screen.pixels[start..end].copy_from_slice(&self.base[start..end]);
             }
         }
-        for facet in boot_splash::facets(8,phase,Style::BOOT) {
+        for facet in boot_splash::facets(8,phase,Style { zoom: 85, tint: [248, 255, 255] }) {
             draw_facet(screen,self.viewport,facet);
         }
         self.first=false;
