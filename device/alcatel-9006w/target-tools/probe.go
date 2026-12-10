@@ -202,7 +202,7 @@ func (p *statusPrinter) class(title, directory, prefix string, attributes ...str
 
 func printStatus(output io.Writer, files fs.FS) error {
 	p := statusPrinter{out: output, files: files}
-	p.printf("Diamond Alcatel 9006W target status v6 (r22.3.10; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
+	p.printf("Diamond Alcatel 9006W target status v6 (r22.3.14; %s/%s)\n", runtime.GOOS, runtime.GOARCH)
 	p.printf("Read-only procfs/sysfs snapshot; device nodes are not opened.\n")
 	p.section("Kernel and device tree", "proc/version", kernelReleasePath, "proc/uptime", "proc/cmdline", "proc/meminfo",
 		"sys/firmware/devicetree/base/model", "sys/firmware/devicetree/base/compatible",
@@ -247,7 +247,7 @@ func printStatus(output io.Writer, files fs.FS) error {
 	p.printf("  Only one bound sensor with its captured mount matrix can drive landscape auto-rotation.\n")
 	p.class("Backlight interfaces", "sys/class/backlight", "", "type", "brightness", "actual_brightness", "max_brightness", "bl_power")
 	p.class("LCD LED backlight", "sys/class/leds", "lcd-backlight", "brightness", "max_brightness")
-	p.class("Power supplies", "sys/class/power_supply", "", "type", "status", "health", "present", "online", "capacity", "voltage_now", "temp",
+	p.class("Power supplies", "sys/class/power_supply", "", "type", "status", "health", "present", "online", "capacity", "voltage_now", "voltage_ocv", "current_now", "charge_now", "charge_full", "charge_full_design", "energy_now", "energy_full", "charge_type", "temp",
 		"device/battery_id_microvolts", "device/battery_id_ohms", "device/battery_therm_millivolts",
 		"device/charging_policy", "device/charger_registers", "device/boot_reasons", "device/ps_hold_control")
 	p.section("Power-off preparation", poweroffReadyPath)

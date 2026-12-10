@@ -564,9 +564,8 @@ pub struct Status { signal: Option<i32>, connected: bool, battery: String, pub c
 impl Status {
     pub fn read() -> Self {
         let read = |path: &str| fs::read_to_string(path).unwrap_or_default().trim().to_owned();
-        let capacity = read("/sys/class/power_supply/battery/capacity");
+        let capacity = mixos_j36::battery_gauge::reported_capacity(std::path::Path::new("/sys/class/power_supply/battery"));
         let charging = read("/sys/class/power_supply/battery/status") == "Charging";
-        let capacity = capacity.parse::<u8>().ok().filter(|v| *v <= 100);
         let battery = capacity.map(|v| format!("{}{}%",if charging {"+"} else {""},v)).unwrap_or_else(|| "BAT ?".into());
         Self { battery, capacity, ..Self::default() }
     }

@@ -199,20 +199,25 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
     let present=match bounded_text(path.join("present"),16).ok().as_deref(){Some("0")=>Some(false),Some("1")=>Some(true),_=>None};
     if present==Some(false) {return Ok(Battery{description:"No battery".into(),capacity:None,voltage:None,present,charging:false,estimated:false});}
     let status=bounded_text(path.join("status"),64).unwrap_or_else(|_|"Status unknown".into());
-    let capacity=bounded_text(path.join("capacity"),16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=100);
+    let capacity=mixos_j36::battery_gauge::reported_capacity(&path).map(u32::from);
     let voltage=bounded_text(path.join("voltage_now"),32).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|(1_000_000..=6_000_000).contains(value));
     let charging=status=="Charging";
     let measured=capacity;
     let estimate=if measured.is_none() && present==Some(true) && path.file_name().and_then(|v|v.to_str())==Some("pm8916-battery") {
         let temp=bounded_text(path.join("temp"),16).ok().and_then(|v|v.parse::<i32>().ok());
         let id=bounded_text(path.join("device/battery_id_ohms"),16).ok().and_then(|v|v.parse::<u32>().ok());
-        voltage.zip(temp).zip(id).and_then(|((uv,t),id)|battery_estimate::estimate(uv,t,id))
+        // A loaded charging voltage is not stored charge. Use only an
+        // explicitly exported OCV while charging; do not advance a made-up gauge.
+        let ocv=bounded_text(path.join("voltage_ocv"),32).ok().and_then(|v|v.parse::<u32>().ok())
+            .filter(|v|(3_000_000..=4_300_000).contains(v));
+        let sample=if charging {ocv}else{ocv.or(voltage)};
+        sample.zip(temp).zip(id).and_then(|((uv,t),id)|battery_estimate::estimate(uv,t,id))
     }else{None};
     let estimated=estimate.is_some();
     let capacity=measured.or(estimate);
     let mut result=status;
     if let Some(value)=capacity {if estimated{result.push_str(&format!(" ~{value}% (voltage estimate)"));}else{result.push_str(&format!(" {value}%"));}}
-    else {result.push_str(" --%");}
+    else {result.push_str(" --%");if charging&&present==Some(true){result.push_str(" (charge gauge unavailable)");}}
     if let Some(value)=voltage {result.push_str(&format!(" {:.2}V",value as f32/1_000_000.));}
     Ok(Battery{description:result,capacity,voltage,present,charging,estimated})
 }
@@ -1117,12 +1122,18 @@ fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&b
     }
     let _display_guard=display_lock.acquire()?;
     if let Some(gpu)=&mut screen.gpu {
-        if let Err(error)=gpu.present_completed() {
-            eprintln!("Diamond: Adreno page flip failed: {error}; redrawing the next full frame on CPU");
-            screen.gpu_failed=true;screen.retire_gpu();
-            frame_clock.hardware_pacing(false);frame_clock.invalidate();
-            return Ok(());
+        match gpu.submit_alcatel() {
+            Ok(true)=>frame_clock.submitted(now),
+            Ok(false)=>frame_clock.invalidate(),
+            Err(error)=>{
+                eprintln!("Diamond: Adreno submit failed: {error}");
+                screen.gpu_failed=true;screen.retire_gpu();
+                frame_clock.hardware_pacing(false);frame_clock.invalidate();
+            },
         }
+        // The first frame is always prepared on fb0. Subsequent GPU
+        // completions are counted only when the worker acknowledges vblank.
+        return Ok(());
     }else{framebuffer.present(&screen.pixels)?;}
     frame_clock.presented(now);
     if !*ready {
@@ -1222,11 +1233,12 @@ fn run_live(options: Options) -> io::Result<()> {
     let (work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
-    let gpu_enabled=std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref()==Some("1");
-    eprintln!("Diamond: renderer policy {}",if gpu_enabled{"experimental Adreno"}else{"native framebuffer recovery"});
-    let _=fs::write("/run/diagnostics/dashboard-renderer-policy",if gpu_enabled{"adreno-opt-in\n"}else{"framebuffer-recovery\n"});
+    let gpu_enabled=!matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
+    eprintln!("Diamond: renderer policy {}",if gpu_enabled{"Adreno preferred"}else{"native framebuffer recovery"});
+    let _=fs::write("/run/diagnostics/dashboard-renderer-policy",if gpu_enabled{"adreno-preferred\n"}else{"framebuffer-recovery\n"});
     let mut gpu_retry=started;
     let mut gpu_attempted=false;
+    let mut gpu_start_failures=0u8;
     let mut heartbeat=started;
     let mut ownership_block_reported=false;let mut input_enabled=false;
     loop {
@@ -1234,6 +1246,18 @@ fn run_live(options: Options) -> io::Result<()> {
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
             let _=fs::write("/run/diagnostics/dashboard-heartbeat",format!("uptime_ms={} frames={} page={:?} gpu={} retiring={} scanout_unconfirmed={} input_enabled={}\n",started.elapsed().as_millis(),frame_clock.completed_frames(),app.page,screen.gpu.is_some(),screen.retiring.is_some(),screen.gpu_scanout_unconfirmed,input_enabled));
+        }
+        // Completion must be polled even on a static page, and must not
+        // discard changes that arrived while the preceding frame was queued.
+        let completion=screen.gpu.as_mut().map(|gpu|gpu.poll_alcatel());
+        match completion {
+            Some(Ok(true))=>frame_clock.completed(),
+            Some(Err(error))=>{
+                eprintln!("Diamond: Adreno completion failed: {error}");
+                screen.gpu_failed=true;screen.retire_gpu();
+                frame_clock.hardware_pacing(false);frame_clock.invalidate();
+            },
+            _=>{},
         }
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
@@ -1261,16 +1285,18 @@ fn run_live(options: Options) -> io::Result<()> {
                 Ok(Ok(gpu))=>{
                     if *rotation==app.rotation&&*rotation==framebuffer.rotation&&app.session.is_none()
                         &&splash_released&&!screen.gpu_scanout_unconfirmed {
-                        screen.gpu=Some(gpu);frame_clock.hardware_pacing(true);frame_clock.invalidate();
+                        screen.gpu=Some(gpu);gpu_start_failures=0;frame_clock.hardware_pacing(true);frame_clock.invalidate();
                         eprintln!("Diamond dashboard: native Adreno EGL/GBM/KMS renderer active");
                     }else{screen.retiring=gpu.retire();}
                     gpu_pending=None;
                 },
                 Ok(Err(error))=>{
                     eprintln!("Diamond dashboard: GPU not ready ({error}); CPU remains available");
-                    gpu_pending=None;gpu_retry=polled+Duration::from_secs(5);
+                    gpu_pending=None;gpu_start_failures=gpu_start_failures.saturating_add(1);
+                    gpu_attempted=gpu_start_failures>=3;gpu_retry=polled+Duration::from_secs(5*u64::from(gpu_start_failures));
                 },
-                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;gpu_retry=polled+Duration::from_secs(5);},
+                Err(mpsc::TryRecvError::Disconnected)=>{gpu_pending=None;gpu_start_failures=gpu_start_failures.saturating_add(1);
+                    gpu_attempted=gpu_start_failures>=3;gpu_retry=polled+Duration::from_secs(5*u64::from(gpu_start_failures));},
                 Err(mpsc::TryRecvError::Empty)=>{},
             }
         }
@@ -1418,14 +1444,18 @@ fn run_live(options: Options) -> io::Result<()> {
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
         let animated=framebuffer.turning()||app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
-        if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation {
+        if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation
+            &&!screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now)?;
         }
         // Input and application lifecycle checks continue while a static page
         // sleeps. A redraw never makes us wait an additional whole frame.
-        if let Some(wait)=POLL_INTERVAL.checked_sub(polled.elapsed()){thread::sleep(wait);}
+        // Poll GPU completion promptly rather than quantizing every 60 Hz flip
+        // to the 8 ms input polling period. Static/CPU pages keep the old cadence.
+        let interval=if screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight){Duration::from_millis(2)}else{POLL_INTERVAL};
+        if let Some(wait)=interval.checked_sub(polled.elapsed()){thread::sleep(wait);}
     }
 }
 
@@ -1624,6 +1654,17 @@ mod tests {
         assert_eq!(battery_read(&fixture.0).unwrap().meter(),"BAT");
         fixture.write("pm8916-battery/present",b"0\n");fixture.write("pm8916-battery/capacity",b"63\n");
         assert_eq!(battery_read(&fixture.0).unwrap().meter(),"NO BAT");
+    }
+    #[test]
+    fn charging_voltage_alone_does_not_claim_a_percentage() {
+        let f=SysfsFixture::new();
+        f.write("pm8916-battery/type",b"Battery\n");f.write("pm8916-battery/present",b"1\n");
+        f.write("pm8916-battery/status",b"Charging\n");f.write("pm8916-battery/voltage_now",b"3710000\n");
+        f.write("pm8916-battery/temp",b"250\n");f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
+        assert_eq!(battery_read(&f.0).unwrap().meter(),"+BAT");
+        f.write("pm8916-battery/charge_now",b"648000\n");f.write("pm8916-battery/charge_full",b"3240000\n");
+        assert_eq!(battery_read(&f.0).unwrap().meter(),"+20%");
+        f.write("pm8916-battery/capacity",b"42\n");assert_eq!(battery_read(&f.0).unwrap().meter(),"+42%");
     }
     #[test]
     fn all_shared_pages_keep_touch_targets_inside_both_landscapes_and_skins() {

@@ -53,7 +53,7 @@ mixos_modules=
 mixos_usb_console=on
 mixos_ui=on
 mixos_rotation=
-mixos_gpu=0
+mixos_gpu=1
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         mixos.root=*) mixos_root=${arg#mixos.root=} ;;
@@ -62,6 +62,7 @@ for arg in $(cat /proc/cmdline); do
         mixos.ui=*) mixos_ui=${arg#mixos.ui=} ;;
         mixos.rotation=*) mixos_rotation=${arg#mixos.rotation=} ;;
         mixos.gpu=on|mixos.gpu=1) mixos_gpu=1 ;;
+        mixos.gpu=off|mixos.gpu=0) mixos_gpu=0 ;;
     esac
 done
 # Start the prepared-frame spinner before app verification and storage setup.

@@ -120,7 +120,9 @@
       "driver": "act260x",
       "bus": 0,
       "address": "0x65",
-      "battery": "atc260x-battery"
+      "battery": "atc260x-battery",
+      "diagnostic_supply": "atc260x-battery",
+      "capacity_source": "stock kernel power_supply capacity (when exposed)"
     },
     "audio": {
       "platform": "actsnd",
@@ -186,5 +188,13 @@
     "kernel_release": "3.4.0+",
     "compiler": "gcc 4.6.1 (Sourcery CodeBench Lite 2011.09-70)",
     "kernel_build": "#14 SMP PREEMPT Wed Mar 22 15:02:42 CST 2017"
+  },
+  "firmware_research": {
+    "candidate": "atm7051h_demo_q88_hd_8703bs_cob_demo_160621_large",
+    "candidate_wifi": "RTL8703BS",
+    "observed_device_wifi": "RTL8723CS",
+    "downloaded": false,
+    "installation_verified": false,
+    "status": "closest listed board family; download unavailable for offline inspection"
   }
 }

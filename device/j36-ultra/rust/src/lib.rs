@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #![deny(warnings)]
 
+pub mod battery_gauge;
 pub mod boot_splash;
 pub mod font;
 pub mod framebuffer;

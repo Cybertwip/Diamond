@@ -264,7 +264,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", *input_options(args),
          "--image", args.output, "--output", xml])
     splash_report = build_microsoft_splash(package, board_input(args))
-    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22.3.8",
+    report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22.3.14",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
               "architecture": 32, "kernel_arch": "arm",
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],

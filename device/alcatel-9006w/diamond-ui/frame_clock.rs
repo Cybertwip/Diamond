@@ -14,7 +14,9 @@ impl FrameClock {
     pub fn hardware_pacing(&mut self,enabled:bool){self.interval=if enabled{Duration::ZERO}else{FRAME_INTERVAL};self.dirty=true;}
     pub fn invalidate(&mut self){self.dirty=true;}
     pub fn due(&self,now:Instant,animated:bool)->bool {(self.dirty||animated)&&now>=self.next}
-    pub fn presented(&mut self,started:Instant){self.dirty=false;self.next=started+self.interval;self.completed=self.completed.saturating_add(1);}
+    pub fn submitted(&mut self,started:Instant){self.dirty=false;self.next=started+self.interval;}
+    pub fn completed(&mut self){self.completed=self.completed.saturating_add(1);}
+    pub fn presented(&mut self,started:Instant){self.submitted(started);self.completed();}
     pub fn completed_frames(&self)->u64{self.completed}
 }
 
@@ -31,6 +33,14 @@ mod tests {
         clock.presented(now+FRAME_INTERVAL);
         assert!(!clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL-Duration::from_nanos(1),true));
         assert!(clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL,true));
+    }
+    #[test]
+    fn async_submit_does_not_count_as_present_and_completion_preserves_new_dirty_state(){
+        let now=Instant::now();let mut clock=FrameClock::new(now);
+        clock.hardware_pacing(true);clock.submitted(now);
+        assert_eq!(clock.completed_frames(),0);assert!(!clock.due(now,false));
+        clock.invalidate();clock.completed();
+        assert_eq!(clock.completed_frames(),1);assert!(clock.due(now,false));
     }
     #[test]
     fn completed_gpu_flip_does_not_wait_an_extra_software_frame(){

@@ -233,21 +233,23 @@ impl Gpu {
         Some(RetiringGpu::new(child))
     }
     #[cfg(feature = "alcatel-9006w")]
-    fn present_completed(&mut self) -> io::Result<()> {
-        // Alcatel's display lock covers the completed page flip, so a queued
-        // spinner cannot replace a dashboard frame after readiness is set.
-        if self.in_flight {
-            self.results.recv_timeout(Duration::from_secs(2))
-                .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"GPU frame completion timed out"))??;
-            self.in_flight=false;
+    fn poll_alcatel(&mut self) -> io::Result<bool> {
+        if !self.in_flight { return Ok(false); }
+        match self.results.try_recv() {
+            Ok(result) => { self.in_flight=false; result?; Ok(true) },
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("Adreno worker stopped")),
         }
+    }
+    #[cfg(feature = "alcatel-9006w")]
+    fn submit_alcatel(&mut self) -> io::Result<bool> {
+        // Only one frame may be outstanding. The worker owns all blocking
+        // socket I/O and KMS completion; the UI never waits for an ack here.
+        if self.in_flight { return Ok(false); }
         self.frames.try_send(std::mem::take(&mut self.vertices))
-            .map_err(|_|io::Error::other("GPU worker unavailable"))?;
+            .map_err(|_|io::Error::other("Adreno worker unavailable"))?;
         self.in_flight=true;
-        self.results.recv_timeout(Duration::from_secs(2))
-            .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"GPU page flip timed out"))??;
-        self.in_flight=false;
-        Ok(())
+        Ok(true)
     }
     #[cfg(feature = "alcatel-9006w")]
     fn finish(self)->bool {

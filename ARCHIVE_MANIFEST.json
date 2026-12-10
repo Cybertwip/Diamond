@@ -2,8 +2,8 @@
   "schema": "diamond.source-archive.v1",
   "root": "Diamond",
   "prepared_date": "2026-12-09",
-  "revision": "diamond-r22.3.10-carousel-recovery-and-local-delta-source-checkpoint",
-  "delivery": "Cumulative r22.3.9 source plus dashboard recovery, J13 inventory/backup and local delta archives. No new firmware images.",
+  "revision": "diamond-r22.3.14-gauge-radio-and-renderer-source-checkpoint",
+  "delivery": "Cumulative source; capacity selection, radio readiness and nonblocking GPU retry; J13 diagnostic battery telemetry; no new firmware images.",
   "build_guide": "README.md",
   "flash_guide": "README.md",
   "alcatel_update_guide": "README.md",
@@ -387,8 +387,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "2fa2a260cc80f744b320b345d4a850701446cdc4863d99b7fc113549f899a3f2",
-      "size_bytes": 18612,
+      "sha256": "a6cbe3bbcc050da0a96feba6b97b4ad7feb15d89c3939d6632665c7eaa33ea18",
+      "size_bytes": 22974,
       "mode": "0o644"
     },
     {
@@ -449,6 +449,24 @@
       "path": "VALIDATION_R22_3_10.json",
       "sha256": "bafbdeeaac282d15020eb09c7d4f65a65f296724d1c30617515ff97ab5caf8ac",
       "size_bytes": 1223,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_11.json",
+      "sha256": "e0c087b190cdd102afe501d64c6fb622101a0bef0f881fee71ac6991f90eed26",
+      "size_bytes": 992,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_12.json",
+      "sha256": "1165e34859b27bd875cbdffec4aaea01efc82986c502c4948099138d937f39ae",
+      "size_bytes": 540,
+      "mode": "0o644"
+    },
+    {
+      "path": "VALIDATION_R22_3_14.json",
+      "sha256": "ff7ca2884fe19f1d13d76f25d0510842cee5c36ce50920ecdc173a4bcd0983fe",
+      "size_bytes": 1293,
       "mode": "0o644"
     },
     {
@@ -1521,8 +1539,8 @@
     },
     {
       "path": "device/alcatel-9006w/application_runtime.py",
-      "sha256": "ac27117dce98c3ebc05ad034d769cc15c147b1175cfce5e8e7d401c6b8bc16ed",
-      "size_bytes": 37063,
+      "sha256": "7582a2b9cf4ee00b29669781a34fc8045b346eac5b02e3917eb2d00bb3b05a18",
+      "size_bytes": 37081,
       "mode": "0o644"
     },
     {
@@ -1659,8 +1677,8 @@
     },
     {
       "path": "device/alcatel-9006w/build-diamond.py",
-      "sha256": "a1d7fb0c6e9b8759d850441f45de712dd0fbcf4770c76f4b3ed71537fe2c6c0b",
-      "size_bytes": 26633,
+      "sha256": "a418e9c1d4342baf1a03cc9036b40aebc0f35112061b33a6b7f1d528dc3f13db",
+      "size_bytes": 26634,
       "mode": "0o644"
     },
     {
@@ -1749,8 +1767,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/frame_clock.rs",
-      "sha256": "a862bb9105b82130455cdde9e5a90cdc210bca27ca9543da1c59216d5d68714c",
-      "size_bytes": 2313,
+      "sha256": "b01e4351be0df152fe091c823d0fc741ac7f057ed98edc6105ab77d26265f179",
+      "size_bytes": 2874,
       "mode": "0o644"
     },
     {
@@ -1797,8 +1815,8 @@
     },
     {
       "path": "device/alcatel-9006w/diamond-ui/ui.rs",
-      "sha256": "7a822a4be6daa5bb76729622075f230aa4bf034a8b09b7e72400f0e0668bb3e5",
-      "size_bytes": 118205,
+      "sha256": "a609d66c5cba3b808e436e01a429ae982ecdfce96f23b15218093e2c1872a91b",
+      "size_bytes": 120914,
       "mode": "0o644"
     },
     {
@@ -2583,8 +2601,8 @@
     },
     {
       "path": "device/alcatel-9006w/runtime/init",
-      "sha256": "0dd0d588278cdfc814b7ff2a7444a4039c56bfe15bbc6d5e984391d2f52b1507",
-      "size_bytes": 10385,
+      "sha256": "d5867d8d1d481ba01d3b73bdcbdc93f4e9d9ef4b05661d6f7f562f5c72ff2793",
+      "size_bytes": 10435,
       "mode": "0o755"
     },
     {
@@ -2781,8 +2799,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/probe.go",
-      "sha256": "7c75eecc640476e1d4094f67b58e8253c9ae51fd17a9c90a6d91c3941392d380",
-      "size_bytes": 10046,
+      "sha256": "eae92197ce0a318be5ca1aafc3cfc84e11ff87e87a33a6d540cfdb6bc05844c5",
+      "size_bytes": 10171,
       "mode": "0o644"
     },
     {
@@ -2805,8 +2823,8 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/runtime_status.go",
-      "sha256": "95005caf38cb938ab378555e48282e38ceea1a41a369dfddc190fa687452119d",
-      "size_bytes": 1941,
+      "sha256": "3bbe9c3a522c463286090cfb7ef9e0a0afff6f01fa045398467db4847dddff6c",
+      "size_bytes": 2096,
       "mode": "0o644"
     },
     {
@@ -2817,20 +2835,38 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_linux.go",
-      "sha256": "9af636b8b233e0f26435e5a99f6bc2abddce62acc0b174a9cfe85eac748dc6a8",
-      "size_bytes": 26908,
+      "sha256": "bb634cf0750207a3d0479dcebf65e7893097c07ed8fbe0cdb7361ad4cffcdcf7",
+      "size_bytes": 27691,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_modem_linux.go",
-      "sha256": "43d371461525df9ab595d39461107f12a5d1f73e268932623772ad9d69c0fb24",
-      "size_bytes": 3590,
+      "sha256": "49048e27cc2757eb4195e6284790995d3ef8cb1f6f1e051cf806e3c81c449762",
+      "size_bytes": 4442,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/services_modem_stability_test.go",
+      "sha256": "60b8f3f3f826f44560b37d3b60f6023fc11ff1a037e6e4e3e4032a5f1563fb0e",
+      "size_bytes": 796,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_other.go",
       "sha256": "befdf5a44f87a1c213244ba625ee28cad28de9cc7387509e5afc0728280f412c",
       "size_bytes": 301,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/services_regdb_linux.go",
+      "sha256": "5ad5e4782abba5cf82a29bb6210c89394570210ac1021ddb3578f6196cd3d124",
+      "size_bytes": 3211,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/services_regdb_test.go",
+      "sha256": "f12248999c6f21d39d988be15c1093f8b6866f87132773a988b58394b4c8c120",
+      "size_bytes": 1711,
       "mode": "0o644"
     },
     {
@@ -2841,14 +2877,14 @@
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_wifi_linux.go",
-      "sha256": "edc8934bd0473588e42224dd337b5ba3cff46921bfcd3f8a3a31f6fb1993fe1b",
-      "size_bytes": 6112,
+      "sha256": "175016849ccb7ce7e16c778b6f1e30bb55328624170b41c94592a75b140e7471",
+      "size_bytes": 6695,
       "mode": "0o644"
     },
     {
       "path": "device/alcatel-9006w/target-tools/services_wifi_test.go",
-      "sha256": "45c615def2eb501435a8e011794dbf30d66a4e7fb96b9163bcbf8eb5b06a996d",
-      "size_bytes": 5485,
+      "sha256": "3b0298fab7609840a6d197f3d7b1b3f346d2a12c7f12e9e5525b7d0475952a7b",
+      "size_bytes": 6121,
       "mode": "0o644"
     },
     {
@@ -2873,6 +2909,12 @@
       "path": "device/alcatel-9006w/target-tools/shutdown_test.go",
       "sha256": "d9910ffdc56c533f2796222fb6b7afc638a2d7c510bccdfb97d6f3d5b96c562c",
       "size_bytes": 2369,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/alcatel-9006w/target-tools/wifi_link_preflight_test.go",
+      "sha256": "d9cf4a6e3b662e2220bffc28e1c17a2e301f8e42107d21dff591fe563f61a8bb",
+      "size_bytes": 596,
       "mode": "0o644"
     },
     {
@@ -5264,9 +5306,15 @@
       "mode": "0o644"
     },
     {
+      "path": "device/j36-ultra/rust/src/battery_gauge.rs",
+      "sha256": "a615dcd0c190ccbb6d46bcc099be82ab66654e507c289bd301e56dac8df61f37",
+      "size_bytes": 1653,
+      "mode": "0o644"
+    },
+    {
       "path": "device/j36-ultra/rust/src/bin/dashboard.rs",
-      "sha256": "1e40a83bae6f3f10b08a97d4b2116701e36624a0984291630627991aad498b11",
-      "size_bytes": 223947,
+      "sha256": "9c8bd43fe246787a159e483668abc949c955dd51b31b07520a694d4cb613e9f1",
+      "size_bytes": 224002,
       "mode": "0o644"
     },
     {
@@ -5361,8 +5409,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/lib.rs",
-      "sha256": "a72d8b5473a0a148c8cea1c4a121a324088f5fe6ae6d128f7f803f808406f5da",
-      "size_bytes": 365,
+      "sha256": "23a93e445d30024c1f40c13122c4e63bc41b0f50717151d8075694f1f43f7d1e",
+      "size_bytes": 388,
       "mode": "0o644"
     },
     {
@@ -5469,8 +5517,8 @@
     },
     {
       "path": "device/j36-ultra/rust/src/wifi.rs",
-      "sha256": "906df8b62a44db2691be06ca53a4285b6a65e1919a6b75eed05a5cca742d1c85",
-      "size_bytes": 30646,
+      "sha256": "6a769e799dbf573df20f88709ea4878f6eb37da224c3f305cf07b6a6e405b094",
+      "size_bytes": 30624,
       "mode": "0o644"
     },
     {
@@ -5756,6 +5804,18 @@
       "mode": "0o644"
     },
     {
+      "path": "device/joinet-j13/adfu-package.py",
+      "sha256": "d2004de9640e1ebb3a659c3d9088cf3cf175e433e37b18b13f83e0249a4c61a7",
+      "size_bytes": 5638,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/joinet-j13/adfu-probe.py",
+      "sha256": "9dd360cf9d7d5b78e389a39092e38ae9431ce28ac913812cb742b0b410aaba5c",
+      "size_bytes": 5286,
+      "mode": "0o755"
+    },
+    {
       "path": "device/joinet-j13/collect-hardware.sh",
       "sha256": "64701f22b9b4fbc9657c6757730265efe877a6df3b05a7b1353ee45cc2f62c6d",
       "size_bytes": 3157,
@@ -5763,14 +5823,26 @@
     },
     {
       "path": "device/joinet-j13/deploy-diagnostic.py",
-      "sha256": "cd82ec4d7f7a6541fec2ff298f960c04fbd9a814cbcbd5ca4fbfa424859317eb",
-      "size_bytes": 14489,
+      "sha256": "c18a68b35d623696a35783d2fcfad4ab516e38dca4fda425919cd304f1fc8ad1",
+      "size_bytes": 16572,
       "mode": "0o755"
     },
     {
       "path": "device/joinet-j13/device.json",
-      "sha256": "d404120c136f526d1d514653c09da3bf052d00aad903fb4d338975b560788e3c",
-      "size_bytes": 4498,
+      "sha256": "86ec772ed858990fa0130b2ac3d4692c96c4030cbc5e37bc0d9bcab1f28a54cb",
+      "size_bytes": 5789,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/joinet-j13/target-tools/battery.go",
+      "sha256": "8fad4762f7b95956b9f18ea7f15c6b100c87a14ae57a44adef287cffe4da14c9",
+      "size_bytes": 1463,
+      "mode": "0o644"
+    },
+    {
+      "path": "device/joinet-j13/target-tools/battery_test.go",
+      "sha256": "10fd7b14b4de8ff8547bcbed2cf156bb712fd84877fde8dbd07fa6b535437cd0",
+      "size_bytes": 959,
       "mode": "0o644"
     },
     {
@@ -5781,20 +5853,20 @@
     },
     {
       "path": "device/joinet-j13/target-tools/main.go",
-      "sha256": "59a35a410e2bc72df3c8b6561eb30bf06f5c11e7d3144c32c28c5a830d46a012",
-      "size_bytes": 1374,
+      "sha256": "2fa659a1ba6ad79611c3400b777114ccc477d7419b03d0fd4af353d136bb2d63",
+      "size_bytes": 1630,
       "mode": "0o644"
     },
     {
       "path": "device/joinet-j13/target-tools/main_test.go",
-      "sha256": "81ee98416d6f8ae7008299f3fc447e37e9a3129c4db0a7d5c189caf06905f4f6",
-      "size_bytes": 433,
+      "sha256": "a9c1b6668a14358492acd7fce32eb4e20bd6522f8fdf3f831a907a65bcb07904",
+      "size_bytes": 627,
       "mode": "0o644"
     },
     {
       "path": "flash",
-      "sha256": "a64a8417e022f5af032826d38cca8a84509b06dbd3038f3241576304d1be595c",
-      "size_bytes": 889,
+      "sha256": "dbd0d09cf293c7842183fa4dfb29dd5b57b6e7ff5019defd9ffc44bd421f86dc",
+      "size_bytes": 1294,
       "mode": "0o755"
     },
     {
@@ -5807,12 +5879,6 @@
       "path": "software/palemoon/browser/blocklist.xml",
       "sha256": "845e927402246e9083e841e5c2211f7029af5959d38e63e5d98399876f999b6e",
       "size_bytes": 147723,
-      "mode": "0o644"
-    },
-    {
-      "path": "software/palemoon/browser/chrome.manifest",
-      "sha256": "29058fa9a14b0d4b2b9a90da000fb5fcca5a20ee38e18b9af7eece7f79a45432",
-      "size_bytes": 40,
       "mode": "0o644"
     },
     {
@@ -5831,6 +5897,12 @@
       "path": "software/palemoon/browser/chrome/icons/default/default48.png",
       "sha256": "efb2ccaa3af145fb1c2489bb633859e94b5bd87b11135d5dce1736978d4e45df",
       "size_bytes": 4425,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/browser/chrome.manifest",
+      "sha256": "29058fa9a14b0d4b2b9a90da000fb5fcca5a20ee38e18b9af7eece7f79a45432",
+      "size_bytes": 40,
       "mode": "0o644"
     },
     {
@@ -5960,12 +6032,6 @@
       "mode": "0o644"
     },
     {
-      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome.manifest",
-      "sha256": "935e6978ed1a0ec708c737a2c9836ad0984e3e53a09d2d16f0c3a4c354d9aa5d",
-      "size_bytes": 2439,
-      "mode": "0o644"
-    },
-    {
       "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/content/overlay.css",
       "sha256": "3978ab31fe897815e1b7d945b1e3cdf2256c132044dfc7d9eba91e129ebb5278",
       "size_bytes": 652,
@@ -6050,36 +6116,6 @@
       "mode": "0o644"
     },
     {
-      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/meta.properties",
-      "sha256": "d970a1630dcd068c4d2d3113d6fdddeb2aa60fde110a4600ac71e199ee915c53",
-      "size_bytes": 153,
-      "mode": "0o644"
-    },
-    {
-      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/overlay.dtd",
-      "sha256": "0439141a03967b53a2f4b885993fa22f957a69c1685ae95838d3da57cc6404cd",
-      "size_bytes": 431,
-      "mode": "0o644"
-    },
-    {
-      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/overlay.properties",
-      "sha256": "4f23535d1f0056bc1e70d02d23766eb623ae58897906e094276cfd98b6185b99",
-      "size_bytes": 253,
-      "mode": "0o644"
-    },
-    {
-      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/prefs.dtd",
-      "sha256": "d6e61ba8495654bba364d893a79025fef5418a9e85eaef089c65c8a832b43a37",
-      "size_bytes": 6970,
-      "mode": "0o644"
-    },
-    {
-      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/prefs.properties",
-      "sha256": "556ed4f0d4fcc1590ad2f8dfa6ca78abd3ab900acefb3e74b12d089d293b55ac",
-      "size_bytes": 249,
-      "mode": "0o644"
-    },
-    {
       "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de/meta.properties",
       "sha256": "c5aff654ede2d630a154fd6905647512427b00493bc7bc16d465495ca3561ca9",
       "size_bytes": 149,
@@ -6107,6 +6143,36 @@
       "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de/prefs.properties",
       "sha256": "e36cf8beb535df04f91a5765ddd6ee259f67189bd3e6850af0978c7a2a305ed1",
       "size_bytes": 231,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/meta.properties",
+      "sha256": "d970a1630dcd068c4d2d3113d6fdddeb2aa60fde110a4600ac71e199ee915c53",
+      "size_bytes": 153,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/overlay.dtd",
+      "sha256": "0439141a03967b53a2f4b885993fa22f957a69c1685ae95838d3da57cc6404cd",
+      "size_bytes": 431,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/overlay.properties",
+      "sha256": "4f23535d1f0056bc1e70d02d23766eb623ae58897906e094276cfd98b6185b99",
+      "size_bytes": 253,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/prefs.dtd",
+      "sha256": "d6e61ba8495654bba364d893a79025fef5418a9e85eaef089c65c8a832b43a37",
+      "size_bytes": 6970,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome/locale/de-ade/prefs.properties",
+      "sha256": "556ed4f0d4fcc1590ad2f8dfa6ca78abd3ab900acefb3e74b12d089d293b55ac",
+      "size_bytes": 249,
       "mode": "0o644"
     },
     {
@@ -6860,6 +6926,12 @@
       "mode": "0o644"
     },
     {
+      "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/chrome.manifest",
+      "sha256": "935e6978ed1a0ec708c737a2c9836ad0984e3e53a09d2d16f0c3a4c354d9aa5d",
+      "size_bytes": 2439,
+      "mode": "0o644"
+    },
+    {
       "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/components/status4evar.js",
       "sha256": "d7b65134ad354e06edaa9c6085ff95509b733d73a27e419b018c49433596fb96",
       "size_bytes": 16726,
@@ -6911,12 +6983,6 @@
       "path": "software/palemoon/distribution/bundles/statusbar@palemoon.org/modules/Toolbars.jsm",
       "sha256": "1795d48f1925cce4ad58f3c1cae6aabc79aeee119dd833a33a57fac7b184e55f",
       "size_bytes": 2181,
-      "mode": "0o644"
-    },
-    {
-      "path": "software/palemoon/distribution/bundles/{3ff46564-d77c-491c-bfc5-fc555c87dbc4}/chrome.manifest",
-      "sha256": "ea4dd15c7f90284d63745d88d8753d6fdd14dc25a26a9034fc95f91c15ea15b1",
-      "size_bytes": 192,
       "mode": "0o644"
     },
     {
@@ -6983,6 +7049,12 @@
       "path": "software/palemoon/distribution/bundles/{3ff46564-d77c-491c-bfc5-fc555c87dbc4}/chrome/locale/ja/options.ent",
       "sha256": "4f3ca44faf252fe086fb9f7b0a8c3966819dbfcb453886c66cf0b25463845ac4",
       "size_bytes": 1940,
+      "mode": "0o644"
+    },
+    {
+      "path": "software/palemoon/distribution/bundles/{3ff46564-d77c-491c-bfc5-fc555c87dbc4}/chrome.manifest",
+      "sha256": "ea4dd15c7f90284d63745d88d8753d6fdd14dc25a26a9034fc95f91c15ea15b1",
+      "size_bytes": 192,
       "mode": "0o644"
     },
     {
@@ -7190,9 +7262,21 @@
       "mode": "0o644"
     },
     {
+      "path": "tests/test_j13_adfu_package.py",
+      "sha256": "0844293061fe11c3cf36ff56ab2d89a3a167e3e7a4f2b5a262bdc36e4831f25d",
+      "size_bytes": 4939,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_j13_adfu_probe.py",
+      "sha256": "8ddbd715ff75e13edf0e93c307cc9be8275432dbc090ec78749d52f016357a52",
+      "size_bytes": 4310,
+      "mode": "0o644"
+    },
+    {
       "path": "tests/test_j13_diagnostic_deployment.py",
-      "sha256": "2c7bcd0bffea09cbcdddc27e60511a34800ba70a30869a7fd9f84e472b7fe43c",
-      "size_bytes": 5067,
+      "sha256": "2c28cea0e44512aa6f019dd10631f1aef1fb3f933799452c804406a2740932f2",
+      "size_bytes": 6296,
       "mode": "0o644"
     },
     {
@@ -7257,8 +7341,8 @@
     },
     {
       "path": "tools/cmd/mvii-flash/board_cli.go",
-      "sha256": "6957d78082d38b67b54b2f51f6a3af4cb8fc3ff41a9339a5ddd3f73c739f5929",
-      "size_bytes": 33203,
+      "sha256": "607f2882259d731d1f897378cf2e1b7b4f8f824f73c4c667ffe63453fcdbfa8c",
+      "size_bytes": 34267,
       "mode": "0o644"
     },
     {
@@ -7622,6 +7706,18 @@
       "mode": "0o644"
     },
     {
+      "path": "tools/internal/imageplan/plan.go",
+      "sha256": "90fe27d0c812541d5dbd7397ee29389af8cef06b73164e9b0c7271f613541b6a",
+      "size_bytes": 2723,
+      "mode": "0o644"
+    },
+    {
+      "path": "tools/internal/imageplan/plan_test.go",
+      "sha256": "570f0118a61c395af1d062614ea2ee2422306a0d673eae3d98e2f794a88cb948",
+      "size_bytes": 1654,
+      "mode": "0o644"
+    },
+    {
       "path": "tools/internal/mviinet/manifest.go",
       "sha256": "cd6464fffdf3a609cb8c887f6030213904ead2daee9693186d59e8a9c6aa3e8d",
       "size_bytes": 2812,
@@ -7764,6 +7860,120 @@
       "sha256": "bcd3e1f31672f4b8139cc7bd2690f46e655d14a8eb317e5b1fdfd2982e2059c6",
       "size_bytes": 2945,
       "mode": "0o755"
+    },
+    {
+      "path": "validation/r22-3/arm-dashboards.json",
+      "sha256": "30d4b0eb3a2ea4f50ade2a0d548b3780e926dc807b72f1e614829d6cbe877e27",
+      "size_bytes": 23088,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/arm-preview.json",
+      "sha256": "8e49b50286db15643a6a6db8f5c828c5aa675ba0ee031f40d40954e6f9e67e09",
+      "size_bytes": 1403,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/board-python.json",
+      "sha256": "d3fb0bc7d5e66977fd2b7103b1a7727f5bcd117dcfa793aae7bf1c9123a84f00",
+      "size_bytes": 19263,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/feed-build.json",
+      "sha256": "d98f5203eff61b2216a319ac9856bacc6e802f1f866a2279dbea4025d1ef06f1",
+      "size_bytes": 8799,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/gpu-worker.json",
+      "sha256": "786587fe7bd0b02411620549000e5b9a72cd5f5624de396f7944d6760c31e5c5",
+      "size_bytes": 2803,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/gpu_dt_4.log",
+      "sha256": "35a2765abae2101a3913f6f61a748c84b23f0371a774ea7894ff70f7a9f9f73c",
+      "size_bytes": 708,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/gpu_firmware_arm_5.log",
+      "sha256": "9e8bc57232c7bda8f745ee694cb61953b7b8d45b901728f30dd3650ab5c93210",
+      "size_bytes": 1243,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/j36-lk-init.json",
+      "sha256": "a16a76111be8de54a6e9fbdd86780de347a1ba2232df9f8d3a8c846a5f663c09",
+      "size_bytes": 1575,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/j36_lk_products.log",
+      "sha256": "a16a76111be8de54a6e9fbdd86780de347a1ba2232df9f8d3a8c846a5f663c09",
+      "size_bytes": 1575,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/j36_pid1.log",
+      "sha256": "47e584b254aadea3baac8882be192e5cd2d966e24f236c3625757c64f1300127",
+      "size_bytes": 169,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/kernel-config.json",
+      "sha256": "a217407e8426d7d67ff5fa907016ffd49b42e37d210cfa3f33b2ce09f0d6b94f",
+      "size_bytes": 24177,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/kernel-dt.json",
+      "sha256": "27095ecc373a581ebe78a5a2a60e49a77aa87d9ea8f9920c9d295010cfcf26da",
+      "size_bytes": 17798,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/kernel.json",
+      "sha256": "12371d5639957e00afea22fd1adb618103cc5ed36c50c8a17beb190803db1f01",
+      "size_bytes": 31833,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/kernel_integration_56.log",
+      "sha256": "eab2564b71ffcdfb3523a23b0943e147d7e3053fd882702907bc4749af44964f",
+      "size_bytes": 7617,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/panel-takeover.json",
+      "sha256": "141024aef1d5e0f261675f43e7ece68e135a7393da95691778f961f5284390b3",
+      "size_bytes": 4235,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/reboot-only.json",
+      "sha256": "5b3f2e5a4f054a22ec10b8009033a1dbb3ba2160cedd2bdc4037e53aa90de27f",
+      "size_bytes": 16481,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/runtime.json",
+      "sha256": "ee146d116746fa02dcd7ddec8ce21780270f61bfcb7de95c3b7b402febbef805",
+      "size_bytes": 102401,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/service-independent-review.json",
+      "sha256": "03ffaefeec6bf3e7625ce15909493b67341f636b7da31ff5067ec82af91cd91f",
+      "size_bytes": 1654,
+      "mode": "0o644"
+    },
+    {
+      "path": "validation/r22-3/services.json",
+      "sha256": "135d2ba3afa3ebb962417f2813dd1649b723ffcaeb98c9a8703f174e17dd0868",
+      "size_bytes": 11452,
+      "mode": "0o644"
     },
     {
       "path": "validation/r22-3-1/gpu-iommu.json",
@@ -7920,127 +8130,13 @@
       "sha256": "30d9a3bd1c4ea11e974398ac7d0b3b578957173ed95fb5dbbd8dc22eddca0417",
       "size_bytes": 5465,
       "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/arm-dashboards.json",
-      "sha256": "30d4b0eb3a2ea4f50ade2a0d548b3780e926dc807b72f1e614829d6cbe877e27",
-      "size_bytes": 23088,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/arm-preview.json",
-      "sha256": "8e49b50286db15643a6a6db8f5c828c5aa675ba0ee031f40d40954e6f9e67e09",
-      "size_bytes": 1403,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/board-python.json",
-      "sha256": "d3fb0bc7d5e66977fd2b7103b1a7727f5bcd117dcfa793aae7bf1c9123a84f00",
-      "size_bytes": 19263,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/feed-build.json",
-      "sha256": "d98f5203eff61b2216a319ac9856bacc6e802f1f866a2279dbea4025d1ef06f1",
-      "size_bytes": 8799,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/gpu-worker.json",
-      "sha256": "786587fe7bd0b02411620549000e5b9a72cd5f5624de396f7944d6760c31e5c5",
-      "size_bytes": 2803,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/gpu_dt_4.log",
-      "sha256": "35a2765abae2101a3913f6f61a748c84b23f0371a774ea7894ff70f7a9f9f73c",
-      "size_bytes": 708,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/gpu_firmware_arm_5.log",
-      "sha256": "9e8bc57232c7bda8f745ee694cb61953b7b8d45b901728f30dd3650ab5c93210",
-      "size_bytes": 1243,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/j36-lk-init.json",
-      "sha256": "a16a76111be8de54a6e9fbdd86780de347a1ba2232df9f8d3a8c846a5f663c09",
-      "size_bytes": 1575,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/j36_lk_products.log",
-      "sha256": "a16a76111be8de54a6e9fbdd86780de347a1ba2232df9f8d3a8c846a5f663c09",
-      "size_bytes": 1575,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/j36_pid1.log",
-      "sha256": "47e584b254aadea3baac8882be192e5cd2d966e24f236c3625757c64f1300127",
-      "size_bytes": 169,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/kernel-config.json",
-      "sha256": "a217407e8426d7d67ff5fa907016ffd49b42e37d210cfa3f33b2ce09f0d6b94f",
-      "size_bytes": 24177,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/kernel-dt.json",
-      "sha256": "27095ecc373a581ebe78a5a2a60e49a77aa87d9ea8f9920c9d295010cfcf26da",
-      "size_bytes": 17798,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/kernel.json",
-      "sha256": "12371d5639957e00afea22fd1adb618103cc5ed36c50c8a17beb190803db1f01",
-      "size_bytes": 31833,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/kernel_integration_56.log",
-      "sha256": "eab2564b71ffcdfb3523a23b0943e147d7e3053fd882702907bc4749af44964f",
-      "size_bytes": 7617,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/panel-takeover.json",
-      "sha256": "141024aef1d5e0f261675f43e7ece68e135a7393da95691778f961f5284390b3",
-      "size_bytes": 4235,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/reboot-only.json",
-      "sha256": "5b3f2e5a4f054a22ec10b8009033a1dbb3ba2160cedd2bdc4037e53aa90de27f",
-      "size_bytes": 16481,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/runtime.json",
-      "sha256": "ee146d116746fa02dcd7ddec8ce21780270f61bfcb7de95c3b7b402febbef805",
-      "size_bytes": 102401,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/service-independent-review.json",
-      "sha256": "03ffaefeec6bf3e7625ce15909493b67341f636b7da31ff5067ec82af91cd91f",
-      "size_bytes": 1654,
-      "mode": "0o644"
-    },
-    {
-      "path": "validation/r22-3/services.json",
-      "sha256": "135d2ba3afa3ebb962417f2813dd1649b723ffcaeb98c9a8703f174e17dd0868",
-      "size_bytes": 11452,
-      "mode": "0o644"
     }
   ],
   "r17_recovery_usb_and_reader_hardware_confirmed": true,
   "corrected_mainline_logger_hardware_tested": true,
   "j36_sources_changed_from_r17": true,
   "qdl_transport_changed_from_r17": false,
-  "hardware_validation_scope": "Current changes tested with mocked ADB, local file delta round trips, supervisor and Go unit tests; full Rust/ARM firmware builds and hardware unverified.",
+  "hardware_validation_scope": "Focused Go and Python tests only; full firmware builds, Rust compilation and physical tests not performed.",
   "r18_kernel_init_emmc_console_hardware_confirmed": true,
   "r19_display_iommu_handoff_hardware_tested": true,
   "r19_userspace_snapshots_hardware_tested": true,
@@ -8303,7 +8399,7 @@
   "r21_hardware_tested": false,
   "j36_sources_changed_from_r20": true,
   "qdl_transport_changed_from_r20": false,
-  "current_validation": "VALIDATION_R22_3_10.json",
+  "current_validation": "VALIDATION_R22_3_14.json",
   "historical_r21_validation": {
     "normal_revision": "r21",
     "record": "VALIDATION_R21.json",
@@ -8315,8 +8411,8 @@
     "battery_percentage_implemented": false
   },
   "validation": {
-    "record": "VALIDATION_R22_3_10.json",
-    "revision": "r22.3.10",
+    "record": "VALIDATION_R22_3_14.json",
+    "revision": "r22.3.14",
     "hardware_tested": false,
     "firmware_images_delivered": false,
     "full_arm_build": false
@@ -8329,7 +8425,7 @@
     "WCNSS stability, modem registration and calling, sound card, actual charge capacity",
     "J13 exact SoC die, partition offsets, GPU, HDMI hotplug, onboard camera, kernel port and OEM ADFU round-trip"
   ],
-  "release_state": "source-only recovery and local delta checkpoint",
+  "release_state": "source-only gauge, radio and rendering checkpoint",
   "maintained_guide": "README.md",
   "r22_3_1_full_kernel_build_complete_at_delivery": false,
   "r22_3_1_hardware_tested": false,

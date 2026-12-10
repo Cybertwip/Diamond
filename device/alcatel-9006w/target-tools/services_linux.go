@@ -374,6 +374,7 @@ func wifiInterface() string {
 }
 
 func (m *serviceManager) startWifi() {
+	m.reloadRegulatoryDB()
 	// Remoteproc running precedes asynchronous SMD/NV/wcn36xx registration.
 	iface := waitWifiInterface(m.ctx, wifiInterface, 20*time.Second)
 	if iface == "" {
@@ -382,6 +383,13 @@ func (m *serviceManager) startWifi() {
 	}
 	if err := m.prepareWifiAddress(iface); err != nil {
 		m.state("wifi", err.Error())
+		return
+	}
+	// Ask the kernel to enable the selected, validated interface before
+	// launching the supplicant. A driver/firmware rejection is not an
+	// authentication failure and must not be reported as a generic timeout.
+	if out, err := m.run(5*time.Second, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up"); err != nil {
+		m.state("wifi", wifiLinkFailure(err, out))
 		return
 	}
 	config := "ctrl_interface=DIR=/run/wpa_supplicant\nupdate_config=0\n"
@@ -600,6 +608,14 @@ func (m *serviceManager) startModem() {
 		return
 	}
 	go m.monitorModem(processor)
+	// Wait through the observed immediate EFS/DSP crash window.
+	if err := waitStableModem(m.ctx, func() string {
+		data, err := os.ReadFile(filepath.Join(processor, "state"))
+		return modemHealthState(data, err)
+	}, 2*time.Second, 8*time.Second); err != nil {
+		m.state("modem", "Modem not stable: "+err.Error()+"; inspect modem-health.json and rmtfs.log")
+		return
+	}
 	if !m.busNameOwned("org.freedesktop.PolicyKit1") {
 		m.state("modem", "Remote processor started; ModemManager cannot start until PolicyKit is ready")
 		return

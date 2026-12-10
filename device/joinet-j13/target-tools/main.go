@@ -19,13 +19,18 @@ func field(path string) string {
 }
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintln(errOut, "Usage: mixos-target status | brom | adfu")
+		fmt.Fprintln(errOut, "Usage: mixos-target status | battery | brom | adfu")
 		return 2
 	}
 	switch args[0] {
 	case "status":
 		report := map[string]any{"board": "joinet-j13", "profile": "hardware-identified-storage-and-recovery-unverified", "architecture": "arm", "platform": "ATM702X", "recovery_family": "Actions ADFU", "kernel": field("/proc/sys/kernel/osrelease"), "model": field("/proc/device-tree/model"), "compatible": field("/proc/device-tree/compatible"), "recovery_entry_confirmed": true, "recovery_protocol_verified": false, "recovery_verified": false, "flash_enabled": false}
 		if err := json.NewEncoder(out).Encode(report); err != nil {
+			return 1
+		}
+		return 0
+	case "battery":
+		if err := json.NewEncoder(out).Encode(batteryReport(os.DirFS("/"))); err != nil {
 			return 1
 		}
 		return 0

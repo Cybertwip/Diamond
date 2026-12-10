@@ -17,6 +17,20 @@ import (
 	"time"
 )
 
+// The link preflight contains no credentials. Keep the kernel/ip diagnostic
+// bounded and single-line so the broker can report it without log flooding.
+func wifiLinkFailure(err error, output []byte) string {
+	const limit = 512
+	if len(output) > limit {
+		output = output[:limit]
+	}
+	detail := strings.Join(strings.Fields(string(output)), " ")
+	if detail == "" {
+		detail = err.Error()
+	}
+	return "Wi-Fi driver could not enable interface: " + detail
+}
+
 func wifiUnicastAddress(data []byte) (net.HardwareAddr, error) {
 	if len(data) > 64 {
 		return nil, errors.New("Wi-Fi address exceeds its bound")
@@ -123,7 +137,8 @@ func prepareWifiAddress(ops wifiAddressOperations) (wifiAddressResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("read current Wi-Fi address: %w", err)
 	}
-	if _, err := wifiUnicastAddress(data); err == nil {
+	current, currentErr := wifiUnicastAddress(data)
+	if currentErr == nil && current[0]&2 == 0 {
 		result.Source = "existing-valid-interface-address"
 		return result, nil
 	}
@@ -142,6 +157,9 @@ func prepareWifiAddress(ops wifiAddressOperations) (wifiAddressResult, error) {
 			return result, errors.New("generated Wi-Fi fallback is not a valid local unicast address")
 		}
 		result.Source = "persistent-locally-administered-fallback"
+	}
+	if currentErr == nil && current.String() == address.String() {
+		return result, nil
 	}
 	if err := ops.apply(address); err != nil {
 		return result, fmt.Errorf("set Wi-Fi address before bringing interface up: %w", err)

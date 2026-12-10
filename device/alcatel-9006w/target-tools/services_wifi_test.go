@@ -142,3 +142,17 @@ func TestLocalWifiAddressCancellationDoesNotCreatePersistentState(t *testing.T) 
 		t.Fatal("created identity after cancellation")
 	}
 }
+
+func TestWifiLocalAddressPrefersSameDeviceFactoryAddress(t *testing.T) {
+	current := "02:12:34:56:78:90"
+	ops := wifiAddressOperations{
+		current: func() ([]byte, error) { return []byte(current), nil },
+		factory: func() ([]byte, error) { return []byte("00:12:34:56:78:91\n"), nil },
+		local:   func() (net.HardwareAddr, error) { t.Fatal("unexpected fallback"); return nil, nil },
+		apply:   func(a net.HardwareAddr) error { current = a.String(); return nil },
+	}
+	got, err := prepareWifiAddress(ops)
+	if err != nil || !got.Applied || !got.FactoryAddressVerified || current != "00:12:34:56:78:91" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

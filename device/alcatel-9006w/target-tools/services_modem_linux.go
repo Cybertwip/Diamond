@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,6 +103,40 @@ func (m *serviceManager) monitorModem(processor string) {
 		select {
 		case <-m.ctx.Done():
 			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Keep startup bounded and never automatically restart a crashed DSP.
+func waitStableModem(ctx context.Context, state func() string, stable, maximum time.Duration) error {
+	deadline := time.NewTimer(maximum)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var first time.Time
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch value := state(); value {
+		case "running":
+			if first.IsZero() {
+				first = time.Now()
+			}
+			if time.Since(first) >= stable {
+				return nil
+			}
+		case "crashed", "deleted", "unavailable":
+			return fmt.Errorf("remote processor %s", value)
+		default:
+			first = time.Time{}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("remote processor readiness timed out")
 		case <-ticker.C:
 		}
 	}
