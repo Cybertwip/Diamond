@@ -746,10 +746,11 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let areas=view::home(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
                 focus:&app.focus,phase,slide:0,storage});
             for(index,rect)in areas {
-                let action=if rect.y>=h-67{Action::Select(index)}else{Action::Activate(index)};
-                app.hit(touch_rect(rect),action);
+                app.hit(touch_rect(rect),Action::Activate(index));
             }
-            footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
+            if app.controller_available {
+                footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
+            }
         },
         Page::Settings=>{
             let areas=view::settings_page(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0);
@@ -1221,10 +1222,19 @@ fn run_live(options: Options) -> io::Result<()> {
     let (work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
+    let gpu_enabled=std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref()==Some("1");
+    eprintln!("Diamond: renderer policy {}",if gpu_enabled{"experimental Adreno"}else{"native framebuffer recovery"});
+    let _=fs::write("/run/diagnostics/dashboard-renderer-policy",if gpu_enabled{"adreno-opt-in\n"}else{"framebuffer-recovery\n"});
     let mut gpu_retry=started;
+    let mut gpu_attempted=false;
+    let mut heartbeat=started;
     let mut ownership_block_reported=false;let mut input_enabled=false;
     loop {
         let polled=Instant::now();
+        if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
+            heartbeat=polled;
+            let _=fs::write("/run/diagnostics/dashboard-heartbeat",format!("uptime_ms={} frames={} page={:?} gpu={} retiring={} scanout_unconfirmed={} input_enabled={}\n",started.elapsed().as_millis(),frame_clock.completed_frames(),app.page,screen.gpu.is_some(),screen.retiring.is_some(),screen.gpu_scanout_unconfirmed,input_enabled));
+        }
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
         if app.alerts.modal()&&!alert_input_blocked {
@@ -1268,9 +1278,11 @@ fn run_live(options: Options) -> io::Result<()> {
         // retirement. A cached true value could create two DRM owners.
         let had_retiring_owner=was_retiring||screen.retiring.is_some();
         let gpu_released=screen.gpu_released();
-        if ready&&splash_released&&app.rotation==framebuffer.rotation&&app.session.is_none()&&!framebuffer.turning()
+        if had_retiring_owner&&gpu_released&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed {gpu_attempted=false;}
+        if gpu_enabled&&!gpu_attempted&&ready&&splash_released&&app.rotation==framebuffer.rotation&&app.session.is_none()&&!framebuffer.turning()
             &&screen.gpu.is_none()&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed&&gpu_released
             &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/mixos-gpu-firmware-ready").is_file() {
+            gpu_attempted=true;
             let(tx,rx)=mpsc::sync_channel(1);let rotation=app.rotation;
             let(width,height)=(screen.width,screen.height);
             thread::spawn(move||{let _=tx.send(super::Gpu::open_alcatel(width,height,rotation.degrees(),"dashboard"));});
@@ -1661,10 +1673,11 @@ mod tests {
         assert!(app.hits.iter().any(|hit|hit.action==Action::Launch("phone")&&hit.rect.y==40));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        assert!(app.hits.iter().any(|hit|hit.action==Action::Select(7)),"Phone remains accessible without modem");
+        app.selected=7;app.carousel=7.;render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)),"Phone remains accessible without modem");
     }
     #[test]
-    fn footer_controls_are_touchable_with_and_without_a_controller(){
+    fn home_has_no_touch_footer_and_other_footer_controls_are_touchable(){
         let assets=Assets::new();
         for controller in [false,true]{for(width,height)in [(640,480),(1024,600)]{
             let mut screen=new_screen(File::open("/dev/null").unwrap(),width,height);
@@ -1672,6 +1685,7 @@ mod tests {
                 let mut app=App::new(true,Rotation::R90);app.page=page;app.controller_available=controller;
                 render(&mut screen,&mut app,&assets,0.,0.);
                 let targets:Vec<_>=app.hits.iter().filter(|hit|hit.rect.y>=height as i32-60||page==Page::Power&&matches!(hit.action,Action::Back|Action::Open)).map(|hit|(hit.rect,hit.action)).collect();
+                if page==Page::Home&&!controller {assert!(targets.is_empty());continue;}
                 assert!(!targets.is_empty(),"{page:?}");
                 for pair in targets.windows(2){
                     let(a,b)=(pair[0].0,pair[1].0);

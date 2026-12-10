@@ -1,0 +1,27 @@
+{
+  "revision": "r22.3.10",
+  "base": "r22.3.9",
+  "delivery": "source-only",
+  "changes": [
+    "Remove the shared carousel app-index row; hide Alcatel home footer without a controller",
+    "Default Alcatel to framebuffer recovery; retain experimental GPU opt-in without weakening display ownership rules",
+    "Add dashboard heartbeat and renderer policy to status",
+    "J13 authorized ADB logical partition inventory and restricted read-only OS volume backup",
+    "Board-neutral local delta archives and plan/apply-delta commands, 64 MiB planning groups"
+  ],
+  "checks": {
+    "j13_mock_tests": 19,
+    "local_manifest_delta_tests": 15,
+    "splash_handoff_tests": 4,
+    "dashboard_supervisor_tests": 13,
+    "target_go_suites": "both passed",
+    "shell_syntax": "passed",
+    "local_launcher_roundtrips": "all three boards passed"
+  },
+  "not_verified": [
+    "Rust compilation, physical freeze resolution and GPU performance",
+    "Actual J13 partition access; Android permissions may deny block reads",
+    "Physical J13 offsets, OEM ADFU, and standalone boot remain unverified",
+    "Live incremental raw flashing and USB transaction/chunk enlargement are not implemented; existing transports unchanged"
+  ]
+}

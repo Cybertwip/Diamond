@@ -198,17 +198,6 @@ pub fn home(screen:&mut Screen, state:Home<'_>) -> Vec<(usize,Rect)> {
         let(left,right)=(x.max(0),(x+width).min(w));
         if right-left>=48 {areas.push((i,Rect{x:left,y:y+state.slide,w:right-left,h:height}));}
     }
-    // Persistent app index: even offscreen tiles remain directly accessible on touch.
-    // J36 uses the same labels, with its existing physical navigation.
-    let cell=(w-32)/HOME_COUNT as i32;
-    for (i,label) in HOME_LABELS.iter().enumerate() {
-        let r=Rect{x:16+i as i32*cell,y:h-67,w:cell-2,h:21};
-        let selected=state.focus[i]>0.5;
-        screen.rounded(r.x,r.y,r.w,r.h,5,if selected{0x385465}else{0x202830});
-        let label=fit_text(localization::translate(label),1,r.w-4);
-        screen.text_case(r.x+(r.w-text_width(label,1))/2,r.y+7,label,1,if selected{0xffffff}else{0xb4c6d3});
-        areas.push((i,r));
-    }
     areas
 }
 

@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""J13 diagnostic deployment through authorized ADB, never firmware writes."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+STAGE = ROOT / 'build/stage/joinet-j13'
+BUSYBOX_SHA = 'cd04052b8b6885f75f50b2a280bfcbf849d8710c8e61d369c533acf307eda064'
+EXPECTED = {
+    'ro.product.manufacturer': 'Actions',
+    'ro.product.model': 'J13',
+    'ro.product.device': 'q88_hd',
+    'ro.product.board': 'atm7051H_demo_q88_hd',
+    'ro.board.platform': 'ATM702X',
+    'ro.hardware': 'gs702c',
+    'ro.build.display.id': 'Joinet J13 QUAD CORE 20171218 GQ 0309',
+    'ro.build.version.incremental': 'eng.root.20170802.181907',
+}
+
+class DeploymentError(Exception):
+    pass
+
+def invoke(*args, timeout=30):
+    p = subprocess.run(['adb', *args], capture_output=True, text=True, timeout=timeout)
+    if p.returncode:
+        raise DeploymentError(p.stderr.strip() or p.stdout.strip() or 'ADB command failed')
+    return p.stdout.strip()
+
+def choose_serial(output, requested):
+    devices = {}
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] in ('device', 'offline', 'unauthorized', 'recovery', 'sideload', 'bootloader'):
+            devices[fields[0]] = fields[1]
+    if requested:
+        if devices.get(requested) != 'device':
+            raise DeploymentError('Selected device is not connected and authorized in Android.')
+        serial = requested
+    else:
+        if len(devices) != 1 or next(iter(devices.values()), None) != 'device':
+            raise DeploymentError('Connect exactly one authorized Android device or supply --serial.')
+        serial = next(iter(devices))
+    if not re.fullmatch(r'[A-Za-z0-9_.:-]+', serial) or serial.startswith('-'):
+        raise DeploymentError('Unsupported ADB serial format.')
+    return serial
+
+def check_identity(call):
+    for key, expected in EXPECTED.items():
+        actual = call('shell', 'getprop', key).strip()
+        if actual != expected:
+            raise DeploymentError(f'J13 identity mismatch: {key}: expected {expected!r}, got {actual!r}.')
+    if call('shell', 'cat', '/proc/sys/kernel/osrelease').strip() != '3.4.0+':
+        raise DeploymentError('Unexpected stock kernel release.')
+
+def local_binary(path):
+    if path.is_symlink() or not path.is_file():
+        raise DeploymentError(f'Build diagnostic binaries first: make joinet-j13 ({path.name} missing).')
+    with path.open('rb') as f:
+        data = f.read(16 * 1024 * 1024 + 1)
+    if len(data) < 52 or len(data) > 16 * 1024 * 1024:
+        raise DeploymentError(f'Invalid diagnostic binary size: {path.name}')
+    # ELF32, little-endian, ARM. Build tool validates BusyBox's static ABI.
+    if data[:6] != b'\x7fELF\x01\x01' or int.from_bytes(data[18:20], 'little') != 40:
+        raise DeploymentError(f'Not an ARM32 diagnostic ELF: {path.name}')
+    return data
+
+def deploy(call, stage, *, yes=False, reboot=False, dry_run=False, confirm=input):
+    check_identity(call)
+    print('Confirmed J13 stock build. Diagnostic staging only; no firmware partitions will be written.')
+    if dry_run:
+        print('Read-only identity check passed. No deployment or reboot performed.')
+        return None
+    binaries = {name: local_binary(stage / name) for name in ('busybox', 'mixos-target')}
+    if hashlib.sha256(binaries['busybox']).hexdigest() != BUSYBOX_SHA:
+        raise DeploymentError('BusyBox does not match the pinned build already tested on the J13.')
+    if not yes and confirm('Deploy diagnostics to Android temporary storage' + (' and reboot Android' if reboot else '') + '? [y/N] ').strip().lower() not in ('y', 'yes'):
+        raise DeploymentError('Cancelled before deployment.')
+    # A fresh directory means existing diagnostics are never overwritten.
+    remote = '/data/local/tmp/diamond-j13-' + secrets.token_hex(8)
+    call('shell', 'mkdir', remote)
+    with tempfile.TemporaryDirectory(prefix='diamond-j13-') as tmp:
+        for name, data in binaries.items():
+            # Copy the exact checked bytes to avoid racing a concurrent local rebuild.
+            source = Path(tmp) / name
+            source.write_bytes(data)
+            dest = remote + '/' + name
+            call('push', str(source), dest, timeout=120)
+            readback = Path(tmp) / (name + '.readback')
+            call('pull', dest, str(readback), timeout=120)
+            if not readback.is_file() or readback.read_bytes() != data:
+                raise DeploymentError(f'Readback mismatch: {name}. No execution or reboot.')
+            call('shell', 'chmod', '755', dest)
+            print(f'{name}: SHA-256 {hashlib.sha256(data).hexdigest()} (readback matched)')
+    result = call('shell', remote + '/busybox', 'uname', '-m')
+    if result != 'armv7l':
+        raise DeploymentError(f'Unexpected runtime architecture: {result!r}. No reboot.')
+    status = json.loads(call('shell', remote + '/mixos-target', 'status'))
+    if status.get('board') != 'joinet-j13' or status.get('kernel') != '3.4.0+' or status.get('flash_enabled') is not False:
+        raise DeploymentError('Unexpected diagnostic status. No reboot.')
+    print(json.dumps(status, sort_keys=True))
+    print(f'Diagnostics deployed: {remote}')
+    if reboot:
+        # This is a normal Android reboot, not ADFU, BROM or a boot-image change.
+        check_identity(call)
+        call('reboot')
+        print('Normal Android reboot requested after verified diagnostic deployment.')
+    return remote
+
+
+# These are observed read-only stock OS volumes, not arbitrary raw addresses.
+# No backup of data, misc, cache, unidentified boot regions or credentials.
+BACKUP_VOLUMES = {"actc": ("/system", "ext4", 786432),
+                  "acth": ("/system/vendor/app", "vfat", 245760)}
+
+
+def partition_inventory(call):
+    check_identity(call)
+    rows = {}
+    for line in call('shell', 'cat', '/proc/partitions').splitlines():
+        fields = line.split()
+        if len(fields) != 4 or not re.fullmatch(r'act[a-z]', fields[3]):
+            continue
+        try:
+            major, minor, kib = map(int, fields[:3])
+        except ValueError:
+            continue
+        name = fields[3]
+        if major < 0 or minor < 0 or not 0 < kib <= 16 * 1024 * 1024 or name in rows:
+            raise DeploymentError('Invalid or duplicate Actions logical volume: ' + name)
+        rows[name] = {'name': name, 'device': '/dev/block/' + name, 'major': major,
+                      'minor': minor, 'size_bytes': kib * 1024, 'mounts': [],
+                      'logical_start_sector': None, 'logical_size_sectors': None,
+                      'physical_offset_bytes': None, 'backup_supported': False}
+    if not rows:
+        raise DeploymentError('No Actions logical block devices reported by /proc/partitions.')
+    for line in call('shell', 'cat', '/proc/mounts').splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        for row in rows.values():
+            if fields[0] == row['device']:
+                row['mounts'].append({'path': fields[1], 'filesystem': fields[2],
+                                      'read_only': 'ro' in fields[3].split(',') and 'rw' not in fields[3].split(',')})
+    for name, row in rows.items():
+        for attr, key in [('start', 'logical_start_sector'), ('size', 'logical_size_sectors')]:
+            try:
+                value = call('shell', 'cat', '/sys/class/block/' + name + '/' + attr).strip()
+                if re.fullmatch(r'[0-9]{1,16}', value):
+                    row[key] = int(value)
+            except DeploymentError:
+                pass  # Proprietary storage driver may not expose these attributes.
+        expected = BACKUP_VOLUMES.get(name)
+        if expected:
+            path, fs, kib = expected
+            row['backup_supported'] = (row['size_bytes'] == kib * 1024 and
+                row['mounts'] == [{'path': path, 'filesystem': fs, 'read_only': True}] and
+                (row['logical_size_sectors'] is None or row['logical_size_sectors'] * 512 == row['size_bytes']))
+    return {'board': 'joinet-j13', 'transport': 'authorized-adb',
+            'physical_offsets_verified': False, 'sector_unit_bytes': 512,
+            'volumes': sorted(rows.values(), key=lambda r: r['name'])}
+
+
+def read_stock_volume(serial, device, size, output):
+    # Stream binary stdout (never a PTY). Do not request root, remount, load a
+    # programmer, access physical addresses, or work around denied reads.
+    with output.open('wb') as target:
+        proc = subprocess.run(['adb', '-s', serial, 'exec-out', 'cat', device],
+                              stdout=target, stderr=subprocess.PIPE, timeout=600)
+    if proc.returncode or output.stat().st_size != size:
+        raise DeploymentError('Read failed or returned an unexpected byte count; Android may deny block reads. No backup published.')
+
+
+def dump_partition(call, reader, name, output, *, yes=False, confirm=input):
+    if name not in BACKUP_VOLUMES:
+        raise DeploymentError('Only the identified read-only OS volumes actc and acth can be backed up.')
+    inv = partition_inventory(call)
+    row = next((r for r in inv['volumes'] if r['name'] == name), None)
+    if row is None or not row['backup_supported']:
+        raise DeploymentError('Live size or read-only stock mount does not match the recorded J13 profile.')
+    output = Path(output).expanduser()
+    receipt = output.with_name(output.name + '.json')
+    if output.exists() or output.is_symlink() or receipt.exists() or receipt.is_symlink():
+        raise DeploymentError('Backup or receipt already exists; choose a new output filename.')
+    if not output.parent.is_dir():
+        raise DeploymentError('Output directory does not exist.')
+    if not yes and confirm(f'Back up {name} ({row["size_bytes"]} bytes) to {output}? [y/N] ').strip().lower() not in ('y','yes'):
+        raise DeploymentError('Cancelled before reading.')
+    with tempfile.TemporaryDirectory(prefix='.diamond-j13-backup-', dir=output.parent) as tmp:
+        local = Path(tmp) / 'image'
+        reader(row['device'], row['size_bytes'], local)
+        if not local.is_file() or local.stat().st_size != row['size_bytes']:
+            raise DeploymentError('Incomplete read; no backup published.')
+        # Check that the observed geometry/mount did not change during read.
+        after = partition_inventory(call)
+        if row != next((r for r in after['volumes'] if r['name'] == name), None):
+            raise DeploymentError('Logical volume changed during read; no backup published.')
+        digest = hashlib.sha256()
+        with local.open('rb') as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(chunk)
+        local.chmod(0o600)
+        record = {'schema': 'diamond.j13-stock-volume-backup.v1', 'board': 'joinet-j13',
+                  'volume': name, 'size_bytes': row['size_bytes'], 'sha256': digest.hexdigest(),
+                  'physical_offset_verified': False, 'readback_kind': 'single-read-local-sha256',
+                  'flash_authorized': False}
+        metadata = Path(tmp) / 'receipt'
+        metadata.write_text(json.dumps(record, indent=2) + '\n')
+        metadata.chmod(0o600)
+        # Publish without clobbering existing files, including concurrent outputs.
+        os.link(local, output)
+        try:
+            os.link(metadata, receipt)
+        except OSError:
+            output.unlink()
+            raise
+    print(json.dumps(record, indent=2))
+    print(f'Backup: {output}; receipt: {receipt}')
+    return record
+
+
+def partition_main(argv):
+    parser = argparse.ArgumentParser(prog='./flash joinet-j13 partition')
+    parser.add_argument('action', choices=('list', 'dump'))
+    parser.add_argument('name', nargs='?')
+    parser.add_argument('--output', '-o', type=Path)
+    parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
+    parser.add_argument('--yes', action='store_true')
+    a = parser.parse_args(argv)
+    if a.action == 'list' and (a.name or a.output):
+        parser.error('list does not accept a volume or output file')
+    if a.action == 'dump' and (a.name not in BACKUP_VOLUMES or a.output is None):
+        parser.error('dump requires actc or acth and --output FILE')
+    serial = choose_serial(invoke('devices'), a.serial)
+    call = lambda *args, **kw: invoke('-s', serial, *args, **kw)
+    if a.action == 'list':
+        print(json.dumps(partition_inventory(call), indent=2))
+    else:
+        dump_partition(call, lambda device, size, local: read_stock_volume(serial, device, size, local),
+                       a.name, a.output, yes=a.yes)
+    return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["partition"]:
+        try:
+            return partition_main(argv[1:])
+        except (DeploymentError, OSError, subprocess.TimeoutExpired, ValueError, EOFError) as e:
+            print(f"J13 partition operation stopped: {e}", file=sys.stderr)
+            return 1
+    p = argparse.ArgumentParser(description=__doc__, prog='./flash joinet-j13')
+    p.add_argument('role', nargs='?', default='diagnostic', choices=('diagnostic', 'diamond', 'apps', 'splash', 'firmware'))
+    p.add_argument('--yes', action='store_true', help='skip confirmation only; identity and readback checks remain')
+    p.add_argument('--reboot', action='store_true', help='normal Android reboot after verified diagnostic deployment')
+    p.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
+    p.add_argument('--dry-run', action='store_true', help='read-only stock identity check')
+    a = p.parse_args(argv)
+    if a.role != 'diagnostic':
+        p.exit(2, 'J13 firmware installation is disabled: exact Actions OEM firmware, layout and recovery not verified. No writes.\n')
+    try:
+        serial = choose_serial(invoke('devices'), a.serial)
+        deploy(lambda *args, **kw: invoke('-s', serial, *args, **kw), STAGE, yes=a.yes, reboot=a.reboot, dry_run=a.dry_run)
+        return 0
+    except (DeploymentError, OSError, subprocess.TimeoutExpired, ValueError, EOFError) as e:
+        print(f'J13 diagnostic deployment stopped: {e}', file=sys.stderr)
+        return 1
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -69,14 +69,12 @@ lk:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --check-architecture
 	bash MVII/lk/build.sh
 
-# J13 is intentionally not registered with the flashing pipeline until its
-# actual board identity, stock layout and supported recovery are verified.
+# J13 builds diagnostic binaries only; firmware installation remains disabled.
 .PHONY: joinet-j13 joinet-j13-busybox joinet-j13-inventory joinet-j13-target
 J13_BUSYBOX_ARCH ?= arm
-joinet-j13:
-	@echo 'J13 ATM702X identified; exact OEM boot format and recovery are not verified.'
-	@echo 'Use make joinet-j13-busybox and make joinet-j13-target for local diagnostic binaries only.'
-	@exit 1
+joinet-j13: joinet-j13-busybox joinet-j13-target
+	@echo 'J13 diagnostics ready. Use ./flash joinet-j13 diagnostic --yes to stage via ADB.'
+	@echo 'No J13 boot image is generated; firmware installation remains disabled.'
 joinet-j13-inventory:
 	bash device/joinet-j13/collect-hardware.sh $(J13_ADB_SERIAL)
 joinet-j13-busybox:

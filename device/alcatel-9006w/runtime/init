@@ -53,6 +53,7 @@ mixos_modules=
 mixos_usb_console=on
 mixos_ui=on
 mixos_rotation=
+mixos_gpu=0
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         mixos.root=*) mixos_root=${arg#mixos.root=} ;;
@@ -60,6 +61,7 @@ for arg in $(cat /proc/cmdline); do
         mixos.usb_console=*) mixos_usb_console=${arg#mixos.usb_console=} ;;
         mixos.ui=*) mixos_ui=${arg#mixos.ui=} ;;
         mixos.rotation=*) mixos_rotation=${arg#mixos.rotation=} ;;
+        mixos.gpu=on|mixos.gpu=1) mixos_gpu=1 ;;
     esac
 done
 # Start the prepared-frame spinner before app verification and storage setup.
@@ -204,7 +206,7 @@ case "$mixos_ui" in
     off|0|disabled) echo 'Diamond UI disabled by the explicit kernel command line.' ;;
     *)
         if [ -x /opt/mixos/bin/dashboard ] && [ -f /sbin/mixos-diamond-session ]; then
-            DIAMOND_ROTATION="$mixos_rotation" /bin/sh /sbin/mixos-diamond-session \
+            DIAMOND_ROTATION="$mixos_rotation" DIAMOND_ALCATEL_GPU="$mixos_gpu" /bin/sh /sbin/mixos-diamond-session \
                 >>/run/diagnostics/diamond.log 2>&1 &
             echo "Diamond dashboard supervisor started (PID $!). Log: /run/diagnostics/diamond.log"
         else

@@ -3,6 +3,16 @@
 # Project-local launcher; the only flashing executable is tools/flash.
 set -eu
 diamond_flash_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Shared local delta operations never open a USB device or raw partition.
+case "${2:-}" in
+    plan|delta|apply-delta)
+        exec "${PYTHON:-python3}" "$diamond_flash_root/device/common/image_delta.py" "$@" ;;
+esac
+# J13 currently has an authorized ADB diagnostic path, not a firmware writer.
+if [ "${1:-}" = joinet-j13 ]; then
+    shift
+    exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/deploy-diagnostic.py" "$@"
+fi
 diamond_flash_binary="$diamond_flash_root/build/package/tools/flash"
 if [ ! -x "$diamond_flash_binary" ]; then
     printf '%s\n' 'Building the native flash tool...'

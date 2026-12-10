@@ -6,15 +6,16 @@ use std::time::{Duration,Instant};
 pub const POLL_INTERVAL:Duration=Duration::from_millis(8);
 pub const FRAME_INTERVAL:Duration=Duration::from_nanos(16_666_667);
 
-pub struct FrameClock { dirty:bool, next:Instant, interval:Duration }
+pub struct FrameClock { dirty:bool, next:Instant, interval:Duration, completed:u64 }
 impl FrameClock {
-    pub fn new(now:Instant)->Self {Self{dirty:true,next:now,interval:FRAME_INTERVAL}}
+    pub fn new(now:Instant)->Self {Self{dirty:true,next:now,interval:FRAME_INTERVAL,completed:0}}
     // A completed KMS flip already waits for vblank. Adding a software frame afterwards
     // halves the animation rate and adds avoidable touch latency.
     pub fn hardware_pacing(&mut self,enabled:bool){self.interval=if enabled{Duration::ZERO}else{FRAME_INTERVAL};self.dirty=true;}
     pub fn invalidate(&mut self){self.dirty=true;}
     pub fn due(&self,now:Instant,animated:bool)->bool {(self.dirty||animated)&&now>=self.next}
-    pub fn presented(&mut self,started:Instant){self.dirty=false;self.next=started+self.interval;}
+    pub fn presented(&mut self,started:Instant){self.dirty=false;self.next=started+self.interval;self.completed=self.completed.saturating_add(1);}
+    pub fn completed_frames(&self)->u64{self.completed}
 }
 
 #[cfg(test)]

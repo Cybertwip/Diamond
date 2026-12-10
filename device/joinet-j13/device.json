@@ -13,7 +13,11 @@
     "device": "q88_hd",
     "android_release": "5.1.1",
     "cpu_abi": "ARMv7",
-    "exact_soc_silicon_unverified": true
+    "exact_soc_silicon_unverified": true,
+    "likely_model": "ATM7029B",
+    "present_cores": 4,
+    "online_cores_observed": 4,
+    "maximum_frequency_khz": 1308000
   },
   "board_revision": null,
   "boot": {
@@ -22,7 +26,9 @@
     "recovery_transport": "Actions ADFU (family; board procedure unverified)",
     "recovery_verified": false,
     "flash_enabled": false,
-    "matching_oem_firmware_verified": false
+    "matching_oem_firmware_verified": false,
+    "diagnostic_adb_deployment": true,
+    "diagnostic_adb_reboot": "normal Android reboot after verified deployment only"
   },
   "capabilities": {
     "touch": true,
@@ -30,7 +36,7 @@
     "hdmi": true,
     "telephony": null
   },
-  "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem.",
+  "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem. Owner also confirmed all four CPUs online, 1308000 kHz maximum and PowerVR SGX540 GLES 2.0.",
   "notes": "No verified board-specific boot image, raw partition offsets, ADFU recovery round-trip or kernel port. Keep flashing disabled. Do not reuse MediaTek BROM or Qualcomm EDL. Confirm the physical board revision and exact matching OEM firmware.",
   "memory": {
     "reported_ram_kib": 524288
@@ -45,7 +51,9 @@
     "hdmi_controller": "asoc_hdmi",
     "hdmi_hotplug": "hdmi_plug",
     "hdmi_audio": "hdmi_audio",
-    "gpu": "unverified (mali0 and pvrsrvkm registered; neither proves active rendering)"
+    "gpu": "PowerVR SGX540 (stock SurfaceFlinger GLES string)",
+    "gpu_api": "OpenGL ES 2.0",
+    "gpu_driver_build": "1.12@2701748"
   },
   "drivers": {
     "touch": {

@@ -16,6 +16,8 @@ var runtimeStatusPaths = [...]string{
 	"run/mixos-splash-release",
 	"run/mixos-dashboard-handoff",
 	"run/diagnostics/dashboard-startup",
+	"run/diagnostics/dashboard-heartbeat",
+	"run/diagnostics/dashboard-renderer-policy",
 	"run/diagnostics/dashboard-last-exit",
 	"run/diagnostics/services-state.json",
 	"run/mixos-data/status.json",
