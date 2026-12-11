@@ -333,7 +333,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -876,13 +876,14 @@ fn load_preferences(app: &mut App) {
 
 fn preferences_text(app:&App)->String {
     let mut text=format!("theme={}\nrotation={}\nauto_rotate={}\nshow_hidden={}\nlanguage={}\n",if app.light{"light"}else{"dark"},app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"},app.show_hidden,super::localization::current());
-    text.push_str(&format!("notifications={}\n",app.alerts.mode().value()));
+    text.push_str(&format!("notifications={}\ngamepad_protocol={}\n",app.alerts.mode().value(),app.usb.protocol.wire()));
     if app.calibrated{text.push_str(&format!("touch_calibration={}\n",app.calibration.encode()));}
     text
 }
 
 fn apply_preferences(app:&mut App,text:&str) {
     for line in text.lines() {
+        if let Some(value)=line.strip_prefix("gamepad_protocol="){app.usb.protocol=view::GamepadProtocol::parse(value);}
         if let Some(mode)=line.strip_prefix("notifications=").and_then(phone_notifications::Mode::parse){app.alerts=phone_notifications::Overlay::new(mode);}
         if line == "theme=light" { app.light = true; }
         if line == "show_hidden=true"{app.show_hidden=true;}
@@ -978,6 +979,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::Brightness => view::settings_percent(app.status.brightness),
         S::Input => "TOUCH / CALIBRATION".into(),
         S::Usb => if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
+        S::GamepadProtocol => app.usb.protocol.label().into(),
         S::Wifi => if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into(),
         S::DateTime => "SET UTC".into(),
         S::DeviceInfo => "SYSTEM / SENSORS".into(),
@@ -1000,6 +1002,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::Brightness=>Action::Brightness(if change<0{-5}else{5}),
         S::Input=>Action::TouchSettings,
         S::Usb=>Action::UsbMode,
+        S::GamepadProtocol=>Action::GamepadProtocol,
         S::Wifi=>Action::Wifi,
         S::DateTime=>Action::DateTime,
         S::DeviceInfo=>Action::Device,
@@ -1577,6 +1580,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             super::localization::set(index);app.page=Page::Settings;
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Language kept in memory: {error}"));}}
         }},
+        Action::GamepadProtocol=>{
+            app.usb.protocol=app.usb.protocol.next();
+            if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Gamepad protocol kept in memory: {error}"));}}
+        },
         Action::UsbMode=>{
             if app.usb.available&&!app.usb.token.is_empty(){
                 app.release_input(width as i32,height as i32);
@@ -2320,6 +2327,21 @@ mod tests {
         assert!(options(&["--calibrate-touch".into()]).unwrap().unwrap().calibrate_touch);
     }
     #[test]
+    fn selecting_gamepad_protocol_in_settings_round_trips_the_preference() {
+        use view::{GamepadProtocol,Setting};
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Settings;
+        let (tx,_rx)=mpsc::channel();
+        dispatch(&mut app,Action::Setting(Setting::GamepadProtocol.index()),1024,600,&tx).unwrap();
+        assert_eq!(app.usb.protocol,GamepadProtocol::Hid);
+        assert_eq!(app.usb.mode,"standard");
+        let mut restored=App::new(true,Rotation::R270);
+        apply_preferences(&mut restored,&preferences_text(&app));
+        assert_eq!(restored.usb.protocol,GamepadProtocol::Hid);
+        assert_eq!(restored.usb.mode,"standard");
+    }
+
+    #[test]
     fn cached_background_has_identical_pixels_and_invalidates_on_theme_or_geometry() {
         let assets=Assets::new();
         for (width,height,light) in [(400,320,false),(400,320,false),(400,320,true),(512,320,true)] {
@@ -2683,11 +2705,13 @@ mod tests {
                 let visible=((h-154)/row_height).max(1) as usize;let start=(app.setting_selected/2).saturating_sub(visible-1).min(view::SETTINGS_COUNT.div_ceil(2).saturating_sub(visible))*2;
                 for(i,(kind,label,value))in setting_rows(app).iter().enumerate().skip(start).take(visible*2){
                     let column=i%2;
-                    let card_width=if i+1==view::SETTINGS_COUNT {w-48}else if column==0{width}else{w-56-width};
+                    let card_width=if view::SETTINGS_COUNT%2==1&&i+1==view::SETTINGS_COUNT {w-48}else if column==0{width}else{w-56-width};
                     menu_card(screen,24+column as i32*(width+8),82+((i-start)/2) as i32*row_height,card_width,row_height-8,app.setting_focus[i],*kind,label,value);
                 }
                 let hints:&[(&str,&str)]=if matches!(app.setting_selected,0|3) {
                     &[("PAD","SELECT"),("A","+"),("X","-"),("B","BACK")]
+                } else if view::Setting::at(app.setting_selected)==Some(view::Setting::GamepadProtocol) {
+                    &[("PAD","SELECT"),("A","CHANGE"),("B","BACK")]
                 } else { &[("PAD","SELECT"),("A","OPEN"),("B","BACK")] };
                 super::super::button_hints(screen,24,h-45,w-48,hints);
             },
