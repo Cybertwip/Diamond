@@ -140,6 +140,8 @@ def parse_args(argv=None):
                         help="Validate the board architecture without building or creating directories")
     parser.add_argument("--kernel-only", action="store_true")
     parser.add_argument("--mali", action="store_true", help="J36 release mode (also the default)")
+    parser.add_argument("--raw-images-only", action="store_true",
+                        help="J36 full build: publish raw flash images and loader without signing an update.ctw")
     parser.add_argument("--host", choices=("auto", "linux", "mac"), default="auto")
     parser.add_argument("--vm")
     parser.add_argument("--jobs", type=int)
@@ -190,6 +192,8 @@ def parse_args(argv=None):
         parser.error("--mali belongs to the J36 MediaTek board")
     if args.kernel_only and args.mali:
         parser.error("choose --kernel-only or --mali")
+    if args.raw_images_only and (args.target != "j36-ultra" or args.kernel_only or args.worker):
+        parser.error("--raw-images-only requires a full J36 Ultra host build")
     if args.target != "alcatel-pixi7" and args.output:
         parser.error("--output is an Alcatel boot-image path; use --package-dir for J36")
     args.kernel_url = args.kernel_url or selected_environment(args.target, "KERNEL_URL", kernel_source.DEFAULT_URL)
@@ -531,8 +535,19 @@ def j36_package(args, artifacts, destination):
     # is built separately. The common pipeline hashes that file in the export.
     verify_j36_artifacts(artifacts)
     payload, feed_receipt = verify_j36_feed(args)
-    run([sys.executable, REPO / "device/j36-ultra/build-update.py", destination, artifacts,
-         args.stage / "release-lk/mixos-lk.img", payload], cwd=REPO)
+    loader = args.stage / "release-lk/mixos-lk.img"
+    if args.raw_images_only:
+        # The existing board flash path takes the raw images and verified
+        # source-built loaders directly. Only update.ctw needs the key.
+        for source in (artifacts / "boot.img", artifacts / "mixos-apps.img",
+                       artifacts / "apps-image.json", artifacts / "firmware-version.txt",
+                       loader, payload):
+            if not stat.S_ISREG(source.lstat().st_mode) or not source.stat().st_size:
+                raise ValueError(f"missing or invalid raw J36 image input: {source.name}")
+            shutil.copy2(source, destination / source.name)
+    else:
+        run([sys.executable, REPO / "device/j36-ultra/build-update.py", destination, artifacts,
+             loader, payload], cwd=REPO)
     # On macOS the worker build can run for a long time. Reject changed source
     # or stage imports before publication, and bind the copied bytes as well.
     if (verify_j36_feed(args)[1] != feed_receipt

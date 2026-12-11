@@ -211,7 +211,12 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
                                   "apps": image_record(staged, "mixos-apps.img", J36_APPS)}
             manifest["images"]["splash"] = image_record(staged, "mixos-lk.img", J36_SPLASH)
             manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
-            keep.update(("boot.img", "mixos-apps.img", "MVIIFlash.bin", "mixos-lk.img", "update.ctw", "firmware-version.txt"))
+            keep.update(("boot.img", "mixos-apps.img", "MVIIFlash.bin", "mixos-lk.img", "firmware-version.txt"))
+            if getattr(args, "raw_images_only", False):
+                require("update.ctw" not in {p.relative_to(staged).as_posix() for p in source_files},
+                        "raw J36 package unexpectedly contains update.ctw")
+            else:
+                keep.add("update.ctw")
         else:
             manifest["images"], manifest["loader"], manifest["layout"] = alcatel_details(args, staged)
             boot_report = json_file(staged / (args.output_name + ".json"))

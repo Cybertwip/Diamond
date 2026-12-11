@@ -18,6 +18,10 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 ## Build
 
+[![Nightly firmware build](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml)
+
+[GitHub Actions](docs/nightly-firmware.md) builds both boards daily. Run the workflow on demand for downloadable firmware ZIPs; they expire after one day. Scheduled runs do not retain firmware ZIPs.
+
 From the repository root, build the host tools and choose your board:
 
 ```sh
