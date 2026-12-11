@@ -10,6 +10,7 @@ PC=$G/diamond-pc
 PAD=$G/mixos-pad
 RUN=/run
 REQ=$RUN/mixos-usb-mode-request
+PROCESSING=$RUN/mixos-usb-mode-processing
 STATE=$RUN/mixos-usb-mode-state
 ATTACH=$RUN/mixos-usb-attachment
 ERROR=$RUN/mixos-usb-mode-error
@@ -22,6 +23,7 @@ PAD_HELPER=$RUNTIME/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
 MODE=standard
 PAD_PID=
+PAD_RECOVERIES=0
 ATTACHED=0
 TOKEN=0
 LOCAL_OWNED=0
@@ -150,11 +152,25 @@ start_pad() {
     done
     return 1
 }
+# A transient helper exit on the same cable must not expose another
+# USB personality. Give the selected protocol a small retry budget.
+recover_pad() {
+    stopping_mode=$MODE
+    while [ "$PAD_RECOVERIES" -lt 2 ]; do
+        PAD_RECOVERIES=$((PAD_RECOVERIES+1))
+        [ "$("$BB" cat "$PWR" 2>/dev/null)" = 1 ] || break
+        printf '[usb-mode] gamepad exited; retry %s in %s mode\n' "$PAD_RECOVERIES" "$stopping_mode" >&2
+        if stop_pad && start_pad "$stopping_mode"; then return 0; fi
+    done
+    error "USB gamepad unavailable after retry; restoring Standard Mode"
+    standard || error "USB gamepad cleanup incomplete"
+}
 standard() {
     stop_pad && stop_pc || return 1
     current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
     [ "$current" = "$UDC" ] || { [ -z "$current" ] && attr "$ACM/UDC" "$UDC"; } || return 1
     MODE=standard
+    PAD_RECOVERIES=0
     publish "$STATE" "$MODE"
     attach_local || :
 }
@@ -171,6 +187,7 @@ switch_mode() {
         gip|hid) start_pad "$requested" || return 1;;
     esac
     MODE=$requested
+    PAD_RECOVERIES=0
     publish "$STATE" "$MODE"
 }
 shutdown_modes() {
@@ -182,11 +199,11 @@ shutdown_modes() {
         error "USB mode cleanup incomplete"
     fi
     "$BB" sync
-    "$BB" rm -f "$ATTACH" "$REQ" "$STATE"
+    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE"
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
 publish "$STATE" standard
-"$BB" rm -f "$ATTACH" "$REQ" "$ERROR"
+"$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR"
 last=unknown
 stable=0
 local_checked=0
@@ -207,12 +224,12 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
         *) last=unknown;stable=0;;
     esac
     if [ -n "$PAD_PID" ] && ! kill -0 "$PAD_PID" 2>/dev/null; then
-        error "USB gamepad exited; restoring Standard Mode"
-        standard || error "USB gamepad cleanup incomplete"
+        recover_pad
     fi
-    if [ -f "$REQ" ] && [ ! -L "$REQ" ]; then
-        request=$("$BB" cat "$REQ")
-        "$BB" rm -f "$REQ" "$ERROR"
+    if [ -f "$REQ" ] && [ ! -L "$REQ" ] && "$BB" mv -f "$REQ" "$PROCESSING"; then
+        request=
+        [ ! -L "$PROCESSING" ] && request=$("$BB" cat "$PROCESSING")
+        "$BB" rm -f "$PROCESSING" "$ERROR"
         # Bind a mode request to the physical attachment that opened the modal.
         # A delayed UI write must not change the next cable's gadget mode.
         request_token=${request%% *}
