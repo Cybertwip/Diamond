@@ -653,7 +653,7 @@ impl Input {
                             let Some(raw) = decode_event(record, word_bytes) else { continue; };
                             if raw.kind==EV_KEY&&raw.code==116&&matches!(raw.value,0|1) {
                                 result.push(Event::Power(raw.value==1));
-                            }else if raw.kind == EV_KEY && raw.value == 1&&(1..=255).contains(&raw.code) {
+                            }else if raw.kind == EV_KEY && (raw.value == 1 || (raw.value == 2 && matches!(raw.code,114|115)))&&(1..=255).contains(&raw.code) {
                                 result.push(Event::Key(raw.code));
                             }
                         }

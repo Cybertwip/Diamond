@@ -6,7 +6,7 @@ Media routing is based on the captured primary-MI2S/internal codec wiring and
 Linux 6.12's driver controls. This does not install a modem voice DSP route.
 """
 import fcntl
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -190,6 +190,144 @@ def set_gain(index, level, muted):
         raise
 
 
+def load_native_alsa():
+    """Use the same installed ALSA library as amixer; no extra driver or ABI guesses.
+
+    Only fall back before opening a card, not after an unsuccessful write.
+    All C objects are allocated by ALSA, so no ARM-dependent structs are packed.
+    """
+    try:
+        import ctypes as c
+        lib = c.CDLL("libasound.so.2")
+        P, PP, I, U, L, S = c.c_void_p, c.POINTER(c.c_void_p), c.c_int, c.c_uint, c.c_long, c.c_char_p
+        signatures = {
+            "snd_ctl_open": (I, PP, S, I), "snd_ctl_close": (I, P),
+            "snd_ctl_elem_info_malloc": (I, PP), "snd_ctl_elem_info_free": (None, P),
+            "snd_ctl_elem_value_malloc": (I, PP), "snd_ctl_elem_value_free": (None, P),
+            "snd_ctl_elem_id_malloc": (I, PP), "snd_ctl_elem_id_free": (None, P),
+            "snd_ctl_elem_id_set_interface": (None, P, I), "snd_ctl_elem_id_set_name": (None, P, S),
+            "snd_ctl_elem_id_set_device": (None, P, U), "snd_ctl_elem_id_set_subdevice": (None, P, U),
+            "snd_ctl_elem_id_set_index": (None, P, U), "snd_ctl_elem_id_set_numid": (None, P, U),
+            "snd_ctl_elem_info_set_id": (None, P, P), "snd_ctl_elem_info_get_id": (None, P, P),
+            "snd_ctl_elem_value_set_id": (None, P, P), "snd_ctl_elem_info": (I, P, P),
+            "snd_ctl_elem_info_get_count": (U, P), "snd_ctl_elem_info_get_type": (I, P),
+            "snd_ctl_elem_info_is_readable": (I, P), "snd_ctl_elem_info_is_writable": (I, P),
+            "snd_ctl_elem_info_get_min": (L, P), "snd_ctl_elem_info_get_max": (L, P),
+            "snd_ctl_elem_read": (I, P, P), "snd_ctl_elem_write": (I, P, P),
+            "snd_ctl_elem_value_get_integer": (L, P, U), "snd_ctl_elem_value_set_integer": (None, P, U, L),
+            "snd_ctl_elem_value_get_boolean": (I, P, U), "snd_ctl_elem_value_set_boolean": (None, P, U, L),
+        }
+        for name, (result, *args) in signatures.items():
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = result, args
+        return c, lib
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
+class NativeControls:
+    """One ALSA handle, six exact named controls, no subprocess per control."""
+    def __init__(self, index, binding, stack):
+        self.c, self.lib = binding
+        self.stack = stack
+        self.handle = self.c.c_void_p()
+        self.check(self.lib.snd_ctl_open(self.c.byref(self.handle), f"hw:{index}".encode(), 1), "open")
+        stack.callback(self.lib.snd_ctl_close, self.handle)
+        self.controls = {}
+        # Resolve and validate every control before the first write.
+        for name in (*DIGITAL, *MUTE):
+            ident = self.alloc("id")
+            self.lib.snd_ctl_elem_id_set_numid(ident, 0)
+            self.lib.snd_ctl_elem_id_set_interface(ident, 2)  # SND_CTL_ELEM_IFACE_MIXER
+            self.lib.snd_ctl_elem_id_set_device(ident, 0)
+            self.lib.snd_ctl_elem_id_set_subdevice(ident, 0)
+            self.lib.snd_ctl_elem_id_set_index(ident, 0)
+            self.lib.snd_ctl_elem_id_set_name(ident, name.encode("ascii"))
+            info = self.alloc("info")
+            self.lib.snd_ctl_elem_info_set_id(info, ident)
+            self.check(self.lib.snd_ctl_elem_info(self.handle, info), name)
+            digital = name in DIGITAL
+            if (self.lib.snd_ctl_elem_info_get_count(info) != 1 or
+                self.lib.snd_ctl_elem_info_get_type(info) != (2 if digital else 1) or
+                not self.lib.snd_ctl_elem_info_is_readable(info) or
+                not self.lib.snd_ctl_elem_info_is_writable(info)):
+                raise RuntimeError("Unexpected ALSA control format: " + name)
+            if digital and (self.lib.snd_ctl_elem_info_get_min(info), self.lib.snd_ctl_elem_info_get_max(info)) != (0, 124):
+                raise RuntimeError("Digital volume bounds differ from the verified kernel driver")
+            value = self.alloc("value")
+            self.lib.snd_ctl_elem_info_get_id(info, ident)
+            self.lib.snd_ctl_elem_value_set_id(value, ident)
+            self.controls[name] = value
+
+    @staticmethod
+    def check(result, context):
+        if result < 0:
+            raise RuntimeError(f"ALSA {context} failed ({result})")
+
+    def alloc(self, kind):
+        ptr = self.c.c_void_p()
+        self.check(getattr(self.lib, f"snd_ctl_elem_{kind}_malloc")(self.c.byref(ptr)), "allocate " + kind)
+        self.stack.callback(getattr(self.lib, f"snd_ctl_elem_{kind}_free"), ptr)
+        return ptr
+
+    def read(self, name):
+        value = self.controls[name]
+        self.check(self.lib.snd_ctl_elem_read(self.handle, value), name + " read")
+        result = (self.lib.snd_ctl_elem_value_get_integer(value, 0) if name in DIGITAL else
+                  self.lib.snd_ctl_elem_value_get_boolean(value, 0))
+        if not 0 <= result <= (124 if name in DIGITAL else 1):
+            raise RuntimeError("Unexpected ALSA control value: " + name)
+        return result
+
+    def write(self, name, level):
+        value = self.controls[name]
+        if name in DIGITAL:
+            self.lib.snd_ctl_elem_value_set_integer(value, 0, level)
+        else:
+            self.lib.snd_ctl_elem_value_set_boolean(value, 0, level)
+        self.check(self.lib.snd_ctl_elem_write(self.handle, value), name + " write")
+
+
+def apply_native_gain(controls, level):
+    if type(level) is not int or not 0 <= level <= MAX_ZERO_DB:
+        raise RuntimeError("Volume exceeds the 0 dB limit")
+    old = {name: controls.read(name) for name in (*DIGITAL, *MUTE)}
+    attempted = []
+    try:
+        for name, previous in old.items():
+            target = level if name in DIGITAL else 0
+            if previous == target:
+                continue
+            attempted.append(name)
+            controls.write(name, target)
+        for name in old:
+            if controls.read(name) != (level if name in DIGITAL else 0):
+                raise RuntimeError("Audio readback did not confirm requested gain")
+    except Exception:
+        # Include the failed write itself; its completion may be ambiguous.
+        for name in reversed(attempted):
+            try: controls.write(name, old[name])
+            except Exception: pass
+        raise
+
+
+def set_absolute_gain(index, target):
+    binding = load_native_alsa()
+    if binding is None:
+        # Older runtimes without ctypes/libasound keep the validated mixer path.
+        set_gain(index, target, False)
+        result = snapshot(index)
+        if result["levels"] != [target] * len(DIGITAL) or result["muted"]:
+            raise RuntimeError("Audio readback did not confirm requested gain")
+        result["backend"] = "amixer-fallback"
+        return result
+    with ExitStack() as stack:
+        apply_native_gain(NativeControls(index, binding, stack), target)
+    return {"available": True, "card": index, "levels": [target] * len(DIGITAL),
+            "level_percent": round(100 * target / MAX_ZERO_DB), "muted": False,
+            "voice_route_configured": False, "backend": "native-alsa"}
+
+
 @contextmanager
 def locked_control():
     # Native apps may read status, but cannot hold the root mixer lock.
@@ -266,13 +404,10 @@ def action(verb, target=None):
         set_gain(index,config["level"],config["muted"])
         save(config)
     elif verb == "set":
-        # Absolute requests need no separate pre-action snapshot. set_gain()
-        # already validates every affected control and rolls back on failure.
+        # The native absolute setter validates every affected control and
+        # rolls back on failure, with no per-control process startup.
         config = {"level": target, "muted": False}
-        set_gain(index, target, False)
-        result = snapshot(index)
-        if result["levels"] != [target] * len(DIGITAL) or result["muted"]:
-            raise RuntimeError("Audio readback did not confirm requested gain")
+        result = set_absolute_gain(index, target)
         if config != settings():
             save(config)
         write_status(result)

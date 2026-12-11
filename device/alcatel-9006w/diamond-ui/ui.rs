@@ -31,6 +31,7 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant}};
 
+const UI_REVISION: &str = "r22.3.50-compact-icon-pause";
 const STATE_DIR: &str = "/run/mixos-userdata/mixos";
 const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
@@ -325,7 +326,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack,MenuKeyboard,MenuPad }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -808,6 +809,31 @@ fn button(screen: &mut Screen, app: &mut App, rect: Rect, label: &str, action: A
     app.hit(rect, action);
 }
 
+// The pause controls use the J36 panel palette and a real icon on every
+// action. No persistent outline, controller selection or touch marker.
+fn pause_button(screen: &mut Screen, app: &mut App, rect: Rect, label: &str, action: Action) {
+    let visual=pressed_rect(rect,app.pressed_action()==Some(action),5,3);
+    let (x,y,w,h)=(visual.x,visual.y,visual.w,visual.h);
+    screen.rounded(x,y+4,w,h,12,0x101426);
+    screen.rounded_gradient(x,y,w,h,12,0x526083,0x29334f);
+    let size=if visual.w>rect.w || visual.h>rect.h {26}else{24};
+    let ix=x+(w-size)/2;let iy=y+8;let c=0xffffff;
+    match action {
+        Action::AppMenu=>screen.triangle((ix as f32+5.,iy as f32+2.),(ix as f32+5.,(iy+size-2) as f32),((ix+size-2) as f32,(iy+size/2) as f32),c),
+        Action::ParkApp|Action::Home=>{
+            screen.triangle((ix as f32,(iy+size/2) as f32),((ix+size/2) as f32,iy as f32),((ix+size) as f32,(iy+size/2) as f32),c);
+            screen.rect(ix+4,iy+size/2,size-8,size/2-1,c);
+            screen.rect(ix+size/2-3,iy+size-8,6,7,0x405171);
+        },
+        Action::CloseApp=>screen.rounded(ix+3,iy+3,size-6,size-6,3,c),
+        _=>{},
+    }
+    let scale=if text_width(label,2)<=w-10{2}else{1};
+    let text=fit_text(label,scale,w-10);
+    screen.text_case(x+(w-text_width(text,scale))/2,y+h-9-7*scale,text,scale,c);
+    app.hit(rect,action);
+}
+
 fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str, value: &str, action: Action) {
     let visual=pressed_rect(rect,app.pressed_action()==Some(action),3,3);
     menu_card(screen,visual.x,visual.y,visual.w,visual.h,0.,kind,label,value);
@@ -1110,28 +1136,23 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     if app.app_menu {
         app.hits.clear();
         let is_app=matches!(app.page,Page::Application(_));
-        let external=matches!(app.page,Page::Application("browser"|"xbox"|"games"|"media"));
-        let pad=matches!(app.page,Page::Application("xbox"|"games"));
-        let pw=(w-24).min(426);let x=(w-pw)/2;let ph=if external{210}else{150};let y=(h-ph)/2;
-        screen.rounded_gradient(x,y,pw,ph,22,0x3a395f,0x14192e);
-        screen.text_case(x+18,y+16,"PAUSE MENU",2,0xffffff);
+        // One compact action row on every touchscreen application.
+        let pw=(w-24).min(426);let x=(w-pw)/2;let ph=158;let y=(h-ph)/2;
+        screen.rounded(x+3,y+7,pw,ph,23,0x090c1b);
+        screen.rounded_gradient(x,y,pw,ph,22,0x9185c9,0x354164);
+        screen.rounded_gradient(x+2,y+2,pw-4,ph-4,20,0x3a395f,0x14192e);
+        screen.rounded_gradient(x+18,y+6,pw-36,3,2,0xc1b4f9,0x61558f);
+        screen.text_case((w-text_width("PAUSED",3))/2,y+16,"PAUSED",3,0xffffff);
         screen.text_case(x+18,y+46,if is_app{"Dashboard keeps app open"}else{"Dashboard paused"},1,0xb7c4d9);
         let bw=(pw-36)/2;
         if is_app {
-            // Match the J36's Resume / Dashboard / Close ordering, with
-            // touch hit areas and the same temporary pressed scaling.
             let third=(pw-48)/3;
-            button(screen,app,Rect{x:x+12,y:y+84,w:third,h:48},"Resume",Action::AppMenu,true);
-            button(screen,app,Rect{x:x+24+third,y:y+84,w:third,h:48},"Dashboard",Action::ParkApp,false);
-            button(screen,app,Rect{x:x+36+third*2,y:y+84,w:third,h:48},"Close app",Action::CloseApp,false);
+            pause_button(screen,app,Rect{x:x+12,y:y+72,w:third,h:66},"RESUME",Action::AppMenu);
+            pause_button(screen,app,Rect{x:x+24+third,y:y+72,w:third,h:66},"DASHBOARD",Action::ParkApp);
+            pause_button(screen,app,Rect{x:x+36+third*2,y:y+72,w:third,h:66},"CLOSE",Action::CloseApp);
         }else{
-            button(screen,app,Rect{x:x+12,y:y+84,w:bw,h:48},"Resume",Action::AppMenu,true);
-            button(screen,app,Rect{x:x+24+bw,y:y+84,w:bw,h:48},"Home",Action::Home,false);
-        }
-        // Desktop/game text entry is still reachable, but never permanent chrome.
-        if external {
-            button(screen,app,Rect{x:x+12,y:y+144,w:if pad{bw}else{pw-24},h:48},"Keyboard",Action::MenuKeyboard,false);
-            if pad {button(screen,app,Rect{x:x+24+bw,y:y+144,w:bw,h:48},"Gamepad",Action::MenuPad,false);}
+            pause_button(screen,app,Rect{x:x+12,y:y+72,w:bw,h:66},"RESUME",Action::AppMenu);
+            pause_button(screen,app,Rect{x:x+24+bw,y:y+72,w:bw,h:66},"HOME",Action::Home);
         }
     }
     let now=Instant::now();
@@ -1189,9 +1210,12 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
 #[derive(Clone, Copy, Debug)]
 enum Work { Brightness(u32), Target(&'static str), Volume(u32), Clock([u8;12]) }
 
-fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,String>)>) {
-    let (send,work)=mpsc::channel();let (done,receive)=mpsc::channel();
-    thread::spawn(move || while let Ok(action)=work.recv() {
+fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,String>)>) {
+    let (send,work)=mpsc::channel();let (volume_send,volume_work)=mpsc::channel();let (done,receive)=mpsc::channel();
+    // A clock, brightness or power helper must never hold up the audio worker.
+    for inbox in [work,volume_work] {
+    let done=done.clone();
+    thread::spawn(move || while let Ok(action)=inbox.recv() {
         let result=match action {
             Work::Brightness(value)=>set_brightness(value).map(|_|format!("Brightness set to {value}%")).map_err(|error|error.to_string()),
             Work::Volume(gain)=>{
@@ -1235,18 +1259,19 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,Str
         };
         if done.send((action,result)).is_err(){break;}
     });
-    (send,receive)
+    }
+    (send,volume_send,receive)
 }
 
 fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
-    if app.busy{return Ok(());}
     if let Action::Volume(direction)=action {
         app.volume.step(direction=="up",app.status.volume,Instant::now());
         return Ok(());
     }
+    if app.busy{return Ok(());}
     app.cancel_gestures();app.animate();
     let(w,h)=(width as i32,height as i32);
-    if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::MenuKeyboard|Action::MenuPad|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
+    if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
     match action {
         Action::AppMenu if app.page!=Page::Calibration=>{
             if app.app_menu {
@@ -1260,12 +1285,6 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::ParkApp=>{if app.app_menu{app.park_current(w,h);}},
         Action::ResumeApp=>{if app.page==Page::Home&&!app.app_menu{app.resume_parked();}},
         Action::CloseApp=>{if app.app_menu&&matches!(app.page,Page::Application(_)){app.close_to(Page::Home,w,h);}},
-        Action::MenuKeyboard|Action::MenuPad=>{
-            if app.app_menu&&matches!(app.page,Page::Application(_)) {
-                let keyboard=action==Action::MenuKeyboard;
-                app.app_menu=false;app.keyboard.visible=keyboard;app.gamepad.visible=!keyboard;
-            }
-        },
         Action::GestureBack=>{
             if app.app_menu {return dispatch(app,Action::AppMenu,width,height,work);}
             if app.page==Page::Wifi {if app.wifi.key(1){app.page=Page::Settings;}return Ok(());}
@@ -1512,6 +1531,8 @@ fn run_live(options: Options) -> io::Result<()> {
     if options.calibrate_touch||!app.calibrated{app.start_calibration(width,height);}
     app.display=format!("{} {}: {}x{}, stride {}, {} bpp",framebuffer.path,framebuffer.id,
         framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
+    eprintln!("Diamond UI revision: {UI_REVISION}");
+    let _=fs::write("/run/diagnostics/dashboard-ui-revision",format!("{UI_REVISION}\n"));
     eprintln!("Diamond Alcatel UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
     let assets=Assets::new();
@@ -1548,9 +1569,9 @@ fn run_live(options: Options) -> io::Result<()> {
         if let Err(mpsc::TrySendError::Disconnected(_))=orientation_tx.try_send(orientation::read(Path::new("/sys/bus/iio/devices"))){break;}
         thread::sleep(Duration::from_millis(125));
     });
-    let (work,result)=action_worker();let mut previous=Instant::now();
+    let (work,volume_work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
-    let mut volume_visible=false;
+    let mut volume_visual=(false,None);
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
     let gpu_enabled=!matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
@@ -1710,6 +1731,13 @@ fn run_live(options: Options) -> io::Result<()> {
                 continue;
             }
             if !accept_actions&&!matches!(event,Event::Power(_)){continue;}
+            // Hardware volume keys do not wait on a modal/system action and
+            // never enter the application's input or notification queues.
+            if app.page!=Page::Calibration&&matches!(event,Event::Key(114|115)){
+                let action=Action::Volume(if matches!(event,Event::Key(115)){"up"}else{"down"});
+                dispatch(&mut app,action,screen.width,screen.height,&work)?;
+                continue;
+            }
             if app.busy{continue;}
             if app.page!=Page::Calibration&&!alert_input_blocked {
                 if let Event::Touch(Touch::Down(x,y))=event {
@@ -1798,11 +1826,12 @@ fn run_live(options: Options) -> io::Result<()> {
         let now=Instant::now();
         // Drain all input events first. At most one mixer transaction is in
         // flight, and any burst of presses becomes the latest absolute target.
-        if !app.busy {if let Some(gain)=app.volume.next(){
-            if work.send(Work::Volume(gain)).is_err(){app.volume.complete(gain,false,now);}
-        }}
+        if let Some(gain)=app.volume.next(){
+            if volume_work.send(Work::Volume(gain)).is_err(){app.volume.complete(gain,false,now);}
+        }
         let volume_now=app.volume.visible(now)&&app.page!=Page::Calibration;
-        if volume_now!=volume_visible{volume_visible=volume_now;frame_clock.invalidate();}
+        let visual=(volume_now,if volume_now{app.volume.displayed(app.status.volume,now)}else{None});
+        if visual!=volume_visual{volume_visual=visual;frame_clock.invalidate();}
         if app.advance_notice(now){frame_clock.invalidate();}
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
@@ -2316,6 +2345,15 @@ mod volume_overlay_regression {
         assert_eq!(app.page,Page::Application("xbox"));
         assert!(app.closing_to.is_none());
     }
+    #[test]
+    fn volume_keys_still_update_while_non_audio_worker_is_busy() {
+        let mut app=App::new(true,Rotation::R90);
+        app.status.volume=Some(volume_control::Level{gain:40,muted:false});app.busy=true;
+        let(tx,rx)=mpsc::channel();
+        for _ in 0..5 {dispatch(&mut app,Action::Volume("up"),1024,600,&tx).unwrap();}
+        assert_eq!(app.volume.next(),Some(60));assert!(rx.try_recv().is_err());
+        assert!(app.notice_pending.is_empty());assert!(app.notice.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -2390,6 +2428,25 @@ mod retained_app_regression {
 #[cfg(test)]
 mod app_menu_regression {
     use super::*;
+    #[test]
+    fn pause_menu_has_only_three_application_actions_in_one_row() {
+        let assets=Assets::new();
+        for (w,h) in [(640,480),(1024,600)] {
+            for id in ["browser","xbox","games","media","phone","alice"] {
+                let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+                let mut app=App::new(true,Rotation::R90);
+                app.page=Page::Application(id);app.app_menu=true;
+                render(&mut screen,&mut app,&assets,0.,0.);
+                let actions:Vec<_>=app.hits.iter().map(|hit|hit.action).collect();
+                assert_eq!(actions,vec![Action::AppMenu,Action::ParkApp,Action::CloseApp]);
+                for hit in &app.hits {
+                    assert_eq!(hit.rect.y,(h as i32-158)/2+72);
+                    assert_eq!(hit.rect.h,66);
+                }
+                assert!(app.hits.windows(2).all(|pair|pair[0].rect.x+pair[0].rect.w<pair[1].rect.x));
+            }
+        }
+    }
     #[test]
     fn bottom_edge_swipe_opens_menu_without_closing() {
         let mut app=App::new(true,Rotation::R90);app.page=Page::Application("xbox");

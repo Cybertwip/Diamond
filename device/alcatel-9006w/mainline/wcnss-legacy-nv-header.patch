@@ -1,15 +1,7 @@
 diff --git a/drivers/soc/qcom/wcnss_ctrl.c b/drivers/soc/qcom/wcnss_ctrl.c
 --- a/drivers/soc/qcom/wcnss_ctrl.c
 +++ b/drivers/soc/qcom/wcnss_ctrl.c
-@@ -8,6 +8,7 @@
- #include <linux/module.h>
- #include <linux/slab.h>
- #include <linux/io.h>
-+#include <linux/of.h>
- #include <linux/of_platform.h>
- #include <linux/platform_device.h>
- #include <linux/rpmsg.h>
-@@ -17,6 +18,12 @@ struct wcnss_ctrl {
+@@ -41,6 +41,12 @@ struct wcnss_ctrl {
  	struct work_struct probe_work;
  };
  
@@ -22,7 +14,7 @@ diff --git a/drivers/soc/qcom/wcnss_ctrl.c b/drivers/soc/qcom/wcnss_ctrl.c
  /* message types */
  enum {
  	WCNSS_VERSION_REQ = 0x01000000,
-@@ -142,6 +149,24 @@ enum {
+@@ -221,4 +227,22 @@ static int wcnss_download_nv(
  
  	data = fw->data;
  	left = fw->size;
@@ -45,5 +37,3 @@ diff --git a/drivers/soc/qcom/wcnss_ctrl.c b/drivers/soc/qcom/wcnss_ctrl.c
 +			 fw->size, left);
 +	}
  
- 	req->hdr.type = WCNSS_DOWNLOAD_NV_REQ;
- 	req->hdr.len = sizeof(*req) + NV_FRAGMENT_SIZE;

@@ -27,10 +27,10 @@ pub(super) struct Control {
 }
 impl Control {
     pub fn visible(&self, now: Instant) -> bool {
-        self.desired.is_some() || self.in_flight.is_some() || self.until.is_some_and(|until| now < until)
+        self.until.is_some_and(|until| now < until)
     }
     pub fn displayed(&self, observed: Option<Level>, now: Instant) -> Option<Level> {
-        if self.visible(now) { self.shown } else { observed }
+        if self.visible(now) || self.in_flight.is_some() || self.desired.is_some() { self.shown } else { observed }
     }
     fn request(&mut self, gain: u32, current: Level, now: Instant) {
         let gain = gain.min(MAX_GAIN);
@@ -72,9 +72,8 @@ impl Control {
             self.unavailable(now);
         } else if self.desired.is_none() {
             self.shown = Some(Level { gain, muted: false });
-            // Keep the last confirmed value visible until a normal status poll
-            // has caught up; the bar never becomes a system notice.
-            self.until = Some(now + DISPLAY_TIME);
+            // Visibility is timed from input, not from mixer completion.
+            // Slow I/O never keeps the overlay open indefinitely.
         }
     }
 }
@@ -118,6 +117,16 @@ mod tests {
         c.step(true, level(20), now); c.complete(24, false, now);
         assert_eq!(c.next(), None); assert_eq!(c.displayed(level(20), now), None);
         assert!(c.visible(now)); assert!(!c.visible(now + DISPLAY_TIME));
+    }
+    #[test]
+    fn visibility_expires_even_during_slow_mixer_and_new_press_keeps_latest_target() {
+        let now=Instant::now();let mut c=Control::default();
+        c.step(true,level(20),now);assert_eq!(c.next(),Some(24));
+        let later=now+Duration::from_secs(3);assert!(!c.visible(later));
+        c.step(true,level(20),later);assert_eq!(c.displayed(level(20),later),level(28));
+        c.complete(24,true,later);assert_eq!(c.next(),Some(28));
+        c.complete(28,true,later+Duration::from_secs(3));
+        assert!(!c.visible(later+Duration::from_secs(3)));
     }
     #[test]
     fn mute_preserves_existing_gain_step_semantics() {

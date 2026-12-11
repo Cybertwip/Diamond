@@ -120,7 +120,8 @@ class AudioPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             with patch.object(audio, "RUN", root), patch.object(audio, "STATE", root / "settings.json"), \
-                 patch.object(audio, "card", return_value=0), patch.object(audio, "mixer", mixer):
+                 patch.object(audio, "card", return_value=0), patch.object(audio, "mixer", mixer), \
+                 patch.object(audio, "load_native_alsa", return_value=None):
                 result = audio.action("set", 76)
                 self.assertEqual(result["levels"], [76] * 3)
                 self.assertEqual(result["level_percent"], 90)
@@ -151,7 +152,8 @@ class AudioPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             with patch.object(audio, "RUN", root), patch.object(audio, "STATE", root / "settings.json"), \
-                 patch.object(audio, "card", return_value=0), patch.object(audio, "mixer", mixer):
+                 patch.object(audio, "card", return_value=0), patch.object(audio, "mixer", mixer), \
+                 patch.object(audio, "load_native_alsa", return_value=None):
                 original = {k: list(v) for k, v in mixer.controls.items()}
                 mixer.fail = audio.MUTE[1]
                 with self.assertRaises(RuntimeError):
@@ -159,6 +161,55 @@ class AudioPolicyTests(unittest.TestCase):
                 self.assertEqual(mixer.controls, original)
                 self.assertFalse((root / "settings.json").exists())
                 self.assertFalse(audio.action("set", 80)["muted"])
+
+    def test_native_transaction_validates_coalesces_and_rolls_back(self):
+        class Controls:
+            def __init__(self):
+                self.values = {name: 60 if name in audio.DIGITAL else 1 for name in (*audio.DIGITAL, *audio.MUTE)}
+                self.writes = []
+                self.fail = None
+            def read(self, name):
+                return self.values[name]
+            def write(self, name, value):
+                self.writes.append((name, value))
+                self.values[name] = value
+                if name == self.fail:
+                    self.fail = None
+                    raise RuntimeError("injected failure after write")
+        controls = Controls()
+        old = controls.values.copy()
+        controls.fail = audio.MUTE[1]
+        with self.assertRaisesRegex(RuntimeError, "injected failure"):
+            audio.apply_native_gain(controls, 72)
+        self.assertEqual(controls.values, old)
+        controls.writes.clear()
+        with self.assertRaises(RuntimeError):
+            audio.apply_native_gain(controls, 85)
+        self.assertEqual(controls.writes, [])
+        audio.apply_native_gain(controls, 72)
+        self.assertEqual(len(controls.writes), 6)
+        controls.writes.clear()
+        audio.apply_native_gain(controls, 72)
+        self.assertEqual(controls.writes, [])
+
+    def test_native_backend_reports_confirmed_absolute_gain_without_amixer(self):
+        with patch.object(audio, "load_native_alsa", return_value=object()), \
+             patch.object(audio, "NativeControls", return_value=object()) as control, \
+             patch.object(audio, "apply_native_gain") as apply_gain, \
+             patch.object(audio, "mixer") as subprocess_mixer:
+            result = audio.set_absolute_gain(0, 72)
+            self.assertEqual(result["backend"], "native-alsa")
+            self.assertEqual(result["levels"], [72]*3)
+            self.assertFalse(result["muted"])
+            apply_gain.assert_called_once_with(control.return_value, 72)
+            subprocess_mixer.assert_not_called()
+
+    def test_native_backend_never_falls_back_after_failed_transaction(self):
+        with patch.object(audio, "load_native_alsa", return_value=object()), \
+             patch.object(audio, "NativeControls", side_effect=RuntimeError("hardware unavailable")), \
+             patch.object(audio, "set_gain") as fallback, self.assertRaisesRegex(RuntimeError, "hardware unavailable"):
+            audio.set_absolute_gain(0, 70)
+        fallback.assert_not_called()
 
     def test_changed_driver_bounds_cause_no_writes(self):
         mixer = Mixer()

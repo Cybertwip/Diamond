@@ -23,7 +23,9 @@ spec.loader.exec_module(builder)
 
 
 def static_arm():
-    data = bytearray(128)
+    data = bytearray(192)
+    marker = builder.UI_REVISION.encode("ascii")
+    data[128:128+len(marker)] = marker
     data[:7] = b"\x7fELF\x01\x01\x01"
     struct.pack_into("<HHI", data, 16, 2, 40, 1)
     struct.pack_into("<III", data, 24, 0x10001, 52, 0)
@@ -92,8 +94,20 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(report["sha256"], hashlib.sha256(static_arm()).hexdigest())
         self.assertEqual(report["source_files"][0]["sha256"], builder.sha256(self.source))
         self.assertFalse(report["hardware_tested"])
+        self.assertEqual(report["ui_revision"], builder.UI_REVISION)
         self.assertEqual(json.loads(Path(str(self.output) + ".json").read_text()), report)
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o755)
+
+    def test_stale_binary_without_revision_is_not_published(self):
+        def stale(command, **kwargs):
+            result = self.fake_run(command, **kwargs)
+            if command[1] == "build":
+                artifact = self.stage / "cargo-target" / builder.TARGET / "release/dashboard"
+                artifact.write_bytes(artifact.read_bytes().replace(builder.UI_REVISION.encode(), b"-"*len(builder.UI_REVISION)))
+            return result
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=stale), self.assertRaisesRegex(ValueError, "lacks current"):
+            builder.build_ui(self.output, self.stage)
+        self.assertFalse(self.output.exists())
 
     def test_empty_cache_fetches_locked_dependencies_before_offline_build(self):
         calls = []

@@ -31,6 +31,7 @@ VERSION = "1.85.1"
 DATE = "2025-03-18"
 TARGET = "armv7-unknown-linux-musleabihf"
 FEATURE = "alcatel-9006w"
+UI_REVISION = "r22.3.50-compact-icon-pause"
 MAX_BINARY = 32 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
 # From https://static.rust-lang.org/dist/channel-rust-1.85.1.toml
@@ -294,11 +295,13 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
         raise ValueError("dashboard exceeds the 32 MiB inspection limit")
     data = artifact.read_bytes()
     elf = validate_dashboard_elf(data)
+    if UI_REVISION.encode("ascii") not in data:
+        raise ValueError("compiled dashboard lacks current volume/pause UI revision; refusing stale output")
     if source_receipt(sources)[0] != before_hash or input_files() != sources:
         raise ValueError("dashboard sources changed during compilation; rerun the build")
     preflight_paths(output, stage, sources)
     report = {"schema": "diamond.alcatel-ui-build.v1", "target": TARGET, "feature": FEATURE,
-              "profile": "release", "toolchain": versions, "source_sha256": before_hash,
+              "profile": "release", "ui_revision": UI_REVISION, "toolchain": versions, "source_sha256": before_hash,
               "source_files": source_files, "sha256": hashlib.sha256(data).hexdigest(),
               "size_bytes": len(data), "static_elf": elf, "hardware_tested": False,
               "runtime": "Alcatel CPU framebuffer and evdev entry point; no J36 init/services"}
