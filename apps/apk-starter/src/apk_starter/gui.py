@@ -9,9 +9,9 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import aurora, dexopt, diag, microg, permissions, splits, theme
+from . import aurora, dexopt, diag, microg, offload, permissions, splits, theme
 from .cli import (APP_ID, ENTRY_PREFIX, add_menu_entry, clear_data, has_menu_entry, install_files, lang_from_env,
-                  microg_hint, native_notice, prepare_all, remove_app, remove_menu_entry, setup_microg, VERSION)
+                  microg_hint, native_notice, offload_app, prepare_all, remove_app, remove_menu_entry, setup_microg, VERSION)
 from .apkinfo import read_apk_info
 from .launch import cached_apk_info
 from .run import read_build_info
@@ -250,7 +250,7 @@ class Window(Gtk.ApplicationWindow):
 
         for name, handler in (("start", lambda p: self.start(p, None)),
                               ("open-logs", lambda _p: self.open_logs()),
-                              ("clear-data", self.ask_clear_data),
+                              ("clear-data", self.ask_clear_data), ("offload", self.ask_offload),
                               ("uninstall", self.ask_uninstall)):
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             action.connect("activate", lambda _a, v, h=handler: h(v.get_string()))
@@ -417,6 +417,8 @@ class Window(Gtk.ApplicationWindow):
     def status_text(self, r: AppRow) -> str:
         if (text := self.status_of(r.package)) is not None:
             return text
+        if r.offloaded:
+            return _("Offloaded · App data kept")
         if r.package in self.problems:
             return self.problems[r.package]
         return _("Prepared for this computer") if r.prepared else _("Not prepared yet (done at the next start)")
@@ -629,7 +631,8 @@ class Window(Gtk.ApplicationWindow):
         box.append(app_image(r, 40))
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
         text.append(label(r.label, "row-name", ellipsize=Pango.EllipsizeMode.END))
-        text.append(label(r.version or r.package, "dim-label", "caption", ellipsize=Pango.EllipsizeMode.END))
+        text.append(label(_("Offloaded") if r.offloaded else r.version or r.package,
+                          "dim-label", "caption", ellipsize=Pango.EllipsizeMode.END))
         text.set_hexpand(True)
         box.append(text)
         # margin_end: the overlay scroll bar lies over the right edge of the list
@@ -756,12 +759,17 @@ class Window(Gtk.ApplicationWindow):
             start.get_child().append(self.start_spinner)
             start.get_child().append(Gtk.Label(label=_("Starting…")))
         elif r.package not in self.jobs:            # the rebuild after an update does not hold the start back (it goes first)
-            start = Gtk.Button(label=_("Start"), action_name="win.start", action_target=target)
-        else:                                       # locked while it is deleted or uninstalled (an action would free it)
-            start = Gtk.Button(label=_("Start"), sensitive=False)
+            start = Gtk.Button(label=_("Restore…") if r.offloaded else _("Start"),
+                               action_name="win.start", action_target=target)
+        else:                                       # locked while the app's files are being managed
+            start = Gtk.Button(label=_("Restore…") if r.offloaded else _("Start"), sensitive=False)
         start.add_css_class("suggested-action")         # the main action in the theme's accent (KDE/GNOME)
         self.start_button = start
-        uninstall = Gtk.Button(label=_("Uninstall…"), action_name="win.uninstall", action_target=target)
+        diamond_mode = offload.enabled(self.env)
+        uninstall = Gtk.Button(label=_("Delete App…") if diamond_mode else _("Uninstall…"),
+                               action_name="win.uninstall", action_target=target,
+                               sensitive=not (diamond_mode and r.package == aurora.PACKAGE)
+                               and r.package not in self.jobs)
         uninstall.add_css_class("danger-text")         # calm until the question, which is red
         # a visible note instead of a dot: Debug makes the app slower and the archive grows
         self.debug_badge = label(_("Debug is on"), "caption", "accent", valign=Gtk.Align.CENTER,
@@ -771,8 +779,13 @@ class Window(Gtk.ApplicationWindow):
         actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
                               max_children_per_line=4, halign=Gtk.Align.START, focusable=False)
         actions.add_css_class("actions")
-        for w in (start, Gtk.Button(label=_("Delete data…"), action_name="win.clear-data", action_target=target),
-                  uninstall, self.debug_badge):
+        buttons = [start]
+        if diamond_mode and not r.offloaded and r.package not in offload.PROTECTED:
+            buttons.append(Gtk.Button(label=_("Offload App…"), action_name="win.offload", action_target=target,
+                                      sensitive=r.package not in self.jobs and r.package not in self.starting))
+        buttons.extend((Gtk.Button(label=_("Delete data…"), action_name="win.clear-data", action_target=target,
+                                   sensitive=r.package not in self.jobs), uninstall, self.debug_badge))
+        for w in buttons:
             actions.append(w)
             w.get_parent().set_focusable(False)         # Tab reaches the buttons, not their cells
         # a hidden badge takes no cell
@@ -800,7 +813,11 @@ class Window(Gtk.ApplicationWindow):
             facts.attach(value_label, 1, i, 1, 1)
         self.status_value = value_label
         self.details.append(Gtk.Frame(child=facts))
-        self.details.append(self.make_sections(r, app))
+        if r.offloaded:
+            self.details.append(label(_("Restore using the original APK or bundle, including its installed splits. "
+                                        "Your saved app data is kept on this SD card."), "dim-label", wrap=True))
+        else:
+            self.details.append(self.make_sections(r, app))
         if refocus and (not self.narrow or self.page == "details"):
             start.grab_focus()                      # not the name (a focused label shows all of it selected)
 
@@ -946,6 +963,9 @@ class Window(Gtk.ApplicationWindow):
         label_ = self.rows[pkg].label if pkg in self.rows else pkg
         if pkg in self.jobs or pkg in self.starting:
             return                                  # being deleted or uninstalled, or just started
+        if (row := self.rows.get(pkg)) is not None and row.offloaded:
+            self.choose_apk(expected_package=pkg)
+            return
         before = {rec.path for rec in diag.recordings(self.paths, pkg)}
         ready = self.paths.data(pkg) / READY_FILE
         ready.unlink(missing_ok=True)
@@ -1031,21 +1051,26 @@ class Window(Gtk.ApplicationWindow):
                 self.alert(_("Cannot open the log folder"), f"{folder}: {e.message}")
         (launcher.open_containing_folder if marked else launcher.launch)(self, None, opened)
 
-    def choose_apk(self) -> None:
+    def choose_apk(self, expected_package: str | None = None) -> None:
         apks = Gtk.FileFilter(name=_("Android apps"))
         for suffix in ("apk", "apks", "xapk"):
             apks.add_suffix(suffix)
         apks.add_mime_type(APK_MIME)
         filters = Gio.ListStore.new(Gtk.FileFilter)
         filters.append(apks)
-        dialog = Gtk.FileDialog(title=_("Install APK"), filters=filters, default_filter=apks)
+        dialog = Gtk.FileDialog(title=_("Restore original APK files") if expected_package else _("Install APK"),
+                                filters=filters, default_filter=apks)
 
         def chosen(d: Gtk.FileDialog, res) -> None:
             try:
                 files = d.open_multiple_finish(res)
             except GLib.Error:                      # cancelled
                 return
-            self.install_dropped([f.get_path() for f in files if f.get_path()])
+            paths = [Path(f.get_path()) for f in files if f.get_path()]
+            if paths and expected_package:
+                self.install(paths, expected_package=expected_package)
+            elif paths:
+                self.install_dropped([str(path) for path in paths])
         dialog.open_multiple(self, None, chosen)    # several files: a split APK (base and its parts)
 
     def on_drop(self, _target, files, _x, _y) -> bool:
@@ -1059,7 +1084,7 @@ class Window(Gtk.ApplicationWindow):
         for group in group_parts([Path(n) for n in names]):
             self.install(group)
 
-    def install(self, files: Path | list[Path]) -> None:
+    def install(self, files: Path | list[Path], *, expected_package: str | None = None) -> None:
         files = [files] if isinstance(files, Path) else files
         warnings: list[str] = []
         name = files[0].name
@@ -1072,10 +1097,11 @@ class Window(Gtk.ApplicationWindow):
                 self.alert(_("{app} installed").format(app=info.label), "\n".join(warnings))
             if new and wants_microg(self.paths, info):      # asked once: when the app is new, not on updates
                 self.ask_setup_microg(_("This app uses Google services. Set up microG?"), _("Not now"))
-        progress, end = self.begin(name, _("Installing…"))
+        progress, end = self.begin(name, _("Restoring…") if expected_package else _("Installing…"))
         self.background(lambda: installed(lambda: install_files(self.paths, files, self.lang, self.env, progress,
-                                                               warnings.append), warnings),
-                        done, _("Cannot install {file}").format(file=name), end=end)
+                                                               warnings.append, expected_package=expected_package), warnings),
+                        done, _("Cannot restore {file}").format(file=name) if expected_package else
+                        _("Cannot install {file}").format(file=name), end=end)
 
     def get_apps(self) -> None:
         """Aurora Store: started when it is installed, else set up (asked first) and then started."""
@@ -1144,9 +1170,24 @@ class Window(Gtk.ApplicationWindow):
         self.run_for(pkg, _("Updating the menu entry…"), work, lambda _r: self.show_details(),
                      _("Cannot change the menu entry of {app}").format(app=label_))
 
+    def ask_offload(self, pkg: str) -> None:
+        row = self.rows.get(pkg)
+        if row is None or row.offloaded or pkg in self.jobs or not offload.enabled(self.env) or pkg in offload.PROTECTED:
+            return
+        self._confirm(_("Offload {app}?").format(app=row.label),
+                      _("This frees storage used by the app, keeps your saved data, and leaves the app listed. "
+                        "Keep a copy of the original APK and all splits to restore it. Close the app first."),
+                      _("Offload App"), lambda: self.run_for(pkg, _("Offloading…"),
+                                                             lambda: offload_app(self.paths, pkg, self.env),
+                                                             lambda _result: self.refresh(),
+                                                             _("Cannot offload {app}").format(app=row.label)))
+
     def ask_uninstall(self, pkg: str) -> None:
+        diamond_mode = offload.enabled(self.env)
+        if pkg in self.jobs or (diamond_mode and pkg == aurora.PACKAGE):
+            return
         label_ = self.rows[pkg].label if pkg in self.rows else pkg
-        purge = Gtk.CheckButton(label=_("Also delete app data"))
+        purge = Gtk.CheckButton(label=_("Also delete app data"), active=diamond_mode)
 
         def removed(warnings: list[str]) -> None:
             if self.selected == pkg:
@@ -1154,10 +1195,11 @@ class Window(Gtk.ApplicationWindow):
                 self.page = "list"
             if warnings:
                 self.alert(_("{app} uninstalled").format(app=label_), "\n".join(warnings))
-        self._confirm(_("Uninstall {app}?").format(app=label_),
-                      _("The app and its menu entry are removed. Close the app first."), _("Uninstall"),
+        self._confirm((_("Delete {app}?") if diamond_mode else _("Uninstall {app}?")).format(app=label_),
+                      _("The app and its menu entry are removed. Close the app first."),
+                      _("Delete App") if diamond_mode else _("Uninstall"),
                       lambda: self.run_for(pkg, _("Uninstalling…"),
-                                           lambda: remove_app(self.paths, pkg, purge.get_active()), removed,
+                                           lambda: remove_app(self.paths, pkg, purge.get_active(), env=self.env), removed,
                                            _("Cannot uninstall {app}").format(app=label_)),
                       extra=purge)
 

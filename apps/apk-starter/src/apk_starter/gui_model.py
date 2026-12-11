@@ -5,7 +5,7 @@ import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import dexopt
+from . import dexopt, offload
 from .cli import data_size, list_installed
 from .i18n import _
 from .paths import Paths
@@ -26,6 +26,7 @@ class AppRow:
     installed: float | None     # seconds since the epoch
     started: float | None
     prepared: bool              # compiled for this computer (Spec 11)
+    offloaded: bool = False
 
 
 def _mtime(path: Path) -> float | None:
@@ -41,11 +42,13 @@ def load_rows(paths: Paths) -> list[AppRow]:
         pkg = d["package"]
         icon = paths.icon(pkg)
         sdk = d.get("target_sdk")
+        is_offloaded = offload.KEY in d
         rows.append(AppRow(pkg, str(d.get("label") or pkg), str(d.get("version_name") or ""),
                            data_size(paths, pkg), icon if icon.is_file() else None,
                            sdk if isinstance(sdk, int) and not isinstance(sdk, bool) else None,
                            _mtime(paths.apk(pkg)), _mtime(paths.started(pkg)),
-                           dexopt.app_filter(paths, str(paths.apk(pkg))) == dexopt.FULL))
+                           not is_offloaded and dexopt.app_filter(paths, str(paths.apk(pkg))) == dexopt.FULL,
+                           is_offloaded))
     return sort_rows(rows, "name")
 
 

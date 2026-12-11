@@ -226,6 +226,44 @@ pub fn wifi_panel_from_pressed(s:&mut Screen,message:&str,networks:&[WifiNetwork
     hits
 }
 
+/// In-memory sessions only: closing a card never removes an installed app
+/// or its documents. Each board still owns and releases its own processes.
+pub fn app_switcher(screen: &mut Screen, cards: &[String], selected: usize, touch: bool) -> Vec<Rect> {
+    let (w,h)=(screen.width as i32,screen.height as i32);
+    let count=cards.len() as i32;
+    if count==0 {
+        let text=localization::translate("NO OPEN APPS");
+        let scale=if text_width(text,2)<=w-48 {2}else{1};
+        screen.text_case((w-text_width(text,scale))/2,h/2,text,scale,0xb7c4d9);
+        return Vec::new();
+    }
+    let gap=12;
+    let width=((w-48-gap*(count-1))/count).clamp(1,340);
+    let height=(h-172).max(60);
+    let left=(w-count*width-(count-1)*gap)/2;
+    cards.iter().enumerate().map(|(i,name)| {
+        let rect=Rect{x:left+i as i32*(width+gap),y:88,w:width,h:height};
+        let focused=i==selected;
+        let (x,y)=(rect.x,rect.y);
+        screen.rounded(x+3,y+6,width,height,16,0x090c1b);
+        screen.rounded(x,y,width,height,16,if focused {0x97b9ff}else{0x35445b});
+        screen.rounded_gradient(x+3,y+3,width-6,height-6,13,0x263e64,0x111e34);
+        let available=(width-24).max(6);
+        let scale=if text_width(name,2)<=available {2}else{1};
+        screen.text_case(x+12,y+16,fit_text(name,scale,available),scale,0xffffff);
+        screen.rounded(x+12,y+46,width-24,height-80,12,0x151c29);
+        let glyph=if focused {0xc9dcff}else{0x8099b8};
+        let cx=x+width/2;
+        let cy=y+height/2+6;
+        screen.rounded_colors(cx-22,cy-17,44,34,7,glyph,glyph);
+        screen.rounded_colors(cx-19,cy-14,38,28,5,0x273954,0x273954);
+        screen.rect(cx-19,cy-7,38,2,glyph);
+        let hint=localization::translate(if touch {"TAP TO RESUME"}else if focused {"RESUME"}else{"OPEN IN BACKGROUND"});
+        screen.text_case(x+12,y+height-21,fit_text(hint,1,available),1,0xe0edff);
+        rect
+    }).collect()
+}
+
 pub struct Home<'a> {
     pub models: &'a [home_scene::Model;HOME_COUNT],
     pub carousel: f32,

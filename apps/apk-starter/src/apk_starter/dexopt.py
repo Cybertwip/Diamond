@@ -301,6 +301,15 @@ def compile_app(paths: Paths, env: Mapping[str, str], location: str, flt: str, i
             _write(_state_file(paths, location), json.dumps({"key": runtime_key(paths), "apk": apk, "filter": flt}))
 
 
+def discard_app_code(paths: Paths, env: Mapping[str, str], location: str) -> None:
+    """Remove only this APK's generated ART files, serialized with dex2oat."""
+    cache = cache_file(paths, location, env)
+    lock = paths.cache_home / "apk-starter" / "locks" / (cache.name + ".lock")
+    with _flock(lock, blocking=True):
+        for target in (cache, _vdex(cache), _state_file(paths, location)):
+            target.unlink(missing_ok=True)
+
+
 def extract_natives(paths: Paths, pkg: str, apk: Path) -> None:
     """ATL's extractFromAPK("lib/<abi>/", "lib/") for the ABI ATL picks (splits.primary_abi): same target, and a
     file newer than the APK is kept."""

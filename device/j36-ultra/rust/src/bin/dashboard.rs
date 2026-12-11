@@ -4423,25 +4423,9 @@ fn main() -> io::Result<()> {
             continue;
         }
         if let Some(selected) = recent_selection {
-            screen.text(24,78,"APP SWITCHER",3,0xffffff);
-            let count = background.len().max(1) as i32;
-            let gap = 12;
-            let card_width = ((w-48-gap*(count-1))/count).min(260);
-            let card_height = (h-172).max(60);
-            let left = (w-count*card_width-(count-1)*gap)/2;
-            for (index, app) in background.iter().enumerate() {
-                let x = left+index as i32*(card_width+gap);
-                let focused = index == selected;
-                screen.rounded(x,113,card_width,card_height,16,if focused {0x97b9ff} else {0x35445b});
-                screen.rounded_gradient(x+3,116,card_width-6,card_height-6,13,0x263e64,0x111e34);
-                let label = app.label();
-                let available = (card_width-18).max(6);
-                let scale = if text_width(&label,2)<=available {2}else{1};
-                screen.text_case(x+9,129,fit_text(&label,scale,available),scale,0xffffff);
-                screen.rounded(x+9,153,card_width-18,(card_height-70).max(8),9,0x151c29);
-                let status = if focused {"RESUME"} else {"SUSPENDED"};
-                screen.text_case(x+9,113+card_height-22,fit_text(status,1,available),1,0xe0edff);
-            }
+            shared_dashboard::title(&mut screen,"RECENT APPS");
+            let cards:Vec<_>=background.iter().map(BackgroundApp::label).collect();
+            shared_dashboard::app_switcher(&mut screen,&cards,selected,false);
             button_hints(&mut screen,40,h-47,w-80,&[("A","RESUME"),("X","CLOSE"),("B","BACK")]);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .apkinfo import ApkInfo
-from .errors import ApkError, SignatureConflict, StarterError, describe_error
+from .errors import ApkError, NoMenuEntry, SignatureConflict, StarterError, describe_error
 from .i18n import _
 from .paths import Paths
 from . import splits
@@ -116,9 +116,7 @@ def run(paths: Paths, env: Mapping[str, str], files: list[Path]) -> int:
                 return STATUS_ABORTED
             try:
                 install_parts(paths, info, parts.splits, lang, env, installer=store_package(env))
-            except StarterError as e:
-                if not paths.meta(info.package).is_file():
-                    raise
+            except NoMenuEntry as e:
                 _say(describe_error(e))         # installed, only the menu entry is missing: the store may open it
         if not update and wants_microg(paths, info) and offer_microg(env):
             setup_microg_in_window()
@@ -191,7 +189,7 @@ def run_uninstall(paths: Paths, env: Mapping[str, str], pkg: str) -> int:
         if not yes:
             _say(_("Uninstalling {app} cancelled").format(app=label))
             return STATUS_ABORTED
-        for warning in remove_app(paths, pkg, purge):
+        for warning in remove_app(paths, pkg, purge, env=env):
             _say(warning)                       # removed; only the menu entry may be left
         return STATUS_SUCCESS
     except (StarterError, OSError) as e:
