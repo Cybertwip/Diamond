@@ -46,8 +46,7 @@ stage="$(mktemp -d "$WORK/mixos-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/init/"{dev,proc,sys,usb,modules,gadget-modules,power-modules,share} "$stage/usb/"{games,config,storage,system/bin,system/assets/audio}
 install -m 755 "$init" "$stage/init/init"
-mkdir -p "$stage/init/opt/mixos/browser-profile" "$stage/init/opt/mixos/volumes/downloads"
-install -m 644 "$ROOT/browser-profile/"{user.js,bookmarks.html} "$stage/init/opt/mixos/browser-profile/"
+mkdir -p "$stage/init/opt/mixos/volumes/downloads"
 mkdir -p "$stage/init/opt/mixos/"{bin,etc} "$stage/init/run/mixos-userdata"
 install -m 755 "$dashboard" "$stage/init/opt/mixos/bin/dashboard"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
@@ -104,17 +103,22 @@ if [[ ! -s "$SYSROOT/etc/ssl/certs/ca-certificates.crt" ]]; then
     fi
     dpkg-deb -x "$archive" "$game_libs"
 fi
-browser="$SYSROOT/usr/lib/firefox-esr"
-if [[ ! -x "$browser/firefox-esr" ]]; then
+# Preserve the shared GUI and NSS libraries without downloading a browser.
+shared_gui_missing=false
+for library in libgtk-3.so.0 libnspr4.so libplc4.so libnss3.so libXt.so.6; do
+    [[ -e "$SYSROOT/usr/lib/arm-linux-gnueabihf/$library" || -e "$game_libs/usr/lib/arm-linux-gnueabihf/$library" ]] || shared_gui_missing=true
+done
+if $shared_gui_missing; then
     apt_options=(-o APT::Architecture=armhf -o Dir::Etc="$SYSROOT/etc/apt"
         -o Dir::State::Lists="$SYSROOT/var/lib/apt/lists" -o Dir::State::status="$SYSROOT/var/lib/dpkg/status")
-    version=$(apt-cache "${DIAMOND_APT_CACHE_OPTIONS[@]}" "${apt_options[@]}" policy firefox-esr:armhf | awk '/Candidate:/ { print $2 }')
-    cache="$WORK/armhf-browser-debs/$version"
+    cache="$WORK/armhf-shared-gui-debs"
     mkdir -p "$cache/partial"
     apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -q -y --no-install-recommends --download-only -o Debug::NoLocking=true \
-        "${apt_options[@]}" -o Dir::Cache::archives="$cache" install "firefox-esr:armhf=$version"
-    for archive in "$cache"/*.deb; do dpkg-deb -x "$archive" "$game_libs"; done
-    browser="$game_libs/usr/lib/firefox-esr"
+        "${apt_options[@]}" -o Dir::Cache::archives="$cache" install libgtk-3-0t64:armhf libnss3:armhf libnspr4:armhf libxt6t64:armhf
+    for archive in "$cache"/*.deb; do
+        [[ -f "$archive" ]] || continue
+        dpkg-deb -x "$archive" "$game_libs"
+    done
 fi
 bash "$ROOT/build-app-gl.sh" "$WORK" "$SYSROOT" "$game_libs"
 bash "$ROOT/build-openxcloud.sh" "$WORK" "$SYSROOT"
@@ -123,7 +127,7 @@ cloud_cache=$(diamond_openxcloud_target "$WORK/openxcloud-build")
 cloud_target="$cloud_cache/armv7-unknown-linux-gnueabihf/release/openxcloud"
 install -Dm755 "$cloud_target" "$game_libs/usr/bin/openxcloud"
 arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
-python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"
+python3 "$ROOT/stage-apps.py" "$SYSROOT" "$apps" "$game_libs"
 mkdir -p "$apps/licenses/openxcloud"
 cp "$ROOT"/../../apps/openxcloud/{LICENSE,THIRD_PARTY_NOTICES.md} "$apps/licenses/openxcloud/"
 music_headers="$SYSROOT"

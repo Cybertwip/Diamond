@@ -30,7 +30,7 @@ TRIPLET = "arm-linux-gnueabihf"
 TARGET = "armv7-unknown-linux-gnueabihf"
 ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
 RUNTIME_PACKAGES = (
-    "dash", "firefox-esr", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
+    "dash", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
     "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
     "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
     "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2", "wireless-regdb",
@@ -45,7 +45,7 @@ SDK_PACKAGES = (
     "libwayland-dev", "libstdc++-14-dev", "libgbm-dev", "libegl-dev", "libgles-dev", "libdrm-dev",
 )
 REQUIRED_ELF = (
-    "usr/bin/Xvfb", "usr/lib/firefox-esr/firefox-esr", "usr/bin/ffplay",
+    "usr/bin/Xvfb", "usr/bin/ffplay",
     "usr/bin/openxcloud", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
@@ -301,7 +301,7 @@ def prepare_runtime(root: Path, records):
                 path.unlink()
     for name in ("tmp", "dev", "proc", "sys", "run", "home/mixos", "home/diamond",
                  "storage/Device", "etc/ssl/certs", "etc/dbus-1/system.d", "var/lib/dbus",
-                 "opt/mixos/libexec", "opt/mixos/browser-profile"):
+                 "opt/mixos/libexec"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "tmp").chmod(0o1777)
     for name in ("etc/resolv.conf", "etc/machine-id"):
@@ -325,19 +325,6 @@ def prepare_runtime(root: Path, records):
     (root / "etc/nsswitch.conf").write_text("passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\n")
     (root / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
     prepare_certificate_bundle(root)
-    # Firefox uses its compiled NSS roots; Python/OpenSSL use the bundle above.
-    (root / "opt/mixos/browser-profile/user.js").write_text(
-        '// CPU renderer for the measured MSM8916 framebuffer bridge.\n'
-        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
-        'user_pref("browser.startup.homepage", "about:home");\n'
-        'user_pref("browser.tabs.warnOnClose", false);\n'
-        'user_pref("browser.download.folderList", 2);\n'
-        'user_pref("browser.download.dir", "/storage/Device/Downloads");\n'
-        'user_pref("browser.download.useDownloadDir", true);\n'
-        'user_pref("layers.acceleration.disabled", true);\n'
-        'user_pref("gfx.webrender.software", true);\n'
-        'user_pref("media.ffmpeg.vaapi.enabled", false);\n'
-        'user_pref("toolkit.telemetry.enabled", false);\n')
     (root / "opt/mixos/licenses/openxcloud").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(REPO / "apps/openxcloud/LICENSE", root / "opt/mixos/licenses/openxcloud/LICENSE")
     shutil.copyfile(REPO / "apps/openxcloud/Cargo.lock", root / "opt/mixos/licenses/openxcloud/Cargo.lock")
@@ -721,7 +708,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
-              "applications": ["Firefox ESR", "openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)"],
+              "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)"],
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),

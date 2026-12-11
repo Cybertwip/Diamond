@@ -488,8 +488,8 @@ impl App {
     fn activate(&mut self,width:usize,height:usize) {
         match self.selected {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
-            2=>self.launch("browser",None,width,height),3=>self.open_files(FileKind::Storage),
-            4=>{self.settings_scroll=0;self.page=Page::Settings;},5=>self.launch("xbox",None,width,height),6=>self.launch("alice",None,width,height),7=>self.launch("phone",None,width,height),
+            2=>self.open_files(FileKind::Storage),
+            3=>{self.settings_scroll=0;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),
             _=>{},
         }
     }
@@ -865,7 +865,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice",_=>"Application"},
     }
 }
 
@@ -2153,7 +2153,7 @@ mod tests {
         let assets=Assets::new();
         for(width,height)in [(640,480),(1024,600)] {for light in [false,true] {
             let mut screen=new_screen(File::open("/dev/null").unwrap(),width,height);
-            for page in [Page::Home,Page::Settings,Page::Device,Page::Edl,Page::Power,Page::TouchSettings,Page::Language,Page::Files(FileKind::Media),Page::Application("browser")] {
+            for page in [Page::Home,Page::Settings,Page::Device,Page::Edl,Page::Power,Page::TouchSettings,Page::Language,Page::Files(FileKind::Media),Page::Application("xbox")] {
                 let mut app=App::new(true,Rotation::R90);app.page=page;app.light=light;app.keyboard.visible=matches!(page,Page::Application(_));
                 render(&mut screen,&mut app,&assets,0.4,0.);
                 assert!(screen.pixels.iter().any(|byte|*byte!=0));
@@ -2162,9 +2162,8 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,8);
-                    assert_eq!(view::HOME_LABELS[7],"Phone");
-                    assert_eq!(view::HOME_LABELS[6],"Alice");
+                    assert_eq!(TILE_COUNT,7);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -2188,6 +2187,17 @@ mod tests {
         assert_eq!(app.page,Page::Home);assert_eq!(app.status.active_calls,1);
     }
     #[test]
+    fn seven_home_entries_activate_the_matching_application_or_page(){
+        let pages=[Page::Files(FileKind::Games),Page::Files(FileKind::Media),
+            Page::Files(FileKind::Storage),Page::Settings,Page::Application("xbox"),
+            Page::Application("alice"),Page::Application("phone")];
+        for (index,page) in pages.into_iter().enumerate(){
+            let mut app=App::new(true,Rotation::R90);
+            app.selected=index;app.activate(1024,600);
+            assert_eq!(app.page,page,"catalogue index {index}");
+        }
+    }
+    #[test]
     fn phone_is_visible_when_capable_even_while_the_modem_is_offline(){
         let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
         let mut app=App::new(true,Rotation::R90);assert!(!app.status.radio.available);
@@ -2195,8 +2205,8 @@ mod tests {
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        app.selected=7;app.carousel=7.;render(&mut screen,&mut app,&assets,0.,0.);
-        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)),"Phone remains accessible without modem");
+        app.selected=6;app.carousel=6.;render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(6)),"Phone remains accessible without modem");
     }
     #[test]
     fn touch_dashboard_has_no_controller_footer_actions(){
@@ -2274,7 +2284,7 @@ mod tests {
                 for i in 0..TILE_COUNT {
                     let(x,y,width,height)=home_scene::bounds(w,h,i,app.carousel);
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
-                        app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if i==3{"STANDARD MODE"}else{""});
+                        app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
                 }
                 super::super::button_hints(screen,24,h-45,w-48,&[("PAD","SELECT"),("A","OPEN")]);
             },
@@ -2423,19 +2433,19 @@ mod retained_app_regression {
     fn dashboard_and_resume_preserve_application_identity_and_controls() {
         let mut app=App::new(true,Rotation::R90);
         let(tx,_rx)=mpsc::channel();
-        app.launch("browser",None,1024,600);
-        app.keyboard.visible=true;
+        app.launch("xbox",None,1024,600);
+        app.keyboard.visible=true;app.gamepad.visible=false;
         dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::ParkApp,1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Home);
-        assert_eq!(app.parked_app,Some(ParkedApp{id:"browser",controls:(true,false)}));
+        assert_eq!(app.parked_app,Some(ParkedApp{id:"xbox",controls:(true,false)}));
         assert!(!app.keyboard.visible&&!app.gamepad.visible&&!app.app_menu);
         assert!(app.closing_to.is_none()&&app.pending_launch.is_none());
         dispatch(&mut app,Action::Settings,1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Settings);assert!(app.parked_app.is_some());
         dispatch(&mut app,Action::Back,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::ResumeApp,1024,600,&tx).unwrap();
-        assert_eq!(app.page,Page::Application("browser"));
+        assert_eq!(app.page,Page::Application("xbox"));
         assert!(app.keyboard.visible);assert!(app.parked_app.is_none());
         dispatch(&mut app,Action::Power,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
@@ -2491,7 +2501,7 @@ mod app_menu_regression {
     fn pause_menu_has_only_three_application_actions_in_one_row() {
         let assets=Assets::new();
         for (w,h) in [(640,480),(1024,600)] {
-            for id in ["browser","xbox","games","media","phone","alice"] {
+            for id in ["xbox","games","media","phone","alice"] {
                 let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
                 let mut app=App::new(true,Rotation::R90);
                 app.page=Page::Application(id);app.app_menu=true;

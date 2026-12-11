@@ -20,8 +20,8 @@ impl Rect {
 
 pub const HOME_COUNT: usize = home_scene::COUNT;
 pub const SETTINGS_COUNT: usize = 15;
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone];
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "Firefox", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone"];
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);
@@ -250,7 +250,7 @@ pub fn home_pressed(screen:&mut Screen,state:Home<'_>,pressed:Option<usize>)->Ve
             if matches!(HOME_ICONS[i],Icon::Xbox) {
                 if cfg!(feature="alcatel-9006w") && state.focus[i]==0. {0.}else{state.phase}
             } else {state.angles[i]},
-            state.focus[i],HOME_ICONS[i],HOME_LABELS[i],if i==3 {state.storage} else {""});
+            state.focus[i],HOME_ICONS[i],HOME_LABELS[i],if matches!(HOME_ICONS[i],Icon::Storage) {state.storage} else {""});
         let(left,right)=(x.max(0),(x+width).min(w));
         if right-left>=48 {areas.push((i,Rect{x:left,y:y+state.slide,w:right-left,h:height}));}
     }

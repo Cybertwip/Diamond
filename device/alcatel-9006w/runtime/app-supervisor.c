@@ -167,25 +167,6 @@ static int private_basic_device(const char *name, unsigned expected_major, unsig
     return mknod(target, S_IFCHR | 0666, node.st_rdev) || chown(target, 0, 0) ||
            chmod(target, 0666) ? -1 : 0;
 }
-static int copy_file(const char *source, const char *target, mode_t mode) {
-    int in = open(source, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (in < 0) return -1;
-    int out = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, mode);
-    if (out < 0) { close(in); return -1; }
-    char bytes[4096]; ssize_t count; int result = 0;
-    while ((count = read(in, bytes, sizeof bytes)) > 0) {
-        ssize_t offset = 0;
-        while (offset < count) {
-            ssize_t n = write(out, bytes + offset, (size_t)(count - offset));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) { result = -1; break; }
-            offset += n;
-        }
-        if (result) break;
-    }
-    if (count < 0) result = -1;
-    close(in); if (close(out)) result = -1; return result;
-}
 static bool number(const char *text, unsigned *value) {
     char *end; errno = 0;
     if (!*text || *text == '-' || *text == '+') return false;
@@ -194,7 +175,7 @@ static bool number(const char *text, unsigned *value) {
     *value = (unsigned)n; return true;
 }
 static bool supported_app(const char *id) {
-    return !strcmp(id, "browser") || !strcmp(id, "xbox") || !strcmp(id, "media") ||
+    return !strcmp(id, "xbox") || !strcmp(id, "media") ||
            !strcmp(id, "games") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
 }
 static bool storage_ready(const char *path, uid_t owner) {
@@ -394,12 +375,6 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
         else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
     if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) child_error(role, "identity setup");
-    if (app && !strcmp(app_id, "browser")) {
-        if (directory("/home/mixos/firefox", 0700, APP_UID) ||
-            copy_file("/opt/mixos/browser-profile/user.js", "/home/mixos/firefox/user.js", 0644)) {
-            perror("Prepare browser profile"); _exit(126);
-        }
-    }
     execv(command[0], command);
     perror(command[0]); _exit(127);
 }
@@ -649,13 +624,12 @@ static int launch(void) {
     bool bus_ready = wait_session_bus(notify[0], session_bus, xvfb, input);
     close(notify[0]);
     if (!bus_ready) goto cleanup;
-    char *browser[] = {"/usr/lib/firefox-esr/firefox-esr", "--no-remote", "--profile", "/home/mixos/firefox", "--width", w, "--height", h, "about:home", NULL};
     char *xbox[] = {"/usr/bin/openxcloud", NULL};
     char *media[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};
     char *games[] = {"/tmp/selected", NULL};
     char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};
-    char **command = native_app() ? native : !strcmp(app_id, "browser") ? browser :
+    char **command = native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }

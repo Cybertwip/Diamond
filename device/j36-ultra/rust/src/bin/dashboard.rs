@@ -4092,7 +4092,7 @@ fn main() -> io::Result<()> {
                     28|0x130|0x13b => match home_selected {
                         0 => { home = false; games.refresh(); },
                         1 => browsing = Some(FileBrowser::new(true)),
-                        2 | 5 => {
+                        4 => {
                             if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
@@ -4101,12 +4101,12 @@ fn main() -> io::Result<()> {
                                 browser_start_retried = false;
                                 xbox_start_retried=false;
                                 browser_retry_at = Instant::now();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==5 { "xbox" } else { "browser" })]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("xbox")]));
                             }
                         }
-                        3 => browsing = Some(FileBrowser::new(false)),
-                        6 => alerts.open_inbox(),
-                        7 => alerts.open_phone_placeholder(),
+                        2 => browsing = Some(FileBrowser::new(false)),
+                        5 => alerts.open_inbox(),
+                        6 => alerts.open_phone_placeholder(),
                         _ => { settings_open = true; setting_row = 0; },
                     },
                     0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),

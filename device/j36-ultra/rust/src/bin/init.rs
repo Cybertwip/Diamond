@@ -3336,9 +3336,6 @@ fn main() {
             }
             eprintln!("MixOS: dashboard audio and backlight stage after {:?}", started.elapsed());
             thread::scope(|scope| {
-                if media == "eMMC" && !recovery {
-                    scope.spawn(|| { let _ = Command::new(layout::app_runner()).arg("--warm-firefox").status(); });
-                }
                 #[cfg(target_os = "linux")]
                 if disk_swap {
                     scope.spawn(move || {

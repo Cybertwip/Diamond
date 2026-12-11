@@ -1211,17 +1211,9 @@ static unsigned long startup_resident_pages(pid_t app) {
     return pages;
 }
 int main(int argc,char **argv) {
-    if (argc == 2 && !strcmp(argv[1],"--warm-firefox")) {
-        if (nice(19) < 0) return 0;
-        (void)syscall(SYS_ioprio_set, 1, 0, 3 << 13); /* current process, idle I/O */
-        prefetch_startup(ROOT "/usr/bin/Xvfb", 2 << 20);
-        prefetch_startup(ROOT "/opt/firefox/libxul.so", 32 << 20);
-        prefetch_startup(ROOT "/opt/firefox/omni.ja", 6 << 20);
-        prefetch_startup(ROOT "/opt/firefox/browser/omni.ja", 6 << 20);
-        return 0;
-    }
+    if (argc == 2 && (!strcmp(argv[1],"--warm-firefox") || !strcmp(argv[1],"browser"))) return 2;
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
-    bool browser=argc==2 && !strcmp(argv[1],"browser");
+    const bool browser=false;
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
     int library_fd = -1;

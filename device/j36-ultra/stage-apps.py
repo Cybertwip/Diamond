@@ -8,8 +8,8 @@ import shutil
 import subprocess
 import sys
 
-sysroot, browser, output = map(lambda p: pathlib.Path(p).resolve(), sys.argv[1:4])
-extra = pathlib.Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
+sysroot, output = map(lambda p: pathlib.Path(p).resolve(), sys.argv[1:3])
+extra = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
 arch = "arm-linux-gnueabihf"
 lib = output / "lib" / arch
 packages = set()
@@ -52,38 +52,6 @@ for name in ("ffplay", "ffmpeg", "Xvfb", "xkbcomp"):
     queue.append(copy(sysroot / "usr/bin" / name, output / "usr/bin" / name))
 queue.append(copy(sysroot / "usr/bin/dash", output / "bin/sh"))
 
-firefox = output / "opt/firefox"
-# Debian keeps a few browser resources under /usr/share/firefox-esr.
-# Materialize the data in this relocatable application directory.
-shutil.copytree(browser, firefox, symlinks=True)
-for link in sorted(firefox.rglob("*")):
-    if link.is_symlink() and ".." in pathlib.Path(os.readlink(link)).parts:
-        source = (browser / link.relative_to(firefox)).resolve()
-        link.unlink()
-        if source.is_dir():
-            shutil.copytree(source, link, symlinks=True)
-        elif source.is_file():
-            shutil.copy2(source, link)
-prefs = browser.parents[2] / "etc/firefox-esr"
-if prefs.is_dir():
-    shutil.copytree(prefs, output / "etc/firefox-esr")
-trust = next((p for root in (extra, sysroot) if root for p in
-             (root / "usr/lib" / arch).rglob("libnssckbi.so") if p.is_file()), None)
-if not trust:
-    raise SystemExit("Missing ARM NSS certificate trust module")
-copy(trust, firefox / "libnssckbi.so")
-board = pathlib.Path(__file__).parent
-shutil.copytree(board / "browser-profile", firefox / "mixos-profile")
-shutil.copytree(board / "browser-keyboard/firefox", firefox, dirs_exist_ok=True)
-
-bundled = set()
-for file in firefox.rglob("*"):
-    if file.is_file():
-        with file.open("rb") as stream:
-            if stream.read(4) == b"\x7fELF":
-                bundled.add(file.name)
-                queue.append(file)
-
 # Runtime-discovered libraries are not all listed in DT_NEEDED.
 names = {"ld-linux-armhf.so.3", "libnss_files.so.2", "libnss_dns.so.2",
          "libpthread.so.0", "librt.so.1", "libdl.so.2",
@@ -114,8 +82,6 @@ while queue or names:
             raise SystemExit(f"Expected ARM ELF: {path}")
         dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
         dependencies = set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic))
-        if firefox in path.parents:
-            dependencies -= bundled
         names.update(dependencies)
     if not names:
         break
@@ -180,7 +146,7 @@ for package in sorted(packages):
 (output / "licenses/runtime-packages.txt").write_text("\n".join(sorted(packages)) + "\n")
 print(f"Packaged {len(done)} ARM application libraries")
 
-# GNU Unifont provides CJK coverage in the isolated browser runtime.
+# GNU Unifont provides CJK coverage in the isolated application runtime.
 font_root = pathlib.Path(__file__).resolve().parent / "assets/ui"
 font_target = output / "usr/share/fonts/opentype/unifont"
 font_target.mkdir(parents=True, exist_ok=True)

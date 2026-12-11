@@ -372,10 +372,14 @@ int main(void) {
         return subprocess.run([str(self.binary), "--plan", *arguments], text=True, capture_output=True)
 
     def test_external_apps_and_native_service_clients_have_distinct_uids(self):
-        for name, uid in (("browser", 65534), ("xbox", 65534), ("phone", 1000), ("network", 1000), ("alice", 1000)):
+        for name, uid in (("xbox", 65534), ("phone", 1000), ("network", 1000), ("alice", 1000)):
             result = self.command("launch", name, "--width", "1024", "--height", "522")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"uid={uid}", result.stdout)
+
+    def test_retired_firefox_is_not_launchable(self):
+        for name in ("browser", "firefox", "firefox-esr"):
+            self.assertNotEqual(self.command("launch", name, "--width", "1024", "--height", "522").returncode, 0)
 
     def test_xserver_display_number_parser_rejects_partial_and_invalid_protocol(self):
         self.assertEqual(subprocess.run([str(self.readiness), "parse"]).returncode, 0)
@@ -404,16 +408,16 @@ int main(void) {
 
     def test_unknown_app_and_nonlandscape_dimensions_are_rejected(self):
         for args in (("launch", "sh", "--width", "1024", "--height", "522"),
-                     ("launch", "browser", "--width", "522", "--height", "1024"),
-                     ("launch", "browser", "--width", "1024", "--height", "0"),
-                     ("launch", "browser", "--width", "1024", "--width", "1024", "--height", "522")):
+                     ("launch", "xbox", "--width", "522", "--height", "1024"),
+                     ("launch", "xbox", "--width", "1024", "--height", "0"),
+                     ("launch", "xbox", "--width", "1024", "--width", "1024", "--height", "522")):
             self.assertNotEqual(self.command(*args).returncode, 0)
 
-    def test_media_games_require_selected_file_but_browser_cannot_take_executable(self):
+    def test_media_games_require_selected_file_but_xbox_cannot_take_executable(self):
         for name in ("media", "games"):
             self.assertNotEqual(self.command("launch", name, "--width", "1024", "--height", "522").returncode, 0)
             self.assertEqual(self.command("launch", name, "/storage/Device/selected", "--width", "1024", "--height", "522").returncode, 0)
-        self.assertNotEqual(self.command("launch", "browser", "/bin/sh", "--width", "1024", "--height", "522").returncode, 0)
+        self.assertNotEqual(self.command("launch", "xbox", "/bin/sh", "--width", "1024", "--height", "522").returncode, 0)
 
     def test_service_whitelist_cannot_become_an_arbitrary_python_runner(self):
         self.assertEqual(self.command("service", "diamond-services").returncode, 0)

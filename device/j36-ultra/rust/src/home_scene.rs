@@ -3,7 +3,7 @@ use super::{blend, fit_text, localization, text_width, Icon, Screen};
 #[path = "alice_mesh.rs"]
 pub(super) mod alice_mesh;
 
-pub const COUNT: usize = 8;
+pub const COUNT: usize = 7;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {
@@ -388,7 +388,7 @@ mod tests {
         assert_ne!(lit,screen.pixels);
         assert_eq!(offset(COUNT-1,0.),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32),1.);
-        for icon in [Icon::Games,Icon::Media,Icon::Browser,Icon::Storage,Icon::Settings,Icon::Alice,Icon::Phone] {
+        for icon in [Icon::Games,Icon::Media,Icon::Storage,Icon::Settings,Icon::Alice,Icon::Phone] {
             let model=Model::new(icon);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);

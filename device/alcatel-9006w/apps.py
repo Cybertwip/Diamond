@@ -3,7 +3,7 @@
 """Package the implemented ARM32 Diamond applications for the measured system slot.
 
 The apps filesystem contains the real compiled Alcatel dashboard, target helper
-and the actual isolated ARMhf Firefox, openxcloud, FFmpeg, native Phone/Wi-Fi
+and the actual isolated ARMhf openxcloud, FFmpeg, native Phone/Wi-Fi
 runtime. It never imports J36 kernel modules, Mali binaries or power controls.
 """
 from __future__ import annotations
