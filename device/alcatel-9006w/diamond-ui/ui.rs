@@ -184,7 +184,7 @@ impl Battery {
     fn meter(&self)->String {
         if self.present==Some(false) {return "NO BAT".into();}
         let charging=if self.charging{"+"}else{""};
-        if let Some(value)=self.capacity {return format!("{charging}{}{value}%",if self.estimated{"~"}else{""});}
+        if let Some(value)=self.capacity {return format!("{charging}{value}%");}
         // Keep the same battery symbol as J36. Voltage remains in Device Info;
         // without a calibrated gauge it cannot establish a charge percentage.
         if self.present==Some(true) {format!("{charging}BAT")}else{"BAT ?".into()}
@@ -1919,19 +1919,22 @@ mod tests {
         assert_eq!(battery_read(&fixture.0).unwrap().meter(),"NO BAT");
     }
     #[test]
-    fn charging_voltage_estimate_is_labeled_and_measured_capacity_wins() {
+    fn charging_voltage_estimate_details_are_labeled_and_measured_capacity_wins() {
         let f=SysfsFixture::new();
         f.write("pm8916-battery/type",b"Battery\n");f.write("pm8916-battery/present",b"1\n");
         f.write("pm8916-battery/status",b"Charging\n");f.write("pm8916-battery/voltage_now",b"3710000\n");
         f.write("pm8916-battery/temp",b"250\n");f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
         let estimate=battery_read(&f.0).unwrap();
-        assert_eq!(estimate.meter(),"+~17%");
+        assert_eq!(estimate.meter(),"+17%");
         assert!(estimate.estimated);
         assert!(estimate.description.contains("charging voltage estimate; not measured charge"));
         f.write("pm8916-battery/voltage_ocv",b"3806000\n");
         let ocv=battery_read(&f.0).unwrap();
-        assert_eq!(ocv.meter(),"+~50%");
+        assert_eq!(ocv.meter(),"+50%");
         assert!(ocv.description.contains("OCV estimate; not measured charge"));
+        f.write("pm8916-battery/status",b"Discharging\n");
+        assert_eq!(battery_read(&f.0).unwrap().meter(),"50%");
+        f.write("pm8916-battery/status",b"Charging\n");
         f.write("pm8916-battery/device/battery_id_ohms",b"75000\n");
         assert_eq!(battery_read(&f.0).unwrap().meter(),"+BAT");
         f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
