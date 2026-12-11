@@ -249,6 +249,28 @@ start_remoteproc() {
     state=$($BB cat "$path/state")
     if [ "$state" = running ]; then record "$family remoteproc already running"; return 0; fi
     [ "$state" = offline ] || { record "$family remoteproc state=$state; automatic restart refused"; return 1; }
+    # Experimental resource retention is opt-in, control-only and eMMC-backed.
+    # Never change voltages, frequencies, remoteproc recovery or authentication.
+    if [ "$family" = wifi ]; then
+        vote_param=/sys/module/qcom_wcnss_pil/parameters/diamond_hold_boot_votes
+        vote_marker=/run/mixos-data/system/wifi-hold-boot-votes
+        control_marker=/run/mixos-data/system/wifi-control-only
+        if [ -e "$vote_marker" ] || [ -L "$vote_marker" ]; then
+            [ -f "$vote_marker" ] && [ ! -L "$vote_marker" ] && \
+                [ -f "$control_marker" ] && [ ! -L "$control_marker" ] && \
+                [ "$($BB stat -c '%a:%s' "$vote_marker")" = 600:0 ] && \
+                [ "$($BB stat -c '%a:%s' "$control_marker")" = 600:0 ] && \
+                [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
+                record 'WCNSS boot-vote experiment requires private eMMC control-only markers'; return 1;
+            }
+            [ -w "$vote_param" ] || { record 'WCNSS boot-vote experiment requires matching kernel'; return 1; }
+            printf 'Y\n' > "$vote_param" || { record 'WCNSS boot-vote parameter write failed'; return 1; }
+            [ "$($BB cat "$vote_param")" = Y ] || { record 'WCNSS boot-vote parameter readback failed'; return 1; }
+            record 'WCNSS boot-vote experiment enabled for 90 seconds; control-only'
+        elif [ -w "$vote_param" ]; then
+            printf 'N\n' > "$vote_param" || { record 'WCNSS boot-vote parameter reset failed'; return 1; }
+        fi
+    fi
     # The captured BusyBox 1.31 timeout supports -s but has no -k option.
     # Use its supported hard deadline; an unsupported flag prevents the
     # kernel's start write entirely, leaving both processors offline.

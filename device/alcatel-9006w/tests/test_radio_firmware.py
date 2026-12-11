@@ -252,6 +252,14 @@ class RemoteprocDiscovery(unittest.TestCase):
         source = (BOARD / "runtime/mixos-firmware.sh").read_text()
         source = source.split('\ncase "${1:-start}" in', 1)[0]
         source = source.replace("/sys/class/remoteproc", str(self.devices))
+        self.system = self.root / "system"
+        self.system.mkdir()
+        self.storage_kind = self.root / "storage-kind"
+        self.storage_kind.write_text("emmc\n")
+        self.vote_param = self.root / "hold-boot-votes"
+        source = source.replace("/run/mixos-data/system", str(self.system))
+        source = source.replace("/run/mixos-storage-kind", str(self.storage_kind))
+        source = source.replace("/sys/module/qcom_wcnss_pil/parameters/diamond_hold_boot_votes", str(self.vote_param))
         source += f'\nBB={shlex.quote(str(shim))}\nSTATUS={shlex.quote(str(self.status))}\n"$2" "$1"\n'
         self.script = self.root / "discovery-test.sh"
         self.script.write_text(source)
@@ -335,6 +343,51 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((wifi / "state").read_text(), "offline\n")
         self.assertFalse(self.timeout_calls.exists())
+
+    def private_marker(self, name):
+        path = self.system / name
+        path.write_bytes(b"")
+        path.chmod(0o600)
+        return path
+
+    def test_boot_vote_experiment_requires_explicit_control_only_opt_in(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        self.vote_param.write_text("Y\n")
+        self.assertEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual(self.vote_param.read_text(), "N\n")
+        (wifi / "state").write_text("offline\n")
+        self.private_marker("wifi-hold-boot-votes")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual((wifi / "state").read_text(), "offline\n")
+        self.private_marker("wifi-control-only")
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.vote_param.read_text(), "Y\n")
+        self.assertIn("enabled for 90 seconds; control-only", self.status.read_text())
+
+    def test_boot_vote_experiment_refuses_malformed_markers_and_unmatched_kernel(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        hold = self.private_marker("wifi-hold-boot-votes")
+        control = self.private_marker("wifi-control-only")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.vote_param.write_text("N\n")
+        for marker, bad_mode in ((hold, 0o644), (control, 0o644)):
+            marker.chmod(bad_mode)
+            self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+            marker.chmod(0o600)
+        control.write_text("not empty")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual((wifi / "state").read_text(), "offline\n")
+        self.assertEqual(self.vote_param.read_text(), "N\n")
+        self.assertFalse(self.timeout_calls.exists())
+
+    def test_boot_vote_experiment_never_changes_modem(self):
+        modem = self.device(0, b"qcom,msm8916-mss-pil\0")
+        self.private_marker("wifi-hold-boot-votes")
+        self.private_marker("wifi-control-only")
+        self.vote_param.write_text("N\n")
+        self.assertEqual(self.execute("modem", "start_remoteproc").returncode, 0)
+        self.assertEqual(self.vote_param.read_text(), "N\n")
 
     def test_missing_modem_recovery_control_prevents_start(self):
         modem = self.device(1, b"qcom,msm8916-mss-pil\0")

@@ -1,0 +1,96 @@
+diff --git a/drivers/remoteproc/qcom_wcnss.c b/drivers/remoteproc/qcom_wcnss.c
+--- a/drivers/remoteproc/qcom_wcnss.c
++++ b/drivers/remoteproc/qcom_wcnss.c
+@@ -2,2 +2,3 @@
+ #include <linux/remoteproc.h>
++#include <linux/workqueue.h>
+ #include <linux/soc/qcom/mdt_loader.h>
+@@ -8,2 +9,4 @@ struct qcom_wcnss {
+ 	struct qcom_iris *iris;
++	struct delayed_work diamond_vote_release;
++	bool diamond_votes_held;
+ 
+@@ -15,2 +18,43 @@ struct qcom_wcnss {
+ 
++/* Board-specific, opt-in diagnostic; normal startup remains unchanged. */
++static bool diamond_hold_boot_votes;
++module_param(diamond_hold_boot_votes, bool, 0600);
++MODULE_PARM_DESC(diamond_hold_boot_votes,
++		 "9006W: retain existing WCNSS startup votes for 90 seconds");
++
++/* Called with iris_lock held. Only release references acquired at startup. */
++static void diamond_release_votes(struct qcom_wcnss *wcnss)
++{
++	int i;
++
++	if (!wcnss->diamond_votes_held)
++		return;
++	wcnss->diamond_votes_held = false;
++	qcom_iris_disable(wcnss->iris);
++	regulator_bulk_disable(wcnss->num_vregs, wcnss->vregs);
++	for (i = (int)wcnss->num_pds - 1; i >= 0; i--) {
++		pm_runtime_put(wcnss->pds[i]);
++		dev_pm_genpd_set_performance_state(wcnss->pds[i], 0);
++	}
++	dev_info(wcnss->dev, "Diamond WCNSS boot votes released\n");
++}
++
++static void diamond_vote_timeout(struct work_struct *work)
++{
++	struct qcom_wcnss *wcnss = container_of(to_delayed_work(work),
++						struct qcom_wcnss, diamond_vote_release);
++
++	mutex_lock(&wcnss->iris_lock);
++	diamond_release_votes(wcnss);
++	mutex_unlock(&wcnss->iris_lock);
++}
++
++static void diamond_cancel_votes(struct qcom_wcnss *wcnss)
++{
++	cancel_delayed_work_sync(&wcnss->diamond_vote_release);
++	mutex_lock(&wcnss->iris_lock);
++	diamond_release_votes(wcnss);
++	mutex_unlock(&wcnss->iris_lock);
++}
++
+ static int wcnss_start(struct rproc *rproc)
+@@ -20,2 +64,3 @@ static int wcnss_start(struct rproc *rproc)
+ 
++	diamond_cancel_votes(wcnss);
+ 	mutex_lock(&wcnss->iris_lock);
+@@ -23,4 +68,18 @@ static int wcnss_start(struct rproc *rproc)
+ 	ret = 0;
++	if (READ_ONCE(diamond_hold_boot_votes) &&
++	    of_machine_is_compatible("alcatel,9006w")) {
++		/*
++		 * Do not delay rproc startup: SMD subdevices must be allowed to
++		 * start normally. Transfer ownership of the existing votes to a
++		 * bounded worker, without adding any new performance/voltage vote.
++		 */
++		wcnss->diamond_votes_held = true;
++		if (schedule_delayed_work(&wcnss->diamond_vote_release, 90 * HZ)) {
++			dev_info(wcnss->dev, "Diamond WCNSS boot votes retained for 90 seconds\n");
++			goto release_iris_lock;
++		}
++		wcnss->diamond_votes_held = false;
++	}
+ 
+ disable_iris:
+ 	qcom_iris_disable(wcnss->iris);
+@@ -46,2 +105,4 @@ static int wcnss_stop(struct rproc *rproc)
+ 		dev_err(wcnss->dev, "failed to shutdown: %d\n", ret);
++	else
++		diamond_cancel_votes(wcnss);
+ 
+@@ -55,2 +116,3 @@ static int wcnss_probe(struct platform_device *pdev)
+ 	mutex_init(&wcnss->iris_lock);
++	INIT_DELAYED_WORK(&wcnss->diamond_vote_release, diamond_vote_timeout);
+ 
+@@ -63,5 +125,5 @@ static void wcnss_remove(struct platform_device *pdev)
+ 
+-	qcom_iris_remove(wcnss->iris);
+-
+ 	rproc_del(wcnss->rproc);
++	diamond_cancel_votes(wcnss);
++	qcom_iris_remove(wcnss->iris);
+ 
