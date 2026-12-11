@@ -677,6 +677,7 @@ def compile_kernel(args):
     # Preflight every overlay before applying even a separate source patch.
     install_source(source, header, captured_dtsi, generated_bootlog, preflight_only=True)
     patch_inputs = (("edl.patch", "EDL"), ("pm8941-initial-key-state.patch", "already-held 9006W Volume Down"),
+                    ("pixi7-deferred-smp.patch", "9006W SCM-ready secondary CPU startup"),
                     ("usb-phy-init-seq.patch", "USB PHY initialization"),
                     ("vadc-vbat-processed.patch", "calibrated PM8916 battery voltage"),
                     ("vadc-batt-therm-processed.patch", "captured PM8916 thermistor voltage"),

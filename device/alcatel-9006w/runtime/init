@@ -8,7 +8,12 @@ mount -t sysfs sysfs /sys
 mount -t tmpfs -o mode=0755 tmpfs /run
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 /bin/busybox mkdir -p /run/diagnostics
-printf '%s\n' 'initializing-device-nodes' >/run/diagnostics/boot-phase
+boot_phase() {
+    printf '%s\n' "$1" >/run/diagnostics/boot-phase
+    read -r boot_uptime boot_idle </proc/uptime
+    printf '%s %s\n' "$boot_uptime" "$1" >>/run/diagnostics/boot-timing.log
+}
+boot_phase initializing-device-nodes
 exec >>/run/diagnostics/boot.log 2>&1
 
 echo 'Diamond / MixOS - Alcatel Qualcomm bring-up'
@@ -108,7 +113,7 @@ esac
 # Holding both for two seconds and releasing both requests EDL once. Missing
 # hardware/readiness or a returned reset continues the ordinary boot path.
 # This requires the new board kernel; the independent BOOT logger may run.
-printf '%s\n' 'observing-boot-keys' >/run/diagnostics/boot-phase
+boot_phase observing-boot-keys
 if [ -x /sbin/mixos-target ] && [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ]; then
     /sbin/mixos-target boot-keys >>/run/diagnostics/boot-keys.log 2>&1 ||
         echo 'Boot-key EDL shortcut unavailable or canceled; see boot-keys.log.'
@@ -189,7 +194,7 @@ esac
 # Keep the USB gadget and PMIC safety poller active. Do not infer a wall-charger
 # current budget; unsupported charger sources stay unsupported.
 if [ "$charge_only" = 1 ]; then
-    printf '%s\n' 'charger-only' >/run/diagnostics/boot-phase
+    boot_phase charger-only
     saved_light=
     light=/sys/class/backlight/backlight/brightness
     if [ -w "$light" ]; then
@@ -207,23 +212,61 @@ fi
 # The independently supervised USB console is already running while the
 # bounded apps discovery checks its exact partition/UUID/content contract.
 # Missing, old or damaged apps leave the embedded Diamond recovery UI intact.
-printf '%s\n' 'verifying-application-image' >/run/diagnostics/boot-phase
+# Attempt secondary CPU startup after normal boot-key/charger handling and
+# SCM platform-driver initialization. Do not block apps verification or
+# change frequency, voltage, idle, or offline policy. Respect diagnostic caps.
+if [ -z "$mixos_root" ] && [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ]; then
+    (
+        cpu_root=/sys/devices/system/cpu
+        capped=0
+        for arg in $(cat /proc/cmdline); do
+            case "$arg" in nosmp|maxcpus=*|nr_cpus=*|mixos.smp=off) capped=1;; esac
+        done
+        printf 'possible=%s present=%s initial_online=%s\n' \
+            "$(cat "$cpu_root/possible")" "$(cat "$cpu_root/present")" "$(cat "$cpu_root/online")"
+        if [ "$capped" = 0 ]; then
+            # On the 9006W there are exactly four physical CPUs. Standard
+            # sysfs hotplug uses the kernel's board-specific SMP callbacks.
+            for cpu in 1 2 3; do
+                node=$cpu_root/cpu$cpu/online
+                [ -w "$node" ] || continue
+                [ "$(cat "$node")" = 0 ] || continue
+                [ ! -e /run/mixos-shutdown ] || break
+                if ! /bin/busybox timeout -s TERM 12 /bin/sh -c 'printf "1\n" > "$1"' sh "$node"; then
+                    echo "CPU$cpu online request failed; leaving other cores unchanged"
+                    break
+                fi
+            done
+        else
+            echo 'Explicit CPU cap present; preserving diagnostic policy'
+        fi
+        printf 'final_online=%s\n' "$(cat "$cpu_root/online")"
+        if [ "$(cat "$cpu_root/online")" != 0-3 ]; then
+            echo '9006W SMP incomplete; inspect SCM and CPU startup messages in dmesg'
+        fi
+    ) >>/run/diagnostics/cpu-startup.log 2>&1 &
+fi
+boot_phase verifying-application-image
 if [ -f /etc/mixos-apps.conf ] && [ -f /sbin/mixos-apps-mount ]; then
     /bin/sh /sbin/mixos-apps-mount >>/run/diagnostics/apps.log 2>&1 ||
         echo 'Apps mount did not complete; the existing RAM runtime remains available. See /run/diagnostics/apps.log.'
 fi
 
+boot_phase application-image-check-completed
+
 # Full application services are independent from display/USB recovery. The
 # supervisor owns its children, reports actual firmware/service failures and
 # never formats userdata or writes directly to OEM radio partitions.
-printf '%s\n' 'preparing-storage-and-services' >/run/diagnostics/boot-phase
+boot_phase preparing-storage-and-services
 if [ -x /sbin/mixos-gpu-firmware ]; then
     /bin/sh /sbin/mixos-gpu-firmware >>/run/diagnostics/gpu-firmware.log 2>&1 ||
         echo 'GPU firmware unavailable; graphics keep their explicit CPU fallback. See gpu-firmware.log.'
 fi
+boot_phase preparing-persistent-storage
 if [ -f /etc/mixos-application-runtime ] && [ -x /sbin/mixos-app ] &&
    [ -x /opt/mixos/runtime/usr/bin/python3 ]; then
     if /bin/sh /sbin/mixos-storage start >>/run/diagnostics/storage.log 2>&1; then
+        boot_phase persistent-storage-ready
         /bin/sh /sbin/mixos-services start >>/run/diagnostics/services.log 2>&1 &
         echo "Diamond device service supervisor started (PID $!)."
     else
@@ -233,7 +276,7 @@ fi
 
 # The desktop runs beside the console, so a display/input error never removes
 # the working shell or the explicit mixos-target edl recovery command.
-printf '%s\n' 'starting-dashboard' >/run/diagnostics/boot-phase
+boot_phase starting-dashboard
 case "$mixos_ui" in
     off|0|disabled) echo 'Diamond UI disabled by the explicit kernel command line.' ;;
     *)
@@ -247,7 +290,7 @@ case "$mixos_ui" in
         ;;
 esac
 
-printf '%s\n' 'startup-dispatched-check-service-and-ui-readiness' >/run/diagnostics/boot-phase
+boot_phase startup-dispatched-check-service-and-ui-readiness
 
 # Retain the old console as a secondary path when a supplied kernel actually
 # implements one. USB supervision and any board UI continue independently.

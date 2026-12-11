@@ -274,13 +274,14 @@ config_s() { "$SC" --file "$CONFIG" --set-str "$1" "$2"; }
 for symbol in \
     ARCH_MULTI_V7 ARCH_MEDIATEK MACH_MT6592 OF ATAGS ARM_APPENDED_DTB \
     ARM_ATAG_DTB_COMPAT ARM_ATAG_DTB_COMPAT_CMDLINE_FROM_BOOTLOADER \
-    AEABI VFP NEON SMP HIGHMEM AUTO_ZRELADDR BLK_DEV_INITRD RD_GZIP \
+    AEABI VFP NEON SMP HOTPLUG_CPU HIGHMEM AUTO_ZRELADDR BLK_DEV_INITRD RD_GZIP \
     DEVTMPFS DEVTMPFS_MOUNT TMPFS PROC_FS SYSFS UNIX MODULES MODULE_UNLOAD \
     INPUT INPUT_EVDEV INPUT_JOYDEV INPUT_MISC INPUT_UINPUT VT VT_CONSOLE FRAMEBUFFER_CONSOLE \
     FB FB_SIMPLE SERIAL_8250 SERIAL_8250_CONSOLE SERIAL_8250_MT6577 \
     SERIAL_OF_PLATFORM EARLY_PRINTK; do
     config_y "$symbol"
 done
+config_v NR_CPUS 8
 config_v SERIAL_8250_NR_UARTS 4
 config_v SERIAL_8250_RUNTIME_UARTS 4
 config_s LOCALVERSION "-j36"
@@ -1126,6 +1127,10 @@ config_n CFG80211_DEBUGFS
 
 make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
     CROSS_COMPILE=arm-linux-gnueabihf- olddefconfig
+# Normal staged startup must be able to online both four-core clusters.
+for required in CONFIG_SMP=y CONFIG_HOTPLUG_CPU=y CONFIG_NR_CPUS=8; do
+    grep -qxF "$required" "$CONFIG" || die "MT6592 full-core configuration missing: $required"
+done
 
 # olddefconfig re-derives every symbol from its dependencies, so it has the last
 # word on all of the above; the checks come after it, not before. MMC_MTK is

@@ -1,0 +1,52 @@
+diff --git a/arch/arm/mach-qcom/platsmp.c b/arch/arm/mach-qcom/platsmp.c
+--- a/arch/arm/mach-qcom/platsmp.c
++++ b/arch/arm/mach-qcom/platsmp.c
+@@ -298,7 +298,25 @@
+ static DEFINE_PER_CPU(int, cold_boot_done);
++static bool diamond_deferred_cold_boot;
++
+ static int qcom_boot_secondary(unsigned int cpu, int (*func)(unsigned int))
+ {
+ 	int ret = 0;
++
++	/* The MSM8916 ARM32 SCM multicore call needs its probed DMA device.
++	 * CPU hotplug is serialized; retry through the normal SCM API only
++	 * after probe, and never release a CPU whose entry was not accepted.
++	 */
++	if (diamond_deferred_cold_boot) {
++		if (!qcom_scm_is_available())
++			return -EAGAIN;
++		ret = qcom_scm_set_cold_boot_addr(secondary_startup_arm);
++		if (ret) {
++			pr_err("Diamond SMP: deferred SCM boot address rejected: %d\n", ret);
++			return ret;
++		}
++		diamond_deferred_cold_boot = false;
++		pr_info("Diamond SMP: SCM accepted deferred CPU boot address\n");
++	}
+ 
+ 	if (!per_cpu(cold_boot_done, cpu)) {
+ 		ret = func(cpu);
+@@ -337,8 +355,20 @@
+ static void __init qcom_smp_prepare_cpus(unsigned int max_cpus)
+ {
+-	int cpu;
++	int cpu, ret;
+ 
+-	if (qcom_scm_set_cold_boot_addr(secondary_startup_arm)) {
++	ret = qcom_scm_set_cold_boot_addr(secondary_startup_arm);
++	if (ret) {
++		/* Keep the present mask intact on the captured ARM32 Pixi7
++		 * when the full SCM driver has not probed. Other platforms
++		 * keep upstream failure handling. No secure call is bypassed.
++		 */
++		if (IS_ENABLED(CONFIG_HOTPLUG_CPU) &&
++		    of_machine_is_compatible("alcatel,9006w") &&
++		    !qcom_scm_is_available()) {
++			diamond_deferred_cold_boot = true;
++			pr_info("Diamond SMP: early SCM boot address failed (%d); defer until SCM probe\n", ret);
++			return;
++		}
+ 		for_each_present_cpu(cpu) {
+ 			if (cpu == smp_processor_id())
+ 				continue;

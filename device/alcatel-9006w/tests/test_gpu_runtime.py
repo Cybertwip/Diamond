@@ -144,6 +144,20 @@ class FirmwarePackaging(unittest.TestCase):
             wifi = json.loads((root / "opt/mixos/wcnss-firmware.json").read_text())
             self.assertEqual(wifi["authenticated_packages"], records)
             self.assertEqual(wifi["file"], "qcom/apq8016/wcnss.mbn")
+            candidate = installed / "apq8016/wcnss.mbn"
+            self.assertEqual(runtime.validated_wcnss_image(root), candidate)
+            candidate.chmod(0o755)
+            with self.assertRaises(RuntimeError):
+                runtime.validated_wcnss_image(root)
+            candidate.chmod(0o644)
+            candidate.write_bytes(image + b"changed")
+            with self.assertRaises(RuntimeError):
+                runtime.validated_wcnss_image(root)
+            candidate.write_bytes(image)
+            (root / "opt/mixos/wcnss-firmware.sha256").unlink()
+            with self.assertRaises(RuntimeError):
+                runtime.validated_wcnss_image(root)
+
 
 
 if __name__ == "__main__":

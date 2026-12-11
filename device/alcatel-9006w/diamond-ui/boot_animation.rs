@@ -123,7 +123,11 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
                 ready=true;
             }
         }
-        if let Some(wait)=Duration::from_micros(16_667).checked_sub(frame.elapsed()){thread::sleep(wait);}
+        // The MSM8916 ARM32 port can have only one online CPU. Keep the
+        // boot animation responsive without consuming the entire core while
+        // the read-only apps image is being verified. Phase stays wall-clock.
+        thread::sleep(Duration::from_millis(40).saturating_sub(frame.elapsed())
+            .max(Duration::from_millis(5)));
     }
 }
 

@@ -484,7 +484,7 @@ class RemoteprocDiscovery(unittest.TestCase):
         marker.chmod(0o644)
         self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
         marker.chmod(0o600)
-        conflict = self.private_marker("wifi-legacy-nv-header")
+        conflict = self.private_marker("wifi-oem-firmware")
         self.legacy_param.write_text("N\n")
         self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
         conflict.unlink()
@@ -493,6 +493,40 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.assertEqual((wifi / "state").read_text(), "offline\n")
         self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
         self.assertFalse(self.timeout_calls.exists())
+
+    def test_packaged_upstream_is_default_even_with_stale_legacy_markers(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        self.upstream_fixture()
+        self.private_marker("wifi-legacy-nv-header")
+        self.private_marker("wifi-hold-boot-votes")
+        self.legacy_param.write_text("Y\n")
+        self.vote_param.write_text("Y\n")
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((wifi / "firmware").read_text(), "diamond-wcnss-apq8016.mbn\n")
+        self.assertEqual(self.legacy_param.read_text(), "N\n")
+        self.assertEqual(self.vote_param.read_text(), "N\n")
+        self.assertIn("WCNSS profile: upstream packaged firmware", self.status.read_text())
+
+    @unittest.skipUnless(os.geteuid() == 0, "root-owned marker fixture")
+    def test_explicit_oem_profile_preserves_legacy_diagnostics(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        self.upstream_fixture()
+        self.private_marker("wifi-oem-firmware")
+        self.private_marker("wifi-legacy-nv-header")
+        self.legacy_param.write_text("N\n")
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
+        self.assertEqual(self.legacy_param.read_text(), "Y\n")
+
+    def test_incomplete_packaged_upstream_does_not_silently_fallback(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        image, receipt, nv = self.upstream_fixture()
+        receipt.unlink()
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual((wifi / "state").read_text(), "offline\n")
+        self.assertIn("image/receipt absent", self.status.read_text())
 
     def test_upstream_marker_absent_leaves_oem_firmware_selected(self):
         wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")

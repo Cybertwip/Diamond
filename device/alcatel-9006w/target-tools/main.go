@@ -23,6 +23,7 @@ const usage = `Usage: mixos-target status
        mixos-target boot-keys
        mixos-target charger-wait
        mixos-target clock-set RFC3339
+       mixos-target apps-verify ROOT RELEASE MANIFEST_SHA256
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
@@ -48,6 +49,9 @@ charger-wait Internal charger-mode PID1 watcher. Press and release the native
 
 clock-set   Set UTC from an explicit date/time and save against the PMIC RTC
             when persistent storage is available. Requires root on the tablet.
+
+apps-verify Verify a staged read-only apps tree against boot-pinned SHA-256.
+            Does not mount, execute, or modify the image.
 
 With no command, print this help. No key watcher is started by help or status.
 `
@@ -81,6 +85,9 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
 		_, err := io.WriteString(output, usage)
 		return err
+	}
+	if len(args) == 4 && args[0] == "apps-verify" {
+		return verifyAppsTree(args[1], args[2], args[3], output)
 	}
 	if len(args) == 2 && args[0] == "clock-set" {
 		if !deps.rebootSupported {

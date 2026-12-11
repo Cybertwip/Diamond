@@ -25,6 +25,13 @@ func run(args []string, out, errOut io.Writer) int {
 	switch args[0] {
 	case "status":
 		report := map[string]any{"board": "joinet-j13", "profile": "hardware-identified-storage-and-recovery-unverified", "architecture": "arm", "platform": "ATM702X", "recovery_family": "Actions ADFU", "kernel": field("/proc/sys/kernel/osrelease"), "model": field("/proc/device-tree/model"), "compatible": field("/proc/device-tree/compatible"), "recovery_entry_confirmed": true, "recovery_protocol_verified": false, "recovery_verified": false, "flash_enabled": false}
+		// Diagnostic only: do not force CPU state on the stock Actions kernel.
+		report["cpu"] = map[string]any{
+			"expected_cores": 4,
+			"possible":       field("/sys/devices/system/cpu/possible"),
+			"present":        field("/sys/devices/system/cpu/present"),
+			"online":         field("/sys/devices/system/cpu/online"),
+		}
 		if err := json.NewEncoder(out).Encode(report); err != nil {
 			return 1
 		}

@@ -20,16 +20,34 @@ SCRIPT = BOARD / "runtime/apps-mount.sh"
 
 
 class AppsMountTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("go"):
+            raise unittest.SkipTest("Go is required to test the actual native verifier")
+        cls.tools = tempfile.TemporaryDirectory(prefix="diamond-apps-native-")
+        cls.addClassCleanup(cls.tools.cleanup)
+        cls.helper = Path(cls.tools.name) / "mixos-target"
+        subprocess.run(["go", "build", "-o", str(cls.helper), "."],
+                       cwd=BOARD / "target-tools", check=True, timeout=120)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond-apps-fixture-")
         self.root = Path(self.temporary.name)
-        for name in ("etc", "dev", "proc", "run", "opt/mixos/bin", "sys/class/block"):
+        for name in ("etc", "dev", "proc", "run", "sbin", "opt/mixos/bin", "sys/class/block"):
             (self.root / name).mkdir(parents=True)
         (self.root / "diamond-apps-mount-fixture-v1").touch()
         (self.root / "proc/mounts").write_text("")
         self.fallback = self.root / "opt/mixos/bin/dashboard"
         self.fallback.write_text("embedded fallback remains available\n")
         self.calls = self.root / "calls.jsonl"
+        helper = self.root / "sbin/mixos-target"
+        helper.write_text(f"""#!{sys.executable}
+import json, os, sys
+with open({str(self.calls)!r}, 'a') as stream:
+    stream.write(json.dumps(sys.argv[1:]) + '\\n')
+os.execv({str(self.helper)!r}, [{str(self.helper)!r}, *sys.argv[1:]])
+""")
+        helper.chmod(0o755)
         self.image = self.root / "image-content"
         for name in ("etc", "opt/mixos/bin", "opt/mixos/share"):
             (self.image / name).mkdir(parents=True)
@@ -198,7 +216,7 @@ os.execv(command[0], command)
     def test_portable_layout_gate_runs_before_any_mount_and_failure_keeps_fallback(self):
         (self.root / "etc/mixos").mkdir()
         (self.root / "etc/mixos/device-layout.json").write_text("layout checked by the helper fixture\n")
-        (self.root / "sbin").mkdir()
+        (self.root / "sbin").mkdir(exist_ok=True)
         helper = self.root / "sbin/mixos-target"
         helper.write_text("#!/bin/sh\n[ \"$1\" = layout-check ] || exit 91\nexit 73\n")
         helper.chmod(0o755)
@@ -215,7 +233,7 @@ os.execv(command[0], command)
         self.assertEqual(len(mounts), 3, calls)
         self.assertEqual(mounts[0][1:5], ["-t", "ext4", "-o", "ro,noload,nodev,nosuid"])
         self.assertEqual(mounts[1][1:3], ["-o", "bind"])
-        checksum = ["sha256sum", "-c", "-s", "etc/diamond-apps.sha256"]
+        checksum = ["apps-verify", str(self.root / "run/mixos-apps"), self.release_id, self.config["manifest_sha256"]]
         self.assertLess(calls.index(checksum), calls.index(mounts[1]))
         self.assertFalse(any(call[0] == "umount" for call in calls))
         self.assertEqual(len((self.root / "proc/mounts").read_text().splitlines()), 2)

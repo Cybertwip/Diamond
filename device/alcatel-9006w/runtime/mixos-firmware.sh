@@ -234,26 +234,45 @@ remoteproc_path() {
     printf '%s\n' "$result"
 }
 
-select_upstream_wcnss() {
-    # Only the explicit, private eMMC marker activates this image. The
-    # application runtime is supplied by the existing authenticated package
-    # builder and verified apps mount. Never touch OEM partitions or NV.
+wifi_firmware_profile() {
     upstream_marker=/run/mixos-data/system/wifi-upstream-firmware
-    [ -e "$upstream_marker" ] || [ -L "$upstream_marker" ] || return 0
-    [ -f "$upstream_marker" ] && [ ! -L "$upstream_marker" ] && \
-        [ "$( $BB stat -c '%a:%s:%u' "$upstream_marker" )" = 600:0:0 ] && \
-        [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
-        record 'WCNSS upstream profile requires a private eMMC marker'; return 1;
-    }
-    for conflict in "$legacy_marker" "$vote_marker"; do
-        [ ! -e "$conflict" ] && [ ! -L "$conflict" ] || {
-            record 'WCNSS upstream profile conflicts with legacy NV or boot-vote experiment'; return 1;
-        }
-    done
-    [ "$($BB cat "$path/state")" = offline ] || { record 'WCNSS firmware selection requires offline processor'; return 1; }
+    oem_marker=/run/mixos-data/system/wifi-oem-firmware
     upstream_root=/opt/mixos/runtime
     upstream_image=$upstream_root/usr/lib/firmware/qcom/apq8016/wcnss.mbn
     upstream_receipt=$upstream_root/opt/mixos/wcnss-firmware.sha256
+    # Explicit overrides remain private eMMC diagnostic settings. A malformed
+    # or conflicting override is a configuration error, not a silent fallback.
+    explicit_upstream=0; explicit_oem=0
+    for marker in "$upstream_marker" "$oem_marker"; do
+        if [ -e "$marker" ] || [ -L "$marker" ]; then
+            [ -f "$marker" ] && [ ! -L "$marker" ] && \
+                [ "$($BB stat -c '%a:%s:%u' "$marker")" = 600:0:0 ] && \
+                [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
+                record "Invalid private eMMC Wi-Fi firmware marker: ${marker##*/}"; return 1;
+            }
+            if [ "$marker" = "$upstream_marker" ]; then explicit_upstream=1; else explicit_oem=1; fi
+        fi
+    done
+    if [ "$explicit_upstream:$explicit_oem" = 1:1 ]; then
+        record 'Conflicting Wi-Fi upstream and OEM firmware overrides'; return 1
+    fi
+    if [ "$explicit_oem" = 1 ]; then
+        selected_wifi_profile=oem
+        record 'WCNSS profile: explicit OEM diagnostic override'
+    elif [ "$explicit_upstream" = 1 ] || [ -e "$upstream_image" ] || [ -L "$upstream_image" ] || \
+         [ -e "$upstream_receipt" ] || [ -L "$upstream_receipt" ]; then
+        selected_wifi_profile=upstream
+        record 'WCNSS profile: upstream packaged firmware (preferred)'
+    else
+        selected_wifi_profile=oem
+        record 'WCNSS profile: OEM compatibility fallback; upstream package absent (deploy matching apps image)'
+    fi
+}
+
+select_upstream_wcnss() {
+    # The application runtime comes from the authenticated package builder
+    # and verified apps mount. Never touch OEM partitions or NV.
+    [ "$($BB cat "$path/state")" = offline ] || { record 'WCNSS firmware selection requires offline processor'; return 1; }
     [ -f "$upstream_image" ] && [ ! -L "$upstream_image" ] && \
         [ -f "$upstream_receipt" ] && [ ! -L "$upstream_receipt" ] || {
         record 'WCNSS upstream image/receipt absent; deploy matching apps image'; return 1;
@@ -326,37 +345,57 @@ start_remoteproc() {
         control_marker=/run/mixos-data/system/wifi-control-only
         legacy_param=/sys/module/wcnss_ctrl/parameters/diamond_legacy_nv_header
         legacy_marker=/run/mixos-data/system/wifi-legacy-nv-header
-        # Only one experiment per boot. Never change the original NV file.
-        if [ -e "$legacy_marker" ] || [ -L "$legacy_marker" ]; then
-            [ -f "$legacy_marker" ] && [ ! -L "$legacy_marker" ] && \
-                [ "$( $BB stat -c '%a:%s' "$legacy_marker" )" = 600:0 ] && \
-                [ "$( $BB cat /run/mixos-storage-kind 2>/dev/null )" = emmc ] && \
-                [ ! -e "$vote_marker" ] && [ ! -L "$vote_marker" ] || {
-                record 'WCNSS legacy NV experiment requires a private eMMC marker and no boot-vote marker'; return 1;
-            }
-            [ -w "$legacy_param" ] || { record 'WCNSS legacy NV experiment requires matching kernel'; return 1; }
-            printf 'Y\n' > "$legacy_param" || { record 'WCNSS legacy NV parameter write failed'; return 1; }
-            [ "$($BB cat "$legacy_param")" = Y ] || { record 'WCNSS legacy NV parameter readback failed'; return 1; }
-            record 'WCNSS legacy NV control framing experiment enabled'
-        elif [ -w "$legacy_param" ]; then
-            printf 'N\n' > "$legacy_param" || { record 'WCNSS legacy NV parameter reset failed'; return 1; }
-        fi
-        if [ -e "$vote_marker" ] || [ -L "$vote_marker" ]; then
-            [ -f "$vote_marker" ] && [ ! -L "$vote_marker" ] && \
-                [ -f "$control_marker" ] && [ ! -L "$control_marker" ] && \
-                [ "$($BB stat -c '%a:%s' "$vote_marker")" = 600:0 ] && \
-                [ "$($BB stat -c '%a:%s' "$control_marker")" = 600:0 ] && \
-                [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
-                record 'WCNSS boot-vote experiment requires private eMMC control-only markers'; return 1;
-            }
-            [ -w "$vote_param" ] || { record 'WCNSS boot-vote experiment requires matching kernel'; return 1; }
-            printf 'Y\n' > "$vote_param" || { record 'WCNSS boot-vote parameter write failed'; return 1; }
-            [ "$($BB cat "$vote_param")" = Y ] || { record 'WCNSS boot-vote parameter readback failed'; return 1; }
-            record 'WCNSS boot-vote experiment enabled for 90 seconds; control-only'
-        elif [ -w "$vote_param" ]; then
-            printf 'N\n' > "$vote_param" || { record 'WCNSS boot-vote parameter reset failed'; return 1; }
-        fi
-        select_upstream_wcnss || return 1
+        wifi_firmware_profile || return 1
+        if [ "$selected_wifi_profile" = upstream ]; then
+            # Legacy CTRL framing and boot vote changes are OEM experiments.
+            # A stale marker cannot override the chosen packaged profile.
+            for marker in "$legacy_marker" "$vote_marker"; do
+                if [ -e "$marker" ] || [ -L "$marker" ]; then
+                    record "WCNSS upstream profile ignores OEM experiment: ${marker##*/}"
+                fi
+            done
+            for param in "$legacy_param" "$vote_param"; do
+                if [ -w "$param" ]; then
+                    printf 'N\n' > "$param" || return 1
+                    [ "$($BB cat "$param")" = N ] || return 1
+                fi
+            done
+            select_upstream_wcnss || return 1
+        else
+            # Only one OEM experiment per boot. Never change the original NV file.
+            if [ -e "$legacy_marker" ] || [ -L "$legacy_marker" ]; then
+                [ -f "$legacy_marker" ] && [ ! -L "$legacy_marker" ] && \
+                    [ "$( $BB stat -c '%a:%s' "$legacy_marker" )" = 600:0 ] && \
+                    [ "$( $BB cat /run/mixos-storage-kind 2>/dev/null )" = emmc ] && \
+                    [ ! -e "$vote_marker" ] && [ ! -L "$vote_marker" ] || {
+                    record 'WCNSS legacy NV experiment requires a private eMMC marker and no boot-vote marker'; return 1;
+                }
+                [ -w "$legacy_param" ] || { record 'WCNSS legacy NV experiment requires matching kernel'; return 1; }
+                printf 'Y\n' > "$legacy_param" || { record 'WCNSS legacy NV parameter write failed'; return 1; }
+                [ "$($BB cat "$legacy_param")" = Y ] || { record 'WCNSS legacy NV parameter readback failed'; return 1; }
+                record 'WCNSS legacy NV control framing experiment enabled'
+            elif [ -w "$legacy_param" ]; then
+                printf 'N\n' > "$legacy_param" || { record 'WCNSS legacy NV parameter reset failed'; return 1; }
+            fi
+            if [ -e "$vote_marker" ] || [ -L "$vote_marker" ]; then
+                [ -f "$vote_marker" ] && [ ! -L "$vote_marker" ] && \
+                    [ -f "$control_marker" ] && [ ! -L "$control_marker" ] && \
+                    [ "$($BB stat -c '%a:%s' "$vote_marker")" = 600:0 ] && \
+                    [ "$($BB stat -c '%a:%s' "$control_marker")" = 600:0 ] && \
+                    [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
+                    record 'WCNSS boot-vote experiment requires private eMMC control-only markers'; return 1;
+                }
+                [ -w "$vote_param" ] || { record 'WCNSS boot-vote experiment requires matching kernel'; return 1; }
+                printf 'Y\n' > "$vote_param" || { record 'WCNSS boot-vote parameter write failed'; return 1; }
+                [ "$($BB cat "$vote_param")" = Y ] || { record 'WCNSS boot-vote parameter readback failed'; return 1; }
+                record 'WCNSS boot-vote experiment enabled for 90 seconds; control-only'
+            elif [ -w "$vote_param" ]; then
+                printf 'N\n' > "$vote_param" || { record 'WCNSS boot-vote parameter reset failed'; return 1; }
+            fi
+        fi # OEM-only experiment configuration
+    fi
+    if [ "$family" = wifi ]; then
+        record "WCNSS start firmware: $($BB cat "$path/firmware")"
     fi
     # The captured BusyBox 1.31 timeout supports -s but has no -k option.
     # Use its supported hard deadline; an unsupported flag prevents the

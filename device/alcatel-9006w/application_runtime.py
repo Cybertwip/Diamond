@@ -453,10 +453,11 @@ def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
             target = root / "usr/lib/firmware" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(matching[0], target)
+            target.chmod(0o644)
             (root / "opt/mixos/wcnss-firmware.sha256").write_text(digest + "\n", encoding="ascii")
             wifi_report = {"file": relative.as_posix(), "sha256": digest,
                            "bytes": target.stat().st_size, "authenticated_packages": records,
-                           "policy": "opt-in 9006W WCNSS only; same-device OEM NV; hardware PAS authentication required"}
+                           "policy": "default 9006W upstream WCNSS when installed; same-device OEM NV; hardware PAS authentication required"}
             (root / "opt/mixos/wcnss-firmware.json").write_text(json.dumps(wifi_report, indent=2) + "\n")
     report = {"files": files, "authenticated_packages": records,
               "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
@@ -564,8 +565,28 @@ def runtime_inventory(root: Path):
     return entries, hashlib.sha256(encoded).hexdigest()
 
 
+def validated_wcnss_image(root: Path):
+    """Distinguish the one authenticated DSP image from userspace executables."""
+    image = root / "usr/lib/firmware/qcom/apq8016/wcnss.mbn"
+    receipt = root / "opt/mixos/wcnss-firmware.sha256"
+    if not os.path.lexists(image) and not os.path.lexists(receipt):
+        return None
+    if (not image.is_file() or image.is_symlink() or image.stat().st_mode & 0o111
+            or not receipt.is_file() or receipt.is_symlink()
+            or not 64 <= image.stat().st_size <= 8 * 1024 * 1024):
+        raise RuntimeError("Invalid packaged WCNSS image or receipt")
+    digest = receipt.read_text(encoding="ascii").strip()
+    with image.open("rb") as stream:
+        header = stream.read(6)
+    if (header != b"\x7fELF\x01\x01" or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or sha256(image) != digest):
+        raise RuntimeError("Packaged WCNSS firmware integrity check failed")
+    return image
+
+
 def validate_runtime(root: Path):
     normalize_links(root)
+    wcnss_image = validated_wcnss_image(root)
     for name in REQUIRED_ELF:
         require_arm_elf(root / name)
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
@@ -586,6 +607,10 @@ def validate_runtime(root: Path):
         with path.open("rb") as stream:
             head = stream.read(20)
         if head[:4] != b"\x7fELF":
+            continue
+        if path == wcnss_image:
+            # PAS-loaded remote-processor firmware is not an ARMhf program
+            # and cannot supply a userspace DT_NEEDED library.
             continue
         require_arm_elf(path)
         libraries.setdefault(path.name, []).append(path)

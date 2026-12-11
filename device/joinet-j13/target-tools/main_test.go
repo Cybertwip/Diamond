@@ -19,6 +19,13 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+func TestCPUInventory(t *testing.T) {
+	var o, e bytes.Buffer
+	if run([]string{"status"}, &o, &e) != 0 || !strings.Contains(o.String(), `"expected_cores":4`) || !strings.Contains(o.String(), `"online":`) {
+		t.Fatal(o.String(), e.String())
+	}
+}
+
 func TestADFUAliasRemainsNonDestructive(t *testing.T) {
 	var o, e bytes.Buffer
 	if run([]string{"adfu"}, &o, &e) != 3 || !strings.Contains(e.String(), "No reboot") {
