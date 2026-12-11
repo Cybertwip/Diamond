@@ -227,9 +227,21 @@ static const char *service_binary(const char *name) {
         if (!strcmp(name, services[i][0])) return services[i][1];
     return NULL;
 }
-static bool audio_action(const char *name) {
-    return !strcmp(name, "start") || !strcmp(name, "up") || !strcmp(name, "down") ||
-           !strcmp(name, "mute") || !strcmp(name, "status") || !strcmp(name, "watch");
+static bool audio_arguments(int argc, char **argv) {
+    if (argc == 1) {
+        const char *name = argv[0];
+        return !strcmp(name, "start") || !strcmp(name, "up") || !strcmp(name, "down") ||
+               !strcmp(name, "mute") || !strcmp(name, "status") || !strcmp(name, "watch");
+    }
+    if (argc != 2 || strcmp(argv[0], "set")) return false;
+    const char *p = argv[1];
+    if (!p[0] || strlen(p) > 2) return false;
+    unsigned value = 0;
+    for (; *p; p++) {
+        if (*p < '0' || *p > '9') return false;
+        value = value * 10 + (unsigned)(*p - '0');
+    }
+    return value <= 84; // Verified 0 dB ceiling, also checked by audio.py.
 }
 static int select_file(const char *path, bool executable) {
     char media_root[PATH_MAX];
@@ -734,8 +746,8 @@ static int service(int argc, char **argv) {
         char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/sim_prepare.py", argv[1], NULL};
         execv(command[0], command);
     } else if (!strcmp(argv[0], "diamond-audio")) {
-        if (argc != 2 || !audio_action(argv[1])) return 2;
-        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/audio.py", argv[1], NULL};
+        if (!audio_arguments(argc - 1, argv + 1)) return 2;
+        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/audio.py", argv[1], argc == 3 ? argv[2] : NULL, NULL};
         execv(command[0], command);
     } else if (!strcmp(argv[0], "systemd-udevd")) {
         if (argc != 1) return 2;
@@ -773,7 +785,7 @@ int main(int argc, char **argv) {
         if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
             (!strcmp(argv[2], "polkitd") && argc != 3) ||
             (!strcmp(argv[2], "systemd-udevd") && argc != 3) ||
-            (!strcmp(argv[2], "diamond-audio") && (argc != 4 || !audio_action(argv[3]))) ||
+            (!strcmp(argv[2], "diamond-audio") && !audio_arguments(argc - 3, argv + 3)) ||
             (!strcmp(argv[2], "diamond-sim-prepare") && (argc != 4 || (strcmp(argv[3], "prepare") && strcmp(argv[3], "status"))))) return 2;
         if (plan) { printf("service=%s binary=%s uid=%u\n", argv[2], service_binary(argv[2]), !strcmp(argv[2], "polkitd") ? POLKIT_UID : 0); return 0; }
         if (geteuid() != 0) { fprintf(stderr, "mixos-app: service commands require root\n"); return 1; }

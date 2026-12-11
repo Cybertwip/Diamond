@@ -177,6 +177,10 @@ def set_gain(index, level, muted):
     try:
         for name, previous in old:
             value = level if name in DIGITAL else ("on" if muted else "off")
+            # All controls were validated above. Avoid rewriting controls
+            # that already have the requested value, including mute switches.
+            if (name in DIGITAL and previous == level) or (name in MUTE and (previous in ("on", "1")) == muted):
+                continue
             mixer(index, "cset", name, value)
             applied.append((name, previous))
     except Exception:
@@ -246,7 +250,9 @@ def headphones_present(index):
     except RuntimeError: return False
 
 
-def action(verb):
+def action(verb, target=None):
+    if verb == "set" and (type(target) is not int or not 0 <= target <= MAX_ZERO_DB):
+        raise RuntimeError("Volume exceeds the 0 dB limit")
     index = card()
     config = settings()
     if verb == "start":
@@ -259,17 +265,36 @@ def action(verb):
         else: config={"level":max(0,min(MAX_ZERO_DB,level+(STEP if verb=="up" else -STEP))),"muted":False}
         set_gain(index,config["level"],config["muted"])
         save(config)
+    elif verb == "set":
+        # Absolute requests need no separate pre-action snapshot. set_gain()
+        # already validates every affected control and rolls back on failure.
+        config = {"level": target, "muted": False}
+        set_gain(index, target, False)
+        result = snapshot(index)
+        if result["levels"] != [target] * len(DIGITAL) or result["muted"]:
+            raise RuntimeError("Audio readback did not confirm requested gain")
+        if config != settings():
+            save(config)
+        write_status(result)
+        return result
     result=snapshot(index)
     write_status(result)
     return result
 
 
+def parse_action(argv):
+    if len(argv) == 1 and argv[0] in ("start", "up", "down", "mute", "status", "watch"):
+        return argv[0], None
+    if len(argv) == 2 and argv[0] == "set" and re.fullmatch(r"[0-9]{1,2}", argv[1]) and int(argv[1]) <= MAX_ZERO_DB:
+        return "set", int(argv[1])
+    raise SystemExit("Usage: diamond-audio start|up|down|mute|status|watch | set GAIN (0..84)")
+
+
 def main(argv):
-    if len(argv)!=1 or argv[0] not in ("start","up","down","mute","status","watch"):
-        raise SystemExit("Usage: diamond-audio start|up|down|mute|status|watch")
+    verb, target = parse_action(argv)
     if os.getuid()!=0 or os.geteuid()!=0: raise SystemExit("Audio mixer control requires root on the tablet.")
     RUN.mkdir(mode=0o755,parents=True,exist_ok=True)
-    if argv[0]=="watch":
+    if verb=="watch":
         running=True
         def stop(signum,frame):
             nonlocal running
@@ -299,7 +324,7 @@ def main(argv):
         return
     try:
         with locked_control():
-            data=action(argv[0])
+            data=action(verb, target)
     except Exception as e:
         write_status({"available":False,"error":str(e),"voice_route_configured":False,
                       "dependencies": dependency_status()})

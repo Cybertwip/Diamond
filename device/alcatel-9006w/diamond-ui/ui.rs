@@ -18,6 +18,7 @@ mod native_wifi;
 mod device_identity;
 mod battery_estimate;
 mod touch_policy;
+mod volume_control;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -243,10 +244,20 @@ fn storage_description(application:Option<&str>,preferences:Option<&str>)->Strin
     format!("{application}; {preferences}")
 }
 
+fn read_volume() -> Option<volume_control::Level> {
+    let data:serde_json::Value=serde_json::from_str(&bounded_text("/run/mixos-audio/status.json",4096).ok()?).ok()?;
+    if data["available"].as_bool()!=Some(true){return None;}
+    let levels=data["levels"].as_array()?;
+    if levels.len()!=3{return None;}
+    let mut gain=0;
+    for level in levels {gain=gain.max(level.as_u64().filter(|v|*v<=124)? as u32);}
+    Some(volume_control::Level{gain:gain.min(volume_control::MAX_GAIN),muted:data["muted"].as_bool()?})
+}
+
 #[derive(Clone)]
 struct Status {
     kernel: String, battery: String, usb: String, uptime: String,
-    brightness: Option<u32>, volume:Option<u32>, backlight: String,
+    brightness: Option<u32>, volume:Option<volume_control::Level>, backlight: String,
     orientation:String,
     storage:String,
     active_calls:u32,
@@ -281,8 +292,7 @@ impl Status {
             usb: usb_state(Path::new("/sys")).unwrap_or_else(|_| "Unavailable".into()),
             uptime: uptime.split_whitespace().next().unwrap_or("Unavailable").to_owned(),
             brightness: light.as_ref().ok().map(|(current, maximum)| current * 100 / maximum),
-            volume: bounded_text("/run/mixos-audio/status.json",4096).ok().and_then(|data|serde_json::from_str::<serde_json::Value>(&data).ok())
-                .filter(|data|data["available"].as_bool()==Some(true)).and_then(|data|if data["muted"].as_bool()==Some(true){Some(0)}else{data["level_percent"].as_u64().filter(|v|*v<=100).map(|v|v as u32)}),
+            volume: read_volume(),
             backlight: light.map(|(current, maximum)| format!("{current} / {maximum}"))
                 .unwrap_or_else(|e| format!("Unavailable: {e}")),
             orientation:String::new(),
@@ -358,6 +368,7 @@ struct App {
     status: Status,
     display: String,
     touch: String,
+    volume: volume_control::Control,
     notice: String,
     notice_until: Instant,
     notice_started: Instant,
@@ -401,7 +412,7 @@ impl App {
         Self { page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
-            notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
+            volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
@@ -821,7 +832,7 @@ fn footer(screen:&mut Screen,app:&mut App,hints:&[(&str,&str)],actions:&[Option<
 
 fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
     [
-        (Icon::Volume,"VOLUME",if app.controller_available{"USE VOLUME KEYS".into()}else{app.status.volume.map(|v|format!("{v}%")).unwrap_or_else(||"UNAVAILABLE".into())}),
+        (Icon::Volume,"VOLUME",if app.controller_available{"USE VOLUME KEYS".into()}else{app.volume.displayed(app.status.volume,Instant::now()).map(|v|format!("{}%",v.percent())).unwrap_or_else(||"UNAVAILABLE".into())}),
         (Icon::Storage,"SHOW HIDDEN ITEMS",if app.show_hidden{"ON"}else{"OFF"}.into()),
         (Icon::Headphones,"AUDIO OUTPUT","SYSTEM ROUTE".into()),
         (Icon::Brightness,"BRIGHTNESS",app.status.brightness.map(|v|format!("{v}/100")).unwrap_or_else(||"UNAVAILABLE".into())),
@@ -925,7 +936,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         },
         Page::BrightnessLevel|Page::VolumeLevel=>{
             let brightness=page==Page::BrightnessLevel;
-            let value=if brightness{app.status.brightness}else{app.status.volume};
+            let value=if brightness{app.status.brightness}else{app.volume.displayed(app.status.volume,Instant::now()).map(|v|v.percent())};
             let title=if brightness{"DISPLAY BRIGHTNESS"}else{"AUDIO VOLUME"};
             screen.text_case(32,108,title,3,0xe5edf5);
             let label=value.map(|v|format!("{v}%")).unwrap_or_else(||"Unavailable".into());
@@ -940,7 +951,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                     screen.rounded(visual.x,visual.y,visual.w,visual.h,4,if percent<=value{0x378e79}else{0x293746});
                     app.hit(rect,action);
                 }
-                screen.text_case(x,y+68,if brightness{"Tap a level (5–100%)"}else{"Tap lower or higher to adjust"},2,0xb7c4d9);
+                screen.text_case(x,y+68,if brightness{"Tap a level (5–100%)"}else{"Tap a volume level"},2,0xb7c4d9);
             }
         },
         Page::DateTime=>{
@@ -1128,6 +1139,19 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     else if now<app.notice_until {
         view::system_notice(screen,&app.notice,now.saturating_duration_since(app.notice_started).as_secs_f32(),Some("DISMISS"),app.controller_available);
     }
+    // J36 Ultra's dedicated non-interactive volume bar, not a push notice.
+    if app.volume.visible(now) {
+        let x=w-212;
+        // Keep simultaneous, independent system notices readable on small displays.
+        let y=if (app.busy||now<app.notice_until)&&x<(w+420)/2{90}else{12};
+        screen.rounded(x,y,200,60,14,0x111e34);
+        let level=app.volume.displayed(app.status.volume,now);
+        let label=match level {Some(v) if v.percent()==0=>"SILENT",Some(_)=>"VOLUME",None=>"UNAVAILABLE"};
+        screen.text(x+12,y+8,label,2,0xf6f5ff);
+        screen.rounded(x+12,y+36,176,12,6,0x39334e);
+        if let Some(level)=level {let fill=176*level.percent() as i32/100;
+            if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
+    }
     app.alerts.draw(screen);
 }
 
@@ -1163,21 +1187,24 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Work { Brightness(u32), Target(&'static str), Volume(&'static str), Clock([u8;12]) }
+enum Work { Brightness(u32), Target(&'static str), Volume(u32), Clock([u8;12]) }
 
 fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,String>)>) {
     let (send,work)=mpsc::channel();let (done,receive)=mpsc::channel();
     thread::spawn(move || while let Ok(action)=work.recv() {
         let result=match action {
             Work::Brightness(value)=>set_brightness(value).map(|_|format!("Brightness set to {value}%")).map_err(|error|error.to_string()),
-            Work::Volume(direction)=>{
-                if !Path::new("/sbin/mixos-volume").is_file(){Err("Volume control unavailable: this image has no /sbin/mixos-volume helper".into())}
-                else{match Command::new("/sbin/mixos-volume").arg(direction).stdin(Stdio::null()).output(){
-                    Ok(output)=>{
-                        let report=String::from_utf8_lossy(if output.status.success(){&output.stdout}else{&output.stderr}).trim().to_owned();
-                        if output.status.success(){Ok(if report.is_empty(){"Audio helper applied the volume action".into()}else{report})}
-                        else{Err(if report.is_empty(){format!("Volume helper exited {}; inspect mixos-status audio",output.status)}else{report})}
-                    },Err(error)=>Err(format!("Volume control unavailable: {error}")),
+            Work::Volume(gain)=>{
+                // The absolute setter retains the original root-only card and
+                // 0 dB validation. The dashboard never waits on this process.
+                if gain>volume_control::MAX_GAIN {Err("Invalid volume target".into())}
+                else{match Command::new("/sbin/mixos-volume").arg("set").arg(gain.to_string()).stdin(Stdio::null()).output(){
+                    Ok(output) if output.status.success()=>{
+                        if read_volume()==Some(volume_control::Level{gain,muted:false}){Ok(String::new())}
+                        else{Err("Volume readback does not match requested gain".into())}
+                    },
+                    Ok(output)=>Err(format!("Volume helper exited {}",output.status)),
+                    Err(error)=>Err(format!("Volume control unavailable: {error}")),
                 }}
             },
             Work::Clock(digits)=>{
@@ -1213,6 +1240,10 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,Str
 
 fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
     if app.busy{return Ok(());}
+    if let Action::Volume(direction)=action {
+        app.volume.step(direction=="up",app.status.volume,Instant::now());
+        return Ok(());
+    }
     app.cancel_gestures();app.animate();
     let(w,h)=(width as i32,height as i32);
     if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::MenuKeyboard|Action::MenuPad|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
@@ -1338,13 +1369,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }else{app.notice("Backlight control unavailable");}
         },
         Action::SetBrightness(value)=>{if app.page==Page::BrightnessLevel&&app.status.brightness.is_some(){work.send(Work::Brightness(value.clamp(5,100))).map_err(|_|io::Error::other("system worker stopped"))?;app.busy=true;}},
-        Action::SetVolume(value)=>{if app.page==Page::VolumeLevel {if let Some(current)=app.status.volume {
-            if value!=current {let direction=if value<current{"down"}else{"up"};
-                work.send(Work::Volume(direction)).map_err(|_|io::Error::other("system worker stopped"))?;}
-        }}},
-        Action::Volume(direction)=>{
-            if work.send(Work::Volume(direction)).is_err(){eprintln!("Diamond: volume worker stopped");}
-        },
+        Action::SetVolume(value)=>{if app.page==Page::VolumeLevel {
+            app.volume.set_percent(value,app.status.volume,Instant::now());
+        }},
+        Action::Volume(_)=>{}, // Handled before gesture cancellation.
         Action::Theme=>{app.light=!app.light;if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Theme kept in memory: {error}"));}}},
         Action::Rotate=>{
             app.auto_rotate=false;app.orientation_stability.reset();app.rotate_to(app.rotation.opposite(),w,h);
@@ -1522,6 +1550,7 @@ fn run_live(options: Options) -> io::Result<()> {
     });
     let (work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
+    let mut volume_visible=false;
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
     let gpu_enabled=!matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
@@ -1626,11 +1655,12 @@ fn run_live(options: Options) -> io::Result<()> {
             }else{app.orientation_stability.reset();}
         }
         while let Ok((kind,result))=result.try_recv(){
-            if matches!(kind,Work::Volume(_)) {
-                match result {
-                    Ok(message)=>{frame_clock.invalidate();app.notice(message);},
-                    Err(error)=>eprintln!("Diamond: volume: {error}"),
-                }
+            if let Work::Volume(gain)=kind {
+                frame_clock.invalidate();
+                let success=result.is_ok();
+                app.volume.complete(gain,success,Instant::now());
+                app.status.volume=if success{Some(volume_control::Level{gain,muted:false})}else{None};
+                if let Err(error)=result{eprintln!("Diamond: volume: {error}");}
             }else{
                 frame_clock.invalidate();app.busy=false;
                 match result {Ok(message)=>app.notice(message),Err(error)=>{eprintln!("Diamond: {error}");app.notice(error);}}
@@ -1766,6 +1796,13 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
         let now=Instant::now();
+        // Drain all input events first. At most one mixer transaction is in
+        // flight, and any burst of presses becomes the latest absolute target.
+        if !app.busy {if let Some(gain)=app.volume.next(){
+            if work.send(Work::Volume(gain)).is_err(){app.volume.complete(gain,false,now);}
+        }}
+        let volume_now=app.volume.visible(now)&&app.page!=Page::Calibration;
+        if volume_now!=volume_visible{volume_visible=volume_now;frame_clock.invalidate();}
         if app.advance_notice(now){frame_clock.invalidate();}
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
@@ -2268,9 +2305,13 @@ mod volume_overlay_regression {
     fn volume_does_not_block_or_close_foreground_application() {
         let mut app=App::new(true,Rotation::R90);
         app.page=Page::Application("xbox");
+        app.status.volume=Some(volume_control::Level{gain:40,muted:false});
         let (tx,rx)=mpsc::channel();
         dispatch(&mut app,Action::Volume("up"),1024,600,&tx).unwrap();
-        assert!(matches!(rx.try_recv(),Ok(Work::Volume("up"))));
+        assert!(rx.try_recv().is_err()); // No per-key worker queue.
+        assert_eq!(app.volume.next(),Some(44));
+        assert!(app.notice_pending.is_empty());
+        assert!(app.notice.is_empty());
         assert!(!app.busy);
         assert_eq!(app.page,Page::Application("xbox"));
         assert!(app.closing_to.is_none());

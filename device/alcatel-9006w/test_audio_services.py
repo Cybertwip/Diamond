@@ -115,6 +115,51 @@ class AudioPolicyTests(unittest.TestCase):
                     audio.set_gain(0, value, False)
         self.assertEqual([v for n, v in mixer.writes if n in audio.DIGITAL], [84, 84, 84])
 
+    def test_absolute_gain_coalescing_uses_only_changed_controls(self):
+        mixer = Mixer()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(audio, "RUN", root), patch.object(audio, "STATE", root / "settings.json"), \
+                 patch.object(audio, "card", return_value=0), patch.object(audio, "mixer", mixer):
+                result = audio.action("set", 76)
+                self.assertEqual(result["levels"], [76] * 3)
+                self.assertEqual(result["level_percent"], 90)
+                self.assertEqual(mixer.writes, [(name, 76) for name in audio.DIGITAL])
+                self.assertEqual(audio.settings(), {"level": 76, "muted": False})
+                mixer.writes.clear()
+                audio.action("set", 76)
+                self.assertEqual(mixer.writes, [])
+
+    def test_absolute_set_validates_before_hardware_access(self):
+        with patch.object(audio, "card") as card:
+            for value in (-1, 85, 124, True, "30", None):
+                with self.subTest(value=value), self.assertRaises(RuntimeError):
+                    audio.action("set", value)
+            card.assert_not_called()
+        for arg in ("-1", "+1", "85", "124", "", "1.0", " 1", "٣", "000"):
+            with self.subTest(arg=arg), self.assertRaises(SystemExit):
+                audio.parse_action(["set", arg])
+        self.assertEqual(audio.parse_action(["set", "84"]), ("set", 84))
+        self.assertEqual(audio.parse_action(["up"]), ("up", None))
+        for args in ([], ["set"], ["up", "20"], ["set", "1", "2"]):
+            with self.assertRaises(SystemExit):
+                audio.parse_action(args)
+
+    def test_absolute_set_unmutes_and_preserves_rollback(self):
+        mixer = Mixer()
+        for name in audio.MUTE: mixer.controls[name][1] = "on"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(audio, "RUN", root), patch.object(audio, "STATE", root / "settings.json"), \
+                 patch.object(audio, "card", return_value=0), patch.object(audio, "mixer", mixer):
+                original = {k: list(v) for k, v in mixer.controls.items()}
+                mixer.fail = audio.MUTE[1]
+                with self.assertRaises(RuntimeError):
+                    audio.action("set", 80)
+                self.assertEqual(mixer.controls, original)
+                self.assertFalse((root / "settings.json").exists())
+                self.assertFalse(audio.action("set", 80)["muted"])
+
     def test_changed_driver_bounds_cause_no_writes(self):
         mixer = Mixer()
         mixer.maximum = 127
