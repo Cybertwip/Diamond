@@ -50,6 +50,9 @@ install -m 755 "$init" "$stage/init/init"
 mkdir -p "$stage/init/opt/mixos/volumes/downloads"
 mkdir -p "$stage/init/opt/mixos/"{bin,etc} "$stage/init/run/mixos-userdata"
 install -m 755 "$dashboard" "$stage/init/opt/mixos/bin/dashboard"
+# Native archive tooling lives on the read-only apps volume, never in BOOTIMG.
+python3 "$ROOT/../common/prepare-sevenzip.py" --cache "$SHARED_BUILD_CACHE/sevenzip" \
+    --bin-dir "$stage/usb/system/bin" --notice-dir "$stage/usb/system/licenses/7zip"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
 printf 'ctrl_interface=/run/mixos-wifi\nupdate_config=1\n' > "$stage/init/opt/mixos/etc/wifi.conf"
 mkdir -p "$stage/usb/system/assets/ui"

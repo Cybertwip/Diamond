@@ -8,7 +8,13 @@ pub const DOWNLOADS: &str = "/share/downloads";
 pub type Entries = Vec<(PathBuf, bool)>;
 
 pub fn private_path(path:&Path)->bool {
-    path.components().any(|part|matches!(part,Component::Normal(name) if [b".Diamond-contacts".as_slice(),b".diamond-android".as_slice(),b".diamond-box86".as_slice()].iter().any(|hidden|name.as_encoded_bytes().eq_ignore_ascii_case(hidden))))
+    path.components().any(|part| {
+        let Component::Normal(name) = part else { return false; };
+        let name = name.as_encoded_bytes();
+        name.get(..b".diamond-extract-".len()).is_some_and(|prefix|prefix.eq_ignore_ascii_case(b".diamond-extract-")) ||
+            [b".Diamond-contacts".as_slice(),b".diamond-android".as_slice(),b".diamond-box86".as_slice()]
+                .iter().any(|private|name.eq_ignore_ascii_case(private))
+    })
 }
 
 pub fn disk_sequence(sysfs_node: &Path) -> Option<u64> {

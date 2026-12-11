@@ -194,6 +194,14 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         for name in ("mixos-firmware", "mixos-storage", "mixos-services", "mixos-volume", "mixos-gpu-firmware"):
             entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
         entries["etc/mixos-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
+        # Add only a tiny BusyBox-shell companion. The ARMhf 7-Zip executable
+        # lives on the verified apps volume and is not a BusyBox applet.
+        tool = (b'#!/bin/sh\n'
+                b'archive_tool=/opt/mixos/runtime/usr/bin/7zz\n'
+                b'[ -x "$archive_tool" ] || { echo "7-Zip apps volume is unavailable." >&2; exit 127; }\n'
+                b'exec "$archive_tool" "$@"\n')
+        entries["bin/7zz"] = tool, stat.S_IFREG | 0o755
+        entries["bin/7z"] = b"7zz", stat.S_IFLNK | 0o777
         # Ordinary shell power commands use the same typed kernel action as
         # the menu. BusyBox poweroff otherwise signals our non-BusyBox PID 1.
         for verb in ("poweroff", "reboot"):

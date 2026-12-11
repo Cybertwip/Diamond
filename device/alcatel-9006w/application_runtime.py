@@ -49,7 +49,7 @@ SDK_PACKAGES = (
 )
 REQUIRED_ELF = (
     "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/mixos-music", "usr/bin/mixos-video",
-    "usr/bin/openxcloud", "usr/bin/box86", "usr/bin/diamond-app-input", "usr/bin/python3.13",
+    "usr/bin/openxcloud", "usr/bin/box86", "usr/bin/7zz", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
     "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli", "usr/bin/qmicli",
@@ -654,7 +654,7 @@ def validate_runtime(root: Path):
     normalize_links(root)
     wcnss_image = validated_wcnss_image(root)
     for name in REQUIRED_ELF:
-        require_arm_elf(root / name)
+        require_arm_elf(root / name, static=name == "usr/bin/7zz")
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
                  "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py",
                  "modem_diagnostics.py"):
@@ -720,6 +720,13 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile)
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
         prepare_runtime(root, packages)
+        # Stage the same pinned stand-alone ARMhf executable as J36. This
+        # private app root will be part of the sealed ext4 image, not initramfs.
+        sevenzip_notices = root / "opt/mixos/licenses/7zip"
+        run(["python3", HERE.parent / "common/prepare-sevenzip.py",
+             "--cache", shared / "sevenzip", "--bin-dir", root / "usr/bin",
+             "--notice-dir", sevenzip_notices])
+        sevenzip_report = json.loads((sevenzip_notices / "UPSTREAM.json").read_text())
         compile_media_players(sdk, root / "usr/bin", cross_compile)
         shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
         shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
@@ -771,6 +778,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
               "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
+              "sevenzip": sevenzip_report,
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),

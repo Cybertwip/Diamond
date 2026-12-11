@@ -495,7 +495,11 @@ pub fn device_info(screen:&mut Screen, rows:&[(String,String)], scroll:usize) {
 
 #[derive(Clone,Copy)]
 pub enum FileKind {Storage,Media,Games}
-pub struct FileEntry<'a> {pub name:&'a str,pub directory:bool,pub origin:&'a str}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveRow { Extract, ReadOnly }
+pub struct FileEntry<'a> {
+    pub name:&'a str,pub directory:bool,pub origin:&'a str,pub archive:Option<ArchiveRow>,
+}
 pub struct Files<'a> {
     pub kind:FileKind,pub location:&'a str,pub volume_root:bool,pub pc_mode:bool,
     pub entries:&'a [FileEntry<'a>],pub start:usize,pub selected:usize,
@@ -506,6 +510,13 @@ pub fn file_visible(height:i32,volume_root:bool,usb_status:bool)->usize {
     (((if usb_status {height-91} else {height-57})-106)/if volume_root {62} else {44}).max(1) as usize
 }
 
+fn file_archive_label(state:ArchiveRow)->&'static str {
+    localization::translate(match state{ArchiveRow::Extract=>"EXTRACT",ArchiveRow::ReadOnly=>"ARCHIVE"})
+}
+pub fn file_archive_badge(width:i32,y:i32,state:ArchiveRow)->Rect {
+    let span=text_width(file_archive_label(state),1)+16;
+    Rect{x:width-38-span,y:y+9,w:span,h:20}
+}
 pub fn files(screen:&mut Screen,state:Files<'_>)->Vec<(usize,Rect)> {
     files_pressed(screen,state,None)
 }
@@ -526,7 +537,8 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
         for(i,entry)in state.entries.iter().enumerate().skip(state.start).take(count) {
             let y=106+(i-state.start) as i32*row;
             let active=i==state.selected;
-            let accent=if state.volume_root {0x6fd6bd} else if entry.directory {0xffce7d} else {0x9ec9ff};
+            let accent=if state.volume_root {0x6fd6bd} else if entry.directory {0xffce7d}
+                else if entry.archive.is_some(){0xb6a5f5}else{0x9ec9ff};
             let accent=if screen.light {blend(accent,0x153959,0.55)} else {accent};
             let visual=Rect{x:24,y,w:w-48,h:row-5}.pressed(pressed==Some(i),10,2);
             screen.rounded(visual.x,visual.y,visual.w,visual.h,10,if active {0x8397ad} else {0x263846});
@@ -536,13 +548,28 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
             else if entry.directory {
                 screen.rounded_colors(39,y+8,13,8,3,accent,accent);
                 screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
+            } else if entry.archive.is_some() {
+                // A zip fastener distinguishes archives without adding
+                // another selectable element or changing the list geometry.
+                screen.rounded_colors(41,y+6,21,26,4,accent,blend(accent,0x464773,0.26));
+                for (i,dx) in [0,3,0,3,0].into_iter().enumerate() {
+                    screen.rect(48+dx,y+8+i as i32*3,3,2,0x454663);
+                }
+                screen.rounded(49,y+24,5,5,2,0x454663);
             } else if matches!(state.kind,FileKind::Media|FileKind::Games) {icon(screen,39,y+5,27,kind,accent);}
             else {
                 screen.rounded_colors(42,y+6,19,26,3,accent,blend(accent,0x546e93,0.2));
                 screen.rect(46,y+14,11,2,0x385578);screen.rect(46,y+20,8,2,0x385578);
             }
             let tx=if state.volume_root {86} else {80};
-            screen.text_case(tx,y+12,fit_text(entry.name,2,w-tx-58),2,0xf2f6fc);
+            let extra=if let Some(archive)=entry.archive {
+                let badge=file_archive_label(archive);
+                let r=file_archive_badge(w,y,archive);
+                screen.rounded(r.x,r.y,r.w,r.h,6,if archive==ArchiveRow::Extract{0x4c426e}else{0x374454});
+                screen.text_case(r.x+8,r.y+6,badge,1,if archive==ArchiveRow::Extract{0xf2e9ff}else{0xcedae7});
+                r.w+6
+            }else{0};
+            screen.text_case(tx,y+12,fit_text(entry.name,2,w-tx-58-extra),2,0xf2f6fc);
             if entry.directory {let(mx,my)=(w-46,y+(row-5)/2);screen.triangle((mx as f32,(my-4) as f32),((mx+5) as f32,my as f32),(mx as f32,(my+4) as f32),accent);}
             areas.push((i,Rect{x:24,y,w:w-48,h:row-5}));
         }

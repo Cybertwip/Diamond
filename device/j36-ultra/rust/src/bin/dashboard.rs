@@ -8,6 +8,10 @@
 mod shared_dashboard;
 #[path = "../notifications.rs"]
 mod phone_notifications;
+#[path = "../archive_extract.rs"]
+mod archive_extract;
+#[path = "../archive_ui.rs"]
+mod archive_ui;
 #[path = "../wifi.rs"]
 mod wifi;
 #[cfg(target_os="linux")]
@@ -1158,6 +1162,18 @@ impl FileBrowser {
         self.refresh();
         true
     }
+    fn archive_row(&self, path: &Path, directory: bool, local_ready: bool, pc_mode: bool) -> Option<shared_dashboard::ArchiveRow> {
+        use shared_dashboard::ArchiveRow;
+        if self.root != Path::new("/storage") || directory || !path.starts_with(&self.root)
+            || library::private_path(path) || !archive_extract::is_archive(path) {
+            return None;
+        }
+        Some(if pc_mode || (!local_ready && path.starts_with("/storage/Library")) {
+            ArchiveRow::ReadOnly
+        } else {
+            ArchiveRow::Extract
+        })
+    }
     fn commands(&self) -> Vec<FileCommand> {
         let mut commands = Vec::new();
         if self.directory == self.root || (self.directory.starts_with("/storage/Library") &&
@@ -1238,6 +1254,7 @@ impl FileBrowser {
         }).collect();
         let entries:Vec<_>=self.entries.iter().skip(start).take(visible).zip(&names).map(|((path,directory),name)|shared_dashboard::FileEntry{
             name,directory:*directory,
+            archive:self.archive_row(path,*directory,local_ready,pc_mode),
             origin:if path==Path::new("/storage/Library") {
                 if local_ready {"LOCAL STORAGE"} else if pc_mode {"SHARED WITH COMPUTER / READ ONLY"} else {"LOCAL STORAGE UNAVAILABLE"}
             }else if path.file_name().is_some_and(|n|n.as_encoded_bytes().starts_with(b"mmcblk")) {"SD"}else{"USB"},
@@ -1252,11 +1269,16 @@ impl FileBrowser {
             start:0,selected:self.selected-start,empty_message,
             usb_status:if show_usb_status {usb_status} else {""},
         });
+        let selected_archive=self.entries.get(self.selected)
+            .and_then(|(path,directory)|self.archive_row(path,*directory,local_ready,pc_mode));
         let hints: &[(&str,&str)] = match &self.menu {
             Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
             Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
             None if (self.media || games) && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
             None if self.media || games => &[("B","BACK")],
+            None if selected_archive==Some(shared_dashboard::ArchiveRow::Extract) && !operation_busy && !self.commands().is_empty()
+                => &[("A","EXTRACT"),("Y","COMMANDS"),("B","BACK")],
+            None if selected_archive==Some(shared_dashboard::ArchiveRow::Extract) => &[("A","EXTRACT"),("B","BACK")],
             None if pc_mode && !local_ready && self.directory.starts_with("/storage/Library") => &[("A","OPEN"),("B","BACK")],
             None if !operation_busy && !self.commands().is_empty() => &[("A","OPEN"),("Y","COMMANDS"),("B","BACK")],
             None => &[("A","OPEN"),("B","BACK")],
@@ -2592,8 +2614,10 @@ struct Notifications {
     pending: std::collections::VecDeque<(String, NoticeAction)>,
     active: Option<Notification>,
     operation: Option<FileOperation>,
+    archives: archive_ui::ArchiveUi,
 }
 impl Notifications {
+    fn file_busy(&self) -> bool { self.operation.is_some() || self.archives.active() }
     fn enqueue(&mut self, message: &str) {
         if message.is_empty() { return; }
         let action = if message.contains("SETTINGS") && !message.contains("STORAGE") && (message.contains("RETRY") || message == "SETTINGS SAVE PENDING" || message.contains(':')) { NoticeAction::Save }
@@ -2664,7 +2688,7 @@ impl Notifications {
         true
     }
     fn take_action(&mut self) -> Option<NoticeAction> {
-        if self.operation.as_ref().is_some_and(|op| op.progress.is_some()) { return None; }
+        if self.archives.visible(Instant::now()) || self.operation.as_ref().is_some_and(|op| op.progress.is_some()) { return None; }
         self.active.take().map(|n| n.action)
     }
     fn draw_transfer(screen: &mut Screen, message: &str, percent: Option<u32>, start: Instant) {
@@ -2684,6 +2708,7 @@ impl Notifications {
         }
     }
     fn draw(&mut self, screen: &mut Screen, show_action: bool) {
+        if self.archives.draw(screen, Instant::now()) { return; }
         if let Some(percent) = self.sd_erase_percent {
             let message = if percent < 100 { "ERASING SD CARD" } else { "FORMATTING SD CARD" };
             Self::draw_transfer(screen, message, Some(percent), Instant::now());
@@ -2722,6 +2747,21 @@ fn debug_launch(message: &str) -> Option<(&str, Vec<PathBuf>, bool)> {
         args.push(PathBuf::from(String::from_utf8(bytes).ok()?));
     }
     Some((id,args,legacy))
+}
+
+#[test]
+fn archive_action_is_storage_only_and_respects_writable_ownership() {
+    use shared_dashboard::ArchiveRow;
+    let browser=FileBrowser::at("/storage");
+    let library=Path::new("/storage/Library/downloads/example.ZIP");
+    let external=Path::new("/storage/usb/music.7z");
+    assert_eq!(browser.archive_row(library,false,true,false),Some(ArchiveRow::Extract));
+    assert_eq!(browser.archive_row(library,false,false,false),Some(ArchiveRow::ReadOnly));
+    assert_eq!(browser.archive_row(external,false,true,true),Some(ArchiveRow::ReadOnly));
+    assert_eq!(browser.archive_row(external,true,true,false),None);
+    assert_eq!(browser.archive_row(Path::new("/storage/.diamond-android/private.zip"),false,true,false),None);
+    assert_eq!(FileBrowser::at("/share/games").archive_row(Path::new("/share/games/game.zip"),false,true,false),None);
+    assert_eq!(FileBrowser::at("/share/media").archive_row(external,false,true,false),None);
 }
 
 #[test]
@@ -3023,6 +3063,7 @@ fn main() -> io::Result<()> {
                 if standby { display.submit(Some(settings.clone())); }
                 app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
                 wifi.stop();
+                notifications.archives.cancel("Cancelled for power transition", frame);
                 screen.retire_gpu();
                 power_exit_started = Some(frame);
                 let _ = fs::write("/power-transition", "1");
@@ -3080,6 +3121,11 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        if storage_switching || pc_mode || (!local_ready && notifications.archives.source()
+            .is_some_and(|path| path.starts_with("/storage/Library"))) {
+            notifications.archives.cancel("Cancelled while storage access changed", frame);
+        }
+        let extracted = notifications.archives.poll(frame).refresh_directory;
         let files_finished = notifications.poll_file_operation();
         let games_visible = !home && !settings_open && browsing.is_none() && child.is_none() && !storage_switching;
         if games_visible { games.set_visibility(settings.show_hidden); }
@@ -3097,6 +3143,10 @@ fn main() -> io::Result<()> {
                 if browser.clipboard.as_ref().is_some_and(|(file, cut)| *cut && !file.path.exists()) {
                     browser.clipboard = None;
                 }
+                browser.scan = None;
+                browser.refresh();
+            }
+            if extracted.as_ref()==Some(&browser.directory) {
                 browser.scan = None;
                 browser.refresh();
             }
@@ -3257,6 +3307,9 @@ fn main() -> io::Result<()> {
         if background.is_empty() { recent_selection = None; }
         else if let Some(selected) = &mut recent_selection { *selected = (*selected).min(background.len()-1); }
         if let Some(request) = mode_pending.take().filter(|_| exit_pending.is_none()) {
+            if !matches!(request,"debug-on"|"debug-off") {
+                notifications.archives.cancel("Cancelled for storage mode change", frame);
+            }
             let pending = "/storage-mode-request.tmp";
             if fs::write(pending, request).and_then(|_| fs::rename(pending, layout::MODE_REQUEST)).is_err() {
                 notice = "STORAGE UNAVAILABLE".into();
@@ -4239,7 +4292,7 @@ fn main() -> io::Result<()> {
                     103 => browser.selected = browser.selected.saturating_sub(1),
                     108 => browser.selected = (browser.selected+1).min(browser.entries.len().saturating_sub(1)),
                     1|0x131 => if !browser.back() { browsing = None; },
-                    0x134 if notifications.operation.is_none() && !storage_switching && !browser.media && (local_ready || !browser.directory.starts_with("/storage/Library")) => {
+                    0x134 if !notifications.file_busy() && !storage_switching && !browser.media && (local_ready || !browser.directory.starts_with("/storage/Library")) => {
                         if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
                     }
                     28|0x130|0x13b => {
@@ -4248,6 +4301,15 @@ fn main() -> io::Result<()> {
                             notice = "LOCAL STORAGE UNAVAILABLE".into();
                         } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {
                             if is_dir { browser.enter(path); }
+                            else if let Some(action)=browser.archive_row(&path,is_dir,local_ready,pc_mode) {
+                                match action {
+                                    shared_dashboard::ArchiveRow::ReadOnly => notice="ARCHIVE LOCATION IS READ-ONLY".into(),
+                                    shared_dashboard::ArchiveRow::Extract if storage_switching || notifications.file_busy() => {
+                                        notice="ANOTHER FILE OPERATION IS RUNNING".into();
+                                    },
+                                    shared_dashboard::ArchiveRow::Extract => notifications.archives.start(&path,frame),
+                                }
+                            }
                             else if browser.media {
                                 screen.retire_gpu();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("media"),path]));
@@ -4550,7 +4612,7 @@ fn main() -> io::Result<()> {
             continue;
         }
         if let Some(browser) = &browsing {
-            browser.draw(&mut screen,pc_mode,local_ready,usb_status,notifications.operation.is_some());
+            browser.draw(&mut screen,pc_mode,local_ready,usb_status,notifications.file_busy());
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration {
                 notifications.draw(&mut screen, browser.media || (pc_mode && browser.directory == browser.root));
             }
