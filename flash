@@ -3,6 +3,11 @@
 # Project-local launcher; the only flashing executable is tools/flash.
 set -eu
 diamond_flash_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Explicit, board-bound maintenance through the authorized Android Fastboot tool.
+if [ "${1:-}" = alcatel-pixi7 ] && [ "${2:-}" = partitions ]; then
+    shift 2
+    exec "${PYTHON:-python3}" "$diamond_flash_root/device/alcatel-9006w/fastboot-partitions.py" "$@"
+fi
 # Shared local delta operations never open a USB device or raw partition.
 case "${2:-}" in
     plan|delta|apply-delta)
