@@ -16,6 +16,14 @@ static void ninepatch_paintable_snapshot(GdkPaintable *paintable, GdkSnapshot *s
 	int i, j;
 	NinePatchPaintable *ninepatch = NINEPATCH_PAINTABLE(paintable);
 	struct Res_png_9patch *chunk = ninepatch->chunk;
+	/* a 9-patch made for a higher density than the logical pixels has more texels per pixel:
+	 * lay the patches out in texels and scale them down, so the fixed parts keep their size */
+	if (ninepatch->scale != 1.f) {
+		gtk_snapshot_save(snapshot);
+		gtk_snapshot_scale(snapshot, 1.f / ninepatch->scale, 1.f / ninepatch->scale);
+		width *= ninepatch->scale;
+		height *= ninepatch->scale;
+	}
 	if (chunk) {
 		int32_t *xDivs = (void *)chunk + chunk->xDivsOffset;
 		int32_t *yDivs = (void *)chunk + chunk->yDivsOffset;
@@ -28,15 +36,29 @@ static void ninepatch_paintable_snapshot(GdkPaintable *paintable, GdkSnapshot *s
 		if (ninepatch->tint) {
 			graphene_matrix_t color_matrix;
 			graphene_vec4_t color_offset;
-			/* clang-format off */
-			graphene_matrix_init_from_float(&color_matrix, (float[]){
-				0, 0, 0, 0,
-				0, 0, 0, 0,
-				0, 0, 0, 0,
-				0, 0, 0, ((ninepatch->tint >> 24) & 0xFF) / 255.f,
-			});
-			/* clang-format on */
-			graphene_vec4_init(&color_offset, ((ninepatch->tint >> 16) & 0xFF) / 255.f, ((ninepatch->tint >> 8) & 0xFF) / 255.f, ((ninepatch->tint >> 0) & 0xFF) / 255.f, 0);
+			if (ninepatch->tint_multiply) {
+				float r = ((ninepatch->tint >> 16) & 0xFF) / 255.f, g = ((ninepatch->tint >> 8) & 0xFF) / 255.f;
+				float b = ((ninepatch->tint >> 0) & 0xFF) / 255.f, a = ((ninepatch->tint >> 24) & 0xFF) / 255.f;
+				/* clang-format off */
+				graphene_matrix_init_from_float(&color_matrix, (float[]){
+					r, 0, 0, 0,
+					0, g, 0, 0,
+					0, 0, b, 0,
+					0, 0, 0, a,
+				});
+				/* clang-format on */
+				graphene_vec4_init(&color_offset, 0, 0, 0, 0);
+			} else {
+				/* clang-format off */
+				graphene_matrix_init_from_float(&color_matrix, (float[]){
+					0, 0, 0, 0,
+					0, 0, 0, 0,
+					0, 0, 0, 0,
+					0, 0, 0, ((ninepatch->tint >> 24) & 0xFF) / 255.f,
+				});
+				/* clang-format on */
+				graphene_vec4_init(&color_offset, ((ninepatch->tint >> 16) & 0xFF) / 255.f, ((ninepatch->tint >> 8) & 0xFF) / 255.f, ((ninepatch->tint >> 0) & 0xFF) / 255.f, 0);
+			}
 			gtk_snapshot_push_color_matrix(snapshot, &color_matrix, &color_offset);
 		}
 		for (j = 0, rect.origin.y = 0; j < chunk->numYDivs + 1; j++, rect.origin.y += rect.size.height) {
@@ -80,15 +102,19 @@ static void ninepatch_paintable_snapshot(GdkPaintable *paintable, GdkSnapshot *s
 		if (ninepatch->tint)
 			gtk_snapshot_pop(snapshot);
 	}
+	if (ninepatch->scale != 1.f)
+		gtk_snapshot_restore(snapshot);
 }
 
 static GdkPaintableFlags ninepatch_paintable_get_flags(GdkPaintable *paintable)
 {
-	return GDK_PAINTABLE_STATIC_CONTENTS | GDK_PAINTABLE_STATIC_SIZE;
+	/* not static contents: setTint() changes them */
+	return GDK_PAINTABLE_STATIC_SIZE;
 }
 
 static void ninepatch_paintable_init(NinePatchPaintable *ninepatch_paintable)
 {
+	ninepatch_paintable->scale = 1.f;
 }
 
 static void ninepatch_paintable_paintable_init(GdkPaintableInterface *iface)

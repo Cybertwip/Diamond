@@ -9,12 +9,22 @@ extern "C" {
 #endif
 #undef android_app_Activity_MODE_PRIVATE
 #define android_app_Activity_MODE_PRIVATE 0L
+#undef android_app_Activity_MODE_APPEND
+#define android_app_Activity_MODE_APPEND 32768L
+#undef android_app_Activity_DEVICE_ID_DEFAULT
+#define android_app_Activity_DEVICE_ID_DEFAULT 0L
+#undef android_app_Activity_DEVICE_ID_INVALID
+#define android_app_Activity_DEVICE_ID_INVALID -1L
 #undef android_app_Activity_CONTEXT_INCLUDE_CODE
 #define android_app_Activity_CONTEXT_INCLUDE_CODE 1L
 #undef android_app_Activity_CONTEXT_IGNORE_SECURITY
 #define android_app_Activity_CONTEXT_IGNORE_SECURITY 2L
 #undef android_app_Activity_CONTEXT_RESTRICTED
 #define android_app_Activity_CONTEXT_RESTRICTED 4L
+#undef android_app_Activity_BIND_AUTO_CREATE
+#define android_app_Activity_BIND_AUTO_CREATE 1L
+#undef android_app_Activity_BIND_INCLUDE_CAPABILITIES
+#define android_app_Activity_BIND_INCLUDE_CAPABILITIES 4096L
 #undef android_app_Activity_MODE_ENABLE_WRITE_AHEAD_LOGGING
 #define android_app_Activity_MODE_ENABLE_WRITE_AHEAD_LOGGING 8L
 #undef android_app_Activity_MODE_NO_LOCALIZED_COLLATORS
@@ -23,6 +33,26 @@ extern "C" {
 #define android_app_Activity_RESULT_CANCELED 0L
 #undef android_app_Activity_RESULT_OK
 #define android_app_Activity_RESULT_OK -1L
+#undef android_app_Activity_DEFAULT_KEYS_DISABLE
+#define android_app_Activity_DEFAULT_KEYS_DISABLE 0L
+#undef android_app_Activity_DEFAULT_KEYS_DIALER
+#define android_app_Activity_DEFAULT_KEYS_DIALER 1L
+#undef android_app_Activity_DEFAULT_KEYS_SHORTCUT
+#define android_app_Activity_DEFAULT_KEYS_SHORTCUT 2L
+#undef android_app_Activity_DEFAULT_KEYS_SEARCH_LOCAL
+#define android_app_Activity_DEFAULT_KEYS_SEARCH_LOCAL 3L
+#undef android_app_Activity_DEFAULT_KEYS_SEARCH_GLOBAL
+#define android_app_Activity_DEFAULT_KEYS_SEARCH_GLOBAL 4L
+#undef android_app_Activity_MAX_NUM_PICTURE_IN_PICTURE_ACTIONS
+#define android_app_Activity_MAX_NUM_PICTURE_IN_PICTURE_ACTIONS 3L
+#undef android_app_Activity_PICTURE_IN_PICTURE_MIN_ASPECT_RATIO
+#define android_app_Activity_PICTURE_IN_PICTURE_MIN_ASPECT_RATIO 0.41841003f
+#undef android_app_Activity_PICTURE_IN_PICTURE_MAX_ASPECT_RATIO
+#define android_app_Activity_PICTURE_IN_PICTURE_MAX_ASPECT_RATIO 2.39f
+#undef android_app_Activity_OVERRIDE_TRANSITION_OPEN
+#define android_app_Activity_OVERRIDE_TRANSITION_OPEN 0L
+#undef android_app_Activity_OVERRIDE_TRANSITION_CLOSE
+#define android_app_Activity_OVERRIDE_TRANSITION_CLOSE 1L
 /*
  * Class:     android_app_Activity
  * Method:    isTaskRoot
@@ -49,11 +79,99 @@ JNIEXPORT void JNICALL Java_android_app_Activity_nativeStartActivity
 
 /*
  * Class:     android_app_Activity
+ * Method:    nativeExportWindow
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeExportWindow
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeWaitWindowHandle
+ * Signature: (I)Ljava/lang/String;
+ */
+JNIEXPORT jstring JNICALL Java_android_app_Activity_nativeWaitWindowHandle
+  (JNIEnv *, jclass, jint);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeShowWindowFor
+ * Signature: (Ljava/lang/String;Ljava/lang/String;)V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeShowWindowFor
+  (JNIEnv *, jclass, jstring, jstring);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeActivityCount
+ * Signature: ()I
+ */
+JNIEXPORT jint JNICALL Java_android_app_Activity_nativeActivityCount
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeRecreate
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeRecreate
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativePauseCurrentActivity
+ * Signature: (Landroid/content/Intent;)V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativePauseCurrentActivity
+  (JNIEnv *, jclass, jobject);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeCoverCurrentActivity
+ * Signature: (Landroid/content/Intent;)Landroid/app/Activity;
+ */
+JNIEXPORT jobject JNICALL Java_android_app_Activity_nativeCoverCurrentActivity
+  (JNIEnv *, jclass, jobject);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeResumeCurrentActivity
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeResumeCurrentActivity
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_app_Activity
  * Method:    nativeResumeActivity
  * Signature: (Ljava/lang/Class;Landroid/content/Intent;)Z
  */
 JNIEXPORT jboolean JNICALL Java_android_app_Activity_nativeResumeActivity
   (JNIEnv *, jclass, jclass, jobject);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeClearTaskMark
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeClearTaskMark
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeClearTaskFinish
+ * Signature: (Z)V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeClearTaskFinish
+  (JNIEnv *, jclass, jboolean);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeFinishTask
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeFinishTask
+  (JNIEnv *, jobject);
 
 /*
  * Class:     android_app_Activity
@@ -66,17 +184,57 @@ JNIEXPORT void JNICALL Java_android_app_Activity_nativeOpenURI
 /*
  * Class:     android_app_Activity
  * Method:    nativeFileChooser
- * Signature: (ILjava/lang/String;Ljava/lang/String;I)V
+ * Signature: (I[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZI)V
  */
 JNIEXPORT void JNICALL Java_android_app_Activity_nativeFileChooser
-  (JNIEnv *, jobject, jint, jstring, jstring, jint);
+  (JNIEnv *, jobject, jint, jobjectArray, jstring, jstring, jboolean, jint);
 
 /*
  * Class:     android_app_Activity
- * Method:    isInMultiWindowMode
+ * Method:    nativePickImages
+ * Signature: ([Ljava/lang/String;II)V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativePickImages
+  (JNIEnv *, jobject, jobjectArray, jint, jint);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    native_isInMultiWindowMode
  * Signature: ()Z
  */
-JNIEXPORT jboolean JNICALL Java_android_app_Activity_isInMultiWindowMode
+JNIEXPORT jboolean JNICALL Java_android_app_Activity_native_1isInMultiWindowMode
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeEnterPictureInPicture
+ * Signature: (F)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_app_Activity_nativeEnterPictureInPicture
+  (JNIEnv *, jobject, jfloat);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeUpdatePictureInPicture
+ * Signature: (F)V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeUpdatePictureInPicture
+  (JNIEnv *, jobject, jfloat);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeMoveTaskToBack
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeMoveTaskToBack
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_app_Activity
+ * Method:    nativeBackInvoked
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeBackInvoked
   (JNIEnv *, jobject);
 
 #ifdef __cplusplus

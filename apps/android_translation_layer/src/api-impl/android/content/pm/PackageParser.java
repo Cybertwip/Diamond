@@ -301,6 +301,8 @@ public class PackageParser {
 		}
 		PackageInfo pi = new PackageInfo();
 		pi.packageName = p.packageName;
+		// like PackageInfoCommonUtils.generate(): AndroidPackage.getSplitNames() is an empty array without splits
+		pi.splitNames = p.applicationInfo.splitNames != null ? p.applicationInfo.splitNames : new String[0];
 		pi.versionCode = p.mVersionCode;
 		pi.versionName = p.mVersionName;
 		pi.sharedUserId = p.mSharedUserId;
@@ -445,6 +447,9 @@ public class PackageParser {
 					if (p.requestedPermissionsRequired.get(i)) {
 						pi.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_REQUIRED;
 					}
+					if (p.requestedPermissionsNeverForLocation.contains(perm)) {
+						pi.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION;
+					}
 					if (grantedPermissions != null && grantedPermissions.contains(perm)) {
 						pi.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_GRANTED;
 					}
@@ -459,6 +464,9 @@ public class PackageParser {
 			} else {
 				pi.signatures = new Signature[0];
 			}
+		}
+		if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+			pi.signingInfo = (p.mSignatures != null) ? new SigningInfo(p.mSignatures) : null;
 		}
 		return pi;
 	}
@@ -611,6 +619,15 @@ public class PackageParser {
 		}
 	}
 
+	/** Fallback for APKs that only have a v2/v3 signature, which JarFile can't see. */
+	private boolean collectSigningBlockCertificates(Package pkg) {
+		Signature[] signatures = ApkSigningBlock.readSignatures(mArchiveSourcePath);
+		if (signatures == null)
+			return false;
+		pkg.mSignatures = signatures;
+		return true;
+	}
+
 	public boolean collectCertificates(Package pkg, int flags) {
 		pkg.mSignatures = null;
 
@@ -641,8 +658,10 @@ public class PackageParser {
 				JarEntry jarEntry = jarFile.getJarEntry(ANDROID_MANIFEST_FILENAME);
 				certs = loadCertificates(jarFile, jarEntry, readBuffer);
 				if (certs == null) {
-					Slog.e(TAG, "Package " + pkg.packageName + " has no certificates at entry " + jarEntry.getName() + "; ignoring!");
 					jarFile.close();
+					if (collectSigningBlockCertificates(pkg))
+						return true;
+					Slog.e(TAG, "Package " + pkg.packageName + " has no certificates at entry " + jarEntry.getName() + "; ignoring!");
 					mParseError = PackageManager.INSTALL_PARSE_FAILED_NO_CERTIFICATES;
 					return false;
 				}
@@ -718,6 +737,8 @@ public class PackageParser {
 					pkg.mSignatures[i] = new Signature(
 					    certs[i].getEncoded());
 				}
+			} else if (collectSigningBlockCertificates(pkg)) {
+				return true;
 			} else {
 				Slog.e(TAG, "Package " + pkg.packageName + " has no certificates; ignoring!");
 				mParseError = PackageManager.INSTALL_PARSE_FAILED_NO_CERTIFICATES;
@@ -994,15 +1015,13 @@ public class PackageParser {
 		pkg.installLocation = sa.getInteger(
 		    com.android.internal.R.styleable.AndroidManifest_installLocation,
 		    PARSE_DEFAULT_INSTALL_LOCATION);
+		/* like AOSP PackageParser.parseBaseApk(): android:isolatedSplits */
+		if (sa.getBoolean(com.android.internal.R.styleable.AndroidManifest_isolatedSplits, false))
+			pkg.applicationInfo.privateFlags |= ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING;
 
 		sa.recycle();
 
 		pkg.applicationInfo.installLocation = pkg.installLocation;
-
-		/* Set the global "forward lock" flag */
-		if ((flags & PARSE_FORWARD_LOCK) != 0) {
-			pkg.applicationInfo.flags |= ApplicationInfo.FLAG_FORWARD_LOCK;
-		}
 
 		/* Set the global "on SD card" flag */
 		if ((flags & PARSE_ON_SDCARD) != 0) {
@@ -1428,6 +1447,10 @@ public class PackageParser {
 		*/
 		boolean required = true; // Optional <uses-permission> not supported
 
+		/* AOSP ParsingPackageUtils.parseUsesPermission(): usesPermissionFlags, only neverForLocation is defined */
+		final int usesPermissionFlags = sa.getInt(
+		    com.android.internal.R.styleable.AndroidManifestUsesPermission_usesPermissionFlags, 0);
+
 		int maxSdkVersion = 0;
 		TypedValue val = sa.peekValue(
 		    com.android.internal.R.styleable.AndroidManifestUsesPermission_maxSdkVersion);
@@ -1445,6 +1468,8 @@ public class PackageParser {
 				if (index == -1) {
 					pkg.requestedPermissions.add(name.intern());
 					pkg.requestedPermissionsRequired.add(required ? Boolean.TRUE : Boolean.FALSE);
+					if ((usesPermissionFlags & PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION) != 0)
+						pkg.requestedPermissionsNeverForLocation.add(name.intern());
 				} else {
 					if (pkg.requestedPermissionsRequired.get(index) != required) {
 						outError[0] = "conflicting <uses-permission> entries";
@@ -1704,13 +1729,14 @@ public class PackageParser {
 
 		perm.info.protectionLevel = PermissionInfo.fixProtectionLevel(perm.info.protectionLevel);
 
-		if ((perm.info.protectionLevel & PermissionInfo.PROTECTION_MASK_FLAGS) != 0) {
-			if ((perm.info.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE) != PermissionInfo.PROTECTION_SIGNATURE) {
-				outError[0] = "<permission>  protectionLevel specifies a flag but is "
-				            + "not based on signature type";
-				mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
-				return null;
-			}
+		/* AOSP ParsedPermissionUtils.parsePermission(): flags other than appop (0x40), instant (0x1000) and
+		 * runtimeOnly (0x2000) need a signature based permission; ATL's PermissionInfo has no constants for them */
+		int otherProtectionFlags = (perm.info.protectionLevel & ~PermissionInfo.PROTECTION_MASK_BASE) & ~(0x40 | 0x1000 | 0x2000);
+		if (otherProtectionFlags != 0 && (perm.info.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE) != PermissionInfo.PROTECTION_SIGNATURE) {
+			outError[0] = "<permission> protectionLevel specifies a non-instant, non-appop,"
+			            + " non-runtimeOnly flag but is not based on signature type";
+			mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+			return null;
 		}
 
 		if (!parseAllMetaData(res, parser, attrs, "<permission>", perm,
@@ -1900,6 +1926,8 @@ public class PackageParser {
 		    com.android.internal.R.styleable.AndroidManifestApplication_theme, 0);
 		ai.descriptionRes = sa.getResourceId(
 		    com.android.internal.R.styleable.AndroidManifestApplication_description, 0);
+		ai.localeConfigRes = sa.getResourceId(
+		    com.android.internal.R.styleable.AndroidManifestApplication_localeConfig, 0);
 
 		if ((flags & PARSE_IS_SYSTEM) != 0) {
 			if (sa.getBoolean(
@@ -1942,6 +1970,7 @@ public class PackageParser {
 		boolean hardwareAccelerated = sa.getBoolean(
 		    com.android.internal.R.styleable.AndroidManifestApplication_hardwareAccelerated,
 		    owner.applicationInfo.targetSdkVersion >= Build.VERSION_CODES.ICE_CREAM_SANDWICH);
+		owner.baseHardwareAccelerated = hardwareAccelerated;
 
 		if (sa.getBoolean(
 			com.android.internal.R.styleable.AndroidManifestApplication_hasCode,
@@ -1997,6 +2026,11 @@ public class PackageParser {
 		}
 		ai.taskAffinity = buildTaskAffinityName(ai.packageName, ai.packageName,
 		                                        str, outError);
+		String factory = sa.getNonResourceString(
+		    com.android.internal.R.styleable.AndroidManifestApplication_appComponentFactory);
+		if (factory != null) {
+			ai.appComponentFactory = buildClassName(ai.packageName, factory, outError);
+		}
 
 		if (outError[0] == null) {
 			CharSequence pname;
@@ -2013,6 +2047,11 @@ public class PackageParser {
 			}
 			ai.processName = buildProcessName(ai.packageName, null, pname,
 			                                  flags, mSeparateProcesses, outError);
+			/* AOSP's PackageManagerService.fixProcessName(): without android:process the
+			 * application (and so every component without its own) runs in the process
+			 * named after the package */
+			if (ai.processName == null)
+				ai.processName = ai.packageName;
 
 			ai.enabled = sa.getBoolean(
 			    com.android.internal.R.styleable.AndroidManifestApplication_enabled, true);
@@ -2021,7 +2060,7 @@ public class PackageParser {
 				if (sa.getBoolean(
 					com.android.internal.R.styleable.AndroidManifestApplication_cantSaveState,
 					false)) {
-					ai.flags |= ApplicationInfo.FLAG_CANT_SAVE_STATE;
+					ai.privateFlags |= ApplicationInfo.PRIVATE_FLAG_CANT_SAVE_STATE;
 
 					// A heavy-weight application can not be in a custom process.
 					// We can do direct compare because we intern all strings.
@@ -2108,6 +2147,17 @@ public class PackageParser {
 					return false;
 				}
 
+			} else if (parser.getName().equals("property")) {
+				// AOSP ParsingPackageUtils: <property> of the application, kept by name for
+				// PackageManager.getProperty(name, packageName)
+				PackageManager.Property property = parseProperty(res, parser, attrs, owner.packageName, outError);
+				if (property == null && outError[0] != null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+				if (property != null)
+					owner.mProperties.put(property.getName(), property);
+
 			} else if (tagName.equals("library")) {
 				sa = res.obtainAttributes(attrs,
 				                          com.android.internal.R.styleable.AndroidManifestLibrary);
@@ -2185,6 +2235,196 @@ public class PackageParser {
 		return true;
 	}
 
+	/**
+	 * Parse the manifest of a <em>split APK</em> (AOSP PackageParser.parseSplitApk()): its components join the
+	 * package, with the split's name unless they name one. The split's names are pkg.applicationInfo.splitNames.
+	 * <p>
+	 * Note that split APKs have many more restrictions on what they're capable
+	 * of doing, so many valid features of a base APK have been carefully
+	 * omitted here.
+	 */
+	public Package parseSplitApk(Package pkg, Resources res, XmlResourceParser parser, int flags,
+	                             int splitIndex, String[] outError) throws XmlPullParserException, IOException {
+		AttributeSet attrs = parser;
+
+		// We parsed manifest tag earlier; just skip past it
+		int type;
+		while ((type = parser.next()) != XmlPullParser.START_TAG && type != XmlPullParser.END_DOCUMENT)
+			;
+
+		boolean foundApp = false;
+
+		int outerDepth = parser.getDepth();
+		while ((type = parser.next()) != XmlPullParser.END_DOCUMENT && (type != XmlPullParser.END_TAG || parser.getDepth() > outerDepth)) {
+			if (type == XmlPullParser.END_TAG || type == XmlPullParser.TEXT) {
+				continue;
+			}
+
+			String tagName = parser.getName();
+			if (tagName.equals("application")) {
+				if (foundApp) {
+					Slog.w(TAG, "<manifest> has more than one <application>");
+					XmlUtils.skipCurrentTag(parser);
+					continue;
+				}
+
+				foundApp = true;
+				if (!parseSplitApplication(pkg, res, parser, attrs, flags, splitIndex, outError)) {
+					return null;
+				}
+
+			} else {
+				Slog.w(TAG, "Unknown element under <manifest>: " + parser.getName() + " at " + mArchiveSourcePath + " " + parser.getPositionDescription());
+				XmlUtils.skipCurrentTag(parser);
+				continue;
+			}
+		}
+
+		return pkg;
+	}
+
+	/* AOSP PackageParser.parseSplitApplication(); ATL keeps no split flags (hasCode) and no split class loader
+	 * names, and parses no <uses-static-library> */
+	private boolean parseSplitApplication(Package owner, Resources res, XmlResourceParser parser, AttributeSet attrs,
+	                                      int flags, int splitIndex, String[] outError)
+	    throws XmlPullParserException, IOException {
+		final int innerDepth = parser.getDepth();
+		int type;
+		while ((type = parser.next()) != XmlPullParser.END_DOCUMENT && (type != XmlPullParser.END_TAG || parser.getDepth() > innerDepth)) {
+			if (type == XmlPullParser.END_TAG || type == XmlPullParser.TEXT) {
+				continue;
+			}
+
+			ComponentInfo parsedComponent = null;
+
+			String tagName = parser.getName();
+			if (tagName.equals("activity")) {
+				Activity a = parseActivity(owner, res, parser, attrs, flags, outError, false,
+				                           owner.baseHardwareAccelerated);
+				if (a == null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+
+				owner.activities.add(a);
+				parsedComponent = a.info;
+
+			} else if (tagName.equals("receiver")) {
+				Activity a = parseActivity(owner, res, parser, attrs, flags, outError, true, false);
+				if (a == null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+
+				owner.receivers.add(a);
+				parsedComponent = a.info;
+
+			} else if (tagName.equals("service")) {
+				Service s = parseService(owner, res, parser, attrs, flags, outError);
+				if (s == null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+
+				owner.services.add(s);
+				parsedComponent = s.info;
+
+			} else if (tagName.equals("provider")) {
+				Provider p = parseProvider(owner, res, parser, attrs, flags, outError);
+				if (p == null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+
+				owner.providers.add(p);
+				parsedComponent = p.info;
+
+			} else if (tagName.equals("activity-alias")) {
+				Activity a = parseActivityAlias(owner, res, parser, attrs, flags, outError);
+				if (a == null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+
+				owner.activities.add(a);
+				parsedComponent = a.info;
+
+			} else if (parser.getName().equals("meta-data")) {
+				// note: application meta-data is stored off to the side, so it can
+				// remain null in the primary copy (we like to avoid extra copies because
+				// it can be large)
+				if ((owner.mAppMetaData = parseMetaData(res, parser, attrs, owner.mAppMetaData,
+				                                        outError))
+				    == null) {
+					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+					return false;
+				}
+
+			} else if (tagName.equals("uses-library")) {
+				TypedArray sa = res.obtainAttributes(attrs,
+				                                     com.android.internal.R.styleable.AndroidManifestUsesLibrary);
+
+				// Note: don't allow this value to be a reference to a resource
+				// that may change.
+				String lname = sa.getNonResourceString(
+				    com.android.internal.R.styleable.AndroidManifestUsesLibrary_name);
+				boolean req = sa.getBoolean(
+				    com.android.internal.R.styleable.AndroidManifestUsesLibrary_required,
+				    true);
+
+				sa.recycle();
+
+				if (lname != null) {
+					lname = lname.intern();
+					if (req) {
+						// Upgrade to treat as stronger constraint
+						if (owner.usesLibraries == null) {
+							owner.usesLibraries = new ArrayList<String>();
+						}
+						if (!owner.usesLibraries.contains(lname)) {
+							owner.usesLibraries.add(lname);
+						}
+						if (owner.usesOptionalLibraries != null) {
+							owner.usesOptionalLibraries.remove(lname);
+						}
+					} else {
+						// Ignore if someone already defined as required
+						if (owner.usesLibraries == null || !owner.usesLibraries.contains(lname)) {
+							if (owner.usesOptionalLibraries == null) {
+								owner.usesOptionalLibraries = new ArrayList<String>();
+							}
+							if (!owner.usesOptionalLibraries.contains(lname)) {
+								owner.usesOptionalLibraries.add(lname);
+							}
+						}
+					}
+				}
+
+				XmlUtils.skipCurrentTag(parser);
+
+			} else if (tagName.equals("uses-package")) {
+				// Dependencies for app installers; we don't currently try to
+				// enforce this.
+				XmlUtils.skipCurrentTag(parser);
+
+			} else {
+				Slog.w(TAG, "Unknown element under <application>: " + tagName + " at " + mArchiveSourcePath + " " + parser.getPositionDescription());
+				XmlUtils.skipCurrentTag(parser);
+				continue;
+			}
+
+			if (parsedComponent != null && parsedComponent.splitName == null) {
+				// If the loaded component did not specify a split, inherit the split name
+				// based on the split it is defined in.
+				// This is used to later load the correct split when starting this
+				// component.
+				parsedComponent.splitName = owner.applicationInfo.splitNames[splitIndex];
+			}
+		}
+
+		return true;
+	}
+
 	private boolean parsePackageItemInfo(Package owner, PackageItemInfo outInfo,
 	                                     String[] outError, String tag, TypedArray sa,
 	                                     int nameRes, int labelRes, int iconRes, int logoRes) {
@@ -2237,6 +2477,9 @@ public class PackageParser {
 		    com.android.internal.R.styleable.AndroidManifestIntentFilter_logo, 0);
 		outInfo.priority = sa.getInt(
 		    com.android.internal.R.styleable.AndroidManifestIntentFilter_priority, 0);
+		if (allowAutoVerify)
+			outInfo.setAutoVerify(sa.getBoolean(
+			    com.android.internal.R.styleable.AndroidManifestIntentFilter_autoVerify, false));
 		sa.recycle();
 		int outerDepth = parser.getDepth();
 		int type;
@@ -2265,10 +2508,39 @@ public class PackageParser {
 				XmlUtils.skipCurrentTag(parser);
 				outInfo.addCategory(value);
 			} else if (nodeName.equals("data")) {
-				String scheme = parser.getAttributeValue(
-				    ANDROID_RESOURCES, "scheme");
-				if (!TextUtils.isEmpty(scheme))
-					outInfo.addDataScheme(scheme);
+				/* AOSP ParsedIntentInfoUtils.parseData(): the attributes are read through a TypedArray, as a
+				 * resource reference (android:mimeType="@string/…") is resolved there */
+				TypedArray da = res.obtainAttributes(attrs, com.android.internal.R.styleable.AndroidManifestData);
+				try {
+					String str = da.getNonConfigurationString(com.android.internal.R.styleable.AndroidManifestData_mimeType, 0);
+					if (str != null) {
+						try {
+							outInfo.addDataType(str);
+						} catch (IntentFilter.MalformedMimeTypeException e) {
+							outError[0] = e.toString();
+							return false;
+						}
+					}
+					str = da.getNonConfigurationString(com.android.internal.R.styleable.AndroidManifestData_scheme, 0);
+					if (str != null)
+						outInfo.addDataScheme(str);
+					String host = da.getNonConfigurationString(com.android.internal.R.styleable.AndroidManifestData_host, 0);
+					String port = da.getNonConfigurationString(com.android.internal.R.styleable.AndroidManifestData_port, 0);
+					if (host != null)
+						outInfo.addDataAuthority(host, port);
+					int[] pathAttrs = {com.android.internal.R.styleable.AndroidManifestData_path, com.android.internal.R.styleable.AndroidManifestData_pathPrefix,
+					                   com.android.internal.R.styleable.AndroidManifestData_pathPattern, com.android.internal.R.styleable.AndroidManifestData_pathAdvancedPattern,
+					                   com.android.internal.R.styleable.AndroidManifestData_pathSuffix};
+					int[] pathTypes = {PatternMatcher.PATTERN_LITERAL, PatternMatcher.PATTERN_PREFIX, PatternMatcher.PATTERN_SIMPLE_GLOB,
+					                   PatternMatcher.PATTERN_ADVANCED_GLOB, PatternMatcher.PATTERN_SUFFIX};
+					for (int i = 0; i < pathTypes.length; i++) {
+						str = da.getNonConfigurationString(pathAttrs[i], 0);
+						if (str != null)
+							outInfo.addDataPath(str, pathTypes[i]);
+					}
+				} finally {
+					da.recycle();
+				}
 				XmlUtils.skipCurrentTag(parser);
 			} else if (!RIGID_PARSER) {
 				Slog.w(TAG, "Unknown element under <intent-filter>: "
@@ -2434,6 +2706,10 @@ public class PackageParser {
 			a.info.screenOrientation = sa.getInt(
 			    com.android.internal.R.styleable.AndroidManifestActivity_screenOrientation,
 			    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+			if (sa.getBoolean(com.android.internal.R.styleable.AndroidManifestActivity_supportsPictureInPicture,
+			    false)) {
+				a.info.flags |= ActivityInfo.FLAG_SUPPORTS_PICTURE_IN_PICTURE;
+			}
 			a.info.configChanges = sa.getInt(
 			    com.android.internal.R.styleable.AndroidManifestActivity_configChanges,
 			    0);
@@ -2444,6 +2720,10 @@ public class PackageParser {
 			a.info.launchMode = ActivityInfo.LAUNCH_MULTIPLE;
 			a.info.configChanges = 0;
 		}
+		/* AOSP PackageParser.parseActivity(): both branches read android:directBootAware */
+		a.info.directBootAware = sa.getBoolean(
+		    com.android.internal.R.styleable.AndroidManifestActivity_directBootAware,
+		    false);
 
 		if (receiver) {
 			if (sa.getBoolean(
@@ -2465,7 +2745,7 @@ public class PackageParser {
 
 		sa.recycle();
 
-		if (receiver && (owner.applicationInfo.flags & ApplicationInfo.FLAG_CANT_SAVE_STATE) != 0) {
+		if (receiver && (owner.applicationInfo.privateFlags & ApplicationInfo.PRIVATE_FLAG_CANT_SAVE_STATE) != 0) {
 			// A heavy-weight application can not have receives in its main process
 			// We can do direct compare because we intern all strings.
 			if (a.info.processName == owner.packageName) {
@@ -2605,6 +2885,7 @@ public class PackageParser {
 		info.softInputMode = target.info.softInputMode;
 		info.uiOptions = target.info.uiOptions;
 		info.parentActivityName = target.info.parentActivityName;
+		info.directBootAware = target.info.directBootAware;
 
 		Activity a = new Activity(mParseActivityAliasArgs, info);
 		if (outError[0] != null) {
@@ -2787,9 +3068,13 @@ public class PackageParser {
 			}
 		}
 
+		p.info.directBootAware = sa.getBoolean(
+		    com.android.internal.R.styleable.AndroidManifestProvider_directBootAware,
+		    false);
+
 		sa.recycle();
 
-		if ((owner.applicationInfo.flags & ApplicationInfo.FLAG_CANT_SAVE_STATE) != 0) {
+		if ((owner.applicationInfo.privateFlags & ApplicationInfo.PRIVATE_FLAG_CANT_SAVE_STATE) != 0) {
 			// A heavy-weight application can not have providers in its main process
 			// We can do direct compare because we intern all strings.
 			if (p.info.processName == owner.packageName) {
@@ -3044,9 +3329,13 @@ public class PackageParser {
 			setExported = true;
 		}
 
+		s.info.directBootAware = sa.getBoolean(
+		    com.android.internal.R.styleable.AndroidManifestService_directBootAware,
+		    false);
+
 		sa.recycle();
 
-		if ((owner.applicationInfo.flags & ApplicationInfo.FLAG_CANT_SAVE_STATE) != 0) {
+		if ((owner.applicationInfo.privateFlags & ApplicationInfo.PRIVATE_FLAG_CANT_SAVE_STATE) != 0) {
 			// A heavy-weight application can not have services in its main process
 			// We can do direct compare because we intern all strings.
 			if (s.info.processName == owner.packageName) {
@@ -3194,6 +3483,45 @@ public class PackageParser {
 		return data;
 	}
 
+	/* AOSP ParsingPackageUtils.parseMetaData() for <property>: android:resource gives a resource id, else
+	 * android:value a string, boolean, integer or float, as for <meta-data> */
+	private PackageManager.Property parseProperty(Resources res, XmlPullParser parser, AttributeSet attrs,
+	                                              String packageName, String[] outError)
+	    throws XmlPullParserException, IOException {
+		TypedArray sa = res.obtainAttributes(attrs, com.android.internal.R.styleable.AndroidManifestProperty);
+		try {
+			String name = sa.getNonConfigurationString(com.android.internal.R.styleable.AndroidManifestProperty_name, 0);
+			if (name == null) {
+				outError[0] = "<property> requires an android:name attribute";
+				return null;
+			}
+			name = name.intern();
+			TypedValue v = sa.peekValue(com.android.internal.R.styleable.AndroidManifestProperty_resource);
+			if (v != null && v.resourceId != 0)
+				return new PackageManager.Property(name, v.resourceId, true, packageName, null);
+			v = sa.peekValue(com.android.internal.R.styleable.AndroidManifestProperty_value);
+			if (v == null) {
+				outError[0] = "<property> requires an android:value or android:resource attribute";
+				return null;
+			}
+			if (v.type == TypedValue.TYPE_STRING) {
+				CharSequence cs = v.coerceToString();
+				return new PackageManager.Property(name, cs != null ? cs.toString() : null, packageName, null);
+			} else if (v.type == TypedValue.TYPE_INT_BOOLEAN) {
+				return new PackageManager.Property(name, v.data != 0, packageName, null);
+			} else if (v.type >= TypedValue.TYPE_FIRST_INT && v.type <= TypedValue.TYPE_LAST_INT) {
+				return new PackageManager.Property(name, v.data, false, packageName, null);
+			} else if (v.type == TypedValue.TYPE_FLOAT) {
+				return new PackageManager.Property(name, v.getFloat(), packageName, null);
+			}
+			Slog.w(TAG, "<property> only supports string, integer, float, color, boolean, and resource reference types: " + parser.getName() + " at " + mArchiveSourcePath + " " + parser.getPositionDescription());
+			return null; // skipped as the non-rigid parser does for <meta-data>
+		} finally {
+			sa.recycle();
+			XmlUtils.skipCurrentTag(parser);
+		}
+	}
+
 	private static VerifierInfo parseVerifier(Resources res, XmlPullParser parser,
 	                                          AttributeSet attrs, int flags, String[] outError) throws XmlPullParserException,
 													   IOException {
@@ -3264,6 +3592,9 @@ public class PackageParser {
 
 		public String packageName;
 
+		/* AOSP: the base APK's android:hardwareAccelerated, the default of the activities in split APKs */
+		public boolean baseHardwareAccelerated;
+
 		// For now we only support one application per package.
 		public final ApplicationInfo applicationInfo = new ApplicationInfo();
 
@@ -3277,6 +3608,8 @@ public class PackageParser {
 
 		public final ArrayList<String> requestedPermissions = new ArrayList<String>();
 		public final ArrayList<Boolean> requestedPermissionsRequired = new ArrayList<Boolean>();
+		/* requested with usesPermissionFlags="neverForLocation" */
+		public final java.util.HashSet<String> requestedPermissionsNeverForLocation = new java.util.HashSet<String>();
 
 		public ArrayList<String> protectedBroadcasts;
 
@@ -3293,6 +3626,8 @@ public class PackageParser {
 
 		// We store the application meta-data independently to avoid multiple unwanted references
 		public Bundle mAppMetaData = null;
+		/* the application's <property> elements by name (AOSP ParsingPackage.getProperties()) */
+		public final HashMap<String, PackageManager.Property> mProperties = new HashMap<>();
 
 		// If this is a 3rd party app, this is the path of the zip file.
 		public String mPath;
@@ -3643,9 +3978,9 @@ public class PackageParser {
 			ai.flags &= ~ApplicationInfo.FLAG_INSTALLED;
 		}
 		if (state.blocked) {
-			ai.flags |= ApplicationInfo.FLAG_BLOCKED;
+			ai.privateFlags |= ApplicationInfo.PRIVATE_FLAG_HIDDEN;
 		} else {
-			ai.flags &= ~ApplicationInfo.FLAG_BLOCKED;
+			ai.privateFlags &= ~ApplicationInfo.PRIVATE_FLAG_HIDDEN;
 		}
 		if (state.enabled == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
 			ai.enabled = true;

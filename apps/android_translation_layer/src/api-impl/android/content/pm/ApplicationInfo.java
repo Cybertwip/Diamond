@@ -16,6 +16,7 @@
 
 package android.content.pm;
 
+import android.content.Context;
 import android.annotation.UnsupportedAppUsage;
 import android.content.pm.PackageManager.NameNotFoundException;
 // import android.content.res.Resources;
@@ -29,7 +30,7 @@ import java.util.Comparator;
  * corresponds to information collected from the AndroidManifest.xml's
  * &lt;application&gt; tag.
  */
-public class ApplicationInfo extends PackageItemInfo {
+public class ApplicationInfo extends PackageItemInfo implements android.os.Parcelable {
 
 	/**
 	 * Default task affinity of all activities in this application. See
@@ -70,6 +71,13 @@ public class ApplicationInfo extends PackageItemInfo {
 	 * or, if not set, 0.
 	 */
 	public int theme;
+
+	/* AOSP ApplicationInfo.localeConfigRes: the android:localeConfig resource of the application element, 0 if none */
+	public int localeConfigRes;
+
+	public int getLocaleConfigRes() {
+		return localeConfigRes;
+	}
 
 	/**
 	 * Class implementing the Application's manage space
@@ -312,43 +320,32 @@ public class ApplicationInfo extends PackageItemInfo {
 	 */
 	public static final int FLAG_IS_DATA_ONLY = 1 << 24;
 
-	/**
-	 * Value for {@link #flags}: set to {@code true} if the application
-	 * is permitted to hold privileged permissions.
-	 *
-	 * {@hide}
-	 */
-	public static final int FLAG_PRIVILEGED = 1 << 30;
+	/* AOSP ApplicationInfo (Android 16): flags bits 25..31. ATL's old hidden flags FLAG_PRIVILEGED (1<<30),
+	 * FLAG_FORWARD_LOCK (1<<29), FLAG_CANT_SAVE_STATE (1<<28) and FLAG_BLOCKED (1<<27) took these bits; Android
+	 * moved them to privateFlags (PRIVATE_FLAG_PRIVILEGED, PRIVATE_FLAG_CANT_SAVE_STATE, PRIVATE_FLAG_HIDDEN)
+	 * and dropped forward locking. */
 
-	/**
-	 * Value for {@link #flags}: Set to true if the application has been
-	 * installed using the forward lock option.
-	 *
-	 * NOTE: DO NOT CHANGE THIS VALUE!  It is saved in packages.xml.
-	 *
-	 * {@hide}
-	 */
-	public static final int FLAG_FORWARD_LOCK = 1 << 29;
+	/** Value for {@link #flags}: the application is a game (deprecated: use {@link #category}). */
+	@Deprecated
+	public static final int FLAG_IS_GAME = 1 << 25;
 
-	/**
-	 * Value for {@link #flags}: set to <code>true</code> if the application
-	 * has reported that it is heavy-weight, and thus can not participate in
-	 * the normal application lifecycle.
-	 *
-	 * <p>Comes from the
-	 * {@link android.R.styleable#AndroidManifestApplication_cantSaveState android:cantSaveState}
-	 * attribute of the &lt;application&gt; tag.
-	 *
-	 * {@hide}
-	 */
-	public static final int FLAG_CANT_SAVE_STATE = 1 << 28;
+	/** Value for {@link #flags}: android:fullBackupOnly of the &lt;application&gt; tag. */
+	public static final int FLAG_FULL_BACKUP_ONLY = 1 << 26;
 
-	/**
-	 * Value for {@link #flags}: true if the application is blocked via restrictions and for
-	 * most purposes is considered as not installed.
-	 * {@hide}
-	 */
-	public static final int FLAG_BLOCKED = 1 << 27;
+	/** Value for {@link #flags}: android:usesCleartextTraffic of the &lt;application&gt; tag. */
+	public static final int FLAG_USES_CLEARTEXT_TRAFFIC = 1 << 27;
+
+	/** Value for {@link #flags}: android:extractNativeLibs of the &lt;application&gt; tag. */
+	public static final int FLAG_EXTRACT_NATIVE_LIBS = 1 << 28;
+
+	/** Value for {@link #flags}: android:hardwareAccelerated of the &lt;application&gt; tag. */
+	public static final int FLAG_HARDWARE_ACCELERATED = 1 << 29;
+
+	/** Value for {@link #flags}: the application is suspended. */
+	public static final int FLAG_SUSPENDED = 1 << 30;
+
+	/** Value for {@link #flags}: android:multiArch of the &lt;application&gt; tag. */
+	public static final int FLAG_MULTIARCH = 1 << 31;
 
 	/**
 	 * Flags associated with the application.  Any combination of
@@ -364,6 +361,35 @@ public class ApplicationInfo extends PackageItemInfo {
 	 * {@link #FLAG_INSTALLED}.
 	 */
 	public int flags = 0;
+
+	/**
+	 * Value for {@link #privateFlags}: whether this app is a resource overlay.
+	 * @hide
+	 */
+	public static final int PRIVATE_FLAG_IS_RESOURCE_OVERLAY = 1 << 28;
+
+	/** Value for {@link #privateFlags}: the application is hidden via restrictions. @hide */
+	public static final int PRIVATE_FLAG_HIDDEN = 1 << 0;
+
+	/** Value for {@link #privateFlags}: the application is heavy-weight (android:cantSaveState). @hide */
+	public static final int PRIVATE_FLAG_CANT_SAVE_STATE = 1 << 1;
+
+	/** Value for {@link #privateFlags}: the application may hold privileged permissions. @hide */
+	public static final int PRIVATE_FLAG_PRIVILEGED = 1 << 3;
+
+	/**
+	 * Value for {@link #privateFlags}: When set, the application will only have its splits loaded
+	 * if they are required to load a component. Splits can be loaded on demand using the
+	 * {@link Context#createContextForSplit(String)} API.
+	 * @hide
+	 */
+	public static final int PRIVATE_FLAG_ISOLATED_SPLIT_LOADING = 1 << 15;
+
+	/**
+	 * Private/hidden flags. See {@code PRIVATE_FLAG_...} constants.
+	 * @hide
+	 */
+	public int privateFlags;
 
 	/**
 	 * The required smallest screen width the application can run on.  If 0,
@@ -432,6 +458,9 @@ public class ApplicationInfo extends PackageItemInfo {
 	 * data.
 	 */
 	public String dataDir;
+
+	/* AOSP: the device-protected (direct boot) counterpart of dataDir; ATL has the one storage */
+	public String deviceProtectedDataDir;
 
 	/**
 	 * Full path to the directory where native JNI libraries are stored.
@@ -541,6 +570,23 @@ public class ApplicationInfo extends PackageItemInfo {
 	 * @return true if "supportsRtl" has been set to true in the AndroidManifest
 	 * @hide
 	 */
+	/**
+	 * Returns true if the package has declared in its manifest that it is a
+	 * runtime resource overlay.
+	 */
+	public boolean isResourceOverlay() {
+		return (privateFlags & ApplicationInfo.PRIVATE_FLAG_IS_RESOURCE_OVERLAY) != 0;
+	}
+
+	/**
+	 * Returns true if the app has declared in its manifest that it wants its split APKs to be
+	 * loaded into isolated Contexts, with their own ClassLoaders and Resources objects.
+	 * @hide
+	 */
+	public boolean requestsIsolatedSplitLoading() {
+		return (privateFlags & ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING) != 0;
+	}
+
 	public boolean hasRtlSupport() {
 		return (flags & FLAG_SUPPORTS_RTL) == FLAG_SUPPORTS_RTL;
 	}
@@ -568,6 +614,71 @@ public class ApplicationInfo extends PackageItemInfo {
 		private PackageManager mPM;
 	}
 
+	/* AOSP ApplicationInfo (android-14): fields that the package parser fills; ATL leaves the values the parser
+	 * leaves for a package without them (null, 0, CATEGORY_UNDEFINED) */
+	public java.util.UUID storageUuid;
+	public String[] splitNames;
+	/**
+	 * The split dependencies of the app (AOSP SplitDependencyLoader.createDependenciesFromPackage()): index 0 is the
+	 * base, split i is index i + 1; the first element is the parent, the others are its configuration splits.
+	 * May be null if no splits are installed, or if no dependencies exist between them.
+	 * @hide
+	 */
+	public android.util.SparseArray<int[]> splitDependencies;
+	public String seInfo;
+	public String seInfoUser;
+	public int compileSdkVersion;
+	public String compileSdkVersionCodename;
+	public String zygotePreloadName;
+
+	/**
+	 * The factory of this package, as specified by the &lt;manifest&gt;
+	 * tag's {@link android.R.styleable#AndroidManifestApplication_appComponentFactory}
+	 * attribute.
+	 */
+	public String appComponentFactory;
+
+	/* AOSP ApplicationInfo (Android 16): values of android:gwpAsanMode, android:memtagMode,
+	 * android:nativeHeapZeroInitialized and android:requestRawExternalStorageAccess */
+	public static final int GWP_ASAN_DEFAULT = -1;
+	public static final int GWP_ASAN_NEVER = 0;
+	public static final int GWP_ASAN_ALWAYS = 1;
+	public static final int MEMTAG_DEFAULT = -1;
+	public static final int MEMTAG_OFF = 0;
+	public static final int MEMTAG_ASYNC = 1;
+	public static final int MEMTAG_SYNC = 2;
+	public static final int ZEROINIT_DEFAULT = -1;
+	public static final int ZEROINIT_DISABLED = 0;
+	public static final int ZEROINIT_ENABLED = 1;
+	public static final int RAW_EXTERNAL_STORAGE_ACCESS_DEFAULT = 0;
+	public static final int RAW_EXTERNAL_STORAGE_ACCESS_REQUESTED = 1;
+	public static final int RAW_EXTERNAL_STORAGE_ACCESS_NOT_REQUESTED = 2;
+
+	public static final int CATEGORY_UNDEFINED = -1;
+	public static final int CATEGORY_GAME = 0;
+	public static final int CATEGORY_AUDIO = 1;
+	public static final int CATEGORY_VIDEO = 2;
+	public static final int CATEGORY_IMAGE = 3;
+	public static final int CATEGORY_SOCIAL = 4;
+	public static final int CATEGORY_NEWS = 5;
+	public static final int CATEGORY_MAPS = 6;
+	public static final int CATEGORY_PRODUCTIVITY = 7;
+	public static final int CATEGORY_ACCESSIBILITY = 8;
+	public int category = CATEGORY_UNDEFINED;
+
+	public static final int HIDDEN_API_ENFORCEMENT_DEFAULT = -1;
+	public static final int HIDDEN_API_ENFORCEMENT_DISABLED = 0;
+	public static final int HIDDEN_API_ENFORCEMENT_ENABLED = 2;
+	private int mHiddenApiPolicy = HIDDEN_API_ENFORCEMENT_DEFAULT;
+
+	/* AOSP getHiddenApiEnforcementPolicy(): an app that is neither signed with the platform key nor a system app
+	 * is never allowed to use hidden APIs, so the policy is the one set, else ENABLED */
+	public int getHiddenApiEnforcementPolicy() {
+		if (mHiddenApiPolicy != HIDDEN_API_ENFORCEMENT_DEFAULT)
+			return mHiddenApiPolicy;
+		return HIDDEN_API_ENFORCEMENT_ENABLED;
+	}
+
 	public ApplicationInfo() {
 		if (System.getProperty("os.arch").equals("aarch64")) {
 			primaryCpuAbi = "arm64-v8a";
@@ -583,7 +694,9 @@ public class ApplicationInfo extends PackageItemInfo {
 		processName = orig.processName;
 		className = orig.className;
 		theme = orig.theme;
+		localeConfigRes = orig.localeConfigRes;
 		flags = orig.flags;
+		privateFlags = orig.privateFlags;
 		requiresSmallestWidthDp = orig.requiresSmallestWidthDp;
 		compatibleWidthLimitDp = orig.compatibleWidthLimitDp;
 		largestWidthLimitDp = orig.largestWidthLimitDp;
@@ -594,6 +707,7 @@ public class ApplicationInfo extends PackageItemInfo {
 		seinfo = orig.seinfo;
 		sharedLibraryFiles = orig.sharedLibraryFiles;
 		dataDir = orig.dataDir;
+		deviceProtectedDataDir = orig.deviceProtectedDataDir;
 		primaryCpuAbi = orig.primaryCpuAbi;
 		secondaryCpuAbi = orig.secondaryCpuAbi;
 		uid = orig.uid;
@@ -606,14 +720,24 @@ public class ApplicationInfo extends PackageItemInfo {
 		descriptionRes = orig.descriptionRes;
 		uiOptions = orig.uiOptions;
 		backupAgentName = orig.backupAgentName;
+		storageUuid = orig.storageUuid;
+		splitNames = orig.splitNames;
+		splitDependencies = orig.splitDependencies;
+		splitSourceDirs = orig.splitSourceDirs;
+		splitPublicSourceDirs = orig.splitPublicSourceDirs;
+		seInfo = orig.seInfo;
+		seInfoUser = orig.seInfoUser;
+		deviceProtectedDataDir = orig.deviceProtectedDataDir;
+		compileSdkVersion = orig.compileSdkVersion;
+		compileSdkVersionCodename = orig.compileSdkVersionCodename;
+		zygotePreloadName = orig.zygotePreloadName;
+		appComponentFactory = orig.appComponentFactory;
+		category = orig.category;
+		mHiddenApiPolicy = orig.mHiddenApiPolicy;
 	}
 
 	public String toString() {
 		return "ApplicationInfo{" + Integer.toHexString(System.identityHashCode(this)) + " " + packageName + "}";
-	}
-
-	public int describeContents() {
-		return 0;
 	}
 
 	/**
@@ -651,13 +775,9 @@ public class ApplicationInfo extends PackageItemInfo {
 	 */
 	@Override
 	protected Drawable loadDefaultIcon(PackageManager pm) {
-		/*        if ((flags & FLAG_EXTERNAL_STORAGE) != 0
-				&& isPackageUnavailable(pm)) {
-			    return Resources.getSystem().getDrawable(
-				    com.android.internal.R.drawable.sym_app_on_sd_unavailable_icon);
-			}
-			return pm.getDefaultActivityIcon();*/
-		return null;
+		/* AOSP ApplicationInfo.loadDefaultIcon(): the sd-card branch (FLAG_EXTERNAL_STORAGE) never applies,
+		 * ATL installs no package there */
+		return pm.getDefaultActivityIcon();
 	}
 
 	private boolean isPackageUnavailable(PackageManager pm) {
@@ -677,4 +797,124 @@ public class ApplicationInfo extends PackageItemInfo {
 	}
 
 	public String[] splitPublicSourceDirs = new String[0];
+
+	/* AOSP ApplicationInfo.writeToParcel()/ApplicationInfo(Parcel)/CREATOR (Android 16): the fields ATL has, in AOSP order.
+	 * Not parcelled (no such field or helper in ATL): if (dest.maybeWriteSquashed(this)) { ..., privateFlagsExt, if (storageUuid != null) { dest.write..., scanSourceDir, scanPublicSourceDir, SparseArray, secondaryNativeLibraryDir, nativeLibraryRootDir, nativeLibraryRootRequiresIsa, overlayPaths, sharedLibraryInfos, optionalSharedLibraryInfos, credentialProtectedDataDir, longVersionCode, fullBackupContent, dataExtractionRulesRes, crossProfile, networkSecurityConfigRes, targetSandboxVersion, classLoaderName, splitClassLoaderNames, appComponentFactory (ATL parcels no fields after targetSandboxVersion), iconRes, roundIconRes, hiddenUntilInstalled, gwpAsanMode, memtagMode, nativeHeapZeroInitialized, sForBoolean.parcel(requestRawExternal..., createTimestamp, if (mAppClassNamesByProcess == null) ..., allowCrossUidActivitySwitchFromBelow, mPageSizeAppCompatFlags, unalignedNativeLibraries, sForStringSet.parcel(mKnownActivityEm... */
+	public int describeContents() {
+		return 0;
+	}
+
+	@Override
+	public void writeToParcel(android.os.Parcel dest, int parcelableFlags) {
+		super.writeToParcel(dest, parcelableFlags);
+		dest.writeString8(taskAffinity);
+		dest.writeString8(permission);
+		dest.writeString8(processName);
+		dest.writeString8(className);
+		dest.writeInt(theme);
+		dest.writeInt(flags);
+		dest.writeInt(privateFlags);
+		dest.writeInt(requiresSmallestWidthDp);
+		dest.writeInt(compatibleWidthLimitDp);
+		dest.writeInt(largestWidthLimitDp);
+		dest.writeString8(sourceDir);
+		dest.writeString8(publicSourceDir);
+		dest.writeString8Array(splitNames);
+		dest.writeString8Array(splitSourceDirs);
+		dest.writeString8Array(splitPublicSourceDirs);
+		dest.writeString8(nativeLibraryDir);
+		dest.writeString8(primaryCpuAbi);
+		dest.writeString8(secondaryCpuAbi);
+		dest.writeString8Array(resourceDirs);
+		dest.writeString8(seInfo);
+		dest.writeString8(seInfoUser);
+		dest.writeString8Array(sharedLibraryFiles);
+		dest.writeString8(dataDir);
+		dest.writeString8(deviceProtectedDataDir);
+		dest.writeInt(uid);
+		dest.writeInt(minSdkVersion);
+		dest.writeInt(targetSdkVersion);
+		dest.writeInt(enabled ? 1 : 0);
+		dest.writeInt(enabledSetting);
+		dest.writeInt(installLocation);
+		dest.writeString8(manageSpaceActivityName);
+		dest.writeString8(backupAgentName);
+		dest.writeInt(descriptionRes);
+		dest.writeInt(uiOptions);
+		dest.writeInt(category);
+		dest.writeInt(compileSdkVersion);
+		dest.writeString8(compileSdkVersionCodename);
+		dest.writeInt(mHiddenApiPolicy);
+		dest.writeString8(zygotePreloadName);
+		dest.writeInt(localeConfigRes);
+	}
+
+	private ApplicationInfo(android.os.Parcel source) {
+		super(source);
+		taskAffinity = source.readString8();
+		permission = source.readString8();
+		processName = source.readString8();
+		className = source.readString8();
+		theme = source.readInt();
+		flags = source.readInt();
+		privateFlags = source.readInt();
+		requiresSmallestWidthDp = source.readInt();
+		compatibleWidthLimitDp = source.readInt();
+		largestWidthLimitDp = source.readInt();
+		sourceDir = source.readString8();
+		publicSourceDir = source.readString8();
+		splitNames = source.createString8Array();
+		splitSourceDirs = source.createString8Array();
+		splitPublicSourceDirs = source.createString8Array();
+		nativeLibraryDir = source.readString8();
+		primaryCpuAbi = source.readString8();
+		secondaryCpuAbi = source.readString8();
+		resourceDirs = source.createString8Array();
+		seInfo = source.readString8();
+		seInfoUser = source.readString8();
+		sharedLibraryFiles = source.createString8Array();
+		dataDir = source.readString8();
+		deviceProtectedDataDir = source.readString8();
+		uid = source.readInt();
+		minSdkVersion = source.readInt();
+		targetSdkVersion = source.readInt();
+		enabled = source.readInt() != 0;
+		enabledSetting = source.readInt();
+		installLocation = source.readInt();
+		manageSpaceActivityName = source.readString8();
+		backupAgentName = source.readString8();
+		descriptionRes = source.readInt();
+		uiOptions = source.readInt();
+		category = source.readInt();
+		compileSdkVersion = source.readInt();
+		compileSdkVersionCodename = source.readString8();
+		mHiddenApiPolicy = source.readInt();
+		zygotePreloadName = source.readString8();
+		localeConfigRes = source.readInt();
+	}
+
+	public static final android.os.Parcelable.Creator<ApplicationInfo> CREATOR = new android.os.Parcelable.Creator<ApplicationInfo>() {
+		public ApplicationInfo createFromParcel(android.os.Parcel source) {
+			return new ApplicationInfo(source);
+		}
+
+		public ApplicationInfo[] newArray(int size) {
+			return new ApplicationInfo[size];
+		}
+	};
+	/* AOSP ApplicationInfo.getCategoryTitle(): the localized name of the category, null for an unknown one */
+	public static CharSequence getCategoryTitle(Context context, int category) {
+		switch (category) {
+		case CATEGORY_GAME: return context.getText(com.android.internal.R.string.app_category_game);
+		case CATEGORY_AUDIO: return context.getText(com.android.internal.R.string.app_category_audio);
+		case CATEGORY_VIDEO: return context.getText(com.android.internal.R.string.app_category_video);
+		case CATEGORY_IMAGE: return context.getText(com.android.internal.R.string.app_category_image);
+		case CATEGORY_SOCIAL: return context.getText(com.android.internal.R.string.app_category_social);
+		case CATEGORY_NEWS: return context.getText(com.android.internal.R.string.app_category_news);
+		case CATEGORY_MAPS: return context.getText(com.android.internal.R.string.app_category_maps);
+		case CATEGORY_PRODUCTIVITY: return context.getText(com.android.internal.R.string.app_category_productivity);
+		case CATEGORY_ACCESSIBILITY: return context.getText(com.android.internal.R.string.app_category_accessibility);
+		default: return null;
+		}
+	}
 }

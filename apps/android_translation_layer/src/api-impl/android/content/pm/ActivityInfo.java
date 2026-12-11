@@ -25,7 +25,11 @@ import android.util.Printer;
  * from the AndroidManifest.xml's &lt;activity&gt; and
  * &lt;receiver&gt; tags.
  */
-public class ActivityInfo extends ComponentInfo {
+public class ActivityInfo extends ComponentInfo implements android.os.Parcelable {
+	/** Marks an int as a CONFIG_* bit mask (annotation only, as in AOSP's ActivityInfo). */
+	@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.SOURCE)
+	public @interface Config {}
+
 	/**
 	 * A style resource identifier (in the package's resources) of this
 	 * activity's theme.  From the "theme" attribute or, if not set, 0.
@@ -181,6 +185,12 @@ public class ActivityInfo extends ComponentInfo {
 	 * @see android.app.Activity#setImmersive(boolean)
 	 */
 	public static final int FLAG_IMMERSIVE = 0x0800;
+	/**
+	 * Bit in {@link #flags} indicating that the activity supports picture-in-picture mode.
+	 * See {@link android.R.attr#supportsPictureInPicture}.
+	 * @hide
+	 */
+	public static final int FLAG_SUPPORTS_PICTURE_IN_PICTURE = 0x400000;
 	/**
 	 * @hide Bit in {@link #flags}: If set, this component will only be seen
 	 * by the primary user.  Only works with broadcast receivers.  Set from the
@@ -426,6 +436,13 @@ public class ActivityInfo extends ComponentInfo {
 	 * range. Set from the {@link android.R.attr#configChanges} attribute.
 	 */
 	public static final int CONFIG_COLOR_MODE = 0x4000;
+
+	/* AOSP ActivityInfo color modes (android:colorMode) */
+	public static final int COLOR_MODE_DEFAULT = 0;
+	public static final int COLOR_MODE_WIDE_COLOR_GAMUT = 1;
+	public static final int COLOR_MODE_HDR = 2;
+	/** Bit in {@link #configChanges}: the activity handles changes to the grammatical gender (AOSP ActivityInfo) */
+	public static final int CONFIG_GRAMMATICAL_GENDER = 0x8000;
 	/**
 	 * Bit in {@link #configChanges} that indicates that the activity
 	 * can itself handle changes to the font scaling factor.  Set from the
@@ -434,6 +451,13 @@ public class ActivityInfo extends ComponentInfo {
 	 * constant starts at the high bits.
 	 */
 	public static final int CONFIG_FONT_SCALE = 0x40000000;
+	/**
+	 * Bit indicating changes to window configuration that isn't exposed to apps.
+	 * This is for internal use only and apps don't handle it.
+	 * @hide
+	 * {@link Configuration}.
+	 */
+	public static final int CONFIG_ASSETS_PATHS = 0x80000000;
 
 	/**
 	 * @hide
@@ -480,6 +504,11 @@ public class ActivityInfo extends ComponentInfo {
 	 * the public field will not have a value that breaks them, and let the
 	 * framework call here to get the real value.
 	 */
+	/** @hide */
+	public boolean supportsPictureInPicture() {
+		return (flags & FLAG_SUPPORTS_PICTURE_IN_PICTURE) != 0;
+	}
+
 	public int getRealConfigChanged() {
 		return applicationInfo.targetSdkVersion < android.os.Build.VERSION_CODES.HONEYCOMB_MR2
 		         ? (configChanges | ActivityInfo.CONFIG_SCREEN_SIZE | ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE)
@@ -581,7 +610,50 @@ public class ActivityInfo extends ComponentInfo {
 		return "ActivityInfo{" + Integer.toHexString(System.identityHashCode(this)) + " " + name + "}";
 	}
 
+	/* AOSP ActivityInfo.writeToParcel()/ActivityInfo(Parcel)/CREATOR (Android 16): the fields ATL has, in AOSP order.
+	 * Not parcelled (no such field or helper in ATL): documentLaunchMode, launchToken, privateFlags, persistableMode, maxRecents, lockTaskLaunchMode, if (windowLayout != null) { dest.writ..., resizeMode, requestedVrComponent, rotationAnimation, colorMode, mMaxAspectRatio, mMinAspectRatio, supportsSizeChanges, sForStringSet.parcel(mKnownActivityEm..., requiredDisplayCategory, requireContentUriPermissionFromCaller */
 	public int describeContents() {
 		return 0;
 	}
+
+	@Override
+	public void writeToParcel(android.os.Parcel dest, int parcelableFlags) {
+		super.writeToParcel(dest, parcelableFlags);
+		dest.writeInt(theme);
+		dest.writeInt(launchMode);
+		dest.writeString8(permission);
+		dest.writeString8(taskAffinity);
+		dest.writeString8(targetActivity);
+		dest.writeInt(flags);
+		dest.writeInt(screenOrientation);
+		dest.writeInt(configChanges);
+		dest.writeInt(softInputMode);
+		dest.writeInt(uiOptions);
+		dest.writeString8(parentActivityName);
+	}
+
+	private ActivityInfo(android.os.Parcel source) {
+		super(source);
+		theme = source.readInt();
+		launchMode = source.readInt();
+		permission = source.readString8();
+		taskAffinity = source.readString8();
+		targetActivity = source.readString8();
+		flags = source.readInt();
+		screenOrientation = source.readInt();
+		configChanges = source.readInt();
+		softInputMode = source.readInt();
+		uiOptions = source.readInt();
+		parentActivityName = source.readString8();
+	}
+
+	public static final android.os.Parcelable.Creator<ActivityInfo> CREATOR = new android.os.Parcelable.Creator<ActivityInfo>() {
+		public ActivityInfo createFromParcel(android.os.Parcel source) {
+			return new ActivityInfo(source);
+		}
+
+		public ActivityInfo[] newArray(int size) {
+			return new ActivityInfo[size];
+		}
+	};
 }

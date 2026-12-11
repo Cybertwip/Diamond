@@ -134,8 +134,8 @@ public class StateListDrawable extends DrawableContainer {
 
 			// This allows state list drawable item elements to be themed at
 			// inflation time but does NOT make them work for Zygote preload.
-			final TypedArray a = r.obtainAttributes(attrs,
-			                                        R.styleable.StateListDrawableItem);
+			final TypedArray a = Resources.obtainAttributes(r, theme, attrs,
+			                                                R.styleable.StateListDrawableItem);
 			Drawable dr = a.getDrawable(R.styleable.StateListDrawableItem_drawable);
 			a.recycle();
 
@@ -195,6 +195,29 @@ public class StateListDrawable extends DrawableContainer {
 	}
 
 	/**
+	 * Gets the number of states contained in this drawable.
+	 *
+	 * @return The number of states contained in this drawable.
+	 * @see #getStateSet(int)
+	 * @see #getStateDrawable(int)
+	 */
+	public int getStateCount() {
+		return mStateListState.getChildCount();
+	}
+
+	/**
+	 * Gets the drawable at an index.
+	 *
+	 * @param index The index of the drawable.
+	 * @return The drawable at the index.
+	 * @see #getStateCount()
+	 * @see #getStateSet(int)
+	 */
+	public Drawable getStateDrawable(int index) {
+		return mStateListState.getChild(index);
+	}
+
+	/**
 	 * Gets the state set at an index.
 	 *
 	 * @param index The index of the state set.
@@ -225,6 +248,31 @@ public class StateListDrawable extends DrawableContainer {
 			mMutated = true;
 		}
 		return this;
+	}
+
+	@Override
+	StateListState cloneConstantState() {
+		return new StateListState(mStateListState, this, null);
+	}
+
+	/**
+	 * @hide
+	 */
+	public void clearMutated() {
+		super.clearMutated();
+		mMutated = false;
+	}
+
+	@Override
+	public boolean hasFocusStateSpecified() {
+		int[][] sets = mStateListState.mStateSets;
+		for (int i = 0; sets != null && i < sets.length; i++) {
+			for (int j = 0; sets[i] != null && j < sets[i].length; j++) {
+				if (sets[i][j] == android.R.attr.state_focused)
+					return true;
+			}
+		}
+		return false;
 	}
 
 	static class StateListState extends DrawableContainerState {

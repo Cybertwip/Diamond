@@ -16,6 +16,7 @@
 
 package com.google.android.gles_jni;
 
+import android.graphics.SurfaceTexture;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -67,17 +68,17 @@ public class EGLImpl implements EGL10 {
 			sur = (Surface)native_window;
 		}
 
+		/* AOSP _eglCreateWindowSurfaceTexture(): a new Surface on the SurfaceTexture's producer side */
+		if (sur == null && native_window instanceof SurfaceTexture)
+			sur = new Surface((SurfaceTexture)native_window);
+
 		long eglSurfaceId;
 		if (sur != null) {
 			eglSurfaceId = native_eglCreateWindowSurface(display.native_egl_display, config.native_egl_config, sur, attrib_list);
-		} /*else if (native_window instanceof SurfaceTexture) {
-			eglSurfaceId = native_eglCreateWindowSurfaceTexture(display, config,
-								      native_window, attrib_list);
-		}*/
-		else {
+		} else {
 			throw new java.lang.UnsupportedOperationException(
 			    "eglCreateWindowSurface() can only be called with an instance of "
-			    + "Surface, SurfaceView, SurfaceHolder or [FIXME]SurfaceTexture at the moment.");
+			    + "Surface, SurfaceView, SurfaceHolder or SurfaceTexture at the moment.");
 		}
 
 		if (eglSurfaceId == 0) {
@@ -122,17 +123,47 @@ public class EGLImpl implements EGL10 {
 		return new EGLSurfaceImpl(native_eglCreatePbufferSurface(display.native_egl_display, config.native_egl_config, attrib_list));
 	}
 
+	public EGLContext eglGetCurrentContext() {
+		long native_egl_context = native_eglGetCurrentContext();
+		return native_egl_context == 0 ? EGL10.EGL_NO_CONTEXT : new EGLContext(native_egl_context);
+	}
+
+	public String eglQueryString(EGLDisplay display, int name) {
+		return native_eglQueryString(display.native_egl_display, name);
+	}
+
 	/* STUBS */
 	public boolean eglCopyBuffers(EGLDisplay display, EGLSurface surface, Object native_pixmap) { return false; }
 	public EGLSurface eglCreatePixmapSurface(EGLDisplay display, EGLConfig config, Object native_pixmap, int[] attrib_list) { return null; }
 	public boolean eglGetConfigs(EGLDisplay display, EGLConfig[] configs, int config_size, int[] num_config) { return false; }
-	public EGLContext eglGetCurrentContext() { return null; }
-	public EGLDisplay eglGetCurrentDisplay() { return null; }
-	public EGLSurface eglGetCurrentSurface(int readdraw) { return null; }
+	public EGLDisplay eglGetCurrentDisplay() {
+		long native_egl_display = native_eglGetCurrentDisplay();
+		return native_egl_display == 0 ? EGL10.EGL_NO_DISPLAY : new EGLDisplay(native_egl_display);
+	}
+
+	public boolean eglSwapInterval(EGLDisplay display, int interval) {
+		return native_eglSwapInterval(display.native_egl_display, interval);
+	}
 	public int eglGetError() { return EGL_SUCCESS; } // don't let yourself get fooled, this is also a stub :P
-	public boolean eglQueryContext(EGLDisplay display, EGLContext context, int attribute, int[] value) { return false; }
-	public String eglQueryString(EGLDisplay display, int name) { return "FIXME"; }
-	public boolean eglQuerySurface(EGLDisplay display, EGLSurface surface, int attribute, int[] value) { return false; }
+
+	/* AOSP EGLImpl.eglGetCurrentSurface()/eglQueryContext()/eglQuerySurface() (com_google_android_gles_jni_EGLImpl.cpp):
+	 * straight to the EGL functions */
+	public EGLSurface eglGetCurrentSurface(int readdraw) {
+		long native_egl_surface = native_eglGetCurrentSurface(readdraw);
+		return native_egl_surface == 0 ? EGL10.EGL_NO_SURFACE : new EGLSurfaceImpl(native_egl_surface);
+	}
+
+	public boolean eglQueryContext(EGLDisplay display, EGLContext context, int attribute, int[] value) {
+		if (display == null || context == null || value == null || value.length < 1)
+			throw new IllegalArgumentException();
+		return native_eglQueryContext(display.native_egl_display, context.native_egl_context, attribute, value);
+	}
+
+	public boolean eglQuerySurface(EGLDisplay display, EGLSurface surface, int attribute, int[] value) {
+		if (display == null || surface == null || value == null || value.length < 1)
+			throw new IllegalArgumentException();
+		return native_eglQuerySurface(display.native_egl_display, ((EGLSurfaceImpl)surface).mEGLSurface, attribute, value);
+	}
 	/**
 	 * @hide *
 	 */
@@ -141,8 +172,19 @@ public class EGLImpl implements EGL10 {
 	public boolean eglWaitGL() { return false; }
 	public boolean eglWaitNative(int engine, Object bindTarget) { return false; }
 
+	/** @hide EGL14 only: EGL 1.2 */
+	public static native boolean native_eglBindAPI(int api);
+	/** @hide EGL14 only */
+	public static native int native_eglGetError();
 	private native long native_eglCreateWindowSurface(long native_egl_display, long native_egl_config, Surface surface, int[] attrib_list);
 	private native long native_eglGetDisplay(Object native_display);
+	private native long native_eglGetCurrentContext();
+	private native long native_eglGetCurrentDisplay();
+	private native boolean native_eglSwapInterval(long display, int interval);
+	private native long native_eglGetCurrentSurface(int readdraw);
+	private native boolean native_eglQueryContext(long native_egl_display, long native_egl_context, int attribute, int[] value);
+	private native boolean native_eglQuerySurface(long native_egl_display, long native_egl_surface, int attribute, int[] value);
+	private native String native_eglQueryString(long native_egl_display, int name);
 	private native boolean native_eglInitialize(long native_egl_display, int[] major_minor);
 	private native boolean native_eglGetConfigAttrib(long native_egl_display, long native_edl_config, int attribute, int[] value);
 	private native boolean native_eglMakeCurrent(long native_egl_display, long native_draw_surface, long native_read_surface, long native_context);

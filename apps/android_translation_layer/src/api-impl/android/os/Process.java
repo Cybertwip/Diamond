@@ -429,11 +429,30 @@ public class Process {
 	}
 
 	/**
+	 * Returns whether the given uid belongs to an application.
+	 * @param uid A kernel uid.
+	 * @return Whether the uid corresponds to an application sandbox running in
+	 *     a specific user.
+	 */
+	public static boolean isApplicationUid(int uid) {
+		return UserHandle.isApp(uid);
+	}
+
+	/**
+	 * Return the name of this process. This name may be modified by the app via
+	 * setArgV0(), so it may not reflect the original process name.
+	 */
+	public static String myProcessName() {
+		/* AOSP: the process name ActivityThread set; ATL runs the app in its default process */
+		return android.app.Application.getProcessName();
+	}
+
+	/**
 	 * Returns whether the current process is in an isolated sandbox.
 	 * @hide
 	 */
 	public static final boolean isIsolated() {
-		return false;
+		return android.atl.ATLProcess.isIsolated();
 	}
 
 	/**
@@ -442,6 +461,9 @@ public class Process {
 	 * directly to a uid.
 	 */
 	public static final native int getUidForName(String name);
+
+	/** @hide ATL: the exit status by which the app asks to be started again (EX_TEMPFAIL of sysexits.h) */
+	public static final int EXIT_RESTART = 75;
 
 	/**
 	 * Returns the GID assigned to a particular user name, or -1 if there is
@@ -679,10 +701,21 @@ public class Process {
 	 */
 	public static final void killProcess(int pid) {
 		if (pid == Process.myPid()) {
+			/* on AOSP a component of another process (android:process) kills the app's main process this
+			 * way and then starts the app anew (ProcessPhoenix); its own process lives on. ATL runs all
+			 * components in one process: end with EXIT_RESTART, on which a launcher starts the app again */
+			if (android.app.Activity.isCreatingInOtherProcess()) {
+				System.out.println("the app restarts its process (exit " + EXIT_RESTART + ")");
+				System.exit(EXIT_RESTART);
+			}
 			System.out.println("the app called killProcess on itself");
 			System.exit(0);
 		}
 
+		/* a restart activity in another process of the app (android:process: Gmail, OsmAnd) kills the main process
+		 * and starts the app anew: ATL ends the main process with EXIT_RESTART, as above */
+		if (android.atl.ATLProcess.isSecondary() && android.atl.ATLProcess.restartMainProcess(pid))
+			return;
 		sendSignal(pid, SIGNAL_KILL);
 	}
 
@@ -836,6 +869,63 @@ public class Process {
 	public static long getStartUptimeMillis() {
 		return 1000;
 	};
+
+	/* AOSP getStartRequestedUptimeMillis(): the time the zygote was asked to fork; ATL has no zygote, so the
+	 * request is the start */
+	public static long getStartRequestedUptimeMillis() {
+		return getStartUptimeMillis();
+	}
+
+	public static final int FIRST_SDK_SANDBOX_UID = 20000;
+	public static final int LAST_SDK_SANDBOX_UID = 29999;
+	public static final int FIRST_APP_ZYGOTE_ISOLATED_UID = 90000;
+	public static final int LAST_APP_ZYGOTE_ISOLATED_UID = 98999;
+
+	/* AOSP isIsolatedUid(): isolated and app zygote isolated uid ranges of the app id */
+	public static final boolean isIsolatedUid(int uid) {
+		uid = UserHandle.getAppId(uid);
+		return (uid >= FIRST_ISOLATED_UID && uid <= LAST_ISOLATED_UID)
+				|| (uid >= FIRST_APP_ZYGOTE_ISOLATED_UID && uid <= LAST_APP_ZYGOTE_ISOLATED_UID);
+	}
+
+	/* AOSP isSdkSandboxUid() */
+	public static final boolean isSdkSandboxUid(int uid) {
+		uid = UserHandle.getAppId(uid);
+		return (uid >= FIRST_SDK_SANDBOX_UID && uid <= LAST_SDK_SANDBOX_UID);
+	}
+
+	/* AOSP getAppUidForSdkSandboxUid() */
+	public static final int getAppUidForSdkSandboxUid(int uid) {
+		if (!isSdkSandboxUid(uid)) {
+			throw new IllegalArgumentException("Input UID is not an SDK sandbox UID");
+		}
+		return uid - (FIRST_SDK_SANDBOX_UID - FIRST_APPLICATION_UID);
+	}
+
+	/* AOSP getSdkSandboxUidForAppUid() */
+	public static final int getSdkSandboxUidForAppUid(int uid) {
+		if (!isApplicationUid(uid)) {
+			throw new IllegalArgumentException("Input UID is not an app UID");
+		}
+		return uid + (FIRST_SDK_SANDBOX_UID - FIRST_APPLICATION_UID);
+	}
+
+	/* AOSP getExclusiveCores(): the cores the scheduler reserved for the foreground app; a desktop reserves none,
+	 * which is the answer "length zero if no CPU cores are exclusively reserved" */
+	public static final int[] getExclusiveCores() {
+		return new int[0];
+	}
+
+	/* AOSP getStartRequestedElapsedRealtime(): before the zygote fork; ATL has no zygote, the request is the start */
+	public static long getStartRequestedElapsedRealtime() {
+		return getStartElapsedRealtime();
+	}
+
+	/* AOSP isSdkSandbox() = isSdkSandboxUid(myUid()); sandbox uids are 20000..29999, an app's is not */
+	public static final boolean isSdkSandbox() {
+		int uid = myUid();
+		return uid >= 20000 && uid <= 29999;
+	}
 
 	public static long getStartElapsedRealtime() {
 		return 1000;

@@ -27,17 +27,67 @@ static guint signals[LAST_SIGNAL] = {
 
 static void surface_view_widget_size_allocate(GtkWidget *widget, int width, int height, int baseline)
 {
+	g_atomic_int_set(&SURFACE_VIEW_WIDGET(widget)->width, width);
+	g_atomic_int_set(&SURFACE_VIEW_WIDGET(widget)->height, height);
 	g_signal_emit(widget, signals[RESIZE], 0, width, height);
 	for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
 		gtk_widget_size_allocate(child, &(GtkAllocation){.x = 0, .y = 0, .width = width, .height = height}, baseline);
 	}
 }
 
+/* a layer of an ASurfaceControl tree (AOSP: the layer SurfaceFlinger composes): the part src of the buffer, flipped and
+ * rotated by the transform, fills dst, cut to clip, with alpha; the frame's window coordinates scaled to the widget */
+static void snapshot_layer(GdkSnapshot *snapshot, const struct surface_view_layer *layer, float scale_x, float scale_y)
+{
+	const struct atl_surface_layer *g = &layer->geometry;
+	if (g->src[2] <= 0 || g->src[3] <= 0 || g->dst[2] <= 0 || g->dst[3] <= 0)
+		return;
+	gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT(g->clip[0] * scale_x, g->clip[1] * scale_y, g->clip[2] * scale_x, g->clip[3] * scale_y));
+	if (g->alpha < 1)
+		gtk_snapshot_push_opacity(snapshot, g->alpha);
+	gtk_snapshot_save(snapshot);
+	/* dst as the unit square */
+	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(g->dst[0] * scale_x, g->dst[1] * scale_y));
+	gtk_snapshot_scale(snapshot, g->dst[2] * scale_x, g->dst[3] * scale_y);
+	/* the buffer's transform in it: points go through the flips first, then the rotation (ANativeWindowTransform) */
+	if (g->transform & ATL_SURFACE_TRANSFORM_ROT_90) {
+		gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(1, 0));
+		gtk_snapshot_rotate(snapshot, 90);
+	}
+	if (g->transform & ATL_SURFACE_TRANSFORM_FLIP_H) {
+		gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(1, 0));
+		gtk_snapshot_scale(snapshot, -1, 1);
+	}
+	if (g->transform & ATL_SURFACE_TRANSFORM_FLIP_V) {
+		gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, 1));
+		gtk_snapshot_scale(snapshot, 1, -1);
+	}
+	/* the unit square as src of the buffer */
+	gtk_snapshot_scale(snapshot, 1 / g->src[2], 1 / g->src[3]);
+	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(-g->src[0], -g->src[1]));
+	gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT(g->src[0], g->src[1], g->src[2], g->src[3]));
+	gtk_snapshot_append_texture(snapshot, layer->texture, &GRAPHENE_RECT_INIT(0, 0, gdk_texture_get_width(layer->texture), gdk_texture_get_height(layer->texture)));
+	gtk_snapshot_pop(snapshot);
+	gtk_snapshot_restore(snapshot);
+	if (g->alpha < 1)
+		gtk_snapshot_pop(snapshot);
+	gtk_snapshot_pop(snapshot);
+}
+
 static void surface_view_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapshot)
 {
 	SurfaceViewWidget *surface_view_widget = SURFACE_VIEW_WIDGET(widget);
+	if (surface_view_widget->layers && surface_view_widget->frame_width > 0 && surface_view_widget->frame_height > 0) {
+		float scale_x = (float)gtk_widget_get_width(widget) / surface_view_widget->frame_width;
+		float scale_y = (float)gtk_widget_get_height(widget) / surface_view_widget->frame_height;
+		gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT(0, 0, gtk_widget_get_width(widget), gtk_widget_get_height(widget)));
+		for (guint i = 0; i < surface_view_widget->layers->len; i++)
+			snapshot_layer(snapshot, &g_array_index(surface_view_widget->layers, struct surface_view_layer, i), scale_x, scale_y);
+		gtk_snapshot_pop(snapshot);
+	}
 #if (GTK_MAJOR_VERSION >= 4 && GTK_MINOR_VERSION >= 22)
-	if (getenv("ATL_DIRECT_EGL")) {
+	/* with direct EGL, only punch a hole when nothing (e.g. MediaCodec) gave us a texture to draw */
+	if (getenv("ATL_DIRECT_EGL") && !surface_view_widget->texture && !surface_view_widget->layers) {
 		graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, gtk_widget_get_width(widget), gtk_widget_get_height(widget));
 		/* the exact color doesn't really matter with GSK_PORTER_DUFF_CLEAR */
 		GskRenderNode *hole = gsk_color_node_new(&(GdkRGBA){0, 0, 0, 0}, &bounds);
@@ -54,7 +104,17 @@ static void surface_view_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapsho
 			gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, gtk_widget_get_height(widget)));
 			gtk_snapshot_scale(snapshot, 1, -1);
 		}
-		gtk_snapshot_append_texture(snapshot, surface_view_widget->texture, &bounds);
+		if (surface_view_widget->crop) {
+			/* the texture's aspect ratio kept, centered, cut at the widget's bounds */
+			int width = gdk_texture_get_width(surface_view_widget->texture);
+			int height = gdk_texture_get_height(surface_view_widget->texture);
+			float scale = MAX(bounds.size.width / width, bounds.size.height / height);
+			gtk_snapshot_push_clip(snapshot, &bounds);
+			gtk_snapshot_append_texture(snapshot, surface_view_widget->texture, &GRAPHENE_RECT_INIT((bounds.size.width - width * scale) / 2, (bounds.size.height - height * scale) / 2, width * scale, height * scale));
+			gtk_snapshot_pop(snapshot);
+		} else {
+			gtk_snapshot_append_texture(snapshot, surface_view_widget->texture, &bounds);
+		}
 		if (surface_view_widget->needs_flip)
 			gtk_snapshot_restore(snapshot);
 	}
@@ -71,6 +131,7 @@ static void surface_view_widget_dispose(GObject *object)
 		g_object_unref(surface_view_widget->texture);
 		surface_view_widget->texture = NULL;
 	}
+	g_clear_pointer(&surface_view_widget->layers, g_array_unref);
 	G_OBJECT_CLASS(surface_view_widget_parent_class)->dispose(object);
 }
 
@@ -96,9 +157,23 @@ static void surface_view_widget_class_init(SurfaceViewWidgetClass *class)
 	                           g_cclosure_user_marshal_VOID__INT_INTv);
 }
 
+SurfaceViewWidget *surface_view_widget_of(GtkWidget *view_widget)
+{
+	return g_object_get_data(G_OBJECT(view_widget), "atl-surface-view-widget");
+}
+
 GtkWidget *surface_view_widget_new(void)
 {
 	return g_object_new(surface_view_widget_get_type(), NULL);
+}
+
+void surface_view_widget_set_layers(SurfaceViewWidget *surface_view_widget, GArray *layers, int frame_width, int frame_height)
+{
+	g_clear_pointer(&surface_view_widget->layers, g_array_unref);
+	surface_view_widget->layers = layers;
+	surface_view_widget->frame_width = frame_width;
+	surface_view_widget->frame_height = frame_height;
+	gtk_widget_queue_draw(GTK_WIDGET(surface_view_widget));
 }
 
 void surface_view_widget_set_texture(SurfaceViewWidget *surface_view_widget, GdkTexture *texture, gboolean needs_flip)
@@ -108,74 +183,106 @@ void surface_view_widget_set_texture(SurfaceViewWidget *surface_view_widget, Gdk
 	surface_view_widget->texture = texture;
 	surface_view_widget->needs_flip = needs_flip;
 	gtk_widget_queue_draw(GTK_WIDGET(surface_view_widget));
+	/* A parent drawn from Java (Compose's AndroidViewHolder) keeps what it recorded of this widget until
+	 * the view tree tells it otherwise; on Android the surface is composited on its own instead */
+	GtkWidget *wrapper = gtk_widget_get_parent(gtk_widget_get_parent(GTK_WIDGET(surface_view_widget))); // dummy -> graphics offload -> wrapper
+	if (WRAPPER_IS_WIDGET(wrapper)) {
+		JNIEnv *env = get_jni_env();
+		jobject view = (*env)->NewLocalRef(env, WRAPPER_WIDGET(wrapper)->jobj);
+		if (view) {
+			J__View__propagateInvalidation(env, view);
+			(*env)->DeleteLocalRef(env, view);
+		}
+	}
 }
 
 // ---
 
+/* The callbacks reach the SurfaceView through the weak reference of its wrapper: a global reference
+ * here would keep the view, and with it its activity, alive forever (the widget only goes away
+ * when the view is garbage collected). The idle sources hold a reference on the widget. */
 struct jni_callback_data {
-	JavaVM *jvm;
-	jobject this;
-	gint resize_width;
-	gint resize_height;
+	gboolean created;
+	gint width;
+	gint height;
 };
 
-static gboolean on_resize_delayed(struct jni_callback_data *d)
+static jobject surface_view_get_view(JNIEnv *env, GtkWidget *dummy)
 {
-	JNIEnv *env;
-	(*d->jvm)->GetEnv(d->jvm, (void **)&env, JNI_VERSION_1_6);
+	GtkWidget *wrapper = gtk_widget_get_parent(gtk_widget_get_parent(dummy)); // dummy -> graphics offload -> wrapper
+	return WRAPPER_IS_WIDGET(wrapper) ? (*env)->NewLocalRef(env, WRAPPER_WIDGET(wrapper)->jobj) : NULL;
+}
 
-	// TODO: are there cases where returning RGBA_8888 is a bad idea?
-	// NOTE: we want to call the private method of android.view.SurfaceView, not the related method with this name in the API
-	J__SurfaceView__surfaceChanged(env, d->this, 1 /*RGBA_8888*/, d->resize_width, d->resize_height);
+/* AOSP SurfaceView.updateSurface(): there is no surface before the view has a frame; it is created
+ * once the view is laid out, and surfaceCreated() is followed right away by surfaceChanged() with
+ * the size; surfaceChanged() comes again only when the size changes. Creating the surface before
+ * the widget has a size would make ANativeWindow_fromSurface() run the main loop until it has one,
+ * i.e. run the app's other callbacks from within surfaceCreated(). */
+static gboolean update_surface(GtkWidget *dummy)
+{
+	struct jni_callback_data *d = g_object_get_data(G_OBJECT(dummy), "atl-callback-data");
+	int width = gtk_widget_get_width(dummy);
+	int height = gtk_widget_get_height(dummy);
+	if (!gtk_widget_get_realized(dummy) || width == 0)
+		return G_SOURCE_REMOVE;
+
+	JNIEnv *env = get_jni_env();
+	jobject view = surface_view_get_view(env, dummy);
+	if (view) {
+		if (!d->created) {
+			d->created = TRUE;
+			J__SurfaceView__surfaceCreated(env, view);
+		}
+		if (d->width != width || d->height != height) {
+			d->width = width;
+			d->height = height;
+			J__SurfaceView__surfaceChanged(env, view, 1 /*RGBA_8888*/, width, height);
+		}
+		(*env)->DeleteLocalRef(env, view);
+	}
 
 	return G_SOURCE_REMOVE;
 }
 
 static void on_resize(GtkWidget *self, gint width, gint height, struct jni_callback_data *d)
 {
-	d->resize_width = width;
-	d->resize_height = height;
-
-	g_idle_add_full(G_PRIORITY_HIGH_IDLE + 20, G_SOURCE_FUNC(on_resize_delayed), d, NULL);
-}
-
-static gboolean on_realize_delayed(struct jni_callback_data *d)
-{
-	JNIEnv *env;
-	(*d->jvm)->GetEnv(d->jvm, (void **)&env, JNI_VERSION_1_6);
-
-	// NOTE: we want to call the private method of android.view.SurfaceView, not the related method with this name in the API
-	J__SurfaceView__surfaceCreated(env, d->this);
-
-	return G_SOURCE_REMOVE;
+	g_idle_add_full(G_PRIORITY_HIGH_IDLE + 20, G_SOURCE_FUNC(update_surface), g_object_ref(self), g_object_unref);
 }
 
 static void on_realize(GtkWidget *self, struct jni_callback_data *d)
 {
-	g_idle_add_full(G_PRIORITY_HIGH_IDLE + 20, G_SOURCE_FUNC(on_realize_delayed), d, NULL);
+	g_atomic_int_set(&SURFACE_VIEW_WIDGET(self)->realized, TRUE);
+	g_idle_add_full(G_PRIORITY_HIGH_IDLE + 20, G_SOURCE_FUNC(update_surface), g_object_ref(self), g_object_unref);
+}
+
+/* a new realize creates the surface again, as before */
+static void on_unrealize(GtkWidget *self, struct jni_callback_data *d)
+{
+	g_atomic_int_set(&SURFACE_VIEW_WIDGET(self)->realized, FALSE);
+	g_atomic_int_set(&SURFACE_VIEW_WIDGET(self)->width, 0);
+	g_atomic_int_set(&SURFACE_VIEW_WIDGET(self)->height, 0);
+	d->created = FALSE;
+	d->width = d->height = 0;
 }
 
 JNIEXPORT jlong JNICALL Java_android_view_SurfaceView_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
 {
-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
+	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
 	GtkWidget *dummy = surface_view_widget_new();
 	gtk_widget_set_name(dummy, "dummy widget for SurfaceView");
 	GtkWidget *graphics_offload = gtk_graphics_offload_new(dummy);
+	g_object_set_data(G_OBJECT(graphics_offload), "atl-surface-view-widget", dummy);
 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), graphics_offload);
 	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
-	// TODO: is this correct for all usecases? how do we know when it's not?
 	gtk_widget_set_hexpand(wrapper, true);
 	gtk_widget_set_vexpand(wrapper, true);
 
-	JavaVM *jvm;
-	(*env)->GetJavaVM(env, &jvm);
-
-	struct jni_callback_data *callback_data = malloc(sizeof(struct jni_callback_data));
-	callback_data->jvm = jvm;
-	callback_data->this = _REF(this);
+	struct jni_callback_data *callback_data = g_new0(struct jni_callback_data, 1);
+	g_object_set_data_full(G_OBJECT(dummy), "atl-callback-data", callback_data, g_free);
 
 	g_signal_connect(dummy, "resize", G_CALLBACK(on_resize), callback_data);
 	g_signal_connect(dummy, "realize", G_CALLBACK(on_realize), callback_data);
+	g_signal_connect(dummy, "unrealize", G_CALLBACK(on_unrealize), callback_data);
 
 	return _INTPTR(graphics_offload);
 }

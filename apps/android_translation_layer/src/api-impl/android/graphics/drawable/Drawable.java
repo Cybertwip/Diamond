@@ -14,18 +14,21 @@ import android.graphics.BlendModeColorFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Insets;
+import android.graphics.Outline;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.graphics.Xfermode;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
 import android.util.LayoutDirection;
 import android.util.TypedValue;
+import android.util.Xml;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
@@ -63,46 +66,44 @@ public class Drawable {
 		this.paintable = paintable;
 	}
 
+	/* AOSP Drawable.setChangingConfigurations / getChangingConfigurations */
+	private int mChangingConfigurations = 0;
+
+	/* AOSP Drawable.mLayoutDirection (View.LAYOUT_DIRECTION_LTR until set) */
+	private int mLayoutDirection;
+
 	public int getChangingConfigurations() {
-		return 0;
+		return mChangingConfigurations;
 	}
 
-	public void setChangingConfigurations(int bitmap) {}
+	public void setChangingConfigurations(int configs) {
+		mChangingConfigurations = configs;
+	}
 
+	/* like AOSP: a drawable that cannot make copies of itself has no constant state */
 	public ConstantState getConstantState() {
-		return new ConstantState() {
-			@Override
-			public Drawable newDrawable(Resources res) {
-				return Drawable.this;
-			}
-
-			@Override
-			public Drawable newDrawable() {
-				return Drawable.this;
-			}
-
-			@Override
-			public int getChangingConfigurations() {
-				return Drawable.this.getChangingConfigurations();
-			}
-		};
+		return null;
 	}
 
 	public static abstract class ConstantState {
 
-		public abstract Drawable newDrawable(Resources res);
-
 		public abstract Drawable newDrawable();
+
+		/* as in AOSP not abstract: a ConstantState of an app (or of a library built against an old SDK) may
+		 * implement only newDrawable() */
+		public Drawable newDrawable(Resources res) {
+			return newDrawable();
+		}
 
 		public Drawable newDrawable(Resources res, Theme theme) {
 			return newDrawable(res);
 		}
 
+		public abstract int getChangingConfigurations();
+
 		public boolean canApplyTheme() {
 			return false;
 		}
-
-		public abstract int getChangingConfigurations();
 	}
 
 	@Export
@@ -173,12 +174,57 @@ public class Drawable {
 		}
 	}
 
-	public boolean isVisible() {
-		return true;
+	private boolean mVisible = true;
+
+	public final boolean isVisible() {
+		return mVisible;
 	}
 
+	/**
+	 * Set whether this Drawable is visible.  This generally does not impact
+	 * the Drawable's behavior, but is a hint that can be used by some
+	 * Drawables, for example, to decide whether run animations.
+	 *
+	 * @param visible Set to true if visible, false if not.
+	 * @param restart You can supply true here to force the drawable to behave
+	 *                as if it has just become visible, even if it had last
+	 *                been set visible.  Used for example to force animations
+	 *                to restart.
+	 *
+	 * @return boolean Returns true if the new visibility is different than
+	 *         its previous state.
+	 */
 	public boolean setVisible(boolean visible, boolean restart) {
-		return false;
+		boolean changed = mVisible != visible;
+		if (changed) {
+			mVisible = visible;
+			invalidateSelf();
+		}
+		return changed;
+	}
+
+	/**
+	 * Clears the mutated state, allowing this drawable to be cached and
+	 * mutated again.
+	 * <p>
+	 * This is hidden because only framework drawables can be cached, so
+	 * custom drawables don't need to support constant state, mutate(), or
+	 * clearMutated().
+	 *
+	 * @hide
+	 */
+	public void clearMutated() {
+		// Default implementation is no-op.
+	}
+
+	/**
+	 * Inflate a Drawable from an XML resource.
+	 *
+	 * @hide
+	 */
+	void inflateWithAttributes(Resources r, XmlPullParser parser, TypedArray attrs, int visibleAttr)
+	    throws XmlPullParserException, IOException {
+		mVisible = attrs.getBoolean(visibleAttr, mVisible);
 	}
 
 	protected static TypedArray obtainAttributes(Resources r, Theme theme, AttributeSet set, int[] attrs) {
@@ -188,10 +234,28 @@ public class Drawable {
 			return r.obtainAttributes(set, attrs);
 	}
 
-	public void clearColorFilter() {}
+	public void clearColorFilter() {
+		setColorFilter(null);
+	}
 
-	public final int getLevel() { return 0; }
-	public final boolean setLevel(int level) { return false; }
+	private int level = 0;
+
+	public final int getLevel() {
+		return level;
+	}
+
+	/**
+	 * Sets the level (0..10000) and calls onLevelChange() if it changed, like AOSP.
+	 *
+	 * @return the result of onLevelChange(), i.e. whether the drawable needs to be redrawn
+	 */
+	public final boolean setLevel(int level) {
+		if (this.level != level) {
+			this.level = level;
+			return onLevelChange(level);
+		}
+		return false;
+	}
 
 	public void setColorFilter(int color, PorterDuff.Mode mode) {
 		setColorFilter(new PorterDuffColorFilter(color, mode));
@@ -202,13 +266,6 @@ public class Drawable {
 
 	public Drawable mutate() {
 		return this;
-	}
-
-	public void applyTheme(Theme t) {
-	}
-
-	public boolean canApplyTheme() {
-		return false;
 	}
 
 	@Export
@@ -223,8 +280,37 @@ public class Drawable {
 		setTintList(ColorStateList.valueOf(tint));
 	}
 
+	/**
+	 * Parses a {@link android.graphics.PorterDuff.Mode} from a tintMode
+	 * attribute's enum value.
+	 *
+	 * @hide
+	 */
+	public static PorterDuff.Mode parseTintMode(int value, PorterDuff.Mode defaultMode) {
+		switch (value) {
+			case 3: return PorterDuff.Mode.SRC_OVER;
+			case 5: return PorterDuff.Mode.SRC_IN;
+			case 9: return PorterDuff.Mode.SRC_ATOP;
+			case 14: return PorterDuff.Mode.MULTIPLY;
+			case 15: return PorterDuff.Mode.SCREEN;
+			case 16: return PorterDuff.Mode.ADD;
+			default: return defaultMode;
+		}
+	}
+
+	/* Copyright (C) 2006 The Android Open Source Project */
 	public static BlendMode parseBlendMode(int value, BlendMode defaultMode) {
-		return defaultMode;
+		switch (value) {
+			case 3: return BlendMode.SRC_OVER;
+			case 5: return BlendMode.SRC_IN;
+			case 9: return BlendMode.SRC_ATOP;
+			// b/73224934 PorterDuff Multiply maps to Skia Modulate so actually
+			// return BlendMode.MODULATE here
+			case 14: return BlendMode.MODULATE;
+			case 15: return BlendMode.SCREEN;
+			case 16: return BlendMode.PLUS;
+			default: return defaultMode;
+		}
 	}
 
 	/* Copyright (C) 2006 The Android Open Source Project */
@@ -243,7 +329,7 @@ public class Drawable {
 
 	/* Copyright (C) 2006 The Android Open Source Project */
 	PorterDuffColorFilter updateTintFilter(PorterDuffColorFilter tintFilter, ColorStateList tint, PorterDuff.Mode tintMode) {
-		System.out.println("updateTintFilter(" + tintFilter + ", " + tint + ", " + tintMode + ")");
+		android.util.Log.d("Drawable", "updateTintFilter(" + tintFilter + ", " + tint + ", " + tintMode + ")");
 		if (tint == null || tintMode == null) {
 			return null;
 		}
@@ -258,9 +344,65 @@ public class Drawable {
 		return false;
 	}
 
-	public void setTintMode(PorterDuff.Mode tintMode) {}
+	public boolean hasFocusStateSpecified() {
+		return false;
+	}
+
+	/* AOSP Drawable.setTintMode: forwards to setTintBlendMode, which subclasses override */
+	private boolean mSetTintModeInvoked;
+
+	public void setTintMode(PorterDuff.Mode tintMode) {
+		if (!mSetTintModeInvoked) {
+			mSetTintModeInvoked = true;
+			BlendMode mode = tintMode != null ? BlendMode.fromValue(tintMode.nativeInt) : null;
+			setTintBlendMode(mode != null ? mode : Drawable.DEFAULT_BLEND_MODE);
+			mSetTintModeInvoked = false;
+		}
+	}
+
+	/* AOSP Drawable.setTintBlendMode */
+	private boolean mSetBlendModeInvoked;
+
+	public void setTintBlendMode(BlendMode blendMode) {
+		if (!mSetBlendModeInvoked) {
+			mSetBlendModeInvoked = true;
+			PorterDuff.Mode mode = BlendMode.blendModeToPorterDuffMode(blendMode);
+			setTintMode(mode != null ? mode : Drawable.DEFAULT_TINT_MODE);
+			mSetBlendModeInvoked = false;
+		}
+	}
+
+	/* AOSP Drawable.getDirtyBounds */
+	public Rect getDirtyBounds() {
+		return getBounds();
+	}
+
+	/* AOSP Drawable.setXfermode */
+	public void setXfermode(Xfermode mode) {
+		// Base implementation drops it on the floor for compatibility. Whee!
+	}
+
+	/* AOSP Drawable.getHotspotBounds */
+	public void getHotspotBounds(Rect outRect) {
+		outRect.set(getBounds());
+	}
 
 	public boolean isProjected() { return false; }
+
+	public static Drawable createFromXml(Resources resources, XmlPullParser parser) throws XmlPullParserException, IOException {
+		return createFromXml(resources, parser, null);
+	}
+
+	public static Drawable createFromXml(Resources resources, XmlPullParser parser, Theme theme) throws XmlPullParserException, IOException {
+		AttributeSet attrs = Xml.asAttributeSet(parser);
+		int type;
+		while ((type = parser.next()) != XmlPullParser.START_TAG && type != XmlPullParser.END_DOCUMENT)
+			;
+		if (type != XmlPullParser.START_TAG)
+			throw new XmlPullParserException("No start tag found");
+
+		return createFromXmlInner(resources, parser, attrs, theme);
+	}
 
 	public static Drawable createFromXml(Resources resources, XmlResourceParser parser) throws XmlPullParserException, IOException {
 		return createFromXml(resources, parser, null);
@@ -287,6 +429,11 @@ public class Drawable {
 				drawable.inflate(resources, parser, attrs, theme);
 				return drawable;
 			}
+			case "animated-selector": {
+				AnimatedStateListDrawable drawable = new AnimatedStateListDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
 			case "shape": {
 				GradientDrawable drawable = new GradientDrawable();
 				drawable.inflate(resources, parser, attrs, theme);
@@ -298,7 +445,9 @@ public class Drawable {
 				return drawable;
 			}
 			case "transition": {
-				return new Drawable();
+				TransitionDrawable drawable = new TransitionDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
 			}
 			case "ripple": {
 				RippleDrawable drawable = new RippleDrawable();
@@ -316,13 +465,22 @@ public class Drawable {
 				return drawable;
 			}
 			case "nine-patch": {
-				return new NinePatchDrawable(resources, null, null, null, null);
+				NinePatchDrawable drawable = new NinePatchDrawable(resources, null, null, null, null);
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
 			}
 			case "animation-list": {
-				return new AnimationDrawable();
+				AnimationDrawable drawable = new AnimationDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
 			}
 			case "adaptive-icon": {
 				AdaptiveIconDrawable drawable = new AdaptiveIconDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "rotate": {
+				RotateDrawable drawable = new RotateDrawable();
 				drawable.inflate(resources, parser, attrs, theme);
 				return drawable;
 			}
@@ -331,34 +489,94 @@ public class Drawable {
 				drawable.inflate(resources, parser, attrs, theme);
 				return drawable;
 			}
+			case "color": {
+				ColorDrawable drawable = new ColorDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "level-list": {
+				LevelListDrawable drawable = new LevelListDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "scale": {
+				ScaleDrawable drawable = new ScaleDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "clip": {
+				ClipDrawable drawable = new ClipDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "animated-rotate": {
+				AnimatedRotateDrawable drawable = new AnimatedRotateDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
 			case "animated-vector": {
-				return new AnimatedVectorDrawable();
+				AnimatedVectorDrawable drawable = new AnimatedVectorDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+		}
+
+		/* like AOSP's DrawableInflater.inflateFromXmlForDensity()/inflateFromClass(): <drawable class="…"> or a
+		 * tag with dots names a Drawable class (AnimationScaleListDrawable in the framework's progress
+		 * drawables), loaded by the ClassLoader of the Resources (Resources.getDrawableInflater()) */
+		String name = parser.getName();
+		if (name.equals("drawable")) {
+			name = attrs.getAttributeValue(null, "class");
+			if (name == null)
+				throw new XmlPullParserException("<drawable> tag must specify class attribute", parser, null);
+		}
+		if (name.indexOf('.') > 0) {
+			ClassLoader classLoader = resources != null ? resources.getClassLoader() : Drawable.class.getClassLoader();
+			try {
+				Drawable drawable = classLoader.loadClass(name).asSubclass(Drawable.class).getConstructor().newInstance();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			} catch (ReflectiveOperationException | ClassCastException e) {
+				throw new XmlPullParserException("Error inflating class " + name + ": " + e, parser, e);
 			}
 		}
 
 		return null;
 	}
 
+	public static Drawable createFromResourceStream(Resources resources, TypedValue value, InputStream is, String file) {
+		return createFromResourceStream(resources, value, is, file, (BitmapFactory.Options) null);
+	}
+
 	public static Drawable createFromResourceStream(Resources resources, TypedValue value, InputStream is, String file,
 	                                                Object object) {
-		if (!file.endsWith(".9.png")) {
-			final Bitmap bm = BitmapFactory.decodeStream(is);
-			if (bm == null)
-				return null;
-			return new BitmapDrawable(resources, bm);
-		}
-		Path path = Paths.get(android.os.Environment.getExternalStorageDirectory().getPath(), file);
-		if (!Files.exists(path)) {
-			try (InputStream inputStream = resources.getAssets().openNonAsset(file)) {
-				if (inputStream != null) {
-					Files.createDirectories(path.getParent());
-					Files.copy(inputStream, path);
-				}
-			} catch (IOException e) {
-				e.printStackTrace();
-			}
-		}
-		return new NinePatchDrawable(path.toString());
+		return createFromResourceStream(resources, value, is, file, object instanceof BitmapFactory.Options ? (BitmapFactory.Options) object : null);
+	}
+
+	/* AOSP createFromResourceStream(): the options (may be null) are those of the bitmap decode */
+	public static Drawable createFromResourceStream(Resources resources, TypedValue value, InputStream is, String file,
+	                                                BitmapFactory.Options opts) {
+		if (is == null)
+			return null;
+		/* the pixels are kept as they are, so the bitmap is as sharp as the resource on a
+		 * monitor with a higher density, and the density sets the size (as AOSP's
+		 * BitmapFactory.decodeResourceStream() does for the scaling) */
+		int density = DisplayMetrics.DENSITY_DEFAULT;
+		if (value != null && value.density == TypedValue.DENSITY_NONE)
+			density = Bitmap.DENSITY_NONE;
+		else if (value != null && value.density != TypedValue.DENSITY_DEFAULT)
+			density = value.density;
+		/* like AOSP's createFromResourceStream(): decode the stream, and when the bitmap carries a 9-patch
+		 * chunk (BitmapFactory takes it from the PNG) make a NinePatchDrawable of it; nothing is written */
+		final Rect pad = new Rect();
+		final Bitmap bm = BitmapFactory.decodeStream(is, pad, opts);
+		if (bm == null)
+			return null;
+		bm.setDensity(density);
+		final byte[] np = bm.getNinePatchChunk();
+		if (np != null)
+			return new NinePatchDrawable(resources, bm, np, pad, file);
+		return new BitmapDrawable(resources, bm);
 	}
 
 	public static Drawable createFromPath(String path) {
@@ -377,19 +595,95 @@ public class Drawable {
 
 	public void setAlpha(int alpha) {}
 
-	public boolean getPadding(Rect padding) {
+	public int getAlpha() {
+		return 0xFF;
+	}
+
+	/* AOSP has no default; subclasses that know better override it */
+	public int getOpacity() {
+		return PixelFormat.TRANSLUCENT;
+	}
+
+	/* AOSP Drawable.resolveOpacity */
+	public static int resolveOpacity(int op1, int op2) {
+		if (op1 == op2) {
+			return op1;
+		}
+		if (op1 == PixelFormat.UNKNOWN || op2 == PixelFormat.UNKNOWN) {
+			return PixelFormat.UNKNOWN;
+		}
+		if (op1 == PixelFormat.TRANSLUCENT || op2 == PixelFormat.TRANSLUCENT) {
+			return PixelFormat.TRANSLUCENT;
+		}
+		if (op1 == PixelFormat.TRANSPARENT || op2 == PixelFormat.TRANSPARENT) {
+			return PixelFormat.TRANSPARENT;
+		}
+		return PixelFormat.OPAQUE;
+	}
+
+	public Region getTransparentRegion() {
+		return null;
+	}
+
+	public void getOutline(Outline outline) {
+		outline.setRect(getBounds());
+		outline.setAlpha(0);
+	}
+
+	protected boolean onLevelChange(int level) {
 		return false;
+	}
+
+	public boolean onLayoutDirectionChanged(int layoutDirection) {
+		return false;
+	}
+
+	/* themes are applied at inflation, never afterwards */
+	public boolean canApplyTheme() {
+		return false;
+	}
+
+	public void applyTheme(Theme t) {}
+
+	public void inflate(Resources r, XmlPullParser parser, AttributeSet attrs) throws XmlPullParserException, IOException {
+		inflate(r, parser, attrs, null);
+	}
+
+	/* AOSP Drawable.inflate(): the base class reads android:visible */
+	public void inflate(Resources r, XmlPullParser parser, AttributeSet attrs, Theme theme) throws XmlPullParserException, IOException {
+		final TypedArray a = obtainAttributes(r, theme, attrs, com.android.internal.R.styleable.Drawable);
+		mVisible = a.getBoolean(com.android.internal.R.styleable.Drawable_visible, mVisible);
+		a.recycle();
+	}
+
+	public static Drawable createFromStream(InputStream is, String srcName) {
+		final Bitmap bm = BitmapFactory.decodeStream(is);
+		return bm != null ? new BitmapDrawable(bm) : null;
+	}
+
+	/* AOSP Drawable.getPadding(): no padding is all zero */
+	public boolean getPadding(Rect padding) {
+		padding.set(0, 0, 0, 0);
+		return false;
+	}
+
+	public Insets getOpticalInsets() {
+		return Insets.NONE;
 	}
 
 	public void copyBounds(Rect bounds) {
 		bounds.set(mBounds);
 	}
 
+	/* AOSP Drawable.getMinimumWidth / getMinimumHeight */
 	public int getMinimumWidth() {
-		return 10; // FIXME
+		final int intrinsicWidth = getIntrinsicWidth();
+		return intrinsicWidth > 0 ? intrinsicWidth : 0;
 	}
+
 	public int getMinimumHeight() {
-		return 10; // FIXME
+		final int intrinsicHeight = getIntrinsicHeight();
+		return intrinsicHeight > 0 ? intrinsicHeight : 0;
 	}
 
 	protected void onBoundsChange(Rect bounds) {}
@@ -404,15 +698,56 @@ public class Drawable {
 
 	public void jumpToCurrentState() {}
 
-	public boolean setLayoutDirection(int layoutDirection) {
+	/* AOSP Drawable.setLayoutDirection */
+	public final boolean setLayoutDirection(int layoutDirection) {
+		if (mLayoutDirection != layoutDirection) {
+			mLayoutDirection = layoutDirection;
+			return onLayoutDirectionChanged(layoutDirection);
+		}
 		return false;
 	}
 
 	public void setHotspot(float x, float y) {}
 
+	/* AOSP Drawable.getLayoutDirection */
 	public int getLayoutDirection() {
-		return LayoutDirection.LTR;
+		return mLayoutDirection;
 	}
+
+	/* AOSP Drawable.scaleFromDensity */
+	static float scaleFromDensity(float pixels, int sourceDensity, int targetDensity) {
+		return pixels * targetDensity / sourceDensity;
+	}
+
+	static int scaleFromDensity(int pixels, int sourceDensity, int targetDensity, boolean isSize) {
+		if (pixels == 0 || sourceDensity == targetDensity) {
+			return pixels;
+		}
+
+		final float result = pixels * targetDensity / (float)sourceDensity;
+		if (!isSize) {
+			return (int)result;
+		}
+
+		final int rounded = Math.round(result);
+		if (rounded != 0) {
+			return rounded;
+		} else if (pixels > 0) {
+			return 1;
+		} else {
+			return -1;
+		}
+	}
+
+	/* AOSP Drawable.rethrowAsRuntimeException */
+	static void rethrowAsRuntimeException(Exception cause) throws RuntimeException {
+		final RuntimeException e = new RuntimeException(cause);
+		e.setStackTrace(new StackTraceElement[0]);
+		throw e;
+	}
+
+	/* AOSP Drawable.mSrcDensityOverride: the density BitmapDrawable.inflate() asks the resource for */
+	protected int mSrcDensityOverride = 0;
 
 	static int resolveDensity(Resources r, int parentDensity) {
 		final int densityDpi = r == null ? parentDensity : r.getDisplayMetrics().densityDpi;
@@ -420,6 +755,10 @@ public class Drawable {
 	}
 
 	public void setFilterBitmap(boolean filter) {}
+
+	public boolean isFilterBitmap() {
+		return false;
+	}
 
 	public void setHotspotBounds(int left, int top, int right, int bottom) {}
 

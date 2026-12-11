@@ -20,7 +20,7 @@ public class TimePicker extends FrameLayout {
 	}
 
 	public TimePicker(Context context, AttributeSet attributeSet) {
-		this(context, attributeSet, 0);
+		this(context, attributeSet, com.android.internal.R.attr.timePickerStyle);
 	}
 
 	public TimePicker(Context context, AttributeSet attrs, int defStyleAttr) {
@@ -31,6 +31,16 @@ public class TimePicker extends FrameLayout {
 		super(context, attrs, defStyleAttr, defStyleRes);
 	}
 
+	/* GTK draws the picker (the native widget of this view), FrameLayout has no children to measure it
+	 * by: measure the GTK widget as View.onMeasure() does for a native view, or the picker gets size 0 */
+	@Override
+	protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+		if (gtkReady())
+			native_measure(widget, widthMeasureSpec, heightMeasureSpec);
+		else // GTK measures on the main thread only
+			super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+	}
+
 	public Integer getCurrentHour() {
 		return getHour();
 	}
@@ -39,16 +49,29 @@ public class TimePicker extends FrameLayout {
 		return getMinute();
 	}
 
+	/* the time set last, for the getters off the main thread (the spin buttons start at 0) */
+	private int mHour, mMinute;
+
 	public int getHour() {
-		return nativeGetSpinBtnValue(hour_spin_widget);
+		return gtkReady() ? nativeGetSpinBtnValue(hour_spin_widget) : mHour;
 	}
 
 	public int getMinute() {
-		return nativeGetSpinBtnValue(minute_spin_widget);
+		return gtkReady() ? nativeGetSpinBtnValue(minute_spin_widget) : mMinute;
+	}
+
+	/* AOSP setIs24HourView()/is24HourView(); the GTK spin buttons always show 0-23, as getHour() returns */
+	private boolean mIs24HourView = true;
+
+	public void setIs24HourView(Boolean is24HourView) {
+		if (is24HourView == null) {
+			return;
+		}
+		mIs24HourView = is24HourView;
 	}
 
 	public boolean is24HourView() {
-		return true;
+		return mIs24HourView;
 	}
 
 	public boolean isEnabled() {
@@ -67,15 +90,17 @@ public class TimePicker extends FrameLayout {
 	}
 
 	public void setHour(int hour) {
-		nativeSetSpinBtnValue(hour_spin_widget, hour);
+		mHour = hour;
+		gtk(() -> nativeSetSpinBtnValue(hour_spin_widget, hour));
 	}
 
 	public void setMinute(int minute) {
-		nativeSetSpinBtnValue(minute_spin_widget, minute);
+		mMinute = minute;
+		gtk(() -> nativeSetSpinBtnValue(minute_spin_widget, minute));
 	}
 
 	public void setOnTimeChangedListener(OnTimeChangedListener onTimeChangedListener) {
-		nativeSetOnTimeChangedListener(btn_widget);
+		gtk(() -> nativeSetOnTimeChangedListener(btn_widget));
 		on_time_changed_listener = onTimeChangedListener;
 	}
 

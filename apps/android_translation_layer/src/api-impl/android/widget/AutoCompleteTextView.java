@@ -787,13 +787,26 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 				// if (state != null) {
 				// 	state.handleUpEvent(event);
 				// }
-				if (event.isTracking() && !event.isCanceled()) {
+				/* ATL: no key dispatcher state that tracks the down event */
+				if (/*event.isTracking() &&*/ !event.isCanceled()) {
 					dismissDropDown();
 					return true;
 				}
 			}
 		}
-		return false; // super.onKeyPreIme(keyCode, event);
+		return super.onKeyPreIme(keyCode, event);
+	}
+
+	/* ATL: the drop-down is driven by the keys of this view, as on AOSP, where onKeyPreIme() sees them
+	 * first (Back/Escape closes the drop-down) and View.dispatchKeyEvent() also calls onKeyUp() (Enter
+	 * completes the selected item); ATL's View.dispatchKeyEvent() calls neither */
+	@Override
+	public boolean dispatchKeyEvent(KeyEvent event) {
+		if (onKeyPreIme(event.getKeyCode(), event))
+			return true;
+		if (event.getAction() == KeyEvent.ACTION_UP)
+			return onKeyUp(event.getKeyCode(), event);
+		return super.dispatchKeyEvent(event);
 	}
 
 	public boolean onKeyUp(int keyCode, KeyEvent event) {
@@ -819,7 +832,7 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 			return true;
 		}
 
-		return false; // super.onKeyUp(keyCode, event);
+		return super.onKeyUp(keyCode, event);
 	}
 
 	public boolean onKeyDown(int keyCode, KeyEvent event) {
@@ -1192,8 +1205,9 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 	}
 
 	protected boolean setFrame(final int l, int t, final int r, int b) {
-		boolean result = l != getLeft() || t != getTop() || r != getRight() || b != getBottom();
-		layout(l, t, r, b);
+		/* AOSP: super.setFrame(). ATL's View.layout() calls setFrame(), so calling layout() from here never ends:
+		 * the StackOverflowError when the search field of an appcompat SearchView is laid out */
+		boolean result = super.setFrame(l, t, r, b);
 
 		if (isPopupShowing()) {
 			showDropDown();

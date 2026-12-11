@@ -35,6 +35,9 @@
 
 .syntax unified
 .arch armv7-a
+// Selecting the architecture can reset GNU as's FPU selection. ART's ARM
+// quick entrypoints save and restore VFP registers on the hard-float guest.
+.fpu vfpv3-d16
 .thumb
 
 // Macro to generate the value of Runtime::Current into rDest. As it uses labels

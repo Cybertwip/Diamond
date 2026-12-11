@@ -244,6 +244,9 @@ struct soinfo {
 	size_t tls_slot_id;
 
 	struct tls_index_list *tls_index_list;
+
+	/* DT_SONAME (an offset into strtab, 0: none): a later DT_NEEDED may name the library by it */
+	ElfW(Addr) soname_off;
 };
 
 extern soinfo apkenv_libdl_info;
@@ -279,6 +282,8 @@ ElfW(Sym) *apkenv_lookup(const char *name, soinfo **found, soinfo *start);
 soinfo *apkenv_find_containing_library(const void *addr);
 ElfW(Sym) *apkenv_find_containing_symbol(const void *addr, soinfo *si);
 const char *apkenv_linker_get_error(void);
+/* dlsym(RTLD_DEFAULT, name), kept per name while the host libraries stay the same */
+void *apkenv_global_dlsym(const char *name);
 void apkenv_call_constructors_recursive(soinfo *si);
 
 #if defined(__arm__)

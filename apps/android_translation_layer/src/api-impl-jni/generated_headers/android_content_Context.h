@@ -9,12 +9,22 @@ extern "C" {
 #endif
 #undef android_content_Context_MODE_PRIVATE
 #define android_content_Context_MODE_PRIVATE 0L
+#undef android_content_Context_MODE_APPEND
+#define android_content_Context_MODE_APPEND 32768L
+#undef android_content_Context_DEVICE_ID_DEFAULT
+#define android_content_Context_DEVICE_ID_DEFAULT 0L
+#undef android_content_Context_DEVICE_ID_INVALID
+#define android_content_Context_DEVICE_ID_INVALID -1L
 #undef android_content_Context_CONTEXT_INCLUDE_CODE
 #define android_content_Context_CONTEXT_INCLUDE_CODE 1L
 #undef android_content_Context_CONTEXT_IGNORE_SECURITY
 #define android_content_Context_CONTEXT_IGNORE_SECURITY 2L
 #undef android_content_Context_CONTEXT_RESTRICTED
 #define android_content_Context_CONTEXT_RESTRICTED 4L
+#undef android_content_Context_BIND_AUTO_CREATE
+#define android_content_Context_BIND_AUTO_CREATE 1L
+#undef android_content_Context_BIND_INCLUDE_CAPABILITIES
+#define android_content_Context_BIND_INCLUDE_CAPABILITIES 4096L
 #undef android_content_Context_MODE_ENABLE_WRITE_AHEAD_LOGGING
 #define android_content_Context_MODE_ENABLE_WRITE_AHEAD_LOGGING 8L
 #undef android_content_Context_MODE_NO_LOCALIZED_COLLATORS
@@ -29,6 +39,22 @@ JNIEXPORT void JNICALL Java_android_content_Context_native_1updateConfig
 
 /*
  * Class:     android_content_Context
+ * Method:    native_getMonitorScale
+ * Signature: ()D
+ */
+JNIEXPORT jdouble JNICALL Java_android_content_Context_native_1getMonitorScale
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_content_Context
+ * Method:    native_updateConfigFromWindow
+ * Signature: (JLandroid/content/res/Configuration;)V
+ */
+JNIEXPORT void JNICALL Java_android_content_Context_native_1updateConfigFromWindow
+  (JNIEnv *, jclass, jlong, jobject);
+
+/*
+ * Class:     android_content_Context
  * Method:    nativeOpenFile
  * Signature: (I)V
  */
@@ -38,10 +64,18 @@ JNIEXPORT void JNICALL Java_android_content_Context_nativeOpenFile
 /*
  * Class:     android_content_Context
  * Method:    nativeShareFile
- * Signature: (Ljava/lang/String;I)V
+ * Signature: (Ljava/lang/String;I[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)V
  */
 JNIEXPORT void JNICALL Java_android_content_Context_nativeShareFile
-  (JNIEnv *, jclass, jstring, jint);
+  (JNIEnv *, jclass, jstring, jint, jobjectArray, jobjectArray, jobjectArray);
+
+/*
+ * Class:     android_content_Context
+ * Method:    nativeOpenWith
+ * Signature: (ILjava/lang/String;)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_content_Context_nativeOpenWith
+  (JNIEnv *, jclass, jint, jstring);
 
 /*
  * Class:     android_content_Context

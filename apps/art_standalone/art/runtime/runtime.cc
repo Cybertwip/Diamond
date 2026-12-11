@@ -904,12 +904,23 @@ bool Runtime::Start() {
   system_class_loader_ = CreateSystemClassLoader(this);
 
   if (!is_zygote_) {
-    if (is_native_bridge_loaded_) {
-      PreInitializeNativeBridge(".");
-    }
     NativeBridgeAction action = force_native_bridge_
         ? NativeBridgeAction::kInitialize
         : NativeBridgeAction::kUnload;
+#ifndef ART_TARGET_ANDROID
+    // ATL runs without a zygote but, like the zygote, loads the bridge here and initializes it only
+    // for an app whose native code needs it, with the app's instruction set (AOSP: Zygote's
+    // SpecializeCommon -> PreInitializeNativeBridge(app_data_dir, isa), ZygoteHooks.postForkChild ->
+    // InitNonZygoteOrPostFork(kInitialize, isa)). ATL knows the app's ABI only after it has unpacked
+    // the app and registered its own natives, which the bridge's environment setup needs
+    // (android.os.Build), so it calls libnativebridge itself; -Xforce-nb-testing keeps its meaning.
+    if (!force_native_bridge_) {
+      action = NativeBridgeAction::kKeep;
+    }
+#endif
+    if (is_native_bridge_loaded_ && action != NativeBridgeAction::kKeep) {
+      PreInitializeNativeBridge(".");
+    }
     InitNonZygoteOrPostFork(self->GetJniEnv(),
                             /* is_system_server= */ false,
                             action,
@@ -990,6 +1001,9 @@ void Runtime::InitNonZygoteOrPostFork(
 
       case NativeBridgeAction::kInitialize:
         InitializeNativeBridge(env, isa);
+        break;
+
+      case NativeBridgeAction::kKeep:
         break;
     }
   }
@@ -1747,7 +1761,9 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
   VLOG(startup) << "Runtime::Init exiting";
 
   // Set OnlyUseSystemOatFiles only after boot classpath has been set up.
-  if (is_zygote_ || runtime_options.Exists(Opt::OnlyUseSystemOatFiles)) {
+  // ATL: a zygote (one per app, see ATL's zygote.c) uses the oat files of its class path from the dalvik cache like
+  // the app's other processes do; restricted to /system, they would be loaded without their compiled code.
+  if (runtime_options.Exists(Opt::OnlyUseSystemOatFiles)) {
     oat_file_manager_->SetOnlyUseSystemOatFiles(/*enforce=*/ true,
                                                 /*assert_no_files_loaded=*/ true);
   }

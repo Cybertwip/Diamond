@@ -12,19 +12,40 @@ static void commit_cb(GtkIMContext *context, gchar *str, gpointer user_data)
 {
 	JNIEnv *env = get_jni_env();
 	J__InputConnection__commitText(env, connection, _JSTRING(str), 1);
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+}
+
+/* GTK's preedit is Android's composing text: setComposingText() replaces it, the commit that follows replaces it with
+ * the final text (an empty preedit at the end removes it) */
+static void preedit_changed_cb(GtkIMContext *context, gpointer user_data)
+{
+	JNIEnv *env = get_jni_env();
+	gchar *str;
+	gtk_im_context_get_preedit_string(context, &str, NULL, NULL);
+	J__InputConnection__setComposingText(env, connection, _JSTRING(str), 1);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+	g_free(str);
 }
 
 static void retrieve_surrounding_cb(GtkIMContext *context, gpointer user_data)
 {
 	JNIEnv *env = get_jni_env();
 	jobject before = J__InputConnection__getTextBeforeCursor(env, connection, 100, 0);
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
 	jobject after = J__InputConnection__getTextAfterCursor(env, connection, 100, 0);
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
 	jstring before_str = before ? J__CharSequence__toString(env, before) : NULL;
 	jstring after_str = after ? J__CharSequence__toString(env, after) : NULL;
 	const char *before_cstr = before_str ? (*env)->GetStringUTFChars(env, before_str, NULL) : "";
@@ -43,14 +64,50 @@ static void delete_surrounding_cb(GtkIMContext *context, gint offset, gint n_cha
 {
 	JNIEnv *env = get_jni_env();
 	J__InputConnection__deleteSurroundingText(env, connection, -offset, offset + n_chars);
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+}
+
+/* The on-screen keyboard of a phone shell: Phosh's keyboards (squeekboard, stevia) tell on the session bus
+ * whether they are shown (sm.puri.OSK0, property Visible). While it is shown, the compositor makes the windows
+ * smaller; Android keeps the configuration and reports the IME as visible (WindowInsets). */
+static void osk_visible_changed(GDBusProxy *proxy)
+{
+	GVariant *v = g_dbus_proxy_get_cached_property(proxy, "Visible");
+	gboolean visible = v && g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(v);
+	if (v)
+		g_variant_unref(v);
+	JNIEnv *env = get_jni_env();
+	J__InputMethodManager__oskVisibleChanged(env, visible);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+}
+
+static void osk_properties_changed_cb(GDBusProxy *proxy, GVariant *changed, GStrv invalidated, gpointer user_data)
+{
+	osk_visible_changed(proxy);
+}
+
+static void osk_proxy_ready_cb(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+	GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, NULL);
+	if (!proxy)
+		return;
+	g_signal_connect(proxy, "g-properties-changed", G_CALLBACK(osk_properties_changed_cb), NULL);
+	osk_visible_changed(proxy);
 }
 
 JNIEXPORT jlong JNICALL Java_android_view_inputmethod_InputMethodManager_nativeInit(JNIEnv *env, jclass class)
 {
+	g_dbus_proxy_new_for_bus(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0",
+	                         NULL, osk_proxy_ready_cb, NULL);
 	GtkIMContext *context = gtk_im_multicontext_new();
 	g_signal_connect(context, "commit", G_CALLBACK(commit_cb), NULL);
+	g_signal_connect(context, "preedit-changed", G_CALLBACK(preedit_changed_cb), NULL);
 	g_signal_connect(context, "retrieve-surrounding", G_CALLBACK(retrieve_surrounding_cb), NULL);
 	g_signal_connect(context, "delete-surrounding", G_CALLBACK(delete_surrounding_cb), NULL);
 	return _INTPTR(context);
@@ -147,9 +204,11 @@ JNIEXPORT jboolean JNICALL Java_android_view_inputmethod_InputMethodManager_nati
 	gtk_im_context_set_client_widget(context, widget);
 	if (new_connection) {
 		set_input_type(context, input_type);
-		if (connection)
+		if (connection) {
+			/* a new connection (restartInput) starts without the old one's preedit */
+			gtk_im_context_reset(context);
 			_UNREF(connection);
-		else // GtkIMContext needs a few Wayland cycles to become functional after setting the initial client widget, so schedule a retry after 10ms.
+		} else // GtkIMContext needs a few Wayland cycles to become functional after setting the initial client widget, so schedule a retry after 10ms.
 			g_timeout_add(10, activate_osk, context);
 		connection = _REF(new_connection);
 	}

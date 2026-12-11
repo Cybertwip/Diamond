@@ -7,6 +7,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_app_Dialog_DISMISS
+#define android_app_Dialog_DISMISS 67L
+#undef android_app_Dialog_CANCEL
+#define android_app_Dialog_CANCEL 68L
+#undef android_app_Dialog_SHOW
+#define android_app_Dialog_SHOW 69L
+#undef android_app_Dialog_OUTSIDE
+#define android_app_Dialog_OUTSIDE -10000.0f
 /*
  * Class:     android_app_Dialog
  * Method:    nativeInit
@@ -14,14 +22,6 @@ extern "C" {
  */
 JNIEXPORT jlong JNICALL Java_android_app_Dialog_nativeInit
   (JNIEnv *, jobject, jlong);
-
-/*
- * Class:     android_app_Dialog
- * Method:    nativeSetTitle
- * Signature: (JLjava/lang/String;)V
- */
-JNIEXPORT void JNICALL Java_android_app_Dialog_nativeSetTitle
-  (JNIEnv *, jobject, jlong, jstring);
 
 /*
  * Class:     android_app_Dialog
@@ -57,11 +57,11 @@ JNIEXPORT jboolean JNICALL Java_android_app_Dialog_nativeIsShowing
 
 /*
  * Class:     android_app_Dialog
- * Method:    nativeSetCanceledOnTouchOutside
- * Signature: (JZ)V
+ * Method:    nativeDimBehind
+ * Signature: (FI)V
  */
-JNIEXPORT void JNICALL Java_android_app_Dialog_nativeSetCanceledOnTouchOutside
-  (JNIEnv *, jobject, jlong, jboolean);
+JNIEXPORT void JNICALL Java_android_app_Dialog_nativeDimBehind
+  (JNIEnv *, jclass, jfloat, jint);
 
 #ifdef __cplusplus
 }

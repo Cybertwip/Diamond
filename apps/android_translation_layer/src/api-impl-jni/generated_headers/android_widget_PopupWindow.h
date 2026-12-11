@@ -7,6 +7,24 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_widget_PopupWindow_INPUT_METHOD_FROM_FOCUSABLE
+#define android_widget_PopupWindow_INPUT_METHOD_FROM_FOCUSABLE 0L
+#undef android_widget_PopupWindow_INPUT_METHOD_NEEDED
+#define android_widget_PopupWindow_INPUT_METHOD_NEEDED 1L
+#undef android_widget_PopupWindow_INPUT_METHOD_NOT_NEEDED
+#define android_widget_PopupWindow_INPUT_METHOD_NOT_NEEDED 2L
+#undef android_widget_PopupWindow_ANIMATION_STYLE_DEFAULT
+#define android_widget_PopupWindow_ANIMATION_STYLE_DEFAULT -1L
+#undef android_widget_PopupWindow_DEFAULT_ANCHORED_GRAVITY
+#define android_widget_PopupWindow_DEFAULT_ANCHORED_GRAVITY 8388659L
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_moveTo
+ * Signature: (JIII)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1moveTo
+  (JNIEnv *, jobject, jlong, jint, jint, jint);
+
 /*
  * Class:     android_widget_PopupWindow
  * Method:    native_constructor
@@ -14,6 +32,22 @@ extern "C" {
  */
 JNIEXPORT jlong JNICALL Java_android_widget_PopupWindow_native_1constructor
   (JNIEnv *, jobject);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_isAboveAnchor
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_widget_PopupWindow_native_1isAboveAnchor
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_setColors
+ * Signature: (JII)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setColors
+  (JNIEnv *, jobject, jlong, jint, jint);
 
 /*
  * Class:     android_widget_PopupWindow
@@ -25,10 +59,26 @@ JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setContentView
 
 /*
  * Class:     android_widget_PopupWindow
+ * Method:    native_setTransparentBackground
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setTransparentBackground
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_widget_PopupWindow
  * Method:    native_showAsDropDown
- * Signature: (JJIII)V
+ * Signature: (JJIIIIIZ)V
  */
 JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1showAsDropDown
+  (JNIEnv *, jobject, jlong, jlong, jint, jint, jint, jint, jint, jboolean);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_showAtLocation
+ * Signature: (JJIII)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1showAtLocation
   (JNIEnv *, jobject, jlong, jlong, jint, jint, jint);
 
 /*
@@ -57,10 +107,10 @@ JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setTouchModal
 
 /*
  * Class:     android_widget_PopupWindow
- * Method:    native_setOutsideTouchable
+ * Method:    native_setFocusable
  * Signature: (JZ)V
  */
-JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setOutsideTouchable
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setFocusable
   (JNIEnv *, jobject, jlong, jboolean);
 
 /*
@@ -73,11 +123,59 @@ JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1dismiss
 
 /*
  * Class:     android_widget_PopupWindow
+ * Method:    native_isMapped
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_widget_PopupWindow_native_1isMapped
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_startFadeOut
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1startFadeOut
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_fadeOutDone
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1fadeOutDone
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_resetFade
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1resetFade
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_setOpacity
+ * Signature: (JF)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setOpacity
+  (JNIEnv *, jobject, jlong, jfloat);
+
+/*
+ * Class:     android_widget_PopupWindow
  * Method:    native_update
- * Signature: (JJIIII)V
+ * Signature: (JJIIIIIIIZ)V
  */
 JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1update
-  (JNIEnv *, jobject, jlong, jlong, jint, jint, jint, jint);
+  (JNIEnv *, jobject, jlong, jlong, jint, jint, jint, jint, jint, jint, jint, jboolean);
+
+/*
+ * Class:     android_widget_PopupWindow
+ * Method:    native_setOnDismissListener
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setOnDismissListener
+  (JNIEnv *, jobject, jlong);
 
 /*
  * Class:     android_widget_PopupWindow
@@ -117,14 +215,6 @@ JNIEXPORT jint JNICALL Java_android_widget_PopupWindow_native_1getHeight
  * Signature: (J)Z
  */
 JNIEXPORT jboolean JNICALL Java_android_widget_PopupWindow_native_1isTouchable
-  (JNIEnv *, jobject, jlong);
-
-/*
- * Class:     android_widget_PopupWindow
- * Method:    native_destructor
- * Signature: (J)V
- */
-JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1destructor
   (JNIEnv *, jobject, jlong);
 
 #ifdef __cplusplus

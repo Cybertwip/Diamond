@@ -74,7 +74,7 @@ def digitalis_source(repo: Path) -> tuple[str, str]:
     return m[1], m[2]
 
 
-def fetch_jar(url: str, sha: str, dest: Path, local: Path | None = None) -> None:
+def fetch_jar(url: str, sha: str, dest: Path, local: Path | None = None, *, local_only: bool = False) -> None:
     """DEST from the bundle's jars directory (LOCAL, offline) or else from URL; always checked against SHA."""
     if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == sha:
         return
@@ -82,6 +82,8 @@ def fetch_jar(url: str, sha: str, dest: Path, local: Path | None = None) -> None
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(local, dest)
         return
+    if local_only:
+        sys.exit(f"Missing or corrupt vendored build JAR: {local}")
     log(f"download {url}")
     with urllib.request.urlopen(url, timeout=120) as r:
         data = r.read()
@@ -244,20 +246,20 @@ def build(a: argparse.Namespace) -> None:
         jars = {}
         for name, url, sha in read_jars(source):
             jars[name] = bld / "jars" / name
-            fetch_jar(url, sha, jars[name], source / "jars" / name)
+            fetch_jar(url, sha, jars[name], source / "jars" / name, local_only=a.diamond_arm32)
         # inside its source tree, as flatpak-builder does: ninja runs a javac command line with every source file,
         # and with paths relative to a build directory elsewhere it passes the kernel's 128 KiB limit (E2BIG)
         bdir = atl / f"_build-{hashlib.sha256(str(bld).encode()).hexdigest()[:8]}"
         bridge = ([f"-Dnative_bridge={prefix}/lib/digitalis/system/lib64/libberberis_arm64.so",
                    "-Dnative_bridge_abi=arm64-v8a"] if a.digitalis else [])
-        meson_component(atl, bdir, prefix, stage, env, [
+        meson_component(atl, bdir, prefix, stage, env, [*wrap_mode,
             "-Ddownload_tool_deps=false", f"-Dasm_jar_path={jars['asm.jar']}",
             f"-Dasm_tree_jar_path={jars['asm-tree.jar']}", f"-Dgetopt_jar_path={jars['java-getopt.jar']}", *bridge])
 
     def do_doctor() -> None:
         b = bld / "atl-doctor"
         if not (b / "build.ninja").is_file():
-            run(["meson", "setup", b, doctor / "agent", f"--prefix={prefix}", f"-Djdk={jdk}"], env)
+            run(["meson", "setup", b, doctor / "agent", f"--prefix={prefix}", f"-Djdk={jdk}", *wrap_mode], env)
         run(["ninja", "-C", b, "libatl_doctor_agent.so", "atl-doctor-tracecount"], env)
         (sp / "lib/atl-doctor").mkdir(parents=True, exist_ok=True)
         for f in ("libatl_doctor_agent.so", "atl-doctor-tracecount"):
@@ -274,10 +276,11 @@ def build(a: argparse.Namespace) -> None:
         run([sys.executable, "-c", code, atl, sp / "lib/java/dex/android_translation_layer", share / "stubs.tsv"],
             dict(env, PYTHONPATH=str(share)))
 
+    wrap_mode = ["--wrap-mode=nodownload"] if a.diamond_arm32 else []
     step("wolfssl", wolfssl_rev, do_wolfssl)
-    step("bionic_translation", bionic_rev, lambda: meson_component(bionic, bld / "bionic", prefix, stage, env))
+    step("bionic_translation", bionic_rev, lambda: meson_component(bionic, bld / "bionic", prefix, stage, env, wrap_mode))
     step("libopensles-standalone", opensles_rev,
-         lambda: meson_component(opensles, bld / "opensles", prefix, stage, env))
+         lambda: meson_component(opensles, bld / "opensles", prefix, stage, env, wrap_mode))
     step("art_standalone", art_rev, do_art)
     if a.digitalis:
         step("digitalis", digitalis_source(repo)[1], do_digitalis)

@@ -17,8 +17,10 @@
 package android.content.res;
 
 import android.content.pm.ActivityInfo;
-// import android.text.TextUtils;
+import android.text.TextUtils;
 import android.os.LocaleList;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.view.View;
 import java.util.Locale;
 
@@ -32,7 +34,7 @@ import java.util.Locale;
  * with {@link android.app.Activity#getResources}:</p>
  * <pre>Configuration config = getResources().getConfiguration();</pre>
  */
-public final class Configuration implements Comparable<Configuration> {
+public final class Configuration implements Parcelable, Comparable<Configuration> {
 	/**
 	 * @hide
 	 */
@@ -235,6 +237,30 @@ public final class Configuration implements Comparable<Configuration> {
 	 * value indicating that a layout dir has been set to RTL.
 	 */
 	public static final int SCREENLAYOUT_LAYOUTDIR_RTL = 0x02 << SCREENLAYOUT_LAYOUTDIR_SHIFT;
+
+	/** Constant for {@link #screenLayout}: bits that encode roundness of the screen. */
+	public static final int SCREENLAYOUT_ROUND_MASK = 0x300;
+	/** @hide Constant for {@link #screenLayout}: bit shift to get to screen roundness bits */
+	public static final int SCREENLAYOUT_ROUND_SHIFT = 8;
+	/**
+	 * Constant for {@link #screenLayout}: a {@link #SCREENLAYOUT_ROUND_MASK} value indicating
+	 * that it is unknown whether or not the screen has a round shape.
+	 */
+	public static final int SCREENLAYOUT_ROUND_UNDEFINED = 0x00;
+	/**
+	 * Constant for {@link #screenLayout}: a {@link #SCREENLAYOUT_ROUND_MASK} value indicating
+	 * that the screen does not have a rounded shape.
+	 */
+	public static final int SCREENLAYOUT_ROUND_NO = 0x1 << SCREENLAYOUT_ROUND_SHIFT;
+	/**
+	 * Constant for {@link #screenLayout}: a {@link #SCREENLAYOUT_ROUND_MASK} value indicating
+	 * that the screen has a rounded shape. Corners may not be visible to the user;
+	 * developers should pay special attention to the {@link android.view.WindowInsets} delivered
+	 * to views for more information about ensuring content is not obscured.
+	 *
+	 * <p>Corresponds to the <code>-round</code> resource qualifier.</p>
+	 */
+	public static final int SCREENLAYOUT_ROUND_YES = 0x2 << SCREENLAYOUT_ROUND_SHIFT;
 
 	/**
 	 * Constant for {@link #screenLayout}: a value indicating that screenLayout is undefined
@@ -705,6 +731,21 @@ public final class Configuration implements Comparable<Configuration> {
 	public int densityDpi;
 
 	/**
+	 * Default value for {@link #assetsSeq} indicating that no asset sequence number is set.
+	 * @hide
+	 */
+	public static final int ASSETS_SEQ_UNDEFINED = 0;
+
+	/**
+	 * Internal counter that allows us to piggyback off the configuration change mechanism to
+	 * signal to apps that the the assets for an Application have changed. A difference in these
+	 * between two Configurations will yield a diff flag of
+	 * {@link ActivityInfo#CONFIG_ASSETS_PATHS}.
+	 * @hide
+	 */
+	public int assetsSeq;
+
+	/**
 	 * @hide Hack to get this information from WM to app running in compat mode.
 	 */
 	public int compatScreenWidthDp;
@@ -822,10 +863,12 @@ public final class Configuration implements Comparable<Configuration> {
 		screenHeightDp = o.screenHeightDp;
 		smallestScreenWidthDp = o.smallestScreenWidthDp;
 		densityDpi = o.densityDpi;
+		assetsSeq = o.assetsSeq;
 		compatScreenWidthDp = o.compatScreenWidthDp;
 		compatScreenHeightDp = o.compatScreenHeightDp;
 		compatSmallestScreenWidthDp = o.compatSmallestScreenWidthDp;
 		seq = o.seq;
+		mGrammaticalGender = o.mGrammaticalGender;
 	}
 
 	public String toString() {
@@ -1101,7 +1144,7 @@ public final class Configuration implements Comparable<Configuration> {
 	public void setToDefaults() {
 		fontScale = 1;
 		mcc = mnc = 0;
-		locale = new Locale("en", "US");
+		locale = Locale.getDefault();
 		userSetLocale = false;
 		touchscreen = TOUCHSCREEN_UNDEFINED;
 		keyboard = KEYBOARD_UNDEFINED;
@@ -1117,6 +1160,8 @@ public final class Configuration implements Comparable<Configuration> {
 		screenHeightDp = compatScreenHeightDp = SCREEN_HEIGHT_DP_UNDEFINED;
 		smallestScreenWidthDp = compatSmallestScreenWidthDp = SMALLEST_SCREEN_WIDTH_DP_UNDEFINED;
 		densityDpi = DENSITY_DPI_UNDEFINED;
+		assetsSeq = ASSETS_SEQ_UNDEFINED;
+		mGrammaticalGender = GRAMMATICAL_GENDER_NOT_SPECIFIED;
 		seq = 0;
 	}
 
@@ -1242,6 +1287,10 @@ public final class Configuration implements Comparable<Configuration> {
 			changed |= ActivityInfo.CONFIG_DENSITY;
 			densityDpi = delta.densityDpi;
 		}
+		if (delta.assetsSeq != ASSETS_SEQ_UNDEFINED && delta.assetsSeq != assetsSeq) {
+			changed |= ActivityInfo.CONFIG_ASSETS_PATHS;
+			assetsSeq = delta.assetsSeq;
+		}
 		if (delta.compatScreenWidthDp != SCREEN_WIDTH_DP_UNDEFINED) {
 			compatScreenWidthDp = delta.compatScreenWidthDp;
 		}
@@ -1250,6 +1299,10 @@ public final class Configuration implements Comparable<Configuration> {
 		}
 		if (delta.compatSmallestScreenWidthDp != SMALLEST_SCREEN_WIDTH_DP_UNDEFINED) {
 			compatSmallestScreenWidthDp = delta.compatSmallestScreenWidthDp;
+		}
+		if (delta.mGrammaticalGender != mGrammaticalGender) {
+			changed |= ActivityInfo.CONFIG_GRAMMATICAL_GENDER;
+			mGrammaticalGender = delta.mGrammaticalGender;
 		}
 		if (delta.seq != 0) {
 			seq = delta.seq;
@@ -1348,6 +1401,12 @@ public final class Configuration implements Comparable<Configuration> {
 		}
 		if (delta.densityDpi != DENSITY_DPI_UNDEFINED && densityDpi != delta.densityDpi) {
 			changed |= ActivityInfo.CONFIG_DENSITY;
+		}
+		if (delta.assetsSeq != ASSETS_SEQ_UNDEFINED && assetsSeq != delta.assetsSeq) {
+			changed |= ActivityInfo.CONFIG_ASSETS_PATHS;
+		}
+		if (mGrammaticalGender != delta.mGrammaticalGender) {
+			changed |= ActivityInfo.CONFIG_GRAMMATICAL_GENDER;
 		}
 
 		return changed;
@@ -1471,7 +1530,12 @@ public final class Configuration implements Comparable<Configuration> {
 		if (n != 0)
 			return n;
 		n = this.densityDpi - that.densityDpi;
-		// if (n != 0) return n;
+		if (n != 0)
+			return n;
+		n = this.assetsSeq - that.assetsSeq;
+		if (n != 0)
+			return n;
+		n = this.mGrammaticalGender - that.mGrammaticalGender;
 		return n;
 	}
 
@@ -1510,6 +1574,8 @@ public final class Configuration implements Comparable<Configuration> {
 		result = 31 * result + screenHeightDp;
 		result = 31 * result + smallestScreenWidthDp;
 		result = 31 * result + densityDpi;
+		result = 31 * result + assetsSeq;
+		result = 31 * result + mGrammaticalGender;
 		return result;
 	}
 
@@ -1520,25 +1586,32 @@ public final class Configuration implements Comparable<Configuration> {
 	* @return The locale list.
 	*/
 	public LocaleList getLocales() {
-		return LocaleList.getDefault();
-		/*fixUpLocaleList();
-		return mLocaleList;*/
+		fixUpLocaleList();
+		return mLocaleList;
 	}
+
+	/* AOSP Configuration.mLocaleList; ATL starts from the system list, matching the default locale */
+	private LocaleList mLocaleList = LocaleList.getDefault();
+
+	/* AOSP Configuration.fixUpLocaleList: an app may have assigned the public locale field */
+	private void fixUpLocaleList() {
+		if ((locale == null && !mLocaleList.isEmpty()) ||
+		    (locale != null && !locale.equals(mLocaleList.get(0)))) {
+			mLocaleList = locale == null ? LocaleList.getEmptyLocaleList() : new LocaleList(locale);
+		}
+	}
+
 	/**
 	* Set the locale list. This is the preferred way for setting up the locales (instead of using
 	* the direct accessor or {@link #setLocale(Locale)}). This will also set the layout direction
 	* according to the first locale in the list.
 	*
-	* Note that the layout direction will always come from the first locale in the locale list,
-	* even if the locale is not supported by the resources (the resources may only support
-	* another locale further down the list which has a different direction).
-	*
 	* @param locales The locale list. If null, an empty LocaleList will be assigned.
 	*/
 	public void setLocales(LocaleList locales) {
-		/*mLocaleList = locales == null ? LocaleList.getEmptyLocaleList() : locales;
+		mLocaleList = locales == null ? LocaleList.getEmptyLocaleList() : locales;
 		locale = mLocaleList.get(0);
-		setLayoutDirection(locale);*/
+		setLayoutDirection(locale);
 	}
 
 	/**
@@ -1579,7 +1652,7 @@ public final class Configuration implements Comparable<Configuration> {
 	public void setLayoutDirection(Locale locale) {
 		// There is a "1" difference between the configuration values for
 		// layout direction and View constants for layout direction, just add "1".
-		final int layoutDirection = 1 /*+ TextUtils.getLayoutDirectionFromLocale(locale)*/;
+		final int layoutDirection = 1 + TextUtils.getLayoutDirectionFromLocale(locale);
 		screenLayout = (screenLayout & ~SCREENLAYOUT_LAYOUTDIR_MASK) | (layoutDirection << SCREENLAYOUT_LAYOUTDIR_SHIFT);
 	}
 
@@ -1587,10 +1660,130 @@ public final class Configuration implements Comparable<Configuration> {
 		return screenLayout & ~SCREENLAYOUT_LAYOUTDIR_MASK;
 	}
 
+	/**
+	 * An undefined fontWeightAdjustment.
+	 */
+	public static final int FONT_WEIGHT_ADJUSTMENT_UNDEFINED = Integer.MAX_VALUE;
+
 	public int fontWeightAdjustment;
+
+	/* AOSP Configuration.mGrammaticalGender and accessors (core/java/android/content/res/Configuration.java) */
+	public static final int GRAMMATICAL_GENDER_NOT_SPECIFIED = 0;
+	public static final int GRAMMATICAL_GENDER_NEUTRAL = 1;
+	public static final int GRAMMATICAL_GENDER_FEMININE = 2;
+	public static final int GRAMMATICAL_GENDER_MASCULINE = 3;
+
+	private int mGrammaticalGender;
+
+	public int getGrammaticalGender() {
+		return mGrammaticalGender;
+	}
+
+	public void setGrammaticalGender(int grammaticalGender) {
+		mGrammaticalGender = grammaticalGender;
+	}
 
 	public boolean isScreenRound() {
 		// HACK: return true when hardware is identifying as a watch
 		return System.getenv("ATL_IS_WATCH") != null;
+	}
+
+	/* AOSP Configuration.writeToParcel()/readFromParcel() (core/java/android/content/res/Configuration.java,
+	 * android-14) in the same order, without the fields ATL's Configuration does not have
+	 * (windowConfiguration) */
+	@Override
+	public void writeToParcel(Parcel dest, int flags) {
+		dest.writeFloat(fontScale);
+		dest.writeInt(mcc);
+		dest.writeInt(mnc);
+
+		fixUpLocaleList();
+		dest.writeTypedObject(mLocaleList, flags);
+
+		if (userSetLocale) {
+			dest.writeInt(1);
+		} else {
+			dest.writeInt(0);
+		}
+		dest.writeInt(touchscreen);
+		dest.writeInt(keyboard);
+		dest.writeInt(keyboardHidden);
+		dest.writeInt(hardKeyboardHidden);
+		dest.writeInt(navigation);
+		dest.writeInt(navigationHidden);
+		dest.writeInt(orientation);
+		dest.writeInt(screenLayout);
+		dest.writeInt(colorMode);
+		dest.writeInt(uiMode);
+		dest.writeInt(screenWidthDp);
+		dest.writeInt(screenHeightDp);
+		dest.writeInt(smallestScreenWidthDp);
+		dest.writeInt(densityDpi);
+		dest.writeInt(compatScreenWidthDp);
+		dest.writeInt(compatScreenHeightDp);
+		dest.writeInt(compatSmallestScreenWidthDp);
+		dest.writeInt(assetsSeq);
+		dest.writeInt(seq);
+		dest.writeInt(fontWeightAdjustment);
+		dest.writeInt(mGrammaticalGender);
+	}
+
+	public void readFromParcel(Parcel source) {
+		fontScale = source.readFloat();
+		mcc = source.readInt();
+		mnc = source.readInt();
+
+		mLocaleList = source.readTypedObject(LocaleList.CREATOR);
+		locale = mLocaleList.get(0);
+
+		userSetLocale = (source.readInt() == 1);
+		touchscreen = source.readInt();
+		keyboard = source.readInt();
+		keyboardHidden = source.readInt();
+		hardKeyboardHidden = source.readInt();
+		navigation = source.readInt();
+		navigationHidden = source.readInt();
+		orientation = source.readInt();
+		screenLayout = source.readInt();
+		colorMode = source.readInt();
+		uiMode = source.readInt();
+		screenWidthDp = source.readInt();
+		screenHeightDp = source.readInt();
+		smallestScreenWidthDp = source.readInt();
+		densityDpi = source.readInt();
+		compatScreenWidthDp = source.readInt();
+		compatScreenHeightDp = source.readInt();
+		compatSmallestScreenWidthDp = source.readInt();
+		assetsSeq = source.readInt();
+		seq = source.readInt();
+		fontWeightAdjustment = source.readInt();
+		mGrammaticalGender = source.readInt();
+	}
+
+	/* AOSP Configuration.java: isNightModeActive(), isScreenWideColorGamut(), isScreenHdr() */
+	public boolean isNightModeActive() {
+		return (uiMode & UI_MODE_NIGHT_MASK) == UI_MODE_NIGHT_YES;
+	}
+
+	public boolean isScreenWideColorGamut() {
+		return (colorMode & COLOR_MODE_WIDE_COLOR_GAMUT_MASK) == COLOR_MODE_WIDE_COLOR_GAMUT_YES;
+	}
+
+	public boolean isScreenHdr() {
+		return (colorMode & COLOR_MODE_HDR_MASK) == COLOR_MODE_HDR_YES;
+	}
+
+	public static final Parcelable.Creator<Configuration> CREATOR = new Parcelable.Creator<Configuration>() {
+		public Configuration createFromParcel(Parcel source) {
+			return new Configuration(source);
+		}
+
+		public Configuration[] newArray(int size) {
+			return new Configuration[size];
+		}
+	};
+
+	private Configuration(Parcel source) {
+		readFromParcel(source);
 	}
 }

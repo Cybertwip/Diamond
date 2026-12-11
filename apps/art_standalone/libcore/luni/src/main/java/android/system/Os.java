@@ -353,6 +353,11 @@ public final class Os {
   /**
    * See <a href="http://man7.org/linux/man-pages/man2/open.2.html">open(2)</a>.
    */
+  /**
+   * See <a href="http://man7.org/linux/man-pages/man2/memfd_create.2.html">memfd_create(2)</a>.
+   */
+  public static FileDescriptor memfd_create(String name, int flags) throws ErrnoException { return Libcore.os.memfd_create(name, flags); }
+
   public static FileDescriptor open(String path, int flags, int mode) throws ErrnoException { return Libcore.os.open(path, flags, mode); }
 
   /**
@@ -450,6 +455,11 @@ public final class Os {
    * See <a href="http://man7.org/linux/man-pages/man2/sendfile.2.html">sendfile(2)</a>.
    */
   public static long sendfile(FileDescriptor outFd, FileDescriptor inFd, MutableLong inOffset, long byteCount) throws ErrnoException { return Libcore.os.sendfile(outFd, inFd, inOffset, byteCount); }
+
+  /**
+   * See <a href="http://man7.org/linux/man-pages/man2/sendfile.2.html">sendfile(2)</a>.
+   */
+  public static long sendfile(FileDescriptor outFd, FileDescriptor inFd, Int64Ref offset, long byteCount) throws ErrnoException { return Libcore.os.sendfile(outFd, inFd, offset, byteCount); }
 
   /**
    * See <a href="http://man7.org/linux/man-pages/man2/sendto.2.html">sendto(2)</a>.

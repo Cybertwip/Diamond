@@ -7,6 +7,56 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_app_NotificationManager_IMPORTANCE_UNSPECIFIED
+#define android_app_NotificationManager_IMPORTANCE_UNSPECIFIED -1000L
+#undef android_app_NotificationManager_IMPORTANCE_NONE
+#define android_app_NotificationManager_IMPORTANCE_NONE 0L
+#undef android_app_NotificationManager_IMPORTANCE_MIN
+#define android_app_NotificationManager_IMPORTANCE_MIN 1L
+#undef android_app_NotificationManager_IMPORTANCE_LOW
+#define android_app_NotificationManager_IMPORTANCE_LOW 2L
+#undef android_app_NotificationManager_IMPORTANCE_DEFAULT
+#define android_app_NotificationManager_IMPORTANCE_DEFAULT 3L
+#undef android_app_NotificationManager_IMPORTANCE_HIGH
+#define android_app_NotificationManager_IMPORTANCE_HIGH 4L
+#undef android_app_NotificationManager_IMPORTANCE_MAX
+#define android_app_NotificationManager_IMPORTANCE_MAX 5L
+#undef android_app_NotificationManager_AUTOMATIC_RULE_STATUS_UNKNOWN
+#define android_app_NotificationManager_AUTOMATIC_RULE_STATUS_UNKNOWN -1L
+#undef android_app_NotificationManager_AUTOMATIC_RULE_STATUS_ENABLED
+#define android_app_NotificationManager_AUTOMATIC_RULE_STATUS_ENABLED 1L
+#undef android_app_NotificationManager_AUTOMATIC_RULE_STATUS_DISABLED
+#define android_app_NotificationManager_AUTOMATIC_RULE_STATUS_DISABLED 2L
+#undef android_app_NotificationManager_AUTOMATIC_RULE_STATUS_REMOVED
+#define android_app_NotificationManager_AUTOMATIC_RULE_STATUS_REMOVED 3L
+#undef android_app_NotificationManager_AUTOMATIC_RULE_STATUS_ACTIVATED
+#define android_app_NotificationManager_AUTOMATIC_RULE_STATUS_ACTIVATED 4L
+#undef android_app_NotificationManager_AUTOMATIC_RULE_STATUS_DEACTIVATED
+#define android_app_NotificationManager_AUTOMATIC_RULE_STATUS_DEACTIVATED 5L
+#undef android_app_NotificationManager_G_NORMAL
+#define android_app_NotificationManager_G_NORMAL 0L
+#undef android_app_NotificationManager_G_LOW
+#define android_app_NotificationManager_G_LOW 1L
+#undef android_app_NotificationManager_G_HIGH
+#define android_app_NotificationManager_G_HIGH 2L
+#undef android_app_NotificationManager_G_URGENT
+#define android_app_NotificationManager_G_URGENT 3L
+#undef android_app_NotificationManager_INTERRUPTION_FILTER_UNKNOWN
+#define android_app_NotificationManager_INTERRUPTION_FILTER_UNKNOWN 0L
+#undef android_app_NotificationManager_INTERRUPTION_FILTER_ALL
+#define android_app_NotificationManager_INTERRUPTION_FILTER_ALL 1L
+#undef android_app_NotificationManager_INTERRUPTION_FILTER_PRIORITY
+#define android_app_NotificationManager_INTERRUPTION_FILTER_PRIORITY 2L
+#undef android_app_NotificationManager_INTERRUPTION_FILTER_NONE
+#define android_app_NotificationManager_INTERRUPTION_FILTER_NONE 3L
+#undef android_app_NotificationManager_INTERRUPTION_FILTER_ALARMS
+#define android_app_NotificationManager_INTERRUPTION_FILTER_ALARMS 4L
+#undef android_app_NotificationManager_BUBBLE_PREFERENCE_NONE
+#define android_app_NotificationManager_BUBBLE_PREFERENCE_NONE 0L
+#undef android_app_NotificationManager_BUBBLE_PREFERENCE_ALL
+#define android_app_NotificationManager_BUBBLE_PREFERENCE_ALL 1L
+#undef android_app_NotificationManager_BUBBLE_PREFERENCE_SELECTED
+#define android_app_NotificationManager_BUBBLE_PREFERENCE_SELECTED 2L
 /*
  * Class:     android_app_NotificationManager
  * Method:    nativeInitBuilder
@@ -18,18 +68,18 @@ JNIEXPORT jlong JNICALL Java_android_app_NotificationManager_nativeInitBuilder
 /*
  * Class:     android_app_NotificationManager
  * Method:    nativeAddAction
- * Signature: (JLjava/lang/String;ILandroid/content/Intent;)V
+ * Signature: (JLjava/lang/String;Ljava/lang/String;I)V
  */
 JNIEXPORT void JNICALL Java_android_app_NotificationManager_nativeAddAction
-  (JNIEnv *, jobject, jlong, jstring, jint, jobject);
+  (JNIEnv *, jobject, jlong, jstring, jstring, jint);
 
 /*
  * Class:     android_app_NotificationManager
  * Method:    nativeShowNotification
- * Signature: (JILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZILandroid/content/Intent;)V
+ * Signature: (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZ)V
  */
 JNIEXPORT void JNICALL Java_android_app_NotificationManager_nativeShowNotification
-  (JNIEnv *, jobject, jlong, jint, jstring, jstring, jstring, jboolean, jint, jobject);
+  (JNIEnv *, jobject, jlong, jstring, jstring, jstring, jstring, jboolean, jint, jboolean);
 
 /*
  * Class:     android_app_NotificationManager
@@ -42,10 +92,10 @@ JNIEXPORT void JNICALL Java_android_app_NotificationManager_nativeShowMPRIS
 /*
  * Class:     android_app_NotificationManager
  * Method:    nativeCancel
- * Signature: (I)V
+ * Signature: (Ljava/lang/String;)V
  */
 JNIEXPORT void JNICALL Java_android_app_NotificationManager_nativeCancel
-  (JNIEnv *, jobject, jint);
+  (JNIEnv *, jobject, jstring);
 
 /*
  * Class:     android_app_NotificationManager

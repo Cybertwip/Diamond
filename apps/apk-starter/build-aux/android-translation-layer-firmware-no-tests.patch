@@ -1,7 +1,6 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -89,8 +88,0 @@
--
+@@ -90,7 +90 @@
 -# test-runner.jar
 -subdir('src/test-runner')
 -
@@ -9,8 +8,9 @@
 -              install: true,
 -              install_dir : get_option('libdir') / 'java/dex/android_translation_layer',
 -              command: ['dx', '--dex', '--incremental', '--output='+join_paths(builddir_base, 'test_runner.jar'), test_runner_jar.full_path()])
-@@ -439,4 +430,0 @@
--
++# Diamond firmware omits the ATL instrumentation runner.
+@@ -440,3 +434 @@
 -# PackageManager's ABI choice (src/main-executable/apk_abi.c) on APKs made by the test
 -apk_abi_test = executable('apk_abi_test', ['tests/apk_abi_test.c', 'src/main-executable/apk_abi.c'])
 -test('apk_abi', find_program('python3'), args: [meson.current_source_dir() / 'tests/apk_abi_test.py', apk_abi_test])
++# Diamond firmware omits the ABI unit test.

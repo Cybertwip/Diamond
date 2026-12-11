@@ -2,20 +2,19 @@ package android.widget;
 
 import android.content.Context;
 import android.content.res.TypedArray;
-import android.graphics.drawable.Drawable;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 
 public class Button extends TextView {
 
-	private Drawable compoundDrawableLeft;
-
 	public Button(Context context) {
 		this(context, null);
 	}
 
-	public Button(Context context, AttributeSet attributeSet) {
-		this(context, attributeSet, 0);
+	/* AOSP: this(context, attrs, getButtonDefaultStyleAttr(context), getButtonDefaultStyleRes()), which are
+	 * R.attr.buttonStyle and 0 except for the Material 3 style of Wear watches */
+	public Button(Context context, AttributeSet attrs) {
+		this(context, attrs, com.android.internal.R.attr.buttonStyle, 0);
 	}
 
 	public Button(Context context, AttributeSet attrs, int defStyleAttr) {
@@ -25,15 +24,18 @@ public class Button extends TextView {
 	public Button(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
 		super(context, attrs, defStyleAttr, defStyleRes);
 
-		TypedArray a = context.obtainStyledAttributes(attrs, com.android.internal.R.styleable.TextView, 0, 0);
+		TypedArray a = context.obtainStyledAttributes(attrs, com.android.internal.R.styleable.TextView, defStyleAttr, defStyleRes);
 		if (a.hasValue(com.android.internal.R.styleable.TextView_text)) {
 			setText(a.getText(com.android.internal.R.styleable.TextView_text));
 		}
 
-		if (getBackground() != null) {
-			native_addClass(widget, "ATL-no-border");
-		}
 		a.recycle();
+
+		/* AOSP's Button draws only its background drawable and nothing without one (background="@null"): the
+		 * GtkButton never draws a frame, shadow or focus ring of its own, nor its own background */
+		gtk(() -> native_addClass(widget, "ATL-no-border"));
+		if (getBackground() == null)
+			gtk(() -> native_setBackgroundDrawable(widget, 0));
 	}
 
 	@Override
@@ -41,27 +43,44 @@ public class Button extends TextView {
 	public native void native_setText(long widget, String text);
 	@Override
 	protected native void nativeSetOnClickListener(long widget);
-	protected native void native_setCompoundDrawables(long widget, long paintable);
 
+	/* whether the GtkButton gets the touches of the current gesture (decided at its ACTION_DOWN) */
+	private boolean touchOnGtkPath = true;
+
+	/* the GtkButton clicks by itself when GTK delivers it the touch; when another view lies over it in GTK's pick (a
+	 * full-size overlay that does not consume the touch, which the Java dispatch passed as AOSP's does), GTK never
+	 * delivers it, so the touch is AOSP's: View.onTouchEvent() presses and clicks */
 	@Override
 	public boolean onTouchEvent(MotionEvent event) {
+		if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
+			touchOnGtkPath = native_gtkEventReaches();
+		if (!touchOnGtkPath)
+			return super.onTouchEvent(event);
 		return native_gtkEventPropagation();
 	}
 
 	@Override
 	public void setText(CharSequence text) {
-		native_setText(widget, String.valueOf(text));
+		/* AOSP TextView.setText(): a null text is the empty text (icon-only buttons set null) */
+		String label = text == null ? "" : text.toString();
+		this.label = label;
+		gtk(() -> native_setText(widget, label));
 	}
 
-	@Override
-	public native CharSequence getText();
+	private String label; // for getText() off the main thread; no initializer, TextView's constructor sets the text
 
 	@Override
-	public void setTextSize(float size) {}
-
-	@Override
-	public void setCompoundDrawables(Drawable left, Drawable top, Drawable right, Drawable bottom) {
-		compoundDrawableLeft = left;
-		native_setCompoundDrawables(widget, left != null ? left.paintable : 0);
+	public CharSequence getText() {
+		return gtkReady() ? native_getText() : label == null ? "" : label;
 	}
+	private native CharSequence native_getText();
+
+	/* the label of the GtkButton takes the size as an absolute Pango size in pixels; without it GTK's default font
+	 * (in points) follows gtk-xft-dpi, which Android's sp do not */
+	@Override
+	protected void applyNativeTextSize(float size) {
+		gtk(() -> native_setTextSize(widget, size));
+	}
+
+	private native void native_setTextSize(long widget, float size);
 }

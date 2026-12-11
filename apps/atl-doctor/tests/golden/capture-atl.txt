@@ -1,0 +1,35 @@
+Environment
+  mode: record
+  phases: start, Import
+  package: org.example.demo
+  version_name: 1.0
+  apk: demo.apk
+  started: 2026-11-01T10:00:00+00:00
+  ended: 2026-11-01T10:01:00+00:00
+  signal: SIGSEGV
+  Ends after window close: not checked (no close-window step, or the run was stopped before the check)
+  agent: skipped 1 malformed lines
+
+Fix first
+  53ac4e33   60  fatal signal SIGSEGV  [2x, first: start]
+      -> Fix the crash first; later findings may be consequences.
+  ee23dbfa   60  uncaught java.lang.IllegalStateException: bad state N  [1x, first: Import]
+      -> Fix the crash first; later findings may be consequences.
+  df514dc0   60  Ended without a System.exit/Runtime.exit call being seen (agent exit hooks: not reported)  [1x, first: Import]
+      -> The process ended in another way (native exit, signal, crash of the runtime); see the crash findings and the log.
+      process: signal SIGSEGV
+
+Exceptions
+  only ATL
+    286e960d    0  java.lang.NullPointerException: Attempt to read field X on null  [1x, first: start]
+
+Crashes
+  53ac4e33   60  fatal signal SIGSEGV  [2x, first: start]
+      -> Fix the crash first; later findings may be consequences.
+  ee23dbfa   60  uncaught java.lang.IllegalStateException: bad state N  [1x, first: Import]
+      -> Fix the crash first; later findings may be consequences.
+
+Exit cause
+  df514dc0   60  Ended without a System.exit/Runtime.exit call being seen (agent exit hooks: not reported)  [1x, first: Import]
+      -> The process ended in another way (native exit, signal, crash of the runtime); see the crash findings and the log.
+      process: signal SIGSEGV

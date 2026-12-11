@@ -233,6 +233,15 @@ public class Handler {
 		return new Handler(looper, null, true);
 	}
 
+	/* AOSP Handler.createAsync(Looper, Callback) */
+	public static Handler createAsync(Looper looper, Callback callback) {
+		if (looper == null)
+			throw new NullPointerException("looper must not be null");
+		if (callback == null)
+			throw new NullPointerException("callback must not be null");
+		return new Handler(looper, callback, true);
+	}
+
 	/**
 	 * Returns a string representing the name of the specified message.
 	 * The default implementation will either return the class name of the
@@ -385,6 +394,15 @@ public class Handler {
 	 */
 	public final boolean postDelayed(Runnable r, long delayMillis) {
 		return sendMessageDelayed(getPostMessage(r), delayMillis);
+	}
+
+	/**
+	 * Causes the Runnable r to be added to the message queue, to be run
+	 * after the specified amount of time elapses; the token can be used to
+	 * cancel it with {@link #removeCallbacksAndMessages}.
+	 */
+	public final boolean postDelayed(Runnable r, Object token, long delayMillis) {
+		return sendMessageDelayed(getPostMessage(r, token), delayMillis);
 	}
 
 	/**
@@ -697,6 +715,7 @@ public class Handler {
 
 	private final class MessengerImpl implements IMessenger {
 		public void send(Message msg) {
+			msg.sendingUid = Binder.getCallingUid(); /* AOSP Handler.MessengerImpl.send() */
 			Handler.this.sendMessage(msg);
 		}
 	}

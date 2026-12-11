@@ -19,6 +19,7 @@ package android.content.pm;
 import android.content.res.XmlResourceParser;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.text.TextUtils;
 import android.util.Printer;
 import java.text.Collator;
@@ -71,6 +72,9 @@ public class PackageItemInfo {
 	 */
 	public int logo;
 
+	/* AOSP PackageItemInfo.banner: the leanback banner; ATL does not read it from the manifest, so it stays 0 */
+	public int banner;
+
 	/**
 	 * Additional meta-data associated with this component.  This field
 	 * will only be filled in if you set the
@@ -78,9 +82,21 @@ public class PackageItemInfo {
 	 */
 	public Bundle metaData;
 
+	/**
+	 * If different of UserHandle.USER_NULL, The icon of this item will represent that user.
+	 * @hide
+	 */
+	public int showUserIcon;
+
+	/**
+	 * Whether the package is currently in an archived state.
+	 */
+	public boolean isArchived;
+
 	public PackageItemInfo() {
 		metaData = new Bundle();
 		packageName = "android";
+		showUserIcon = android.os.UserHandle.USER_NULL;
 	}
 
 	public PackageItemInfo(PackageItemInfo orig) {
@@ -94,7 +110,10 @@ public class PackageItemInfo {
 			nonLocalizedLabel = nonLocalizedLabel.toString().trim();
 		icon = orig.icon;
 		logo = orig.logo;
+		banner = orig.banner;
 		metaData = orig.metaData;
+		showUserIcon = orig.showUserIcon;
+		isArchived = orig.isArchived;
 	}
 
 	/**
@@ -146,6 +165,12 @@ public class PackageItemInfo {
 		return loadDefaultIcon(pm);
 	}
 
+	/* AOSP PackageItemInfo.loadUnbadgedIcon() = pm.loadUnbadgedItemIcon(): the icon without the work-profile badge;
+	 * ATL has no profiles, so nothing is badged and loadIcon() gives the same drawable */
+	public Drawable loadUnbadgedIcon(PackageManager pm) {
+		return loadIcon(pm);
+	}
+
 	/**
 	 * Retrieve the default graphical icon associated with this item.
 	 *
@@ -159,6 +184,20 @@ public class PackageItemInfo {
 	 */
 	protected Drawable loadDefaultIcon(PackageManager pm) {
 		return pm.getDefaultActivityIcon();
+	}
+
+	/* AOSP PackageItemInfo.loadBanner() / loadDefaultBanner() */
+	public Drawable loadBanner(PackageManager pm) {
+		if (banner != 0) {
+			Drawable dr = pm.getDrawable(packageName, banner, getApplicationInfo());
+			if (dr != null)
+				return dr;
+		}
+		return loadDefaultBanner(pm);
+	}
+
+	protected Drawable loadDefaultBanner(PackageManager pm) {
+		return null;
 	}
 
 	/**
@@ -244,6 +283,33 @@ public class PackageItemInfo {
 	 */
 	protected ApplicationInfo getApplicationInfo() {
 		return null;
+	}
+
+	/* AOSP PackageItemInfo.writeToParcel()/PackageItemInfo(Parcel) */
+	public void writeToParcel(Parcel dest, int parcelableFlags) {
+		dest.writeString8(name);
+		dest.writeString8(packageName);
+		dest.writeInt(labelRes);
+		TextUtils.writeToParcel(nonLocalizedLabel, dest, parcelableFlags);
+		dest.writeInt(icon);
+		dest.writeInt(logo);
+		dest.writeBundle(metaData);
+		dest.writeInt(banner);
+		dest.writeInt(showUserIcon);
+		dest.writeBoolean(isArchived);
+	}
+
+	protected PackageItemInfo(Parcel source) {
+		name = source.readString8();
+		packageName = source.readString8();
+		labelRes = source.readInt();
+		nonLocalizedLabel = TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(source);
+		icon = source.readInt();
+		logo = source.readInt();
+		metaData = source.readBundle();
+		banner = source.readInt();
+		showUserIcon = source.readInt();
+		isArchived = source.readBoolean();
 	}
 
 	public static class DisplayNameComparator

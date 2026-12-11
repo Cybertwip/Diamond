@@ -65,6 +65,9 @@ endif
 # Fetch the components at the pinned commits (does nothing for those already there).
 # (-Ddownload=false for the offline source bundle of packaging/, which has them all.)
 if get_option('download')
+  if get_option('diamond_arm32')
+    error('Diamond ARM32 uses vendored apps/ sources: pass -Ddownload=false with staged snapshots')
+  endif
   run_command(find_program('meson'), 'subprojects', 'download', '--sourcedir', meson.project_source_root(),
               check: true)
 endif

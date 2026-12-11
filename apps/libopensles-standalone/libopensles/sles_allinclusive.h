@@ -65,6 +65,10 @@ typedef struct COutputMix_struct COutputMix;
 #include <SDL_audio.h>
 #endif // USE_SDL
 
+#ifdef ANDROID_EXT
+#include "SLES/OpenSLES_AndroidConfiguration.h"
+#endif // ANDROID_EXT
+
 #ifdef ANDROID
 #include <utils/Log.h>
 #include <utils/KeyedVector.h>
@@ -976,6 +980,8 @@ enum AndroidObject_state {
     SDL_AudioDeviceID mAudioDevice; ///< SDL device dedicated to this audio player
     const void *mReader;            ///< Pointer to next frame in the current buffer
     SLuint32 mAvail;                ///< Number of available bytes in the current buffer
+    SLint32 mStreamType;            ///< SL_ANDROID_KEY_STREAM_TYPE, an SL_ANDROID_STREAM_* value
+    SLuint32 mPerformanceMode;      ///< SL_ANDROID_KEY_PERFORMANCE_MODE, an SL_ANDROID_PERFORMANCE_* value
 #endif
 #ifdef USE_SNDFILE
     struct SndFile mSndFile;
@@ -1048,6 +1054,8 @@ enum AndroidObject_state {
     SLuint32 mFramesSincePositionUpdate;
     SLboolean mMarkerReached;
     SLboolean mHeadStalled;
+    SLuint32 mRecordPreset;         ///< SL_ANDROID_KEY_RECORDING_PRESET, an SL_ANDROID_RECORDING_PRESET_* value
+    SLuint32 mPerformanceMode;      ///< SL_ANDROID_KEY_PERFORMANCE_MODE, an SL_ANDROID_PERFORMANCE_* value
 #endif
 } /*CAudioRecorder*/;
 

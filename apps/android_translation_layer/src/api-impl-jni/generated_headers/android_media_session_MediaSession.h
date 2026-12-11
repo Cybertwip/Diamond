@@ -7,18 +7,44 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_media_session_MediaSession_FLAG_HANDLES_MEDIA_BUTTONS
+#define android_media_session_MediaSession_FLAG_HANDLES_MEDIA_BUTTONS 1L
+#undef android_media_session_MediaSession_FLAG_HANDLES_TRANSPORT_CONTROLS
+#define android_media_session_MediaSession_FLAG_HANDLES_TRANSPORT_CONTROLS 2L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_PLAYBACK_STATE
+#define android_media_session_MediaSession_MSG_CONTROLLER_PLAYBACK_STATE 1L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_METADATA
+#define android_media_session_MediaSession_MSG_CONTROLLER_METADATA 2L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_QUEUE
+#define android_media_session_MediaSession_MSG_CONTROLLER_QUEUE 3L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_QUEUE_TITLE
+#define android_media_session_MediaSession_MSG_CONTROLLER_QUEUE_TITLE 4L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_EXTRAS
+#define android_media_session_MediaSession_MSG_CONTROLLER_EXTRAS 5L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_DESTROYED
+#define android_media_session_MediaSession_MSG_CONTROLLER_DESTROYED 6L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_EVENT
+#define android_media_session_MediaSession_MSG_CONTROLLER_EVENT 7L
+#undef android_media_session_MediaSession_MSG_CONTROLLER_AUDIO_INFO
+#define android_media_session_MediaSession_MSG_CONTROLLER_AUDIO_INFO 8L
+#undef android_media_session_MediaSession_MPRIS_STOPPED
+#define android_media_session_MediaSession_MPRIS_STOPPED 0L
+#undef android_media_session_MediaSession_MPRIS_PAUSED
+#define android_media_session_MediaSession_MPRIS_PAUSED 1L
+#undef android_media_session_MediaSession_MPRIS_PLAYING
+#define android_media_session_MediaSession_MPRIS_PLAYING 2L
 /*
  * Class:     android_media_session_MediaSession
  * Method:    nativeSetState
- * Signature: (IJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+ * Signature: (IJJJFLjava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V
  */
 JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState
-  (JNIEnv *, jobject, jint, jlong, jlong, jlong, jstring, jstring, jstring);
+  (JNIEnv *, jobject, jint, jlong, jlong, jlong, jfloat, jstring, jstring, jstring, jlong, jstring);
 
 /*
  * Class:     android_media_session_MediaSession
  * Method:    nativeSetCallback
- * Signature: (Landroid/media/session/MediaSession/Callback;)V
+ * Signature: (Landroid/media/session/MediaSession;)V
  */
 JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetCallback
   (JNIEnv *, jobject, jobject);

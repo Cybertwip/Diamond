@@ -1,6 +1,7 @@
 #include "../wrapper/verbose.h"
 #include <assert.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -8,6 +9,7 @@
 #include <netdb.h> // h_errno
 #include <setjmp.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,20 +59,6 @@ struct bionic_sigaction {
 #endif
 
 // Stuff that doesn't exist in glibc
-
-#define PROP_NAME_MAX  32
-#define PROP_VALUE_MAX 92
-
-int __system_property_get(const char *name, char *value)
-{
-	verbose("%s", name);
-
-	if (!strcmp(name, "ro.build.version.sdk"))
-		return snprintf(value, PROP_VALUE_MAX, "%d", 21);
-
-	*value = 0;
-	return 0;
-}
 
 pid_t gettid(void)
 {
@@ -211,19 +199,26 @@ glibc_dirent_to_bionic_dirent(const struct dirent *de, struct bionic_dirent *bde
 	    .d_type = de->d_type,
 	};
 	_Static_assert(sizeof(bde->d_name) >= sizeof(de->d_name), "bionic_dirent can't hold dirent's d_name");
-	memcpy(bde->d_name, de->d_name, sizeof(bde->d_name));
+	/* glibc's d_name ends with the record (d_reclen), not after 256 bytes: the last entry of the buffer
+	 * getdents() filled may end right before an unmapped page, so copy only up to the terminating NUL */
+	strncpy(bde->d_name, de->d_name, sizeof(bde->d_name) - 1);
 }
 
+/* bionic's dirent is glibc's dirent64 (ino64, off64, reclen, type, name[256]) */
+_Static_assert(sizeof(struct bionic_dirent) == sizeof(struct dirent64), "dirent64 layout differs");
+_Static_assert(offsetof(struct bionic_dirent, d_ino) == offsetof(struct dirent64, d_ino), "dirent64 layout differs");
+_Static_assert(offsetof(struct bionic_dirent, d_off) == offsetof(struct dirent64, d_off), "dirent64 layout differs");
+_Static_assert(offsetof(struct bionic_dirent, d_reclen) == offsetof(struct dirent64, d_reclen), "dirent64 layout differs");
+_Static_assert(offsetof(struct bionic_dirent, d_type) == offsetof(struct dirent64, d_type), "dirent64 layout differs");
+_Static_assert(offsetof(struct bionic_dirent, d_name) == offsetof(struct dirent64, d_name), "dirent64 layout differs");
+
+/* Like bionic, return the entry inside the stream's own buffer: it stays valid until the next readdir() on the
+ * same stream. A shared static copy was overwritten by readdir() on any other stream, e.g. a nested one. */
 struct bionic_dirent *
 bionic_readdir(DIR *dirp)
 {
 	assert(dirp);
-	static struct bionic_dirent bde;
-	struct dirent *de;
-	if (!(de = readdir(dirp)))
-		return NULL;
-	glibc_dirent_to_bionic_dirent(de, &bde);
-	return &bde;
+	return (struct bionic_dirent *)readdir64(dirp);
 }
 
 // readdir_r is deprecated in glibc, but as long as it exists, it makes sense to use it for implementing the bionic variant
@@ -272,6 +267,12 @@ int bionic_sigismember(const bionic_sigset_t *set, int sig)
 	return (int)((local_set[bit / LONG_BIT] >> (bit % LONG_BIT)) & 1);
 }
 
+/* Android: an app's sigaction() goes through ART's libsigchain, which keeps ART's handlers (implicit null checks,
+ * stack overflow checks of compiled code) in front of the app's for the signals ART claims. Called straight, glibc's
+ * sigaction() lets e.g. Gecko's crash reporter take SIGSEGV from ART, so every NullPointerException raised by an
+ * implicit null check becomes a crash. Without ART in the process (no sigchain_sigaction), glibc's sigaction(). */
+static int (*chained_sigaction)(int, const struct sigaction *, struct sigaction *);
+
 int bionic_sigaction(int sig, const struct bionic_sigaction *restrict act, struct bionic_sigaction *restrict oact)
 {
 	verbose("%d, %p, %p", sig, (void *)act, (void *)oact);
@@ -298,7 +299,12 @@ int bionic_sigaction(int sig, const struct bionic_sigaction *restrict act, struc
 		}
 	}
 
-	const int ret = sigaction(sig, (act ? &gact : NULL), (oact ? &goact : NULL));
+	if (!chained_sigaction) {
+		chained_sigaction = dlsym(RTLD_DEFAULT, "sigchain_sigaction");
+		if (!chained_sigaction)
+			chained_sigaction = sigaction;
+	}
+	const int ret = chained_sigaction(sig, (act ? &gact : NULL), (oact ? &goact : NULL));
 
 	if (oact) {
 		*oact = (struct bionic_sigaction){0};
@@ -450,6 +456,24 @@ int bionic_getaddrinfo(const char *hostname, const char *servname, const struct 
 		}
 	}
 	return result;
+}
+
+/* bionic's resolver entry points with a network (netid/mark or a net context): there is only the
+ * host's default network, so they resolve like getaddrinfo() */
+int bionic_android_getaddrinfofornet(const char *hostname, const char *servname, const struct bionic_addrinfo *hints,
+                                     unsigned netid, unsigned mark, struct bionic_addrinfo **res)
+{
+	(void)netid;
+	(void)mark;
+	return bionic_getaddrinfo(hostname, servname, hints, res);
+}
+
+struct android_net_context;
+int bionic_android_getaddrinfofornetcontext(const char *hostname, const char *servname, const struct bionic_addrinfo *hints,
+                                            const struct android_net_context *netcontext, struct bionic_addrinfo **res)
+{
+	(void)netcontext;
+	return bionic_getaddrinfo(hostname, servname, hints, res);
 }
 
 void bionic_freeaddrinfo(struct bionic_addrinfo *ai)

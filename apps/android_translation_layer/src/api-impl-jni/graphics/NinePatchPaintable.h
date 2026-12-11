@@ -28,6 +28,8 @@ struct _NinePatchPaintable {
 	int strechy_width;
 	int strechy_height;
 	int tint;
+	gboolean tint_multiply; // PorterDuff MULTIPLY instead of SRC_IN: the colors of the image are multiplied by the tint
+	float scale; // texels per logical pixel
 };
 G_DECLARE_FINAL_TYPE(NinePatchPaintable, ninepatch_paintable, NINEPATCH, PAINTABLE, GObject)
 

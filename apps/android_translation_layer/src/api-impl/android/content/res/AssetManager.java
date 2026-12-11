@@ -24,7 +24,6 @@ import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.util.AttributeSet;
 import android.util.Log;
-import android.util.Slog;
 import android.util.TypedValue;
 import java.io.*;
 import java.net.URL;
@@ -49,7 +48,7 @@ import java.util.zip.ZipEntry;
  * files that have been bundled with the application as a simple stream of
  * bytes.
  */
-public final class AssetManager {
+public final class AssetManager implements AutoCloseable {
 	static {
 		if (Build.VERSION.RESOURCES_SDK_INT == 0) {
 			// If we reach there, continuing execution will only result in a corrupted state
@@ -93,9 +92,11 @@ public final class AssetManager {
 
 	// For communication with native code.
 	private long mObject;
+
 	private int mNObject; // used by the NDK
 
 	private StringBlock mStringBlocks[] = null;
+	private static final HashMap<Long, StringBlock> sStringBlocks = new HashMap<Long, StringBlock>();
 
 	private int mNumRefs = 1;
 	private boolean mOpen = true;
@@ -137,6 +138,20 @@ public final class AssetManager {
 			for (int i = paths.length - 1; i >= 0; i--)
 				asset_paths.add(paths[i]);
 			asset_paths.add(android.os.Environment.getExternalStorageDirectory().getAbsolutePath() + "/");
+			/*String*/ Object[] asset_paths_arr = asset_paths.toArray();
+			native_setApkAssets(asset_paths_arr, asset_paths_arr.length);
+		}
+	}
+
+	/**
+	 * Create an AssetManager with the assets of another one, like ResourcesManager.createAssetManager()
+	 * does with the cached ApkAssets for a ResourcesImpl of its own.
+	 * {@hide}
+	 */
+	public AssetManager(AssetManager base) {
+		synchronized (this) {
+			init(android.os.Build.VERSION.RESOURCES_SDK_INT);
+			asset_paths.addAll(base.asset_paths);
 			/*String*/ Object[] asset_paths_arr = asset_paths.toArray();
 			native_setApkAssets(asset_paths_arr, asset_paths_arr.length);
 		}
@@ -196,8 +211,10 @@ public final class AssetManager {
 		if (id == 0)
 			return "";
 		TypedValue value = new TypedValue();
-		loadResourceValue(id, (short)0, value, true);
-		return value.coerceToString();
+		if (getResourceValue(id, 0, value, true)) {
+			return value.coerceToString();
+		}
+		return null;
 	}
 
 	/**
@@ -207,10 +224,13 @@ public final class AssetManager {
 	/*package*/ final CharSequence getResourceBagText(int ident, int bagEntryId) {
 		TypedValue value = new TypedValue();
 		int block = loadResourceBagValue(ident, bagEntryId, value, true);
-		if (block >= 0) {
-			return value.coerceToString();
+		if (block <= 0) {
+			return null;
 		}
-		return null;
+		if (value.type == TypedValue.TYPE_STRING) {
+			return getPooledString(block, value.data);
+		}
+		return value.coerceToString();
 	}
 
 	/**
@@ -227,7 +247,15 @@ public final class AssetManager {
 	                                           TypedValue outValue,
 	                                           boolean resolveRefs) {
 		int block = loadResourceValue(ident, (short)density, outValue, resolveRefs);
-		return block >= 0;
+		if (block <= 0) {
+			return false;
+		}
+		if (outValue.type == TypedValue.TYPE_STRING) {
+			if ((outValue.string = getPooledString(block, outValue.data)) == null) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -239,7 +267,7 @@ public final class AssetManager {
 		int n = getArraySize(id);
 		int[] valueArray = new int[n * STYLE_NUM_ENTRIES];
 		retrieveArray(id, valueArray);
-		CharSequence[] values = new String[n];
+		CharSequence[] values = new CharSequence[n];
 		TypedValue value = new TypedValue();
 		for (int i = 0; i < n; i++) {
 			value.data = valueArray[i * STYLE_NUM_ENTRIES + STYLE_DATA];
@@ -257,7 +285,15 @@ public final class AssetManager {
 	/*package*/ final boolean getThemeValue(long style, int ident,
 	                                        TypedValue outValue, boolean resolveRefs) {
 		int block = loadThemeAttributeValue(style, ident, outValue, resolveRefs);
-		return block >= 0;
+		if (block <= 0) {
+			return false;
+		}
+		if (outValue.type == TypedValue.TYPE_STRING) {
+			if ((outValue.string = getPooledString(block, outValue.data)) == null) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/*package*/ final void ensureStringBlocks() {
@@ -285,7 +321,24 @@ public final class AssetManager {
 		}
 	}
 
-	/*package*/ native final CharSequence getPooledString(int block, int id);
+	/* like AOSP's getPooledStringForCookie(): the string with its style spans, from the StringBlock of the
+	 * ApkAssets of the cookie. ATL never frees ApkAssets (load_apk_assets() in AssetManager.c), so their
+	 * string pools live for good and there is one StringBlock per pool, shared like AOSP's ApkAssets.mStringBlock. */
+	/*package*/ final CharSequence getPooledString(int block, int id) {
+		final long pool = getNativeStringBlock(block - 1);
+		if (pool == 0) {
+			return null;
+		}
+		StringBlock stringBlock;
+		synchronized (sStringBlocks) {
+			stringBlock = sStringBlocks.get(pool);
+			if (stringBlock == null) {
+				stringBlock = new StringBlock(pool, true);
+				sStringBlocks.put(pool, stringBlock);
+			}
+		}
+		return stringBlock.getSequence(id);
+	}
 
 	/**
 	 * Open an asset using ACCESS_STREAMING mode.  This provides access to
@@ -320,10 +373,14 @@ public final class AssetManager {
 	 * @see #list
 	 */
 	public final InputStream open(String fileName, int accessMode) throws IOException {
-		long asset = openAsset("assets/" + fileName, accessMode);
-		if (asset == 0)
-			throw new FileNotFoundException("file: " + fileName);
-		return new AssetInputStream(asset);
+		synchronized (this) {
+			long asset = openAsset("assets/" + fileName, accessMode);
+			if (asset == 0)
+				throw new FileNotFoundException("file: " + fileName);
+			AssetInputStream assetInputStream = new AssetInputStream(asset);
+			incRefsLocked(assetInputStream.hashCode()); // AOSP: AssetInputStream.close() gives the reference back
+			return assetInputStream;
+		}
 	}
 
 	public final AssetFileDescriptor openFd(String fileName) throws IOException {
@@ -393,10 +450,14 @@ public final class AssetManager {
 	 * @param accessMode Desired access mode for retrieving the data.
 	 */
 	public final InputStream openNonAsset(int cookie, String fileName, int accessMode) throws IOException {
-		long asset = openAsset(fileName, accessMode);
-		if (asset == 0)
-			throw new FileNotFoundException("file: " + fileName);
-		return new AssetInputStream(asset);
+		synchronized (this) {
+			long asset = openAsset(fileName, accessMode);
+			if (asset == 0)
+				throw new FileNotFoundException("file: " + fileName);
+			AssetInputStream assetInputStream = new AssetInputStream(asset);
+			incRefsLocked(assetInputStream.hashCode());
+			return assetInputStream;
+		}
 	}
 
 	public final AssetFileDescriptor openNonAssetFd(String fileName)
@@ -528,7 +589,11 @@ public final class AssetManager {
 					}
 				}
 			}
-			destroy();
+			synchronized (this) {
+				if (mObject != 0) {
+					destroy();
+				}
+			}
 		} finally {
 			super.finalize();
 		}
@@ -621,7 +686,7 @@ public final class AssetManager {
 		String[] apk_paths = apk_resource_path.split(":");
 		if (path.endsWith("/")) { // directory
 			for (String apk_path : apk_paths) {
-				try (JarFile apk = new JarFile(apk_path)) {
+				try (JarFile apk = new JarFile(apk_path, false)) {
 					Enumeration<JarEntry> entries = apk.entries();
 					while (entries.hasMoreElements()) {
 						JarEntry entry = entries.nextElement();
@@ -636,7 +701,7 @@ public final class AssetManager {
 			for (String apk_path : apk_paths) {
 				File apk_file = new File(apk_path);
 				if (!Files.exists(file) || Files.getLastModifiedTime(file).toMillis() < Files.getLastModifiedTime(apk_file.toPath()).toMillis()) {
-					try (JarFile apk = new JarFile(apk_file)) {
+					try (JarFile apk = new JarFile(apk_file, false)) {
 						ZipEntry entry = apk.getEntry(path);
 						if (entry == null)
 							continue;
@@ -681,6 +746,35 @@ public final class AssetManager {
 	 * Get the locales that this asset manager contains data for.
 	 */
 	public native final String[] getLocales();
+
+	/**
+	 * ATL: the colors of the system's theme overlay (resource ids and ARGB values, null for none), which
+	 * every AssetManager returns in place of framework-res' values (see android.atl.ATLThemeOverlay).
+	 * @hide
+	 */
+	public static native void setOverlayColors(int[] ids, int[] colors);
+
+	/**
+	 * ATL: the colors of the ResourcesLoaders added to any Resources (resource ids of any package and ARGB
+	 * values, null for none), which every AssetManager returns in place of the values of these resources.
+	 * @hide
+	 */
+	public static native void setLoaderColors(int[] ids, int[] colors);
+
+	/* the screen sizes (screenWidthDp, screenHeightDp, smallestScreenWidthDp) of all configurations
+	 * the app has resources for; a window resize that crosses one of them relaunches the activity */
+	public Configuration[] getSizeConfigurations() {
+		int[] sizes = getSizeConfigurationsNative();
+		Configuration[] configs = new Configuration[sizes.length / 3];
+		for (int i = 0; i < configs.length; i++) {
+			configs[i] = new Configuration();
+			configs[i].screenWidthDp = sizes[3 * i];
+			configs[i].screenHeightDp = sizes[3 * i + 1];
+			configs[i].smallestScreenWidthDp = sizes[3 * i + 2];
+		}
+		return configs;
+	}
+	private native final int[] getSizeConfigurationsNative();
 
 	/**
 	 * Change the configuation used when retrieving resources.  Not for use by
@@ -751,7 +845,7 @@ public final class AssetManager {
 	/*package*/ native final int getArraySize(int resource);
 	/*package*/ native final int retrieveArray(int resource, int[] outValues);
 	private native final int getStringBlockCount();
-	private native final int getNativeStringBlock(int block);
+	private native final long getNativeStringBlock(int block);
 
 	/**
 	 * {@hide}
@@ -776,7 +870,7 @@ public final class AssetManager {
 	private native final long newTheme();
 	private native final void deleteTheme(long theme);
 	/*package*/ native final void applyThemeStyle(long theme, int styleRes, boolean force);
-	/*package*/ native final void copyTheme(long dest, long source);
+	/*package*/ native final void copyTheme(long dest, AssetManager sourceAssets, long source);
 	/*package*/ native final int loadThemeAttributeValue(long theme, int ident,
 	                                                     TypedValue outValue,
 	                                                     boolean resolve);
@@ -802,9 +896,8 @@ public final class AssetManager {
 	}
 
 	private native final void init(int sdk_version);
-	private /*native*/ final void destroy() {
-		Slog.w(TAG, "AssetManager.destroy(): STUB");
-	}
+	/* AOSP nativeDestroy(): frees the native AssetManager and sets mObject to 0 */
+	private native final void destroy();
 
 	private final void incRefsLocked(int id) {
 		if (DEBUG_REFS) {
@@ -825,7 +918,7 @@ public final class AssetManager {
 		mNumRefs--;
 		// System.out.println("Dec streams: mNumRefs=" + mNumRefs
 		//                    + " mReleased=" + mReleased);
-		if (mNumRefs == 0) {
+		if (mNumRefs == 0 && mObject != 0) {
 			destroy();
 		}
 	}

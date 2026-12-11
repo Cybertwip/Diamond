@@ -34,7 +34,45 @@ public class Build {
 	/**
 	 * Either a changelist number, or a label like "M4-rc20".
 	 */
-	public static final String ID = getString("ro.build.id");
+	public static final String ID = computeId();
+
+	/* ATL sets no ro.build.id; like RELEASE, fall back to a value matching SDK_INT: the build ID of the release's
+	 * first AOSP tag (android-<version>_r1, source.android.com/docs/setup/reference/build-numbers) */
+	static String computeId() {
+		String id = getString("ro.build.id");
+		if (!UNKNOWN.equals(id))
+			return id;
+		switch (VERSION.SDK_INT) {
+			case VERSION_CODES.N:
+				return "NRD90M";
+			case VERSION_CODES.N_MR1:
+				return "NDE63H";
+			case VERSION_CODES.O:
+				return "OPR6.170623.010";
+			case VERSION_CODES.O_MR1:
+				return "OPM1.171019.011";
+			case VERSION_CODES.P:
+				return "PPR1.180610.009";
+			case VERSION_CODES.Q:
+				return "QP1A.190711.019";
+			case VERSION_CODES.R:
+				return "RP1A.200720.009";
+			case VERSION_CODES.S:
+				return "SP1A.210812.015";
+			case VERSION_CODES.S_V2:
+				return "SP2A.220305.012";
+			case VERSION_CODES.TIRAMISU:
+				return "TP1A.220624.014";
+			case VERSION_CODES.UPSIDE_DOWN_CAKE:
+				return "UP1A.231005.007";
+			case VERSION_CODES.VANILLA_ICE_CREAM:
+				return "AP3A.240905.015.A2";
+			case VERSION_CODES.BAKLAVA:
+				return "BP2A.250605.031.A2";
+			default:
+				return UNKNOWN;
+		}
+	}
 
 	/**
 	 * A build ID string meant for displaying to the user
@@ -59,17 +97,21 @@ public class Build {
 	/**
 	 * The name of the instruction set (CPU type + ABI convention) of native code.
 	 */
-	public static final String CPU_ABI = getString("ro.product.cpu.abi");
+	public static final String CPU_ABI;
 
 	/**
 	 * The name of the second instruction set (CPU type + ABI convention) of native code.
 	 */
-	public static final String CPU_ABI2 = getString("ro.product.cpu.abi2");
+	public static final String CPU_ABI2;
 
 	/**
 	 * The manufacturer of the product/hardware.
 	 */
-	public static final String MANUFACTURER = "HTC" /* HTC picked at random; getString("ro.product.manufacturer")*/;
+	public static final String SOC_MANUFACTURER = UNKNOWN; /* AOSP: ro.soc.manufacturer, "unknown" when not set */
+	public static final String SKU = UNKNOWN; /* AOSP: ro.boot.hardware.sku, "unknown" when not set */
+	public static final String SOC_MODEL = UNKNOWN; /* AOSP: ro.soc.model, "unknown" when not set */
+
+	public static final String MANUFACTURER = getString("ro.product.manufacturer");
 
 	/**
 	 * The brand (e.g., carrier) the software is customized for, if any.
@@ -107,11 +149,26 @@ public class Build {
 	 */
 	public static final String SERIAL = getString("ro.serialno");
 
-	public static final String[] SUPPORTED_ABIS = getString("ro.product.cpu.abilist").split(",");
+	/**
+	 * Gets the hardware serial number, if available. AOSP asks the device identifiers policy, which
+	 * answers like SERIAL for a caller that may read it; ATL has no permission model.
+	 */
+	public static String getSerial() {
+		return SERIAL;
+	}
+
+	public static final String[] SUPPORTED_ABIS = getStringList("ro.product.cpu.abilist", ",");
 
 	public static final String[] SUPPORTED_32_BIT_ABIS = getStringList("ro.product.cpu.abilist32", ",");
 
 	public static final String[] SUPPORTED_64_BIT_ABIS = getStringList("ro.product.cpu.abilist64", ",");
+
+	/* AOSP Build: CPU_ABI and CPU_ABI2 are the first two ABIs of the process (ATL runs 64 bit) */
+	static {
+		final String[] abiList = SUPPORTED_64_BIT_ABIS.length > 0 ? SUPPORTED_64_BIT_ABIS : SUPPORTED_ABIS;
+		CPU_ABI = abiList.length > 0 ? abiList[0] : UNKNOWN;
+		CPU_ABI2 = abiList.length > 1 ? abiList[1] : "";
+	}
 
 	/**
 	 * Various version strings.
@@ -145,6 +202,7 @@ public class Build {
 			String RESOURCES_SDK_INT_str = System.getProperty("Build.VERSION.RESOURCES_SDK_INT");
 
 			SDK_INT = SDK_INT_tmp;
+			SDK_INT_FULL = SDK_INT_tmp * 100000; /* ATL reports no minor SDK version, so the minor part is 0 */
 			RESOURCES_SDK_INT = (RESOURCES_SDK_INT_str != null) ? Math.max(Integer.parseInt(RESOURCES_SDK_INT_str), 1) : SDK_INT_tmp;
 		}
 
@@ -165,6 +223,17 @@ public class Build {
 		 * values are defined in {@link Build.VERSION_CODES}.
 		 */
 		public static final int SDK_INT;
+
+		/**
+		 * The SDK version including the minor version: SDK_INT * 100000 + minor.
+		 */
+		public static final int SDK_INT_FULL;
+
+		/**
+		 * The media performance class of the device (AOSP DeviceProperties.media_performance_class().orElse(0)):
+		 * 0 when the device declares none.
+		 */
+		public static final int MEDIA_PERFORMANCE_CLASS = 0;
 
 		/**
 		 * The user-visible SDK version of the framework in its raw String
@@ -198,6 +267,17 @@ public class Build {
 		public static final int PREVIEW_SDK_INT = SystemProperties.getInt("ro.build.version.preview_sdk", 0);
 
 		public static final String BASE_OS = getString("ro.build.version.base_os");
+
+		/* Native code reads these like on a device (android_get_device_api_level(), __system_property_get()):
+		 * hand it the values this class reports. */
+		static {
+			SystemProperties.publishToNative("ro.build.version.sdk", String.valueOf(SDK_INT));
+			SystemProperties.publishToNative("ro.build.version.sdk_full", (SDK_INT_FULL / 100000) + "." + (SDK_INT_FULL % 100000));
+			SystemProperties.publishToNative("ro.build.version.release", RELEASE);
+			SystemProperties.publishToNative("ro.build.version.codename", CODENAME);
+			SystemProperties.publishToNative("ro.build.version.release_or_codename", "REL".equals(CODENAME) ? RELEASE : CODENAME);
+			SystemProperties.publishToNative("ro.build.version.preview_sdk", String.valueOf(PREVIEW_SDK_INT));
+		}
 
 		static String computeIncremental() {
 			return getString("ro.build.version.incremental");
@@ -279,6 +359,8 @@ public class Build {
 					return "14";
 				case VERSION_CODES.VANILLA_ICE_CREAM:
 					return "15";
+				case VERSION_CODES.BAKLAVA:
+					return "16";
 				default:
 					return UNKNOWN;
 			}
@@ -1007,6 +1089,11 @@ public class Build {
 		 * Vanilla Ice Cream.
 		 */
 		public static final int VANILLA_ICE_CREAM = 35;
+
+		/**
+		 * Baklava.
+		 */
+		public static final int BAKLAVA = 36;
 	}
 
 	/**
@@ -1033,6 +1120,130 @@ public class Build {
 	}
 
 	// The following properties only make sense for internal engineering builds.
+	/* AOSP Build.Partition and getFingerprintedPartitions() (android-16.0.0_r4): the partitions with a
+	 * ro.<name>.build.fingerprint property */
+	public static class Partition {
+		public static final String PARTITION_NAME_SYSTEM = "system";
+		public static final String PARTITION_NAME_BOOTIMAGE = "bootimage";
+		public static final String PARTITION_NAME_ODM = "odm";
+		public static final String PARTITION_NAME_OEM = "oem";
+		public static final String PARTITION_NAME_PRODUCT = "product";
+		public static final String PARTITION_NAME_SYSTEM_EXT = "system_ext";
+		public static final String PARTITION_NAME_VENDOR = "vendor";
+
+		private final String mName;
+		private final String mFingerprint;
+		private final long mTimeMs;
+
+		private Partition(String name, String fingerprint, long timeMs) {
+			mName = name;
+			mFingerprint = fingerprint;
+			mTimeMs = timeMs;
+		}
+
+		public String getName() {
+			return mName;
+		}
+
+		public String getFingerprint() {
+			return mFingerprint;
+		}
+
+		public long getBuildTimeMillis() {
+			return mTimeMs;
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			if (!(o instanceof Partition)) {
+				return false;
+			}
+			Partition op = (Partition)o;
+			return mName.equals(op.mName) && mFingerprint.equals(op.mFingerprint) && mTimeMs == op.mTimeMs;
+		}
+
+		@Override
+		public int hashCode() {
+			return java.util.Objects.hash(mName, mFingerprint, mTimeMs);
+		}
+	}
+
+	public static java.util.List<Partition> getFingerprintedPartitions() {
+		java.util.ArrayList<Partition> partitions = new java.util.ArrayList<>();
+		String[] names = new String[] {
+			Partition.PARTITION_NAME_BOOTIMAGE,
+			Partition.PARTITION_NAME_ODM,
+			Partition.PARTITION_NAME_PRODUCT,
+			Partition.PARTITION_NAME_SYSTEM_EXT,
+			Partition.PARTITION_NAME_SYSTEM,
+			Partition.PARTITION_NAME_VENDOR
+		};
+		for (String name : names) {
+			String fingerprint = SystemProperties.get("ro." + name + ".build.fingerprint");
+			if (android.text.TextUtils.isEmpty(fingerprint)) {
+				continue;
+			}
+			long time = getLong("ro." + name + ".build.date.utc") * 1000;
+			partitions.add(new Partition(name, fingerprint, time));
+		}
+		return partitions;
+	}
+
+	/* AOSP Build.VERSION_CODES_FULL (major version * 100000 + minor version) */
+	public static class VERSION_CODES_FULL {
+		private VERSION_CODES_FULL() {}
+
+		public static final int BAKLAVA = 3600000;
+		public static final int BAKLAVA_1 = 3600001;
+		public static final int BASE = 100000;
+		public static final int BASE_1_1 = 200000;
+		public static final int CUPCAKE = 300000;
+		public static final int DONUT = 400000;
+		public static final int ECLAIR = 500000;
+		public static final int ECLAIR_0_1 = 600000;
+		public static final int ECLAIR_MR1 = 700000;
+		public static final int FROYO = 800000;
+		public static final int GINGERBREAD = 900000;
+		public static final int GINGERBREAD_MR1 = 1000000;
+		public static final int HONEYCOMB = 1100000;
+		public static final int HONEYCOMB_MR1 = 1200000;
+		public static final int HONEYCOMB_MR2 = 1300000;
+		public static final int ICE_CREAM_SANDWICH = 1400000;
+		public static final int ICE_CREAM_SANDWICH_MR1 = 1500000;
+		public static final int JELLY_BEAN = 1600000;
+		public static final int JELLY_BEAN_MR1 = 1700000;
+		public static final int JELLY_BEAN_MR2 = 1800000;
+		public static final int KITKAT = 1900000;
+		public static final int KITKAT_WATCH = 2000000;
+		public static final int LOLLIPOP = 2100000;
+		public static final int LOLLIPOP_MR1 = 2200000;
+		public static final int M = 2300000;
+		public static final int N = 2400000;
+		public static final int N_MR1 = 2500000;
+		public static final int O = 2600000;
+		public static final int O_MR1 = 2700000;
+		public static final int P = 2800000;
+		public static final int Q = 2900000;
+		public static final int R = 3000000;
+		public static final int S = 3100000;
+		public static final int S_V2 = 3200000;
+		public static final int TIRAMISU = 3300000;
+		public static final int UPSIDE_DOWN_CAKE = 3400000;
+		public static final int VANILLA_ICE_CREAM = 3500000;
+	}
+
+	public static final int BACKPORTED_FIX_STATUS_UNKNOWN = 0;
+	public static final int BACKPORTED_FIX_STATUS_FIXED = 1;
+	public static final int BACKPORTED_FIX_STATUS_NOT_APPLICABLE = 2;
+	public static final int BACKPORTED_FIX_STATUS_NOT_FIXED = 3;
+
+	/* AOSP Build.getBackportedFixStatus(): FIXED only if the id's bit is set in ro.build.backported_fixes.alias_bitset
+	 * (BackportedFixesProperties), which ATL has no source for, so every id is UNKNOWN (AOSP's statsd report is
+	 * left out) */
+	public static int getBackportedFixStatus(long id) {
+		return BACKPORTED_FIX_STATUS_UNKNOWN;
+	}
+
 	public static final long TIME = getLong("ro.build.date.utc") * 1000;
 	public static final String USER = getString("ro.build.user");
 	public static final String HOST = getString("ro.build.host");
@@ -1051,6 +1262,16 @@ public class Build {
 	 */
 	public static String getRadioVersion() {
 		return null;
+	}
+
+	/* AOSP Build.getMajorSdkVersion()/getMinorSdkVersion(): SDK_INT_FULL has the minor version in the last 5 digits
+	 * (VERSION_CODES_FULL.SDK_INT_MULTIPLIER) */
+	public static int getMajorSdkVersion(int sdkIntFull) {
+		return sdkIntFull / 100000;
+	}
+
+	public static int getMinorSdkVersion(int sdkIntFull) {
+		return sdkIntFull % 100000;
 	}
 
 	private static String getString(String property) {

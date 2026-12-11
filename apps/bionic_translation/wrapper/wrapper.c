@@ -13,6 +13,7 @@
 #include <pthread.h>
 
 #define ANDROID_LOG_VERBOSE 2
+#define ANDROID_LOG_INFO 4
 
 /* TODO: this file used to host a tracing mechanism. if this is ever desired,
  * feel free to reimplement it using the copyable functions */
@@ -33,8 +34,26 @@ static int fallback_verbose_log(int prio, const char *tag, const char *fmt, va_l
 	return ret;
 }
 
+/* liblog (art's fake_log_device) drops verbose and debug lines unless ANDROID_LOG_TAGS asks for them (the global
+ * minimum is info); __android_log_vprint asks __android_log_is_loggable first (two lock round trips and a walk of
+ * the tag list) for each of the linker's lines, one or more per relocation (~200 000 for VLC's libvlc.so).
+ * Without ANDROID_LOG_TAGS (read once) they are dropped here; with it (apk-starter's debug sets it) liblog
+ * filters as before. */
+bool android_log_below_info_wanted(void)
+{
+	static int wanted = -1;
+	int w = __atomic_load_n(&wanted, __ATOMIC_RELAXED);
+	if (w < 0) {
+		w = getenv("ANDROID_LOG_TAGS") != NULL;
+		__atomic_store_n(&wanted, w, __ATOMIC_RELAXED);
+	}
+	return w;
+}
+
 static int android_log_vprintf(int prio, const char *tag, const char *fmt, va_list ap)
 {
+	if (prio < ANDROID_LOG_INFO && !android_log_below_info_wanted())
+		return 0;
 
 	static __android_log_vprint_type *_android_log_vprintf = NULL;
 	if(!_android_log_vprintf) {

@@ -2,6 +2,7 @@
 #include <gdk/gdk.h>
 
 #include "../defines.h"
+#include "../util.h"
 #include "NinePatchPaintable.h"
 
 #include "../generated_headers/android_graphics_drawable_NinePatchDrawable.h"
@@ -75,8 +76,30 @@ JNIEXPORT jlong JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeC
 	return _INTPTR(paintable);
 }
 
-JNIEXPORT void JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeSetTint(JNIEnv *env, jobject this, jlong paintable_ptr, jint color)
+JNIEXPORT void JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeSetTint(JNIEnv *env, jobject this, jlong paintable_ptr, jint color, jboolean multiply)
 {
 	NinePatchPaintable *paintable = NINEPATCH_PAINTABLE(_PTR(paintable_ptr));
 	paintable->tint = color;
+	paintable->tint_multiply = multiply;
+	atl_paintable_invalidate(GDK_PAINTABLE(paintable), FALSE);
+}
+
+JNIEXPORT void JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeSetScale(JNIEnv *env, jobject this, jlong paintable_ptr, jfloat scale)
+{
+	NinePatchPaintable *paintable = NINEPATCH_PAINTABLE(_PTR(paintable_ptr));
+	paintable->scale = scale; // set right after creation, before the paintable is shown
+}
+
+/* the size of the image in logical pixels (AOSP NinePatchDrawable.getIntrinsicWidth/Height()): the texels
+ * divided by the texels per logical pixel */
+JNIEXPORT jint JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeGetWidth(JNIEnv *env, jobject this, jlong paintable_ptr)
+{
+	NinePatchPaintable *paintable = NINEPATCH_PAINTABLE(_PTR(paintable_ptr));
+	return (jint)(paintable->width / paintable->scale + 0.5f);
+}
+
+JNIEXPORT jint JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeGetHeight(JNIEnv *env, jobject this, jlong paintable_ptr)
+{
+	NinePatchPaintable *paintable = NINEPATCH_PAINTABLE(_PTR(paintable_ptr));
+	return (jint)(paintable->height / paintable->scale + 0.5f);
 }

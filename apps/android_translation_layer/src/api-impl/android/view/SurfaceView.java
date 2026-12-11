@@ -4,6 +4,7 @@ import android.atl.GskCanvas;
 import android.atl.annotation.Export;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.util.AttributeSet;
 import java.util.ArrayList;
@@ -13,54 +14,114 @@ public class SurfaceView extends View {
 	final ArrayList<SurfaceHolder.Callback> mCallbacks = new ArrayList<SurfaceHolder.Callback>();
 
 	public SurfaceView(Context context) {
-		super(context);
-
-		mSurface.widget = this.widget;
+		this(context, null);
 	}
 
 	public SurfaceView(Context context, AttributeSet attrs) {
-		super(context, attrs);
-
-		mSurface.widget = this.widget;
+		this(context, attrs, 0);
 	}
 
 	public SurfaceView(Context context, AttributeSet attrs, int defStyleAttr) {
-		super(context, attrs, defStyleAttr);
-
-		mSurface.widget = this.widget;
+		this(context, attrs, defStyleAttr, 0);
 	}
 
 	public SurfaceView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
-		super(context, attrs, defStyleAttr, defStyleRes);
+		this(context, attrs, defStyleAttr, defStyleRes, false);
+	}
 
-		mSurface.widget = this.widget;
+	/** @hide AOSP: disableBackgroundLayer only controls the background layer of the window compositor, which ATL does not have */
+	public SurfaceView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes, boolean disableBackgroundLayer) {
+		super(context, attrs, defStyleAttr, defStyleRes);
+		setWillNotDraw(true);
+
+		gtk(() -> mSurface.widget = widget); // the SurfaceViewWidget is made on the main thread
+		mSurface.atl_format = mRequestedFormat;
 	}
 
 	@Export
 	private void surfaceChanged(int format, int width, int height) {
-		for (SurfaceHolder.Callback c : mCallbacks) {
-			c.surfaceChanged(mSurfaceHolder, format, width, height);
+		/* AOSP reports the surface's format, the one requested with SurfaceHolder.setFormat() */
+		for (SurfaceHolder.Callback c : getSurfaceCallbacks()) {
+			c.surfaceChanged(mSurfaceHolder, mRequestedFormat, width, height);
 		}
 	}
 
+	/* AOSP: a copy, a callback may add or remove callbacks (SurfaceHolder.removeCallback() in surfaceDestroyed()) */
+	private SurfaceHolder.Callback[] getSurfaceCallbacks() {
+		SurfaceHolder.Callback[] callbacks;
+		synchronized (mCallbacks) {
+			callbacks = new SurfaceHolder.Callback[mCallbacks.size()];
+			mCallbacks.toArray(callbacks);
+		}
+		return callbacks;
+	}
+
+	private boolean mSurfaceCreated;
+
+	/* called when the widget is realized, or when the window is visible again (onWindowVisibilityChanged) */
 	@Export
 	private void surfaceCreated() {
-		for (SurfaceHolder.Callback c : mCallbacks) {
+		if (mSurfaceCreated)
+			return;
+		mSurfaceCreated = true;
+		for (SurfaceHolder.Callback c : getSurfaceCallbacks()) {
 			c.surfaceCreated(mSurfaceHolder);
+		}
+	}
+
+	/* AOSP SurfaceView: surfaceDestroyed() before the surface goes away (the view leaves the window or is hidden);
+	 * a later surfaceCreated() follows only after it */
+	@Export
+	private void surfaceDestroyed() {
+		if (!mSurfaceCreated)
+			return;
+		mSurfaceCreated = false;
+		for (SurfaceHolder.Callback c : getSurfaceCallbacks()) {
+			c.surfaceDestroyed(mSurfaceHolder);
+		}
+	}
+
+	/* AOSP SurfaceView.onWindowVisibilityChanged(): the surface exists only while the window is visible; when its
+	 * activity stops the surface is destroyed, when it starts again a new one is created */
+	@Override
+	protected void onWindowVisibilityChanged(int visibility) {
+		super.onWindowVisibilityChanged(visibility);
+		if (visibility != VISIBLE) {
+			surfaceDestroyed();
+		} else if (!mSurfaceCreated && getWidth() > 0 && getHeight() > 0) {
+			surfaceCreated();
+			surfaceChanged(mRequestedFormat, getWidth(), getHeight());
 		}
 	}
 
 	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
 
-	protected native long native_createSnapshot();
-	protected native void native_postSnapshot(long surfaceView, long snapshot);
+	protected static native long native_createSnapshot();
+	protected static native void native_postSnapshot(long surfaceView, long snapshot);
+	/* for an EGL window on this view's surface in another process (Surface.Endpoint): the socket for its buffers */
+	static native int native_connectRemote(long surfaceView);
+	/* the same for a SurfaceTexture: its frames are queued to it (SurfaceTexture.queueBuffer()) */
+	static native int native_connectRemoteTexture(android.graphics.SurfaceTexture surfaceTexture);
+	/** @hide SurfaceTexture.setDefaultBufferSize(): tells the producers of the SurfaceTexture the new size */
+	public static native void native_resizeRemoteTexture(android.graphics.SurfaceTexture surfaceTexture, int width, int height);
 
 	public SurfaceHolder getHolder() {
 		return mSurfaceHolder;
 	}
 
+	private SurfaceControl mSurfaceControl;
+
+	/* AOSP SurfaceView.getSurfaceControl() (API 29): the layer of this view's surface */
+	public SurfaceControl getSurfaceControl() {
+		if (mSurfaceControl == null)
+			mSurfaceControl = new SurfaceControl(this, null, "SurfaceView");
+		return mSurfaceControl;
+	}
+
 	final Surface mSurface = new Surface();
+	/* AOSP SurfaceView: RGB_565 until SurfaceHolder.setFormat() */
+	int mRequestedFormat = PixelFormat.RGB_565;
 
 	private final SurfaceHolder mSurfaceHolder = new SurfaceHolder() {
 		private static final String LOG_TAG = "SurfaceHolder";
@@ -82,9 +143,9 @@ public class SurfaceView extends View {
 
 		@Override
 		public void removeCallback(Callback callback) {
-			/*		synchronized (mCallbacks) {
-					mCallbacks.remove(callback);
-					}*/
+			synchronized (mCallbacks) {
+				mCallbacks.remove(callback);
+			}
 		}
 
 		@Override
@@ -106,17 +167,13 @@ public class SurfaceView extends View {
 
 		@Override
 		public void setFormat(int format) {
-			/*
-					// for backward compatibility reason, OPAQUE always
-					// means 565 for SurfaceView
-					if (format == PixelFormat.OPAQUE)
-					format = PixelFormat.RGB_565;
-
-					mRequestedFormat = format;
-					if (mWindow != null) {
-					updateWindow(false, false);
-					}*/
+			// for backward compatibility reason, OPAQUE always means 565 for SurfaceView (AOSP)
+			if (format == PixelFormat.OPAQUE)
+				format = PixelFormat.RGB_565;
+			mRequestedFormat = format;
+			mSurface.atl_format = format;
 		}
+
 
 		/**
 		 * @deprecated setType is now ignored.
@@ -228,16 +285,69 @@ public class SurfaceView extends View {
 
 		@Override
 		public Rect getSurfaceFrame() {
-			//		return mSurfaceFrame;
-			return new Rect(0, 0, 400, 400);
+			/* AOSP's mSurfaceFrame: the surface has the view's size (ATL ignores setFixedSize()) */
+			return new Rect(0, 0, getWidth(), getHeight());
 		}
 	};
 
+	/* AOSP SurfaceView.SURFACE_LIFECYCLE_* and setSurfaceLifecycle(): AOSP applies the requested
+	 * strategy at the next updateSurface(). ATL's surface is the GTK widget's and follows its
+	 * realization, so the request is stored only. */
+	public static final int SURFACE_LIFECYCLE_DEFAULT = 0;
+	public static final int SURFACE_LIFECYCLE_FOLLOWS_VISIBILITY = 1;
+	public static final int SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT = 2;
+
+	private int mRequestedSurfaceLifecycleStrategy = SURFACE_LIFECYCLE_DEFAULT;
+
+	public void setSurfaceLifecycle(int lifecycleStrategy) {
+		mRequestedSurfaceLifecycleStrategy = lifecycleStrategy;
+	}
+
+	/* AOSP SurfaceView sublayer (WindowManagerPolicyConstants): below the window by default, above it on top.
+	 * ATL draws the surface as a GTK widget in view order, so the requested sublayer is kept only */
+	private static final int APPLICATION_MEDIA_SUBLAYER = -2;
+	private static final int APPLICATION_MEDIA_OVERLAY_SUBLAYER = -1;
+	private static final int APPLICATION_PANEL_SUBLAYER = 1;
+
+	private int mRequestedSubLayer = APPLICATION_MEDIA_SUBLAYER;
+
 	public void setZOrderOnTop(boolean onTop) {
-		/* TODO */
+		mRequestedSubLayer = onTop ? APPLICATION_PANEL_SUBLAYER : APPLICATION_MEDIA_SUBLAYER;
+	}
+
+	public boolean isZOrderedOnTop() {
+		return mRequestedSubLayer > 0;
+	}
+
+	/* AOSP isAboveParent(): mSubLayer >= 0 */
+	private boolean isAboveParent() {
+		return mRequestedSubLayer >= 0;
+	}
+
+	/* AOSP SurfaceView.draw(): the surface is a layer of its own, below the window (where draw() clears a hole for
+	 * it) or above it; what the view draws (background, onDraw(), children, foreground) is on the window. When ATL
+	 * draws the view through Java (it draws something itself, e.g. after setWillNotDraw(false)), the surface's
+	 * widget goes into the same drawing: before the view's own drawing, or after it for a surface above the window */
+	@Override
+	public void draw(android.graphics.Canvas canvas) {
+		boolean surface = canvas instanceof android.atl.GskCanvas;
+		if (surface && !isAboveParent())
+			native_drawContent(widget, ((android.atl.GskCanvas)canvas).snapshot);
+		super.draw(canvas);
+		if (surface && isAboveParent())
+			native_drawContent(widget, ((android.atl.GskCanvas)canvas).snapshot);
+	}
+
+	/* AOSP: View.onDraw() draws nothing; the surface is drawn in draw() */
+	@Override
+	public void onDraw(android.graphics.Canvas canvas) {
 	}
 
 	public void setZOrderMediaOverlay(boolean mediaOverlay) {
-		/* TODO */
+		mRequestedSubLayer = mediaOverlay ? APPLICATION_MEDIA_OVERLAY_SUBLAYER : APPLICATION_MEDIA_SUBLAYER;
+	}
+
+	/* AOSP: keeps the surface out of screenshots and non-secure displays; there are none to keep it from here */
+	public void setSecure(boolean isSecure) {
 	}
 }

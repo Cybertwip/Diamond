@@ -197,6 +197,10 @@ static SLresult IEngine_CreateAudioPlayer(SLEngineItf self, SLObjectItf *pPlayer
                     if (SL_RESULT_SUCCESS != result) {
                         break;
                     }
+                    // AOSP android_audioPlayer_create(): ANDROID_DEFAULT_OUTPUT_STREAM_TYPE (AUDIO_STREAM_MUSIC),
+                    // ANDROID_PERFORMANCE_MODE_DEFAULT (ANDROID_PERFORMANCE_MODE_LATENCY)
+                    this->mStreamType = SL_ANDROID_STREAM_MEDIA;
+                    this->mPerformanceMode = SL_ANDROID_PERFORMANCE_LATENCY;
 #endif
 
                     // FIXME move to dedicated function
@@ -296,6 +300,9 @@ static SLresult IEngine_CreateAudioRecorder(SLEngineItf self, SLObjectItf *pReco
 #endif
 #ifdef USE_SDL
                     this->mAudioDevice = 0;
+                    // AOSP android_audioRecorder_checkSourceSink(): AUDIO_SOURCE_DEFAULT, ANDROID_PERFORMANCE_MODE_DEFAULT
+                    this->mRecordPreset = SL_ANDROID_RECORDING_PRESET_GENERIC;
+                    this->mPerformanceMode = SL_ANDROID_PERFORMANCE_LATENCY;
 #endif
 
                     // Check the source and sink parameters, and make a local copy of all parameters
