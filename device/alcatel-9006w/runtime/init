@@ -267,6 +267,16 @@ if [ -f /etc/mixos-application-runtime ] && [ -x /sbin/mixos-app ] &&
    [ -x /opt/mixos/runtime/usr/bin/python3 ]; then
     if /bin/sh /sbin/mixos-storage start >>/run/diagnostics/storage.log 2>&1; then
         boot_phase persistent-storage-ready
+        gpu_off_marker=/run/mixos-data/system/diagnostic-gpu-off
+        if [ "$(cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] &&
+           [ -f "$gpu_off_marker" ] && [ ! -L "$gpu_off_marker" ] &&
+           [ "$(/bin/busybox stat -c '%u:%a:%s:%h' "$gpu_off_marker")" = 0:600:0:1 ]; then
+            mixos_gpu=0
+            echo 'Diagnostic boot: Adreno disabled explicitly; framebuffer recovery selected.'
+        fi
+        if [ -x /sbin/mixos-persistent-diagnostics ]; then
+            /bin/sh /sbin/mixos-persistent-diagnostics </dev/null >>/run/diagnostics/persistent-recorder.log 2>&1 &
+        fi
         /bin/sh /sbin/mixos-services start >>/run/diagnostics/services.log 2>&1 &
         echo "Diamond device service supervisor started (PID $!)."
     else

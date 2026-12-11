@@ -321,10 +321,32 @@ func (m *serviceManager) startup() {
 	if err := os.WriteFile(serviceRoot+"/chrony.conf", []byte(chrony), 0600); err == nil {
 		m.startObserved("chronyd", "-d", "-u", "root", "-f", serviceRoot+"/chrony.conf")
 	}
-	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/mixos-firmware", "start")
+	// Explicit diagnostic isolation only: a cold boot without starting WCNSS
+	// distinguishes remoteproc/USB/system hangs from dashboard rendering.
+	// Still stage the modem firmware and start all independent services.
+	wifiOff, wifiOffErr := wifiControlOnly("/run/mixos-data/system/diagnostic-wifi-off")
+	if wifiOff {
+		kind, err := os.ReadFile("/run/mixos-storage-kind")
+		if err != nil || strings.TrimSpace(string(kind)) != "emmc" {
+			wifiOffErr = errors.New("Wi-Fi isolation marker requires persistent storage")
+		}
+	}
+	firmwareAction := "start"
+	if wifiOff || wifiOffErr != nil {
+		firmwareAction = "prepare"
+		m.state("wifi-diagnostic", "WCNSS cold-start omitted")
+		if wifiOffErr != nil {
+			m.state("wifi", wifiOffErr.Error())
+		} else {
+			m.state("wifi", "Wi-Fi disabled explicitly for this diagnostic boot")
+		}
+	}
+	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/mixos-firmware", firmwareAction)
 	_ = os.WriteFile("/run/diagnostics/firmware.log", out, 0600)
 	if radioErr != nil {
 		m.state("firmware", radioErr.Error())
+	} else if firmwareAction == "prepare" {
+		m.state("firmware", "OEM firmware staged; WCNSS startup omitted")
 	} else {
 		m.state("firmware", "WCNSS started")
 	}
@@ -332,8 +354,11 @@ func (m *serviceManager) startup() {
 	m.startPolicyKit()
 	// Wi-Fi readiness must not postpone cellular initialization (and vice versa).
 	var radioWG sync.WaitGroup
-	radioWG.Add(2)
-	go func() { defer radioWG.Done(); m.startWifi() }()
+	if firmwareAction == "start" {
+		radioWG.Add(1)
+		go func() { defer radioWG.Done(); m.startWifi() }()
+	}
+	radioWG.Add(1)
 	go func() { defer radioWG.Done(); m.startModem() }()
 	radioWG.Wait()
 }

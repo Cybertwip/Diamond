@@ -147,6 +147,8 @@ struct Gpu {
     frames: mpsc::SyncSender<GpuPacket>,
     results: mpsc::Receiver<io::Result<()>>,
     in_flight: bool,
+    #[cfg(feature = "alcatel-9006w")]
+    pending_alcatel: Option<GpuPacket>,
     vertices: Vec<u8>,
     #[cfg(feature = "alcatel-9006w")]
     app_texture: Vec<u8>,
@@ -237,6 +239,7 @@ impl Gpu {
             }
         });
         Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
+            #[cfg(feature = "alcatel-9006w")] pending_alcatel: None,
             #[cfg(feature = "alcatel-9006w")] app_texture: Vec::new() })
     }
     // Reset transient layers on every newly constructed frame. The vertex
@@ -295,19 +298,37 @@ impl Gpu {
     fn poll_alcatel(&mut self) -> io::Result<bool> {
         if !self.in_flight { return Ok(false); }
         match self.results.try_recv() {
-            Ok(result) => { self.in_flight=false; result?; Ok(true) },
+            Ok(result) => {
+                self.in_flight=false; result?;
+                #[cfg(feature = "alcatel-9006w")]
+                if let Some(packet)=self.pending_alcatel.take() {
+                    self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
+                    self.in_flight=true;
+                }
+                Ok(true)
+            },
             Err(mpsc::TryRecvError::Empty) => Ok(false),
             Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("GPU worker stopped")),
         }
     }
     #[cfg(feature = "alcatel-9006w")]
+    fn can_prepare_alcatel(&self) -> bool { self.pending_alcatel.is_none() }
+    #[cfg(feature = "alcatel-9006w")]
+    fn frames_before_next_alcatel(&self) -> u64 {
+        u64::from(self.in_flight)+u64::from(self.pending_alcatel.is_some())
+    }
+    #[cfg(feature = "alcatel-9006w")]
     fn submit_alcatel(&mut self) -> io::Result<bool> {
-        // Only one frame may be outstanding. The worker owns all blocking
-        // socket I/O and KMS completion; the UI never waits for an ack here.
-        if self.in_flight { return Ok(false); }
+        // Build one frame ahead while the renderer waits for vblank. Keep it
+        // in the UI process: the worker still receives exactly one frame per
+        // completed KMS flip. No unbounded queue or competing scanout owner.
+        if self.pending_alcatel.is_some() { return Ok(false); }
         let packet=self.take_frame();
-        self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
-        self.in_flight=true;
+        if self.in_flight { self.pending_alcatel=Some(packet); }
+        else {
+            self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
+            self.in_flight=true;
+        }
         Ok(true)
     }
     #[cfg(feature = "alcatel-9006w")]
@@ -774,6 +795,7 @@ mod fullscreen_splash_tests {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
+            #[cfg(feature="alcatel-9006w")] pending_alcatel:None,
             #[cfg(feature="alcatel-9006w")] app_texture:Vec::new()};
         let packet=gpu.take_frame();
         assert_eq!(packet.header(),3);
@@ -786,7 +808,7 @@ mod fullscreen_splash_tests {
     fn app_texture_packet_is_atomic_and_not_reused_on_home() {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:Vec::new(),app_texture:Vec::new()};
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,vertices:Vec::new(),app_texture:Vec::new()};
         let pixels=vec![0x29;16*8*4];
         assert!(gpu.app_surface(&pixels[..10],16,12,4).is_err());
         gpu.app_surface(&pixels,16,12,4).unwrap();
@@ -800,12 +822,39 @@ mod fullscreen_splash_tests {
         gpu.vertices.resize(120,0);
         assert_eq!(gpu.take_frame().header(),3);
     }
+    #[cfg(feature="alcatel-9006w")]
+    #[test]
+    fn alcatel_prepares_one_frame_ahead_without_early_kms_submission() {
+        let (frames,incoming)=mpsc::sync_channel(1);
+        let (done,results)=mpsc::sync_channel(1);
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
+            vertices:vec![1;120],app_texture:Vec::new()};
+        assert!(gpu.submit_alcatel().unwrap());
+        assert_eq!(incoming.try_recv().unwrap().vertices,vec![1;120]);
+        gpu.vertices=vec![2;120];
+        assert!(gpu.can_prepare_alcatel());
+        assert!(gpu.submit_alcatel().unwrap());
+        assert!(!gpu.can_prepare_alcatel());
+        assert_eq!(gpu.frames_before_next_alcatel(),2);
+        assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
+        gpu.vertices=vec![3;120];
+        assert!(!gpu.submit_alcatel().unwrap());
+        done.send(Ok(())).unwrap();
+        assert!(gpu.poll_alcatel().unwrap());
+        assert_eq!(incoming.try_recv().unwrap().vertices,vec![2;120]);
+        assert!(gpu.can_prepare_alcatel());
+        assert_eq!(gpu.frames_before_next_alcatel(),1);
+        done.send(Ok(())).unwrap();
+        assert!(gpu.poll_alcatel().unwrap());
+        assert!(!gpu.in_flight);
+    }
     #[test]
     fn cpu_splash_retires_pending_gpu_vertices_before_presenting() {
         let (mut screen,path,before) = fixture(640,480,0,false);
         let (frames,incoming) = mpsc::sync_channel(1);
         let (_done,results) = mpsc::sync_channel(1);
         screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
+            #[cfg(feature = "alcatel-9006w")] pending_alcatel:None,
             #[cfg(feature = "alcatel-9006w")] app_texture:Vec::new() });
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
         boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",0);
