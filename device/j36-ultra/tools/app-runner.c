@@ -1332,7 +1332,7 @@ int main(int argc,char **argv) {
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
         const char *ext = argc > 2 ? strrchr(argv[2],'.') : NULL;
-        bool glx = xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
+        bool glx = android || xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
         execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
@@ -1602,10 +1602,10 @@ int main(int argc,char **argv) {
             has_frame=true;
         }
         send_input(display,inputs,count,notification_captured,browser || android,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
-        bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        bool show_buttons = !debug_app && !xbox && !android && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
-        bool cursor_moved=browser && (mx!=last_x || my!=last_y);
+        bool cursor_moved=(browser || android) && (mx!=last_x || my!=last_y);
         if (presented && (damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
             usleep(8000);
@@ -1638,7 +1638,7 @@ int main(int argc,char **argv) {
         }
         if(image) {
             if(image->bits_per_pixel==32 && image->red_mask==0xff0000 && image->green_mask==0xff00 && image->blue_mask==0xff) {
-                if(browser) {
+                if(browser || android) {
                     // XGetImage excludes the hardware cursor.
                     draw_cursor(image,mx,my);
                 }

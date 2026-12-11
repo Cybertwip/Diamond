@@ -1,0 +1,8 @@
+# Debian trixie ARMhf runtime; SDK and JDK stay in the build worker.
+python3 python3-gi gir1.2-gtk-4.0 dbus-daemon dbus-bin
+libegl1 libelf1t64 libunwind8 libbsd0 libsdl2-2.0-0 libsndfile1
+libicu76 libssl3t64 libexpat1 liblz4-1 liblzma5 libcap2 zlib1g
+libgtk-4-1 libvulkan1 libopenxr-loader1 libfontconfig1 libgl1 libwayland-client0
+libportal1 libsqlite3-0 libavcodec61 libavfilter10 libavformat61 libavutil59 libswscale8
+libdrm2 libgudev-1.0-0 libwebkitgtk-6.0-4 libsecret-1-0 libpangoft2-1.0-0 libwebp7 libasound2t64
+librsvg2-2 libpipewire-0.3-0t64 libgl1-mesa-dri libstdc++6 ca-certificates fonts-dejavu-core
