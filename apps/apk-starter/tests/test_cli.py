@@ -281,10 +281,10 @@ def test_remove_all_goes_on_after_a_failure(box, capsys, monkeypatch):
     (box.data / "apps" / "a.broken.apk").write_bytes(b"x")
     real = cli.remove_app
 
-    def remove(paths, pkg, purge):
+    def remove(paths, pkg, purge, **kwargs):
         if pkg == "a.broken":
             raise StarterError("cannot remove a.broken: busy")
-        return real(paths, pkg, purge)
+        return real(paths, pkg, purge, **kwargs)
     monkeypatch.setattr(cli, "remove_app", remove)
     capsys.readouterr()
     assert main(["--remove-all"], env=box.env) == 1

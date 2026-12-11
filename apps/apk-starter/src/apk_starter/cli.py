@@ -16,7 +16,7 @@ from pathlib import Path
 from .apkinfo import PACKAGE_RE, ApkInfo, read_apk_info, read_icon
 from .errors import ApkError, NoMenuEntry, SignatureConflict, StarterError, UsageError, describe_error
 from .i18n import _
-from . import dexopt, diag, i18n, isolation, splits
+from . import dexopt, diag, i18n, isolation, offload, splits
 from .launch import (DEFAULT_SIZE, build_command, build_env, cached_apk_info, parse_size, prepare_apk,
                      remember_size, remembered_size, sdk_for)
 from .paths import PROFILE_RE, Paths, apply_profile
@@ -33,7 +33,7 @@ RUN_REF = f"{APP_ID}//{_PROFILE}" if PROFILE_RE.fullmatch(_PROFILE) else APP_ID 
 # The portal's menu entries run the current branch (no --branch), so a test build makes none: its apps start from
 # its own window.
 MENU_ENTRIES = RUN_REF == APP_ID
-VALUE_OPTIONS = ("--sdk", "--size", "--uri", "--install", "--install-request", "--remove", "--uninstall-request", "--details")
+VALUE_OPTIONS = ("--sdk", "--size", "--uri", "--install", "--install-request", "--remove", "--offload", "--uninstall-request", "--details")
 DISPLAY_VARS = ("WAYLAND_DISPLAY", "DISPLAY")
 
 
@@ -70,8 +70,10 @@ def split_diag_option(argv: list[str]) -> tuple[list[str], str | None, Path | No
 def resolve_target(paths: Paths, target: str) -> Path:
     if Path(target).is_file():
         return Path(target)
-    if "/" not in target and PACKAGE_RE.fullmatch(target) and paths.apk(target).is_file():
-        return paths.apk(target)
+    if "/" not in target and PACKAGE_RE.fullmatch(target):
+        offload.refuse_launch(paths, target)
+        if paths.apk(target).is_file():
+            return paths.apk(target)
     if "/" in target or target.lower().endswith((".apk", ".apks", ".xapk")):
         raise ApkError(
             _("cannot read {file}: no such file (inside the Flatpak sandbox only paths passed with "
@@ -262,11 +264,14 @@ def parts_dir(paths: Paths) -> tempfile.TemporaryDirectory:
 
 def install_files(paths: Paths, files: list[Path], lang: str | None, env: Mapping[str, str] | None = None,
                   report: Callable[[str], None] = _stderr, warn: Callable[[str], None] = _stderr,
-                  label: str | None = None, flt: str = dexopt.FULL, *, prepare: bool = True) -> ApkInfo:
+                  label: str | None = None, flt: str = dexopt.FULL, *, prepare: bool = True,
+                  expected_package: str | None = None) -> ApkInfo:
     """Install an APK, a split APK (base and parts) or a bundle; `label` replaces the app's own name; `flt` is
     the compiler filter of the install (QUICK when the app is started right after: FULL then follows)."""
     with parts_dir(paths) as tmp:
         info, parts = read_parts(paths, files, lang, Path(tmp))
+        if expected_package is not None and info.package != expected_package:
+            raise UsageError(_("Choose the APK files for {package}.").format(package=expected_package))
         if label:
             info = dataclasses.replace(info, label=label)
         if splits.translated(splits.primary_abi(splits.abis(parts))):
@@ -280,12 +285,25 @@ def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ..
                   warn: Callable[[str], None] = _stderr, flt: str = dexopt.FULL,
                   installer: str | None = None, *, prepare: bool = True) -> ApkInfo:
     from . import portal
-    if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and info.package == "com.aurora.store":
+    required_seed = offload.enabled(os.environ if env is None else env) and info.package == "com.aurora.store"
+    if required_seed:
         from .diamond import verify_seed
         verify_seed(info.path)
     with package_lock(paths, info.package):
-        check_signer(paths, info)
-        install_app(paths, info, parts, installer)
+        # The mandatory, independently verified seed can repair an interrupted
+        # old metadata write. It is never eligible for offloading.
+        meta = {} if required_seed else offload.metadata(paths, info.package)
+        restoring = offload.KEY in meta
+        if not restoring:
+            check_signer(paths, info)
+        with offload.restore_sources(paths, meta, info.path, parts) as (base, sources):
+            if restoring:
+                verified = read_apk_info(base, lang)
+                icon = read_icon(base, [path for _name, path in sources]) if sources else verified.icon
+                info = dataclasses.replace(verified, path=paths.apk(verified.package),
+                                           label=meta.get("label") or verified.label, icon=icon or verified.icon)
+            install_app(paths, dataclasses.replace(info, path=base), sources,
+                        installer or (meta.get("installer") if restoring else None))
         with contextlib.suppress(OSError):          # the first start then needs not parse the APK (F182)
             cached_apk_info(paths, paths.apk(info.package), lang, lambda p, _l: dataclasses.replace(info, path=p))
         if prepare:
@@ -402,17 +420,27 @@ def _delete_data(paths: Paths, pkg: str) -> None:
 
 def clear_data(paths: Paths, pkg: str) -> None:
     """Delete the app data; the app stays installed."""
-    with package_lock(paths, pkg):
+    with package_lock(paths, pkg), offload.lifetime(paths, pkg, editing=True):
         _delete_data(paths, pkg)
 
 
-def remove_app(paths: Paths, pkg: str, purge: bool) -> list[str]:
+def offload_app(paths: Paths, pkg: str, env: Mapping[str, str]) -> None:
+    """Free installed code while retaining a checked reinstall identity and data."""
+    if not offload.enabled(env):
+        raise UsageError(_("Offloading is available in Diamond's SD-card Android environment."))
+    if pkg in offload.PROTECTED:
+        raise UsageError(_("This system app cannot be offloaded."))
+    with package_lock(paths, pkg), offload.lifetime(paths, pkg, editing=True, env=env):
+        offload.remove_code(paths, pkg, env)
+
+
+def remove_app(paths: Paths, pkg: str, purge: bool, *, env: Mapping[str, str] = os.environ) -> list[str]:
     """Remove the app even when the portal fails (else it could never be removed); returns warnings."""
     from . import portal
-    if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and pkg == "com.aurora.store":
+    if offload.enabled(env) and pkg == "com.aurora.store":
         raise UsageError("Aurora Store is required by Diamond and cannot be uninstalled.")
     warnings = []
-    with package_lock(paths, pkg):
+    with package_lock(paths, pkg), offload.lifetime(paths, pkg, editing=True, env=env):
         if not paths.meta(pkg).exists() and not paths.apk(pkg).exists():
             raise UsageError(_("not installed: {package}").format(package=pkg))
         try:
@@ -430,16 +458,16 @@ def remove_app(paths: Paths, pkg: str, purge: bool) -> list[str]:
     return warnings
 
 
-def remove_all(paths: Paths, purge: bool) -> tuple[list[str], list[str]]:
+def remove_all(paths: Paths, purge: bool, *, env: Mapping[str, str] = os.environ) -> tuple[list[str], list[str]]:
     """Remove every app, going on after a failure; returns (warnings, errors)."""
     pkgs = {d["package"] for d in list_installed(paths)} | {f.stem for f in paths.apps_dir().glob("*.apk")}
     warnings, errors = [], []
     for pkg in sorted(pkgs):
         if PACKAGE_RE.fullmatch(pkg):
-            if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and pkg == "com.aurora.store":
+            if offload.enabled(env) and pkg == "com.aurora.store":
                 continue
             try:
-                warnings += remove_app(paths, pkg, purge)
+                warnings += remove_app(paths, pkg, purge, env=env)
             except (StarterError, OSError) as e:
                 errors.append(describe_error(e))
     return warnings, errors
@@ -456,7 +484,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="apk-starter", allow_abbrev=False,
         usage="%(prog)s [--debug[=DIR] | --debug-full[=DIR]] [--sdk N] [--size WxH] [--] [APK|PACKAGE] [ATL-ARGS...]\n"
               "       %(prog)s --install APK | --list | --remove PACKAGE [--purge] | --remove-all [--purge]\n"
-              "       %(prog)s --version\n"
+              "       %(prog)s --offload PACKAGE (Diamond only) | --version\n"
               "       %(prog)s            " + _("(no arguments: open the management window)"),
         description=_("Start Android apps (APK) with Android Translation Layer."))
     p.add_argument("--debug", nargs="?", const=True, metavar="DIR",
@@ -480,7 +508,8 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--setup-aurora", action="store_true",
                    help=_("download Aurora Store from F-Droid, check its signature and install it"))
     g.add_argument("--list", action="store_true", help=_("list installed apps"))
-    g.add_argument("--remove", metavar="PACKAGE", help=_("remove an installed app"))
+    g.add_argument("--remove", metavar="PACKAGE", help=_("remove an installed or offloaded app"))
+    g.add_argument("--offload", metavar="PACKAGE", help=_("Diamond: remove app code without deleting its data"))
     g.add_argument("--remove-all", action="store_true",
                    help=_("remove all installed apps and their menu entries (before uninstalling the Flatpak)"))
     g.add_argument("--version", action="store_true", help=_("show the version and exit"))
@@ -530,7 +559,7 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
         # (GLib, KDE). As Android's launcher intent (no data), that starts the app itself.
         tail, args.uri = [args.uri], None
     mode = (args.install or args.install_request or args.setup_aurora or args.setup_microg or args.list or args.remove
-            or args.remove_all or args.version)
+            or args.remove_all or args.offload or args.version)
     more = tail if (args.install or args.install_request) else []       # the further parts of a split APK
     if mode and ((tail and not more) or level is not None or args.sdk is not None or args.size or args.uri):
         parser.error(_("--install, --list, --remove, --remove-all and --version take no other arguments"))
@@ -544,14 +573,19 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
         return 0
     if args.list:
         for d in list_installed(paths):
+            if offload.KEY in d:
+                continue
             print("\t".join(" ".join(str(d.get(k) or "").split()) for k in ("package", "label", "version_name")))
         return 0
+    if args.offload:
+        offload_app(paths, args.offload, env)
+        return 0
     if args.remove:
-        for w in remove_app(paths, args.remove, args.purge):
+        for w in remove_app(paths, args.remove, args.purge, env=env):
             print(f"apk-starter: {w}", file=sys.stderr)
         return 0
     if args.remove_all:
-        warnings, errors = remove_all(paths, args.purge)
+        warnings, errors = remove_all(paths, args.purge, env=env)
         for line in warnings + errors:
             print(f"apk-starter: {line}", file=sys.stderr)
         return 1 if errors else 0
@@ -603,7 +637,8 @@ def _start(paths: Paths, args, level: str | None, into: Path | None, tail: list[
         own = paths.apk(info.package)
         mine = cached_apk_info(paths, own, lang_from_env(env), read_apk_info) \
             if paths.meta(info.package).is_file() and own.is_file() else None
-        if mine is None or (mine.version_code, mine.version_name) != (info.version_code, info.version_name):
+        if offload.KEY in offload.metadata(paths, info.package) or mine is None or (
+                mine.version_code, mine.version_name) != (info.version_code, info.version_name):
             try:                                    # this app first: QUICK is all the start needs, FULL follows
                 with dexopt.urgent(paths, str(paths.apk(info.package))):
                     install_files(paths, [apk], lang_from_env(env), env, flt=dexopt.QUICK)
@@ -615,6 +650,13 @@ def _start(paths: Paths, args, level: str | None, into: Path | None, tail: list[
                 raise
         apk = paths.apk(info.package)
         info = cached_apk_info(paths, apk, lang_from_env(env), read_apk_info)
+    with offload.lifetime(paths, info.package, editing=False, env=env):
+        offload.refuse_launch(paths, info.package)
+        return _run_installed(paths, args, level, into, info, atl_args, env)
+
+
+def _run_installed(paths: Paths, args, level: str | None, into: Path | None, info: ApkInfo,
+                   atl_args: list[str], env: Mapping[str, str]) -> int:
     if args.size:
         size = parse_size(args.size)
     else:
@@ -705,7 +747,7 @@ def prepare_all(paths: Paths, env: Mapping[str, str], report: Callable[[str], No
     text); they are also noted on stderr: ART then compiles at the start, as before."""
     problems: list[tuple[str | None, str]] = []
     try:
-        installed = [m["package"] for m in list_installed(paths)]
+        installed = [m["package"] for m in list_installed(paths) if offload.KEY not in m]
         if not dexopt.runtime_ready(paths, env):
             working(dict.fromkeys(installed, _("Preparing…")))
         try:
@@ -754,6 +796,8 @@ def refresh_menu_entries(paths: Paths, lang: str | None, renewing: Callable[[str
         pass
     renewed = []
     for meta in list_installed(paths):
+        if offload.KEY in meta:
+            continue
         pkg = meta["package"]
         try:
             current = portal.launcher_entry(pkg)
