@@ -272,8 +272,18 @@ impl Gpu {
             #[cfg(not(feature = "alcatel-9006w"))] surface:Vec::new()}
     }
     fn vertex(&mut self, point: (f32, f32), rgb: u32, uv: (f32, f32), alpha: f32, width: usize, height: usize) {
+        self.clip_vertex([2.*point.0/width as f32-1., 1.-2.*point.1/height as f32, 0., 1.], rgb, uv, alpha);
+    }
+    fn model_vertex(&mut self, point: (f32,f32), z: f32, rgb: u32, width: usize,height: usize) {
+        // Both GPU workers already treat homogeneous w!=1 as an ordered
+        // depth-tested batch. Projected XY is fixed; preserve it after division.
+        const W: f32 = 2.;
+        self.clip_vertex([W*(2.*point.0/width as f32-1.), W*(1.-2.*point.1/height as f32),
+                          -W*z/32., W],rgb,(-1.,-1.),1.);
+    }
+    fn clip_vertex(&mut self, clip: [f32;4], rgb: u32, uv: (f32,f32), alpha: f32) {
         let color = [((rgb >> 16) & 255) as f32 / 255., ((rgb >> 8) & 255) as f32 / 255., (rgb & 255) as f32 / 255.];
-        for value in [2. * point.0 / width as f32 - 1., 1. - 2. * point.1 / height as f32, 0., 1., color[0], color[1], color[2], uv.0, uv.1, alpha] {
+        for value in clip.into_iter().chain([color[0],color[1],color[2],uv.0,uv.1,alpha]) {
             self.vertices.extend_from_slice(&value.to_le_bytes());
         }
     }
@@ -481,13 +491,15 @@ impl Screen {
         }
     }
     fn triangle(&mut self, a: (f32,f32), b: (f32,f32), c: (f32,f32), color: u32) {
+        let edge = |p: (f32,f32), q: (f32,f32), x: f32, y: f32|
+            (q.0-p.0)*(y-p.1)-(q.1-p.1)*(x-p.0);
+        let area = edge(a,b,c.0,c.1);
+        if !area.is_finite() || area.abs()<0.001 { return; }
         if let Some(gpu) = &mut self.gpu {
             gpu.triangle([a,b,c], color, self.width, self.height);
             return;
         }
-        let edge = |p: (f32,f32), q: (f32,f32), x: f32, y: f32|
-            (q.0-p.0)*(y-p.1)-(q.1-p.1)*(x-p.0);
-        let sign = edge(a,b,c.0,c.1).signum();
+        let sign = area.signum();
         let min_x = a.0.min(b.0).min(c.0).floor().max(0.) as i32;
         let max_x = a.0.max(b.0).max(c.0).ceil().min(self.width as f32) as i32;
         let min_y = a.1.min(b.1).min(c.1).floor().max(0.) as i32;
@@ -501,19 +513,36 @@ impl Screen {
         }
     }
     fn shaded_triangle(&mut self, p: [(f32,f32);3], colors: [u32;3]) {
+        self.shaded_triangle_layer(p,colors,None);
+    }
+    fn shaded_model_triangle(&mut self,p:[(f32,f32);3],z:[f32;3],colors:[u32;3],depth:Option<&mut home_scene::MeshDepth>) {
+        self.shaded_triangle_layer(p,colors,Some((z,depth)));
+    }
+    fn shaded_triangle_layer(&mut self, p: [(f32,f32);3], colors: [u32;3],
+                             mut model:Option<([f32;3],Option<&mut home_scene::MeshDepth>)>) {
+        let [a,b,c]=p;
+        let area=(b.0-a.0)*(c.1-a.1)-(b.1-a.1)*(c.0-a.0);
+        if !area.is_finite() || area.abs()<0.001 {return;}
         if let Some(gpu)=&mut self.gpu {
-            for (point,color) in p.into_iter().zip(colors) {
-                gpu.vertex(point,color,(-1.,-1.),1.,self.width,self.height);
+            for (i,(point,color)) in p.into_iter().zip(colors).enumerate() {
+                if let Some((z,_))=&model {
+                    gpu.model_vertex(point,z[i],color,self.width,self.height);
+                } else {
+                    gpu.vertex(point,color,(-1.,-1.),1.,self.width,self.height);
+                }
             }
             return;
         }
-        let [a,b,c]=p;
-        let area=(b.0-a.0)*(c.1-a.1)-(b.1-a.1)*(c.0-a.0);
-        if area.abs()<0.001 {return;}
+        let top_left=|(a,b):((f32,f32),(f32,f32))| {
+            let (a,b)=if area>0. {(a,b)}else{(b,a)};
+            b.1<a.1 || (b.1==a.1 && b.0>a.0)
+        };
+        let inclusive=[(b,c),(c,a),(a,b)].map(top_left);
         let left=a.0.min(b.0).min(c.0).floor().max(0.) as i32;
         let right=a.0.max(b.0).max(c.0).ceil().min(self.width as f32) as i32;
         let top=a.1.min(b.1).min(c.1).floor().max(0.) as i32;
         let bottom=a.1.max(b.1).max(c.1).ceil().min(self.height as f32) as i32;
+        let channels=[16u32,8,0].map(|shift|colors.map(|color|((color>>shift)&255) as f32));
         for y in top..bottom {
             for x in left..right {
                 let dx=x as f32+0.5-a.0;
@@ -521,13 +550,12 @@ impl Screen {
                 let v=(dx*(c.1-a.1)-dy*(c.0-a.0))/area;
                 let w=((b.0-a.0)*dy-(b.1-a.1)*dx)/area;
                 let u=1.-v-w;
-                if u>=0. && v>=0. && w>=0. {
-                    let channel=|shift:u32| {
-                        let [ca,cb,cc]=colors.map(|color|((color>>shift)&255) as f32);
-                        (ca*u+cb*v+cc*w).round() as u32
-                    };
-                    self.pixel(x,y,(channel(16)<<16)|(channel(8)<<8)|channel(0));
+                if ![u,v,w].into_iter().zip(inclusive).all(|(weight,edge)|weight>0. || (weight==0. && edge)) {continue;}
+                if let Some((z,depth))=&mut model {
+                    if !depth.as_deref_mut().is_some_and(|d| d.occupy(x,y,z[0]*u+z[1]*v+z[2]*w)) {continue;}
                 }
+                let [r,g,b]=channels.map(|[ca,cb,cc]|(ca*u+cb*v+cc*w).round() as u32);
+                self.pixel(x,y,(r<<16)|(g<<8)|b);
             }
         }
     }
@@ -788,6 +816,26 @@ mod fullscreen_splash_tests {
                 fs::remove_file(path).unwrap();
             }}
         }
+    }
+
+    #[test]
+    fn mesh_depth_reuses_vertex_wire_format_and_keeps_2d_layers() {
+        let (frames,_incoming)=mpsc::sync_channel(1);
+        let (_done,results)=mpsc::sync_channel(1);
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:Vec::new(),
+            #[cfg(feature="alcatel-9006w")] pending_alcatel:None,
+            #[cfg(feature="alcatel-9006w")] app_texture:Vec::new()};
+        let point=(30.,40.);
+        for z in [4.,-4.] {
+            gpu.model_vertex(point,z,0xffffff,120,100);
+        }
+        gpu.vertex(point,0xffffff,(-1.,-1.),1.,120,100);
+        assert_eq!(gpu.vertices.len(),120);
+        let read=|v:usize,c:usize|f32::from_le_bytes(gpu.vertices[v*40+c*4..][..4].try_into().unwrap());
+        assert_eq!((read(0,0)/read(0,3),read(0,1)/read(0,3)),(read(2,0),read(2,1)));
+        assert!(read(0,2)/read(0,3)<read(1,2)/read(1,3));
+        assert_eq!(read(0,3),2.);
+        assert_eq!(read(2,3),1.);
     }
 
     #[test]

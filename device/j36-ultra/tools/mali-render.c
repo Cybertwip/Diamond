@@ -118,7 +118,7 @@ int main(int argc, char **argv)
     glBindRenderbuffer(GL_RENDERBUFFER,depth);
     glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,w,h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
-    glDepthFunc(GL_LEQUAL);
+    glDepthFunc(GL_LESS);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return 1;
     glViewport(0,0,w,h);
     glGenBuffers(1,&vbo);

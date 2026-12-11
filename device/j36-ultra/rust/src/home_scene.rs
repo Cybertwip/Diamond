@@ -29,6 +29,34 @@ fn unit(v: Point) -> Point {
     v.map(|x| x/length)
 }
 
+// The framebuffer fallback needs depth only within the clipped solid mesh
+// rectangle, not for the whole dashboard or overlaid 2D controls.
+pub(super) struct MeshDepth { left:i32, top:i32, width:usize, height:usize, values:Vec<f32> }
+
+impl MeshDepth {
+    fn bounded(points:impl Iterator<Item=(f32,f32)>,width:usize,height:usize)->Self {
+        let (mut x0,mut y0,mut x1,mut y1)=(f32::INFINITY,f32::INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY);
+        for (x,y) in points.filter(|(x,y)|x.is_finite() && y.is_finite()) {
+            x0=x0.min(x); y0=y0.min(y); x1=x1.max(x); y1=y1.max(y);
+        }
+        let left=x0.floor().clamp(0.,width as f32) as i32;
+        let top=y0.floor().clamp(0.,height as f32) as i32;
+        let width=(x1.ceil().clamp(0.,width as f32) as i32-left).max(0) as usize;
+        let height=(y1.ceil().clamp(0.,height as f32) as i32-top).max(0) as usize;
+        Self{left,top,width,height,values:vec![f32::NEG_INFINITY;width*height]}
+    }
+
+    pub(super) fn occupy(&mut self,x:i32,y:i32,depth:f32)->bool {
+        let Some(x)=x.checked_sub(self.left).and_then(|v|usize::try_from(v).ok()) else{return false};
+        let Some(y)=y.checked_sub(self.top).and_then(|v|usize::try_from(v).ok()) else{return false};
+        if x>=self.width || y>=self.height || !depth.is_finite(){return false;}
+        let old=&mut self.values[y*self.width+x];
+        if depth<=*old {return false;}
+        *old=depth;
+        true
+    }
+}
+
 impl Model {
     // Share vertices between adjacent faces so specular highlights travel
     // continuously around the object as it rotates.
@@ -85,6 +113,43 @@ impl Model {
             let normal=std::array::from_fn(|i|c*side[i]+s*up[i]);
             Vertex{position:std::array::from_fn(|i|p[i]+normal[i]*radius),normal,color}
         });
+    }
+
+    fn headset(&mut self) {
+        use std::f32::consts::{PI,TAU};
+        // A single elliptical band: white outer shell, satin rim and graphite
+        // lining. One surface prevents nearly coplanar layered trim from flickering.
+        self.surface(16,32,|u,v| {
+            let (s,c)=(PI*v).sin_cos();
+            let (round_s,round_c)=(TAU*u).sin_cos();
+            let radial=[c,-s,0.];
+            let r=1.17+0.26*s;
+            let center=[10.7*c,0.1-13.1*s,0.];
+            let position=[center[0]+radial[0]*r*round_c,center[1]+radial[1]*r*round_c,2.25*round_s];
+            let normal=unit([radial[0]*round_c/r,radial[1]*round_c/r,round_s/2.25]);
+            let color=if round_c< -0.55 {0x535b64} else if round_c<0.13 {0xa7afb8} else {0xf5f6f8};
+            Vertex{position,normal,color}
+        });
+        // Paired earcups, each a continuous spun cross-section. Material seams
+        // are borders in the same mesh rather than separate stacked surfaces.
+        let profile = [
+            ( 7.5,0.0,-1.00,0x626a73),(7.5,0.61,-0.94,0x626a73),
+            ( 7.7,0.85,-0.72,0x545d66),(8.4,0.99,-0.24,0x444c55),
+            ( 9.3,1.03,0.00,0x444c55),(9.8,1.02,0.14,0x787f88),
+            (10.1,1.00,0.17,0xc4cbd2),(11.1,0.99,0.23,0xf3f4f6),
+            (12.2,0.95,0.47,0xf3f4f6),(13.0,0.84,0.78,0xe0e4e8),
+            (13.35,0.69,0.94,0xe0e4e8),(13.40,0.0,1.00,0xe0e4e8),
+        ];
+        for sign in [-1.,1.] {
+            self.surface(32,profile.len()-1,|u,v| {
+                let (s,c)=(TAU*u).sin_cos();
+                let i=(v*(profile.len()-1) as f32).round() as usize;
+                let (x,r,nx,color):(f32,f32,f32,u32)=profile[i];
+                let radial=(1.-nx*nx).sqrt();
+                Vertex{position:[sign*x,4.6+6.6*r*c,4.8*r*s],
+                       normal:unit([sign*nx,radial*c/6.6,radial*s/4.8]),color}
+            });
+        }
     }
 
     pub fn new(icon: Icon) -> Self {
@@ -180,14 +245,7 @@ impl Model {
                     });
                 }
             }
-            Icon::Media => {
-                m.tube(32,0xe077a3,2.1,|t| {let (s,c)=(PI*t).sin_cos();[11.3*c,-12.5*s+1.,0.]});
-                for sign in [-1.,1.] {
-                    m.shell([sign*11.,4.,0.],[3.9,7.8,5.8],0xb95b84,0.78);
-                    m.shell([sign*8.,4.,0.],[2.5,6.4,4.8],0x433955,0.76);
-                    m.shell([sign*11.,3.2,4.7],[2.,3.3,1.2],0xf5c0bc,1.);
-                }
-            }
+            Icon::Media => m.headset(),
             Icon::Storage => {
                 // One continuous profile, from the metal connector to the rounded end cap.
                 let rings = [
@@ -285,17 +343,19 @@ impl Model {
             let projection=size/(32.-z*0.15);
             ((cx+x*projection,cy+y*projection),z,n[2],shade(vertex.color,diffuse,highlight),diffuse,highlight)
         }).collect();
-        let mut visible:Vec<_>=self.faces.iter().filter(|face|face.indices.iter().any(|&i|points[i].2>0.))
-            .map(|face|(face.indices.iter().map(|&i|points[i].1).sum::<f32>(),face)).collect();
-        visible.sort_unstable_by(|a,b|a.0.total_cmp(&b.0));
-        for (_, face) in visible {
+        // Sort-free depth test on the GPU and on framebuffer fallback.
+        // Face-centre sorting was wrong where cup/gear surfaces intersected.
+        let mut depth=screen.gpu.is_none().then(||MeshDepth::bounded(points.iter().map(|p|p.0),screen.width,screen.height));
+        for face in self.faces.iter().filter(|face|face.indices.iter().any(|&i|points[i].2>0.)) {
             let xy=face.indices.map(|i|points[i].0);
+            let z=face.indices.map(|i|points[i].1);
             let lighting=face.indices.map(|i| {
                 if self.vertices[i].color==face.material { points[i].3 }
                 else { shade(face.material,points[i].4,points[i].5) }
             });
             for tri in [[0,1,2],[2,3,0]] {
-                screen.shaded_triangle(tri.map(|k|xy[k]),tri.map(|k|lighting[k]));
+                screen.shaded_model_triangle(tri.map(|k|xy[k]),tri.map(|k|z[k]),
+                    tri.map(|k|lighting[k]),depth.as_mut());
             }
         }
     }
@@ -305,7 +365,7 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
             focus: f32, kind: Icon, label: &str, value: &str) {
     let (x,y,w,h)=bounds;
     let tint=match kind {
-        Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xeb629c,
+        Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xbac4d0,
         Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, Icon::Phone => 0x73e2bc, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }
@@ -332,6 +392,47 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn intersecting_faces_choose_nearest_per_pixel_independent_of_submission_order() {
+        use std::{fs::File,time::Instant};
+        let mut screen=Screen{file:File::open("/dev/null").unwrap(),mapped:None,width:24,height:24,stride:96,
+            pixels:vec![0;24*96],gpu:None,retiring:None,
+            #[cfg(feature="alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false};
+        let shape=[(1.,1.),(21.,1.),(1.,21.)];
+        let draw=|screen:&mut Screen, order:[usize;2]| {
+            let mut depth=MeshDepth::bounded(shape.into_iter(),screen.width,screen.height);
+            for i in order {
+                let (z,color)=[([-2.,4.,-2.],0xffffff),([0.,0.,0.],0x303840)][i];
+                screen.shaded_model_triangle(shape,z,[color;3],Some(&mut depth));
+            }
+        };
+        draw(&mut screen,[0,1]);
+        let first=screen.pixels.clone();
+        screen.pixels.fill(0);
+        draw(&mut screen,[1,0]);
+        assert_eq!(screen.pixels,first);
+        let rgb=|x:usize,y:usize|u32::from_le_bytes(first[y*96+x*4..][..4].try_into().unwrap());
+        assert_eq!(rgb(3,3),0x303840);
+        assert_eq!(rgb(13,3),0xffffff);
+        // Normal 2D UI layers can still paint over solid meshes.
+        screen.rect(13,3,1,1,0x0098aa);
+        assert_eq!(u32::from_le_bytes(screen.pixels[3*96+13*4..][..4].try_into().unwrap()),0x0098aa);
+    }
+
+    #[test]
+    fn headset_uses_only_neutral_materials_and_bounded_mesh() {
+        let headset=Model::new(Icon::Media);
+        assert!(headset.vertices.len()<1400);
+        let materials=headset.faces.iter().map(|face|face.material).collect::<std::collections::HashSet<_>>();
+        assert!(materials.contains(&0xf5f6f8) && materials.contains(&0x444c55));
+        for rgb in materials {
+            let c=[rgb>>16,(rgb>>8)&255,rgb&255];
+            assert!(c.iter().max().unwrap()-c.iter().min().unwrap()<24);
+        }
+        assert!(headset.vertices.iter().all(|v|v.position.into_iter().chain(v.normal).all(f32::is_finite)));
+    }
+
     #[test]
     fn each_home_object_has_a_shaded_and_distinct_rotating_silhouette() {
         use std::{collections::HashSet, fs::File, time::Instant};
