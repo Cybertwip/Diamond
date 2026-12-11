@@ -317,7 +317,7 @@ impl Status {
 struct Background {width:usize,height:usize,stride:usize,light:bool,pixels:Vec<u8>}
 struct Assets { models: [home_scene::Model; TILE_COUNT],background:RefCell<Option<Background>> }
 impl Assets {
-    fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new),background:RefCell::new(None) } }
+    fn new() -> Self { Self { models: view::HOME_MESHES.map(home_scene::Model::for_home),background:RefCell::new(None) } }
     fn paint_background(&self,screen:&mut Screen) {
         if let Some(gpu)=&mut screen.gpu {
             gpu.begin_alcatel_frame();
@@ -1002,7 +1002,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android Apps","box86"=>"Box86 Apps","camera"=>"Camera","usb-debug"=>"USB Debug",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
 
@@ -2693,7 +2693,7 @@ mod tests {
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
                     assert_eq!(TILE_COUNT,10);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","ANDROID APPS","BOX86 APPS","CAMERA"]);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {

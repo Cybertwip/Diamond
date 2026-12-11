@@ -2,6 +2,17 @@
 use super::{blend, fit_text, localization, text_width, Icon, Screen};
 #[path = "alice_mesh.rs"]
 pub(super) mod alice_mesh;
+#[path = "mesh_badges.rs"]
+mod mesh_badges;
+#[path = "mesh_game.rs"]
+mod mesh_game;
+#[path = "mesh_objects.rs"]
+mod mesh_objects;
+
+#[derive(Clone, Copy, Debug)]
+pub enum HomeMesh {
+    Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera,
+}
 
 pub const COUNT: usize = 10;
 type Point = [f32; 3];
@@ -22,7 +33,7 @@ struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
 type MeshCache = std::cell::RefCell<Option<([u32; 6], Vec<u8>)>>;
-pub struct Model { cached: MeshCache, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
+pub struct Model { cached: MeshCache, xbox: bool, gloss: f32, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -81,22 +92,6 @@ impl Model {
         }
     }
 
-    fn shell(&mut self, center: Point, radii: Point, color: u32, squash: f32) {
-        use std::f32::consts::{PI,TAU};
-        let signed=|x:f32,p:f32| x.abs().powf(p)*x.signum();
-        let (sectors,bands)=if cfg!(feature="alcatel-9006w") {
-            if radii.iter().copied().fold(0.0f32,f32::max)<3.0 {(12,6)} else {(18,9)}
-        } else {(24,12)};
-        self.surface(sectors,bands,|u,v| {
-            let (s,c)=(TAU*u).sin_cos();
-            let (y,r)=(PI*(v-0.5)).sin_cos();
-            let sphere=[r*c,y,r*s];
-            let position=std::array::from_fn(|i|center[i]+radii[i]*signed(sphere[i],squash));
-            let normal=unit(std::array::from_fn(|i|signed(sphere[i],2.-squash)/radii[i]));
-            Vertex{position,normal,color}
-        });
-    }
-
     // Sweep a round tube along a curved centerline. Radial and axial normals
     // also cover the tilted platter, headphone arch, and lengths of gear teeth.
     fn tube(&mut self, steps:usize, color:u32, radius:f32, center:impl Fn(f32)->Point) {
@@ -115,196 +110,26 @@ impl Model {
         });
     }
 
-    fn headset(&mut self) {
-        use std::f32::consts::{PI,TAU};
-        // A single elliptical band: white outer shell, satin rim and graphite
-        // lining. One surface prevents nearly coplanar layered trim from flickering.
-        self.surface(16,32,|u,v| {
-            let (s,c)=(PI*v).sin_cos();
-            let (round_s,round_c)=(TAU*u).sin_cos();
-            let radial=[c,-s,0.];
-            let r=1.17+0.26*s;
-            let center=[10.7*c,0.1-13.1*s,0.];
-            let position=[center[0]+radial[0]*r*round_c,center[1]+radial[1]*r*round_c,2.25*round_s];
-            let normal=unit([radial[0]*round_c/r,radial[1]*round_c/r,round_s/2.25]);
-            let color=if round_c< -0.55 {0x535b64} else if round_c<0.13 {0xa7afb8} else {0xf5f6f8};
-            Vertex{position,normal,color}
-        });
-        // Paired earcups, each a continuous spun cross-section. Material seams
-        // are borders in the same mesh rather than separate stacked surfaces.
-        let profile = [
-            ( 7.5,0.0,-1.00,0x626a73),(7.5,0.61,-0.94,0x626a73),
-            ( 7.7,0.85,-0.72,0x545d66),(8.4,0.99,-0.24,0x444c55),
-            ( 9.3,1.03,0.00,0x444c55),(9.8,1.02,0.14,0x787f88),
-            (10.1,1.00,0.17,0xc4cbd2),(11.1,0.99,0.23,0xf3f4f6),
-            (12.2,0.95,0.47,0xf3f4f6),(13.0,0.84,0.78,0xe0e4e8),
-            (13.35,0.69,0.94,0xe0e4e8),(13.40,0.0,1.00,0xe0e4e8),
-        ];
-        for sign in [-1.,1.] {
-            self.surface(32,profile.len()-1,|u,v| {
-                let (s,c)=(TAU*u).sin_cos();
-                let i=(v*(profile.len()-1) as f32).round() as usize;
-                let (x,r,nx,color):(f32,f32,f32,u32)=profile[i];
-                let radial=(1.-nx*nx).sqrt();
-                Vertex{position:[sign*x,4.6+6.6*r*c,4.8*r*s],
-                       normal:unit([sign*nx,radial*c/6.6,radial*s/4.8]),color}
-            });
+    pub fn for_home(mesh: HomeMesh) -> Self {
+        use HomeMesh::*;
+        let mut model = Self {
+            cached: Default::default(), xbox: matches!(mesh, Xbox),
+            gloss: if matches!(mesh, Xbox | Storage) { 0.64 } else { 0.50 }, alice: None,
+            vertices: Vec::new(), faces: Vec::new(),
+        };
+        match mesh {
+            Games => mesh_game::games(&mut model),
+            Media => mesh_objects::media(&mut model),
+            Storage => mesh_badges::storage(&mut model),
+            Settings => mesh_objects::settings(&mut model),
+            Xbox => mesh_badges::xbox(&mut model),
+            Alice => model.alice = Some(alice_mesh::Relief::new()),
+            Phone => mesh_objects::phone(&mut model),
+            Android => mesh_objects::android(&mut model),
+            Windows => mesh_objects::windows(&mut model),
+            Camera => mesh_objects::camera(&mut model),
         }
-    }
-
-    pub fn new(icon: Icon) -> Self {
-        use std::f32::consts::{PI,TAU};
-        let mut m=Self{cached:Default::default(),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
-        match icon {
-            Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
-            Icon::Camera => {
-                m.shell([0.,0.,0.],[12.3,8.3,4.1],0x355d73,0.48);
-                m.shell([-4.6,-8.1,0.],[4.1,1.8,2.9],0x7899aa,0.6);
-                m.shell([1.1,0.,4.0],[6.8,6.8,2.3],0x99b8c8,0.82);
-                m.shell([1.1,0.,6.0],[5.0,5.0,1.3],0x1c333f,0.9);
-                m.shell([1.1,0.,6.9],[3.65,3.65,0.7],0x52c9bc,0.9);
-            }
-            Icon::Phone => {
-                // Classic rotary desk telephone: sculpted base, dial and cradle receiver.
-                m.shell([0.,4.,0.],[12.7,7.2,5.2],0x266c61,0.55);
-                m.shell([0.,3.5,4.4],[7.1,5.7,1.45],0x8fd8c5,0.88);
-                m.shell([0.,3.5,5.55],[5.75,4.75,0.7],0x234d47,1.0);
-                m.shell([0.,3.5,6.05],[1.95,1.65,0.55],0xe9ddbd,0.9);
-                for i in 0..10 {
-                    let (s,c)=(TAU*i as f32/10.).sin_cos();
-                    m.shell([c*4.25,3.5+s*3.45,6.05],[0.88,0.74,0.45],0xb9e9d8,0.9);
-                }
-                m.tube(24,0x32ac86,2.4,|t| {let (s,c)=(PI*t).sin_cos();[-10.*c,-6.8-2.8*s,1.6]});
-                for x in [-10.,10.] {
-                    m.shell([x,-5.8,1.9],[4.3,3.2,3.4],0x73e2bc,0.65);
-                    m.shell([x,-4.3,4.35],[2.65,1.9,0.75],0x194c42,0.8);
-                }
-            }
-            Icon::Games => {
-                m.shell([0.,-1.,0.],[14.,7.2,4.5],0x259c91,0.78);
-                for sign in [-1.,1.] {
-                    m.shell([sign*9.,4.,-0.8],[5.3,7.4,4.4],0x237e7d,0.83);
-                }
-                m.shell([-7.,-2.,4.1],[1.2,3.3,0.9],0x233748,0.38);
-                m.shell([-7.,-2.,4.2],[3.2,1.1,0.9],0x233748,0.38);
-                for (x,y,color) in [(7.,-4.,0xffcf68),(9.2,-1.6,0xe87988),(4.8,-1.6,0x91dced),(7.,0.8,0x9de8b5)] {
-                    m.shell([x,y,4.1],[1.1,1.1,0.8],color,1.);
-                }
-            }
-            Icon::Xbox => {
-                // Four raised spherical panels surround a recessed black X.
-                // Each outline follows the shell at its outside edge and a
-                // cubic curve at the cut. Extra rings form the polished lip.
-                let (sectors,bands)=if cfg!(feature="alcatel-9006w") {(40,18)}else{(64,28)};
-                m.surface(sectors,bands,|u,v| {
-                    let (y,r)=(PI*(v-0.5)).sin_cos();
-                    let (s,c)=(TAU*u).sin_cos();
-                    let normal=[r*c,y,r*s];
-                    Vertex{position:normal.map(|n|12.0*n),normal,color:0x0d110d}
-                });
-                for panel in 0..4 {
-                    let (start, end, center, tip, outer_handle, tip_handle) = match panel {
-                        0 => (-121.5, -58.5, [0.,-0.86], [0.,-0.69], [0.32,-0.86], [0.14,-0.76]),
-                        1|2 => (-48., 37., [0.78,-0.12], [0.27,-0.44], [0.77,0.31], [0.43,-0.16]),
-                        _ => (47., 133., [0.,0.54], [0.,-0.19], [-0.77,0.57], [-0.40,0.19]),
-                    };
-                    let circle=|angle:f32| { let (s,c)=angle.to_radians().sin_cos(); [0.994*c,0.994*s] };
-                    let curve=|a:[f32;2], b:[f32;2], c:[f32;2], d:[f32;2], t:f32| {
-                        let f=1.-t;
-                        std::array::from_fn(|i| f*f*f*a[i]+3.*f*f*t*b[i]+3.*f*t*t*c[i]+t*t*t*d[i])
-                    };
-                    let outline=|u:f32| {
-                        if u<0.5 { circle(start+(end-start)*2.*u) }
-                        else if u<0.75 { curve(circle(end),outer_handle,tip_handle,tip,(u-0.5)*4.) }
-                        else {
-                            let (a,b)=if panel==1 || panel==2 {([0.39,-0.57],[0.61,-0.76])}
-                                      else {([-tip_handle[0],tip_handle[1]],[-outer_handle[0],outer_handle[1]])};
-                            curve(tip,a,b,circle(start),(u-0.75)*4.)
-                        }
-                    };
-                    let position=|u:f32,v:f32| {
-                        let edge=outline(u.rem_euclid(1.));
-                        let (r,height)=if v<=0.75 {(v/0.75*0.92,13.)}
-                            else {
-                                let t=(v-0.75)*4.;
-                                let a=t*PI*0.5;
-                                (0.92+0.08*a.sin(),13.-0.74*(1.-a.cos()))
-                            };
-                        let mut x=center[0]+r*(edge[0]-center[0]);
-                        let y=center[1]+r*(edge[1]-center[1]);
-                        if panel==2 {x= -x;}
-                        [height*x,height*y,height*(1.-x*x-y*y).max(0.).sqrt()]
-                    };
-                    let (sectors,bands)=if cfg!(feature="alcatel-9006w") {(64,12)}else{(96,16)};
-                    m.surface(sectors,bands,|u,v| {
-                        let p=position(u,v);
-                        let e=0.0001;
-                        let a=position(u+e,v); let b=position(u-e,v);
-                        let c=position(u,(v+e).min(1.)); let d=position(u,(v-e).max(0.));
-                        let du:Point=std::array::from_fn(|i|a[i]-b[i]);
-                        let dv:Point=std::array::from_fn(|i|c[i]-d[i]);
-                        let normal=if v<=0.75 {unit(p)} else {
-                            let n=unit([du[1]*dv[2]-du[2]*dv[1],du[2]*dv[0]-du[0]*dv[2],du[0]*dv[1]-du[1]*dv[0]]);
-                            if panel==2 {n} else {n.map(|x| -x)}
-                        };
-                        let color=if v>0.97 {0x56960b} else if v>0.78 {0xbaf627} else {0x376506};
-                        Vertex{position:p,normal,color}
-                    });
-                }
-            }
-            Icon::Media => m.headset(),
-            Icon::Storage => {
-                // One continuous profile, from the metal connector to the rounded end cap.
-                let rings = [
-                    (-15.,0.,0.,-1.),(-15.,5.4,1.7,-0.8),(-14.6,5.8,2.1,-0.3),
-                    (-10.5,5.8,2.1,0.),(-8.8,5.8,2.1,0.),(-6.,5.8,2.1,0.),
-                    (-5.9,7.8,3.0,-0.8),(-5.1,8.8,3.8,-0.5),(-4.,9.,4.,0.),
-                    (9.8,9.,4.,0.),(11.8,8.6,3.8,0.35),(13.2,7.4,3.4,0.7),
-                    (14.,5.2,2.7,0.9),(14.3,0.,0.,1.)
-                ];
-                m.surface(48,rings.len()-1,|u,v| {
-                    let (sin,cos)=(TAU*u).sin_cos();
-                    let row=(v*(rings.len()-1) as f32).round() as usize;
-                    let (y,width,depth,ny): (f32,f32,f32,f32)=rings[row];
-                    let x=cos.signum()*cos.abs().powf(0.42);
-                    let z=sin.signum()*sin.abs().powf(0.42);
-                    let side=(1.-ny*ny).sqrt();
-                    let radial=unit([cos.signum()*cos.abs().powf(1.58)/width.max(0.1),0.,
-                                     sin.signum()*sin.abs().powf(1.58)/depth.max(0.1)]);
-                    let color=match row {
-                        3|4 if (0.38..0.74).contains(&x.abs()) && z.abs()>0.9 => 0x48535f,
-                        0..=5 => 0xcbd5dc,
-                        6|7 => 0x814d32,
-                        _ => 0xd59257,
-                    };
-                    Vertex{position:[width*x,y,depth*z],normal:[side*radial[0],ny,side*radial[2]],color}
-                });
-            }
-            _ => {
-                // Revolve the beveled cross section around a ten-tooth rim.
-                // Each ring stores its radial and axial normal for smooth lighting.
-                let rings = [
-                    (4.4, -2.0, -1., 0.), (5.1, -2.8, -0.60, -0.80),
-                    (10.0,-2.8, 0.,-1.), (11.0,-2.1,0.71,-0.71),
-                    (11.0, 2.1,0.71,0.71), (10.0,2.8,0.,1.),
-                    (5.1,2.8,-0.60,0.80), (4.4,2.0,-1.,0.), (4.4,-2.0,-1.,0.),
-                ];
-                m.surface(120, rings.len()-1, |t,v| {
-                    let a=TAU*t;
-                    let (s,c)=a.sin_cos();
-                    let (mut radius,z,nr,nz)=rings[(v*(rings.len()-1) as f32).round() as usize];
-                    let wave=(10.*a).cos()*1.65;
-                    let mut slope=0.;
-                    if radius>=10. {
-                        radius+=1.65*(1.+wave.clamp(-1.,1.));
-                        if wave.abs()<1. { slope=-27.225*(10.*a).sin()/radius; }
-                    }
-                    Vertex { position:[radius*c,radius*s,z], normal:unit([nr*(c+s*slope),nr*(s-c*slope),nz]),
-                        color:if radius<5. {0x898e93} else {0xbac0c5} }
-                });
-            }
-        }
-        m
+        model
     }
 
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
@@ -338,7 +163,7 @@ impl Model {
             [x,0.975*y+0.222*z,0.975*z-0.222*y]
         };
         let shade=|material:u32,diffuse:f32,highlight:f32| {
-            let gloss=if self.xbox && material==0x0d110d {0.08} else {0.64};
+            let gloss=if self.xbox && material==0x0d110d {0.08} else {self.gloss};
             let rgb=blend(blend(0x111b2a,material,0.43+0.57*diffuse),0xfff7e8,gloss*highlight);
             if self.xbox && (material>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb }
         };
@@ -372,8 +197,10 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
             focus: f32, kind: Icon, label: &str, value: &str) {
     let (x,y,w,h)=bounds;
     let tint=match kind {
-        Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xbac4d0,
-        Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, Icon::Phone => 0x73e2bc, Icon::Camera => 0x74d2e0, _ => 0xbac0c5,
+        Icon::Xbox => 0x65d923, Icon::Storage => 0xe99a50,
+        Icon::Games | Icon::Phone => 0x81cf75,
+        Icon::Media | Icon::Settings => 0xc6cbd0,
+        Icon::Alice => 0xba9cf3, Icon::Camera => 0x84c8c3, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }
     let cx=x+w/2;
@@ -429,15 +256,33 @@ mod tests {
 
     #[test]
     fn headset_uses_only_neutral_materials_and_bounded_mesh() {
-        let headset=Model::new(Icon::Media);
+        let headset=Model::for_home(HomeMesh::Media);
         assert!(headset.vertices.len()<1400);
         let materials=headset.faces.iter().map(|face|face.material).collect::<std::collections::HashSet<_>>();
-        assert!(materials.contains(&0xf5f6f8) && materials.contains(&0x444c55));
+        assert!(materials.iter().any(|&c| c >= 0xe0e0e0) && materials.iter().any(|&c| c <= 0x505050));
         for rgb in materials {
             let c=[rgb>>16,(rgb>>8)&255,rgb&255];
-            assert!(c.iter().max().unwrap()-c.iter().min().unwrap()<24);
+            assert!(c.iter().max().unwrap()-c.iter().min().unwrap()<=28);
         }
         assert!(headset.vertices.iter().all(|v|v.position.into_iter().chain(v.normal).all(f32::is_finite)));
+    }
+
+    #[test]
+    fn carousel_models_fit_the_arm32_mesh_budget() {
+        for kind in super::super::shared_dashboard::HOME_MESHES {
+            let model = Model::for_home(kind);
+            if matches!(kind, HomeMesh::Alice) { assert!(model.alice.is_some()); continue; }
+            if matches!(kind, HomeMesh::Xbox) {
+                // The original Xbox emblem has a denser spherical shell.
+                assert_eq!(model.faces.len(), if cfg!(feature="alcatel-9006w") {3792} else {7936});
+            } else {
+                assert!((120..=1200).contains(&model.faces.len()), "{kind:?}: {} faces", model.faces.len());
+                assert!(model.vertices.len() <= 1700, "{kind:?}: {} vertices", model.vertices.len());
+            }
+            assert!(model.faces.iter().all(|face| face.indices.iter().all(|&i| i < model.vertices.len())));
+            assert!(model.vertices.iter().all(|v| v.position.into_iter().chain(v.normal).all(f32::is_finite)));
+            assert!(model.vertices.iter().all(|v| v.position[0].abs() < 17. && v.position[1].abs() < 16.5));
+        }
     }
 
     #[test]
@@ -449,7 +294,7 @@ mod tests {
             gpu_failed:false,framebuffer_retry:Instant::now(),
             dashboard_ready:true,light:false};
         let mut shapes=HashSet::new();
-        let xbox=Model::new(Icon::Xbox);
+        let xbox=Model::for_home(HomeMesh::Xbox);
         xbox.draw(&mut screen,48.,48.,88.,0.);
         let lit=screen.pixels.clone();
         screen.pixels.fill(0);
@@ -459,12 +304,16 @@ mod tests {
         assert_ne!(lit,screen.pixels);
         assert_eq!(offset(COUNT-1,0.),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32),1.);
-        for icon in [Icon::Games,Icon::Media,Icon::Storage,Icon::Settings,Icon::Alice,Icon::Phone,Icon::Camera] {
-            let model=Model::new(icon);
+        for mesh in [HomeMesh::Games,HomeMesh::Media,HomeMesh::Storage,HomeMesh::Settings,HomeMesh::Alice,
+                     HomeMesh::Phone,HomeMesh::Android,HomeMesh::Windows,HomeMesh::Camera] {
+            let model=Model::for_home(mesh);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);
             let front=screen.pixels.clone();
-            assert!(front.chunks_exact(4).collect::<HashSet<_>>().len()>90);
+            // The four Windows panes are intentionally flat-coloured; the
+            // bevel still has shading, but has fewer unique colours.
+            let shades=front.chunks_exact(4).collect::<HashSet<_>>().len();
+            assert!(shades > if matches!(mesh, HomeMesh::Windows) { 24 } else { 90 }, "{mesh:?}: {shades} shades");
             assert!(shapes.insert(front.chunks_exact(4).map(|p|p!=[0,0,0,0]).collect::<Vec<_>>()));
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.9);

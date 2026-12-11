@@ -199,23 +199,25 @@ class AliceRenderer(unittest.TestCase):
             self.skipTest("Rust compiler unavailable")
         source = DASHBOARD.read_text()
         mesh = J36 / "rust/src/alice_mesh.rs"
-        unit = function((J36 / "rust/src/home_scene.rs").read_text(), "unit")
-        methods = "\n".join(function(source, n) for n in ("pixel", "blend_pixel", "shaded_triangle"))
+        home = (J36 / "rust/src/home_scene.rs").read_text()
+        methods = "\n".join(function(source, n) for n in ("pixel", "blend_pixel", "shaded_triangle", "shaded_triangle_layer"))
         harness = '''#![allow(dead_code)]
 use std::{fs,io::{self,Read,Write},os::fd::OwnedFd,os::unix::net::UnixStream,
-process::{Command,Child,Stdio},sync::mpsc,thread,time::Duration};
+process::{Command,Child,Stdio},sync::mpsc,thread,time::{Duration,Instant}};
 type Point=[f32;3];
 const FONT_ATLAS:&[u8]=&[0;1024*1024];
 struct Screen{width:usize,height:usize,stride:usize,pixels:Vec<u8>,gpu:Option<Gpu>}
 struct GpuPacket{vertices:Vec<u8>,surface:Vec<u8>}
 impl GpuPacket{fn header(&self)->u32{(self.vertices.len()/40) as u32 | if self.surface.is_empty(){0}else{0x8000_0000}}}
-struct Gpu{child:Option<Child>,frames:mpsc::SyncSender<GpuPacket>,results:mpsc::Receiver<io::Result<()>>,
+struct Gpu{child:Option<Child>,frames:mpsc::SyncSender<GpuPacket>,results:mpsc::Receiver<(io::Result<()>,GpuPacket)>,
 in_flight:bool,vertices:Vec<u8>}
 '''
-        harness += function(source, "blend") + "\n" + unit + "\n"
+        harness += function(source, "blend") + "\n"
         harness += f'#[path={json.dumps(str(mesh))}] mod alice_mesh;\n'
-        harness += 'mod home_scene {pub(crate) use super::alice_mesh;}\n'
-        harness += "impl Screen {" + methods + "}\nimpl Gpu {" + function(source, "spawn") + function(source, "vertex") + "}\n"
+        depth = home[home.index("pub(super) struct MeshDepth"):home.index("impl Model {")]
+        harness += 'mod home_scene {pub(crate) use super::alice_mesh;\n' + depth + '}\n'
+        gpu_methods = "\n".join(function(source, n) for n in ("spawn", "vertex", "model_vertex", "clip_vertex"))
+        harness += "impl Screen {" + methods + "}\nimpl Gpu {" + gpu_methods + "}\n"
         mesh_source = mesh.read_text()
         harness += "mod translucent_seam {use super::*;const SIDE:usize=128;use super::alice_mesh::RGBA;"
         harness += "\n".join(function(mesh_source, name) for name in ("texel", "sample", "triangle"))
@@ -255,7 +257,7 @@ in_flight:bool,vertices:Vec<u8>}
    let result=Gpu::spawn(cmd,if version==6 || version==7 {7}else{8});
    if version<7 {assert!(result.is_err());continue;}
    let mut gpu=result.unwrap();gpu.frames.send(GpuPacket{vertices:vec![0;120],surface:Vec::new()}).unwrap();
-   gpu.results.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+   gpu.results.recv_timeout(Duration::from_secs(3)).unwrap().0.unwrap();
    assert!(gpu.child.take().unwrap().wait().unwrap().success());
  }
 }

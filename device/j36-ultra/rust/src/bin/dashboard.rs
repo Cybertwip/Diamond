@@ -2446,8 +2446,8 @@ struct BackgroundApp {
 fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
-            Some("android") => "Android Apps".to_owned(),
-            Some("box86") => "Box86 Apps".to_owned(),
+            Some("android") => "Android".to_owned(),
+            Some("box86") => "Windows".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => "Firefox".to_owned(),
@@ -3004,7 +3004,7 @@ fn main() -> io::Result<()> {
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;home_scene::COUNT];
     let mut home_angles = [0.0f32;home_scene::COUNT];
-    let home_meshes = shared_dashboard::HOME_ICONS.map(home_scene::Model::new);
+    let home_meshes = shared_dashboard::HOME_MESHES.map(home_scene::Model::for_home);
     let mut carousel_position = 0.0;
     let mut settings_focus = [0.0f32;shared_dashboard::SETTINGS_COUNT];
     game_install::start();
