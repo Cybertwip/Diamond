@@ -2446,8 +2446,8 @@ struct BackgroundApp {
 fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
-            Some("android") => "Android Apps".to_owned(),
-            Some("box86") => "Box86 Apps".to_owned(),
+            Some("android") => "Android".to_owned(),
+            Some("box86") => "Windows".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => "Firefox".to_owned(),

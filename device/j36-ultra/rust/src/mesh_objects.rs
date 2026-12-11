@@ -77,14 +77,6 @@ fn panel(m: &mut Model, center: Point, dims: [f32;3], fillet: f32, colors: [u32;
     slab(m,&rounded(w,h,fillet),center,d,(d*0.54).min(fillet*0.57),colors);
 }
 
-// Contact pins and raised stroke marks are only a few pixels wide, so a
-// single chamfer per edge is enough. This avoids tessellating thirty tiny
-// rounded slabs on the processor icon.
-fn micro_panel(m: &mut Model, center: Point, dims: [f32;3], colors: [u32;3]) {
-    let [w,h,d]=dims;
-    slab(m,&[[w,h],[-w,h],[-w,-h],[w,-h]],center,d,d*0.46,colors);
-}
-
 // One continuous surface from the lens/cup/dial sidewall into its face.
 // Angles and offsets are measured in the prop's local coordinate system.
 fn disc(m: &mut Model, center: Point, sectors: usize, profile: &[(f32,f32,f32,u32)]) {
@@ -197,46 +189,35 @@ pub(super) fn settings(m: &mut Model) {
     panel(m,[0.,-1.28,2.66],[0.54,1.91,0.37],0.38,[GREEN_DARK,GREEN,GREEN]);
 }
 
-pub(super) fn android_apps(m: &mut Model) {
-    let package=[[8.65,11.9],[7.2,13.15],[-9.6,13.15],[-11.25,11.4],
-                 [-11.25,-11.25],[-9.5,-13.1],[5.9,-13.1],[9.75,-9.6],
-                 [9.75,8.7],[8.65,9.7]];
-    slab(m,&package,[0.,0.,-0.65],3.,0.96,[BLACK,STEEL,CARBON]);
-    panel(m,[-0.8,0.,2.49],[8.3,10.7,0.51],1.66,[BLACK,GRAPHITE,0x263f33]);
-    let dome:Vec<_>=(0..=12).map(|i| {
-        let (s,c)=(PI+PI*i as f32/12.).sin_cos();
-        [6.22*c,4.9*s]
-    }).chain([[5.85,0.82]]).collect();
-    slab(m,&dome,[-0.8,0.9,3.49],0.74,0.30,[GREEN_DARK,0x91dd65,GREEN]);
-    for side in [-1.,1.] {
-        m.tube(6,GREEN,0.34,|t|[-0.8+side*(2.8+1.68*t),-2.88-2.69*t,3.55]);
-        disc(m,[-0.8+side*2.63,-1.03,4.28],12,&[
-            (0.47,-0.02,0.37,GREEN_DARK),(0.52,0.06,0.85,BLACK),(0.,0.09,1.,BLACK),
-        ]);
+pub(super) fn android(m: &mut Model) {
+    // Standing Android robot: domed head, two antennae, and four distinct limbs.
+    const ANDROID: [u32; 3] = [0x2c6c30, 0x83cb48, 0x83c74a];
+    for side in [-1., 1.] {
+        panel(m,[side*3.0,9.0,-0.45],[1.78,4.3,1.75],1.70,ANDROID);
+        panel(m,[side*8.7,1.38,-0.15],[1.65,4.85,1.65],1.61,ANDROID);
+        let (sin,cos)=(side * -0.40f32).sin_cos();
+        let antenna: Vec<_> = rounded(0.56,2.65,0.55).into_iter().map(|[x,y]|
+            [x*cos+y*sin,-x*sin+y*cos]).collect();
+        slab(m,&antenna,[side*4.54,-10.8,-0.20],0.54,0.20,ANDROID);
     }
-    for x in [-4.5,-2.0,0.5,3.0] {
-        panel(m,[x,7.24,3.12],[0.86,0.25,0.16],0.20,[CARBON,STEEL,WHITE]);
+    panel(m,[0.,2.25,0.0],[6.75,5.52,2.6],1.03,ANDROID);
+    let dome: Vec<_> = (0..=15).map(|i| {
+        let (sin,cos)=(PI+PI*i as f32/15.).sin_cos();
+        [6.75*cos,5.6*sin]
+    }).chain([[6.68,0.18],[-6.68,0.18]]).collect();
+    slab(m,&dome,[0.,-4.36,0.20],2.46,0.43,ANDROID);
+    for x in [-2.7,2.7] {
+        disc(m,[x,-6.63,2.66],12,&[
+            (0.57,-0.04,0.,0x66a33b),(0.64,0.04,0.72,0x273a26),(0.,0.05,1.,0x172920),
+        ]);
     }
 }
 
-pub(super) fn box86_apps(m: &mut Model) {
-    // A compact socketed x86 processor. Its board, heat spreader, contacts and
-    // raised 86 are separately modeled and use a common Xbox green accent.
-    panel(m,[0.,0.,-1.35],[10.95,10.95,1.82],1.55,[BLACK,GRAPHITE,0x315246]);
-    panel(m,[0.,0.,1.35],[8.93,8.70,1.84],1.7,[CARBON,STEEL,WHITE]);
-    panel(m,[0.,0.,3.32],[6.93,6.62,0.39],1.18,[GRAPHITE,STEEL,CARBON]);
-    for p in [-6.8,-2.27,2.27,6.8] {
-        for side in [-1.,1.] {
-            micro_panel(m,[p,side*11.,-0.52],[0.52,1.69,0.3],[GRAPHITE,STEEL,0xab9866]);
-            micro_panel(m,[side*11.,p,-0.52],[1.69,0.52,0.3],[GRAPHITE,STEEL,0xab9866]);
-        }
-    }
-    for (x,right_upper) in [(-2.57,true),(2.57,false)] {
-        for y in [-2.83,0.,2.83] {
-            micro_panel(m,[x,y,3.81],[1.13,0.25,0.12],[GREEN_DARK,GREEN,GREEN]);
-        }
-        for (dx,y,show) in [(-1.12,-1.41,true),(1.12,-1.41,right_upper),(-1.12,1.41,true),(1.12,1.41,true)] {
-            if show { micro_panel(m,[x+dx,y,3.81],[0.25,1.15,0.12],[GREEN_DARK,GREEN,GREEN]); }
+pub(super) fn windows(m: &mut Model) {
+    // Four separated bevelled panes. No enclosing card, legend or socket.
+    for (y, front) in [(-6.63, 0x209cf0), (6.63, 0x168ce1)] {
+        for x in [-6.63,6.63] {
+            panel(m,[x,y,0.], [6.13,6.13,1.53],0.24,[0x104c85,0x2188ca,front]);
         }
     }
 }

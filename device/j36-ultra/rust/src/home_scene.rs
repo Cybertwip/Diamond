@@ -11,7 +11,7 @@ mod mesh_objects;
 
 #[derive(Clone, Copy, Debug)]
 pub enum HomeMesh {
-    Games, Media, Storage, Settings, Xbox, Alice, Phone, AndroidApps, Box86Apps, Camera,
+    Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera,
 }
 
 pub const COUNT: usize = 10;
@@ -125,8 +125,8 @@ impl Model {
             Xbox => mesh_badges::xbox(&mut model),
             Alice => model.alice = Some(alice_mesh::Relief::new()),
             Phone => mesh_objects::phone(&mut model),
-            AndroidApps => mesh_objects::android_apps(&mut model),
-            Box86Apps => mesh_objects::box86_apps(&mut model),
+            Android => mesh_objects::android(&mut model),
+            Windows => mesh_objects::windows(&mut model),
             Camera => mesh_objects::camera(&mut model),
         }
         model
@@ -305,12 +305,15 @@ mod tests {
         assert_eq!(offset(COUNT-1,0.),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32),1.);
         for mesh in [HomeMesh::Games,HomeMesh::Media,HomeMesh::Storage,HomeMesh::Settings,HomeMesh::Alice,
-                     HomeMesh::Phone,HomeMesh::AndroidApps,HomeMesh::Box86Apps,HomeMesh::Camera] {
+                     HomeMesh::Phone,HomeMesh::Android,HomeMesh::Windows,HomeMesh::Camera] {
             let model=Model::for_home(mesh);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);
             let front=screen.pixels.clone();
-            assert!(front.chunks_exact(4).collect::<HashSet<_>>().len()>90);
+            // The four Windows panes are intentionally flat-coloured; the
+            // bevel still has shading, but has fewer unique colours.
+            let shades=front.chunks_exact(4).collect::<HashSet<_>>().len();
+            assert!(shades > if matches!(mesh, HomeMesh::Windows) { 24 } else { 90 }, "{mesh:?}: {shades} shades");
             assert!(shapes.insert(front.chunks_exact(4).map(|p|p!=[0,0,0,0]).collect::<Vec<_>>()));
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.9);
