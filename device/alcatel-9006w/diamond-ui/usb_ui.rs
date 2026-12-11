@@ -34,7 +34,7 @@ impl UsbUi {
         protocol:GamepadProtocol::default(),pressed:None,pad:Gamepad::new(),last_poll:None,last_report:None,
         last_error:String::new(),pending_prompt:false,await_release:true}}
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
-    pub fn open(&mut self){self.selected=Some(1);self.pressed=None;self.await_release=true;}
+    pub fn open(&mut self){self.selected=Some(0);self.pressed=None;self.await_release=true;}
     pub fn poll(&mut self,now:Instant,can_open:bool)->Change {
         let mut change=Change{changed:false,notice:None};
         if self.last_poll.is_some_and(|last|now.duration_since(last)<Duration::from_millis(200)){return change;}
@@ -127,7 +127,7 @@ impl UsbUi {
             screen.text(24,49,view::usb_label(&self.mode),2,0xb7c4d9);
             let rect=standard_button(w);
             screen.rounded(rect.x,rect.y,rect.w,rect.h,8,0x465750);
-            screen.text(rect.x+12,rect.y+12,"STANDARD MODE",1,0xffffff);
+            screen.text(rect.x+12,rect.y+12,"EXIT GAMEPAD",1,0xffffff);
             for (i,(cx,cy,r)) in Gamepad::sticks(w,h).into_iter().enumerate(){
                 let(dx,dy)=self.pad.stick_offset(i,r);
                 screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);

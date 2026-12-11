@@ -3648,7 +3648,7 @@ fn main() -> io::Result<()> {
                     let mut snapshot=screen.pixels.clone();
                     if external_frame { let _=screen.file.read_exact_at(&mut snapshot,0); }
                     let _ = keys(&mut devices);
-                    usb_prompt=Some(UsbPrompt {token,selected:1,snapshot,
+                    usb_prompt=Some(UsbPrompt {token,selected:0,snapshot,
                         suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
                 }
             }

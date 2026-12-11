@@ -639,7 +639,8 @@ impl GamepadProtocol {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UsbMode { Standard, Pc, Charge, Gamepad }
-pub const USB_MODES: [UsbMode;4] = [UsbMode::Standard,UsbMode::Pc,UsbMode::Charge,UsbMode::Gamepad];
+// Standard is the board's automatic resting mode, not an attachment choice.
+pub const USB_MODES: [UsbMode;3] = [UsbMode::Pc,UsbMode::Charge,UsbMode::Gamepad];
 impl UsbMode {
     pub fn label(self)->&'static str { match self {
         Self::Standard=>"STANDARD MODE",Self::Pc=>"PC MODE",Self::Charge=>"CHARGE ONLY",Self::Gamepad=>"GAMEPAD",
@@ -653,13 +654,13 @@ pub fn usb_label(mode:&str)->&'static str {
 }
 pub fn usb_prompt_layout(width:i32,height:i32)->Rect {
     let w=(width-24).min(380);
-    Rect{x:(width-w)/2,y:(height-254)/2,w,h:254}
+    Rect{x:(width-w)/2,y:(height-212)/2,w,h:212}
 }
 pub fn usb_prompt_row(panel: Rect, i: usize)->Rect {
     Rect{x:panel.x+12,y:panel.y+46+i as i32*42,w:panel.w-24,h:38}
 }
 pub fn usb_prompt_footer(panel: Rect)->Rect {
-    Rect{x:panel.x+12,y:panel.y+216,w:panel.w-24,h:34}
+    Rect{x:panel.x+12,y:panel.y+174,w:panel.w-24,h:34}
 }
 pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,hint:&str) {
     let panel=usb_prompt_layout(screen.width as i32,screen.height as i32);
@@ -677,10 +678,11 @@ pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,hint:&str) {
 #[test]
 fn usb_popup_labels_never_disclose_protocol_and_only_gamepad_uses_it() {
     use GamepadProtocol::*;
-    assert_eq!(USB_MODES.map(UsbMode::label),["STANDARD MODE","PC MODE","CHARGE ONLY","GAMEPAD"]);
-    assert_eq!(USB_MODES.map(|mode|mode.request(Gip)),["standard","pc","charge","gip"]);
-    assert_eq!(USB_MODES.map(|mode|mode.request(Hid)),["standard","pc","charge","hid"]);
+    assert_eq!(USB_MODES.map(UsbMode::label),["PC MODE","CHARGE ONLY","GAMEPAD"]);
+    assert_eq!(USB_MODES.map(|mode|mode.request(Gip)),["pc","charge","gip"]);
+    assert_eq!(USB_MODES.map(|mode|mode.request(Hid)),["pc","charge","hid"]);
     assert_eq!(usb_label("gip"),usb_label("hid"));
+    assert_eq!(usb_label("standard"),"STANDARD MODE");
     assert_eq!(GamepadProtocol::parse("unknown"),Gip);
     assert_eq!(Gip.next().next(),Gip);
 }
