@@ -17,7 +17,10 @@ import time
 CONFIG = ('RPMSG', 'RPMSG_QCOM_SMD', 'QRTR', 'QRTR_SMD', 'QCOM_QMI_HELPERS',
           'WWAN', 'QCOM_BAM_DMUX', 'RPMSG_WWAN_CTRL', 'RMNET', 'QCOM_WCNSS_PIL',
           'QCOM_WCNSS_CTRL', 'WCN36XX', 'CFG80211', 'MAC80211', 'WLAN', 'RFKILL',
-          'RTC_CLASS', 'RTC_DRV_PM8XXX', 'RTC_HCTOSYS', 'IKCONFIG_PROC')
+          'RTC_CLASS', 'RTC_DRV_PM8XXX', 'RTC_HCTOSYS', 'IKCONFIG_PROC',
+          'QCOM_SYSMON', 'QCOM_SMEM', 'QCOM_SMEM_STATE', 'QCOM_SMSM',
+          'QCOM_SMP2P', 'QCOM_APCS_IPC', 'QCOM_RPMPD', 'QCOM_CLK_SMD_RPM',
+          'DEBUG_FS')
 STATES = frozenset(('unknown', 'detected', 'ready', 'illegal', 'pin1-blocked',
                     'pin1-or-upin-pin-required', 'puk1-or-upin-puk-required',
                     'check-personalization-state'))
@@ -216,6 +219,22 @@ def remoteprocs():
     return result
 
 
+def sysmon_status(root=Path('/sys/bus/rpmsg')):
+    """Report only kernel driver presence and bounded channel bindings."""
+    driver_dir = root / 'drivers' / 'qcom_sysmon'
+    channels = []
+    for path in sorted((root / 'devices').glob('*sys_mon*'))[:32]:
+        match = re.fullmatch(r'(remoteproc\d+):smd-edge\.sys_mon\.-1\.-1', path.name)
+        if not match:
+            continue
+        try:
+            bound = (path / 'driver').resolve(strict=True) == driver_dir.resolve(strict=True)
+        except OSError:
+            bound = False
+        channels.append({'processor': match.group(1), 'driver_bound': bound})
+    return {'driver_registered': driver_dir.is_dir(), 'channels': channels}
+
+
 def platform_status():
     channels = list(Path('/sys/bus/rpmsg/devices').glob('*'))[:256]
     ipcrtr = []
@@ -241,6 +260,7 @@ def platform_status():
     except ValueError:
         up = None
     return {'kernel': kernel_config(), 'remoteproc': remoteprocs(), 'ipcrtr_bindings': ipcrtr,
+            'sysmon': sysmon_status(),
             'wwan_qmi_ports': len(list(Path('/sys/class/wwan').glob('wwan*qmi*'))),
             'wwan_network_interfaces': len(list(Path('/sys/class/net').glob('wwan*'))),
             'wifi': {'nv_bytes': size, 'nv_expected_size': size == 29816,
