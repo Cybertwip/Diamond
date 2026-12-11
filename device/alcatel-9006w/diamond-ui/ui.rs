@@ -1936,11 +1936,16 @@ fn run_live(options: Options) -> io::Result<()> {
         if pressed_now!=last_pressed_visual {last_pressed_visual=pressed_now;frame_clock.invalidate();}
         let animated=framebuffer.turning()||app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
         if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation
-            &&!screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight) {
+            &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_alcatel()) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             let render_started=Instant::now();
             if let Some(transition)=&mut app.power_transition {
-                if transition.submitted_after.is_none(){transition.submitted_after=Some(frame_clock.completed_frames());}
+                if transition.submitted_after.is_none(){
+                    // A prepared power frame must not be confused with the
+                    // acknowledgment of an earlier ordinary dashboard frame.
+                    let earlier=screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_alcatel());
+                    transition.submitted_after=Some(frame_clock.completed_frames().saturating_add(earlier));
+                }
             }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
             if let Some(gpu)=screen.gpu.as_ref(){perf_samples+=1;perf_render+=render_started.elapsed().as_secs_f64()*1000.;perf_bytes+=gpu.vertices.len() as u64;}
