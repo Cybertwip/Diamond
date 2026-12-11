@@ -7,7 +7,7 @@ modules of io.github.Jimbambuli.ApkStarter.yml, and copy that tree into the pref
   build.py fetch-jars --source NATIVE_DIR --dest DIR    (packaging/collect-sources.sh)
 
 Each component is installed into STAGE/PREFIX; the next one finds it there (CPATH, LIBRARY_PATH, pkg-config files
-rewritten to the staging tree). A component is built again only when its commit, the prefix or the JDK changed.
+rewritten to the staging tree). The build stamps include source revisions, build options and local patch inputs.
 """
 import argparse
 import configparser
@@ -169,6 +169,9 @@ def build(a: argparse.Namespace) -> None:
     bionic, bionic_rev = wrap(source, "bionic_translation")
     opensles, opensles_rev = wrap(source, "libopensles-standalone")
     art, art_rev = wrap(source, "art_standalone")
+    art_arm_probe_patch = repo / "build-aux/art-armhf-vfp-probe.patch"
+    if a.diamond_arm32:
+        art_rev += " arm-probe=" + hashlib.sha256(art_arm_probe_patch.read_bytes()).hexdigest()
     atl, atl_rev = wrap(source, "android_translation_layer")
     doctor, doctor_rev = wrap(source, "atl-doctor")
 
@@ -183,6 +186,8 @@ def build(a: argparse.Namespace) -> None:
         run(["make", f"DESTDIR={stage}", "install"], env, cwd=b)
 
     def do_art() -> None:
+        if a.diamond_arm32:
+            apply_patch(art, art_arm_probe_patch, "-p1", env)
         arch = ["ARCH=arm"] if a.diamond_arm32 else []
         run(["make", *arch, f"-j{jobs}", f"____PREFIX={prefix}", "____LIBDIR=lib"], env, cwd=art)
         # the .pc file was made with the real prefix above; install copies it as it is
