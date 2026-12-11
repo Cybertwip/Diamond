@@ -19,6 +19,9 @@ BUS = "org.diamond.Services1"
 OBJECT = "/org/diamond/Services1"
 RADIO_STATUS = Path("/run/mixos-radio-status")
 
+# Keep the SIM state vocabulary shared with the device API.
+from device_api import SIM_STATES
+
 
 def private_result(operation):
     """Never return arbitrary transport errors that might repeat a phone/SMS."""
@@ -121,14 +124,18 @@ def registration_error(error, stage):
 
 
 class ModemRegistration:
-    """One automatic enable and one home-network request per owned MM instance.
+    """One automatic enable and one home-network request per observed SIM.
 
     Calls are made on a dedicated private connection. Never try a PIN, switch
     radio bands, select a specific carrier, connect a data bearer or send SMS.
+    A changed daemon or confirmed SIM change gets a fresh attempt budget.
     Unknown/denied registration and ambiguous operations are not retried.
     """
     def __init__(self):
         self.owner = None
+        self.sim_path = None
+        self.sim_fingerprint = None
+        self.last_physical_presence = None
         self.enable_attempted = False
         self.register_attempted = False
         self.idle_since = None
@@ -140,7 +147,12 @@ class ModemRegistration:
                                    "org.freedesktop.DBus", "GetNameOwner", MM, timeout=3))
         return owner if re.fullmatch(r":[0-9]+\.[0-9]+", owner) else None
 
-    def observe(self, transport, now):
+    def observe(self, transport, now, presence=None):
+        import hashlib
+
+        presence = presence or {}
+        physical = presence.get("sim_card_present")
+        ready = physical is True and presence.get("sim_application_state") == "ready"
         result = {"state": "waiting-for-modem-manager"}
         try:
             owner = self.current_owner(transport)
@@ -152,6 +164,7 @@ class ModemRegistration:
             return {**result, **registration_error(error, "resolve-owner")}
         if owner != self.owner:
             self.owner = owner
+            self.sim_path = self.sim_fingerprint = self.last_physical_presence = None
             self.enable_attempted = self.register_attempted = False
             self.idle_since = None
             self.last_operation = None
@@ -185,11 +198,44 @@ class ModemRegistration:
             # PIN2 is a secondary credential, not a primary SIM PIN. The
             # ModemManager Enable API still enforces its own authorization and
             # modem security checks. Never send PIN/PUK or change SIM security.
-            normal_enable_allowed = sim_present and lock in (1, 3)
+            normal_enable_allowed = sim_present and physical is not False and lock in (1, 3)
             sim_props = objects.get(sim, {}).get(MM + ".Sim", {}) if sim_present else {}
+            # MM may omit SIM objects from its ObjectManager inventory. Query
+            # the exact SIM object on the pinned owner, never another daemon.
+            if sim_present and (not isinstance(sim_props, dict) or "SimIdentifier" not in sim_props or "Imsi" not in sim_props):
+                try:
+                    get_props = getattr(transport, "props", None)
+                    if callable(get_props):
+                        fetched = get_props(owner, sim, MM + ".Sim", timeout=1)
+                        if isinstance(fetched, dict):
+                            sim_props = fetched
+                except Exception:
+                    pass
             identity = sim_props.get("Imsi") if isinstance(sim_props, dict) else None
+            iccid = sim_props.get("SimIdentifier") if isinstance(sim_props, dict) else None
+            # Private in-memory fingerprint only. Never serialize an ICCID,
+            # IMSI, SIM path or the fingerprint in a diagnostics file.
+            fingerprint = (hashlib.sha256(iccid.encode()).digest()
+                           if isinstance(iccid, str) and re.fullmatch(r"[0-9]{10,24}", iccid) else None)
+            changed = (physical is True and self.last_physical_presence is False)
+            if sim_present and physical is not False:
+                if fingerprint is not None and self.sim_fingerprint is not None:
+                    changed |= fingerprint != self.sim_fingerprint
+                elif self.sim_path is not None:
+                    changed |= sim != self.sim_path
+                self.sim_path = sim
+                if fingerprint is not None:
+                    self.sim_fingerprint = fingerprint
+            if type(physical) is bool:
+                self.last_physical_presence = physical
+            if changed:
+                self.enable_attempted = self.register_attempted = False
+                self.idle_since = None
+                self.last_operation = None
             result = {"state": "observing", "modem_state": state, "unlock_required": lock,
                       "sim_present": sim_present, "registration_state": registration,
+                      "sim_card_present": physical if type(physical) is bool else None,
+                      "sim_application_state": presence.get("sim_application_state") if presence.get("sim_application_state") in SIM_STATES else "unknown",
                       "normal_enable_allowed": normal_enable_allowed,
                       "sim_identity_reported": bool(identity) if isinstance(identity, str) else None,
                       "voice_supported": MODEM + ".Voice" in interfaces,
@@ -220,12 +266,17 @@ class ModemRegistration:
                         self.last_operation = {"operation": "enable", "result": "failed-or-unconfirmed", **registration_error(error, "enable")}
                 else:
                     result["state"] = "enable-already-attempted"
-            elif state == 6 and registration == 0 and MODEM + ".Modem3gpp" in interfaces:
-                # Enable already initiates automatic registration. Let it settle
-                # before making a single explicit home-network request.
+            elif ((state == 6 and registration == 0) or (state == 7 and registration == 2 and ready)) and MODEM + ".Modem3gpp" in interfaces:
+                # Enable already initiates automatic registration. Give a
+                # physically ready SIM one explicit home-network request after
+                # a sustained search; do not force one on a locked/unready SIM.
+                if physical is True and not ready:
+                    self.idle_since = None
+                    return {**result, "state": "waiting-for-sim-initialization"}
                 if self.idle_since is None:
                     self.idle_since = now
-                if not self.register_attempted and now - self.idle_since >= 15:
+                delay = 60 if state == 7 else 15
+                if not self.register_attempted and now - self.idle_since >= delay:
                     stage = "verify-registration-owner"
                     if self.current_owner(transport) != owner:
                         self.idle_since = None
@@ -239,7 +290,7 @@ class ModemRegistration:
                         result["state"] = "home-registration-failed-or-unconfirmed"
                         self.last_operation = {"operation": "register", "result": "failed-or-unconfirmed", **registration_error(error, "register")}
                 else:
-                    result["state"] = "waiting-for-registration" if not self.register_attempted else "registration-already-attempted"
+                    result["state"] = ("searching" if state == 7 else "waiting-for-registration") if not self.register_attempted else "registration-already-attempted"
             else:
                 self.idle_since = None
                 result["state"] = "registration-denied" if registration == 3 else "searching" if state == 7 else "observing"
@@ -249,8 +300,8 @@ class ModemRegistration:
             return {"state": "modem-inventory-unavailable" if stage in ("read-inventory", "validate-inventory") else "modem-owner-unavailable",
                     **registration_error(error, stage)}
 
-    def step(self, transport, now):
-        result = self.observe(transport, now)
+    def step(self, transport, now, presence=None):
+        result = self.observe(transport, now, presence)
         return {**result, "enable_attempted": self.enable_attempted,
                 "register_attempted": self.register_attempted,
                 "last_operation": self.last_operation}
@@ -268,6 +319,25 @@ def write_registration_status(path, status):
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def sample_sim_presence():
+    """Read only physical UIM presence, via the existing board-bound QMI proxy.
+
+    This does not select, reset, unlock or otherwise modify a SIM. Avoid an
+    extra card query on the main D-Bus event loop or the signal worker.
+    """
+    try:
+        from sim_prepare import endpoint, parse_status, qmi
+        primary, cards = parse_status(qmi(endpoint(), "--uim-get-card-status"))
+        states = [card.get("state") for card in cards.values()]
+        present = True if "present" in states else False if states and all(v == "absent" for v in states) else None
+        app = (cards.get(primary[0], {}).get("apps", {}).get(primary[1], {})
+               if isinstance(primary, tuple) and len(primary) == 2 else {})
+        state = app.get("state")
+        return {"card_present": present, "application_state": state if state in SIM_STATES else "unknown"}
+    except Exception:
+        return {"card_present": None, "application_state": "unknown"}
 
 
 def main():
@@ -397,14 +467,24 @@ def main():
             requests.stop.wait(3)
     threading.Thread(target=radio_worker, name="diamond-radio-status", daemon=True).start()
 
-    def registration_worker():
-        policy = ModemRegistration()
-        transport = None
+    def sim_presence_worker():
         while not requests.stop.is_set():
             try:
-                if transport is None:
-                    transport = api_factory().t
-                status = policy.step(transport, time.monotonic())
+                status = sample_sim_presence()
+                write_registration_status("/run/diagnostics/sim-presence.json", status)
+            except Exception:
+                pass  # A missing or stale sample is explicitly unknown.
+            requests.stop.wait(15)
+    threading.Thread(target=sim_presence_worker, name="diamond-sim-presence", daemon=True).start()
+
+    def registration_worker():
+        policy = ModemRegistration()
+        registration_api = None
+        while not requests.stop.is_set():
+            try:
+                if registration_api is None:
+                    registration_api = api_factory()
+                status = policy.step(registration_api.t, time.monotonic(), registration_api.sim_presence())
                 write_registration_status("/run/diagnostics/modem-registration.json", status)
             except Exception:
                 # The registration attempt budget survives transient bus errors.

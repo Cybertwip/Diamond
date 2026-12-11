@@ -24,7 +24,7 @@ pub fn parse(text:&str,boottime_ms:u64)->Option<Radio> {
     let quality=match *values.get("quality")? {"unknown"=>None,value=>Some(value.parse::<u8>().ok().filter(|v|*v<=100)?)};
     let wifi_connected=flag("wifi_connected")?;
     let wifi_dbm=match *values.get("wifi_dbm")? {"unknown"=>None,value=>Some(value.parse::<i32>().ok().filter(|v|(-127..=0).contains(v))?)};
-    Some(Radio{available,registered,quality:quality.filter(|_|available&&registered&&recent),
+    Some(Radio{available,registered,quality:quality.filter(|_|available&&recent),
         wifi_connected,wifi_dbm:wifi_dbm.filter(|_|wifi_connected)})
 }
 pub fn uptime_ms(text:&str)->Option<u64> {
@@ -52,7 +52,7 @@ mod tests {
         let state=parse(SNAPSHOT,12_100).unwrap();
         assert_eq!(state.quality,Some(67));assert_eq!(state.wifi_dbm,Some(-60));
         assert_eq!(parse(&SNAPSHOT.replace("recent=1","recent=0"),12_100).unwrap().quality,None);
-        assert_eq!(parse(&SNAPSHOT.replace("registered=1","registered=0"),12_100).unwrap().quality,None);
+        assert_eq!(parse(&SNAPSHOT.replace("registered=1","registered=0"),12_100).unwrap().quality,Some(67));
         assert_eq!(parse(&SNAPSHOT.replace("available=1","available=0"),12_100).unwrap().quality,None);
         assert_eq!(parse(&SNAPSHOT.replace("quality=67","quality=0"),12_100).unwrap().quality,Some(0));
         assert_eq!(parse(&SNAPSHOT.replace("quality=67","quality=unknown"),12_100).unwrap().quality,None);

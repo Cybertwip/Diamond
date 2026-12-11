@@ -12,6 +12,7 @@ class Phone(CommsWindow):
         self.phone = {}
         self.pending_sms = None
         self.saved_messages = None
+        self.ussd_reply = ""
         row = self.app_header(self.body, "Phone", "CALLS  /  CELLULAR", "call")
         self.state_label = self.label(row, "Connecting…", font=face(12, True), fg=MUTED, anchor="e")
         self.state_label.pack(side="right", padx=(8,0))
@@ -25,7 +26,7 @@ class Phone(CommsWindow):
         self.deck.pack(fill="both",expand=True)
         self.page_name=""
         for name,build in (("Dial",self.dial_page),("Calls",self.calls_page),
-                           ("Messages",self.messages_page),("Recent",self.recent_page),("SIM",self.sim_page)):
+                           ("Messages",self.messages_page),("Recent",self.recent_page),("SIM",self.sim_page),("USSD",self.ussd_page)):
             self.page=self.deck.add(name);build()
         self.show("Dial")
         self.status_callback = self.update_status
@@ -71,7 +72,10 @@ class Phone(CommsWindow):
 
     def dial_page(self):
         card=self.centered(self.page,480)
-        self.label(card,"Keypad",font=face(15,True),fg=MUTED).pack(anchor="center")
+        heading=self.frame(card);heading.pack(fill="x")
+        self.own_number_label=self.label(heading,"My number: not reported",font=face(12,True),fg=MUTED,anchor="w")
+        self.own_number_label.pack(side="left",fill="x",expand=True)
+        self.button(heading,"USSD",lambda:self.show("USSD"),height=32).pack(side="right")
         self.number=tk.Entry(card,font=face(32),bg=CARD,fg=FG,insertbackground=ACCENT,justify="center",width=1,highlightthickness=0,bd=0)
         self.number.pack(fill="x",pady=(0,5),ipady=2)
         controls=self.frame(card);controls.pack(side="bottom",fill="x",pady=(5,0))
@@ -90,8 +94,52 @@ class Phone(CommsWindow):
     def dial(self):
         number=self.number.get().strip()
         if not number:self.message.set("Enter a phone number.");return
-        def accepted(_result):self.show("Calls")
+        def accepted(result):
+            if result.get("kind")=="ussd":
+                self.ussd_outcome(result)
+            else:
+                self.show("Calls")
         self.request("phone.dial",{"number":number},callback=accepted)
+
+    def ussd_page(self):
+        card=self.centered(self.page,700)
+        heading=self.frame(card);heading.pack(fill="x",pady=(0,5))
+        self.button(heading,"Back",lambda:self.show("Dial"),glyph="left",height=38).pack(side="left",padx=(0,10))
+        self.label(heading,"Carrier service codes",font=face(18,True)).pack(side="left")
+        self.ussd_state_label=self.label(card,"",fg=MUTED,anchor="w",justify="left",wraplength=650)
+        self.ussd_state_label.pack(fill="x",pady=4)
+        actions=self.frame(card);actions.pack(side="bottom",fill="x",pady=(6,0))
+        self.ussd_cancel=self.button(actions,"Cancel session",lambda:self.request("phone.ussd.cancel",callback=self.ussd_outcome),height=40)
+        self.ussd_cancel.pack(side="left")
+        self.ussd_send=self.button(actions,"Reply",self.reply_ussd,tone="positive",height=40)
+        self.ussd_send.pack(side="right")
+        self.ussd_entry=self.entry(card,width=1)
+        self.ussd_entry.pack(side="bottom",fill="x",pady=4,ipady=4)
+        self.ussd_text=tk.Text(card,wrap="word",bg=PANEL,fg=FG,font=face(15),height=2,width=1,padx=8,pady=8,bd=0,state="disabled")
+        self.ussd_text.pack(fill="both",expand=True)
+        self.ussd_displayed=None
+
+    def ussd_outcome(self,result):
+        self.ussd_reply=result.get("reply", "") if not result.get("cancelled") else "Session cancelled."
+        self.phone["ussd_prompt"]=""
+        self.ussd_entry.delete(0,"end")
+        self.hide_keyboard()
+        self.show("USSD")
+        self.render_phone()
+
+    def reply_ussd(self):
+        self.request("phone.ussd.respond",{"response":self.ussd_entry.get()},callback=self.ussd_outcome)
+
+    def render_ussd(self):
+        p=self.phone;state=p.get("ussd_state")
+        explanation={1:"Enter a carrier service code on the keypad and tap Call.",2:"Waiting for the network…",3:"The network is awaiting a reply."}.get(state,"USSD service is not ready.")
+        self.ussd_state_label.configure(text=explanation)
+        value=p.get("ussd_prompt") or self.ussd_reply or "No network response yet."
+        if value != self.ussd_displayed:
+            self.ussd_text.configure(state="normal");self.ussd_text.delete("1.0","end");self.ussd_text.insert("1.0",value);self.ussd_text.configure(state="disabled")
+            self.ussd_displayed=value
+        self.ussd_send.configure(state="normal" if state==3 else "disabled")
+        self.ussd_cancel.configure(state="normal" if state in (2,3) else "disabled")
 
     def calls_page(self):
         card=self.centered(self.page,700)
@@ -242,14 +290,23 @@ class Phone(CommsWindow):
 
     def render_phone(self):
         p = self.phone
+        own_numbers=p.get("own_numbers", [])
+        own_number=", ".join(own_numbers) if own_numbers else "Not reported"
+        self.own_number_label.configure(text=short("My number: "+own_number,42))
+        physical=p.get("sim_card_present")
+        sim_label=("Present" if physical is True else "Absent" if physical is False else
+                   "Reported by modem" if p.get("sim_present") else "Not confirmed")
         if not p.get("available"):
             self.state_label.configure(text="No cellular service", fg=MUTED)
             note = p.get("error","Waiting for modem service…")
         else:
             quality = p.get("signal_percent")
             signal = f"{quality}%" if p.get("signal_recent") and quality is not None else "Signal unknown"
-            self.state_label.configure(text=short(f"{p.get('operator') or 'Phone'} · {signal}", 28), fg=ACCENT)
-            note = "Voice service available." if p.get("voice_supported") else "Modem has not exposed voice service."
+            network=p.get("operator") if p.get("registered") else p.get("registration_label", "Not registered")
+            self.state_label.configure(text=short(f"{network or 'Phone'} · {signal}", 28), fg=ACCENT if p.get("registered") else MUTED)
+            note = ("Voice capability reported." if p.get("voice_supported") else "Modem has not exposed voice service.")
+            if not p.get("registered"):
+                note += " Network registration is not complete; calls and SMS may fail."
             if not p.get("audio_route_ready"):
                 note += " Host call audio has not been configured; call control alone does not establish two-way audio."
         if self.page_name in ("Dial","Calls"):
@@ -260,21 +317,25 @@ class Phone(CommsWindow):
             if len(calls)<=1:self.call_list.pack_forget()
             elif not self.call_list.winfo_manager():self.call_list.pack(fill="both",expand=True)
             self.voice_note.configure(text=note)
-            self.dial_button.configure(state="normal" if p.get("available") and p.get("voice_supported") else "disabled")
+            self.dial_button.configure(state="normal" if p.get("available") and (p.get("voice_supported") or p.get("ussd_supported")) else "disabled")
             self.update_call_actions()
         elif self.page_name in ("Messages","Recent"):
             messages=list(reversed(p.get("messages",[])))
             self.messages=messages
             self.message_list.set_rows([{"id":item.get("id",index),"title":item.get("display_name") or item.get("number") or "Unknown sender",
                 "subtitle":item.get("text",""),"meta":timestamp(item.get("timestamp")),"unread":item.get("unread",False),"icon":"message"} for index,item in enumerate(messages)])
+        elif self.page_name == "USSD":
+            self.render_ussd()
         elif self.page_name == "SIM":
             enabled = ", ".join(p.get("capability_names", [])) or "Unknown"
             supported = ", ".join(p.get("supported_capability_names", [])) or "Unknown"
             features = " / ".join(label + (": yes" if p.get(key) else ": not exposed") for label,key in
-                                  (("Voice","voice_supported"),("SMS","sms_supported"),("Data","data_supported"))) if p.get("available") else "Capabilities unavailable"
+                                  (("Voice","voice_supported"),("SMS","sms_supported"),("Data","data_supported"),("USSD","ussd_supported"))) if p.get("available") else "Capabilities unavailable"
             self.sim_status.configure(text=note+f"\n{p.get('manufacturer','')} {p.get('model','')}\n"
-                f"SIM: {'Present' if p.get('sim_present') else 'Not reported'} · Lock: {p.get('unlock_required','unknown')}\n"
-                f"Network: {p.get('state','unavailable')} · Registration: {p.get('registration_state','unknown')}\n"
+                f"SIM: {sim_label} · Application: {p.get('sim_application_state','unknown')} · Lock: {p.get('unlock_required','unknown')}\n"
+                f"My number: {own_number}\n"
+                f"SIM operator: {p.get('sim_operator') or 'Not reported'} · Current network: {p.get('operator') or 'Not reported'}\n"
+                f"Radio: {p.get('state','unavailable')} · Registration: {p.get('registration_label','Unknown')}\n"
                 f"Active: {enabled} · Supported: {supported}\n{features}")
 
 

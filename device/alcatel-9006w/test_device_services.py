@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Protocol boundary tests. No hardware, cellular request or real bus is used."""
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("pixi7_device_api", HERE / "applications/device_api.py")
@@ -91,6 +92,110 @@ class DeviceServicesTests(unittest.TestCase):
         self.assertEqual(reply["path"],api.MP+"/Call/4")
         self.assertEqual([c[3] for c in self.bus.calls],["CreateCall","Start"])
         self.assertEqual(self.bus.calls[0][4],({"number":"+15551234567"},))
+    def test_ussd_dial_uses_network_service_not_voice(self):
+        modem = self.bus.managed[api.MP+"/Modem/0"]
+        modem[api.USSD] = {"State": 1}
+        original = self.bus.call
+        def call(s,p,i,m,*args,**kwargs):
+            original(s,p,i,m,*args,**kwargs)
+            return "Network reply" if m == "Initiate" else None
+        with patch.object(self.bus,"call",side_effect=call):
+            result=self.api.dispatch("phone.dial",{"number":"*#99#"})
+        self.assertEqual(result["kind"],"ussd")
+        self.assertEqual(result["reply"],"Network reply")
+        self.assertEqual(self.bus.calls,[(api.MM,api.MP+"/Modem/0",api.USSD,"Initiate",("*#99#",))])
+
+    def test_ussd_reply_cancel_and_no_automatic_replay(self):
+        modem=self.bus.managed[api.MP+"/Modem/0"]
+        modem[api.USSD]={"State":3,"NetworkRequest":"Choose an option"}
+        result=self.api.phone_status()
+        self.assertEqual(result["ussd_prompt"],"Choose an option")
+        self.assertEqual(result["ussd_state"],3)
+        self.api.dispatch("phone.ussd.respond",{"response":"1"})
+        self.api.dispatch("phone.ussd.cancel",{})
+        self.assertEqual([c[3] for c in self.bus.calls],["Respond","Cancel"])
+        modem[api.USSD]["State"]=1
+        with patch.object(self.bus,"call",side_effect=TimeoutError("private reply")) as call:
+            with self.assertRaisesRegex(api.DeviceError,"not confirmed"):
+                self.api.dial({"number":"*#99#"})
+            call.assert_called_once()
+
+    def test_ussd_never_falls_back_to_voice_or_sim_security_operations(self):
+        with self.assertRaisesRegex(api.DeviceError,"not exposed USSD"):
+            self.api.dial({"number":"*#99#"})
+        self.bus.managed[api.MP+"/Modem/0"][api.USSD]={"State":1}
+        for number in ("**04222233333333#","**0512345678#","*#06#","123#","*#"):
+            with self.subTest(number=number), self.assertRaises(api.DeviceError):
+                self.api.dial({"number":number})
+        self.assertFalse(self.bus.calls)
+
+    def test_own_numbers_and_sim_status_are_separate_from_network(self):
+        modem=self.bus.managed[api.MP+"/Modem/0"]
+        modem[api.MODEM].update({"OwnNumbers":["+15550102030","+15550102030","bad number"],"State":7,"SignalQuality":(52,True)})
+        modem[api.MODEM+".Modem3gpp"]["RegistrationState"]=2
+        result=self.api.phone_status()
+        self.assertEqual(result["own_numbers"],["+15550102030"])
+        self.assertTrue(result["sim_present"])
+        self.assertIsNone(result["sim_card_present"])
+        self.assertEqual(result["registration_label"],"Searching")
+        self.assertFalse(result["registered"])
+        self.assertEqual(result["signal_percent"],52)
+        self.assertEqual(self.api.radio_status()["quality"],52)
+        self.assertFalse(self.api.radio_status()["registered"])
+        modem[api.MODEM]["OwnNumbers"]=[]
+        self.assertEqual(self.api.phone_status()["own_numbers"],[])
+
+    def test_physical_sim_monitor_overrides_stale_modem_object_only_when_fresh(self):
+        path=self.root/"run/diagnostics/sim-presence.json"
+        path.parent.mkdir(parents=True)
+        self.bus.managed[api.MP+"/Modem/0"][api.MODEM]["OwnNumbers"]=["+15550102030"]
+        with patch.object(api.time,"clock_gettime_ns",return_value=100000000000):
+            for present,state in ((True,"ready"),(False,"unknown")):
+                path.write_text(json.dumps({"card_present":present,"application_state":state,"updated_boottime_ms":100000}))
+                result=self.api.phone_status()
+                self.assertIs(result["sim_card_present"],present)
+                self.assertIs(result["sim_present"],present)
+                self.assertEqual(result["sim_application_state"],state)
+                self.assertEqual(result["own_numbers"],["+15550102030"] if present else [])
+            path.write_text(json.dumps({"card_present":False,"application_state":"ready","updated_boottime_ms":1}))
+            self.assertIsNone(self.api.phone_status()["sim_card_present"])
+            self.assertTrue(self.api.phone_status()["sim_present"])
+
+    def test_read_only_sim_sample_is_private_and_preserves_unknown(self):
+        fixture=SimpleNamespace(endpoint=Mock(return_value="/dev/fixture"),qmi=Mock(return_value="private QMI response"),
+            parse_status=Mock(return_value=((1,1),{1:{"state":"present","apps":{1:{"state":"ready","aid":"private"}}}})))
+        with patch.dict(sys.modules,{"sim_prepare":fixture}):
+            self.assertEqual(services.sample_sim_presence(),{"card_present":True,"application_state":"ready"})
+            fixture.qmi.assert_called_once_with("/dev/fixture","--uim-get-card-status")
+            fixture.parse_status.return_value=("missing",{1:{"state":"absent","apps":{}}})
+            self.assertEqual(services.sample_sim_presence(),{"card_present":False,"application_state":"unknown"})
+            fixture.qmi.side_effect=TimeoutError()
+            self.assertEqual(services.sample_sim_presence(),{"card_present":None,"application_state":"unknown"})
+
+    def test_real_uim_parser_reports_card_and_application_from_qmicli_shape(self):
+        spec=importlib.util.spec_from_file_location("sim_prepare", HERE/"applications/sim_prepare.py")
+        helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
+        raw="""Primary GW:   slot '1', application '1'
+Slot [1]:
+        Card state: 'present'
+        Application [1]:
+                Application type:  'usim (2)'
+                Application state: 'ready'
+                Personalization state: 'ready'
+                UPIN replaces PIN1: 'no'
+                PIN1 state: 'disabled'
+                PIN2 state: 'enabled-not-verified'
+        Application [2]:
+                Application type:  'isim (5)'
+                Application state: 'detected'
+                Personalization state: 'unknown'
+"""
+        with patch.dict(sys.modules,{"sim_prepare":helper}), patch.object(helper,"endpoint",return_value="fixture"), patch.object(helper,"qmi",return_value=raw):
+            self.assertEqual(services.sample_sim_presence(),{"card_present":True,"application_state":"ready"})
+        raw=raw.replace("Application state: 'ready'", "Application state: 'check-personalization-state'").replace("Personalization state: 'ready'", "Personalization state: 'code-required' (feature: gw-network)")
+        with patch.dict(sys.modules,{"sim_prepare":helper}), patch.object(helper,"endpoint",return_value="fixture"), patch.object(helper,"qmi",return_value=raw):
+            self.assertEqual(services.sample_sim_presence(),{"card_present":True,"application_state":"check-personalization-state"})
+
     def test_sms_calls_create_and_send_once(self):
         self.api.dispatch("phone.sms",{"number":"12345","text":"Hello"})
         self.assertEqual([c[3] for c in self.bus.calls],["Create","Send"])
@@ -339,6 +444,45 @@ class RegistrationTests(unittest.TestCase):
                 self.policy.step(self, 90)
         self.assertFalse(self.calls)
 
+    def test_ready_sim_gets_one_home_request_after_sustained_search(self):
+        self.props["State"] = 7
+        self.objects[self.path][api.MODEM + ".Modem3gpp"]["RegistrationState"] = 2
+        ready = {"sim_card_present": True, "sim_application_state": "ready"}
+        self.assertEqual(self.policy.step(self,0,ready)["state"],"searching")
+        self.policy.step(self,59,ready)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.policy.step(self,60,ready)["state"],"home-registration-requested")
+        self.policy.step(self,150,ready)
+        self.assertEqual([c[3] for c in self.calls],["Register"])
+
+    def test_unready_sim_never_forces_home_registration(self):
+        self.props["State"] = 6
+        locked = {"sim_card_present":True,"sim_application_state":"check-personalization-state"}
+        self.assertEqual(self.policy.step(self,0,locked)["state"],"waiting-for-sim-initialization")
+        self.policy.step(self,90,locked)
+        self.assertFalse(self.calls)
+
+    def test_confirmed_physical_sim_change_resets_budget_once(self):
+        ready={"sim_card_present":True,"sim_application_state":"ready"}
+        absent={"sim_card_present":False,"sim_application_state":"unknown"}
+        self.policy.step(self,0,ready)
+        self.policy.step(self,30,ready)
+        self.policy.step(self,60,absent)
+        self.policy.step(self,90,ready)
+        self.policy.step(self,120,ready)
+        self.assertEqual([c[3] for c in self.calls],["Enable","Enable"])
+
+    def test_changed_sim_identity_resets_budget_without_logging_it(self):
+        sim=self.props["Sim"]
+        self.objects[sim]={api.SIM:{"SimIdentifier":"12345678901234567890","Imsi":"123456789012345"}}
+        result=self.policy.step(self,0)
+        self.assertNotIn("123456789012345",repr(result))
+        self.policy.step(self,30)
+        self.objects[sim][api.SIM]["SimIdentifier"]="22345678901234567890"
+        result=self.policy.step(self,60)
+        self.assertNotIn("22345678901234567890",repr(result))
+        self.assertEqual([c[3] for c in self.calls],["Enable","Enable"])
+
     def test_ambiguous_timeout_is_not_replayed(self):
         self.error = TimeoutError()
         self.assertEqual(self.policy.step(self, 0)["state"], "enable-failed-or-unconfirmed")
@@ -372,7 +516,8 @@ class RegistrationTests(unittest.TestCase):
         transport.bus = SimpleNamespace(get_name_owner=lookup,
             get_object=lambda destination, path, **kw: Proxy(self, destination, path))
         self.assertEqual(self.policy.step(transport, 0)["state"], "enable-requested")
-        self.assertEqual(self.calls, [(self.owner, self.path, api.MODEM, "Enable", (True,))])
+        self.assertEqual(self.calls, [(self.owner, self.props["Sim"], api.PROPS, "GetAll", (api.SIM,)),
+                                     (self.owner, self.path, api.MODEM, "Enable", (True,))])
 
     def test_owner_change_between_inventory_and_enable_blocks_mutation(self):
         original = self.call

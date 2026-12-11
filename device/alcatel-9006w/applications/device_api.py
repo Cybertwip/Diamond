@@ -18,6 +18,15 @@ import time
 MM = "org.freedesktop.ModemManager1"
 MP = "/org/freedesktop/ModemManager1"
 MODEM = MM + ".Modem"
+USSD = MODEM + ".Modem3gpp.Ussd"
+SIM = MM + ".Sim"
+REGISTRATION = {0: "Idle", 1: "Home", 2: "Searching", 3: "Denied", 4: "Unknown",
+                5: "Roaming", 6: "Home (SMS only)", 7: "Roaming (SMS only)",
+                8: "Emergency only", 9: "Home (CSFB not preferred)",
+                10: "Roaming (CSFB not preferred)", 11: "Restricted services"}
+SIM_STATES = frozenset(("unknown", "detected", "pin1-or-upin-pin-required",
+                        "puk1-or-upin-puk-required", "check-personalization-state",
+                        "pin1-blocked", "illegal", "ready"))
 WPA = "fi.w1.wpa_supplicant1"
 WP = "/fi/w1/wpa_supplicant1"
 WI = WPA + ".Interface"
@@ -26,7 +35,7 @@ STATES = {-1: "failed", 0: "unknown", 1: "initializing", 2: "SIM locked",
           3: "disabled", 4: "disabling", 5: "enabling", 6: "enabled",
           7: "searching", 8: "registered", 9: "disconnecting",
           10: "connecting", 11: "connected"}
-CALL_STATES = {0: "unknown", 1: "dialing", 2: "ringing out", 3: "ringing in",
+CALL_STATES = {0: "unknown", 1: "dialing", 2: "ringing_out", 3: "incoming",
                4: "active", 5: "held", 6: "waiting", 7: "terminated"}
 
 
@@ -45,6 +54,15 @@ def bounded_integer(value, minimum, maximum):
     if isinstance(value, int) and not isinstance(value, bool) and minimum <= value <= maximum:
         return int(value)
     return None
+
+
+def is_registered(modem, radio):
+    # 3GPP state is more specific than Modem.State; for other modem types
+    # or an unavailable/unknown 3GPP report, use the overall modem state.
+    registration = bounded_integer(radio.get("RegistrationState"), 0, 11)
+    if registration is not None and registration != 4:
+        return registration in (1, 5, 6, 7, 9, 10)
+    return bounded_integer(modem.get("State"), -1, 11) in (8, 9, 10, 11)
 
 
 def empty_radio_status():
@@ -192,14 +210,11 @@ class DeviceAPI:
             objects = self.t.objects(timeout=1)
             if len(objects) > 512:
                 raise DeviceError("Too many modem objects")
-            matches = [interfaces[MODEM] for interfaces in objects.values() if MODEM in interfaces]
+            matches = [interfaces for interfaces in objects.values() if MODEM in interfaces]
             if len(matches) == 1:
-                modem = matches[0]
+                modem = matches[0][MODEM]
                 result["available"] = True
-                # MM_MODEM_STATE_REGISTERED through CONNECTED. A powered
-                # modem that is merely enabled/searching is not registered.
-                state = bounded_integer(modem.get("State"), -1, 11)
-                result["registered"] = state in (8, 9, 10, 11)
+                result["registered"] = is_registered(modem, matches[0].get(MODEM + ".Modem3gpp", {}))
                 signal = modem.get("SignalQuality")
                 if isinstance(signal, (tuple, list)) and len(signal) == 2:
                     quality = bounded_integer(signal[0], 0, 100)
@@ -277,13 +292,60 @@ class DeviceAPI:
                 "interface": ifname, "addresses": addresses[:8], "networks": bsss,
                 "scanning": bool(props.get("Scanning", False))}
 
+    def sim_presence(self):
+        # The private, read-only UIM monitor is independent of ModemManager's
+        # cached SIM object. Never let a stale snapshot claim a card is present.
+        result = {"sim_card_present": None, "sim_application_state": "unknown"}
+        try:
+            sample = json.loads(self._read(self.run / "diagnostics/sim-presence.json", 2048))
+            now = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+            stamp = bounded_integer(sample.get("updated_boottime_ms"), 0, 2**63-1)
+            if stamp is None or not -1000 <= now - stamp <= 45000:
+                return result
+            value = sample.get("card_present")
+            if type(value) is bool:
+                result["sim_card_present"] = value
+            state = sample.get("application_state")
+            if isinstance(state, str) and state in SIM_STATES:
+                result["sim_application_state"] = state
+        except (ValueError, TypeError, AttributeError, OSError):
+            pass
+        return result
+
     def phone_status(self):
         path, objects = self.modem()
         modem, radio = objects[MODEM], objects.get(MODEM + ".Modem3gpp", {})
         # ModemManager properties are live capabilities, not assumptions from the board.
-        quality = modem.get("SignalQuality", (0, False))
-        recent = len(quality) == 2 and bool(quality[1])
+        quality = modem.get("SignalQuality")
+        recent = (isinstance(quality, (tuple, list)) and len(quality) == 2
+                  and isinstance(quality[1], int) and quality[1] == 1)
         signal = bounded_integer(quality[0], 0, 100) if recent else None
+        sim_path = str(modem.get("Sim", "/"))
+        sim_object = bool(re.fullmatch(re.escape(MP) + r"/SIM/[0-9]+", sim_path))
+        presence = self.sim_presence()
+        # OwnNumbers is an array of MSISDNs, not IMSI/ICCID or an inferred number.
+        numbers = modem.get("OwnNumbers", [])
+        own_numbers = []
+        if isinstance(numbers, (list, tuple)):
+            for item in numbers[:16]:
+                if isinstance(item, str) and re.fullmatch(r"\+?[0-9]{1,32}", item) and item not in own_numbers:
+                    own_numbers.append(str(item))
+        sim_props = {}
+        if sim_object:
+            try:
+                sim_props = self.t.props(MM, sim_path, SIM, timeout=1)
+                if not isinstance(sim_props, dict):
+                    sim_props = {}
+            except Exception:
+                pass
+        # A verified absent card overrides a stale cached ModemManager object.
+        if presence["sim_card_present"] is False:
+            own_numbers, sim_props = [], {}
+        registration = bounded_integer(radio.get("RegistrationState"), 0, 11)
+        registered = is_registered(modem, radio)
+        ussd = objects.get(USSD, {})
+        if not isinstance(ussd, dict):
+            ussd = {}
         # MMModemCapability flags, including combined capability masks.
         capability_flags = ((1, "POTS"), (2, "CDMA/EVDO"), (4, "GSM/UMTS"),
                             (8, "LTE"), (16, "LTE Advanced"), (32, "Iridium"), (64, "5G NR"))
@@ -301,8 +363,18 @@ class DeviceAPI:
                   "capability_names": describe(current),
                   "supported_capability_names": sorted({name for mask in supported for name in describe(mask)}),
                   "access_technologies": int(modem.get("AccessTechnologies", 0)),
-                  "registration_state": int(radio.get("RegistrationState", 0)),
-                  "sim_present": str(modem.get("Sim", "/")) != "/",
+                  "registration_state": registration,
+                  "registration_label": REGISTRATION.get(registration, "Unknown"),
+                  "registered": registered,
+                  "sim_present": presence["sim_card_present"] if presence["sim_card_present"] is not None else sim_object,
+                  "sim_object_available": sim_object,
+                  **presence,
+                  "own_numbers": own_numbers,
+                  "sim_operator": text(sim_props.get("OperatorName", ""), 128),
+                  "sim_operator_code": text(sim_props.get("OperatorIdentifier", ""), 16),
+                  "ussd_supported": USSD in objects,
+                  "ussd_state": bounded_integer(ussd.get("State"), 0, 3),
+                  "ussd_prompt": text(ussd.get("NetworkRequest", ""), 2048),
                   "data_supported": MODEM + ".Simple" in objects,
                   "operator": text(radio.get("OperatorName", ""), 128),
                   "voice_supported": MODEM + ".Voice" in objects,
@@ -342,6 +414,8 @@ class DeviceAPI:
                 result[key] = {"available": False, "error": text(e)}
             except Exception:
                 result[key] = {"available": False, "error": "Service temporarily unavailable. See Diagnostics."}
+        if not result["phone"].get("available"):
+            result["phone"].update(self.sim_presence())
         try:
             result["storage"] = json.loads(self._read(self.run / "mixos-data/status.json", 2048))
         except ValueError:
@@ -440,14 +514,77 @@ class DeviceAPI:
         self._managed_at = 0
         return {"requested": True}
 
+    @staticmethod
+    def phone_operation_error(error, operation):
+        # Report only a bounded D-Bus error category. The raw service reply may
+        # include a phone number or subscriber identifier. Never retry here.
+        name = getattr(error, "get_dbus_name", None)
+        try:
+            category = str(name()).rsplit(".", 1)[-1] if callable(name) else "Unavailable"
+        except Exception:
+            category = "Unavailable"
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", category):
+            category = "Unavailable"
+        return DeviceError(f"{operation}: {category}. Check SIM and network registration before retrying.")
+
+    def ussd(self, action, args):
+        path, interfaces = self.modem()
+        if USSD not in interfaces:
+            raise DeviceError("This modem has not exposed USSD service. Check SIM and network registration.")
+        props = interfaces[USSD]
+        state = bounded_integer(props.get("State"), 0, 3)
+        if action == "initiate":
+            value = number(args.get("number"))
+            if not re.fullmatch(r"[*#][0-9*#]{0,30}#", value) or not any(c.isdigit() for c in value):
+                raise DeviceError("Enter a carrier service code beginning with * or # and ending in #.")
+            # Device-local MMI and SIM PIN/PUK operations are not USSD.
+            if value == "*#06#" or value.startswith(("**04", "**05")):
+                raise DeviceError("This is a device or SIM security code, not a carrier USSD request. Use SIM settings.")
+            if state != 1:
+                raise DeviceError("USSD is not idle. Open the service-code screen to finish or cancel the existing session.")
+            method, params = "Initiate", (value,)
+        elif action == "respond":
+            value = args.get("response")
+            if state != 3:
+                raise DeviceError("The network is not awaiting a USSD reply.")
+            if not isinstance(value, str) or not 1 <= len(value) <= 182 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+                raise DeviceError("Enter a reply of 1–182 printable characters.")
+            method, params = "Respond", (value,)
+        elif action == "cancel":
+            if state == 1:
+                return {"kind": "ussd", "cancelled": True, "message": "No active service-code session."}
+            if state not in (2, 3):
+                raise DeviceError("USSD session state is unavailable.")
+            method, params = "Cancel", ()
+        else:
+            raise DeviceError("Unknown USSD operation.")
+        try:
+            reply = self.t.call(MM, path, USSD, method, *params, timeout=40)
+        except Exception as error:
+            self._managed_at = 0
+            raise self.phone_operation_error(error, "Service-code request failed or was not confirmed") from None
+        self._managed_at = 0
+        return {"kind": "ussd", "reply": text(reply, 4096) if reply is not None else "",
+                "cancelled": action == "cancel", "message": "Service-code session cancelled." if action == "cancel" else "Network response received."}
+
     def dial(self, args):
         num = number(args.get("number"))
+        if "*" in num or "#" in num:
+            return self.ussd("initiate", args)
         path, interfaces = self.modem()
         if MODEM + ".Voice" not in interfaces:
             raise DeviceError("This modem has not exposed voice calls.")
-        call = str(self.t.call(MM, path, MODEM + ".Voice", "CreateCall", self.t.dictionary({"number": num})))
-        self.t.call(MM, call, MM + ".Call", "Start", timeout=30)
-        self._managed_at = 0
+        try:
+            call = str(self.t.call(MM, path, MODEM + ".Voice", "CreateCall", self.t.dictionary({"number": num})))
+            if not re.fullmatch(re.escape(MP) + r"/Call/[0-9]+", call):
+                raise DeviceError("Modem returned an invalid call object.")
+            self.t.call(MM, call, MM + ".Call", "Start", timeout=30)
+        except DeviceError:
+            raise
+        except Exception as error:
+            raise self.phone_operation_error(error, "Call failed or was not confirmed") from None
+        finally:
+            self._managed_at = 0
         return {"path": call, "requested": True}
 
     def call_action(self, action, args):
@@ -485,6 +622,8 @@ class DeviceAPI:
                     "wifi.connect": lambda: self.connect(args), "wifi.disconnect": lambda: self.disconnect(),
                     "wifi.forget": lambda: self.forget(), "phone.enable": lambda: self.enable_modem(),
                     "phone.unlock": lambda: self.unlock_sim(args), "phone.dial": lambda: self.dial(args),
+                    "phone.ussd.respond": lambda: self.ussd("respond", args),
+                    "phone.ussd.cancel": lambda: self.ussd("cancel", args),
                     "phone.answer": lambda: self.call_action("answer", args),
                     "phone.hangup": lambda: self.call_action("hangup", args),
                     "phone.dtmf": lambda: self.call_action("dtmf", args), "phone.sms": lambda: self.send_sms(args)}

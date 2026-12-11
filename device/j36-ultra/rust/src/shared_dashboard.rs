@@ -99,14 +99,15 @@ pub fn status_bar(s: &mut Screen, state: StatusBar<'_>) -> Option<Rect> {
         let x = battery_x-phone_width;
         let accent = if cell.active_call {0xffce7d} else {0x71e6ba};
         let antenna = if cell.available && cell.registered {accent} else {0x85869e};
-        // Antenna mast and receiving arms. Unknown quality uses a question
-        // mark; zero measured quality uses four inactive bars, never '?' bars.
+        // Registration is shown by the antenna color; RF reception can be
+        // measured while searching or unregistered. Never draw stale bars.
         s.rect(x+6,12,2,11,antenna);
         for d in 0..5 { s.rect(x+2+d,8+d,1,1,antenna); s.rect(x+11-d,8+d,1,1,antenna); }
         s.rect(x+3,24,8,1,antenna);
-        if let Some(quality)=cell.quality.filter(|value| *value<=100).filter(|_|cell.available&&cell.registered) {
+        if let Some(quality)=cell.quality.filter(|value| *value<=100).filter(|_|cell.available) {
             let bars = (u32::from(quality)*4).div_ceil(100) as i32;
-            for i in 0..4 {s.rect(x+18+i*6,22-i*4,4,3+i*4,if i<bars {accent} else {0x55566f});}
+            let colors = [0xef6467,0xf4a355,0xe8cf58,0x71e6ba];
+            for i in 0..4 {s.rect(x+18+i*6,22-i*4,4,3+i*4,if i<bars {colors[i as usize]} else {0x55566f});}
         } else {
             s.text_case(x+23,10,if cell.available&&!cell.registered {"-"} else {"?"},2,0x85869e);
         }
