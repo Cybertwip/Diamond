@@ -16,3 +16,9 @@ Targets: Alcatel Pixi 7 / 9006W and J36 Ultra. ARMhf only; ARM64-only APKs are n
 4. On Alcatel, plug in USB; verify the shared J36 selector opens. Test Charge Only and PC Mode. PC mode must expose only the dedicated 128 MiB FAT image, not SD or raw eMMC. Safely eject the host volume before switching modes. After disconnect verify ACM returns and Storage / USB Share lists the public files.
 5. Test both GIP and HID using the touchscreen gamepad and host controller diagnostics. Test button/trigger/stick input, release, and disconnect. Verify Standard Mode restores the ACM interface.
 6. Repeat attachment, selection, disconnect, shutdown, and boot cycles. Confirm no stuck gamepad reports, loop mounts, or active mass-storage gadgets. Confirm J36's physical-control selector is unchanged.
+
+## Box86 hardware acceptance
+
+- Open **Box86 Apps** to provision `.diamond-box86` on the writable ext4 SD card. Copy Linux i386 executables and their resources/libraries into `.diamond-box86/apps/<app>/` on the card, with directories readable by UID 65534. Reinsert the card and refresh the launcher. Only little-endian ELF32 i386 executables are listed; Windows PE files and x86-64 binaries are not supported.
+- Launch a known i386 Linux graphical test application with its required guest libraries. Verify it launches through the flashed ARMhf Box86 executable, not native execution; inspect its persistent home, configuration, cache and data on this SD card. Confirm changing cards changes the catalog and that Android cannot see the Box86 profile through its launcher. This separates storage environments; it is not a general security sandbox for untrusted guest code.
+- With no suitable SD card the Box86 launcher must fail without writing a profile to internal storage. The existing native Games catalog remains unchanged.

@@ -2232,6 +2232,7 @@ fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
             Some("android") => "Android Apps".to_owned(),
+            Some("box86") => "Box86 Apps".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => "Firefox".to_owned(),
@@ -4094,12 +4095,12 @@ fn main() -> io::Result<()> {
                         2 => browsing = Some(FileBrowser::new(false)),
                         5 => alerts.open_inbox(),
                         6 => alerts.open_phone_placeholder(),
-                        7 => {
+                        7 | 8 => {
                             if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("android")]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==7 {"android"} else {"box86"})]));
                             }
                         },
                         _ => { settings_open = true; setting_row = 0; },

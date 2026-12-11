@@ -735,7 +735,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
-              "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)"],
+              "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",

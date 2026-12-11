@@ -177,7 +177,7 @@ static bool number(const char *text, unsigned *value) {
 }
 static bool supported_app(const char *id) {
     return !strcmp(id, "xbox") || !strcmp(id, "media") ||
-           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
+           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "box86") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
 }
 static bool storage_ready(const char *path, uid_t owner) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -261,7 +261,7 @@ static int shared_runtime(bool service) {
     } else {
         const char *home_source = native_app() ? "/run/mixos-data/native" : "/run/mixos-data/apps";
         const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/mixos";
-        if (strcmp(app_id,"android") && (bind_mount(home_source, home_target, false) ||
+        if (strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
             bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false))) return -1;
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
             bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
@@ -272,6 +272,9 @@ static int shared_runtime(bool service) {
             if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
             }
+        }
+        if (!strcmp(app_id,"box86") && diamond_bind_box86_sd(RUNTIME "/tmp/diamond-box86",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
+            fprintf(stderr,"Box86 requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
         }
         if (!strcmp(app_id,"xbox")) {
             if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;
@@ -607,7 +610,7 @@ static int launch(void) {
     fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
-                     (native_app() || !strcmp(app_id,"android")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
+                     (native_app() || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
     while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
@@ -637,7 +640,8 @@ static int launch(void) {
     char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};
     char *android[] = {"/opt/diamond-apk/bin/apk-starter", NULL};
-    char **command = !strcmp(app_id,"android") ? android : native_app() ? native :
+    char *box86[] = {"/opt/diamond-apk/bin/diamond-box86", NULL};
+    char **command = !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }

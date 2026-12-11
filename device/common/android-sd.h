@@ -109,15 +109,15 @@ static int diamond_sd_unmounted_root(const char *mountpoint) {
     return fd;
 }
 
-static int diamond_bind_android_sd(const char *target,const char *scratch,uid_t owner) {
+static int diamond_bind_sd_environment(const char *target,const char *scratch,uid_t owner,const char *name) {
     int card=diamond_sd_mounted_root();
     bool private_mount=false;
     if(card==-2)return -1;
     if(card<0){card=diamond_sd_unmounted_root(scratch);private_mount=card>=0;}
     if(card<0)return -1;
-    bool created=mkdirat(card,".diamond-android",0700)==0;
+    bool created=mkdirat(card,name,0700)==0;
     if(!created&&errno!=EEXIST){close(card);if(private_mount)umount(scratch);return -1;}
-    int home=openat(card,".diamond-android",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    int home=openat(card,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     int result=-1;
     struct stat st,base;
     if(home>=0&&!fstat(home,&st)&&!fstat(card,&base)&&st.st_dev==base.st_dev&&
@@ -134,5 +134,11 @@ static int diamond_bind_android_sd(const char *target,const char *scratch,uid_t 
     close(card);
     if(private_mount&&umount(scratch)){if(!result)umount(target);result=-1;saved=errno;}
     errno=saved;return result;
+}
+static int diamond_bind_android_sd(const char *target,const char *scratch,uid_t owner) {
+    return diamond_bind_sd_environment(target,scratch,owner,".diamond-android");
+}
+static int diamond_bind_box86_sd(const char *target,const char *scratch,uid_t owner) {
+    return diamond_bind_sd_environment(target,scratch,owner,".diamond-box86");
 }
 #endif
