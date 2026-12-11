@@ -1,0 +1,34 @@
+--- a/art/runtime/arch/arm/fault_handler_arm.cc
++++ b/art/runtime/arch/arm/fault_handler_arm.cc
+@@ -51,2 +51,2 @@
+-  struct ucontext* uc = reinterpret_cast<struct ucontext*>(context);
+-  struct sigcontext *sc = reinterpret_cast<struct sigcontext*>(&uc->uc_mcontext);
++  auto* uc = static_cast<ucontext_t*>(context);
++  auto* sc = &uc->uc_mcontext;
+@@ -102,2 +102,2 @@
+-  struct ucontext *uc = reinterpret_cast<struct ucontext*>(context);
+-  struct sigcontext *sc = reinterpret_cast<struct sigcontext*>(&uc->uc_mcontext);
++  auto* uc = static_cast<ucontext_t*>(context);
++  auto* sc = &uc->uc_mcontext;
+@@ -135,2 +135,2 @@
+-  struct ucontext* uc = reinterpret_cast<struct ucontext*>(context);
+-  struct sigcontext *sc = reinterpret_cast<struct sigcontext*>(&uc->uc_mcontext);
++  auto* uc = static_cast<ucontext_t*>(context);
++  auto* sc = &uc->uc_mcontext;
+@@ -200,2 +200,2 @@
+-  struct ucontext* uc = reinterpret_cast<struct ucontext*>(context);
+-  struct sigcontext *sc = reinterpret_cast<struct sigcontext*>(&uc->uc_mcontext);
++  auto* uc = static_cast<ucontext_t*>(context);
++  auto* sc = &uc->uc_mcontext;
+--- a/art/runtime/arch/arm/instruction_set_features_arm.cc
++++ b/art/runtime/arch/arm/instruction_set_features_arm.cc
+@@ -24,0 +25,4 @@
++
++#if defined(__arm__)
++#include <sys/ucontext.h>
++#endif
+@@ -226,2 +230,2 @@
+-  struct ucontext *uc = (struct ucontext *)data;
+-  struct sigcontext *sc = &uc->uc_mcontext;
++  auto* uc = static_cast<ucontext_t*>(data);
++  auto* sc = &uc->uc_mcontext;
