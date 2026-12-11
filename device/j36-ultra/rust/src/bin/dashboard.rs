@@ -4103,6 +4103,14 @@ fn main() -> io::Result<()> {
                         2 => browsing = Some(FileBrowser::new(false)),
                         5 => alerts.open_inbox(),
                         6 => alerts.open_phone_placeholder(),
+                        7 => {
+                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                                notice = "INTERNAL APPS OFFLINE".into();
+                            } else {
+                                screen.retire_gpu();
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("android")]));
+                            }
+                        },
                         _ => { settings_open = true; setting_row = 0; },
                     },
                     0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),

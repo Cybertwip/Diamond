@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../common/xbox-credentials.h"
+#include "../../common/android-sd.h"
 
 #ifndef DIAMOND_RUNTIME_ROOT
 #define DIAMOND_RUNTIME_ROOT "/opt/mixos/runtime"
@@ -176,7 +177,7 @@ static bool number(const char *text, unsigned *value) {
 }
 static bool supported_app(const char *id) {
     return !strcmp(id, "xbox") || !strcmp(id, "media") ||
-           !strcmp(id, "games") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
+           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
 }
 static bool storage_ready(const char *path, uid_t owner) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -260,13 +261,18 @@ static int shared_runtime(bool service) {
     } else {
         const char *home_source = native_app() ? "/run/mixos-data/native" : "/run/mixos-data/apps";
         const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/mixos";
-        if (bind_mount(home_source, home_target, false) ||
-            bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false)) return -1;
+        if (strcmp(app_id,"android") && (bind_mount(home_source, home_target, false) ||
+            bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false))) return -1;
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
             bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
             bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
+        if (!strcmp(app_id,"android")) {
+            if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
+                fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
+            }
+        }
         if (!strcmp(app_id,"xbox")) {
             if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;
             if (storage_ready("/run/mixos-storage-kind",0)) {
@@ -369,6 +375,7 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (chroot(RUNTIME)) child_error(role, "chroot");
     if (chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) child_error(role, "working-directory setup");
     environment(uid);
+    if (app && !strcmp(app_id,"android")) setenv("DIAMOND_APK_ENVIRONMENT","1",1);
     if (app && !strcmp(app_id, "xbox")) {
         setenv("GILRS_DISABLE_UDEV", "1", 1);
         if (xbox_credentials) setenv("OPENXCLOUD_DIAMOND_CREDENTIALS", "/tmp/xbox-credentials", 1);
@@ -600,7 +607,7 @@ static int launch(void) {
     fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
-                     native_app() ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
+                     (native_app() || !strcmp(app_id,"android")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
     while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
@@ -629,7 +636,8 @@ static int launch(void) {
     char *games[] = {"/tmp/selected", NULL};
     char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};
-    char **command = native_app() ? native :
+    char *android[] = {"/opt/diamond-apk/bin/apk-starter", NULL};
+    char **command = !strcmp(app_id,"android") ? android : native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }

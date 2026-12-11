@@ -1,0 +1,138 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+#ifndef DIAMOND_ANDROID_SD_H
+#define DIAMOND_ANDROID_SD_H
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+/* Only actual SD cards, never eMMC, loop devices or the RAM fallback.
+ * This runs in an already private mount namespace, before dropping uid.
+ * Use an existing writable ext4 mount if available. Otherwise mount the
+ * single unambiguous SD partition privately; never format or repair media. */
+static bool diamond_sd_device(dev_t dev) {
+    char path[PATH_MAX], real[PATH_MAX], type[8];
+    snprintf(path,sizeof path,"/sys/dev/block/%u:%u",major(dev),minor(dev));
+    if(!realpath(path,real)) return false;
+    if(snprintf(path,sizeof path,"%s/partition",real)>=(int)sizeof path) return false;
+    if(!access(path,F_OK)) {
+        char *slash=strrchr(real,'/');
+        if(!slash) return false;
+        *slash=0;
+    }
+    if(snprintf(path,sizeof path,"%s/device/type",real)>=(int)sizeof path) return false;
+    FILE *fp=fopen(path,"r");
+    if(!fp) return false;
+    bool sd=fgets(type,sizeof type,fp)&&!strcmp(type,"SD\n");
+    fclose(fp);
+    return sd;
+}
+
+static bool diamond_sd_is_mounted(dev_t dev) {
+    FILE *fp=fopen("/proc/self/mountinfo","r");
+    if(!fp) return true;
+    char *line=NULL;size_t size=0;bool found=false;
+    while(getline(&line,&size,fp)>0) {
+        unsigned ma,mi;
+        if(sscanf(line,"%*u %*u %u:%u",&ma,&mi)==2&&makedev(ma,mi)==dev) {found=true;break;}
+    }
+    free(line);fclose(fp);return found;
+}
+
+static int diamond_sd_mounted_root(void) {
+    FILE *fp=fopen("/proc/self/mountinfo","r");
+    if(!fp) return -1;
+    char *line=NULL;size_t size=0;int fd=-1;dev_t chosen=0;bool ambiguous=false;
+    while(getline(&line,&size,fp)>0) {
+        unsigned ma,mi;char root[PATH_MAX],where[PATH_MAX],opts[256],fs[32],src[PATH_MAX],superopts[256];
+        char *sep=strstr(line," - ");
+        if(!sep||sscanf(line,"%*u %*u %u:%u %4095s %4095s %255s",&ma,&mi,root,where,opts)!=5||
+           sscanf(sep+3,"%31s %4095s %255s",fs,src,superopts)!=3) continue;
+        dev_t dev=makedev(ma,mi);
+        if(strcmp(root,"/")||strcmp(fs,"ext4")||strncmp(src,"/dev/mmcblk",11)||
+           strncmp(opts,"rw",2)||(opts[2]&&opts[2]!=',')||
+           strncmp(superopts,"rw",2)||(superopts[2]&&superopts[2]!=',')||
+           strchr(where,'\\')||!diamond_sd_device(dev)) continue;
+        int test=open(where,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        struct stat st;
+        if(test<0) continue;
+        if(fstat(test,&st)||st.st_dev!=dev) {close(test);continue;}
+        if(fd>=0) {
+            if(chosen!=dev) ambiguous=true;
+            close(test);continue;
+        }
+        fd=test;chosen=dev;
+    }
+    free(line);fclose(fp);
+    if(ambiguous) {if(fd>=0)close(fd);errno=EBUSY;return -2;}
+    if(fd<0) errno=ENODEV;
+    return fd;
+}
+
+static int diamond_sd_unmounted_root(const char *mountpoint) {
+    DIR *dir=opendir("/sys/class/block");if(!dir)return -1;
+    struct dirent *entry;char candidate[PATH_MAX]="";unsigned count=0;
+    while((entry=readdir(dir))) {
+        if(strncmp(entry->d_name,"mmcblk",6))continue;
+        /* The whole card may coexist with its partitions. Prefer partition
+         * nodes; a partitionless SD is supported when already mounted. */
+        const char *n=entry->d_name+6;
+        if(*n<'0'||*n>'9')continue;
+        while(*n>='0'&&*n<='9')n++;
+        if(*n!='p')continue;
+        n++;if(*n<'0'||*n>'9')continue;
+        while(*n>='0'&&*n<='9')n++;
+        if(*n)continue;
+        char path[PATH_MAX];struct stat st;
+        if(snprintf(path,sizeof path,"/dev/%s",entry->d_name)>=(int)sizeof path||
+           stat(path,&st)||!S_ISBLK(st.st_mode)||!diamond_sd_device(st.st_rdev)||
+           diamond_sd_is_mounted(st.st_rdev))continue;
+        memcpy(candidate,path,strlen(path)+1);count++;
+    }
+    closedir(dir);
+    if(count!=1){errno=count?EBUSY:ENODEV;return -1;}
+    if(mkdir(mountpoint,0700)||mount(candidate,mountpoint,"ext4",MS_NOSUID|MS_NODEV,NULL))return -1;
+    int fd=open(mountpoint,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat st;
+    if(fd<0||fstat(fd,&st)||!diamond_sd_device(st.st_dev)){
+        if(fd>=0)close(fd);
+        umount(mountpoint);errno=ENODEV;return -1;
+    }
+    return fd;
+}
+
+static int diamond_bind_android_sd(const char *target,const char *scratch,uid_t owner) {
+    int card=diamond_sd_mounted_root();
+    bool private_mount=false;
+    if(card==-2)return -1;
+    if(card<0){card=diamond_sd_unmounted_root(scratch);private_mount=card>=0;}
+    if(card<0)return -1;
+    bool created=mkdirat(card,".diamond-android",0700)==0;
+    if(!created&&errno!=EEXIST){close(card);if(private_mount)umount(scratch);return -1;}
+    int home=openat(card,".diamond-android",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    int result=-1;
+    struct stat st,base;
+    if(home>=0&&!fstat(home,&st)&&!fstat(card,&base)&&st.st_dev==base.st_dev&&
+       (!created||(!fchown(home,owner,owner)&&!fchmod(home,0700)))&&
+       !fstat(home,&st)&&st.st_uid==owner&&st.st_gid==owner&&(st.st_mode&0777)==0700) {
+        char source[64];snprintf(source,sizeof source,"/proc/self/fd/%d",home);
+        if(!mkdir(target,0700)&&!mount(source,target,NULL,MS_BIND,NULL)){
+            if(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV,NULL))result=0;
+            else umount(target);
+        }
+    }else errno=EPERM;
+    int saved=errno;
+    if(home>=0)close(home);
+    close(card);
+    if(private_mount&&umount(scratch)){if(!result)umount(target);result=-1;saved=errno;}
+    errno=saved;return result;
+}
+#endif
