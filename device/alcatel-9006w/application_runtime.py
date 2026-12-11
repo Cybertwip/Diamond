@@ -495,10 +495,23 @@ def rust_environment(work: Path):
     return env
 
 
-def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
-    """Reuse J36's checked portable Glow/FFmpeg source adaptations, not its HW."""
-    cache = work / "openxcloud-build"
-    source = cache / "source"
+OPENXCLOUD_FAST_PROFILE = {
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL": "2",
+    "CARGO_PROFILE_RELEASE_LTO": "off",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+    "CARGO_PROFILE_RELEASE_DEBUG": "0",
+    "CARGO_PROFILE_RELEASE_INCREMENTAL": "true",
+}
+
+
+def openxcloud_fast_dev():
+    value = os.environ.get("DIAMOND_OPENXCLOUD_FAST_DEV", "0")
+    if value not in ("0", "1"):
+        raise ValueError("DIAMOND_OPENXCLOUD_FAST_DEV must be 0 or 1")
+    return value == "1"
+
+
+def prepare_xcloud_source(source):
     source.mkdir(parents=True, exist_ok=True)
     run(["rsync", "-a", "--delete", "--exclude=/.git", "--exclude=/target", str(REPO / "apps/openxcloud") + "/", str(source) + "/"])
     for filename, patch in (("crates/xcloud-app/src/app.rs", "openxcloud-gl.patch"),
@@ -506,6 +519,32 @@ def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
         run(["patch", "--silent", "--fuzz=0", source / filename, HERE.parent / "j36-ultra" / patch])
     run(["patch", "--silent", "--fuzz=0", "-p1", "-i", HERE / "openxcloud-device-code.patch"], cwd=source)
     run(["patch", "--silent", "--fuzz=0", "-p1", "-i", HERE.parent / "common/openxcloud-session-lifecycle.patch"], cwd=source)
+
+
+def stage_xcloud_source(cache, fast_dev):
+    source = cache / "source"
+    if fast_dev:
+        # Apply all existing source adaptations to a fresh tree first. Only
+        # changed bytes reach Cargo's stable source directory; never restore
+        # archive timestamps over changed files or touch unchanged files.
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="source-stage-", dir=cache) as temporary:
+            staged = Path(temporary) / "source"
+            prepare_xcloud_source(staged)
+            source.mkdir(parents=True, exist_ok=True)
+            run(["rsync", "-a", "--no-times", "--omit-dir-times", "--checksum", "--delete",
+                 str(staged) + "/", str(source) + "/"])
+    else:
+        prepare_xcloud_source(source)
+    return source
+
+
+def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
+    """Reuse J36's checked portable Glow/FFmpeg source adaptations, not its HW."""
+    fast_dev = openxcloud_fast_dev()
+    # Keep the distribution compiler cache independent of development builds.
+    cache = work / ("openxcloud-build-fast-dev" if fast_dev else "openxcloud-build")
+    source = stage_xcloud_source(cache, fast_dev)
     toolchain = re.search(r'^channel\s*=\s*"([^"]+)"', (source / "rust-toolchain.toml").read_text(), re.M).group(1)
     env = rust_environment(work)
     run(["rustup", "toolchain", "install", toolchain, "--profile", "minimal", "--target", TARGET], env=env)
@@ -530,6 +569,11 @@ def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
         "BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf": f"--target={TARGET} -mcpu=cortex-a53 -mfpu=neon-vfpv4 --sysroot={sdk} -I{sdk}/usr/include -I{sdk}/usr/include/{TRIPLET} -include{sdk}/usr/include/vulkan/vulkan.h",
         "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS": f"-C link-arg=--sysroot={sdk} -L native={sdk}/usr/lib/{TRIPLET} -C link-arg=-Wl,-rpath-link,{sdk}/usr/lib/{TRIPLET}",
     })
+    if fast_dev:
+        env.update(OPENXCLOUD_FAST_PROFILE)
+        print("OpenXCloud: fast development (opt=2, LTO off, 16 codegen units, incremental)", flush=True)
+    else:
+        print("OpenXCloud: distribution release profile", flush=True)
     run(["cargo", "+" + toolchain, "build", "--locked", "--release", "--target", TARGET,
          "-p", "xcloud-app", "--bin", "openxcloud", "--no-default-features", "--features", "ffmpeg,eframe/glow",
          "-j", str(jobs)], cwd=source, env=env)
@@ -537,6 +581,8 @@ def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
     require_arm_elf(binary)
     run([cross_compile + "strip", "--strip-unneeded", binary])
     return binary, {"toolchain": toolchain, "target": TARGET, "cargo_lock_sha256": sha256(source / "Cargo.lock"),
+                    "build_profile": "fast-dev" if fast_dev else "release",
+                    "cargo_profile_overrides": {key: env[key] for key in OPENXCLOUD_FAST_PROFILE if key in env},
                     "source_manifest_sha256": sha256(source / "Cargo.toml"), "features": "ffmpeg,eframe/glow",
                     "alcatel_device_code_patch_sha256": sha256(HERE / "openxcloud-device-code.patch"),
                     "common_session_patch_sha256": sha256(HERE.parent / "common/openxcloud-session-lifecycle.patch"),

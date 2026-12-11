@@ -674,7 +674,7 @@ def safe_extract(archive, destination):
 def vm_worker_command(args, remote, loader_id=None):
     command = ["multipass", "exec", args.vm, "--", "env"]
     for name in ("SOURCE_DATE_EPOCH", "J36_APP_SMP", "J36_FORCE_DTB", "J36_ARM_SYSROOT",
-                 "J36_APPS_IMAGE_MODE"):
+                 "J36_APPS_IMAGE_MODE", "DIAMOND_OPENXCLOUD_FAST_DEV"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
     if loader_id:
