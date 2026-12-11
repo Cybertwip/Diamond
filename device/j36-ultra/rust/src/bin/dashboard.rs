@@ -142,10 +142,13 @@ impl GpuPacket {
         count | if self.surface.is_empty(){0}else{0x8000_0000}
     }
 }
+// Return the allocation with its acknowledgment. A Pixi home frame may
+// contain close to a MiB of vertices; do not malloc/free it every vblank.
+type GpuAcknowledgment = (io::Result<()>, GpuPacket);
 struct Gpu {
     child: Option<Child>,
     frames: mpsc::SyncSender<GpuPacket>,
-    results: mpsc::Receiver<io::Result<()>>,
+    results: mpsc::Receiver<GpuAcknowledgment>,
     in_flight: bool,
     #[cfg(feature = "alcatel-9006w")]
     pending_alcatel: Option<GpuPacket>,
@@ -235,7 +238,7 @@ impl Gpu {
                     else { Err(io::Error::other("GPU frame failed")) }
                 })();
                 let failed = result.is_err();
-                if done.send(result).is_err() || failed { break; }
+                if done.send((result,packet)).is_err() || failed { break; }
             }
         });
         Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
@@ -270,6 +273,19 @@ impl Gpu {
         GpuPacket{vertices:std::mem::take(&mut self.vertices),
             #[cfg(feature = "alcatel-9006w")] surface:std::mem::take(&mut self.app_texture),
             #[cfg(not(feature = "alcatel-9006w"))] surface:Vec::new()}
+    }
+    fn recycle(&mut self, mut packet: GpuPacket) {
+        // A completed packet is no longer used by the worker. Reuse storage,
+        // never its contents. A prepared (newer) frame must not be overwritten.
+        if self.vertices.is_empty() && packet.vertices.capacity() > self.vertices.capacity() {
+            packet.vertices.clear();
+            self.vertices = packet.vertices;
+        }
+        #[cfg(feature = "alcatel-9006w")]
+        if self.app_texture.is_empty() && packet.surface.capacity() > self.app_texture.capacity() {
+            packet.surface.clear();
+            self.app_texture = packet.surface;
+        }
     }
     fn vertex(&mut self, point: (f32, f32), rgb: u32, uv: (f32, f32), alpha: f32, width: usize, height: usize) {
         self.clip_vertex([2.*point.0/width as f32-1., 1.-2.*point.1/height as f32, 0., 1.], rgb, uv, alpha);
@@ -308,8 +324,9 @@ impl Gpu {
     fn poll_alcatel(&mut self) -> io::Result<bool> {
         if !self.in_flight { return Ok(false); }
         match self.results.try_recv() {
-            Ok(result) => {
+            Ok((result, reusable)) => {
                 self.in_flight=false; result?;
+                self.recycle(reusable);
                 #[cfg(feature = "alcatel-9006w")]
                 if let Some(packet)=self.pending_alcatel.take() {
                     self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
@@ -346,9 +363,9 @@ impl Gpu {
         self.retire().is_some_and(RetiringGpu::finish)
     }
     fn present(&mut self) -> io::Result<()> {
-        if self.in_flight {
+        let reusable = if self.in_flight {
             match self.results.try_recv() {
-                Ok(result) => { self.in_flight = false; result?; }
+                Ok((result, reusable)) => { self.in_flight = false; result?; Some(reusable) }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.vertices.clear();
                     #[cfg(feature = "alcatel-9006w")]
@@ -357,8 +374,9 @@ impl Gpu {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("Mali worker stopped")),
             }
-        }
+        } else { None };
         let packet=self.take_frame();
+        if let Some(reusable)=reusable { self.recycle(reusable); }
         self.frames.try_send(packet).map_err(|_| io::Error::other("Mali worker unavailable"))?;
         self.in_flight = true;
         Ok(())
@@ -878,7 +896,8 @@ mod fullscreen_splash_tests {
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
             vertices:vec![1;120],app_texture:Vec::new()};
         assert!(gpu.submit_alcatel().unwrap());
-        assert_eq!(incoming.try_recv().unwrap().vertices,vec![1;120]);
+        let first=incoming.try_recv().unwrap();
+        assert_eq!(first.vertices,vec![1;120]);
         gpu.vertices=vec![2;120];
         assert!(gpu.can_prepare_alcatel());
         assert!(gpu.submit_alcatel().unwrap());
@@ -887,14 +906,54 @@ mod fullscreen_splash_tests {
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
         gpu.vertices=vec![3;120];
         assert!(!gpu.submit_alcatel().unwrap());
-        done.send(Ok(())).unwrap();
+        done.send((Ok(()),first)).unwrap();
         assert!(gpu.poll_alcatel().unwrap());
-        assert_eq!(incoming.try_recv().unwrap().vertices,vec![2;120]);
+        let second=incoming.try_recv().unwrap();
+        assert_eq!(second.vertices,vec![2;120]);
+        assert_eq!(gpu.vertices,vec![3;120],"recycling did not overwrite a newer frame");
         assert!(gpu.can_prepare_alcatel());
         assert_eq!(gpu.frames_before_next_alcatel(),1);
-        done.send(Ok(())).unwrap();
+        done.send((Ok(()),second)).unwrap();
         assert!(gpu.poll_alcatel().unwrap());
         assert!(!gpu.in_flight);
+    }
+    #[cfg(feature="alcatel-9006w")]
+    #[test]
+    fn pixi_gpu_reuses_two_allocations_during_sustained_presentation() {
+        let (frames,incoming)=mpsc::sync_channel(1);
+        let (done,results)=mpsc::sync_channel(1);
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
+            vertices:Vec::with_capacity(960_000),app_texture:Vec::with_capacity(4096)};
+        let first=gpu.vertices.as_ptr();
+        let first_texture=gpu.app_texture.as_ptr();
+        let prepare=|gpu:&mut Gpu,n:u8|{
+            gpu.begin_alcatel_frame();
+            gpu.vertices.resize(960_000,n);
+            if n%3!=0 {gpu.app_texture.resize(4096,n);}
+            assert!(gpu.submit_alcatel().unwrap());
+        };
+        prepare(&mut gpu,1);
+        let mut rendering=incoming.recv().unwrap();
+        gpu.vertices=Vec::with_capacity(960_000);
+        gpu.app_texture=Vec::with_capacity(4096);
+        let second=gpu.vertices.as_ptr();
+        let second_texture=gpu.app_texture.as_ptr();
+        for index in 2..=2048 {
+            let current=index as u8;
+            prepare(&mut gpu,current);
+            assert!(!gpu.can_prepare_alcatel());
+            assert_eq!(rendering.vertices[0],current.wrapping_sub(1));
+            let vertex=if index%2==0 {first}else{second};
+            let texture=if index%2==0 {first_texture}else{second_texture};
+            assert_eq!(rendering.vertices.as_ptr(),vertex);
+            assert_eq!(rendering.surface.as_ptr(),texture);
+            if current.wrapping_sub(1)%3==0 {assert!(rendering.surface.is_empty());}
+            done.send((Ok(()),rendering)).unwrap();
+            assert!(gpu.poll_alcatel().unwrap());
+            assert!(gpu.can_prepare_alcatel());
+            assert!(gpu.vertices.is_empty() && gpu.app_texture.is_empty());
+            rendering=incoming.try_recv().unwrap();
+        }
     }
     #[test]
     fn cpu_splash_retires_pending_gpu_vertices_before_presenting() {

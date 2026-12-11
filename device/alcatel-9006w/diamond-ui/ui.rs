@@ -1866,7 +1866,16 @@ fn run_live(options: Options) -> io::Result<()> {
                 let _=fs::write("/run/diagnostics/dashboard-cpu-timing.json",format!("{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{}}}\n",perf_samples,perf_render/perf_samples as f64,perf_bytes/perf_samples));
                 perf_samples=0;perf_render=0.;perf_bytes=0;
             }
-            let _=fs::write("/run/diagnostics/dashboard-heartbeat",format!("uptime_ms={} frames={} page={:?} gpu={} retiring={} scanout_unconfirmed={} input_enabled={}\n",started.elapsed().as_millis(),frame_clock.completed_frames(),app.page,screen.gpu.is_some(),screen.retiring.is_some(),screen.gpu_scanout_unconfirmed,input_enabled));
+            let diagnostic=Path::new("/run/diagnostics/dashboard-heartbeat");
+            let temporary=diagnostic.with_extension("tmp");
+            let beat=format!("pid={} uptime_ms={} frames={} submitted={} page={:?} screen={:?} gpu={} gpu_queued={} gpu_starting={} retiring={} scanout_unconfirmed={} input_enabled={}\n",
+                std::process::id(),polled.duration_since(started).as_millis(),
+                frame_clock.completed_frames(),frame_clock.submitted_frames(),app.page,app.screen_lock.view(),
+                screen.gpu.is_some(),screen.gpu.as_ref().map_or(0,|g|g.frames_before_next_alcatel()),gpu_pending.is_some(),
+                screen.retiring.is_some(),screen.gpu_scanout_unconfirmed,input_enabled);
+            // The eMMC recorder may read concurrently; never expose a
+            // half-written sample or replace the last good sample on error.
+            if fs::write(&temporary,beat).is_ok(){let _=fs::rename(&temporary,diagnostic);}
         }
         // Completion must be polled even on a static page, and must not
         // discard changes that arrived while the preceding frame was queued.
@@ -2246,8 +2255,9 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         let animated=framebuffer.turning()||!app.screen_lock.captures_input()
             &&(app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some());
-        if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation
-            &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_alcatel()) {
+        let can_present=screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
+            &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_alcatel());
+        if frame_clock.due_if_visible(now,animated,can_present) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             let render_started=Instant::now();
             if let Some(transition)=&mut app.power_transition {
