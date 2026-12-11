@@ -23,7 +23,7 @@ mod usb_ui;
 mod xbox_touch;
 mod screen_lock;
 
-use super::phone_notifications;
+use super::{archive_extract,archive_ui,phone_notifications};
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
 use fbdev::{Framebuffer, Rotation};
 use input::{Event, Touch};
@@ -54,6 +54,7 @@ struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
     preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool, preview_controller:bool, preview_notification:Option<String>,
     calibrate_touch:bool,
+    preview_archive:bool,
     boot_splash:bool, preview_lock:bool,
 }
 
@@ -61,7 +62,7 @@ fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidIn
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600,
-        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,boot_splash:false,preview_lock:false };
+        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
@@ -73,7 +74,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox] [--preview-select 0..6]\n\
+                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..6]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-notification call|sms|reply|alice]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
@@ -100,9 +101,10 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-phone" => value.preview_phone=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview phone capability must be on or off"))},
             "--preview-page" => {
                 value.preview_lock=argument=="lock";
+                value.preview_archive=argument=="archive";
                 value.preview_page=match argument.as_str() {
                 "home"|"lock" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
-                "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
+                "archive" => Page::Files(FileKind::Storage), "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
                 "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,"xbox"=>Page::Application("xbox"),
                 _ => return Err(invalid("unknown preview page")),
                 };
@@ -333,7 +335,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
+    File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -342,6 +344,21 @@ struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32
 enum Edge { Bottom, Left }
 
 struct FileEntry { name:String,path:PathBuf,directory:bool }
+impl FileEntry {
+    fn archive_row(&self, kind:FileKind) -> Option<view::ArchiveRow> {
+        if kind!=FileKind::Storage || self.directory || mixos_j36::library::private_path(&self.path)
+            || !archive_extract::is_archive(&self.path) {
+            return None;
+        }
+        if self.path.starts_with(FILE_ROOT) {Some(view::ArchiveRow::Extract)}
+        else if self.path.starts_with(USB_SHARE) {Some(view::ArchiveRow::ReadOnly)}
+        else {None}
+    }
+    fn zipped_game(&self) -> bool {
+        self.path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("zip"))
+    }
+}
+
 
 // The Pixi 7 supervisor owns a single private X11 session. Keep the same
 // live session in place while the dashboard is visible; never launch a
@@ -432,6 +449,7 @@ struct App {
     files: Vec<FileEntry>,
     file_directory: PathBuf,
     files_scroll:usize,
+    archives: archive_ui::ArchiveUi,
     session: Option<app_bridge::Session>,
     parked_app:Option<ParkedApp>,
     app_return:Page,
@@ -464,7 +482,7 @@ impl App {
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
-            session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
+            archives:archive_ui::ArchiveUi::default(),session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
@@ -499,14 +517,14 @@ impl App {
         self.notice_pending.push_back(text);self.advance_notice(now);
     }
     fn advance_notice(&mut self,now:Instant)->bool {
-        if self.busy||now<self.notice_until||self.page==Page::Calibration{return false;}
+        if self.busy||self.archives.visible(now)||now<self.notice_until||self.page==Page::Calibration{return false;}
         if self.notice_touch.is_some(){return false;}
         if let Some(text)=self.notice_pending.pop_front(){self.notice=text;self.notice_started=now;self.notice_until=now+Duration::from_secs(6);return true;}
         false
     }
     fn dismiss_notice(&mut self,now:Instant){self.notice_until=now;self.advance_notice(now);}
     fn notice_rect(&self,width:i32,now:Instant)->Option<Rect>{
-        if self.busy||now>=self.notice_until||self.page==Page::Calibration{return None;}
+        if self.busy||self.archives.visible(now)||now>=self.notice_until||self.page==Page::Calibration{return None;}
         Some(touch_rect(view::system_notice_bounds(width,now.saturating_duration_since(self.notice_started).as_secs_f32())))
     }
     fn hit(&mut self, rect: Rect, action: Action) { self.hits.push(Hit { rect, action }); }
@@ -762,6 +780,9 @@ impl App {
                 0x133 if self.page==Page::Settings=>Some(Action::AdjustSetting(-1)),
                 0x136=>Some(Action::Navigate(-1)),0x137=>Some(Action::Navigate(1)),
                 0x134 if matches!(self.page,Page::Application(_))=>Some(Action::Keyboard),
+                0x134 if self.page==Page::Files(FileKind::Storage)
+                    && self.files.get(self.files_scroll).is_some_and(|entry|entry.archive_row(FileKind::Storage)==Some(view::ArchiveRow::Extract))
+                    =>Some(Action::Extract(self.files_scroll)),
                 172 => Some(Action::Home), _ => None,
             },
             Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected as f32;None},
@@ -1208,15 +1229,39 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
             let label=if app.file_directory.starts_with(USB_SHARE){format!("USB Share / {}",app.file_directory.strip_prefix(USB_SHARE).unwrap_or(Path::new("")).display())}
                 else if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
-            let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{name:&entry.name,directory:entry.directory,origin:""}).collect();
+            let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{
+                name:&entry.name,directory:entry.directory,origin:"",archive:entry.archive_row(kind)
+            }).collect();
             let areas=view::files_pressed(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
                 location:&label,volume_root:false,pc_mode:false,entries:&entries,start:app.files_scroll,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
                 empty_message:app.files.is_empty().then_some("NO FILES / ADD VIA STORAGE"),usb_status:"",
-            },match pressed{Some(Action::File(i))=>Some(i),_=>None});
-            for(index,rect)in areas {app.hit(touch_rect(rect),Action::File(index));}
+            },match pressed{Some(Action::File(i)|Action::Extract(i))=>Some(i),_=>None});
+            for(index,rect)in areas {
+                let archive=app.files[index].archive_row(kind);
+                app.hit(touch_rect(rect),Action::File(index));
+                if archive==Some(view::ArchiveRow::Extract) {
+                    let badge=view::file_archive_badge(w,rect.y,view::ArchiveRow::Extract);
+                    app.hit(Rect{x:badge.x-8,y:rect.y,w:badge.w+16,h:rect.h},Action::Extract(index));
+                }
+            }
             if app.files.is_empty(){footer(screen,app,&[("B","BACK")],&[Some(Action::Back)]);}
-            else {let selected=app.files_scroll;footer(screen,app,&[("A","OPEN/PLAY"),("B","BACK")],&[Some(Action::File(selected)),Some(Action::Back)]);}
+            else {
+                let selected=app.files_scroll;
+                let entry=app.files.get(selected);
+                match entry.and_then(|entry|entry.archive_row(kind)) {
+                    Some(view::ArchiveRow::Extract) if entry.is_some_and(FileEntry::zipped_game) => footer(screen,app,&[("A","PLAY"),("Y","EXTRACT"),("B","BACK")],
+                        &[Some(Action::File(selected)),Some(Action::Extract(selected)),Some(Action::Back)]),
+                    archive => {
+                        let label=match archive {
+                            Some(view::ArchiveRow::Extract)=>"EXTRACT",
+                            Some(view::ArchiveRow::ReadOnly)=>"READ ONLY",
+                            None=>"OPEN/PLAY",
+                        };
+                        footer(screen,app,&[("A",label),("B","BACK")],&[Some(Action::File(selected)),Some(Action::Back)]);
+                    },
+                }
+            }
         },
         Page::Application(_)=>{
             let presented=match app.session.as_mut() {
@@ -1346,14 +1391,15 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         }
     }
     let now=Instant::now();
-    if !app.busy&&now<app.notice_until {
+    let archive_visible=!app.busy&&app.page!=Page::Power&&app.archives.draw(screen,now);
+    if !app.busy&&!archive_visible&&now<app.notice_until {
         view::system_notice(screen,&app.notice,now.saturating_duration_since(app.notice_started).as_secs_f32(),Some("DISMISS"),app.controller_available);
     }
     // J36 Ultra's dedicated non-interactive volume bar, not a push notice.
     if app.volume.visible(now) {
         let x=w-212;
         // Keep simultaneous, independent system notices readable on small displays.
-        let y=if !app.busy&&now<app.notice_until&&x<(w+420)/2{90}else{12};
+        let y=if !app.busy&&(archive_visible||now<app.notice_until)&&x<(w+420)/2{90}else{12};
         screen.rounded(x,y,200,60,14,0x111e34);
         let level=app.volume.displayed(app.status.volume,now);
         let label=match level {Some(v) if v.percent()==0=>"SILENT",Some(_)=>"VOLUME",None=>"UNAVAILABLE"};
@@ -1396,6 +1442,14 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         app.sync_xbox_controls(Instant::now(),options.width as i32,options.height as i32);
     }
     if app.page==Page::Wifi{app.wifi.open();}
+    if options.preview_archive {
+        app.file_directory=PathBuf::from(FILE_ROOT).join("Downloads");
+        for name in ["Release-notes.txt","backup.tar.gz","demo-game.zip"] {
+            app.files.push(FileEntry{name:name.into(),path:app.file_directory.join(name),directory:false});
+        }
+        app.files_scroll=1;
+        app.archives=archive_ui::ArchiveUi::preview(&app.files[1].path,Instant::now());
+    }
     if options.preview_lock {
         let now=Instant::now();
         app.screen_lock.lock(now);app.screen_lock.activity(now);app.touch_available=true;
@@ -1636,6 +1690,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             };
             if let Some(target)=target {
                 app.release_input(w,h);if let Some(session)=&mut app.session{session.stop();}
+                app.archives.cancel("Cancelled for power transition",Instant::now());
                 app.pending_launch=None;app.pending_system=Some(target);app.busy=true;
                 app.notice_until=Instant::now();app.notice_pending.clear();app.notice_touch=None;
                 app.power_transition=Some(PowerTransition{target,began:Instant::now(),submitted_after:None});
@@ -1665,13 +1720,24 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             app.auto_rotate=!app.auto_rotate;app.orientation_stability.reset();
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}}
         },
+        Action::Extract(index)=>{
+            let Page::Files(kind)=app.page else{return Ok(());};
+            if let Some(entry)=app.files.get(index).filter(|entry|entry.archive_row(kind)==Some(view::ArchiveRow::Extract)) {
+                if app.preview {app.notice("Archive extraction is disabled in preview.");}
+                else {app.archives.start(&entry.path,Instant::now());}
+            }
+        },
         Action::File(index)=>{
             let Page::Files(kind)=app.page else{return Ok(());};
             let Some(entry)=app.files.get(index) else{return Ok(());};
             let path=entry.path.clone();
+            let archive=entry.archive_row(kind);
             if mixos_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
             else if path.starts_with(USB_SHARE){app.notice("USB Share is read-only on Diamond; use the PC to manage these files.");}
+            else if archive==Some(view::ArchiveRow::Extract)&&!entry.zipped_game() {
+                return dispatch(app,Action::Extract(index),width,height,work);
+            }
             else{
                 let app_id=match kind {
                     FileKind::Games=>Some("games"),FileKind::Media=>Some("media"),
@@ -2234,6 +2300,14 @@ fn run_live(options: Options) -> io::Result<()> {
         let volume_now=app.volume.visible(now)&&app.page!=Page::Calibration;
         let visual=(volume_now,if volume_now{app.volume.displayed(app.status.volume,now)}else{None});
         if visual!=volume_visual{volume_visual=visual;frame_clock.invalidate();}
+        let archive=app.archives.poll(now);
+        if archive.changed {frame_clock.invalidate();}
+        if app.page==Page::Files(FileKind::Storage)&&archive.refresh_directory.as_ref()==Some(&app.file_directory){
+            // A list refresh changes row indices; don't carry a pending
+            // touch release across that rebuild and activate another row.
+            app.cancel_gestures();
+            app.refresh_files();
+        }
         if app.advance_notice(now){frame_clock.invalidate();}
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
@@ -2746,6 +2820,45 @@ mod tests {
             screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);
         }
     }
+    #[test]
+    fn archive_rows_preserve_games_and_decline_usb_share_or_preview_extraction() {
+        let entry=|path:&str,directory|FileEntry{name:"Fixture".into(),path:path.into(),directory};
+        assert_eq!(entry("/storage/Device/Downloads/files.tar.gz",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::Extract));
+        assert_eq!(entry("/storage/Device/Downloads/game.zip",false).archive_row(FileKind::Games),None);
+        assert_eq!(entry("/run/mixos-usb-share/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
+        assert_eq!(entry("/storage/Device/.diamond-box86/private.zip",false).archive_row(FileKind::Storage),None);
+        assert_eq!(entry("/storage/Device/empty.zip",true).archive_row(FileKind::Storage),None);
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Files(FileKind::Storage);
+        app.files.push(entry("/storage/Device/Downloads/fixture.zip",false));
+        let(tx,_rx)=mpsc::channel();
+        dispatch(&mut app,Action::Extract(0),1024,600,&tx).unwrap();
+        assert!(!app.archives.active());
+        assert_eq!(app.notice,"Archive extraction is disabled in preview.");
+        // Existing zipped ROM launch is distinct from the Extract badge.
+        dispatch(&mut app,Action::File(0),1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Application("games"));
+    }
+
+    #[test]
+    fn zip_launch_and_extract_hit_targets_do_not_conflict() {
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Files(FileKind::Storage);
+        app.files.push(FileEntry{name:"game.zip".into(),path:"/storage/Device/game.zip".into(),directory:false});
+        let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
+        render(&mut screen,&mut app,&Assets::new(),0.,0.);
+        let row=app.hits.iter().find(|hit|hit.action==Action::File(0)).unwrap().rect;
+        let badge=app.hits.iter().find(|hit|hit.action==Action::Extract(0)).unwrap().rect;
+        assert!(badge.x>row.x && badge.x+badge.w<=row.x+row.w);
+        let mut tap=|x,y| {
+            assert_eq!(app.input(Event::Touch(Touch::Down(x,y)),640,480),None);
+            app.input(Event::Touch(Touch::Up(x,y)),640,480)
+        };
+        assert_eq!(tap(badge.x+badge.w/2,badge.y+badge.h/2),Some(Action::Extract(0)));
+        assert_eq!(tap(row.x+20,row.y+row.h/2),Some(Action::File(0)));
+        assert_eq!(app.input(Event::Key(0x134),640,480),Some(Action::Extract(0)));
+    }
+
     #[test]
     fn system_notices_queue_deduplicate_and_allow_touch_dismissal() {
         let mut app=App::new(true,Rotation::R90);
