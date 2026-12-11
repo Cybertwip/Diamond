@@ -6,6 +6,8 @@ The firmware targets are the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 
 
 Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. On macOS, the builder uses the `darkos-r36` Multipass VM by default; set `DIAMOND_VM` to use a different instance. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
 
+Keep the same Multipass VM between builds. The first build fills the cache; later builds can reuse the Debian runtime packages, the Android base libraries, and a completed ART build when their inputs are unchanged. A new source-transfer ID does not reset these caches. Look for `Reusing Android base checkpoint`, `Reusing Android art checkpoint`, or `Reusing extracted Debian runtime packages` in the build output.
+
 Run from the repository root:
 
 ```sh
