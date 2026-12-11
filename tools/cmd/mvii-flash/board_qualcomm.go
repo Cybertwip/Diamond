@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"os"
 	"powerengine/deployment/internal/qdl"
 	"strings"
 	"time"
@@ -180,12 +181,31 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 	if err := session.Execute(ctx, p.qualcomm); err != nil {
 		return fmt.Errorf("flash stopped: %w; no reset was requested", err)
 	}
-	hash := sha256.New()
-	if err := session.Read(ctx, 0, p.selected.StartSector, p.bytes/512, 512, hash); err != nil {
-		return fmt.Errorf("image was written but readback could not be verified: %w; no reset was requested", err)
+	verified := false
+	if p.options.deviceDigest {
+		if device, ok := session.(interface {
+			Digest(context.Context, uint32, uint64, uint64, uint64) ([sha256.Size]byte, error)
+		}); ok {
+			err := verifyQualcommRangeDigests(ctx, p, device.Digest)
+			if err == nil {
+				verified = true
+				fmt.Fprintln(out, "Device SHA-256 verified; no full image readback transferred.")
+			} else if !errors.Is(err, qdl.ErrDigestUnsupported) {
+				return fmt.Errorf("post-write device digest failed: %w; no reset was requested", err)
+			}
+		}
+		if !verified {
+			fmt.Fprintln(out, "Programmer does not report device SHA-256; verifying by readback.")
+		}
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != p.imageHash {
-		return errors.New("image readback does not match; no reset was requested")
+	if !verified {
+		hash := sha256.New()
+		if err := session.Read(ctx, 0, p.selected.StartSector, p.bytes/512, 512, hash); err != nil {
+			return fmt.Errorf("image was written but readback could not be verified: %w; no reset was requested", err)
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != p.imageHash {
+			return errors.New("image readback does not match; no reset was requested")
+		}
 	}
 	if p.options.reboot {
 		if err := ctx.Err(); err != nil {
@@ -195,6 +215,37 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 		if err := session.Reset(ctx); err != nil {
 			return &boardRebootUnconfirmedError{err: err}
 		}
+	}
+	return nil
+}
+
+// Limit programmer work per command; digest only the exact range written.
+func verifyQualcommRangeDigests(ctx context.Context, p *boardFlashPlan, digest func(context.Context, uint32, uint64, uint64, uint64) ([sha256.Size]byte, error)) error {
+	image, err := os.Open(p.image)
+	if err != nil {
+		return err
+	}
+	defer image.Close()
+	const chunkSectors = 16 * 1024 * 1024 / 512
+	total := p.bytes / 512
+	whole := sha256.New()
+	for offset := uint64(0); offset < total; {
+		count := min(chunkSectors, total-offset)
+		expected := sha256.New()
+		if _, err := io.CopyN(io.MultiWriter(expected, whole), image, int64(count*512)); err != nil {
+			return err
+		}
+		actual, err := digest(ctx, p.selected.PhysicalPartition, p.selected.StartSector+offset, count, 512)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(actual[:], expected.Sum(nil)) {
+			return fmt.Errorf("SHA-256 mismatch at sector %d", p.selected.StartSector+offset)
+		}
+		offset += count
+	}
+	if hex.EncodeToString(whole.Sum(nil)) != p.imageHash {
+		return errors.New("staged image changed during digest verification")
 	}
 	return nil
 }

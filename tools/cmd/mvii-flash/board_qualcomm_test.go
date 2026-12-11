@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -306,5 +307,59 @@ func TestBoardQualcommUnexpectedSaharaPacketDoesNotWrite(t *testing.T) {
 	wire := &boardWire{pending: boardSaharaPacket(4, 13, 0)}
 	if _, err := initializeBoardQualcomm(context.Background(), wire, "unused", "direct", io.Discard, time.Millisecond); err == nil || len(wire.writes) != 0 {
 		t.Fatal(err, wire.writes)
+	}
+}
+
+type boardDigestSession struct {
+	*boardFakeSession
+	mode    string
+	digests int
+	resets  int
+}
+
+func (s *boardDigestSession) Digest(_ context.Context, lun uint32, start, count, sector uint64) ([sha256.Size]byte, error) {
+	s.digests++
+	if lun != 0 || start != s.fixture.release.Images["diamond"].StartSector || count*sector != uint64(len(s.image)) || sector != 512 || s.writes != 1 {
+		return [sha256.Size]byte{}, errors.New("unexpected digest geometry or order")
+	}
+	if s.mode == "unsupported" {
+		return [sha256.Size]byte{}, qdl.ErrDigestUnsupported
+	}
+	if s.mode == "transport" {
+		return [sha256.Size]byte{}, context.DeadlineExceeded
+	}
+	if s.mode == "mismatch" {
+		return [sha256.Size]byte{}, nil
+	}
+	return sha256.Sum256(s.image), nil
+}
+
+func (s *boardDigestSession) Reset(context.Context) error {
+	s.resets++
+	return nil
+}
+
+func TestBoardQualcommManifestDigestOrVerifiedFallback(t *testing.T) {
+	for _, mode := range []string{"success", "unsupported", "transport", "mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newBoardFixture(t, "alcatel-pixi7")
+			opts := f.options("diamond")
+			opts.deviceDigest, opts.reboot = true, true
+			p, err := prepareBoardFlash(f.root, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := &boardDigestSession{boardFakeSession: &boardFakeSession{fixture: f, image: f.files["boot.img"]}, mode: mode}
+			err = verifyAndWriteBoardQualcomm(context.Background(), p, session, io.Discard)
+			ok := mode == "success" || mode == "unsupported"
+			reads := 2 // GPT reads remain mandatory; they aren't image readbacks.
+			if mode == "unsupported" {
+				reads++
+			}
+			if (err == nil) != ok || (session.resets == 1) != ok || session.reads != reads ||
+				session.writes != 1 || session.digests != 1 {
+				t.Fatal(err, session.resets, session.reads, session.writes, session.digests)
+			}
+		})
 	}
 }

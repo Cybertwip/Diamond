@@ -8,7 +8,9 @@ package qdl
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -702,4 +704,79 @@ func (f *Firehose) Reset(ctx context.Context) error {
 		return err
 	}
 	return f.requireACK(ctx, false)
+}
+
+// ErrDigestUnsupported means the programmer finished the command without
+// providing a usable digest. A transport/protocol failure is not this error:
+// the caller must not issue a fallback read on an uncertain session.
+var ErrDigestUnsupported = errors.New("programmer did not return a SHA-256 digest")
+
+// Digest asks a configured Firehose programmer to hash a physical storage
+// range without transferring its bytes to the host. Wire format follows
+// Qualcomm QDL's getsha256digest command.
+func (f *Firehose) Digest(ctx context.Context, partition uint32, start, sectors, sectorSize uint64) ([sha256.Size]byte, error) {
+	var result [sha256.Size]byte
+	if !f.configured || sectors == 0 || start > math.MaxUint64-sectors || (sectorSize != 512 && sectorSize != 4096) {
+		return result, errors.New("invalid Firehose digest range")
+	}
+	// Remove previous-operation logs. receive() also drains trailing logs, as
+	// older Firehose programmers may put the digest after the ACK.
+	f.logs = nil
+	if err := f.send(ctx, "getsha256digest", map[string]string{
+		"SECTOR_SIZE_IN_BYTES":      strconv.FormatUint(sectorSize, 10),
+		"num_partition_sectors":     strconv.FormatUint(sectors, 10),
+		"physical_partition_number": strconv.FormatUint(uint64(partition), 10),
+		"start_sector":              strconv.FormatUint(start, 10),
+	}); err != nil {
+		return result, err
+	}
+	r, err := f.receive(ctx)
+	if err != nil {
+		return result, err
+	}
+	if r.rawmode {
+		return result, errors.New("unexpected raw mode for Firehose digest")
+	}
+	if !r.ack {
+		return result, ErrDigestUnsupported
+	}
+	found := false
+	add := func(hexDigest string) error {
+		var candidate [sha256.Size]byte
+		n, err := hex.Decode(candidate[:], []byte(hexDigest))
+		if err != nil || n != sha256.Size {
+			return errors.New("invalid Firehose digest")
+		}
+		if found && candidate != result {
+			return errors.New("conflicting Firehose digests in one response")
+		}
+		result, found = candidate, true
+		return nil
+	}
+	for _, key := range []string{"Digest", "SHA256", "sha256"} {
+		if value, ok := r.attrs[key]; ok {
+			value = strings.TrimSpace(value)
+			if len(value) != 2*sha256.Size {
+				return result, errors.New("invalid Firehose digest length")
+			}
+			if err := add(value); err != nil {
+				return result, err
+			}
+		}
+	}
+	for _, message := range f.logs {
+		for _, token := range strings.FieldsFunc(message, func(c rune) bool {
+			return !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f')
+		}) {
+			if len(token) == 2*sha256.Size {
+				if err := add(token); err != nil {
+					return result, err
+				}
+			}
+		}
+	}
+	if !found {
+		return result, ErrDigestUnsupported
+	}
+	return result, nil
 }
