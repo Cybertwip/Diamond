@@ -12,7 +12,9 @@
 #include "pm8916-poweroff-sequence.h"
 
 struct diamond_poweroff {
+	struct device *dev;
 	struct regmap *regmap;
+	struct notifier_block prepare;
 	struct kobject *ready_kobj;
 	bool prepared;
 };
@@ -37,9 +39,11 @@ static void diamond_pon_settle(void *context)
 	usleep_range(500, 1000);
 }
 
-static int diamond_poweroff_prepare(struct sys_off_data *data)
+static int diamond_poweroff_prepare(struct notifier_block *nb,
+				    unsigned long event, void *unused)
 {
-	struct diamond_poweroff *poweroff = data->cb_data;
+	struct diamond_poweroff *poweroff = container_of(nb, struct diamond_poweroff,
+							prepare);
 	struct diamond_pon_io io = {
 		.context = poweroff,
 		.read = diamond_pon_read,
@@ -49,17 +53,27 @@ static int diamond_poweroff_prepare(struct sys_off_data *data)
 	int ret;
 
 	WRITE_ONCE(poweroff->prepared, false);
+	if (event != SYS_POWER_OFF)
+		return NOTIFY_DONE;
+
+	/* This blocking notifier runs after the stock PM8941 power-key
+	 * notifier, but before device_shutdown(). Do not attempt SPMI I/O
+	 * from SYS_OFF_MODE_POWER_OFF_PREPARE: Linux invokes that later,
+	 * after drivers and their hardware suppliers have started shutting
+	 * down. The final atomic guard below only consumes this result.
+	 */
+	dev_info(poweroff->dev, "checking PM8916 shutdown mode before device shutdown\n");
 	ret = diamond_pon_poweroff_ready(&io);
 	if (!ret)
 		ret = diamond_pon_prepare_poweroff(&io);
 	else if (ret > 0)
 		ret = 0;
 	if (ret) {
-		dev_emerg(data->dev, "PM8916 shutdown preparation/readback failed: %d; PS_HOLD will be blocked\n", ret);
+		dev_emerg(poweroff->dev, "PM8916 shutdown preparation/readback failed: %d; PS_HOLD will be blocked\n", ret);
 		return NOTIFY_DONE;
 	}
 	WRITE_ONCE(poweroff->prepared, true);
-	dev_info(data->dev, "PM8916 PS_HOLD shutdown type=4 enable=1 verified; ready for power-off\n");
+	dev_info(poweroff->dev, "PM8916 PS_HOLD shutdown type=4 enable=1 verified; ready for power-off\n");
 	return NOTIFY_DONE;
 }
 
@@ -72,6 +86,7 @@ static int diamond_poweroff_guard(struct sys_off_data *data)
 		return NOTIFY_STOP;
 	}
 	/* The next handler is the existing qcom,pshold controller. */
+	pr_info("Diamond: verified PM8916 shutdown; handing off to PS_HOLD\n");
 	return NOTIFY_DONE;
 }
 
@@ -103,6 +118,7 @@ static int diamond_poweroff_probe(struct platform_device *pdev)
 	poweroff = devm_kzalloc(dev, sizeof(*poweroff), GFP_KERNEL);
 	if (!poweroff)
 		return -ENOMEM;
+	poweroff->dev = dev;
 	poweroff->regmap = dev_get_regmap(dev->parent, NULL);
 	if (!poweroff->regmap)
 		return -ENODEV;
@@ -110,8 +126,10 @@ static int diamond_poweroff_probe(struct platform_device *pdev)
 	ret = regmap_read(poweroff->regmap, DIAMOND_PON_REV2, &revision);
 	if (ret)
 		return dev_err_probe(dev, ret, "PM8916 PON is unreadable\n");
-	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
-		SYS_OFF_PRIO_DEFAULT, diamond_poweroff_prepare, poweroff);
+	poweroff->prepare.notifier_call = diamond_poweroff_prepare;
+	/* pm8941-pwrkey uses priority zero to set the shutdown type. */
+	poweroff->prepare.priority = -128;
+	ret = devm_register_reboot_notifier(dev, &poweroff->prepare);
 	if (ret)
 		return ret;
 	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,

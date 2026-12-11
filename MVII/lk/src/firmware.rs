@@ -17,7 +17,7 @@ extern "C" {
     fn lk_park_charger_service();
     fn lk_take_boot_intent() -> i32;
     fn lk_boot_charger_present() -> i32;
-    fn lk_park_wait_poll();
+    fn lk_park_wait_poll() -> i32;
     fn lk_power_off_until_wake() -> i32;
     fn lk_reset_after_power_off(wake: i32) -> !;
     #[cfg(feature = "logo")]
@@ -588,14 +588,16 @@ fn charge_park(reason: Option<u32>, intent: i32) {
     loop {
         // The poll delay is bounded even if GPT stops. Continue servicing
         // the charger and keys while a display or timer is unavailable.
-        unsafe { lk_park_wait_poll() };
+        let waited = unsafe { lk_park_wait_poll() } == 0;
         let tick = splash_ticks();
-        now = now.wrapping_add(tick.wrapping_sub(previous_tick).max(SECOND / 20));
+        let elapsed = tick.wrapping_sub(previous_tick);
+        // Best-effort maintenance may use synthetic time; Power never does.
+        now = now.wrapping_add(elapsed.clamp(SECOND / 20, SECOND));
         previous_tick = tick;
         let pressed = if pmic_ready { power_key_sample() } else { None };
         #[cfg(feature = "logo")]
         if pressed == Some(true) { last_activity = now; }
-        let held = key.held_for(pressed, now, 2 * SECOND);
+        let held = key.held_for(timed_park_power_sample(pressed, waited, elapsed), tick, 2 * SECOND);
         if held && !requested {
             let percent = park_sample();
             if park_key_can_start(percent) { return; }

@@ -104,7 +104,7 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
     let viewport=boot_splash::Viewport::new(width,height).expect("validated display geometry");
     let(top,bottom,left,right)=viewport.animation_bounds();
     let dirty=(left.saturating_sub(2),top.saturating_sub(2),(right+2).min(width),(bottom+2).min(height));
-    let start=Instant::now();let mut ready=false;
+    let start=Instant::now();let mut ready=false;let mut retain_scanout=false;
     loop {
         let frame=Instant::now();
         {
@@ -116,10 +116,13 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
                 return Ok(());
             }
             scene.draw(&mut screen,boot_splash::spin_phase(start.elapsed().as_micros()));
-            framebuffer.present_region(&screen.pixels,dirty)?;
+            if !ready {
+                retain_scanout=framebuffer.retain_boot_scanout();
+            }
+            framebuffer.present_spinner(&screen.pixels,dirty,retain_scanout)?;
             if !ready {
                 fs::write("/run/mixos-splash-ready","diamond-first-frame-committed\n")?;
-                eprintln!("Diamond spinner: first frame committed; CPU-only startup policy");
+                eprintln!("Diamond spinner: first frame ready; CPU-only startup, retained scanout: {retain_scanout}");
                 ready=true;
             }
         }

@@ -96,9 +96,9 @@ int lk_boot_charger_present(void)
     return -1;
 }
 
-void lk_park_wait_poll(void)
+int lk_park_wait_poll(void)
 {
-    (void)delay_ms(50);
+    return delay_ms(50);
 }
 
 /* Boot-key observation must stop if GPT is unavailable; a stalled clock must

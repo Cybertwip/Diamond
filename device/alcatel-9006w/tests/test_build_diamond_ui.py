@@ -22,9 +22,13 @@ builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
 
-def static_arm():
-    data = bytearray(192)
-    marker = builder.UI_REVISION.encode("ascii")
+FIXTURE_REVISION = "r88.2.17-tests"
+PREVIOUS_REVISION = "r22.3.50-compact-icon-pause"
+
+
+def static_arm(revision=FIXTURE_REVISION):
+    data = bytearray(224)
+    marker = revision.encode("ascii")
     data[128:128+len(marker)] = marker
     data[:7] = b"\x7fELF\x01\x01\x01"
     struct.pack_into("<HHI", data, 16, 2, 40, 1)
@@ -56,15 +60,22 @@ class BuildTests(unittest.TestCase):
         self.here.mkdir(parents=True)
         self.source = self.root / "source.rs"
         self.source.write_text("fn render() {}\n")
+        self.ui = self.here / "diamond-ui/ui.rs"
+        self.ui.parent.mkdir()
+        self.change_revision(FIXTURE_REVISION)
+        self.built_revision = FIXTURE_REVISION
         self.output = self.root / "build/dashboard"
         self.stage = self.root / "build/stage"
         for name, value in (("ROOT", self.root), ("HERE", self.here)):
             patch = mock.patch.object(builder, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        patch = mock.patch.object(builder, "input_files", return_value=[self.source])
+        patch = mock.patch.object(builder, "input_files", return_value=[self.source, self.ui])
         patch.start()
         self.addCleanup(patch.stop)
+
+    def change_revision(self, revision):
+        self.ui.write_text(f'const UI_REVISION: &str = "{revision}";\n')
 
     def fake_run(self, command, **kwargs):
         if command[-1] == "--version":
@@ -90,7 +101,7 @@ class BuildTests(unittest.TestCase):
         self.assertIn("target-feature=+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
         artifact = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / builder.TARGET / "release/dashboard"
         artifact.parent.mkdir(parents=True, exist_ok=True)
-        artifact.write_bytes(static_arm())
+        artifact.write_bytes(static_arm(self.built_revision))
         return subprocess.CompletedProcess(command, 0)
 
     def compiler(self):
@@ -103,20 +114,45 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(report["sha256"], hashlib.sha256(static_arm()).hexdigest())
         self.assertEqual(report["source_files"][0]["sha256"], builder.sha256(self.source))
         self.assertFalse(report["hardware_tested"])
-        self.assertEqual(report["ui_revision"], builder.UI_REVISION)
+        self.assertEqual(report["ui_revision"], FIXTURE_REVISION)
         self.assertEqual(json.loads(Path(str(self.output) + ".json").read_text()), report)
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o755)
 
-    def test_stale_binary_without_revision_is_not_published(self):
-        def stale(command, **kwargs):
-            result = self.fake_run(command, **kwargs)
-            if command[1] == "build":
-                artifact = self.stage / "cargo-target" / builder.TARGET / "release/dashboard"
-                artifact.write_bytes(artifact.read_bytes().replace(builder.UI_REVISION.encode(), b"-"*len(builder.UI_REVISION)))
-            return result
-        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=stale), self.assertRaisesRegex(ValueError, "lacks current"):
-            builder.build_ui(self.output, self.stage)
-        self.assertFalse(self.output.exists())
+    def test_changed_rust_marker_passes_without_changing_the_python_builder(self):
+        new_revision = "r22.3.50-app-switcher"
+        self.change_revision(new_revision)
+        self.built_revision = new_revision
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=self.fake_run):
+            report = builder.build_ui(self.output, self.stage)
+        self.assertEqual(report["ui_revision"], new_revision)
+        self.assertEqual(self.output.read_bytes(), static_arm(new_revision))
+
+    def test_stale_binary_with_previous_revision_is_not_published(self):
+        self.change_revision("r22.3.50-app-switcher")
+        self.built_revision = PREVIOUS_REVISION
+        self.output.parent.mkdir(parents=True)
+        self.output.write_bytes(b"previous verified image")
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=self.fake_run):
+            with self.assertRaisesRegex(ValueError, "lacks current UI revision 'r22.3.50-app-switcher'"):
+                builder.build_ui(self.output, self.stage)
+        self.assertEqual(self.output.read_bytes(), b"previous verified image")
+        self.assertFalse(Path(str(self.output) + ".json").exists())
+        self.assertFalse((self.stage / "cargo-target" / ".diamond-dashboard-source.sha256").exists())
+
+    def test_missing_or_invalid_rust_marker_stops_before_cargo(self):
+        for source in ('// const UI_REVISION: &str = "comment";\n',
+                       'const UI_REVISION: &str = "not a marker";\n',
+                       'const UI_REVISION: &str = "unicode-ñ";\n',
+                       'const UI_REVISION: &str = include_str!("revision.txt");\n',
+                       'const UI_REVISION: &str = "one";\nconst UI_REVISION: &str = "two";\n'):
+            with self.subTest(source=source):
+                self.ui.write_text(source)
+                with mock.patch.object(builder.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, "one literal UI_REVISION declaration"):
+                        builder.build_ui(self.output, self.stage)
+                run.assert_not_called()
+                self.assertFalse(self.stage.exists())
+                self.assertFalse(self.output.exists())
 
     def test_content_change_invalidates_package_even_with_old_mtime(self):
         calls = []

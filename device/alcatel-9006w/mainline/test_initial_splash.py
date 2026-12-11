@@ -93,6 +93,59 @@ int main(int argc, char **argv) {
             tested = subprocess.run([str(binary), str(rgb)], capture_output=True, text=True, timeout=15)
             self.assertEqual(tested.returncode, 0, tested.stdout+tested.stderr)
 
+    def test_warm_decode_is_consumed_once_without_redecoding_under_guard(self):
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        if not shutil.which(compiler[0]):
+            self.skipTest("C compiler unavailable")
+        production = (HERE / "diamond-pixi7-splash.c").read_text()
+        cache = production[production.index("static DEFINE_MUTEX("):
+                           production.index("int diamond_pixi7_splash_guard(")]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            c_source = directory / "cache.c"
+            c_source.write_text(r'''#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#define DIAMOND_SPLASH_RGB_BYTES 96
+#define GFP_KERNEL 0
+#define DEFINE_MUTEX(name) int name
+static const unsigned char diamond_pixi7_splash_deflate[] = {23};
+static int inflate_calls, live_allocations;
+static bool result_ok = true;
+static void mutex_lock(int *m) { assert((*m)++ == 0); }
+static void mutex_unlock(int *m) { assert((*m)-- == 1); }
+static void *kvmalloc(int size, int flags) {
+    assert(!flags && size==DIAMOND_SPLASH_RGB_BYTES); live_allocations++; return malloc(size);
+}
+static void kvfree(void *p) { if (p) live_allocations--; free(p); }
+static int zlib_inflate_blob(void *p, int bytes, const unsigned char *blob, int size) {
+    unsigned char *rgb = p;
+    assert(bytes==DIAMOND_SPLASH_RGB_BYTES && *blob==23 && size==1);
+    inflate_calls++;
+    rgb[0]=42;
+    return result_ok?bytes:-1;
+}
+''' + cache + r'''int main(void) {
+    unsigned char *rgb;
+    diamond_splash_predecode_once();
+    assert(inflate_calls==1 && live_allocations==1);
+    diamond_splash_predecode_once(); // Reentry through MDP5.
+    assert(inflate_calls==1 && live_allocations==1);
+    rgb=diamond_splash_take_decoded();
+    assert(rgb && rgb[0]==42 && !diamond_splash_take_decoded());
+    kvfree(rgb);
+    diamond_splash_predecode_once();
+    assert(inflate_calls==1 && !live_allocations);
+    result_ok=false;
+    assert(!diamond_splash_decode() && inflate_calls==2 && !live_allocations);
+    return 0;
+}
+''')
+            exe = directory / "cache"
+            subprocess.run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(c_source),
+                                       "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_import_gate_requires_artwork_decoder_and_rejects_text_console(self):
         baseline = {symbol: "y" for symbol in kernel_products.MAINLINE_RUNTIME_REQUIRED}
         kernel_products.validate_mainline_runtime(baseline)
