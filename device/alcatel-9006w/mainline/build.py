@@ -687,6 +687,7 @@ def compile_kernel(args):
                     ("wcnss-legacy-nv-header.patch", "optional 9006W legacy WCNSS control NV framing"),
                     ("wcnss-oem-calibration.patch", "9006W OEM calibration exchange"),
                     ("wcnss-boot-votes.patch", "bounded 9006W WCNSS startup vote experiment"),
+                    ("wcnss-iris-autodetect.patch", "9006W IRIS identity and oscillator setup"),
                     ("kxtj9-iio.patch", "captured Kionix alternative accelerometer"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display and GPU IOMMU ownership"),

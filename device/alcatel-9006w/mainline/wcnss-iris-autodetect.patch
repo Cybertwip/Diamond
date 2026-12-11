@@ -1,0 +1,159 @@
+diff --git a/drivers/remoteproc/qcom_wcnss.c b/drivers/remoteproc/qcom_wcnss.c
+--- a/drivers/remoteproc/qcom_wcnss.c
++++ b/drivers/remoteproc/qcom_wcnss.c
+@@ -14,6 +14,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/of.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
+@@ -178,6 +179,131 @@
+ 	writel(val, wcnss->spare_out);
+ }
+ 
++/* The 9006W vendor kernel identifies IRIS while host startup votes are held,
++ * before PAS releases the WCNSS processor. Do not touch these registers after
++ * the firmware owns them. The Pronto PMU mapping covers the ID register.
++ */
++#define DIAMOND_IRIS_ID_DELTA 0x130
++#define DIAMOND_IRIS_ID_ADDR 0x04
++#define DIAMOND_IRIS_INVALID 0xbaadbaadU
++#define DIAMOND_IRIS_TIMEOUT_US 20000
++
++static int diamond_iris_reset(struct qcom_wcnss *wcnss, u32 value)
++{
++	u32 status;
++	int ret;
++
++	writel(value | WCNSS_PMU_IRIS_RESET, wcnss->pmu_cfg);
++	ret = readl_poll_timeout(wcnss->pmu_cfg, status,
++				 !(status & WCNSS_PMU_IRIS_RESET_STS),
++				 10, DIAMOND_IRIS_TIMEOUT_US);
++	writel(value, wcnss->pmu_cfg);
++	return ret;
++}
++
++/* Only select an alternate XO mode for an ID whose Pronto-v2 supply
++ * profile matches the existing 9006W wiring. Never change rail voltages.
++ * Return -ENODEV for known incompatible IRIS variants, -ENODATA for unknown.
++ */
++static int diamond_iris_select(u16 id, bool *use_48mhz)
++{
++	switch (id) {
++	case 0x5111: /* WCN3620 */
++	case 0x5112: /* WCN3620A */
++	case 0x9101: /* WCN3610 */
++	case 0x9110: /* WCN3610V1 */
++		*use_48mhz = false;
++		return 0;
++	case 0x0400: /* WCN3660B: same mainline supply profile as WCN3680 */
++		*use_48mhz = true;
++		return 0;
++	case 0x0200: /* WCN3660: different mainline rail requirements */
++	case 0x0300: /* WCN3660A: do not assume matching rails */
++		return -ENODEV;
++	default:
++		return -ENODATA;
++	}
++}
++
++static int diamond_iris_configure(struct qcom_wcnss *wcnss)
++{
++	struct resource *res;
++	void __iomem *id_reg;
++	u32 value = WCNSS_PMU_GC_BUS_MUX_SEL_TOP | WCNSS_PMU_IRIS_XO_EN;
++	u32 status, raw, id_request;
++	bool use_48mhz = wcnss->use_48mhz_xo;
++	int ret, attempt;
++
++	res = platform_get_resource_byname(to_platform_device(wcnss->dev),
++					   IORESOURCE_MEM, "pmu");
++	if (!res || resource_size(res) < 0x1138) {
++		dev_err(wcnss->dev, "Diamond WCNSS IRIS PMU mapping too small\n");
++		return -EINVAL;
++	}
++	id_reg = wcnss->pmu_cfg + DIAMOND_IRIS_ID_DELTA;
++	writel(0, wcnss->pmu_cfg);
++	writel(value, wcnss->pmu_cfg);
++	raw = readl(id_reg);
++	ret = diamond_iris_reset(wcnss, value);
++	if (ret)
++		goto failed;
++	if (raw != DIAMOND_IRIS_INVALID) {
++		id_request = (raw & 0xffff) | DIAMOND_IRIS_ID_ADDR;
++		for (attempt = 0; attempt < 5; attempt++) {
++			writel(id_request, id_reg);
++			writel(value | WCNSS_PMU_IRIS_XO_READ, wcnss->pmu_cfg);
++			ret = readl_poll_timeout(wcnss->pmu_cfg, status,
++						 !(status & WCNSS_PMU_IRIS_XO_READ_STS),
++						 10, DIAMOND_IRIS_TIMEOUT_US);
++			writel(value, wcnss->pmu_cfg);
++			if (ret)
++				goto failed;
++			raw = readl(id_reg);
++			ret = diamond_iris_select(raw >> 16, &use_48mhz);
++			dev_info(wcnss->dev,
++				 "Diamond WCNSS IRIS raw=0x%08x id=0x%04x attempt=%d result=%d\n",
++				 raw, raw >> 16, attempt + 1, ret);
++			if (!ret)
++				break;
++			if (ret == -ENODEV) {
++				dev_err(wcnss->dev, "Diamond WCNSS IRIS rail profile mismatch; refusing guessed voltages\n");
++				goto failed;
++			}
++			ret = diamond_iris_reset(wcnss, value);
++			if (ret)
++				goto failed;
++		}
++	}
++	if (raw == DIAMOND_IRIS_INVALID || diamond_iris_select(raw >> 16, &use_48mhz))
++		dev_warn(wcnss->dev, "Diamond WCNSS IRIS ID unavailable raw=0x%08x; retaining DT XO selection\n", raw);
++
++	value &= ~WCNSS_PMU_XO_MODE_MASK;
++	if (use_48mhz)
++		value |= WCNSS_PMU_XO_MODE_48 << 1;
++	writel(value, wcnss->pmu_cfg);
++	ret = diamond_iris_reset(wcnss, value);
++	if (ret)
++		goto failed;
++	writel(value | WCNSS_PMU_IRIS_XO_CFG, wcnss->pmu_cfg);
++	ret = readl_poll_timeout(wcnss->pmu_cfg, status,
++				 !(status & WCNSS_PMU_IRIS_XO_CFG_STS),
++				 10, DIAMOND_IRIS_TIMEOUT_US);
++	if (ret)
++		goto failed;
++	value &= ~WCNSS_PMU_GC_BUS_MUX_SEL_TOP;
++	writel(value, wcnss->pmu_cfg);
++	msleep(20);
++	dev_info(wcnss->dev, "Diamond WCNSS IRIS oscillator=%s MHz configured; supply profile unchanged\n",
++		 use_48mhz ? "48" : "19.2");
++	return 0;
++failed:
++	/* Leave configuration and host bus selection clear before the caller
++	 * unwinds the existing regulator/clock votes. PAS was not started. */
++	writel(value & ~WCNSS_PMU_GC_BUS_MUX_SEL_TOP, wcnss->pmu_cfg);
++	dev_err(wcnss->dev, "Diamond WCNSS IRIS setup failed: %d\n", ret);
++	return ret;
++}
++
+ static void wcnss_configure_iris(struct qcom_wcnss *wcnss)
+ {
+ 	u32 val;
+@@ -255,7 +381,14 @@
+ 		goto disable_regulators;
+ 
+ 	wcnss_indicate_nv_download(wcnss);
+-	wcnss_configure_iris(wcnss);
++	if (of_machine_is_compatible("alcatel,9006w") &&
++	    of_device_is_compatible(wcnss->dev->of_node, "qcom,pronto-v2-pil")) {
++		ret = diamond_iris_configure(wcnss);
++		if (ret)
++			goto disable_iris;
++	} else {
++		wcnss_configure_iris(wcnss);
++	}
+ 
+ 	ret = qcom_scm_pas_auth_and_reset(WCNSS_PAS_ID);
+ 	if (ret) {
