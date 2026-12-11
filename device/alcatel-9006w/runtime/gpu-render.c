@@ -375,7 +375,7 @@ int main(int argc,char **argv) {
     free(atlas);atlas=NULL;
     stage="vertex-buffer-and-state"; startup_phase(role,stage);
     glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-    glDepthFunc(GL_LEQUAL);glViewport(0,0,(GLsizei)height,(GLsizei)width);
+    glDepthFunc(GL_LESS);glViewport(0,0,(GLsizei)height,(GLsizei)width);
     glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
     for (int i=0;i<4;i++) glEnableVertexAttribArray((GLuint)i);
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,40,0);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,40,(void *)16);

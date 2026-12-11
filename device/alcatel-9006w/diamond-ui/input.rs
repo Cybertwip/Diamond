@@ -1069,9 +1069,10 @@ mod tests {
     }
     #[test]
     fn raw_portrait_taps_hit_the_actual_shared_tile_in_both_landscapes_and_calibrated_mounts() {
-        use super::super::{Action,App,Assets,Page,new_screen,render,dispatch};
+        use super::super::{Action,App,Assets,Icon,Page,ICONS,new_screen,render,dispatch};
         use std::sync::mpsc;
         let assets=Assets::new();
+        let settings=ICONS.iter().position(|icon|matches!(icon,Icon::Settings)).unwrap();
         for(rotation,swapped,raw)in [(Rotation::R90,false,(299,512)),(Rotation::R270,false,(300,511)),
             (Rotation::R90,true,(512,300)),(Rotation::R270,true,(511,299))] {
             let mut app=App::new(true,rotation);app.selected=3;app.carousel=3.;app.focus[3]=1.;
