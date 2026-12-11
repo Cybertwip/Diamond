@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -31,7 +32,13 @@ VERSION = "1.85.1"
 DATE = "2025-03-18"
 TARGET = "armv7-unknown-linux-musleabihf"
 FEATURE = "alcatel-9006w"
-UI_REVISION = "r22.3.50-compact-icon-pause"
+# The Rust entry point ships, logs and exposes this marker. Do not mirror its
+# value here: a successful build would then be rejected after a UI revision bump.
+UI_REVISION_DECLARATION = re.compile(
+    r'^[ 	]*const[ 	]+UI_REVISION[ 	]*:[ 	]*&str[ 	]*=[ 	]*"'
+    r'([A-Za-z0-9][A-Za-z0-9._-]{0,63})"[ 	]*;[ 	]*$',
+    re.MULTILINE,
+)
 MAX_BINARY = 32 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
 # From https://static.rust-lang.org/dist/channel-rust-1.85.1.toml
@@ -192,6 +199,14 @@ def input_files() -> list[Path]:
     return sorted(set(files))
 
 
+def dashboard_ui_revision(source: Path) -> str:
+    """Read the canonical runtime UI marker or fail before invoking Cargo."""
+    matches = UI_REVISION_DECLARATION.findall(source.read_text(encoding="utf-8"))
+    if len(matches) != 1:
+        raise ValueError(f"expected one literal UI_REVISION declaration in {source}")
+    return matches[0]
+
+
 def source_receipt(files: list[Path]) -> tuple[str, list[dict]]:
     records = [{"path": path.relative_to(ROOT).as_posix(), "sha256": sha256(path)} for path in files]
     encoded = json.dumps(records, sort_keys=True, separators=(",", ":")).encode()
@@ -255,6 +270,7 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     sources = input_files()
     preflight_paths(output, stage, sources)
     before_hash, source_files = source_receipt(sources)
+    ui_revision = dashboard_ui_revision(HERE / "diamond-ui" / "ui.rs")
     stage.mkdir(parents=True, exist_ok=True)
     if prepare_toolchain and cargo is None and rustc is None:
         cargo_path, rustc_path = globals()["prepare_toolchain"](stage)
@@ -312,13 +328,13 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
         raise ValueError("dashboard exceeds the 32 MiB inspection limit")
     data = artifact.read_bytes()
     elf = validate_dashboard_elf(data)
-    if UI_REVISION.encode("ascii") not in data:
-        raise ValueError("compiled dashboard lacks current volume/pause UI revision; refusing stale output")
+    if ui_revision.encode("ascii") not in data:
+        raise ValueError(f"compiled dashboard lacks current UI revision {ui_revision!r}; refusing stale output")
     if source_receipt(sources)[0] != before_hash or input_files() != sources:
         raise ValueError("dashboard sources changed during compilation; rerun the build")
     preflight_paths(output, stage, sources)
     report = {"schema": "diamond.alcatel-ui-build.v1", "target": TARGET, "feature": FEATURE,
-              "profile": "release", "ui_revision": UI_REVISION, "toolchain": versions, "source_sha256": before_hash,
+              "profile": "release", "ui_revision": ui_revision, "toolchain": versions, "source_sha256": before_hash,
               "source_files": source_files, "sha256": hashlib.sha256(data).hexdigest(),
               "size_bytes": len(data), "static_elf": elf, "hardware_tested": False,
               "runtime": "Alcatel CPU framebuffer and evdev entry point; no J36 init/services"}

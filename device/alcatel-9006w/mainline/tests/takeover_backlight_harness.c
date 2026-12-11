@@ -53,6 +53,11 @@ static const int kms_funcs;
 static int matching_board=1, panel_exists=1, panel_enabled=1, phandle_exists=1, bound=1;
 static int panel_refs, node_refs, device_refs, lookups, disables, clocks, registers;
 static int backlight_error, mdp_error, mdss_error, populate_error;
+static bool decode_checked;
+static void diamond_splash_predecode_once(void) {
+    assert(decode_checked || backlight.enabled);
+    decode_checked=true;
+}
 static int supplier_exists=1, supplier_matches=1, supplier_refs;
 static int mdss_inits, populates, automatic_dma, unguarded_reset, unguarded_dma, destroys;
 static bool of_machine_is_compatible(const char *name) { assert(!strcmp(name,"alcatel,9006w")); return matching_board; }
@@ -89,7 +94,7 @@ static void put_device(struct device *dev) { assert(dev==&backlight.dev); device
 static int dev_err_probe(struct device *dev,int error,const char *text) { (void)dev;(void)text; return error; }
 static void dev_info(struct device *dev,const char *text) { (void)dev;(void)text; }
 static int backlight_disable(struct backlight_device *bl) {
-    assert(bl==&backlight && clocks==0 && registers==0); disables++;
+    assert(bl==&backlight && clocks==0 && registers==0 && decode_checked); disables++;
     if (backlight_error) return backlight_error;
     bl->enabled=false; return 0;
 }

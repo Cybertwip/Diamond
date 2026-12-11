@@ -185,7 +185,7 @@ FEATURES = {
     "wifi": {"symbols": ["CONFIG_WCN36XX", "CONFIG_QCOM_WCNSS_CTRL", "CONFIG_QCOM_WCNSS_PIL", "CONFIG_CFG80211", "CONFIG_MAC80211", "CONFIG_RFKILL"],
              "note": "Built-in WCNSS remoteproc and Wi-Fi with captured fixed carveout and supplies. Requires matching OEM firmware, board calibration and successful existing SCM/PAS authorization; hardware association remains unverified."},
     "poweroff": {"symbols": ["CONFIG_POWER_RESET_DIAMOND_PM8916", "CONFIG_POWER_RESET_MSM", "CONFIG_INPUT_PM8941_PWRKEY"],
-                 "note": "Board-only final PM8916 shutdown preparation uses the OEM 500us settle and verifies type=4/enable before standard PS_HOLD. Independent of SCM/EDL; failed preparation stops the power-off chain. USB charging wake policy is unchanged."},
+                 "note": "Board-only PM8916 shutdown preparation runs before driver teardown, uses the OEM 500us settle, and verifies type=4/enable before standard PS_HOLD. Independent of SCM/EDL; failed preparation stops the power-off chain. USB charging wake policy is unchanged."},
     "modem": {"symbols": ["CONFIG_QCOM_Q6V5_MSS", "CONFIG_RPMSG_QCOM_SMD", "CONFIG_RPMSG_WWAN_CTRL", "CONFIG_QCOM_BAM_DMUX", "CONFIG_QRTR_SMD", "CONFIG_QCOM_RMTFS_MEM"],
               "note": "Kernel transport only. Requires matching firmware and remote filesystem/control/telephony userspace; no verified calls, SMS or data."},
     "edl_restart": {"symbols": ["CONFIG_POWER_RESET_MSM_EDL", "CONFIG_QCOM_SCM", "CONFIG_INPUT_PM8941_PWRKEY"],

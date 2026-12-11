@@ -375,16 +375,32 @@ impl Framebuffer {
 
     pub fn invalidate(&mut self){self.previous_rotation=None;}
 
-    pub fn present_region(&mut self,pixels:&[u8],region:(usize,usize,usize,usize))->io::Result<()> {
-        // A first frame, orientation change or GPU fallback must replace every
-        // visible pixel; only subsequent spinner frames use the dirty bounds.
-        if self.previous_rotation!=Some(self.rotation)||self.previous.len()!=pixels.len(){return self.present(pixels);}
+    pub(super) fn retain_boot_scanout(&self) -> bool {
+        // On this board the fbdev mmap is the active DRM GEM object. Only
+        // bypass FBIOPAN_DISPLAY once the verified kernel scanout is lit and
+        // no console can take it. Unknown/legacy paths keep ordinary commits.
+        self.console.is_none() && console::can_keep_scanout(&self.id, std::path::Path::new("/sys"))
+    }
+
+    pub fn present_spinner(&mut self, pixels:&[u8], region:(usize,usize,usize,usize),
+                           retain_scanout:bool)->io::Result<()> {
+        let full=self.previous_rotation!=Some(self.rotation)||self.previous.len()!=pixels.len();
+        if full && !retain_scanout {return self.present(pixels);}
+        let(w,h)=self.dimensions();
+        let region=if full{(0,0,w,h)}else{region};
         let target=unsafe{std::slice::from_raw_parts_mut(self.mapped.as_ptr(),self.layout.mapped_len)};
         self.layout.copy_rgb_region(target,pixels,self.rotation,region)?;
         fence(Ordering::SeqCst);
-        if unsafe{ioctl(self.file.as_raw_fd(),FBIOPAN_DISPLAY,&mut self.var)}<0{return Err(io::Error::last_os_error());}
-        let width=self.dimensions().0;let(left,top,right,bottom)=region;
-        for y in top..bottom{let a=(y*width+left)*4;let b=(y*width+right)*4;self.previous[a..b].copy_from_slice(&pixels[a..b]);}
+        if !retain_scanout && unsafe{ioctl(self.file.as_raw_fd(),FBIOPAN_DISPLAY,&mut self.var)}<0 {
+            return Err(io::Error::last_os_error());
+        }
+        if full {
+            self.previous.clear();self.previous.extend_from_slice(pixels);
+            self.previous_rotation=Some(self.rotation);
+        } else {
+            let(left,top,right,bottom)=region;
+            for y in top..bottom{let a=(y*w+left)*4;let b=(y*w+right)*4;self.previous[a..b].copy_from_slice(&pixels[a..b]);}
+        }
         Ok(())
     }
 
@@ -536,6 +552,31 @@ mod tests {
             blue: Bitfield { offset: 16, length: 8, msb_right: 0 },
             transp: Bitfield { offset: 24, length: 8, msb_right: 0 }, ..VarInfo::default() },
          FixInfo { line_length: 2432, smem_len: 2432 * 2048, visual: 2, ..FixInfo::default() })
+    }
+
+    #[test]
+    fn boot_spinner_keeps_live_scanout_and_falls_back_to_a_real_commit_when_unverified() {
+        let (var,fix)=fixture();
+        let layout=Layout::validate(&var,&fix).unwrap();
+        let address=unsafe{mmap(std::ptr::null_mut(),layout.mapped_len,3,0x22,-1,0)};
+        assert_ne!(address as isize,-1);
+        let mapped=NonNull::new(address.cast()).unwrap();
+        // /dev/null has no fb ioctl: an attempted modeset in either verified
+        // frame would fail this test. No physical framebuffer is opened.
+        let mut fb=Framebuffer{file:File::open("/dev/null").unwrap(),mapped,console:None,layout,var,
+            path:"/dev/null",id:"fixture".into(),rotation:Rotation::R0,previous:Vec::new(),
+            previous_rotation:None,turn_started:None,turn_frame:Vec::new()};
+        let pixel=|x:usize|unsafe{
+            std::slice::from_raw_parts(mapped.as_ptr().add(x*4),4).to_vec()
+        };
+        let mut image=vec![0x3c;600*1024*4];
+        fb.present_spinner(&image,(1,0,2,1),true).unwrap();
+        assert_eq!(pixel(0),[0x3c,0x3c,0x3c,0xff]); // First frame paints all.
+        image[..8].fill(0x72);
+        fb.present_spinner(&image,(1,0,2,1),true).unwrap();
+        assert_eq!(pixel(0),[0x3c,0x3c,0x3c,0xff]); // No overwrite beyond dirty bounds.
+        assert_eq!(pixel(1),[0x72,0x72,0x72,0xff]);
+        assert_eq!(fb.present_spinner(&image,(1,0,2,1),false).unwrap_err().raw_os_error(),Some(25));
     }
 
     #[test]

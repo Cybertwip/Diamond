@@ -21,6 +21,7 @@ mod touch_policy;
 mod volume_control;
 mod usb_ui;
 mod xbox_touch;
+mod screen_lock;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -53,14 +54,14 @@ struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
     preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool, preview_controller:bool, preview_notification:Option<String>,
     calibrate_touch:bool,
-    boot_splash:bool,
+    boot_splash:bool, preview_lock:bool,
 }
 
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600,
-        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,boot_splash:false };
+        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,boot_splash:false,preview_lock:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
@@ -97,11 +98,14 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-notification" => value.preview_notification=Some(argument.clone()),
             "--preview-controller"=>value.preview_controller=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview controller must be on or off"))},
             "--preview-phone" => value.preview_phone=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview phone capability must be on or off"))},
-            "--preview-page" => value.preview_page = match argument.as_str() {
-                "home" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
+            "--preview-page" => {
+                value.preview_lock=argument=="lock";
+                value.preview_page=match argument.as_str() {
+                "home"|"lock" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
                 "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
                 "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,"xbox"=>Page::Application("xbox"),
                 _ => return Err(invalid("unknown preview page")),
+                };
             },
             _ => return Err(invalid("unknown dashboard option; use --help")),
         }
@@ -328,7 +332,7 @@ impl Assets {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
-    Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
+    Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
     File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
@@ -363,13 +367,33 @@ struct PowerTransition {
     began: Instant,
     submitted_after: Option<u64>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerHandoff { Wait, RetireRenderer, CancelUnreleasedRenderer, Ready }
 impl PowerTransition {
     fn may_dispatch(&self,now:Instant,completed:u64)->bool {
         self.submitted_after.is_some_and(|n|completed>n) ||
             now.saturating_duration_since(self.began)>=Duration::from_secs(1)
     }
+    fn handoff(&self,now:Instant,completed:u64,gpu:bool,retiring:bool,initializing:bool)->PowerHandoff {
+        if gpu||retiring||initializing {
+            // A known live DRM worker must not compete with the kernel's
+            // atomic shutdown. This deadline cancels before the request;
+            // it never bypasses a stuck display handoff.
+            if now.saturating_duration_since(self.began)>=Duration::from_secs(20){
+                return PowerHandoff::CancelUnreleasedRenderer;
+            }
+            if gpu&&self.may_dispatch(now,completed){return PowerHandoff::RetireRenderer;}
+            return PowerHandoff::Wait;
+        }
+        if self.may_dispatch(now,completed){PowerHandoff::Ready}else{PowerHandoff::Wait}
+    }
     fn label(&self)->&'static str {
         match self.target {"poweroff"=>"SHUTTING DOWN", "reboot"=>"RESTARTING DIAMOND", _=>"RESTARTING"}
+    }
+    fn label_at(&self,now:Instant)->&'static str {
+        if now.saturating_duration_since(self.began)>=Duration::from_secs(30){
+            "DEVICE STILL TRANSITIONING"
+        }else{self.label()}
     }
 }
 
@@ -423,6 +447,7 @@ struct App {
     gamepad:Gamepad,
     pointer:Pointer,
     power_down:Option<Instant>,
+    screen_lock:screen_lock::Lock,
     auto_rotate:bool,
     orientation_stability:orientation::Stability,
     calibration:Calibration,
@@ -440,7 +465,7 @@ impl App {
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
-            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
+            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
             animation_until:Instant::now()+Duration::from_millis(600) }
@@ -720,7 +745,7 @@ impl App {
         }
         match event {
             Event::CalibrationTouch(_)|Event::Controller(_)=>None,
-            Event::Power(down)=>{self.power_down=if down{Some(Instant::now())}else{None};None},
+            Event::Power(down)=>self.power_event(down,Instant::now()),
             Event::Key(code) => match code {
                 103|105|106|108 if matches!(self.page, Page::Settings | Page::TouchSettings) =>
                     view::SettingDirection::from_key(code).map(Action::MoveSetting),
@@ -796,6 +821,34 @@ impl App {
             }
         }
     }
+    fn power_event(&mut self, pressed:bool, now:Instant)->Option<Action> {
+        if pressed {
+            self.power_down.get_or_insert(now);
+            return None;
+        }
+        let started=self.power_down.take()?;
+        if self.page==Page::Power {return None;}
+        Some(if now.saturating_duration_since(started)>=Duration::from_millis(1200) {
+            Action::Power
+        } else {Action::LockScreen})
+    }
+
+    fn lock_screen(&mut self,w:i32,h:i32) {
+        if self.busy||self.power_transition.is_some()||self.page==Page::Calibration
+            ||self.screen_lock.captures_input(){return;}
+        let controls=if self.page==Page::Power {
+            self.page=self.power_return;
+            self.power_controls
+        } else {(self.keyboard.visible,self.gamepad.visible)};
+        self.release_input(w,h);
+        self.notice_touch=None;
+        self.keyboard.visible=controls.0;
+        self.gamepad.visible=controls.1;
+        if self.usb.active(){self.usb.contacts(&[],w,h);}
+        self.power_down=None;
+        self.screen_lock.lock(Instant::now());
+    }
+
     fn power_tick(&mut self,now:Instant)->Option<Action> {
         if self.power_down.is_some_and(|pressed|now.duration_since(pressed)>=Duration::from_millis(1200)) {
             self.power_down=None;Some(Action::Power)
@@ -965,8 +1018,13 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     app.hits.clear();screen.light=app.light;
     if let Some(transition)=&app.power_transition {
         if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
-        native_splash::draw_system_spinner(screen,transition.began.elapsed().as_secs_f32(),transition.label());
+        native_splash::draw_system_spinner(screen,transition.began.elapsed().as_secs_f32(),transition.label_at(Instant::now()));
         return; // no navigation, banners, notifications, or volume overlays
+    }
+    if app.screen_lock.view()!=screen_lock::View::Awake {
+        if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
+        screen_lock::draw(screen,app.screen_lock.view(),&app.status.clock,&app.status.battery_meter,app.touch_available);
+        return; // lock owns the entire framebuffer, including banners and app overlays
     }
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
@@ -1257,9 +1315,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     if app.page==Page::Power {
         app.hits.clear();
         view::power_for_pressed(screen,if app.controller_available{app.power_selected}else{usize::MAX},app.controller_available,
-            match app.pressed_action(){Some(Action::PowerOff)=>Some(0),Some(Action::Reboot)=>Some(1),Some(Action::Suspend)=>Some(2),_=>None});
+            match app.pressed_action(){Some(Action::PowerOff)=>Some(0),Some(Action::Reboot)=>Some(1),Some(Action::LockScreen)=>Some(2),_=>None});
         let layout=view::power_layout(w,h);
-        for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::Suspend]){app.hit(touch_rect(rect),action);}
+        for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::LockScreen]){app.hit(touch_rect(rect),action);}
         if app.controller_available {app.hit(touch_rect(layout.cancel),Action::Back);app.hit(touch_rect(layout.confirm),Action::Open);}
     }
     if app.app_menu {
@@ -1335,6 +1393,10 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         app.sync_xbox_controls(Instant::now(),options.width as i32,options.height as i32);
     }
     if app.page==Page::Wifi{app.wifi.open();}
+    if options.preview_lock {
+        let now=Instant::now();
+        app.screen_lock.lock(now);app.screen_lock.activity(now);app.touch_available=true;
+    }
     app.setting_focus[app.setting_selected]=1.;
     app.carousel=app.selected as f32; app.focus[app.selected]=1.;
     app.display=format!("{}x{} preview canvas; no fbdev opened",options.width,options.height);
@@ -1401,6 +1463,7 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Wor
 }
 
 fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
+    if app.screen_lock.captures_input(){return Ok(());}
     if let Action::Volume(direction)=action {
         app.volume.step(direction=="up",app.status.volume,Instant::now());
         return Ok(());
@@ -1408,7 +1471,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
     if app.busy{return Ok(());}
     app.cancel_gestures();app.animate();
     let(w,h)=(width as i32,height as i32);
-    if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
+    if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::Open|Action::Volume(_)|Action::Power|Action::LockScreen){return Ok(());}
     match action {
         Action::AppMenu if app.page!=Page::Calibration=>{
             if app.app_menu {
@@ -1465,7 +1528,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 }
             },
             Page::TouchSettings=>return dispatch(app,TOUCH_SETTING_ACTIONS[app.touch_setting_selected],width,height,work),
-            Page::Power=>return dispatch(app,[Action::PowerOff,Action::Reboot,Action::Suspend][app.power_selected],width,height,work),
+            Page::Power=>return dispatch(app,[Action::PowerOff,Action::Reboot,Action::LockScreen][app.power_selected],width,height,work),
             Page::Files(_)=>return dispatch(app,Action::File(app.files_scroll),width,height,work),
             Page::Language=>return dispatch(app,Action::ChooseLanguage(app.language_selected),width,height,work),
             _=>{},
@@ -1521,7 +1584,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }else{app.notice("Connect USB to select a mode.");}
         },
         Action::Info(text)=>app.notice(text),
-        Action::Suspend=>{if app.page==Page::Power{app.notice("Suspend is unavailable: this device has no verified resume support.");}},
+        Action::LockScreen=>app.lock_screen(w,h),
         Action::Back if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
         Action::Back=>match app.page {
             Page::Wifi=>{app.wifi.close();app.page=Page::Settings;},
@@ -1785,6 +1848,9 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut heartbeat=started;
     let mut perf_samples=0u64;let mut perf_render=0f64;let mut perf_bytes=0u64;
     let mut ownership_block_reported=false;let mut input_enabled=false;
+    let mut standby_light=screen_lock::Backlight::default();
+    let mut dim_attempted=false;
+    let mut light_retry=started;
     loop {
         let polled=Instant::now();
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
@@ -1807,6 +1873,10 @@ fn run_live(options: Options) -> io::Result<()> {
             },
             _=>{},
         }
+        if app.screen_lock.acknowledge(frame_clock.completed_frames())&&app.screen_lock.view()==screen_lock::View::Awake {
+            inputs.discard_pending_contacts();
+        }
+        if app.screen_lock.tick(polled){frame_clock.invalidate();}
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
         if app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
@@ -1829,7 +1899,7 @@ fn run_live(options: Options) -> io::Result<()> {
             match receiver.try_recv() {
                 Ok(Ok(gpu))=>{
                     if *rotation==app.rotation&&*rotation==framebuffer.rotation
-                        &&splash_released&&!screen.gpu_scanout_unconfirmed {
+                        &&splash_released&&!screen.gpu_scanout_unconfirmed&&app.power_transition.is_none() {
                         screen.gpu=Some(gpu);gpu_start_failures=0;frame_clock.hardware_pacing(true);frame_clock.invalidate();
                         eprintln!("Diamond dashboard: native Adreno EGL/GBM/KMS renderer active");
                     }else{screen.retiring=gpu.retire();}
@@ -1858,6 +1928,7 @@ fn run_live(options: Options) -> io::Result<()> {
             gpu_attempted=false;
         }
         if gpu_enabled&&!gpu_attempted&&ready&&splash_released&&app.rotation==framebuffer.rotation&&!framebuffer.turning()
+            &&app.power_transition.is_none()
             &&screen.gpu.is_none()&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed&&gpu_released
             &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/mixos-gpu-firmware-ready").is_file() {
             gpu_attempted=true;
@@ -1867,10 +1938,15 @@ fn run_live(options: Options) -> io::Result<()> {
             gpu_pending=Some((rotation,rx));
         }
         while let Ok(mut status)=status_rx.try_recv(){
-            frame_clock.invalidate();status.orientation=app.status.orientation.clone();app.status=status;
+            frame_clock.invalidate();status.orientation=app.status.orientation.clone();
+            if dim_attempted {
+                status.brightness=app.status.brightness;
+                status.backlight=app.status.backlight.clone();
+            }
+            app.status=status;
         }
         let usb_before=app.usb.active();
-        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy;
+        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input();
         let usb_change=app.usb.poll(polled,can_open);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
@@ -1883,7 +1959,7 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
-            if app.power_transition.is_none()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
+            if app.power_transition.is_none()&&!app.screen_lock.captures_input()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
                 if let Some(rotation)=app.orientation_stability.sample(side,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
@@ -1916,9 +1992,28 @@ fn run_live(options: Options) -> io::Result<()> {
             app.notice("Power action cancelled: foreground application has not stopped.");
             frame_clock.invalidate();
         }
-        if app.session.is_none()&&app.power_transition.as_ref().is_none_or(|p|p.may_dispatch(Instant::now(),frame_clock.completed_frames())) {
-            if let Some(target)=app.pending_system.take(){
-                work.send(Work::Target(target)).map_err(|_|io::Error::other("system worker stopped"))?;
+        if app.session.is_none()&&app.pending_system.is_some() {
+            let handoff=app.power_transition.as_ref().map_or(PowerHandoff::Ready,|transition|
+                transition.handoff(polled,frame_clock.completed_frames(),screen.gpu.is_some(),
+                                   screen.retiring.is_some(),gpu_pending.is_some()));
+            match handoff {
+                PowerHandoff::RetireRenderer=>{
+                    eprintln!("Diamond: retiring dashboard KMS before power request");
+                    screen.retire_gpu();frame_clock.hardware_pacing(false);frame_clock.invalidate();
+                },
+                PowerHandoff::CancelUnreleasedRenderer=>{
+                    eprintln!("Diamond: power request cancelled before kernel handoff; display worker still owns scanout");
+                    app.pending_system=None;app.power_transition=None;app.busy=false;
+                    app.notice("Power action cancelled: display worker has not stopped. Use the USB console to diagnose.");
+                    frame_clock.invalidate();
+                },
+                PowerHandoff::Ready=>{
+                    if let Some(target)=app.pending_system.take(){
+                        eprintln!("Diamond: display worker released; dispatching {target}");
+                        work.send(Work::Target(target)).map_err(|_|io::Error::other("system worker stopped"))?;
+                    }
+                },
+                PowerHandoff::Wait=>{},
             }
         }
         inputs.set_calibration_capture(app.page==Page::Calibration);
@@ -1953,13 +2048,40 @@ fn run_live(options: Options) -> io::Result<()> {
             app.touch_available=touch_available;
             frame_clock.invalidate();
         }
-        if app.sync_xbox_controls(polled,screen.width as i32,screen.height as i32) {
+        if !app.screen_lock.captures_input()&&app.sync_xbox_controls(polled,screen.width as i32,screen.height as i32) {
             inputs.discard_pending_contacts();
             events.retain(|event|!matches!(event,Event::Touch(_)));
             frame_clock.invalidate();
         }
         while let Some(event)=events.pop_front(){
             frame_clock.invalidate();
+            if app.screen_lock.captures_input() {
+                let now=Instant::now();
+                let previous=app.screen_lock.view();
+                match event {
+                    Event::Power(true)=>app.screen_lock.power(now),
+                    Event::Touch(touch)=>app.screen_lock.touch(touch,screen.height as i32,accept_actions,now),
+                    Event::Key(_)=>app.screen_lock.activity(now),
+                    Event::Controller(report)=>{
+                        let keys=app.physical.report(report);
+                        let neutral=app.physical.commands(false);
+                        app.send(neutral);
+                        if !keys.is_empty(){app.screen_lock.activity(now);}
+                    },
+                    _=>{},
+                }
+                inputs.take_contact_frames();
+                if previous!=screen_lock::View::Awake&&app.screen_lock.view()==screen_lock::View::Awake {
+                    inputs.discard_pending_contacts();
+                    for remaining in events.drain(..) {
+                        if let Event::Controller(report)=remaining {app.physical.report(report);}
+                    }
+                    let neutral=app.physical.commands(false);
+                    app.send(neutral);
+                    break;
+                }
+                continue;
+            }
             let pad_was_visible=app.gamepad.visible;
             if let Event::Controller(report)=event{
                 let mut keys=app.physical.report(report);
@@ -2040,6 +2162,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}
             }
             if let Some(action)=app.input(event,screen.width as i32,screen.height as i32){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+            if app.screen_lock.captures_input(){inputs.discard_pending_contacts();break;}
             // Contacts used to enter or leave the dashboard belong only to the
             // old view. Do not replay them as application mouse/gamepad input.
             if was_parked!=app.parked_app.is_some()||pad_was_visible!=app.gamepad.visible{
@@ -2064,7 +2187,7 @@ fn run_live(options: Options) -> io::Result<()> {
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
         if app.usb.active() {
-            let allowed=accept_actions&&!alert_input_blocked&&!app.busy&&app.power_transition.is_none()&&app.page!=Page::Calibration&&app.page!=Page::Power;
+            let allowed=accept_actions&&!app.screen_lock.captures_input()&&!alert_input_blocked&&!app.busy&&app.power_transition.is_none()&&app.page!=Page::Calibration&&app.page!=Page::Power;
             let frames=inputs.take_contact_frames();
             if allowed {
                 for contacts in frames {if app.usb.contacts(&contacts,screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
@@ -2072,7 +2195,7 @@ fn run_live(options: Options) -> io::Result<()> {
             }else{if app.usb.contacts(&[],screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
             app.usb.publish_pad(Instant::now());
         }
-        if !app.usb.active()&&accept_actions&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
+        if !app.usb.active()&&accept_actions&&!app.screen_lock.captures_input()&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
@@ -2100,7 +2223,22 @@ fn run_live(options: Options) -> io::Result<()> {
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
         let pressed_now=app.pressed_action();
         if pressed_now!=last_pressed_visual {last_pressed_visual=pressed_now;frame_clock.invalidate();}
-        let animated=framebuffer.turning()||app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
+        if app.screen_lock.view()==screen_lock::View::Dark {
+            if !dim_attempted {
+                dim_attempted=true;
+                if let Err(error)=standby_light.dim(Path::new("/sys/class")){eprintln!("Diamond: screen dim unavailable: {error}");}
+            }
+        }else if dim_attempted&&now>=light_retry&&app.screen_lock.may_restore_light(now){
+            match standby_light.restore(){
+                Ok(())=>dim_attempted=false,
+                Err(error)=>{
+                    eprintln!("Diamond: screen light restore failed; will retry: {error}");
+                    light_retry=now+Duration::from_secs(1);
+                },
+            }
+        }
+        let animated=framebuffer.turning()||!app.screen_lock.captures_input()
+            &&(app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some());
         if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_alcatel()) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
@@ -2115,13 +2253,20 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
             if let Some(gpu)=screen.gpu.as_ref(){perf_samples+=1;perf_render+=render_started.elapsed().as_secs_f64()*1000.;perf_bytes+=gpu.vertices.len() as u64;}
+            let submitted=frame_clock.submitted_frames();
+            let before=frame_clock.completed_frames().saturating_add(
+                screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_alcatel()));
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now,gpu_pending.is_some())?;
+            if gpu_pending.is_none()&&frame_clock.submitted_frames()!=submitted {
+                app.screen_lock.submitted(before);
+            }
         }
         // Input and application lifecycle checks continue while a static page
         // sleeps. A redraw never makes us wait an additional whole frame.
         // Poll GPU completion promptly rather than quantizing every 60 Hz flip
         // to the 8 ms input polling period. Static/CPU pages keep the old cadence.
-        let interval=if screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight){Duration::from_millis(2)}else{POLL_INTERVAL};
+        let interval=if screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight){Duration::from_millis(2)}
+            else if app.screen_lock.view()==screen_lock::View::Dark{Duration::from_millis(40)}else{POLL_INTERVAL};
         if let Some(wait)=interval.checked_sub(polled.elapsed()){thread::sleep(wait);}
     }
 }
@@ -2336,6 +2481,25 @@ mod tests {
         assert_eq!(p.label(),"RESTARTING DIAMOND");
     }
     #[test]
+    fn power_handoff_waits_for_renderer_even_after_spinner_deadline() {
+        let began=Instant::now();
+        for target in ["poweroff","reboot","edl"] {
+            let p=PowerTransition{target,began,submitted_after:Some(10)};
+            let second=began+Duration::from_secs(1);
+            assert_eq!(p.handoff(began,10,true,false,false),PowerHandoff::Wait);
+            assert_eq!(p.handoff(began,11,true,false,false),PowerHandoff::RetireRenderer);
+            assert_eq!(p.handoff(second,10,true,false,false),PowerHandoff::RetireRenderer);
+            assert_eq!(p.handoff(second,11,false,true,false),PowerHandoff::Wait);
+            assert_eq!(p.handoff(second,11,false,false,true),PowerHandoff::Wait);
+            assert_eq!(p.handoff(second,11,false,false,false),PowerHandoff::Ready);
+            for (gpu,retiring,starting) in [(true,false,false),(false,true,false),(false,false,true)] {
+                assert_eq!(p.handoff(began+Duration::from_secs(20),11,gpu,retiring,starting),
+                           PowerHandoff::CancelUnreleasedRenderer);
+            }
+            assert_eq!(p.label_at(began+Duration::from_secs(30)),"DEVICE STILL TRANSITIONING");
+        }
+    }
+    #[test]
     fn present_charging_battery_without_capacity_has_a_meter_and_voltage_in_details() {
         let fixture=SysfsFixture::new();
         fixture.write("pm8916-battery/type",b"Battery\n");fixture.write("pm8916-battery/present",b"1\n");
@@ -2393,7 +2557,7 @@ mod tests {
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
                     assert_eq!(app.hits.len(),3);
-                    assert_eq!(app.hits[2].action,Action::Suspend);
+                    assert_eq!(app.hits[2].action,Action::LockScreen);
                 }
             }
         }}
@@ -2532,7 +2696,7 @@ mod tests {
         if app.page==Page::Power {
             let(x,y)=(w/2-148,h/2-106);
             screen.rounded(x,y,296,212,18,0x111e34);screen.text(x+16,y+12,"POWER",3,0xf6f5ff);
-            for(i,label)in ["SHUTDOWN","REBOOT","SUSPEND"].iter().enumerate(){
+            for(i,label)in ["SHUTDOWN","REBOOT","SCREEN LOCK"].iter().enumerate(){
                 let top=y+44+i as i32*42;
                 screen.rounded(x+12,top,272,37,9,if app.power_selected==i{0x2469ac}else{0x243855});
                 for dy in -11i32..=11{for dx in -11i32..=11{
@@ -2599,15 +2763,81 @@ mod tests {
         assert_eq!(battery_read(&SysfsFixture::new().0).err().unwrap().kind(),io::ErrorKind::NotFound);
     }
     #[test]
-    fn unsupported_suspend_does_not_start_a_system_transition_and_settings_navigate() {
-        let mut app=App::new(true,Rotation::R90);let(tx,_rx)=mpsc::channel();
+    fn power_menu_screen_lock_is_not_a_target_power_transition() {
+        let mut app=App::new(true,Rotation::R90);
+        let(tx,rx)=mpsc::channel();
         dispatch(&mut app,Action::Power,640,480,&tx).unwrap();
         dispatch(&mut app,Action::Navigate(2),640,480,&tx).unwrap();assert_eq!(app.power_selected,2);
         dispatch(&mut app,Action::Open,640,480,&tx).unwrap();
-        assert!(!app.busy);assert!(app.pending_system.is_none());assert!(app.notice.contains("Suspend is unavailable"));
-        dispatch(&mut app,Action::Back,640,480,&tx).unwrap();assert_eq!(app.page,Page::Home);
-        app.page=Page::Settings;dispatch(&mut app,Action::Navigate(3),640,480,&tx).unwrap();assert_eq!(app.setting_selected,3);
+        assert!(!app.busy);
+        assert!(app.pending_system.is_none()&&app.power_transition.is_none());
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.screen_lock.view(),screen_lock::View::Dark);
+        assert_eq!(app.page,Page::Home);
+        dispatch(&mut app,Action::Settings,640,480,&tx).unwrap();
+        assert_eq!(app.page,Page::Home,"unseen app actions must not cross the lock");
+        app.screen_lock.power(Instant::now());
+        app.screen_lock.submitted(1);assert!(app.screen_lock.acknowledge(2));
+        dispatch(&mut app,Action::Settings,640,480,&tx).unwrap();
+        assert_eq!(app.page,Page::Settings);
+        dispatch(&mut app,Action::Navigate(3),640,480,&tx).unwrap();assert_eq!(app.setting_selected,3);
         dispatch(&mut app,Action::Setting(4),640,480,&tx).unwrap();assert_eq!(app.page,Page::TouchSettings);
+    }
+
+    #[test]
+    fn power_button_tap_is_distinct_from_the_hold_and_releases_preserve_the_app() {
+        let mut app=App::new(true,Rotation::R90);
+        let now=Instant::now();let(tx,_)=mpsc::channel();
+        app.page=Page::Application("media");app.keyboard.visible=true;
+        assert_eq!(app.power_event(true,now),None);
+        let action=app.power_event(false,now+Duration::from_millis(120)).unwrap();
+        assert_eq!(action,Action::LockScreen);
+        dispatch(&mut app,action,640,480,&tx).unwrap();
+        assert_eq!(app.page,Page::Application("media"));
+        assert!(app.keyboard.visible);
+        assert!(app.pending_system.is_none()&&app.pending_launch.is_none());
+        app.screen_lock.power(now);app.screen_lock.submitted(7);assert!(app.screen_lock.acknowledge(8));
+        assert_eq!(app.power_event(false,now),None);
+        assert_eq!(app.power_event(true,now),None);
+        assert_eq!(app.power_tick(now+Duration::from_millis(1200)),Some(Action::Power));
+        assert_eq!(app.power_event(false,now+Duration::from_millis(1250)),None);
+    }
+
+    #[test]
+    fn standby_dim_restores_the_exact_selected_panel_level() {
+        let fixture=SysfsFixture::new();
+        fixture.write("backlight/backlight/device/of_node/compatible", b"pwm-backlight\0");
+        fixture.write("backlight/backlight/max_brightness",b"255\n");
+        fixture.write("backlight/backlight/brightness",b"123\n");
+        fixture.write("backlight/other/device/of_node/compatible",b"unrelated,light\0");
+        fixture.write("backlight/other/brightness",b"77\n");
+        let panel=fixture.0.join("backlight/backlight");
+        let mut guard=screen_lock::Backlight::default();
+        guard.dim(&fixture.0).unwrap();guard.dim(&fixture.0).unwrap();
+        assert_eq!(brightness_at(&panel).unwrap(),(1,255));
+        assert_eq!(fs::read(fixture.0.join("backlight/other/brightness")).unwrap(),b"77\n");
+        guard.restore().unwrap();
+        assert_eq!(brightness_at(&panel).unwrap(),(123,255));
+        guard.dim(&fixture.0).unwrap();drop(guard);
+        assert_eq!(brightness_at(&panel).unwrap(),(123,255));
+    }
+
+    #[test]
+    fn locked_render_hides_dashboard_content_and_hit_regions_at_both_sizes() {
+        let assets=Assets::new();
+        for (w,h) in [(640,480),(1024,600)] {
+            let now=Instant::now();
+            let mut app=App::new(true,Rotation::R90);app.page=Page::Settings;app.touch_available=true;
+            let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+            render(&mut screen,&mut app,&assets,0.,0.);
+            assert!(!app.hits.is_empty());
+            app.screen_lock.lock(now);
+            render(&mut screen,&mut app,&assets,0.,0.);
+            assert!(app.hits.is_empty()&&screen.pixels.iter().all(|v|*v==0));
+            app.screen_lock.activity(now);
+            render(&mut screen,&mut app,&assets,0.,0.);
+            assert!(app.hits.is_empty()&&screen.pixels.iter().any(|v|*v!=0));
+        }
     }
 
     #[test]

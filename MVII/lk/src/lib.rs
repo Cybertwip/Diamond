@@ -15,13 +15,22 @@ pub const TAGS_ADDR: usize = 0x80000100;
 // the one-use Linux request distinguishes Restart from a cable-powered reset.
 #[cfg(any(target_os = "none", test))]
 fn charge_park_requested(reason: Option<u32>, charger: Option<bool>, intent: i32) -> bool {
-    if intent == 1 || charger == Some(false) { return false; }
-    if intent == 2 { return true; }
-    match reason {
-        Some(0) => false, // Preloader took its power-key branch, even with DC attached.
-        Some(1) => true,  // Confirmed USB wake, unless the cable is already gone.
-        _ => charger == Some(true),
+    if intent == 1 { return false; } // Explicit restart must not park.
+    if intent == 2 || reason == Some(1) {
+        // A USB wake remains a park even if the cable drops before PMIC
+        // sampling. The parked detach path powers off instead of booting.
+        return true;
     }
+    // A physical power-key wake is intentional even with DC attached.
+    reason != Some(0) && charger == Some(true)
+}
+
+#[cfg(any(target_os = "none", test))]
+fn timed_park_power_sample(pressed: Option<bool>, waited: bool, elapsed_ticks: u32) -> Option<bool> {
+    // The real 13 MHz counter must prove at least one 50 ms poll interval.
+    // Reject resets and large observation gaps as well as a stalled counter.
+    // Synthetic maintenance ticks can never count toward a Power hold.
+    if waited && (650_000..=13_000_000).contains(&elapsed_ticks) { pressed } else { None }
 }
 
 #[cfg(any(target_os = "none", test))]
@@ -225,10 +234,10 @@ mod tests {
         for reason in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)] {
             for charger in [None, Some(false), Some(true)] {
                 assert!(!charge_park_requested(reason, charger, 1));
-                assert_eq!(charge_park_requested(reason, charger, 2), charger != Some(false));
+                assert!(charge_park_requested(reason, charger, 2));
             }
             assert_eq!(charge_park_requested(reason, Some(true), 0), reason != Some(0));
-            assert!(!charge_park_requested(reason, Some(false), 0));
+            assert_eq!(charge_park_requested(reason, Some(false), 0), reason == Some(1));
             assert_eq!(charge_park_requested(reason, None, 0), reason == Some(1));
         }
     }
@@ -245,6 +254,28 @@ mod tests {
         assert!(!key.held_for(Some(true), u32::MAX - 10, 20));
         assert!(!key.held_for(Some(true), 8, 20));
         assert!(key.held_for(Some(true), 9, 20));
+    }
+    #[test]
+    fn park_timer_failure_requires_a_fresh_release_and_a_real_hold() {
+        use ParkPowerKey::*;
+        let mut key = Released;
+        // First valid hold observation; then the clock stalls while the key
+        // remains pressed. No amount of maintenance polling can start Linux.
+        assert!(!key.held_for(timed_park_power_sample(Some(true), true, 650_000), 1_000_000, 26_000_000));
+        for now in [1_000_000, 27_000_000, 53_000_000] {
+            assert!(!key.held_for(timed_park_power_sample(Some(true), false, 0), now, 26_000_000));
+            assert!(matches!(key, AwaitRelease));
+        }
+        for gap in [0, 649_999, 13_000_001, u32::MAX] {
+            assert_eq!(timed_park_power_sample(Some(true), true, gap), None);
+        }
+        assert!(!key.held_for(timed_park_power_sample(Some(true), true, 650_000), 53_650_000, 26_000_000));
+        assert!(!key.held_for(timed_park_power_sample(Some(false), true, 650_000), 54_300_000, 26_000_000));
+        let start = 54_950_000;
+        for step in 0..=40 {
+            let observed = timed_park_power_sample(Some(true), true, 650_000);
+            assert_eq!(key.held_for(observed, start + step * 650_000, 26_000_000), step == 40);
+        }
     }
     #[test]
     fn requested_boot_waits_only_for_confirmed_low_charge() {

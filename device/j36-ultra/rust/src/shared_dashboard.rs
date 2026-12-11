@@ -571,7 +571,8 @@ pub fn power_for_pressed(screen:&mut Screen,selected:usize,controller:bool,press
     let(x,y)=(layout.panel.x,layout.panel.y);
     screen.rounded(x,y,296,212,18,0x111e34);
     screen.text(x+16,y+12,"POWER",3,0xf6f5ff);
-    for(i,label)in ["SHUTDOWN","REBOOT","SUSPEND"].iter().enumerate() {
+    let standby=if cfg!(feature="alcatel-9006w") {"SCREEN LOCK"} else {"SUSPEND"};
+    for(i,label)in ["SHUTDOWN","REBOOT",standby].iter().enumerate() {
         let top=layout.rows[i].y;
         let visual=layout.rows[i].pressed(pressed==Some(i),5,2);
         screen.rounded(visual.x,visual.y,visual.w,visual.h,9,if selected==i {0x2469ac} else {0x243855});
