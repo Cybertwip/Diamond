@@ -2314,12 +2314,16 @@ struct StorageStatus {
 }
 
 impl StorageStatus {
+    fn read_mode(value: &str, fallback: &'static str) -> &'static str {
+        match value {
+            "pc" => "pc", "gip" => "gip", "hid" => "hid", "charge" => "charge",
+            "standard" => "standard", _ => fallback,
+        }
+    }
+
     fn read(previous_mode: &'static str) -> Self {
         let read = |path| fs::read_to_string(path).unwrap_or_default();
-        let mode = match read("/storage-mode").trim() {
-            "pc" => "pc", "gip" => "gip", "hid" => "hid", "charge" => "charge",
-            "standard" => "standard", _ => previous_mode,
-        };
+        let mode = Self::read_mode(read("/storage-mode").trim(), previous_mode);
         let switching = Path::new("/storage-cancel").exists();
         let ready = !switching && Path::new("/storage-done").exists();
         let notice = if !switching && !ready && Path::new("/storage-error").exists() {
@@ -2346,6 +2350,14 @@ impl StorageStatus {
         });
         rx
     }
+}
+
+#[test]
+fn dashboard_warm_relaunch_preserves_each_reported_usb_mode() {
+    for expected in ["standard", "pc", "charge", "hid", "gip"] {
+        assert_eq!(StorageStatus::read_mode(expected, "standard"), expected);
+    }
+    assert_eq!(StorageStatus::read_mode("", "gip"), "gip");
 }
 
 #[derive(Default)]
@@ -2910,7 +2922,7 @@ fn main() -> io::Result<()> {
     let mut pad_controls = false;
     let mut gip_view = gamepad_view::View::default();
     let mut storage_status = StorageStatus {
-        mode: if std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1") { "pc" } else { "standard" },
+        mode: StorageStatus::read_mode(&std::env::var("MIXOS_USB_MODE").unwrap_or_default(), "standard"),
         ..StorageStatus::default()
     };
     let storage_updates = storage_status.monitor();

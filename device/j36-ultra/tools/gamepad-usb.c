@@ -31,6 +31,9 @@
 #define FFS_PARENT "/run/j36"
 #endif
 #define FFS FFS_PARENT "/gip"
+#ifndef TOUCH_REPORT_PATH
+#define TOUCH_REPORT_PATH "/run/mixos-usb-touch-pad"
+#endif
 static volatile sig_atomic_t stopping;
 static void stop(int sig) { (void)sig; stopping=1; }
 static int put(const char *path,const void *buf,size_t len) {
@@ -173,7 +176,7 @@ static int64_t now_ms(void) {
  * A missing/stale/malformed report always releases every control. */
 static void touch_state(struct pad_state *state) {
     memset(state,0,sizeof *state);
-    int fd=open("/run/mixos-usb-touch-pad",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    int fd=open(TOUCH_REPORT_PATH,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if(fd<0)return;
     struct stat st;struct timespec now;uint8_t b[14];
     if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==0&&!(st.st_mode&0022)&&st.st_size==14&&
@@ -187,6 +190,13 @@ static void touch_state(struct pad_state *state) {
         for(unsigned i=0;i<4;i++)state->axes[i]=(int16_t)(b[6+i*2]|(b[7+i*2]<<8));
     }
     close(fd);
+}
+/* FunctionFS may cancel a pending setup or endpoint request as the
+ * same host resets/reconfigures its port. Keep the gadget bound so the
+ * next ENABLE can reset the GIP handshake without changing USB modes. */
+static bool endpoint_reset(int error) {
+    return error==EIDRM || error==ESHUTDOWN || error==ENODEV ||
+           error==ECONNRESET || error==ECONNABORTED || error==EPIPE;
 }
 static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
     struct pad_state state={0};
@@ -217,14 +227,18 @@ static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
         }
         if(fds[1].revents&POLLIN){
             struct usb_functionfs_event e;
-            if(read(control,&e,sizeof e)!=sizeof e)return -1;
+            ssize_t n=read(control,&e,sizeof e);
+            if(n<0 && (errno==EAGAIN || errno==EINTR || endpoint_reset(errno))) {
+                continue;
+            }
+            if(n!=sizeof e)return -1;
             if(e.type==FUNCTIONFS_ENABLE){enabled=true;powered=false;dirty=true;last=0;seq=0;}
             else if(e.type==FUNCTIONFS_DISABLE || e.type==FUNCTIONFS_UNBIND)enabled=false;
             else if(e.type==FUNCTIONFS_SETUP){
                 /* Stall requests not implemented by this interface. */
                 uint8_t tmp;
                 ssize_t result=(e.u.setup.bRequestType&USB_DIR_IN)?read(control,&tmp,0):write(control,&tmp,0);
-                if(result<0 && errno!=EL2HLT && errno!=EIDRM && errno!=ESHUTDOWN && errno!=EINTR) return -1;
+                if(result<0 && errno!=EL2HLT && !endpoint_reset(errno) && errno!=EINTR && errno!=EAGAIN) return -1;
             }
         }
         if(enabled && (fds[2].revents&POLLIN)){
@@ -241,7 +255,7 @@ static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
         else {hid_report(&state,report);n=15;}
         ssize_t sent=write(in,report,n);
         if(sent==(ssize_t)n){seq++;dirty=false;last=now;}
-        else if(sent<0 && (errno==ESHUTDOWN || errno==ENODEV)) {dirty=false;last=now;}
+        else if(sent<0 && endpoint_reset(errno)) {dirty=false;last=now;}
         else if(sent<0 && errno!=EAGAIN && errno!=EINTR)return -1;
     }
     return 0;
