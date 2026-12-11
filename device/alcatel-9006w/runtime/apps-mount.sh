@@ -48,6 +48,7 @@ work=
 mounted=0
 bound=0
 complete=0
+verity_open=0
 
 log() { printf '[apps-mount] %s\n' "$*"; }
 fail() { log "$*"; return 1; }
@@ -60,6 +61,9 @@ cleanup() {
         fi
         if [ "$mounted" -eq 1 ]; then
             "$BUSYBOX" umount "$MOUNTPOINT" || log 'Could not detach the read-only apps filesystem.'
+        fi
+        if [ "$verity_open" -eq 1 ]; then
+            "$ROOT/sbin/mixos-target" apps-verity-close "$verity_root_hash" || log 'Could not remove the apps verity mapping.'
         fi
         log 'Apps were not activated. Embedded Diamond and the USB console remain available.'
     fi
@@ -98,6 +102,7 @@ read_config() {
     fi
     seen='|'
     board= architecture= start_sector= num_sectors= filesystem_uuid= release_id= manifest_sha256=
+    verity_data_blocks= verity_root_hash= verity_salt=
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in ''|'#'*) continue ;; *=*) ;; *) fail 'Malformed apps configuration.'; return 1 ;; esac
         key=${line%%=*}
@@ -112,6 +117,9 @@ read_config() {
             filesystem_uuid) filesystem_uuid=$value ;;
             release_id) release_id=$value ;;
             manifest_sha256) manifest_sha256=$value ;;
+            verity_data_blocks) verity_data_blocks=$value ;;
+            verity_root_hash) verity_root_hash=$value ;;
+            verity_salt) verity_salt=$value ;;
             *) fail "Unknown apps configuration key: $key"; return 1 ;;
         esac
     done <"$CONFIG"
@@ -123,6 +131,17 @@ read_config() {
         fail 'Apps configuration has an unsupported board, architecture or invalid pinned values.'
         return 1
     fi
+    # An old, trusted boot contract can still use its original complete scan.
+    # A partial or invalid verity contract must never fall back to raw ext4.
+    case "$seen" in
+        *'|verity_data_blocks|'*|*'|verity_root_hash|'*|*'|verity_salt|'*)
+            if ! is_sector_count "$verity_data_blocks" ||
+               ! is_hex_sha256 "$verity_root_hash" || ! is_hex_sha256 "$verity_salt"; then
+                fail 'Incomplete or malformed boot-pinned verity parameters.'
+                return 1
+            fi
+            ;;
+    esac
 }
 
 partition_name() {
@@ -258,7 +277,9 @@ main() {
     done
     validate_device_node || return 1
     check_existing_mounts || return 1
-    verify_uuid || return 1
+    if [ -z "$verity_data_blocks" ]; then
+        verify_uuid || return 1
+    fi
     for directory in "$ROOT/run" "$ROOT/opt" "$MOUNTPOINT" "$TARGET"; do
         if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
             fail "Apps mount path is linked or not a directory: $directory"
@@ -272,13 +293,39 @@ main() {
         fail 'Apps staging mount point is not empty; its contents were preserved.'
         return 1
     fi
+    if [ -n "$verity_data_blocks" ]; then
+        mapped=$("$ROOT/sbin/mixos-target" apps-verity-open "$device" "$verity_data_blocks" \
+            "$verity_root_hash" "$verity_salt" "$num_sectors") || {
+            fail 'Boot-pinned verity activation failed; raw mount is prohibited.'
+            return 1
+        }
+        verity_open=1
+        case "$mapped" in "$DEV"/dm-[0-9]*) ;; *) fail 'Unexpected verity mapping path.'; return 1 ;; esac
+        case "${mapped#"$DEV"/dm-}" in ''|*[!0-9]*) return 1 ;; esac
+        device=$mapped
+        check_existing_mounts || return 1
+        verify_uuid || return 1
+        log 'Activated read-only dm-verity mapping; integrity is verified on demand.'
+    fi
     "$BUSYBOX" mount -t ext4 -o ro,noload,nodev,nosuid "$device" "$MOUNTPOINT" || return 1
     mounted=1
     if ! is_readonly_mount "$MOUNTPOINT"; then
         fail 'The apps filesystem did not acquire the requested read-only mount restrictions.'
         return 1
     fi
-    verify_release || return 1
+    if [ "$verity_open" -eq 1 ]; then
+        # Only read a small authenticated identity marker. All ext4 metadata,
+        # executables and other content pass through dm-verity as accessed.
+        marker="$MOUNTPOINT/etc/diamond-apps-release"
+        [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+        [ "$("$BUSYBOX" stat -c %s "$marker")" = 65 ] || return 1
+        [ "$("$BUSYBOX" cat "$marker")" = "$release_id" ] || return 1
+        [ -d "$MOUNTPOINT/opt/mixos" ] && [ ! -L "$MOUNTPOINT/opt" ] &&
+            [ ! -L "$MOUNTPOINT/opt/mixos" ] || return 1
+    else
+        log 'Legacy image: full SHA-256 verification required.'
+        verify_release || return 1
+    fi
     "$BUSYBOX" mount -o bind "$MOUNTPOINT/opt/mixos" "$TARGET" || return 1
     bound=1
     "$BUSYBOX" mount -o remount,bind,ro,nodev,nosuid "$MOUNTPOINT/opt/mixos" "$TARGET" || return 1

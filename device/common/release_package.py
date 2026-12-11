@@ -131,7 +131,23 @@ def alcatel_details(args, staged):
                 "num_sectors": str(partitions["system"]["num_sectors"]),
                 "filesystem_uuid": apps.get("filesystem_uuid"), "release_id": apps.get("release_id"),
                 "manifest_sha256": apps.get("manifest_sha256")}
+    # New Pixi7 releases must bind the complete verity parameters into the boot
+    # config. The old schema is retained only for inspection of old packages.
+    verity = apps.get("verity")
+    if verity is not None:
+        require(isinstance(verity, dict) and set(verity) ==
+                {"verity_data_blocks", "verity_root_hash", "verity_salt"},
+                "Alcatel verity report has invalid fields")
+        expected.update(verity)
     require(fields == expected, "Alcatel boot-pinned apps identity differs from the built filesystem")
+    if verity is not None:
+        location = Path(__file__).resolve().parents[1] / "alcatel-9006w/apps_verity.py"
+        spec = importlib.util.spec_from_file_location("diamond_release_apps_verity", location)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        require(apps.get("verity_full_verification") == "passed" and apps.get("veritysetup_verification") == "passed",
+                "Alcatel apps verity seal was not independently verified")
+        verifier.verify(staged / "mixos-apps.img", fields)
     require(bool(re.fullmatch(r"[0-9a-f]{64}", fields["release_id"]))
             and bool(re.fullmatch(r"[0-9a-f]{64}", fields["manifest_sha256"]))
             and str(uuid.UUID(fields["filesystem_uuid"])) == fields["filesystem_uuid"]

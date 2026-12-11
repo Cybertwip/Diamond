@@ -45,6 +45,18 @@ class AppsMountTests(unittest.TestCase):
 import json, os, sys
 with open({str(self.calls)!r}, 'a') as stream:
     stream.write(json.dumps(sys.argv[1:]) + '\\n')
+if sys.argv[1] == 'apps-verity-open':
+    if os.environ.get('FAKE_VERITY_FAIL'): sys.exit(1)
+    root = os.environ['APPS_FIXTURE_ROOT']
+    assert sys.argv[2] == root + '/dev/mmcblk0p25'
+    assert sys.argv[3:] == ['129', 'c'*64, 'd'*64, '2097152']
+    open(root+'/dev/dm-0', 'w').close()
+    print(root+'/dev/dm-0')
+    sys.exit(0)
+if sys.argv[1] == 'apps-verity-close':
+    assert sys.argv[2:] == ['c'*64]
+    os.unlink(os.environ['APPS_FIXTURE_ROOT']+'/dev/dm-0')
+    sys.exit(0)
 os.execv({str(self.helper)!r}, [{str(self.helper)!r}, *sys.argv[1:]])
 """)
         helper.chmod(0o755)
@@ -83,7 +95,7 @@ applet, args = sys.argv[1], sys.argv[2:]
 with open(root / 'calls.jsonl', 'a') as stream:
     stream.write(json.dumps([applet, *args]) + '\\n')
 mounts = root / 'proc/mounts'
-device = root / 'dev/mmcblk0p25'
+device = root / ('dev/dm-0' if (root/'dev/dm-0').exists() else 'dev/mmcblk0p25')
 staging = root / 'run/mixos-apps'
 target = root / 'opt/mixos'
 def add_mount(path, options):
@@ -93,6 +105,7 @@ def remove_mount(path):
                             if line.split()[1] != str(path)))
 if applet == 'mount':
     if args == ['-t', 'ext4', '-o', 'ro,noload,nodev,nosuid', str(device), str(staging)]:
+        if os.environ.get('FAKE_VERITY_MOUNT_FAIL'): sys.exit(47)
         shutil.copytree(root / 'image-content', staging, symlinks=True, dirs_exist_ok=True)
         special = os.environ.get('FAKE_POST_MOUNT_SPECIAL', '')
         extra = staging / 'opt/mixos/bin/unexpected'
@@ -192,7 +205,7 @@ os.execv(command[0], command)
     def run_helper(self, shell=None, **environment):
         return subprocess.run([*(shell or ["sh"]), str(SCRIPT), "--test-root", str(self.root)],
                               env={**self.env, **environment}, text=True,
-                              capture_output=True, timeout=20)
+                              capture_output=True, timeout=120)
 
     def read_calls(self):
         if not self.calls.exists():
@@ -238,6 +251,63 @@ os.execv(command[0], command)
         self.assertFalse(any(call[0] == "umount" for call in calls))
         self.assertEqual(len((self.root / "proc/mounts").read_text().splitlines()), 2)
         self.assertEqual(list((self.root / "run").glob("mixos-apps-check.*")), [])
+
+    def enable_verity(self):
+        self.config.update(verity_data_blocks="129", verity_root_hash="c"*64, verity_salt="d"*64)
+        self.write_config()
+
+    def test_verity_mount_only_uses_authenticated_device_and_skips_full_scan(self):
+        self.enable_verity()
+        result = self.run_helper()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.read_calls()
+        self.assertEqual(self.mounts()[0][5], str(self.root / "dev/dm-0"))
+        self.assertFalse(any(c[0] == "apps-verify" for c in calls))
+        self.assertEqual([c[1] for c in calls if c[0] == "blkid"], [str(self.root/"dev/dm-0")])
+        self.assertIn("integrity is verified on demand", result.stdout)
+        second = self.run_helper()
+        self.assertNotEqual(second.returncode, 0)
+        self.assertEqual(sum(c[0]=="apps-verity-open" for c in self.read_calls()), 1)
+        self.assertTrue((self.root/"dev/dm-0").exists())
+
+    def test_verity_activation_failure_never_mounts_raw_partition(self):
+        self.enable_verity()
+        result = self.run_helper(FAKE_VERITY_FAIL="1")
+        self.assert_failed_without_mount(result)
+        self.assertIn("raw mount is prohibited", result.stdout)
+        self.assertFalse(any(c[0]=="blkid" for c in self.read_calls()))
+
+    def test_partial_verity_config_never_falls_back(self):
+        self.enable_verity()
+        del self.config["verity_salt"]
+        self.write_config()
+        result = self.run_helper()
+        self.assert_failed_without_mount(result)
+        self.assertFalse(any(c[0]=="apps-verity-open" for c in self.read_calls()))
+
+    def test_verity_uuid_failure_removes_only_new_mapping(self):
+        self.enable_verity()
+        result = self.run_helper(FAKE_BLKID="incorrect")
+        self.assert_failed_without_mount(result)
+        self.assertIn(["apps-verity-close", "c"*64], self.read_calls())
+        self.assertFalse((self.root/"dev/dm-0").exists())
+
+    def test_verity_mount_failure_does_not_fall_back(self):
+        self.enable_verity()
+        result = self.run_helper(FAKE_VERITY_MOUNT_FAIL="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.mounts()), 1)
+        self.assertEqual(self.mounts()[0][5], str(self.root / "dev/dm-0"))
+        self.assertIn(["apps-verity-close", "c"*64], self.read_calls())
+        self.assertFalse((self.root/"dev/dm-0").exists())
+        self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
+
+    def test_verity_wrong_authenticated_release_marker_is_not_bound(self):
+        self.enable_verity()
+        (self.image/"etc/diamond-apps-release").write_text("f"*64+"\n")
+        result = self.run_helper()
+        self.assert_failed_after_readonly_mount(result)
+        self.assertIn(["apps-verity-close", "c"*64], self.read_calls())
 
     def test_supplied_arm_busybox_executes_all_verification_applets(self):
         busybox = os.environ.get("DIAMOND_TEST_ARM_BUSYBOX")

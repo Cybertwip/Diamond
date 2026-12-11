@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 from gpt import SECTOR_SIZE, file_sha256, load_capture
 from device_profile import binding, is_device, load_device, load_layout
 from safe_output import check_output_paths, write_atomic
+import apps_verity
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -58,10 +59,10 @@ def validate_config(data):
         if not line or line.count("=") != 1:
             raise ValueError("Malformed apps runtime configuration")
         key, value = line.split("=", 1)
-        if key not in CONFIG_KEYS or key in values or not value:
+        if key not in CONFIG_KEYS | apps_verity.KEYS or key in values or not value:
             raise ValueError("Unknown, duplicate or empty apps runtime field")
         values[key] = value
-    if set(values) != CONFIG_KEYS or values["board"] != "alcatel-pixi7" or values["architecture"] != "arm":
+    if set(values) not in (CONFIG_KEYS, CONFIG_KEYS | apps_verity.KEYS) or values["board"] != "alcatel-pixi7" or values["architecture"] != "arm":
         raise ValueError("Apps runtime configuration is not the complete Alcatel ARM32 profile")
     for key in ("start_sector", "num_sectors"):
         if not re.fullmatch(r"[1-9][0-9]{0,14}", values[key]):
@@ -73,6 +74,8 @@ def validate_config(data):
     for key in ("release_id", "manifest_sha256"):
         if not re.fullmatch(r"[0-9a-f]{64}", values[key]):
             raise ValueError("Invalid apps runtime hash")
+    if apps_verity.KEYS & values.keys():
+        apps_verity.validate_fields(values)
     return values
 
 
@@ -82,6 +85,7 @@ def make_config(partition, receipt, release_id, manifest_sha256):
               "num_sectors": str(partition["num_sectors"]),
               "filesystem_uuid": receipt["filesystem"]["uuid"],
               "release_id": release_id, "manifest_sha256": manifest_sha256}
+    values.update(receipt.get("verity", {}))
     data = "".join(f"{key}={values[key]}\n" for key in sorted(values)).encode("ascii")
     validate_config(data)
     return data
@@ -201,13 +205,33 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
                 if path.is_symlink():
                     links.append(f"{path.relative_to(tree).as_posix()}\t{os.readlink(path)}\n")
             (tree / "etc/diamond-apps.links").write_text("".join(links))
+        apps_verity.validate_tree_policy(tree)
         manifest = "".join(f"{file_sha256(path)}  {path.relative_to(tree).as_posix()}\n"
                            for path in sorted(tree.rglob("*")) if path.is_file() and not path.is_symlink())
         manifest_path = tree / "etc/diamond-apps.sha256"
         manifest_path.write_text(manifest)
         manifest_sha256 = file_sha256(manifest_path)
-        receipt = image_builder.build(tree, image, report=package / "apps-image.json", mode="compact",
-                                      partition_bytes=partition["num_sectors"] * SECTOR_SIZE, board="alcatel-pixi7")
+        capacity = partition["num_sectors"] * SECTOR_SIZE
+        # Build and seal in a private directory; a failed fsck, capacity check
+        # or full verity verification cannot overwrite the previous image.
+        with tempfile.TemporaryDirectory(prefix=".apps-verity-", dir=package) as sealed_dir:
+            sealed = Path(sealed_dir) / image.name
+            sealed_report = Path(sealed_dir) / "apps-image.json"
+            receipt = image_builder.build(tree, sealed, report=sealed_report, mode="compact",
+                                          partition_bytes=apps_verity.data_capacity(capacity), board="alcatel-pixi7")
+            fields = apps_verity.seal(sealed, capacity)
+            apps_verity.verify_standard(sealed, {**fields, "num_sectors": str(partition["num_sectors"])})
+            total = sealed.stat().st_size
+            receipt.update(verity=fields, image_bytes=total, image_sha256=file_sha256(sealed),
+                           partition_capacity_bytes=capacity, bytes_saved_against_full_slot=capacity-total,
+                           layout_policy="content-sized-dm-verity-v1", verity_full_verification="passed",
+                           veritysetup_verification="passed",
+                           verity_hash_tree_bytes=total-receipt["filesystem"]["filesystem_bytes"])
+            receipt["size_breakdown"]["image_bytes"] = total
+            receipt["size_breakdown"]["verity_hash_tree_bytes"] = receipt["verity_hash_tree_bytes"]
+            write_atomic(sealed_report, (json.dumps(receipt, indent=2) + "\n").encode())
+            os.replace(sealed, image)
+            os.replace(sealed_report, package / "apps-image.json")
     config_data = make_config(partition, receipt, release_id, manifest_sha256)
     write_atomic(config, config_data)
     report = {"schema": "diamond.alcatel9006w.apps.v1", "board": "alcatel-pixi7",
@@ -218,6 +242,8 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
               "partition": partition,
               "image": {"filename": image.name, "sha256": file_sha256(image), "size_bytes": image.stat().st_size},
               "filesystem_uuid": receipt["filesystem"]["uuid"], "manifest_sha256": manifest_sha256,
+              "verity": receipt["verity"], "verity_full_verification": "passed",
+              "veritysetup_verification": "passed",
               "runtime_config_sha256": hashlib.sha256(config_data).hexdigest(),
               "executables": identities, "payload": "compiled Diamond dashboard, target helper, BusyBox and actual ARMhf app runtime" if runtime_tree else "compiled Diamond dashboard, target helper and static BusyBox utilities",
               "application_runtime": application_report or None,

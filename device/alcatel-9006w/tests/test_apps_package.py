@@ -50,8 +50,8 @@ class AppsContractTests(unittest.TestCase):
                 apps.system_partition(changed)
 
 
-@unittest.skipUnless(all(shutil.which(name) for name in ("mke2fs", "e2fsck", "resize2fs", "debugfs")),
-                     "actual e2fsprogs tools are required")
+@unittest.skipUnless(all(shutil.which(name) for name in ("mke2fs", "e2fsck", "resize2fs", "debugfs", "veritysetup")),
+                     "actual e2fsprogs and cryptsetup tools are required")
 class AppsFilesystemTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -110,6 +110,9 @@ class AppsFilesystemTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(self.extract(name)).hexdigest(), digest, name)
         self.assertEqual(self.extract("etc/diamond-apps-release").decode().strip(), config["release_id"])
         self.assertEqual(config["filesystem_uuid"], receipt["filesystem"]["uuid"])
+        self.assertEqual(receipt["veritysetup_verification"], "passed")
+        self.assertEqual(apps.apps_verity.verify(image, config), image.stat().st_size)
+        self.assertGreater(receipt["verity_hash_tree_bytes"], 0)
 
     def test_xml_programs_only_the_captured_system_extent(self):
         root = ET.fromstring((self.package / "rawprogram-apps.xml").read_bytes())

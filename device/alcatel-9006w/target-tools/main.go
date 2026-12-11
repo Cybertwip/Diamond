@@ -24,6 +24,8 @@ const usage = `Usage: mixos-target status
        mixos-target charger-wait
        mixos-target clock-set RFC3339
        mixos-target apps-verify ROOT RELEASE MANIFEST_SHA256
+       mixos-target apps-verity-open DEVICE BLOCKS ROOT_HASH SALT SECTORS
+       mixos-target apps-verity-close ROOT_HASH
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
@@ -85,6 +87,22 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
 		_, err := io.WriteString(output, usage)
 		return err
+	}
+	if (len(args) == 6 && args[0] == "apps-verity-open") || (len(args) == 2 && args[0] == "apps-verity-close") {
+		if !deps.rebootSupported {
+			return fmt.Errorf("apps verity requires an ARM32 Linux target")
+		}
+		uid, euid := deps.identity()
+		if uid != 0 || euid != 0 {
+			return fmt.Errorf("apps verity requires root on the tablet")
+		}
+		if err := identifyBootKeyBoard(deps.files); err != nil {
+			return err
+		}
+		if args[0] == "apps-verity-open" {
+			return openAppsVerity(args[1], args[2], args[3], args[4], args[5], output)
+		}
+		return closeAppsVerity(args[1])
 	}
 	if len(args) == 4 && args[0] == "apps-verify" {
 		return verifyAppsTree(args[1], args[2], args[3], output)

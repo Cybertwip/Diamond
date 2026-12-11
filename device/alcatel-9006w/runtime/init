@@ -246,13 +246,13 @@ if [ -z "$mixos_root" ] && [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configf
         fi
     ) >>/run/diagnostics/cpu-startup.log 2>&1 &
 fi
-boot_phase verifying-application-image
+boot_phase activating-application-image
 if [ -f /etc/mixos-apps.conf ] && [ -f /sbin/mixos-apps-mount ]; then
     /bin/sh /sbin/mixos-apps-mount >>/run/diagnostics/apps.log 2>&1 ||
         echo 'Apps mount did not complete; the existing RAM runtime remains available. See /run/diagnostics/apps.log.'
 fi
 
-boot_phase application-image-check-completed
+boot_phase application-image-activation-completed
 
 # Full application services are independent from display/USB recovery. The
 # supervisor owns its children, reports actual firmware/service failures and
