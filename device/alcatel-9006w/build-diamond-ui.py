@@ -202,7 +202,8 @@ def preflight_paths(output: Path, stage: Path, sources: list[Path]) -> None:
     metadata = Path(str(output) + ".json")
     # Source trees and measured device inputs are never output/cache locations.
     protected = [ROOT / "device", ROOT / "apps", ROOT / "tools", ROOT / "firmware"]
-    artifacts = [output, metadata, stage / "cargo-target" / TARGET / "release/dashboard"]
+    artifacts = [output, metadata, stage / "cargo-target" / TARGET / "release/dashboard",
+                 stage / "cargo-target" / ".diamond-dashboard-source.sha256"]
     check_output_paths(artifacts, sources + protected)
     for path in [stage, stage / "cargo-target", stage / "cargo-home", stage / "downloads", stage / "toolchain", *artifacts]:
         resolved = path.resolve()
@@ -286,6 +287,22 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     if cached.returncode != 0:
         print("Dashboard Cargo dependencies missing from cache; fetching locked crates.", flush=True)
         subprocess.run(fetch, env=env, cwd=ROOT, check=True, timeout=1200)
+    # Source snapshots are extracted into new Multipass run directories but
+    # share this Cargo target cache. Their mtimes can predate cached dep-info.
+    # Invalidate only our package (including its shared library) on content
+    # changes; keep the downloaded and compiled third-party dependencies.
+    stamp = stage / "cargo-target" / ".diamond-dashboard-source.sha256"
+    try:
+        cached_source = stamp.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        cached_source = None
+    if cached_source != before_hash:
+        preflight_paths(output, stage, sources)
+        stamp.unlink(missing_ok=True)
+        print("Dashboard source receipt changed; rebuilding mixos-j36 package.", flush=True)
+        subprocess.run([str(cargo_path), "clean", "--manifest-path", str(crate / "Cargo.toml"),
+                        "--package", "mixos-j36", "--target", TARGET, "--release",
+                        "--locked", "--offline"], env=env, cwd=ROOT, check=True, timeout=1200)
     command = [str(cargo_path), "build", "--manifest-path", str(crate / "Cargo.toml"),
                "--locked", "--offline", "--release", "--target", TARGET,
                "--features", FEATURE, "--bin", "dashboard"]
@@ -308,6 +325,8 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     write_atomic(output, data)
     output.chmod(0o755)
     write_atomic(Path(str(output) + ".json"), (json.dumps(report, indent=2) + "\n").encode())
+    # Commit the cache receipt only after ELF, revision and source checks pass.
+    write_atomic(stamp, (before_hash + "\n").encode("ascii"))
     print(f"Built static Alcatel Diamond dashboard: {output} ({len(data)} bytes, SHA256 {report['sha256']})")
     return report
 

@@ -74,13 +74,22 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(kwargs["env"]["CARGO_HOME"], str(self.stage / "cargo-home"))
             self.assertIn(builder.TARGET, command)
             return subprocess.CompletedProcess(command, 0)
+        if command[1] == "clean":
+            self.assertIn("--package", command)
+            self.assertIn("mixos-j36", command)
+            self.assertIn("--release", command)
+            self.assertIn(builder.TARGET, command)
+            self.assertIn("--locked", command)
+            self.assertIn("--offline", command)
+            self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], str(self.stage / "cargo-target"))
+            return subprocess.CompletedProcess(command, 0)
         self.assertEqual(command[-4:], ["--features", "alcatel-9006w", "--bin", "dashboard"])
         self.assertIn("--locked", command)
         self.assertIn("--offline", command)
         self.assertEqual(kwargs["env"]["CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER"], "rust-lld")
         self.assertIn("target-feature=+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
         artifact = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / builder.TARGET / "release/dashboard"
-        artifact.parent.mkdir(parents=True)
+        artifact.parent.mkdir(parents=True, exist_ok=True)
         artifact.write_bytes(static_arm())
         return subprocess.CompletedProcess(command, 0)
 
@@ -109,6 +118,40 @@ class BuildTests(unittest.TestCase):
             builder.build_ui(self.output, self.stage)
         self.assertFalse(self.output.exists())
 
+    def test_content_change_invalidates_package_even_with_old_mtime(self):
+        calls = []
+        def record(command, **kwargs):
+            calls.append(command[1])
+            return self.fake_run(command, **kwargs)
+        original = self.source.stat()
+        stamp = self.stage / "cargo-target" / ".diamond-dashboard-source.sha256"
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=record):
+            first = builder.build_ui(self.output, self.stage)
+            self.assertEqual(stamp.read_text().strip(), first["source_sha256"])
+            builder.build_ui(self.output, self.stage)
+            self.assertEqual(calls.count("clean"), 1)
+            self.source.write_text("fn render() { }\n")
+            os.utime(self.source, ns=(original.st_atime_ns, original.st_mtime_ns))
+            changed = builder.build_ui(self.output, self.stage)
+        self.assertEqual(calls.count("clean"), 2)
+        self.assertNotEqual(first["source_sha256"], changed["source_sha256"])
+        self.assertEqual(stamp.read_text().strip(), changed["source_sha256"])
+
+    def test_failed_rebuild_does_not_certify_new_source(self):
+        stamp = self.stage / "cargo-target" / ".diamond-dashboard-source.sha256"
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=self.fake_run):
+            builder.build_ui(self.output, self.stage)
+        self.source.write_text("changed source\n")
+        def fail(command, **kwargs):
+            if command[1] == "build":
+                raise subprocess.CalledProcessError(101, command)
+            return self.fake_run(command, **kwargs)
+        with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=fail):
+            with self.assertRaises(subprocess.CalledProcessError):
+                builder.build_ui(self.output, self.stage)
+        self.assertFalse(stamp.exists())
+        self.assertEqual(self.output.read_bytes(), static_arm())
+
     def test_empty_cache_fetches_locked_dependencies_before_offline_build(self):
         calls = []
         def cold_cache(command, **kwargs):
@@ -119,7 +162,7 @@ class BuildTests(unittest.TestCase):
         with self.compiler(), mock.patch.object(builder.subprocess, "run", side_effect=cold_cache):
             builder.build_ui(self.output, self.stage)
         stages = [c for c in calls if c[1] != "--version"]
-        self.assertEqual([c[1] for c in stages], ["fetch", "fetch", "build"])
+        self.assertEqual([c[1] for c in stages], ["fetch", "fetch", "clean", "build"])
         self.assertIn("--offline", stages[0])
         self.assertNotIn("--offline", stages[1])
         self.assertIn("--offline", stages[2])
