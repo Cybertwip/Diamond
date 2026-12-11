@@ -6,7 +6,7 @@ Targets: Alcatel Pixi 7 / 9006W and J36 Ultra. ARMhf only; ARM64-only APKs are n
 
 - Build on the existing Linux worker with mmdebstrap and ARMhf binfmt/QEMU available. Use the ordinary board make targets.
 - The Android build step must produce an ARM32 ELF runtime, ART/dex2oat, launcher, and verified Aurora seed. Missing dependencies, failed compilation, and signature/digest failures are fatal rather than silently omitted.
-- Verify both final apps images fit their board limits, and keep the existing firmware until the new images pass the board checks.
+- Verify both final apps images fit their board limits, and keep the existing firmware until the new images pass the board checks. GTK schemas are compiled at image staging; initial Aurora registration does not block the dashboard on first-time ART compilation. ART prepares the verified app when first opened.
 
 ## Hardware acceptance (not a claim of completed testing)
 

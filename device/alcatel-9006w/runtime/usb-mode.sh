@@ -211,11 +211,17 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
         standard || error "USB gamepad cleanup incomplete"
     fi
     if [ -f "$REQ" ] && [ ! -L "$REQ" ]; then
-        requested=$("$BB" cat "$REQ")
+        request=$("$BB" cat "$REQ")
         "$BB" rm -f "$REQ" "$ERROR"
-        if ! switch_mode "$requested"; then
-            error "USB mode $requested unavailable; restoring Standard Mode"
-            standard || error "USB mode cleanup incomplete"
+        # Bind a mode request to the physical attachment that opened the modal.
+        # A delayed UI write must not change the next cable's gadget mode.
+        request_token=${request%% *}
+        requested=${request#* }
+        if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ]; then
+            if ! switch_mode "$requested"; then
+                error "USB mode $requested unavailable; restoring Standard Mode"
+                standard || error "USB mode cleanup incomplete"
+            fi
         fi
     fi
     # The USB console can start before the persistent storage service.

@@ -63,7 +63,6 @@ def source_id():
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     digest.update(Path(__file__).read_bytes())
     digest.update((HERE / "android-runtime-packages.txt").read_bytes())
-    digest.update((HERE / "box86-launcher.py").read_bytes())
     return digest.hexdigest()
 
 
@@ -239,6 +238,16 @@ def build(work, output, jobs, dependencies):
                 else:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & 0o777)
         validate_prefix(destination)
+        # Extracted .deb packages have not executed their schema triggers.
+        # Gtk file choosers and settings require the architecture-independent cache.
+        schemas = output / "usr/share/glib-2.0/schemas"
+        if not schemas.is_dir():
+            raise RuntimeError("Missing GTK/GLib schemas in the Android runtime")
+        if not shutil.which("glib-compile-schemas"):
+            raise RuntimeError("Install libglib2.0-bin on the Linux build worker")
+        run(["glib-compile-schemas", "--strict", schemas])
+        if not (schemas / "gschemas.compiled").is_file():
+            raise RuntimeError("GTK schema compilation did not produce a cache")
         if not (output / "usr/bin/box86").is_file():
             raise RuntimeError("Missing ARMhf Box86 binary in apps image")
         launcher = destination / "bin/diamond-box86"

@@ -79,7 +79,10 @@ impl UsbUi {
         None
     }
     fn request(&mut self,mode:&str)->io::Result<()>{
-        atomic(REQUEST,format!("{mode}\n").as_bytes())?;
+        if self.token.is_empty()||!self.token.bytes().all(|b|b.is_ascii_digit()) {
+            return Err(io::Error::new(io::ErrorKind::NotConnected,"USB cable is no longer connected"));
+        }
+        atomic(REQUEST,format!("{} {mode}\n",self.token).as_bytes())?;
         self.selected=None;self.pressed=None;self.await_release=true;
         Ok(())
     }

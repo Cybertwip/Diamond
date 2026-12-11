@@ -262,7 +262,7 @@ def parts_dir(paths: Paths) -> tempfile.TemporaryDirectory:
 
 def install_files(paths: Paths, files: list[Path], lang: str | None, env: Mapping[str, str] | None = None,
                   report: Callable[[str], None] = _stderr, warn: Callable[[str], None] = _stderr,
-                  label: str | None = None, flt: str = dexopt.FULL) -> ApkInfo:
+                  label: str | None = None, flt: str = dexopt.FULL, *, prepare: bool = True) -> ApkInfo:
     """Install an APK, a split APK (base and parts) or a bundle; `label` replaces the app's own name; `flt` is
     the compiler filter of the install (QUICK when the app is started right after: FULL then follows)."""
     with parts_dir(paths) as tmp:
@@ -272,13 +272,13 @@ def install_files(paths: Paths, files: list[Path], lang: str | None, env: Mappin
         if splits.translated(splits.primary_abi(splits.abis(parts))):
             report(_("{app} contains program code only for ARM processors: it runs translated, which is slower."
                      ).format(app=info.label))
-        return install_parts(paths, info, parts.splits, lang, env, report, warn, flt)
+        return install_parts(paths, info, parts.splits, lang, env, report, warn, flt, prepare=prepare)
 
 
 def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ...], lang: str | None,
                   env: Mapping[str, str] | None, report: Callable[[str], None] = _stderr,
                   warn: Callable[[str], None] = _stderr, flt: str = dexopt.FULL,
-                  installer: str | None = None) -> ApkInfo:
+                  installer: str | None = None, *, prepare: bool = True) -> ApkInfo:
     from . import portal
     if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and info.package == "com.aurora.store":
         from .diamond import verify_seed
@@ -288,7 +288,8 @@ def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ..
         install_app(paths, info, parts, installer)
         with contextlib.suppress(OSError):          # the first start then needs not parse the APK (F182)
             cached_apk_info(paths, paths.apk(info.package), lang, lambda p, _l: dataclasses.replace(info, path=p))
-        prepare_installed(paths, os.environ if env is None else env, info, report, warn, flt)
+        if prepare:
+            prepare_installed(paths, os.environ if env is None else env, info, report, warn, flt)
         if not MENU_ENTRIES:
             return info
         try:

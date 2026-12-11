@@ -7,9 +7,9 @@ from apk_starter.errors import StarterError
 
 def test_card_mount_requires_real_writable_private_mmc():
     card = Path("/tmp/diamond-android")
-    good = "41 32 179:1 /Diamond/Android /tmp/diamond-android rw,nosuid,nodev - ext4 /dev/mmcblk1p1 rw"
+    good = "41 32 179:1 /.diamond-android /tmp/diamond-android rw,nosuid,nodev - ext4 /dev/mmcblk1p1 rw"
     diamond.check_mount(card, good)
-    for bad in ("", good.replace("ext4", "vfat"), good.replace("rw,nosuid", "ro,nosuid"),
+    for bad in ("", good.replace("/.diamond-android", "/.diamond-box86"), good.replace("ext4", "vfat"), good.replace("rw,nosuid", "ro,nosuid"),
                 good.replace("nodev", "dev"), good.replace("/dev/mmcblk1p1", "tmpfs"),
                 good.replace("/tmp/diamond-android", "/tmp"), good + "\n" + good):
         with pytest.raises(StarterError):

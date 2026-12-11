@@ -66,7 +66,7 @@ def check_mount(card: Path, mountinfo: str) -> None:
     if len(matches) != 1:
         raise StarterError("Insert an SD card and select its Android environment.")
     fields, fs = matches[0]
-    if (fs[0] != "ext4" or not fs[1].startswith("/dev/mmcblk")
+    if (fields[3] != "/.diamond-android" or fs[0] != "ext4" or not fs[1].startswith("/dev/mmcblk")
             or not {"rw", "nodev", "nosuid"} <= set(fields[5].split(","))
             or "rw" not in fs[2].split(",")):
         raise StarterError("Android environment requires a private writable ext4 SD mount")
@@ -128,12 +128,15 @@ def ensure_aurora(paths: Paths, env) -> None:
             if (metadata.get("package") == aurora.PACKAGE
                     and metadata.get("version_code") == info.version_code):
                 return
-            install_files(paths, [installed], lang_from_env(env), env, _stderr, _stderr, flt=QUICK)
+            install_files(paths, [installed], lang_from_env(env), env, _stderr, _stderr, flt=QUICK, prepare=False)
             return
         seed = paths.prefix / "share/apk-starter/aurora.apk"
         verify_seed(seed, pinned=True)
+        # Register the verified APK before showing the catalog. Full ART boot-image
+        # generation belongs to the ordinary app-launch worker, not the dashboard
+        # startup watchdog, particularly on the 512 MiB ARM32 handheld.
         _stderr("Installing mandatory Aurora Store into this SD card environment")
-        install_files(paths, [seed], lang_from_env(env), env, _stderr, _stderr, flt=QUICK)
+        install_files(paths, [seed], lang_from_env(env), env, _stderr, _stderr, flt=QUICK, prepare=False)
         verify_seed(installed)
 
 
