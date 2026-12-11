@@ -1,0 +1,5 @@
+--- a/meson.build
++++ b/meson.build
+@@ -170,2 +169,0 @@
+-
+-subdir('tests')

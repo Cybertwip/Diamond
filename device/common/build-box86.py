@@ -90,7 +90,7 @@ def build(work, output, compiler, jobs):
                 "-DCMAKE_C_COMPILER=" + cc, "-DCMAKE_ASM_COMPILER=" + cc,
                 "-DCMAKE_C_FLAGS=-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard -marm",
                 "-DCMAKE_BUILD_TYPE=Release", "-DARM_DYNAREC=ON", "-DNOGIT=ON",
-                "-DNO_LIB_INSTALL=ON", "-DNO_CONF_INSTALL=ON",
+                "-DBUILD_TESTING=OFF", "-DNO_LIB_INSTALL=ON", "-DNO_CONF_INSTALL=ON",
             ], check=True)
             subprocess.run(["cmake", "--build", str(build_dir),
                             "--target", "box86", "--parallel", str(jobs)], check=True)

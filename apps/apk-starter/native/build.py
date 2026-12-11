@@ -174,6 +174,19 @@ def build(a: argparse.Namespace) -> None:
         art_rev += " arm-probe=" + hashlib.sha256(art_arm_probe_patch.read_bytes()).hexdigest()
     atl, atl_rev = wrap(source, "android_translation_layer")
     doctor, doctor_rev = wrap(source, "atl-doctor")
+    wolfssl_opts = list(WOLFSSL_OPTS)
+    if a.diamond_arm32:
+        wolfssl_opts += ["--disable-crypttests", "--disable-benchmark"]
+        wolfssl_rev += " configure=" + hashlib.sha256("\n".join(wolfssl_opts).encode()).hexdigest()
+        # Test targets in the pinned Meson projects are otherwise part of the
+        # default build. ATL even installs its instrumentation test runner.
+        def firmware_only(tree, name, rev):
+            patch = repo / f"build-aux/{name}-firmware-no-tests.patch"
+            apply_patch(tree, patch, "-p1", env)
+            return rev + " no-tests=" + hashlib.sha256(patch.read_bytes()).hexdigest()
+
+        bionic_rev = firmware_only(bionic, "bionic-translation", bionic_rev)
+        atl_rev = firmware_only(atl, "android-translation-layer", atl_rev)
 
     def do_wolfssl() -> None:
         apply_patch(wolfssl, repo / "build-aux/wolfssl-ticket-decline.patch", "-p1", env)
@@ -181,7 +194,7 @@ def build(a: argparse.Namespace) -> None:
             run(["./autogen.sh"], env, cwd=wolfssl)
         b = bld / "wolfssl"
         b.mkdir(exist_ok=True)
-        run([wolfssl / "configure", f"--prefix={prefix}", f"--libdir={prefix}/lib", *WOLFSSL_OPTS], env, cwd=b)
+        run([wolfssl / "configure", f"--prefix={prefix}", f"--libdir={prefix}/lib", *wolfssl_opts], env, cwd=b)
         run(["make", f"-j{jobs}"], env, cwd=b)
         run(["make", f"DESTDIR={stage}", "install"], env, cwd=b)
 
