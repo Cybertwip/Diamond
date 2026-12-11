@@ -23,13 +23,13 @@ pub const HOME_COUNT: usize = home_scene::COUNT;
 /// adapters supply values and perform side effects without their own numbering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, Wifi, DateTime,
+    Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications,
 }
 
-const SETTINGS: [Setting; 15] = {
+const SETTINGS: [Setting; 16] = {
     use Setting::*;
-    [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, Wifi, DateTime,
+    [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
      DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications]
 };
 pub const SETTINGS_COUNT: usize = SETTINGS.len();
@@ -47,6 +47,7 @@ impl Setting {
             Self::Brightness => (Icon::Brightness, "BRIGHTNESS"),
             Self::Input => (Icon::Joystick, "INPUT"),
             Self::Usb => (Icon::Storage, "USB"),
+            Self::GamepadProtocol => (Icon::Joystick, "GAMEPAD PROTOCOL"),
             Self::Wifi => (Icon::Wifi, "WI-FI"),
             Self::DateTime => (Icon::Clock, "DATE / TIME"),
             Self::DeviceInfo => (Icon::Settings, "DEVICE INFO"),
@@ -75,6 +76,8 @@ pub fn settings_percent(value: Option<u32>) -> String {
 pub fn settings_hints(index: usize) -> &'static [(&'static str, &'static str)] {
     if Setting::at(index).is_some_and(Setting::adjustable) {
         &[("PAD","SELECT"),("A","+"),("X","-"),("B","BACK")]
+    } else if Setting::at(index)==Some(Setting::GamepadProtocol) {
+        &[("PAD","SELECT"),("A","CHANGE"),("B","BACK")]
     } else {
         &[("PAD","SELECT"),("A","OPEN"),("B","BACK")]
     }
@@ -625,23 +628,61 @@ mod touch_press_geometry_tests {
     }
 }
 
+/// Saved separately from the USB role. Existing installations keep GIP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GamepadProtocol { #[default] Gip, Hid }
+impl GamepadProtocol {
+    pub fn parse(value: &str) -> Self { if value == "hid" { Self::Hid } else { Self::Gip } }
+    pub fn wire(self) -> &'static str { match self { Self::Gip=>"gip",Self::Hid=>"hid" } }
+    pub fn label(self) -> &'static str { match self { Self::Gip=>"GIP",Self::Hid=>"HID (MACOS)" } }
+    pub fn next(self) -> Self { match self { Self::Gip=>Self::Hid,Self::Hid=>Self::Gip } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbMode { Standard, Pc, Charge, Gamepad }
+pub const USB_MODES: [UsbMode;4] = [UsbMode::Standard,UsbMode::Pc,UsbMode::Charge,UsbMode::Gamepad];
+impl UsbMode {
+    pub fn label(self)->&'static str { match self {
+        Self::Standard=>"STANDARD MODE",Self::Pc=>"PC MODE",Self::Charge=>"CHARGE ONLY",Self::Gamepad=>"GAMEPAD",
+    }}
+    pub fn request(self,protocol:GamepadProtocol)->&'static str { match self {
+        Self::Standard=>"standard",Self::Pc=>"pc",Self::Charge=>"charge",Self::Gamepad=>protocol.wire(),
+    }}
+}
 pub fn usb_label(mode:&str)->&'static str {
-    match mode {"charge"=>"CHARGE ONLY","pc"=>"PC MODE","gip"=>"GAMEPAD (GIP)","hid"=>"GAMEPAD (HID)",_=>"STANDARD MODE"}
+    match mode {"charge"=>UsbMode::Charge,"pc"=>UsbMode::Pc,"gip"|"hid"=>UsbMode::Gamepad,_=>UsbMode::Standard}.label()
 }
 pub fn usb_prompt_layout(width:i32,height:i32)->Rect {
     let w=(width-24).min(380);
-    Rect{x:(width-w)/2,y:(height-212)/2,w,h:212}
+    Rect{x:(width-w)/2,y:(height-254)/2,w,h:254}
 }
-pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,protocol:&str,hint:&str) {
-    let Rect{x,y,w,..}=usb_prompt_layout(screen.width as i32,screen.height as i32);
-    screen.rounded_gradient(x,y,w,212,16,0x33383c,0x171a1c);
-    screen.text(x+18,y+16,"USB CONNECTED",2,0xffffff);
-    for (i,mode) in ["charge","pc",protocol].into_iter().enumerate() {
-        let top=y+46+i as i32*42;
-        if i==selected {screen.rounded(x+12,top,w-24,38,8,0x465750);}
-        screen.text(x+24,top+9,usb_label(mode),2,0xf2f5f3);
+pub fn usb_prompt_row(panel: Rect, i: usize)->Rect {
+    Rect{x:panel.x+12,y:panel.y+46+i as i32*42,w:panel.w-24,h:38}
+}
+pub fn usb_prompt_footer(panel: Rect)->Rect {
+    Rect{x:panel.x+12,y:panel.y+216,w:panel.w-24,h:34}
+}
+pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,hint:&str) {
+    let panel=usb_prompt_layout(screen.width as i32,screen.height as i32);
+    screen.rounded_gradient(panel.x,panel.y,panel.w,panel.h,16,0x33383c,0x171a1c);
+    screen.text(panel.x+18,panel.y+16,"USB CONNECTED",2,0xffffff);
+    for (i,mode) in USB_MODES.iter().enumerate() {
+        let row=usb_prompt_row(panel,i);
+        if i==selected {screen.rounded(row.x,row.y,row.w,row.h,8,0x465750);}
+        screen.text(row.x+12,row.y+9,mode.label(),2,0xf2f5f3);
     }
-    screen.text(x+20,y+183,hint,1,0xd9e0df);
+    let footer=usb_prompt_footer(panel);
+    screen.text(footer.x+8,footer.y+9,hint,1,0xd9e0df);
+}
+
+#[test]
+fn usb_popup_labels_never_disclose_protocol_and_only_gamepad_uses_it() {
+    use GamepadProtocol::*;
+    assert_eq!(USB_MODES.map(UsbMode::label),["STANDARD MODE","PC MODE","CHARGE ONLY","GAMEPAD"]);
+    assert_eq!(USB_MODES.map(|mode|mode.request(Gip)),["standard","pc","charge","gip"]);
+    assert_eq!(USB_MODES.map(|mode|mode.request(Hid)),["standard","pc","charge","hid"]);
+    assert_eq!(usb_label("gip"),usb_label("hid"));
+    assert_eq!(GamepadProtocol::parse("unknown"),Gip);
+    assert_eq!(Gip.next().next(),Gip);
 }
 
 #[cfg(test)]
@@ -650,14 +691,14 @@ mod settings_contract_tests {
     use SettingDirection::*;
 
     #[test]
-    fn controller_moves_in_grid_and_can_enter_the_full_width_last_card() {
+    fn controller_moves_in_grid_without_skipping_either_final_card() {
         assert_eq!(settings_move(0, Left), 0);
         assert_eq!(settings_move(1, Right), 1);
         assert_eq!(settings_move(1, Up), 1);
         assert_eq!(settings_move(12, Down), 14);
-        assert_eq!(settings_move(13, Down), 14);
+        assert_eq!(settings_move(13, Down), 15);
         assert_eq!(settings_move(14, Down), 14);
-        assert_eq!(settings_move(14, Right), 14);
+        assert_eq!(settings_move(14, Right), 15);
         assert_eq!(settings_move(14, Up), 12);
     }
 
@@ -682,11 +723,14 @@ mod settings_contract_tests {
             let left = settings_card(width, 82, 44, 0, SETTINGS_COUNT);
             let right = settings_card(width, 82, 44, 1, SETTINGS_COUNT);
             let final_card = settings_card(width, 90, 44, SETTINGS_COUNT - 1, SETTINGS_COUNT);
+            let odd_final = settings_card(width, 90, 44, SETTINGS_COUNT - 2, SETTINGS_COUNT - 1);
             assert_eq!(left.x, 24);
             assert_eq!(right.x - left.x - left.w, 8);
             assert_eq!(right.x + right.w + 24, width);
-            assert_eq!(final_card.x, left.x);
-            assert_eq!(final_card.x + final_card.w, right.x + right.w);
+            assert_eq!(final_card.x, right.x);
+            assert_eq!(final_card.w, right.w);
+            assert_eq!(odd_final.x, left.x);
+            assert_eq!(odd_final.x + odd_final.w, right.x + right.w);
         }
     }
 }

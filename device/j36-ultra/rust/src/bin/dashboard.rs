@@ -1489,11 +1489,12 @@ struct Settings {
     clock_configured: bool,
     warm_boot: bool,
     notification_mode: phone_notifications::Mode,
+    gamepad_protocol: shared_dashboard::GamepadProtocol,
     language: Option<usize>,
 }
 impl Settings {
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -1506,6 +1507,7 @@ impl Settings {
                 "clock_configured" => settings.clock_configured = value == "1",
                 "warm_boot" => settings.warm_boot = value == "1",
                 "notifications" => settings.notification_mode = phone_notifications::Mode::parse(value).unwrap_or_default(),
+                "gamepad_protocol" => settings.gamepad_protocol = shared_dashboard::GamepadProtocol::parse(value),
                 "language" => settings.language = localization::parse(value),
                 _ => {}
             }
@@ -1523,6 +1525,7 @@ impl Settings {
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
             ("notifications",self.notification_mode.value().into()),
+            ("gamepad_protocol",self.gamepad_protocol.wire().into()),
         ].into_iter().map(|(key, value)| (key.into(), value)).collect();
         if let Some(language) = self.language { fields.insert("language".into(), localization::CODES[language].into()); }
         fields
@@ -1540,6 +1543,17 @@ impl Settings {
         fs::write(format!("{BACKLIGHT}/brightness"), (max * u32::from(self.brightness) / 100).max(1).to_string())
     }
 }
+#[test]
+fn gamepad_protocol_persists_independently_of_usb_mode() {
+    use shared_dashboard::GamepadProtocol;
+    let mut settings=Settings::from_fields(&Fields::new());
+    assert_eq!(settings.gamepad_protocol,GamepadProtocol::Gip);
+    settings.gamepad_protocol=settings.gamepad_protocol.next();
+    let fields=settings.fields();
+    assert_eq!(fields.get("gamepad_protocol").map(String::as_str),Some("hid"));
+    assert_eq!(Settings::from_fields(&fields).gamepad_protocol,GamepadProtocol::Hid);
+}
+
 struct SettingsSave {
     changes: preferences::Changes,
     disk: Service<(u64, Fields)>,
@@ -2304,14 +2318,15 @@ fn attachment_dialogs_wait_for_dismissal_and_discard_removed_media() {
 }
 
 struct UsbPrompt {
-    token:String, selected:usize, protocol:&'static str, snapshot:Vec<u8>, suspended:Option<u32>,
+    token:String, selected:usize, snapshot:Vec<u8>, suspended:Option<u32>,
 }
 impl UsbPrompt {
     fn draw(&self, screen:&mut Screen) {
         screen.pixels.copy_from_slice(&self.snapshot);
-        let hint=if self.selected==2 && !Path::new("/usb/system/bin/gamepad-usb").is_file() {"GAMEPAD REQUIRES APP CARD"}
-            else if self.selected==2 {"A SELECT   X PROTOCOL   B CLOSE"} else {"A SELECT   B CLOSE"};
-        shared_dashboard::usb_mode_prompt(screen,self.selected,self.protocol,hint);
+        let hint=if shared_dashboard::USB_MODES[self.selected]==shared_dashboard::UsbMode::Gamepad
+            && !Path::new("/usb/system/bin/gamepad-usb").is_file() {"GAMEPAD REQUIRES APP CARD"}
+            else {"A SELECT   B CLOSE"};
+        shared_dashboard::usb_mode_prompt(screen,self.selected,hint);
     }
     fn restore(self,screen:&mut Screen,child:&Option<Child>,control:&mut Option<AppControl>,resume:bool) {
         screen.pixels.copy_from_slice(&self.snapshot);
@@ -2430,7 +2445,7 @@ fn device_info() -> Vec<(String, String)> {
         rows.push(("Settings storage".into(), error.trim().to_owned()));
     }
     if let Ok(mode) = fs::read_to_string("/storage-mode") {
-        rows.push(("USB mode".into(), match mode.trim() { "pc" => "PC / OTG device", "hid" => "Gamepad / HID", "gip" => "Gamepad / GIP", _ => "Standard / OTG host" }.into()));
+        rows.push(("USB mode".into(), match mode.trim() { "pc" => "PC / OTG device", "hid" | "gip" => "Gamepad", _ => "Standard / OTG host" }.into()));
         if let Ok(source) = fs::read_to_string("/sys/class/power_supply/usb/source_kind") {
             rows.push(("Power source".into(),source.trim().to_owned()));
         }
@@ -3633,7 +3648,7 @@ fn main() -> io::Result<()> {
                     let mut snapshot=screen.pixels.clone();
                     if external_frame { let _=screen.file.read_exact_at(&mut snapshot,0); }
                     let _ = keys(&mut devices);
-                    usb_prompt=Some(UsbPrompt {token,selected:1,protocol:"gip",snapshot,
+                    usb_prompt=Some(UsbPrompt {token,selected:1,snapshot,
                         suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
                 }
             }
@@ -3644,13 +3659,13 @@ fn main() -> io::Result<()> {
             for key in keys(&mut devices) {
                 if alert_keys {alerts.key(key,Instant::now());continue;}
                 match key {
-                    103|105=>prompt.selected=(prompt.selected+2)%3,
-                    106|108=>prompt.selected=(prompt.selected+1)%3,
-                    0x133 if prompt.selected==2=>prompt.protocol=if prompt.protocol=="gip" {"hid"} else {"gip"},
-                    28|0x130|0x13b|1|0x131=>{
-                        let mode=if matches!(key,1|0x131) {"charge"} else {["charge","pc",prompt.protocol][prompt.selected]};
-                        if matches!(mode,"hid"|"gip") && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
-                        let request=format!("{} {}",prompt.token.trim(),mode);
+                    103|105=>prompt.selected=(prompt.selected+shared_dashboard::USB_MODES.len()-1)%shared_dashboard::USB_MODES.len(),
+                    106|108=>prompt.selected=(prompt.selected+1)%shared_dashboard::USB_MODES.len(),
+                    1|0x131=>dismiss=true,
+                    28|0x130|0x13b=>{
+                        let mode=shared_dashboard::USB_MODES[prompt.selected];
+                        if mode==shared_dashboard::UsbMode::Gamepad && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
+                        let request=format!("{} {}",prompt.token.trim(),mode.request(settings.gamepad_protocol));
                         if fs::write("/storage-mode-request.tmp",request).and_then(|_|fs::rename("/storage-mode-request.tmp",layout::MODE_REQUEST)).is_ok() { dismiss=true; }
                     }
                     _=>{}
@@ -4121,6 +4136,7 @@ fn main() -> io::Result<()> {
                                     notice = "USB DEBUG IS UNAVAILABLE IN THIS BOOT".into();
                                 }
                             }
+                            S::GamepadProtocol => { settings.gamepad_protocol=settings.gamepad_protocol.next(); changed=true; }
                             S::Wifi => if matches!(key,28|0x130) { wifi.open(); },
                             S::DateTime => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
                             S::DeviceInfo => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
@@ -4427,6 +4443,7 @@ fn main() -> io::Result<()> {
                 S::Brightness => shared_dashboard::settings_percent(Some(u32::from(settings.brightness))),
                 S::Input => "RECENTER JOYSTICKS".into(),
                 S::Usb => if !can_switch_usb {"UNAVAILABLE"} else if debug_selected {"PC DEBUG ON"} else {"PC DEBUG OFF"}.into(),
+                S::GamepadProtocol => settings.gamepad_protocol.label().into(),
                 S::Wifi => wifi.label(),
                 S::DateTime => "SET UTC".into(),
                 S::DeviceInfo => "SYSTEM / THERMALS".into(),
