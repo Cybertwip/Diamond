@@ -434,6 +434,20 @@ func (m *serviceManager) startWifi() {
 		m.state("wifi", "WCNSS/interface changed before link-up; startup refused")
 		return
 	}
+	// Test whether the first request is racing the firmware's post-NV boot.
+	// Keep the original one-attempt rule, watchdog and recovery policy.
+	m.state("wifi-settle", "waiting 8 seconds before first WLAN HAL request")
+	if err := waitWifiStartupSettle(m.ctx, wifiStartupSettle, 250*time.Millisecond, func() bool {
+		return wifiProcessorReady(processor) == nil && wifiLinkIdentity("/sys/class/net", iface, index) && wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) && wifiInterface() == iface
+	}); err != nil {
+		m.state("wifi-settle", "aborted; no link attempt issued")
+		if wifiProcessorReady(processor) == nil {
+			m.state("wifi", err.Error())
+		}
+		m.captureRadioKernel("wifi-link")
+		return
+	}
+	m.state("wifi-settle", "8-second stability observation completed; first link attempt")
 	endTrace, traced := wifiStartupTrace("/sys/module/wcn36xx/parameters/debug_mask")
 	if traced {
 		m.state("wifi-trace", "SMD/HAL metadata trace requested during startup; inspect private kernel snapshot")

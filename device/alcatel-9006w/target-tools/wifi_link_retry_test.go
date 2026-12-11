@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWifiLinkSingleAttempt(t *testing.T) {
@@ -93,4 +94,46 @@ func TestWifiRetryStateChecksIdentityAndProcessor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWifiStartupSettle(t *testing.T) {
+	if wifiStartupSettle != 8*time.Second {
+		t.Fatal("unexpected production settling interval")
+	}
+	t.Run("stable", func(t *testing.T) {
+		start := time.Now()
+		calls := 0
+		err := waitWifiStartupSettle(context.Background(), 15*time.Millisecond, 2*time.Millisecond, func() bool {
+			calls++
+			return true
+		})
+		if err != nil || time.Since(start) < 15*time.Millisecond || calls < 2 {
+			t.Fatalf("err=%v calls=%d elapsed=%v", err, calls, time.Since(start))
+		}
+	})
+	t.Run("invalid initially", func(t *testing.T) {
+		if err := waitWifiStartupSettle(context.Background(), time.Second, time.Millisecond, func() bool { return false }); err == nil {
+			t.Fatal("unstable device accepted")
+		}
+	})
+	t.Run("identity changes", func(t *testing.T) {
+		calls := 0
+		if err := waitWifiStartupSettle(context.Background(), 15*time.Millisecond, time.Millisecond, func() bool { calls++; return calls == 1 }); err == nil {
+			t.Fatal("changed device accepted")
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := waitWifiStartupSettle(ctx, time.Second, time.Millisecond, func() bool { t.Fatal("checked after cancellation"); return true }); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("cancel during settling", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := waitWifiStartupSettle(ctx, time.Second, time.Millisecond, func() bool { cancel(); return true }); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 }

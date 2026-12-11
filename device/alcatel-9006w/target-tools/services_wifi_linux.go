@@ -88,6 +88,45 @@ func wifiRetryState(netRoot, remoteRoot, iface string, originalIndex []byte) boo
 	return matches == 1
 }
 
+// Experimental board-specific quiet period before the first WLAN HAL request.
+// A running remoteproc and registered netdev do not establish firmware readiness.
+// This is a bounded timing experiment, not a claim that the firmware is ready.
+const wifiStartupSettle = 8 * time.Second
+
+func waitWifiStartupSettle(ctx context.Context, duration, interval time.Duration, stable func() bool) error {
+	if duration <= 0 || interval <= 0 {
+		return errors.New("invalid Wi-Fi settling interval")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !stable() {
+		return errors.New("WCNSS/interface changed during settling; link-up refused")
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if !stable() {
+				return errors.New("WCNSS/interface changed during settling; link-up refused")
+			}
+		case <-timer.C:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !stable() {
+				return errors.New("WCNSS/interface changed during settling; link-up refused")
+			}
+			return nil
+		}
+	}
+}
+
 // One link transaction per boot. A definite timeout is not proof that
 // the remote firmware is ready to accept another calibration transfer.
 func wifiLinkBringup(ctx context.Context, start func() ([]byte, error)) ([]byte, error) {
