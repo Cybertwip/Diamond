@@ -794,6 +794,10 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
             with template.open("wb") as file:
                 subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
+        camera = root / "opt/mixos/bin/diamond-camera.py"
+        camera.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
+        camera.chmod(0o644)
         dependencies = validate_runtime(root, staged_wine32=wine32)
         entries, identity = runtime_inventory(root)
         final = work / "root"
@@ -810,7 +814,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
-              "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
+              "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "wine32_staged": wine32,
               "sevenzip": sevenzip_report,

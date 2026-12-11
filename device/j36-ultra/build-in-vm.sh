@@ -411,7 +411,7 @@ done
 # menu by name; ATA stays refused, because libata is the other thing under SCSI
 # and there is no SATA or PATA anywhere on this SoC.
 for symbol in \
-    MEDIA_SUPPORT WLAN BT ATA \
+    WLAN BT ATA \
     DEBUG_INFO DEBUG_KERNEL KALLSYMS LOGO; do
     config_n "$symbol"
 done
@@ -929,6 +929,20 @@ config_y NINTENDO_FF
 # value it could take anyway with both of them modular.  See that section for why
 # SCSI came back at all.
 config_m USB_STORAGE
+# Enumerated UVC webcams use the existing MUSB host role. Keep the V4L2
+# core and its capture dependencies on the apps image, not BOOTIMG.
+# No onboard sensor/ISP, other USB-capture families or webcam buttons.
+config_m MEDIA_SUPPORT
+config_y MEDIA_SUPPORT_FILTER
+config_y MEDIA_CAMERA_SUPPORT
+config_y MEDIA_USB_SUPPORT
+config_m VIDEO_DEV
+config_m USB_VIDEO_CLASS
+for symbol in MEDIA_PLATFORM_SUPPORT MEDIA_SUBDRV_AUTOSELECT MEDIA_ANALOG_TV_SUPPORT \
+    MEDIA_DIGITAL_TV_SUPPORT MEDIA_RADIO_SUPPORT MEDIA_SDR_SUPPORT MEDIA_TEST_SUPPORT \
+    USB_GSPCA USB_VIDEO_CLASS_INPUT_EVDEV; do
+    config_n "$symbol"
+done
 # The USB->HDMI half.  DRM_UDL is asked for here rather than in the DRM section
 # because its dependency is USB, not the display block -- `depends on DRM && USB
 # && MMU'.  DRM is =y, USB is =m, so =m is the only value it can take, which is
@@ -1381,6 +1395,14 @@ for wanted_module in SCSI BLK_DEV_SD USB_STORAGE NTFS3_FS; do
     grep -q "^CONFIG_${wanted_module}=m$" "$CONFIG" || \
         die "CONFIG_${wanted_module}=m was not selected; external USB disks need scsi_mod, sd_mod, usb-storage and ntfs3 together, all modular, staged into j36/usb/"
 done
+
+for wanted_module in MEDIA_SUPPORT VIDEO_DEV USB_VIDEO_CLASS VIDEOBUF2_CORE VIDEOBUF2_V4L2 VIDEOBUF2_VMALLOC; do
+    grep -q "^CONFIG_${wanted_module}=m$" "$CONFIG" || \
+        die "CONFIG_${wanted_module}=m was not resolved; the UVC capture stack must stay on the apps volume"
+done
+if grep -qE '^CONFIG_(MEDIA_PLATFORM_SUPPORT|USB_GSPCA|USB_VIDEO_CLASS_INPUT_EVDEV)=(y|m)$' "$CONFIG"; then
+    die "Camera support must not enable an unverified platform camera, a non-UVC USB family, or webcam input buttons"
+fi
 
 # No host controller driver may come back, because there is no host controller on
 # this SoC to drive -- MT6592 has one MUSB core and nothing else. =y and =m are

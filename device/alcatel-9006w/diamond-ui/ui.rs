@@ -75,7 +75,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..6]\n\
+                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-notification call|sms|reply|alice]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
@@ -540,7 +540,7 @@ impl App {
         match self.selected {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.open_files(FileKind::Storage),
-            3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),
+            3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
             _=>{},
         }
     }
@@ -607,6 +607,10 @@ impl App {
         self.cancel_gestures();self.keyboard.visible=false;
     }
     fn park_current(&mut self,width:i32,height:i32) {
+        if self.page==Page::Application("camera") {
+            self.close_to(Page::Home,width,height);
+            return;
+        }
         let Page::Application(id)=self.page else{return;};
         if !self.preview&&self.session.as_ref().is_none_or(|s|s.closing()) {
             // A failed or already closing application cannot be retained.
@@ -741,6 +745,16 @@ impl App {
     }
     fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
         self.animate();
+        if self.page==Page::Application("camera") && !self.app_menu &&
+            self.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
+            if let Event::Key(code)=event {
+                let key=match code {
+                    103=>Some(65362),105=>Some(65361),106=>Some(65363),108=>Some(65364),
+                    28|0x130|0x13b=>Some(65293),1|158|0x131|0x13a=>Some(65307),_=>None,
+                };
+                if let Some(key)=key {self.send(vec![format!("S {key}\n")]);return None;}
+            }
+        }
         if self.page==Page::Wifi&&!self.app_menu {
             match event{
                 Event::Touch(touch)=>return self.wifi.touch(touch,width,height).then_some(Action::Back),
@@ -988,7 +1002,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android Apps","box86"=>"Box86 Apps","usb-debug"=>"USB Debug",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android Apps","box86"=>"Box86 Apps","camera"=>"Camera","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
 
@@ -2678,8 +2692,8 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,9);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","ANDROID APPS","BOX86 APPS"]);
+                    assert_eq!(TILE_COUNT,10);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","ANDROID APPS","BOX86 APPS","CAMERA"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -2706,7 +2720,7 @@ mod tests {
     fn nine_home_entries_activate_the_matching_application_or_page(){
         let pages=[Page::Files(FileKind::Games),Page::Files(FileKind::Media),
             Page::Files(FileKind::Storage),Page::Settings,Page::Application("xbox"),
-            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86")];
+            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86"),Page::Application("camera")];
         for (index,page) in pages.into_iter().enumerate(){
             let mut app=App::new(true,Rotation::R90);
             app.selected=index;app.activate(1024,600);

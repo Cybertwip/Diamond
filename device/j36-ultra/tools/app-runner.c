@@ -42,6 +42,7 @@
 #include "video-scanout.h"
 #include "../../common/xbox-credentials.h"
 #include "../../common/android-sd.h"
+#include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
 #define ROOT "/usb/system/apps"
@@ -56,6 +57,7 @@ static bool notification_captured;
 static bool notification_changed;
 #include "media-controls.h"
 static int media_focus=PLAY_PAUSE;
+static bool camera_controls;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
 static bool keyboard_open;
@@ -334,7 +336,7 @@ static void bind_xbox_profile(void) {
     close(dir);
 }
 
-static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
+static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool camera, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -349,6 +351,11 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
     bool graphics_app = browser || xbox || android || box86 || debug_app;
+    if (camera) {
+        (void)diamond_camera_nodes(ROOT,65534);
+        if (diamond_camera_sd(ROOT,65534))
+            (void)setenv("DIAMOND_CAMERA_OUTPUT","/tmp/diamond-camera",1);
+    }
     if (graphics_app || !access("/dev/dri/renderD128",F_OK)) {
         for (int retry=0;graphics_app && retry<20 && access("/app-gpu-request",F_OK)==0 &&
              access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
@@ -479,7 +486,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
             if (bind_path(DEBUG_FILES, exchange, 0) ||
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
-    } else if (!browser && !xbox && !android && !box86) {
+    } else if (!browser && !xbox && !android && !box86 && !camera) {
         const char *player = "/opt/mixos/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/mixos-music";
@@ -529,7 +536,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86) ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || camera) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -750,7 +757,17 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
         if(event.code==BTN_DPAD_DOWN) event.code=KEY_DOWN;
         if(event.code==BTN_DPAD_LEFT) event.code=KEY_LEFT;
         if(event.code==BTN_DPAD_RIGHT) event.code=KEY_RIGHT;
-        if(browser) {
+        if (camera_controls) {
+            KeySym ks=NoSymbol;
+            switch(event.code) {
+              case KEY_UP:ks=XK_Up;break; case KEY_DOWN:ks=XK_Down;break;
+              case KEY_LEFT:ks=XK_Left;break; case KEY_RIGHT:ks=XK_Right;break;
+              case BTN_SOUTH:case BTN_START:case KEY_ENTER:ks=XK_Return;break;
+              case BTN_EAST:case KEY_ESC:ks=XK_Escape;break;
+              case KEY_SPACE:ks=XK_space;break;
+            }
+            if (ks!=NoSymbol && event.value==1) tap(display,ks);
+        } else if(browser) {
             if (event.code == BTN_SOUTH || event.code == BTN_LEFT)
                 XTestFakeButtonEvent(display, 1, event.value != 0, CurrentTime);
             else if (event.code == BTN_EAST || event.code == BTN_RIGHT)
@@ -1247,6 +1264,8 @@ int main(int argc,char **argv) {
     const bool browser=false;
     bool android=argc==2 && !strcmp(argv[1],"android");
     bool box86=argc==2 && !strcmp(argv[1],"box86");
+    bool camera=argc==2 && !strcmp(argv[1],"camera");
+    camera_controls=camera;
     bool compat=android||box86;
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
@@ -1300,7 +1319,7 @@ int main(int argc,char **argv) {
     int media_fd = -1;
     const char *stream=NULL;
     char snapshot[PATH_MAX] = "";
-    if (!browser && !xbox && !compat && !debug_app) {
+    if (!browser && !xbox && !compat && !debug_app && !camera) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
              (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
@@ -1328,7 +1347,7 @@ int main(int argc,char **argv) {
         /* Install has no window. Do not create Xvfb, a framebuffer owner,
          * input devices, or a session bus just to stage the signed APK. */
         pid_t dashboard = getppid();
-        if (enter_runtime(false, false, true, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
+        if (enter_runtime(false, false, true, false, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
             perror("Android SD install environment"); return 1;
         }
         close(program); close(package);
@@ -1383,7 +1402,7 @@ int main(int argc,char **argv) {
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
-    if(enter_runtime(browser, xbox, android, box86, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, xbox, android, box86, camera, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("MixOS app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if ((debug_app && !debug_apk) || xbox) {
@@ -1449,7 +1468,7 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
-    if (browser || xbox || compat) wm=start_browser_wm(display,root);
+    if (browser || xbox || compat || camera) wm=start_browser_wm(display,root);
     int event_base, damage_error;
     Damage damage = None;
     if (XDamageQueryExtension(display,&event_base,&damage_error)) {
@@ -1469,7 +1488,7 @@ int main(int argc,char **argv) {
             overlay=NULL;
         }
     }
-    if (!browser && !xbox && !compat && !debug_app) {
+    if (!browser && !xbox && !compat && !debug_app && !camera) {
         const char *extension = strrchr(argv[2],'.');
         music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/mixos-music",X_OK);
         controls_until = monotonic_ms() + 4000;
@@ -1480,7 +1499,7 @@ int main(int argc,char **argv) {
     bool video_active=false;
     struct video_scanout *video=MAP_FAILED;
     size_t video_bytes=(size_t)var.xres*var.yres*4;
-    if (!browser && !xbox && !compat && !debug_app && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
         video_fd=memfd_create("mixos-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
         size_t bytes=video_mapping_size(var.xres,var.yres);
         if (video_fd>=0 && !ftruncate(video_fd,(off_t)bytes) &&
@@ -1550,6 +1569,10 @@ int main(int argc,char **argv) {
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
             if (*render_node) (void)configure_app_gl();
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
+        } else if(camera) {
+            if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
+            setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
+            execl("/usr/bin/python3","python3","/opt/mixos/bin/diamond-camera.py",(char*)NULL);
         } else if(box86) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
@@ -1715,7 +1738,7 @@ int main(int argc,char **argv) {
             has_frame=true;
         }
         send_input(display,inputs,count,notification_captured,browser || compat,(debug_app && !debug_apk) || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
-        bool show_buttons = !debug_app && !xbox && !compat && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
         bool cursor_moved=(browser || compat) && (mx!=last_x || my!=last_y);

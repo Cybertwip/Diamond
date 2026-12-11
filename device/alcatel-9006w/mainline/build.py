@@ -114,6 +114,9 @@ DRIVERS = [
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
     ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
     ("USB PHY", "CONFIG_PHY_QCOM_USB_HS", "drivers/phy/qualcomm/phy-qcom-usb-hs.o"),
+    ("USB host core (DT remains peripheral)", "CONFIG_USB_CHIPIDEA_HOST", "drivers/usb/chipidea/host.o"),
+    ("USB Video Class capture", "CONFIG_USB_VIDEO_CLASS", "drivers/media/usb/uvc/uvc_driver.o"),
+    ("V4L2 video-device registration", "CONFIG_VIDEO_DEV", "drivers/media/v4l2-core/v4l2-dev.o"),
     ("USB ACM console", "CONFIG_USB_F_ACM", "drivers/usb/gadget/function/f_acm.o"),
     ("PM8916 PWM", "CONFIG_LEDS_QCOM_LPG", "drivers/leds/rgb/leds-qcom-lpg.o"),
     ("PM8916 voltage monitor", "CONFIG_BATTERY_PM8916_BMS_VM", "drivers/power/supply/pm8916_bms_vm.o"),
@@ -149,7 +152,15 @@ FBDEV_LINK_PROOFS = {
     "drivers/video/fbdev/core/fbsysfs.o": "fb_device_create",
 }
 
+CAMERA_LINK_PROOFS = {
+    "drivers/usb/chipidea/host.o": "ci_hdrc_host_init",
+    "drivers/media/usb/uvc/uvc_driver.o": "uvc_probe",
+    "drivers/media/v4l2-core/v4l2-dev.o": "__video_register_device",
+}
+
 FEATURES = {
+    "usb_camera": {"symbols": ["CONFIG_USB_CHIPIDEA_HOST", "CONFIG_VIDEO_DEV", "CONFIG_USB_VIDEO_CLASS"],
+                   "note": "ARM V4L2/UVC and host support built in. The production DT remains fixed peripheral; physical USB capture needs verified board-level OTG ID/VBUS/role wiring. No onboard sensor is enabled or tested."},
     "persistent_console": {"symbols": ["CONFIG_PSTORE", "CONFIG_PSTORE_CONSOLE", "CONFIG_PSTORE_ZONE", "CONFIG_DIAMOND_BOOTLOG"],
                            "note": "Capture-bound BOOT-tail console via upstream pstore/zone; kernel-owned mount and deferred normal-context eMMC writes. Requires a valid matching boot ID, eMMC and worker progress; no panic or earliest-boot guarantee."},
     "kernel_logging": {"symbols": ["CONFIG_PRINTK", "CONFIG_VT", "CONFIG_VT_CONSOLE"],
@@ -801,13 +812,14 @@ def compile_kernel(args):
             raise ValueError(f"required driver was not built in: {name}: {config}, {relative}")
         elf_arm(path)
         object_symbols = symbols(prefix, path)
-        linked = sorted(set(object_symbols) & set(final_symbols))
-        linked = [value for value in linked if not value.startswith(("__", "$"))]
+        all_linked = set(object_symbols) & set(final_symbols)
+        linked = sorted(value for value in all_linked if not value.startswith(("__", "$")))
         if not linked:
             raise ValueError(f"driver object has no function surviving the final link: {name}")
-        proof = FBDEV_LINK_PROOFS.get(relative)
-        if proof is not None and proof not in linked:
-            raise ValueError(f"framebuffer object lacks its required final-link function: {relative}: {proof}")
+        proof = FBDEV_LINK_PROOFS.get(relative) or CAMERA_LINK_PROOFS.get(relative)
+        if proof is not None and proof not in all_linked:
+            kind = "framebuffer" if relative in FBDEV_LINK_PROOFS else "camera/host"
+            raise ValueError(f"{kind} object lacks its required final-link function: {relative}: {proof}")
         if proof is None:
             proof = next((value for value in linked if value.endswith(("_probe", "_init"))), linked[0])
         compiled.append({"name": name, "config_symbol": config, "config_value": "y", "status": "compiled",

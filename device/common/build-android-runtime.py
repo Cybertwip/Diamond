@@ -270,7 +270,7 @@ def stage_dependencies(output, work):
         debian.extract_packages(archives, stage)
         debian.normalize_links(stage, remove_dangling=True)
         for name in ("usr/bin", "usr/sbin", "usr/lib", "usr/share/gtk-4.0",
-                     "usr/share/glib-2.0", "usr/share/gir-1.0", "usr/share/icons",
+                     "usr/share/glib-2.0", "usr/share/gir-1.0", "usr/share/icons", "usr/share/tcltk",
                      "usr/share/mime", "usr/share/fonts", "usr/share/fontconfig",
                      "usr/share/dbus-1", "usr/share/ca-certificates",
                      "etc/gtk-4.0", "etc/fonts", "etc/dbus-1", "etc/ssl/certs"):

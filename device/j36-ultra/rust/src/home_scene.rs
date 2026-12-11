@@ -3,7 +3,7 @@ use super::{blend, fit_text, localization, text_width, Icon, Screen};
 #[path = "alice_mesh.rs"]
 pub(super) mod alice_mesh;
 
-pub const COUNT: usize = 9;
+pub const COUNT: usize = 10;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {
@@ -157,6 +157,13 @@ impl Model {
         let mut m=Self{cached:Default::default(),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
         match icon {
             Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
+            Icon::Camera => {
+                m.shell([0.,0.,0.],[12.3,8.3,4.1],0x355d73,0.48);
+                m.shell([-4.6,-8.1,0.],[4.1,1.8,2.9],0x7899aa,0.6);
+                m.shell([1.1,0.,4.0],[6.8,6.8,2.3],0x99b8c8,0.82);
+                m.shell([1.1,0.,6.0],[5.0,5.0,1.3],0x1c333f,0.9);
+                m.shell([1.1,0.,6.9],[3.65,3.65,0.7],0x52c9bc,0.9);
+            }
             Icon::Phone => {
                 // Classic rotary desk telephone: sculpted base, dial and cradle receiver.
                 m.shell([0.,4.,0.],[12.7,7.2,5.2],0x266c61,0.55);
@@ -366,7 +373,7 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
     let (x,y,w,h)=bounds;
     let tint=match kind {
         Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xbac4d0,
-        Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, Icon::Phone => 0x73e2bc, _ => 0xbac0c5,
+        Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, Icon::Phone => 0x73e2bc, Icon::Camera => 0x74d2e0, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }
     let cx=x+w/2;
@@ -452,7 +459,7 @@ mod tests {
         assert_ne!(lit,screen.pixels);
         assert_eq!(offset(COUNT-1,0.),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32),1.);
-        for icon in [Icon::Games,Icon::Media,Icon::Storage,Icon::Settings,Icon::Alice,Icon::Phone] {
+        for icon in [Icon::Games,Icon::Media,Icon::Storage,Icon::Settings,Icon::Alice,Icon::Phone,Icon::Camera] {
             let model=Model::new(icon);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);
