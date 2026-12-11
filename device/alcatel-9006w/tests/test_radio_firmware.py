@@ -494,19 +494,16 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
         self.assertFalse(self.timeout_calls.exists())
 
-    def test_packaged_upstream_is_default_even_with_stale_legacy_markers(self):
+    def test_packaged_upstream_requires_explicit_opt_in(self):
         wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
         self.upstream_fixture()
         self.private_marker("wifi-legacy-nv-header")
-        self.private_marker("wifi-hold-boot-votes")
-        self.legacy_param.write_text("Y\n")
-        self.vote_param.write_text("Y\n")
+        self.legacy_param.write_text("N\n")
         result = self.execute("wifi", "start_remoteproc")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((wifi / "firmware").read_text(), "diamond-wcnss-apq8016.mbn\n")
-        self.assertEqual(self.legacy_param.read_text(), "N\n")
-        self.assertEqual(self.vote_param.read_text(), "N\n")
-        self.assertIn("WCNSS profile: upstream packaged firmware", self.status.read_text())
+        self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
+        self.assertEqual(self.legacy_param.read_text(), "Y\n")
+        self.assertIn("WCNSS profile: OEM signed firmware (default)", self.status.read_text())
 
     @unittest.skipUnless(os.geteuid() == 0, "root-owned marker fixture")
     def test_explicit_oem_profile_preserves_legacy_diagnostics(self):
@@ -524,9 +521,18 @@ class RemoteprocDiscovery(unittest.TestCase):
         wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
         image, receipt, nv = self.upstream_fixture()
         receipt.unlink()
+        self.private_marker("wifi-upstream-firmware")
         self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
         self.assertEqual((wifi / "state").read_text(), "offline\n")
         self.assertIn("image/receipt absent", self.status.read_text())
+
+    def test_unused_incomplete_upstream_package_does_not_block_oem(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        _, receipt, _ = self.upstream_fixture()
+        receipt.unlink()
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
 
     def test_upstream_marker_absent_leaves_oem_firmware_selected(self):
         wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")

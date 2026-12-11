@@ -259,13 +259,16 @@ wifi_firmware_profile() {
     if [ "$explicit_oem" = 1 ]; then
         selected_wifi_profile=oem
         record 'WCNSS profile: explicit OEM diagnostic override'
-    elif [ "$explicit_upstream" = 1 ] || [ -e "$upstream_image" ] || [ -L "$upstream_image" ] || \
-         [ -e "$upstream_receipt" ] || [ -L "$upstream_receipt" ]; then
+    elif [ "$explicit_upstream" = 1 ]; then
         selected_wifi_profile=upstream
-        record 'WCNSS profile: upstream packaged firmware (preferred)'
+        record 'WCNSS profile: explicit upstream diagnostic override; PAS authentication required'
     else
+        # The 9006W hardware test rejected the APQ8016 package during
+        # PAS image initialization (-EINVAL). Its presence is not proof
+        # that this board can authenticate it. Keep the signed OEM image
+        # as the normal boot choice; never bypass PAS.
         selected_wifi_profile=oem
-        record 'WCNSS profile: OEM compatibility fallback; upstream package absent (deploy matching apps image)'
+        record 'WCNSS profile: OEM signed firmware (default)'
     fi
 }
 
