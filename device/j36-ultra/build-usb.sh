@@ -70,6 +70,8 @@ arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werr
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s -pthread "$ROOT/tools/gamepad-usb.c" -o "$stage/usb/system/bin/gamepad-usb"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gamepad-modules" libcomposite usb_f_hid usb_f_fs
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/display-modules" udl
+# Host-only UVC and its automatic kmod dependency closure stay off BOOTIMG.
+python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/camera-modules" uvcvideo
 python3 "$ROOT/generate-ui-sounds.py" "$stage/usb/system/assets/audio"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/modules" j36_mt6592_pmic j36_mt6592_backlight j36_mt6592_audio
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/wifi-modules" j36_mt6592_wifi
@@ -144,6 +146,7 @@ if [[ "$win32" == 1 ]]; then
     python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" --apps-root "$apps"
 fi
 python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies
+install -Dm644 "$ROOT/../common/diamond-camera.py" "$apps/opt/mixos/bin/diamond-camera.py"
 install -Dm644 "$ROOT/../../apps/box86/LICENSE" "$apps/licenses/box86/LICENSE"
 mkdir -p "$apps/licenses/openxcloud"
 cp "$ROOT"/../../apps/openxcloud/{LICENSE,THIRD_PARTY_NOTICES.md} "$apps/licenses/openxcloud/"

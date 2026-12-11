@@ -135,6 +135,7 @@ fn removable_storage(
     let mut saw_attachment = false;
     let mut mirror = None::<std::process::Child>;
     let mut mirror_retry_at = retry_at;
+    let mut camera_retry_at = retry_at;
     let mut announced_update = None;
     let mut mounted = BTreeMap::<String, RemovableDisk>::new();
     let mut missing = BTreeSet::new();
@@ -205,6 +206,18 @@ fn removable_storage(
                         let _ = fs::write("/usb-host-error", &message);
                         host_error = Some(message);
                     }
+                }
+            }
+        }
+        if !stopping && host_ready && !recovery && std::time::Instant::now() >= camera_retry_at
+            && !Path::new("/sys/bus/usb/drivers/uvcvideo").is_dir() {
+            camera_retry_at = std::time::Instant::now() + Duration::from_secs(2);
+            let modules = "/usb/system/camera-modules";
+            // Only an actual UVC video-control interface on our host can
+            // start the optional camera stack; no new role/power changes.
+            if Path::new(modules).join("load.order").is_file() && usb_camera_attached() {
+                if let Err(error) = load_modules_for_role(modules, false, false) {
+                    eprintln!("MixOS: USB camera modules: {error}");
                 }
             }
         }
@@ -1601,6 +1614,29 @@ fn usb_display_attached() -> bool {
         fs::read_to_string(entry.path().join("idVendor")).is_ok_and(|v| v.trim().eq_ignore_ascii_case("17e9")) &&
             entry.path().canonicalize().is_ok_and(|path| is_otg_controller_path(&path))
     })
+}
+
+fn uvc_control_interface(class: &str, subclass: &str) -> bool {
+    class.trim().eq_ignore_ascii_case("0e") && subclass.trim() == "01"
+}
+
+fn usb_camera_attached() -> bool {
+    fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten().any(|entry| {
+        let interface = entry.path();
+        let (Ok(class), Ok(subclass)) = (fs::read_to_string(interface.join("bInterfaceClass")),
+            fs::read_to_string(interface.join("bInterfaceSubClass"))) else {return false;};
+        uvc_control_interface(&class, &subclass) &&
+            interface.canonicalize().is_ok_and(|path|is_otg_controller_path(&path))
+    })
+}
+
+#[test]
+fn usb_camera_requires_a_uvc_video_control_interface() {
+    assert!(uvc_control_interface("0e\n", "01\n"));
+    assert!(uvc_control_interface("0E", "01"));
+    for (class,subclass) in [("0e","02"),("01","01"),("00","00"),("","01")] {
+        assert!(!uvc_control_interface(class,subclass));
+    }
 }
 
 fn usb_storage_ready() -> bool {

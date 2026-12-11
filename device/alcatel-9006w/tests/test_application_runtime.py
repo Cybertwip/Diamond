@@ -377,6 +377,14 @@ int main(void) {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"uid={uid}", result.stdout)
 
+    def test_camera_has_an_unprivileged_plan_and_no_arbitrary_file_argument(self):
+        plan = self.command("launch", "camera", "--width", "1024", "--height", "552")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("app=camera", plan.stdout)
+        self.assertIn("uid=65534", plan.stdout)
+        bad = self.command("launch", "camera", "/storage/Device/anything", "--width", "1024", "--height", "552")
+        self.assertNotEqual(bad.returncode, 0)
+
     def test_retired_firefox_is_not_launchable(self):
         for name in ("browser", "firefox", "firefox-esr"):
             self.assertNotEqual(self.command("launch", name, "--width", "1024", "--height", "522").returncode, 0)

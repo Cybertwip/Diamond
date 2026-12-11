@@ -108,7 +108,7 @@ pub struct Session {
     debug_headless: bool,
 }
 
-pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "games" | "phone" | "network" | "alice" | "android" | "box86") }
+pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "games" | "phone" | "network" | "alice" | "android" | "box86" | "camera") }
 
 impl Session {
     pub fn spawn(id: &str, path: Option<&Path>, width: usize, height: usize) -> io::Result<Self> {

@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include "../../common/xbox-credentials.h"
 #include "../../common/android-sd.h"
+#include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
 #define MIXDBG_PIXI7 1
@@ -231,7 +232,7 @@ static bool number(const char *text, unsigned *value) {
 }
 static bool supported_app(const char *id) {
     return !strcmp(id, "xbox") || !strcmp(id, "media") ||
-           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "box86") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice");
+           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "box86") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice") || !strcmp(id,"camera");
 }
 static bool storage_ready(const char *path, uid_t owner) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -245,6 +246,8 @@ static bool storage_ready(const char *path, uid_t owner) {
     return (length == 4 && !memcmp(state, "ram\n", 4)) ||
            (length == 5 && !memcmp(state, "emmc\n", 5));
 }
+static bool camera_sd_ready;
+static bool camera_app(void) { return !strcmp(app_id,"camera"); }
 static bool native_app(void) { return !strcmp(app_id, "phone") || !strcmp(app_id, "network") || !strcmp(app_id, "alice"); }
 static const char *service_binary(const char *name) {
     static const char *const services[][2] = {
@@ -320,7 +323,7 @@ static int shared_runtime(bool service) {
     if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
-    if ((!debug_id && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
+    if ((!debug_id && !camera_app() && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
         if (bind_mount("/run/diamond-services/var", RUNTIME "/var", false) ||
@@ -329,7 +332,7 @@ static int shared_runtime(bool service) {
     } else {
         const char *home_source = native_app() ? "/run/mixos-data/native" : "/run/mixos-data/apps";
         const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/mixos";
-        if (!debug_id && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
+        if (!debug_id && !camera_app() && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
             bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false))) return -1;
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
             bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
@@ -337,6 +340,10 @@ static int shared_runtime(bool service) {
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
         if (debug_id&&debug_mount()) return -1;
+        if (camera_app()) {
+            (void)diamond_camera_nodes(RUNTIME,APP_UID);
+            camera_sd_ready=diamond_camera_sd(RUNTIME,APP_UID);
+        }
         if (!strcmp(app_id,"android")) {
             if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
@@ -478,6 +485,8 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (chroot(RUNTIME)) child_error(role, "chroot");
     if (chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) child_error(role, "working-directory setup");
     environment(uid);
+    if (app && camera_app() && camera_sd_ready)
+        (void)setenv("DIAMOND_CAMERA_OUTPUT","/tmp/diamond-camera",1);
     if (app && !strcmp(app_id,"android")) setenv("DIAMOND_APK_ENVIRONMENT","1",1);
     if (app && !strcmp(app_id, "xbox")) {
         setenv("GILRS_DISABLE_UDEV", "1", 1);
@@ -747,7 +756,7 @@ static int launch(void) {
     fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
-                     (native_app() || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
+                     (native_app() || camera_app() || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
     while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
@@ -785,9 +794,10 @@ static int launch(void) {
     char *games[] = {"/tmp/selected", NULL};
     char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};
+    char *camera[] = {"/usr/bin/python3", "/opt/mixos/bin/diamond-camera.py", NULL};
     char *android[] = {"/opt/diamond-apk/bin/apk-starter", NULL};
     char *box86[] = {"/opt/diamond-apk/bin/diamond-box86", NULL};
-    char **command = !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
+    char **command = camera_app() ? camera : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }

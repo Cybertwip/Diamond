@@ -1678,9 +1678,16 @@ fn jack_inserted() -> Option<bool> {
 }
 
 #[derive(Clone, Copy)]
-enum Icon { Games, Media, Settings = 3, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications, Phone }
+enum Icon { Games, Media, Settings = 3, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications, Phone, Camera }
 fn icon(s: &mut Screen, x: i32, y: i32, size: i32, kind: Icon, color: u32) {
     // New service icons are vector shapes, not indexes beyond the fixed atlas.
+    if matches!(kind,Icon::Camera) {
+        s.rounded(x+size/12,y+size/4,size*5/6,size*3/5,size/10,color);
+        s.rounded(x+size/4,y+size/7,size/3,size/5,size/16,color);
+        s.rounded(x+size*3/10,y+size*7/20,size*2/5,size*2/5,size/5,s.surface(0x182c3b));
+        s.rounded(x+size*2/5,y+size*9/20,size/5,size/5,size/10,color);
+        return;
+    }
     if matches!(kind,Icon::Phone) {
         let t=(size/6).max(2);
         for i in 0..size/2 {s.rounded(x+size/5+i/3,y+size/4+i,t,t,t/2,color);}
@@ -1734,7 +1741,7 @@ fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: I
         Icon::Storage => 0xe07832, Icon::Volume => 0x326bdc,
         Icon::Headphones => 0x9c4ddc, Icon::Brightness => 0xd68b23,
         Icon::Joystick => 0x0ba77e, Icon::Clock => 0x216ac4, Icon::Theme => 0x887bd9,
-        Icon::Alice => 0x60bdd2, Icon::Notifications => 0xe1b565, Icon::Phone => 0x32ac86,
+        Icon::Alice => 0x60bdd2, Icon::Notifications => 0xe1b565, Icon::Phone => 0x32ac86, Icon::Camera => 0x4fbcc4,
     };
     let lift = (focus*4.) as i32;
     let (x,y,w,h) = (x-lift,y-lift,w+lift*2,h+lift*2);
@@ -2272,6 +2279,9 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
+fn camera_identity(identity:&AppIdentity)->bool {
+    identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|arg|arg==Path::new("camera"))
+}
 fn image_browsable() -> bool { library::image_available() }
 fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
     if identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|p| p==Path::new("debug-app")) {
@@ -3387,6 +3397,7 @@ fn main() -> io::Result<()> {
                         if exit_pending.is_some() || standby || power_menu || pairing.is_some() {
                             Some(b"Finish the system dialog or wake the device to launch".to_vec())
                         }
+                        else if active_identity.as_ref().is_some_and(camera_identity) { Some(b"Close Camera before starting a debug app".to_vec()) }
                         else if !installed.is_file() && !installed.is_dir() { Some(b"App is not installed".to_vec()) }
                         else {
                             let restarting = active_identity.as_ref().and_then(debug_app_id) == Some(id);
@@ -3573,7 +3584,9 @@ fn main() -> io::Result<()> {
                     standby = false;
                     preview_until = None;
                     preview_capacity = None;
-                    if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
+                    if active_identity.as_ref().is_some_and(camera_identity) {
+                        if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
+                    } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
                         background.push(BackgroundApp { output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                     }
@@ -3592,7 +3605,11 @@ fn main() -> io::Result<()> {
                 Some(PowerAction::Menu) => waiting_power_menu = true,
                 Some(PowerAction::Sleep) => {
                     if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
-                    if signal_game(&child,&mut app_control,19) {
+                    let camera_open=active_identity.as_ref().is_some_and(camera_identity);
+                    if camera_open && app_exiting.is_none() {
+                        app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control));
+                    }
+                    if camera_open || signal_game(&child,&mut app_control,19) {
                         native_volume_snapshot = None;
                         standby = true;
                         screen.retire_gpu();
@@ -4052,7 +4069,7 @@ fn main() -> io::Result<()> {
                                     launch_pending = None;
                                     active_identity = None;
                                     paused = None;
-                                } else if menu.selected == 1 {
+                                } else if menu.selected == 1 && !active_identity.as_ref().is_some_and(camera_identity) {
                                     if let Some(identity) = active_identity.take() {
                                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
                                         background.push(BackgroundApp { output: active_output.take(), identity, child: child.take(), control: app_control.take() });
@@ -4352,6 +4369,14 @@ fn main() -> io::Result<()> {
                             } else {
                                 screen.retire_gpu();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==7 {"android"} else {"box86"})]));
+                            }
+                        },
+                        9 => {
+                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                                notice = "INTERNAL APPS OFFLINE".into();
+                            } else {
+                                screen.retire_gpu();
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("camera")]));
                             }
                         },
                         _ => { settings_open = true; setting_row = 0; },
