@@ -16,6 +16,7 @@ UPTIME_PATH=${MIXOS_USB_UPTIME_PATH:-/proc/uptime}
 mode=serve
 touched=0
 console_pid=
+mode_pid=
 
 log() { printf '[usb-console-mainline] %s\n' "$*"; }
 fail() { log "$*"; return 1; }
@@ -68,6 +69,10 @@ cleanup() {
     fi
 }
 stop() {
+    if [ -n "$mode_pid" ]; then
+        kill "$mode_pid" 2>/dev/null || true
+        wait "$mode_pid" 2>/dev/null || true
+    fi
     if [ -n "$console_pid" ]; then
         kill "$console_pid" 2>/dev/null || true
     fi
@@ -256,7 +261,16 @@ if [ "$mode" = configure ]; then exit 0; fi
 # requests target-side stty 115200 (unsupported by the legacy gserial path).
 "$BUSYBOX" sh "$CONSOLE" --serve-only &
 console_pid=$!
+# Only the real board uses the mode supervisor, not configfs fixtures.
+if [ "$SYSFS" = /sys ] && [ -x /sbin/mixos-usb-mode ]; then
+    /bin/sh /sbin/mixos-usb-mode "$SELECTED_UDC" >>/run/diagnostics/usb-mode.log 2>&1 &
+    mode_pid=$!
+fi
 wait "$console_pid"
 status=$?
 console_pid=
+if [ -n "$mode_pid" ]; then
+    kill "$mode_pid" 2>/dev/null || true
+    wait "$mode_pid" 2>/dev/null || true
+fi
 exit "$status"

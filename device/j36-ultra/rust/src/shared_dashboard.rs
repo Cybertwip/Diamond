@@ -20,8 +20,8 @@ impl Rect {
 
 pub const HOME_COUNT: usize = home_scene::COUNT;
 pub const SETTINGS_COUNT: usize = 15;
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone];
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone"];
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "ANDROID APPS", "BOX86 APPS"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);
@@ -482,4 +482,23 @@ mod touch_press_geometry_tests {
             assert_eq!(r.pressed(false,3,3),r);
         }
     }
+}
+
+pub fn usb_label(mode:&str)->&'static str {
+    match mode {"charge"=>"CHARGE ONLY","pc"=>"PC MODE","gip"=>"GAMEPAD (GIP)","hid"=>"GAMEPAD (HID)",_=>"STANDARD MODE"}
+}
+pub fn usb_prompt_layout(width:i32,height:i32)->Rect {
+    let w=(width-24).min(380);
+    Rect{x:(width-w)/2,y:(height-212)/2,w,h:212}
+}
+pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,protocol:&str,hint:&str) {
+    let Rect{x,y,w,..}=usb_prompt_layout(screen.width as i32,screen.height as i32);
+    screen.rounded_gradient(x,y,w,212,16,0x33383c,0x171a1c);
+    screen.text(x+18,y+16,"USB CONNECTED",2,0xffffff);
+    for (i,mode) in ["charge","pc",protocol].into_iter().enumerate() {
+        let top=y+46+i as i32*42;
+        if i==selected {screen.rounded(x+12,top,w-24,38,8,0x465750);}
+        screen.text(x+24,top+9,usb_label(mode),2,0xf2f5f3);
+    }
+    screen.text(x+20,y+183,hint,1,0xd9e0df);
 }

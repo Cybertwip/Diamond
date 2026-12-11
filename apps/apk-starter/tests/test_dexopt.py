@@ -316,3 +316,13 @@ def test_native_libraries_of_the_abi_atl_picks_with_the_bridge(art, tmp_path, mo
     lib = art.paths.data(PKG) / f"{PKG}.apk_" / "lib"
     assert (lib / "libfoo.so").read_bytes() == expected
     assert not (lib / "lib0.so").exists()                                          # nothing of the other ABI
+
+@pytest.mark.parametrize("machine", ["armv7l", "armv8l", "arm"])
+def test_arm32_uses_art_arm_instruction_set(art, tmp_path, monkeypatch, machine):
+    monkeypatch.setattr(dexopt.platform, "machine", lambda: machine)
+    assert dexopt.dalvik_cache(art.paths, {"ANDROID_DATA": "/x"}) == Path("/x/dalvik-cache/arm")
+    apk = make_apk(tmp_path / "arm-demo.apk", manifest=axml_manifest())
+    dexopt.compile_app(art.paths, art.env, str(apk), "verify")
+    call = art.calls()[-1]
+    assert arg(call, "--instruction-set=") == "arm"
+    assert arg(call, "--instruction-set-features=") == "default"

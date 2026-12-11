@@ -1,0 +1,237 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# Single Qualcomm USB-mode owner. Only the reserved gadgets and the dedicated
+# public transfer image are touched. The diagnostic ACM gadget is retained.
+set -u
+BB=/bin/busybox
+G=/sys/kernel/config/usb_gadget
+ACM=$G/diamond-9006w
+PC=$G/diamond-pc
+PAD=$G/mixos-pad
+RUN=/run
+REQ=$RUN/mixos-usb-mode-request
+STATE=$RUN/mixos-usb-mode-state
+ATTACH=$RUN/mixos-usb-attachment
+ERROR=$RUN/mixos-usb-mode-error
+PWR=/sys/class/power_supply/pm8916-usb/online
+RUNTIME=/opt/mixos/runtime
+IMAGE_DIR=$RUN/mixos-data/system/usb-share
+IMAGE=$IMAGE_DIR/public.img
+LOCAL=$RUN/mixos-usb-share
+PAD_HELPER=$RUNTIME/usr/bin/diamond-gamepad-usb
+UDC=${1:-}
+MODE=standard
+PAD_PID=
+ATTACHED=0
+TOKEN=0
+LOCAL_OWNED=0
+umask 077
+
+case "$UDC" in ''|*[!a-zA-Z0-9_.:-]*) exit 2;; esac
+[ -d "/sys/class/udc/$UDC" ] && [ "$("$BB" cat "$ACM/UDC" 2>/dev/null)" = "$UDC" ] || exit 1
+
+publish() { printf '%s\n' "$2" >"$1.tmp" && "$BB" mv "$1.tmp" "$1"; }
+error() { printf '[usb-mode] %s\n' "$*" >&2; publish "$ERROR" "$*"; }
+attr() { printf '%s\n' "$2" >"$1"; }
+mounted_local() { "$BB" awk -v p="$LOCAL" '$5==p {f=1} END {exit !f}' /proc/self/mountinfo; }
+
+detach_local() {
+    if mounted_local; then
+        [ "$LOCAL_OWNED" = 1 ] || return 1
+        "$BB" umount "$LOCAL" || return 1
+        LOCAL_OWNED=0
+    fi
+    # Refuse any other local loop attachment to the public image.
+    for path in /sys/block/loop*/loop/backing_file; do
+        [ -r "$path" ] || continue
+        case "$("$BB" cat "$path")" in *"/usb-share/public.img") return 1;; esac
+    done
+}
+attach_local() {
+    [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ] || return 0
+    [ -d "$IMAGE_DIR" ] && [ ! -L "$IMAGE_DIR" ] || return 0
+    [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
+    [ -f "$IMAGE" ] && [ ! -L "$IMAGE" ] || return 0
+    [ "$("$BB" stat -c '%u:%a:%h:%s' "$IMAGE")" = 0:600:1:134217728 ] || return 1
+    [ ! -L "$LOCAL" ] || return 1
+    "$BB" mkdir -p "$LOCAL" || return 1
+    if mounted_local; then [ "$LOCAL_OWNED" = 1 ]; return; fi
+    # Read-only locally: the host is the only writer while PC mode is active.
+    if "$BB" mount -t vfat -o loop,ro,nodev,nosuid,noexec "$IMAGE" "$LOCAL"; then
+        LOCAL_OWNED=1
+    else
+        error "Public USB share is not locally mounted"
+    fi
+}
+
+prepare_image() {
+    [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ] || return 1
+    [ -d "$RUN/mixos-data/system" ] && [ ! -L "$RUN/mixos-data/system" ] || return 1
+    [ ! -L "$IMAGE_DIR" ] || return 1
+    "$BB" mkdir -p "$IMAGE_DIR" || return 1
+    [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
+    [ ! -L "$IMAGE" ] || return 1
+    if [ ! -e "$IMAGE" ]; then
+        template=$RUNTIME/usr/share/diamond/usb-share.img.gz
+        [ -f "$template" ] || return 1
+        tmp=$("$BB" mktemp "$IMAGE_DIR/.new-XXXXXX") || return 1
+        if ! "$BB" gzip -dc "$template" >"$tmp" ||
+           [ "$("$BB" stat -c '%s' "$tmp")" != 134217728 ] ||
+           ! "$BB" chmod 600 "$tmp" || ! "$BB" mv "$tmp" "$IMAGE"; then
+            "$BB" rm -f "$tmp"; return 1
+        fi
+        "$BB" sync
+    fi
+    [ -f "$IMAGE" ] && [ "$("$BB" stat -c '%u:%a:%h:%s' "$IMAGE")" = 0:600:1:134217728 ] || return 1
+    detach_local
+}
+
+unbind_acm() {
+    current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
+    case "$current" in '') return 0;; "$UDC") attr "$ACM/UDC" '';; *) return 1;; esac
+}
+stop_pc() {
+    [ -d "$PC" ] || return 0
+    current=$("$BB" cat "$PC/UDC" 2>/dev/null) || return 1
+    case "$current" in '') ;; "$UDC") attr "$PC/UDC" '' || return 1;; *) return 1;; esac
+    [ ! -e "$PC/functions/mass_storage.share/lun.0/file" ] ||
+        attr "$PC/functions/mass_storage.share/lun.0/file" '' || return 1
+    [ ! -L "$PC/configs/c.1/share" ] || "$BB" rm "$PC/configs/c.1/share" || return 1
+    "$BB" rmdir "$PC/configs/c.1/strings/0x409" 2>/dev/null || :
+    "$BB" rmdir "$PC/configs/c.1" 2>/dev/null || :
+    "$BB" rmdir "$PC/functions/mass_storage.share" 2>/dev/null || :
+    "$BB" rmdir "$PC/strings/0x409" 2>/dev/null || :
+    "$BB" rmdir "$PC" || return 1
+    "$BB" sync
+}
+start_pc() {
+    prepare_image || return 1
+    [ ! -e "$PC" ] || return 1
+    "$BB" mkdir "$PC" || return 1
+    attr "$PC/idVendor" 0x1209 && attr "$PC/idProduct" 0x0003 &&
+    "$BB" mkdir -p "$PC/strings/0x409" "$PC/configs/c.1/strings/0x409" "$PC/functions/mass_storage.share" &&
+    attr "$PC/strings/0x409/manufacturer" Diamond &&
+    attr "$PC/strings/0x409/product" 'Diamond Public USB Share' &&
+    attr "$PC/strings/0x409/serialnumber" DIAMOND9006W &&
+    attr "$PC/configs/c.1/strings/0x409/configuration" 'Public transfer volume' &&
+    attr "$PC/configs/c.1/MaxPower" 500 &&
+    attr "$PC/functions/mass_storage.share/lun.0/removable" 1 &&
+    attr "$PC/functions/mass_storage.share/lun.0/ro" 0 &&
+    attr "$PC/functions/mass_storage.share/lun.0/file" "$IMAGE" &&
+    "$BB" ln -s "$PC/functions/mass_storage.share" "$PC/configs/c.1/share" &&
+    attr "$PC/UDC" "$UDC"
+}
+stop_pad() {
+    if [ -n "$PAD_PID" ]; then
+        kill "$PAD_PID" 2>/dev/null || :
+        count=0
+        while kill -0 "$PAD_PID" 2>/dev/null && [ "$count" -lt 30 ]; do
+            "$BB" usleep 100000
+            count=$((count+1))
+        done
+        if kill -0 "$PAD_PID" 2>/dev/null; then kill -KILL "$PAD_PID" 2>/dev/null || :; fi
+        wait "$PAD_PID" 2>/dev/null || :
+        PAD_PID=
+    fi
+    [ ! -d "$PAD" ] || "$PAD_HELPER" --clean || return 1
+    "$BB" rm -f "$RUN/mixos-usb-touch-pad"
+}
+start_pad() {
+    [ -x "$PAD_HELPER" ] && [ ! -d "$PAD" ] || return 1
+    "$BB" rm -f "$RUN/mixos-usb-touch-pad"
+    "$PAD_HELPER" "$1" "$UDC" DIAMOND9006W touch >>"$RUN/diagnostics/usb-gamepad.log" 2>&1 &
+    PAD_PID=$!
+    count=0
+    while [ "$count" -lt 40 ]; do
+        kill -0 "$PAD_PID" 2>/dev/null || return 1
+        [ "$("$BB" cat "$PAD/UDC" 2>/dev/null)" = "$UDC" ] && return 0
+        "$BB" usleep 100000
+        count=$((count+1))
+    done
+    return 1
+}
+standard() {
+    stop_pad && stop_pc || return 1
+    current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
+    [ "$current" = "$UDC" ] || { [ -z "$current" ] && attr "$ACM/UDC" "$UDC"; } || return 1
+    MODE=standard
+    publish "$STATE" "$MODE"
+    attach_local || :
+}
+switch_mode() {
+    requested=$1
+    [ "$requested" != "$MODE" ] || return 0
+    case "$requested" in standard|charge|pc|gip|hid) ;; *) return 1;; esac
+    if [ "$requested" = standard ]; then standard; return; fi
+    [ "$ATTACHED" = 1 ] || return 1
+    stop_pad && stop_pc && unbind_acm || return 1
+    case "$requested" in
+        charge) ;;
+        pc) start_pc || return 1;;
+        gip|hid) start_pad "$requested" || return 1;;
+    esac
+    MODE=$requested
+    publish "$STATE" "$MODE"
+}
+shutdown_modes() {
+    if stop_pad && stop_pc && detach_local; then
+        current=$("$BB" cat "$ACM/UDC" 2>/dev/null || :)
+        [ -n "$current" ] || attr "$ACM/UDC" "$UDC" || :
+        publish "$STATE" standard
+    else
+        error "USB mode cleanup incomplete"
+    fi
+    "$BB" sync
+    "$BB" rm -f "$ATTACH" "$REQ" "$STATE"
+}
+trap 'shutdown_modes; exit 0' INT TERM HUP
+publish "$STATE" standard
+"$BB" rm -f "$ATTACH" "$REQ" "$ERROR"
+last=unknown
+stable=0
+local_checked=0
+while [ ! -e "$RUN/mixos-shutdown" ]; do
+    online=$("$BB" cat "$PWR" 2>/dev/null || :)
+    case "$online" in
+        0|1)
+            if [ "$online" = "$last" ]; then stable=$((stable+1)); else stable=1;last=$online;fi
+            if [ "$stable" -ge 2 ] && [ "$online" != "$ATTACHED" ]; then
+                ATTACHED=$online
+                if [ "$online" = 1 ]; then
+                    TOKEN=$((TOKEN+1)); publish "$ATTACH" "$TOKEN"
+                else
+                    "$BB" rm -f "$ATTACH" "$REQ"
+                    standard || error "Could not restore Standard Mode after cable removal"
+                fi
+            fi;;
+        *) last=unknown;stable=0;;
+    esac
+    if [ -n "$PAD_PID" ] && ! kill -0 "$PAD_PID" 2>/dev/null; then
+        error "USB gamepad exited; restoring Standard Mode"
+        standard || error "USB gamepad cleanup incomplete"
+    fi
+    if [ -f "$REQ" ] && [ ! -L "$REQ" ]; then
+        request=$("$BB" cat "$REQ")
+        "$BB" rm -f "$REQ" "$ERROR"
+        # Bind a mode request to the physical attachment that opened the modal.
+        # A delayed UI write must not change the next cable's gadget mode.
+        request_token=${request%% *}
+        requested=${request#* }
+        if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ]; then
+            if ! switch_mode "$requested"; then
+                error "USB mode $requested unavailable; restoring Standard Mode"
+                standard || error "USB mode cleanup incomplete"
+            fi
+        fi
+    fi
+    # The USB console can start before the persistent storage service.
+    if [ "$local_checked" = 0 ] && [ "$MODE" = standard ] &&
+       [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ]; then
+        local_checked=1
+        attach_local || error "Public USB share unavailable"
+    fi
+    # Avoid overflowing the shell counter on an indefinitely attached cable.
+    [ "$stable" -lt 3 ] || stable=3
+    "$BB" usleep 250000
+done
+shutdown_modes

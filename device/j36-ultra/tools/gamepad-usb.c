@@ -27,7 +27,10 @@
 #endif
 #define CONFIG "/sys/kernel/config"
 #define ROOT CONFIG "/usb_gadget/mixos-pad"
-#define FFS "/run/j36/gip"
+#ifndef FFS_PARENT
+#define FFS_PARENT "/run/j36"
+#endif
+#define FFS FFS_PARENT "/gip"
 static volatile sig_atomic_t stopping;
 static void stop(int sig) { (void)sig; stopping=1; }
 static int put(const char *path,const void *buf,size_t len) {
@@ -166,15 +169,35 @@ static void *read_output(void *arg) {
 static int64_t now_ms(void) {
     struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
-static int serve(bool gip,int control,int in,int out,int pad) {
+/* The touchscreen dashboard owns this atomically replaced root-only state.
+ * A missing/stale/malformed report always releases every control. */
+static void touch_state(struct pad_state *state) {
+    memset(state,0,sizeof *state);
+    int fd=open("/run/mixos-usb-touch-pad",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return;
+    struct stat st;struct timespec now;uint8_t b[14];
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==0&&!(st.st_mode&0022)&&st.st_size==14&&
+       !clock_gettime(CLOCK_REALTIME,&now)&&now.tv_sec>=st.st_mtim.tv_sec&&
+       now.tv_sec-st.st_mtim.tv_sec<=1&&read(fd,b,sizeof b)==sizeof b){
+        state->buttons=(uint16_t)(b[0]|(b[1]<<8));
+        for(unsigned i=0;i<2;i++) {
+            uint16_t v=(uint16_t)(b[2+i*2]|(b[3+i*2]<<8));
+            state->triggers[i]=v>1023?1023:v;
+        }
+        for(unsigned i=0;i<4;i++)state->axes[i]=(int16_t)(b[6+i*2]|(b[7+i*2]<<8));
+    }
+    close(fd);
+}
+static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
     struct pad_state state={0};
     uint8_t seq=0;
     bool enabled=!gip, powered=false, dirty=true;
     int64_t last=0;
     struct input_absinfo ranges[4];
     bool dropped=false;
-    if(sample(pad,&state,ranges))return -1;
+    if(!touch&&sample(pad,&state,ranges))return -1;
     while(!stopping){
+        if(touch){struct pad_state latest;touch_state(&latest);if(memcmp(&latest,&state,sizeof state)){state=latest;dirty=true;}}
         // Finish publishing a complete input frame before consuming another.
         // hidg can return EAGAIN until the previous interrupt IN completes.
         bool pending=dirty && enabled && (!gip || powered);
@@ -225,7 +248,8 @@ static int serve(bool gip,int control,int in,int out,int pad) {
 }
 int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"--clean")){return clean()?1:0;}
-    if(argc!=4 || (strcmp(argv[1],"gip") && strcmp(argv[1],"hid")))return 2;
+    bool touch=argc==5&&!strcmp(argv[4],"touch");
+    if((argc!=4&&!touch) || (strcmp(argv[1],"gip") && strcmp(argv[1],"hid")))return 2;
     bool gip=!strcmp(argv[1],"gip");
     struct sigaction sa={.sa_handler=stop};sigaction(SIGTERM,&sa,NULL);sigaction(SIGINT,&sa,NULL);
     struct statfs mounted;
@@ -238,11 +262,11 @@ int main(int argc,char **argv) {
     const char *fn=gip?"functions/ffs.gip":"functions/hid.pad";
     if(directory(ROOT)||chdir(ROOT)||attr("idVendor","0x1209")||attr("idProduct",gip?"0x0001":"0x0002")||
        directory("strings/0x409")||attr("strings/0x409/manufacturer","MixOS")||
-       attr("strings/0x409/product",gip?"Virtua J36 GIP Gamepad":"Virtua J36 Gamepad")||
+       attr("strings/0x409/product",touch?(gip?"Diamond Touch GIP Gamepad":"Diamond Touch Gamepad"):(gip?"Virtua J36 GIP Gamepad":"Virtua J36 Gamepad"))||
        attr("strings/0x409/serialnumber",argv[3])||directory("configs/c.1")||
        attr("configs/c.1/MaxPower","100")||directory(fn))goto done;
     if(gip){
-        if(directory("/run/j36")||directory(FFS)||mount("gip",FFS,"functionfs",MS_NOSUID|MS_NODEV,NULL)||
+        if(directory(FFS_PARENT)||directory(FFS)||mount("gip",FFS,"functionfs",MS_NOSUID|MS_NODEV,NULL)||
            (control=open(FFS "/ep0",O_RDWR|O_NONBLOCK|O_CLOEXEC))<0||functionfs(control)||
            attr("os_desc/use","1")||attr("os_desc/b_vendor_code","0x21")||attr("os_desc/qw_sign","MSFT100")||
            symlink(ROOT "/configs/c.1","os_desc/c.1"))goto done;
@@ -250,7 +274,7 @@ int main(int argc,char **argv) {
               attr("functions/hid.pad/report_length","15")||
               put("functions/hid.pad/report_desc",hid_descriptor,sizeof hid_descriptor))goto done;
     if(symlink(gip?ROOT "/functions/ffs.gip":ROOT "/functions/hid.pad","configs/c.1/pad")||
-       (pad=builtin())<0||attr("UDC",argv[2]))goto done;
+       (!touch&&(pad=builtin())<0)||attr("UDC",argv[2]))goto done;
     if(gip){
         in=open(FFS "/ep1",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
         out=open(FFS "/ep2",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
@@ -261,7 +285,7 @@ int main(int argc,char **argv) {
         listening=true;
     } else in=open("/dev/hidg0",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
     if(in<0)goto done;
-    rc=serve(gip,control,in,notify[0],pad)?1:0;
+    rc=serve(gip,control,in,notify[0],pad,touch)?1:0;
 done:
     if(rc)perror("Virtua USB controller");
     if(listening){pthread_cancel(thread);pthread_join(thread,NULL);}

@@ -41,6 +41,7 @@
 #include "notification-overlay.h"
 #include "video-scanout.h"
 #include "../../common/xbox-credentials.h"
+#include "../../common/android-sd.h"
 #define ROOT "/usb/system/apps"
 static volatile sig_atomic_t resumed;
 static int volume_level = -1;
@@ -331,7 +332,7 @@ static void bind_xbox_profile(void) {
     close(dir);
 }
 
-static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream) {
+static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool debug_app, int library_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -345,7 +346,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    bool graphics_app = browser || xbox || debug_app;
+    bool graphics_app = browser || xbox || android || box86 || debug_app;
     if (graphics_app || !access("/dev/dri/renderD128",F_OK)) {
         for (int retry=0;graphics_app && retry<20 && access("/app-gpu-request",F_OK)==0 &&
              access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
@@ -398,6 +399,12 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     if (mkdir(ROOT "/dev/shm",01777)<0 ||
         mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
+    if (android && diamond_bind_android_sd(ROOT "/tmp/diamond-android",ROOT "/tmp/diamond-sd-mount",65534)) {
+        fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
+    }
+    if (box86 && diamond_bind_box86_sd(ROOT "/tmp/diamond-box86",ROOT "/tmp/diamond-sd-mount",65534)) {
+        fprintf(stderr,"Box86 requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
+    }
     if (xbox) {
         bind_xbox_profile();
         if (mkdir(ROOT "/tmp/xbox-credentials",0700)<0) return -1;
@@ -460,7 +467,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
             if (bind_path(DEBUG_FILES, exchange, 0) ||
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
-    } else if (!browser && !xbox) {
+    } else if (!browser && !xbox && !android && !box86) {
         const char *player = "/opt/mixos/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/mixos-music";
@@ -510,7 +517,7 @@ static int enter_runtime(bool browser, bool xbox, bool debug_app, int library_fd
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox) ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -1214,6 +1221,9 @@ int main(int argc,char **argv) {
     if (argc == 2 && (!strcmp(argv[1],"--warm-firefox") || !strcmp(argv[1],"browser"))) return 2;
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
     const bool browser=false;
+    bool android=argc==2 && !strcmp(argv[1],"android");
+    bool box86=argc==2 && !strcmp(argv[1],"box86");
+    bool compat=android||box86;
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
     int library_fd = -1;
@@ -1228,7 +1238,7 @@ int main(int argc,char **argv) {
     int media_fd = -1;
     const char *stream=NULL;
     char snapshot[PATH_MAX] = "";
-    if (!browser && !xbox && !debug_app) {
+    if (!browser && !xbox && !compat && !debug_app) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
              (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
@@ -1286,13 +1296,13 @@ int main(int argc,char **argv) {
     }
     struct InputDevice inputs[32];
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    int resolver_directory = (browser || xbox) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
+    int resolver_directory = (browser || xbox || compat) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
-    if(enter_runtime(browser, xbox, debug_app, library_fd, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, xbox, android, box86, debug_app, library_fd, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if (debug_app || xbox) {
@@ -1327,7 +1337,7 @@ int main(int argc,char **argv) {
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
         const char *ext = argc > 2 ? strrchr(argv[2],'.') : NULL;
-        bool glx = xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
+        bool glx = compat || xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
         execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
@@ -1351,7 +1361,7 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
-    if (browser || xbox) wm=start_browser_wm(display,root);
+    if (browser || xbox || compat) wm=start_browser_wm(display,root);
     int event_base, damage_error;
     Damage damage = None;
     if (XDamageQueryExtension(display,&event_base,&damage_error)) {
@@ -1371,7 +1381,7 @@ int main(int argc,char **argv) {
             overlay=NULL;
         }
     }
-    if (!browser && !xbox && !debug_app) {
+    if (!browser && !xbox && !compat && !debug_app) {
         const char *extension = strrchr(argv[2],'.');
         music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/mixos-music",X_OK);
         controls_until = monotonic_ms() + 4000;
@@ -1382,7 +1392,7 @@ int main(int argc,char **argv) {
     bool video_active=false;
     struct video_scanout *video=MAP_FAILED;
     size_t video_bytes=(size_t)var.xres*var.yres*4;
-    if (!browser && !xbox && !debug_app && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
+    if (!browser && !xbox && !compat && !debug_app && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
         video_fd=memfd_create("mixos-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
         size_t bytes=video_mapping_size(var.xres,var.yres);
         if (video_fd>=0 && !ftruncate(video_fd,(off_t)bytes) &&
@@ -1436,6 +1446,14 @@ int main(int argc,char **argv) {
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
             if (*render_node) (void)configure_app_gl();
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
+        } else if(box86) {
+            if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
+            setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
+            execl("/usr/bin/dbus-run-session","dbus-run-session","--","/opt/diamond-apk/bin/diamond-box86",(char*)NULL);
+        } else if(android) {
+            if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0 || setenv("DIAMOND_APK_ENVIRONMENT","1",1)) _exit(126);
+            setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
+            execl("/usr/bin/dbus-run-session","dbus-run-session","--","/opt/diamond-apk/bin/apk-starter",(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
             char width[16], height[16];
@@ -1540,14 +1558,14 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
-        if (display_events(display,(browser || xbox) ? &wm : NULL,damage ? event_base+XDamageNotify : -1)) {
+        if (display_events(display,(browser || xbox || compat) ? &wm : NULL,damage ? event_base+XDamageNotify : -1)) {
             XDamageSubtract(display,damage,None,None);
             redraw=true;
         }
         if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
-        if ((browser || xbox) && monotonic_ms() >= next_window_check) {
+        if ((browser || xbox || compat) && monotonic_ms() >= next_window_check) {
             fitted = fit_browser_window(display, root);
             next_window_check = monotonic_ms() + (fitted ? 250 : 100);
         }
@@ -1565,16 +1583,16 @@ int main(int argc,char **argv) {
                         }
                 }
             }
-            if(browser) for (unsigned button = 1; button <= 3; button++)
+            if(browser || compat) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
         }
         if (video!=MAP_FAILED && video_acquire(video,&video_front)) {
             video_active=true;
             redraw=true;
         }
-        if (!browser && !xbox && !fitted) fitted=media_window_ready(display,root);
+        if (!browser && !xbox && !compat && !fitted) fitted=media_window_ready(display,root);
         if (!fitted && !video_active) {
-            if (!has_frame && (browser || xbox) && monotonic_ms() >= next_startup_sample) {
+            if (!has_frame && (browser || xbox || compat) && monotonic_ms() >= next_startup_sample) {
                 next_startup_sample = monotonic_ms() + 1000;
                 unsigned long pages = startup_resident_pages(app);
                 if (pages > resident_high_water) {
@@ -1592,11 +1610,11 @@ int main(int argc,char **argv) {
             }
             has_frame=true;
         }
-        send_input(display,inputs,count,notification_captured,browser,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
-        bool show_buttons = !debug_app && !xbox && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        send_input(display,inputs,count,notification_captured,browser || compat,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
+        bool show_buttons = !debug_app && !xbox && !compat && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
-        bool cursor_moved=browser && (mx!=last_x || my!=last_y);
+        bool cursor_moved=(browser || compat) && (mx!=last_x || my!=last_y);
         if (presented && (damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
             usleep(8000);
@@ -1629,7 +1647,7 @@ int main(int argc,char **argv) {
         }
         if(image) {
             if(image->bits_per_pixel==32 && image->red_mask==0xff0000 && image->green_mask==0xff00 && image->blue_mask==0xff) {
-                if(browser) {
+                if(browser || compat) {
                     // XGetImage excludes the hardware cursor.
                     draw_cursor(image,mx,my);
                 }

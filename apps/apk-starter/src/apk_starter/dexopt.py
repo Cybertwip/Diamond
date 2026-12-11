@@ -37,7 +37,10 @@ FLATPAK_INFO = Path("/.flatpak-info")
 # ART's instruction set for this computer's processor (platform.machine()) and the features ART passes for it to
 # dex2oat (Runtime::AddCurrentRuntimeFeaturesAsDex2OatArguments: InstructionSetFeatures::FromCppDefines() of its build)
 ISAS = {"x86_64": ("x86_64", "-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-popcnt"),
-        "aarch64": ("arm64", "-a53,-crc,-lse,-fp16,-dotprod")}
+        "aarch64": ("arm64", "-a53,-crc,-lse,-fp16,-dotprod"),
+        # ART's ARM32 compiler defaults must match its own compiled runtime.
+        "armv7l": ("arm", "default"), "armv8l": ("arm", "default"),
+        "arm": ("arm", "default")}
 FULL = "speed"          # what ART uses without a filter, i.e. the code quality apps had so far
 QUICK = "verify"        # Android's install filter without a profile: no AOT code, 6x faster to make
 STALE_TMP_S = 3600

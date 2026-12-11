@@ -36,7 +36,8 @@ RUNTIME_PACKAGES = (
     "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2", "wireless-regdb",
     "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
     "fonts-dejavu-core", "fontconfig",
-)
+) + tuple(dict.fromkeys(word for line in (HERE.parent / "common/android-runtime-packages.txt").read_text().splitlines()
+                        for word in line.partition("#")[0].split() if word))
 SDK_PACKAGES = (
     "libc6-dev", "linux-libc-dev", "libx11-dev", "libxtst-dev", "libxdamage-dev",
     "libvulkan-dev", "libavcodec-dev", "libavformat-dev", "libavutil-dev",
@@ -698,6 +699,26 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         box86_license = root / "opt/mixos/licenses/box86"
         box86_license.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")
+        run(["python3", HERE.parent / "common/build-android-runtime.py",
+             "--work", work / "android-build", "--output", root, "--jobs", str(jobs)])
+        # The Qualcomm UDC uses the same GIP/HID encoder as the J36. Build
+        # statically so the USB supervisor can run it outside the apps chroot.
+        pad = root / "usr/bin/diamond-gamepad-usb"
+        run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-static", "-pthread",
+             "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
+             '-DFFS_PARENT="/run/diamond-usb"', HERE.parent / "j36-ultra/tools/gamepad-usb.c", "-o", pad])
+        require_arm_elf(pad, static=True)
+        # A tiny compressed, preformatted PUBLIC transfer image. Never format
+        # an SD card, userdata partition, or an existing user's transfer image.
+        template = root / "usr/share/diamond/usb-share.img.gz"
+        template.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="usb-share-", dir=work) as usb_tmp:
+            image = Path(usb_tmp) / "share.img"
+            with image.open("wb") as file:
+                file.truncate(128 * 1024 * 1024)
+            run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
+            with template.open("wb") as file:
+                subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
         dependencies = validate_runtime(root)
         entries, identity = runtime_inventory(root)
         final = work / "root"
@@ -714,7 +735,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
-              "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)"],
+              "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",

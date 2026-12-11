@@ -3,7 +3,7 @@ use super::{blend, fit_text, localization, text_width, Icon, Screen};
 #[path = "alice_mesh.rs"]
 pub(super) mod alice_mesh;
 
-pub const COUNT: usize = 7;
+pub const COUNT: usize = 9;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32) -> f32 {

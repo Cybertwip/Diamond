@@ -19,6 +19,7 @@ mod device_identity;
 mod battery_estimate;
 mod touch_policy;
 mod volume_control;
+mod usb_ui;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -35,6 +36,7 @@ const UI_REVISION: &str = "r22.3.50-compact-icon-pause";
 const STATE_DIR: &str = "/run/mixos-userdata/mixos";
 const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
+const USB_SHARE: &str = "/run/mixos-usb-share";
 const TARGET_HELPER: &str = "/sbin/mixos-target";
 const TITLE_HEIGHT: i32 = 78;
 const DEVICE_INFO_ROWS: usize = 11;
@@ -326,7 +328,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -371,6 +373,7 @@ impl PowerTransition {
 }
 
 struct App {
+    usb:usb_ui::UsbUi,
     page: Page,
     clock_digits: String,
     device_identity:device_identity::Client,
@@ -429,7 +432,7 @@ struct App {
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -489,7 +492,7 @@ impl App {
         match self.selected {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.open_files(FileKind::Storage),
-            3=>{self.settings_scroll=0;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),
+            3=>{self.settings_scroll=0;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),
             _=>{},
         }
     }
@@ -498,7 +501,9 @@ impl App {
     }
     fn refresh_files(&mut self) {
         self.files.clear();
-        let root=Path::new(FILE_ROOT);
+        let shared=self.file_directory.starts_with(USB_SHARE);
+        let root=Path::new(if shared {USB_SHARE}else{FILE_ROOT});
+        if shared&&self.usb.mode=="pc" {self.notice("USB share is owned by the PC. Eject and disconnect first.");return;}
         if !self.file_directory.starts_with(root)||mixos_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
@@ -513,6 +518,9 @@ impl App {
                         .filter(|c| !c.is_control()).take(128).collect::<String>();
                     if !self.show_hidden&&label.starts_with('.'){continue;}
                     self.files.push(FileEntry{name:label,path,directory:kind.is_dir()});
+                }
+                if self.file_directory==Path::new(FILE_ROOT)&&self.page==Page::Files(FileKind::Storage)&&self.usb.available&&Path::new(USB_SHARE).is_dir()&&self.usb.mode!="pc" {
+                    self.files.push(FileEntry{name:"USB Share".into(),path:PathBuf::from(USB_SHARE),directory:true});
                 }
                 self.files.sort_by(|a,b|b.directory.cmp(&a.directory).then_with(||a.name.to_lowercase().cmp(&b.name.to_lowercase())));
             }
@@ -865,7 +873,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android Apps","box86"=>"Box86 Apps",_=>"Application"},
     }
 }
 
@@ -883,7 +891,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         (Icon::Headphones,"AUDIO OUTPUT","SYSTEM ROUTE".into()),
         (Icon::Brightness,"BRIGHTNESS",app.status.brightness.map(|v|format!("{v}/100")).unwrap_or_else(||"UNAVAILABLE".into())),
         (Icon::Joystick,"TOUCH","CALIBRATION / LANDSCAPE".into()),
-        (Icon::Storage,"USB DEBUG","USB CONSOLE".into()),
+        (Icon::Storage,"USB MODE",if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"USB CONSOLE".into()}),
         (Icon::Wifi,"WI-FI",if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into()),
         (Icon::Clock,"DATE / TIME",app.status.clock.clone()),
         (Icon::Settings,"DEVICE INFO","SYSTEM / SENSORS".into()),
@@ -901,7 +909,7 @@ fn setting_action(index:usize,change:i32)->Action {
         0=>Action::Volume(if change<0{"down"}else{"up"}),1=>Action::ToggleHidden,
         2=>Action::Info("Audio output is selected by the system audio route."),
         3=>Action::Brightness(if change<0{-10}else{10}),4=>Action::TouchSettings,
-        5=>Action::Info("USB console status is shown in Device Info."),6=>Action::Wifi,
+        5=>Action::UsbMode,6=>Action::Wifi,
         7=>Action::DateTime,8=>Action::Device,9=>Action::Language,
         10=>Action::Info("Warm boot is unavailable on this device."),11=>Action::Theme,12=>Action::Power,13=>Action::Edl,14=>Action::ToggleNotifications,
         _=>Action::Info("Setting unavailable"),
@@ -1068,7 +1076,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         Page::Power=>{}, // The shared overlay is drawn after the underlying page.
         Page::Files(kind)=>{
             let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
-            let label=if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
+            let label=if app.file_directory.starts_with(USB_SHARE){format!("USB Share / {}",app.file_directory.strip_prefix(USB_SHARE).unwrap_or(Path::new("")).display())}
+                else if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{name:&entry.name,directory:entry.directory,origin:""}).collect();
             let areas=view::files_pressed(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
@@ -1201,6 +1210,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         screen.rounded(x+12,y+36,176,12,6,0x39334e);
         if let Some(level)=level {let fill=176*level.percent() as i32/100;
             if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
+    }
+    if app.usb.active() {
+        app.hits.clear();
+        app.usb.draw(screen,phase);
     }
     app.alerts.draw(screen);
 }
@@ -1361,6 +1374,12 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             super::localization::set(index);app.page=Page::Settings;
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Language kept in memory: {error}"));}}
         }},
+        Action::UsbMode=>{
+            if app.usb.available&&!app.usb.token.is_empty(){
+                app.release_input(width as i32,height as i32);
+                app.usb.open();
+            }else{app.notice("Connect USB to select a mode.");}
+        },
         Action::Info(text)=>app.notice(text),
         Action::Suspend=>{if app.page==Page::Power{app.notice("Suspend is unavailable: this device has no verified resume support.");}},
         Action::Back if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
@@ -1371,7 +1390,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Application(_)=>app.close_to(app.app_return,w,h),
             Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
             Page::Files(_)=>{
-                if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
+                if app.file_directory==Path::new(USB_SHARE){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
+                else if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
                 else{app.page=Page::Home;}
             },_=>app.page=Page::Home,
         },
@@ -1441,6 +1461,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let path=entry.path.clone();
             if mixos_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
+            else if path.starts_with(USB_SHARE){app.notice("USB Share is read-only on Diamond; use the PC to manage these files.");}
             else{
                 let app_id=match kind {
                     FileKind::Games=>Some("games"),FileKind::Media=>Some("media"),
@@ -1702,6 +1723,18 @@ fn run_live(options: Options) -> io::Result<()> {
         while let Ok(mut status)=status_rx.try_recv(){
             frame_clock.invalidate();status.orientation=app.status.orientation.clone();app.status=status;
         }
+        let usb_before=app.usb.active();
+        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy;
+        let usb_change=app.usb.poll(polled,can_open);
+        if usb_change.changed {
+            if app.usb.active()&&!usb_before {
+                app.release_input(screen.width as i32,screen.height as i32);
+                inputs.discard_pending_contacts();
+            }
+            if let Some(notice)=usb_change.notice{app.notice(notice);}
+            if app.page==Page::Files(FileKind::Storage){app.refresh_files();}
+            frame_clock.invalidate();
+        }
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
             if app.power_transition.is_none()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
@@ -1773,7 +1806,7 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
             if let Event::Controller(report)=event{
                 let mut keys=app.physical.report(report);
-                let game=matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
+                let game=!app.usb.active()&&matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
                 let commands=app.physical.commands(game&&accept_actions&&!alert_input_blocked&&!app.app_menu&&!app.busy&&!keys.contains(&0x13c));app.send(commands);
                 if game&&!alert_input_blocked&&!app.app_menu{keys.retain(|key|*key==0x13c);}
                 for key in keys.into_iter().rev(){events.push_front(Event::Key(key));}
@@ -1807,6 +1840,12 @@ fn run_live(options: Options) -> io::Result<()> {
                     Event::Key(key) if !matches!(key,114|115)=>{app.alerts.key(key,Instant::now());continue;},
                     _=>{},
                 }
+            }
+            if app.usb.active()&&app.page!=Page::Calibration&&!matches!(event,Event::Power(_)|Event::Key(116)){
+                if let Err(error)=app.usb.event(&event,screen.width as i32,screen.height as i32){
+                    app.notice(format!("USB mode request failed: {error}"));
+                }
+                continue;
             }
             if let Event::Touch(touch)=event {
                 let now=Instant::now();
@@ -1858,7 +1897,16 @@ fn run_live(options: Options) -> io::Result<()> {
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
-        if accept_actions&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
+        if app.usb.active() {
+            let allowed=accept_actions&&!alert_input_blocked&&!app.busy&&app.power_transition.is_none()&&app.page!=Page::Calibration&&app.page!=Page::Power;
+            let frames=inputs.take_contact_frames();
+            if allowed {
+                for contacts in frames {if app.usb.contacts(&contacts,screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
+                if app.usb.contacts(&inputs.contacts(),screen.width as i32,screen.height as i32){frame_clock.invalidate();}
+            }else{if app.usb.contacts(&[],screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
+            app.usb.publish_pad(Instant::now());
+        }
+        if !app.usb.active()&&accept_actions&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
@@ -2168,8 +2216,8 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,7);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone"]);
+                    assert_eq!(TILE_COUNT,9);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","ANDROID APPS","BOX86 APPS"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -2193,10 +2241,10 @@ mod tests {
         assert_eq!(app.page,Page::Home);assert_eq!(app.status.active_calls,1);
     }
     #[test]
-    fn seven_home_entries_activate_the_matching_application_or_page(){
+    fn nine_home_entries_activate_the_matching_application_or_page(){
         let pages=[Page::Files(FileKind::Games),Page::Files(FileKind::Media),
             Page::Files(FileKind::Storage),Page::Settings,Page::Application("xbox"),
-            Page::Application("alice"),Page::Application("phone")];
+            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86")];
         for (index,page) in pages.into_iter().enumerate(){
             let mut app=App::new(true,Rotation::R90);
             app.selected=index;app.activate(1024,600);

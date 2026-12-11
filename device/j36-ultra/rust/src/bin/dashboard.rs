@@ -2088,7 +2088,7 @@ fn debug_app_id(identity: &AppIdentity) -> Option<&str> {
 }
 const BACKGROUND_LIMIT: usize = 3;
 fn usb_label(mode:&str)->&'static str {
-    match mode {"charge"=>"CHARGE ONLY","pc"=>"PC MODE","gip"=>"GAMEPAD (GIP)","hid"=>"GAMEPAD (HID)",_=>"STANDARD MODE"}
+    shared_dashboard::usb_label(mode)
 }
 #[derive(Clone, Copy, PartialEq)]
 enum ResetScope { Settings, Device }
@@ -2212,19 +2212,9 @@ struct UsbPrompt {
 impl UsbPrompt {
     fn draw(&self, screen:&mut Screen) {
         screen.pixels.copy_from_slice(&self.snapshot);
-        let w=(screen.width as i32-24).min(380);
-        let x=(screen.width as i32-w)/2;
-        let y=(screen.height as i32-212)/2;
-        screen.rounded_gradient(x,y,w,212,16,0x33383c,0x171a1c);
-        screen.text(x+18,y+16,"USB CONNECTED",2,0xffffff);
-        for (i,mode) in ["charge","pc",self.protocol].into_iter().enumerate() {
-            let top=y+46+i as i32*42;
-            if i==self.selected { screen.rounded(x+12,top,w-24,38,8,0x465750); }
-            screen.text(x+24,top+9,usb_label(mode),2,0xf2f5f3);
-        }
         let hint=if self.selected==2 && !Path::new("/usb/system/bin/gamepad-usb").is_file() {"GAMEPAD REQUIRES APP CARD"}
             else if self.selected==2 {"A SELECT   X PROTOCOL   B CLOSE"} else {"A SELECT   B CLOSE"};
-        screen.text(x+20,y+183,hint,1,0xd9e0df);
+        shared_dashboard::usb_mode_prompt(screen,self.selected,self.protocol,hint);
     }
     fn restore(self,screen:&mut Screen,child:&Option<Child>,control:&mut Option<AppControl>,resume:bool) {
         screen.pixels.copy_from_slice(&self.snapshot);
@@ -2241,6 +2231,8 @@ struct BackgroundApp {
 fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
+            Some("android") => "Android Apps".to_owned(),
+            Some("box86") => "Box86 Apps".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => "Firefox".to_owned(),
@@ -4103,6 +4095,14 @@ fn main() -> io::Result<()> {
                         2 => browsing = Some(FileBrowser::new(false)),
                         5 => alerts.open_inbox(),
                         6 => alerts.open_phone_placeholder(),
+                        7 | 8 => {
+                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                                notice = "INTERNAL APPS OFFLINE".into();
+                            } else {
+                                screen.retire_gpu();
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==7 {"android"} else {"box86"})]));
+                            }
+                        },
                         _ => { settings_open = true; setting_row = 0; },
                     },
                     0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),
