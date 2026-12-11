@@ -20,6 +20,7 @@ from hardware import validate_hardware_dtb
 from boot_keys import validate_boot_recovery_dtb
 from gpu import validate_gpu_dtb, validate_gpu_config
 from touch import validate_touch_dtb
+from camera_wiring import validate_unbound_camera_dtb
 from display_handoff import validate_display_handoff_dtb
 from radio_memory import validate_radio_memory_dtb
 from splash_asset import header as splash_header
@@ -114,6 +115,7 @@ DRIVERS = [
     ("Qualcomm eMMC/SD", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),
     ("MSM USB controller", "CONFIG_USB_CHIPIDEA_MSM", "drivers/usb/chipidea/ci_hdrc_msm.o"),
     ("USB PHY", "CONFIG_PHY_QCOM_USB_HS", "drivers/phy/qualcomm/phy-qcom-usb-hs.o"),
+    ("MSM8916 camera control interface (DT remains disabled)", "CONFIG_I2C_QCOM_CCI", "drivers/i2c/busses/i2c-qcom-cci.o"),
     ("USB host core (DT remains peripheral)", "CONFIG_USB_CHIPIDEA_HOST", "drivers/usb/chipidea/host.o"),
     ("USB Video Class capture", "CONFIG_USB_VIDEO_CLASS", "drivers/media/usb/uvc/uvc_driver.o"),
     ("V4L2 video-device registration", "CONFIG_VIDEO_DEV", "drivers/media/v4l2-core/v4l2-dev.o"),
@@ -153,12 +155,15 @@ FBDEV_LINK_PROOFS = {
 }
 
 CAMERA_LINK_PROOFS = {
+    "drivers/i2c/busses/i2c-qcom-cci.o": "cci_probe",
     "drivers/usb/chipidea/host.o": "ci_hdrc_host_init",
     "drivers/media/usb/uvc/uvc_driver.o": "uvc_probe",
     "drivers/media/v4l2-core/v4l2-dev.o": "__video_register_device",
 }
 
 FEATURES = {
+    "camera_control_groundwork": {"symbols": ["CONFIG_I2C_QCOM_CCI"],
+                                  "note": "MSM8916 CCI compiled; production CCI and CAMSS remain disabled with no sensor endpoints. Upstream CAMSS DMA support is unavailable on this ARM32 profile."},
     "usb_camera": {"symbols": ["CONFIG_USB_CHIPIDEA_HOST", "CONFIG_VIDEO_DEV", "CONFIG_USB_VIDEO_CLASS"],
                    "note": "ARM V4L2/UVC and host support built in. The production DT remains fixed peripheral; physical USB capture needs verified board-level OTG ID/VBUS/role wiring. No onboard sensor is enabled or tested."},
     "persistent_console": {"symbols": ["CONFIG_PSTORE", "CONFIG_PSTORE_CONSOLE", "CONFIG_PSTORE_ZONE", "CONFIG_DIAMOND_BOOTLOG"],
@@ -777,6 +782,7 @@ def compile_kernel(args):
     console_policy = validate_console_dtb(dtb)
     panel_power = validate_panel_power_dtb(dtb)
     hardware_wiring = validate_hardware_dtb(dtb, parse_fdt)
+    hardware_wiring["camera_control"] = validate_unbound_camera_dtb(dtb, parse_fdt)
     hardware_wiring["gpu"] = validate_gpu_dtb(dtb, parse_fdt)
     hardware_wiring["touch"] = validate_touch_dtb(dtb, parse_fdt)
     hardware_wiring["display_handoff"] = validate_display_handoff_dtb(dtb, parse_fdt)

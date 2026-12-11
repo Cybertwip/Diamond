@@ -257,6 +257,16 @@
 	cd-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
 };
 
+/* Stock BOOT proves the CCI/CSI host blocks, not a populated module.
+ * Do not probe, switch clocks/rails or attach a guessed CSI endpoint. */
+&cci {
+	status = "disabled";
+};
+
+&camss {
+	status = "disabled";
+};
+
 &usb {
 	status = "okay";
 	dr_mode = "peripheral";
