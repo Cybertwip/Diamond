@@ -6,8 +6,11 @@ on:
     - cron: '37 08 * * *'
   workflow_dispatch:
   push:
-    branches: [master, ci/nightly-firmware]
-    paths: [.github/workflows/nightly-firmware.yml, .github/scripts/prepare-firmware-runner.sh]
+    branches: [master, ci/nightly-firmware, 'ci/nightly-firmware-*']
+    paths:
+      - .github/workflows/nightly-firmware.yml
+      - .github/scripts/prepare-firmware-runner.sh
+      - device/common/build-android-runtime.py
 
 permissions:
   contents: read

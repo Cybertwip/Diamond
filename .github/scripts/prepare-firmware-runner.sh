@@ -9,8 +9,14 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 
 # The existing ART build uses a real ARMhf chroot and its own private mount
 # namespace. Hosted Ubuntu runners supply passwordless sudo for these steps.
-sudo apt-get update -qq
-sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+# Host dependencies come from Ubuntu Noble, not optional runner feeds such as
+# packages.microsoft.com. Restrict these invocations without editing APT's
+# system sources or bypassing signature checks. Debian sysroots are separate.
+ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+[[ -s "$ubuntu_sources" ]] || { echo "Missing Ubuntu archive configuration: $ubuntu_sources" >&2; exit 1; }
+apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+sudo apt-get "${apt_sources[@]}" update -qq --no-list-cleanup
+sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_sources[@]}" install -y --no-install-recommends \
   arch-test autoconf automake bc binfmt-support bison build-essential bzip2 ca-certificates \
   ccache clang cmake cpio cryptsetup-bin curl debian-archive-keyring \
   device-tree-compiler dosfstools dpkg-dev e2fsprogs fakeroot flex g++-arm-linux-gnueabihf \
