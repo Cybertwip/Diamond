@@ -1149,6 +1149,7 @@ struct PoweredCable {
     port_power_seen: bool,
     link_seen: bool,
     stale_link: bool,
+    peer_missing_since: Option<std::time::Instant>,
     supply_went_low: bool,
     host_frames: Option<u32>,
     last_traffic: Option<std::time::Instant>,
@@ -1164,6 +1165,7 @@ impl PoweredCable {
     fn changing_descriptors(&mut self) {
         if self.attached {
             self.link_seen = false;
+            self.peer_missing_since = None;
             self.supply_went_low = false;
             self.candidate = None;
             self.rebind = Some(GadgetRebind {
@@ -1174,7 +1176,7 @@ impl PoweredCable {
     }
     fn new() -> Self {
         Self { disconnects:None, charge_fallback:false, port_power_seen:false, link_seen:false,
-            stale_link:false, supply_went_low:false, host_frames:None, last_traffic:None, attached:Path::new(layout::USB_ATTACHMENT).is_file(),
+            stale_link:false, peer_missing_since:None, supply_went_low:false, host_frames:None, last_traffic:None, attached:Path::new(layout::USB_ATTACHMENT).is_file(),
             candidate:None, next:std::time::Instant::now(), rebind:None }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
@@ -1202,7 +1204,7 @@ impl PoweredCable {
             self.charge_fallback |= charger == Some(true);
             self.port_power_seen |= port == Some(true);
         }
-        let unplugged = self.attached && self.disconnects.zip(disconnects)
+        let disconnect_irq = self.attached && self.disconnects.zip(disconnects)
             .is_some_and(|(old, new)| new != old && new.wrapping_sub(old) < (1 << 31));
         if disconnects.is_some() { self.disconnects = disconnects; }
         let correlated = if self.attached && self.charge_fallback { charger } else { None };
@@ -1211,26 +1213,37 @@ impl PoweredCable {
         let traffic = self.last_traffic.is_some_and(|at| now.duration_since(at) < Duration::from_millis(350));
         let lost_supply = receiving && self.attached && !traffic && port != Some(true) &&
             (correlated == Some(false) || (self.port_power_seen && port == Some(false)));
-        if let Some(rebind) = &mut self.rebind {
-            if rebind.waiting(now, connected) && !unplugged && !lost_supply &&
-                host_id != Some(true) && sourcing != Some(true) {
-                return None;
-            }
-            self.rebind = None;
+        let same_role = host_id != Some(true) && sourcing != Some(true);
+        let reconfiguring = self.rebind.as_mut().is_some_and(|rebind| rebind.waiting(now, connected));
+        if reconfiguring && !lost_supply && same_role {
+            self.candidate = None;
+            return None;
         }
+        self.rebind = None;
         self.link_seen |= receiving && connected;
-        // Only a still-bound function can report an actual "not attached".
-        // Charge Only deliberately has no data function; suspend keeps its speed.
-        let lost_peer = self.link_seen && link == Some(false) && port != Some(true) && !traffic;
+        // An IRQ or "not attached" is a data-link observation, not proof of
+        // unplugging. In particular Windows may reset a powered port while it
+        // installs drivers or resumes from selective suspend. Never relinquish
+        // the mode or public LUN while the actual OTG port still has VBUS.
+        // Boards with a stuck-low VBUS monitor can use sustained peer loss,
+        // even if an unrelated DC supply keeps the PMIC charger input high.
+        if self.attached && receiving && port != Some(true) && !traffic && !connected
+            && (disconnect_irq || (self.link_seen && link == Some(false))) {
+            self.peer_missing_since.get_or_insert(now);
+        } else {
+            self.peer_missing_since = None;
+        }
+        let lost_peer = self.peer_missing_since.is_some_and(|since|
+            now.duration_since(since) >= Duration::from_secs(2));
         let sample = if lost_supply || lost_peer { Some(false) } else {
             upstream_power(host_id, sourcing, port, connected, correlated)
         };
-        // Charge Only has no disconnect IRQ. Retain a witnessed supply break
-        // even when power is back before the usual disconnect debounce expires.
-        let power_returned = self.supply_went_low && receiving &&
-            (port == Some(true) || (self.charge_fallback && charger == Some(true)));
-        self.supply_went_low = lost_supply && port == Some(false) && charger == Some(false);
-        let edge = if unplugged || power_returned {
+        // Preserve quick physical replug detection with a real port-power
+        // witness; a brief drop during the deliberate gadget swap is not one.
+        let power_returned = self.supply_went_low && receiving && port == Some(true);
+        self.supply_went_low = !reconfiguring && self.port_power_seen && lost_supply
+            && port == Some(false) && charger == Some(false);
+        let edge = if power_returned {
             self.attached = false;
             self.candidate = None;
             false
@@ -1238,9 +1251,11 @@ impl PoweredCable {
             self.observe(now, sample)?
         };
         if !edge {
+            self.peer_missing_since = None;
             self.stale_link = link == Some(true);
             self.last_traffic = None;
             self.link_seen = false;
+            self.peer_missing_since = None;
             self.supply_went_low = false;
             self.charge_fallback = false;
             self.port_power_seen = false;
@@ -1267,6 +1282,7 @@ impl PoweredCable {
         } else {
             let _=fs::remove_file(layout::USB_ATTACHMENT);
             let _=fs::remove_file(layout::USB_SEEN);
+            eprintln!("MixOS: upstream USB attachment ended; returning to Standard");
             Some(StorageSession::Standard)
         }
     }
@@ -1340,6 +1356,73 @@ mod cable_reconnect_tests {
     }
 
     #[test]
+    fn powered_windows_reset_does_not_retire_attachment_during_or_after_rebind() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut input = CableInput { port:Some(true), ..pc() };
+        let mut cable = attached(start, input);
+        cable.changing_descriptors();
+        input.link = Some(false);
+        input.disconnects = Some(1);
+        for ms in [500, 800, 1600, 3000, 3300, 4500] {
+            assert_eq!(cable.transition(at(ms), input), None);
+        }
+        input.link = Some(true);
+        input.frames = Some(11);
+        assert_eq!(cable.transition(at(4600), input), None);
+        input.link = Some(false);
+        input.disconnects = Some(2);
+        for ms in [5000, 5500, 7500] {
+            assert_eq!(cable.transition(at(ms), input), None);
+        }
+        input.link = Some(true);
+        assert_eq!(cable.transition(at(7600), input), None);
+
+        // A real unplug still returns to Standard, and replug prompts again.
+        input.link = Some(false);
+        input.port = Some(false);
+        input.charger = Some(false);
+        input.disconnects = Some(3);
+        assert_eq!(cable.transition(at(8000), input), None);
+        assert_eq!(cable.transition(at(8300), input), Some(false));
+        input.port = Some(true);
+        assert_eq!(cable.transition(at(8700), input), None);
+        assert_eq!(cable.transition(at(9000), input), Some(true));
+    }
+
+    #[test]
+    fn a_short_host_reset_with_only_correlated_charger_power_keeps_the_selection() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut input = pc();
+        let mut cable = attached(start, input);
+        input.link = Some(false);
+        input.disconnects = Some(1);
+        for ms in [500, 800, 2000] {
+            assert_eq!(cable.transition(at(ms), input), None);
+        }
+        input.link = Some(true);
+        input.frames = Some(11);
+        assert_eq!(cable.transition(at(2100), input), None);
+        assert!(cable.attached);
+    }
+
+    #[test]
+    fn charge_only_does_not_need_a_data_link_to_stay_selected() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut input = CableInput { port:Some(true), ..pc() };
+        let mut cable = attached(start, input);
+        cable.changing_descriptors();
+        input.link = None;
+        input.disconnects = Some(1);
+        for ms in [500, 900, 1500, 4000, 8000] {
+            assert_eq!(cable.transition(at(ms), input), None);
+        }
+        assert!(cable.attached);
+    }
+
+    #[test]
     fn stale_configured_mac_disconnects_and_requires_fresh_host_evidence() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -1394,14 +1477,16 @@ mod cable_reconnect_tests {
         assert_eq!(cable.transition(at(4800), input), None); // suspended, still bound
         input.link = Some(false);
         assert_eq!(cable.transition(at(5000), input), None);
-        assert_eq!(cable.transition(at(5300), input), Some(false));
+        assert_eq!(cable.transition(at(5300), input), None);
+        assert_eq!(cable.transition(at(7000), input), None);
+        assert_eq!(cable.transition(at(7300), input), Some(false));
         input.host_id = Some(true);
         input.sourcing = Some(true);
         input.port = Some(true);
-        for ms in [6000, 6500] { assert_eq!(cable.transition(at(ms), input), None); }
+        for ms in [7600, 8000] { assert_eq!(cable.transition(at(ms), input), None); }
         input = pc();
-        assert_eq!(cable.transition(at(7200), input), None);
-        assert_eq!(cable.transition(at(7500), input), Some(true));
+        assert_eq!(cable.transition(at(8200), input), None);
+        assert_eq!(cable.transition(at(8500), input), Some(true));
     }
 }
 
@@ -1600,7 +1685,14 @@ fn monitor_gadget_connection() {
                 } else if state.trim() == "configured" || (has_link && reported == "USB CONNECTED") {
                     status = "USB CONNECTED";
                 } else if link_seen && (udc.is_none() || state.trim() == "not attached") {
-                    status = "USB DISCONNECTED";
+                    // A reset can make the UDC temporarily disappear without
+                    // ending the powered session. Only announce removal once
+                    // the attachment owner has retired its token.
+                    if !Path::new(layout::USB_ATTACHMENT).is_file() {
+                        status = "USB DISCONNECTED";
+                    } else if reported == "USB CONNECTED" {
+                        status = "USB CONNECTED";
+                    }
                 }
                 let log_status = format!("VIRTUA exported: {exported}\nOTG VBUS: {}\nUSB state: {}\nUSB speed: {}\n{}\n", vbus.trim(), state.trim(), speed.trim(), error.trim());
                 if log_status != last_status {
@@ -1782,9 +1874,13 @@ impl StorageSession {
         } else if Path::new(layout::DEBUG_SELECTED).exists() {
             fs::remove_file(layout::DEBUG_SELECTED)?;
         }
-        fs::write("/storage-mode", match self {
+        fs::write("/storage-mode", self.mode_name())
+    }
+
+    fn mode_name(self) -> &'static str {
+        match self {
             Self::Standard => "standard", Self::Charge => "charge", Self::Hid => "hid", Self::Gip => "gip", Self::Pc | Self::Debug => "pc"
-        })
+        }
     }
 
     fn request(self, debug: &mut bool) -> Option<Self> {
@@ -3377,7 +3473,10 @@ fn main() {
             let notice = if recovery { "BOOT RECOVERY" } else if dashboard_retries > 0 { "DASHBOARD RESTARTED" } else { "" };
             let launched_dashboard = Command::new(layout::dashboard()).current_dir("/usb")
                 .env("MIXOS_MEDIA", media)
-                .env("MIXOS_PC_MODE", if peripheral { "1" } else { "0" })
+                .env("MIXOS_USB_MODE", session.mode_name())
+                // Older dashboards on an independently updated app card
+                // accept this legacy hint; it only means a real PC session.
+                .env("MIXOS_PC_MODE", if session.is_pc() { "1" } else { "0" })
                 .env("MIXOS_NOTICE", notice)
                 .env("MIXOS_WIFI_ENABLED", if wifi_enabled { "1" } else { "0" })
                 .env("MIXOS_GPU", if gpu_requested && dashboard_retries == 0 { "1" } else { "0" })
@@ -3441,6 +3540,7 @@ fn main() {
                             session = target;
                             cable.changing_descriptors();
                             peripheral = session != StorageSession::Standard;
+                            eprintln!("MixOS: applying USB mode {}", session.mode_name());
                             let _ = session.publish();
                             let _ = fs::remove_file("/storage-cancel");
                             let _ = fs::remove_file("/storage-error");

@@ -123,6 +123,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["etc"] = b"", stat.S_IFDIR | 0o755
         entries["etc/mixos-usb-stack"] = b"configfs\n", stat.S_IFREG | 0o644
         entries["sbin/mixos-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/mixos-usb-debug-mode"] = (HERE / "runtime/usb-debug-mode.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-usb-mode"] = (HERE / "runtime/usb-mode.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-startup-log"] = (HERE / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-persistent-diagnostics"] = (HERE / "runtime/persistent-diagnostics.sh").read_bytes(), stat.S_IFREG | 0o755
@@ -194,6 +195,14 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         for name in ("mixos-firmware", "mixos-storage", "mixos-services", "mixos-volume", "mixos-gpu-firmware"):
             entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
         entries["etc/mixos-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
+        # Add only a tiny BusyBox-shell companion. The ARMhf 7-Zip executable
+        # lives on the verified apps volume and is not a BusyBox applet.
+        tool = (b'#!/bin/sh\n'
+                b'archive_tool=/opt/mixos/runtime/usr/bin/7zz\n'
+                b'[ -x "$archive_tool" ] || { echo "7-Zip apps volume is unavailable." >&2; exit 127; }\n'
+                b'exec "$archive_tool" "$@"\n')
+        entries["bin/7zz"] = tool, stat.S_IFREG | 0o755
+        entries["bin/7z"] = b"7zz", stat.S_IFLNK | 0o777
         # Ordinary shell power commands use the same typed kernel action as
         # the menu. BusyBox poweroff otherwise signals our non-BusyBox PID 1.
         for verb in ("poweroff", "reboot"):
@@ -249,7 +258,7 @@ def main() -> int:
                            args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
                            args.application_supervisor, args.firmware_profile, args.storage_profile, args.device,
                            HERE / "runtime/init", HERE / "runtime/usb-console.sh",
-                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh", HERE / "runtime/usb-mode.sh",
+                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh", HERE / "runtime/usb-mode.sh", HERE / "runtime/usb-debug-mode.sh",
                            HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh", HERE / "runtime/persistent-diagnostics.sh",
                            HERE / "runtime/mdev.conf") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())

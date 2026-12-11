@@ -23,19 +23,20 @@ pub const HOME_COUNT: usize = home_scene::COUNT;
 /// adapters supply values and perform side effects without their own numbering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, Wifi, DateTime,
+    Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications,
 }
 
-const SETTINGS: [Setting; 15] = {
+const SETTINGS: [Setting; 16] = {
     use Setting::*;
-    [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, Wifi, DateTime,
+    [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
      DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications]
 };
 pub const SETTINGS_COUNT: usize = SETTINGS.len();
 
 impl Setting {
     pub fn at(index: usize) -> Option<Self> { SETTINGS.get(index).copied() }
+    #[cfg(any(test, feature = "alcatel-9006w"))]
     pub fn index(self) -> usize {
         SETTINGS.iter().position(|&entry| entry == self).expect("setting in catalog")
     }
@@ -47,6 +48,7 @@ impl Setting {
             Self::Brightness => (Icon::Brightness, "BRIGHTNESS"),
             Self::Input => (Icon::Joystick, "INPUT"),
             Self::Usb => (Icon::Storage, "USB"),
+            Self::GamepadProtocol => (Icon::Joystick, "GAMEPAD PROTOCOL"),
             Self::Wifi => (Icon::Wifi, "WI-FI"),
             Self::DateTime => (Icon::Clock, "DATE / TIME"),
             Self::DeviceInfo => (Icon::Settings, "DEVICE INFO"),
@@ -75,6 +77,8 @@ pub fn settings_percent(value: Option<u32>) -> String {
 pub fn settings_hints(index: usize) -> &'static [(&'static str, &'static str)] {
     if Setting::at(index).is_some_and(Setting::adjustable) {
         &[("PAD","SELECT"),("A","+"),("X","-"),("B","BACK")]
+    } else if Setting::at(index)==Some(Setting::GamepadProtocol) {
+        &[("PAD","SELECT"),("A","CHANGE"),("B","BACK")]
     } else {
         &[("PAD","SELECT"),("A","OPEN"),("B","BACK")]
     }
@@ -491,7 +495,11 @@ pub fn device_info(screen:&mut Screen, rows:&[(String,String)], scroll:usize) {
 
 #[derive(Clone,Copy)]
 pub enum FileKind {Storage,Media,Games}
-pub struct FileEntry<'a> {pub name:&'a str,pub directory:bool,pub origin:&'a str}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveRow { Extract, ReadOnly }
+pub struct FileEntry<'a> {
+    pub name:&'a str,pub directory:bool,pub origin:&'a str,pub archive:Option<ArchiveRow>,
+}
 pub struct Files<'a> {
     pub kind:FileKind,pub location:&'a str,pub volume_root:bool,pub pc_mode:bool,
     pub entries:&'a [FileEntry<'a>],pub start:usize,pub selected:usize,
@@ -502,6 +510,13 @@ pub fn file_visible(height:i32,volume_root:bool,usb_status:bool)->usize {
     (((if usb_status {height-91} else {height-57})-106)/if volume_root {62} else {44}).max(1) as usize
 }
 
+fn file_archive_label(state:ArchiveRow)->&'static str {
+    localization::translate(match state{ArchiveRow::Extract=>"EXTRACT",ArchiveRow::ReadOnly=>"ARCHIVE"})
+}
+pub fn file_archive_badge(width:i32,y:i32,state:ArchiveRow)->Rect {
+    let span=text_width(file_archive_label(state),1)+16;
+    Rect{x:width-38-span,y:y+9,w:span,h:20}
+}
 pub fn files(screen:&mut Screen,state:Files<'_>)->Vec<(usize,Rect)> {
     files_pressed(screen,state,None)
 }
@@ -522,7 +537,8 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
         for(i,entry)in state.entries.iter().enumerate().skip(state.start).take(count) {
             let y=106+(i-state.start) as i32*row;
             let active=i==state.selected;
-            let accent=if state.volume_root {0x6fd6bd} else if entry.directory {0xffce7d} else {0x9ec9ff};
+            let accent=if state.volume_root {0x6fd6bd} else if entry.directory {0xffce7d}
+                else if entry.archive.is_some(){0xb6a5f5}else{0x9ec9ff};
             let accent=if screen.light {blend(accent,0x153959,0.55)} else {accent};
             let visual=Rect{x:24,y,w:w-48,h:row-5}.pressed(pressed==Some(i),10,2);
             screen.rounded(visual.x,visual.y,visual.w,visual.h,10,if active {0x8397ad} else {0x263846});
@@ -532,13 +548,28 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
             else if entry.directory {
                 screen.rounded_colors(39,y+8,13,8,3,accent,accent);
                 screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
+            } else if entry.archive.is_some() {
+                // A zip fastener distinguishes archives without adding
+                // another selectable element or changing the list geometry.
+                screen.rounded_colors(41,y+6,21,26,4,accent,blend(accent,0x464773,0.26));
+                for (i,dx) in [0,3,0,3,0].into_iter().enumerate() {
+                    screen.rect(48+dx,y+8+i as i32*3,3,2,0x454663);
+                }
+                screen.rounded(49,y+24,5,5,2,0x454663);
             } else if matches!(state.kind,FileKind::Media|FileKind::Games) {icon(screen,39,y+5,27,kind,accent);}
             else {
                 screen.rounded_colors(42,y+6,19,26,3,accent,blend(accent,0x546e93,0.2));
                 screen.rect(46,y+14,11,2,0x385578);screen.rect(46,y+20,8,2,0x385578);
             }
             let tx=if state.volume_root {86} else {80};
-            screen.text_case(tx,y+12,fit_text(entry.name,2,w-tx-58),2,0xf2f6fc);
+            let extra=if let Some(archive)=entry.archive {
+                let badge=file_archive_label(archive);
+                let r=file_archive_badge(w,y,archive);
+                screen.rounded(r.x,r.y,r.w,r.h,6,if archive==ArchiveRow::Extract{0x4c426e}else{0x374454});
+                screen.text_case(r.x+8,r.y+6,badge,1,if archive==ArchiveRow::Extract{0xf2e9ff}else{0xcedae7});
+                r.w+6
+            }else{0};
+            screen.text_case(tx,y+12,fit_text(entry.name,2,w-tx-58-extra),2,0xf2f6fc);
             if entry.directory {let(mx,my)=(w-46,y+(row-5)/2);screen.triangle((mx as f32,(my-4) as f32),((mx+5) as f32,my as f32),(mx as f32,(my+4) as f32),accent);}
             areas.push((i,Rect{x:24,y,w:w-48,h:row-5}));
         }
@@ -625,23 +656,73 @@ mod touch_press_geometry_tests {
     }
 }
 
+/// Saved separately from the USB role. Existing installations keep GIP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GamepadProtocol { #[default] Gip, Hid }
+impl GamepadProtocol {
+    pub fn parse(value: &str) -> Self { if value == "hid" { Self::Hid } else { Self::Gip } }
+    pub fn wire(self) -> &'static str { match self { Self::Gip=>"gip",Self::Hid=>"hid" } }
+    pub fn label(self) -> &'static str { match self { Self::Gip=>"GIP",Self::Hid=>"HID (MACOS)" } }
+    pub fn next(self) -> Self { match self { Self::Gip=>Self::Hid,Self::Hid=>Self::Gip } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbMode { Standard, Pc, Charge, Gamepad }
+// Standard is the board's automatic resting mode, not an attachment choice.
+pub const USB_MODES: [UsbMode;3] = [UsbMode::Pc,UsbMode::Charge,UsbMode::Gamepad];
+impl UsbMode {
+    pub fn label(self)->&'static str { match self {
+        Self::Standard=>"STANDARD MODE",Self::Pc=>"PC MODE",Self::Charge=>"CHARGE ONLY",Self::Gamepad=>"GAMEPAD",
+    }}
+    pub fn request(self,protocol:GamepadProtocol)->&'static str { match self {
+        Self::Standard=>"standard",Self::Pc=>"pc",Self::Charge=>"charge",Self::Gamepad=>protocol.wire(),
+    }}
+}
 pub fn usb_label(mode:&str)->&'static str {
-    match mode {"charge"=>"CHARGE ONLY","pc"=>"PC MODE","gip"=>"GAMEPAD (GIP)","hid"=>"GAMEPAD (HID)",_=>"STANDARD MODE"}
+    if mode=="debug" { return "USB DEBUG"; }
+    match mode {"charge"=>UsbMode::Charge,"pc"=>UsbMode::Pc,"gip"|"hid"=>UsbMode::Gamepad,_=>UsbMode::Standard}.label()
 }
 pub fn usb_prompt_layout(width:i32,height:i32)->Rect {
-    let w=(width-24).min(380);
-    Rect{x:(width-w)/2,y:(height-212)/2,w,h:212}
+    usb_prompt_layout_rows(width,height,USB_MODES.len())
 }
-pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,protocol:&str,hint:&str) {
-    let Rect{x,y,w,..}=usb_prompt_layout(screen.width as i32,screen.height as i32);
-    screen.rounded_gradient(x,y,w,212,16,0x33383c,0x171a1c);
-    screen.text(x+18,y+16,"USB CONNECTED",2,0xffffff);
-    for (i,mode) in ["charge","pc",protocol].into_iter().enumerate() {
-        let top=y+46+i as i32*42;
-        if i==selected {screen.rounded(x+12,top,w-24,38,8,0x465750);}
-        screen.text(x+24,top+9,usb_label(mode),2,0xf2f5f3);
+pub fn usb_prompt_layout_rows(width:i32,height:i32,rows:usize)->Rect {
+    let w=(width-24).min(380);
+    let h=212+42*(rows.saturating_sub(USB_MODES.len())) as i32;
+    Rect{x:(width-w)/2,y:(height-h)/2,w,h}
+}
+pub fn usb_prompt_row(panel: Rect, i: usize)->Rect {
+    Rect{x:panel.x+12,y:panel.y+46+i as i32*42,w:panel.w-24,h:38}
+}
+pub fn usb_prompt_footer(panel: Rect)->Rect {
+    Rect{x:panel.x+12,y:panel.y+panel.h-38,w:panel.w-24,h:34}
+}
+pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,hint:&str) {
+    usb_mode_prompt_rows(screen,selected,hint,"USB CONNECTED",false);
+}
+pub fn usb_mode_prompt_rows(screen:&mut Screen,selected:usize,hint:&str,title:&str,debug:bool) {
+    let (width,height)=(screen.width as i32,screen.height as i32);
+    let panel=if debug { usb_prompt_layout_rows(width,height,USB_MODES.len()+1) }
+        else { usb_prompt_layout(width,height) };
+    screen.rounded_gradient(panel.x,panel.y,panel.w,panel.h,16,0x33383c,0x171a1c);
+    screen.text(panel.x+18,panel.y+16,title,2,0xffffff);
+    for (i,label) in USB_MODES.iter().map(|mode|mode.label()).chain(debug.then_some("USB DEBUG")).enumerate() {
+        let row=usb_prompt_row(panel,i);
+        if i==selected {screen.rounded(row.x,row.y,row.w,row.h,8,0x465750);}
+        screen.text(row.x+12,row.y+9,label,2,0xf2f5f3);
     }
-    screen.text(x+20,y+183,hint,1,0xd9e0df);
+    let footer=usb_prompt_footer(panel);
+    screen.text(footer.x+8,footer.y+9,hint,1,0xd9e0df);
+}
+
+#[test]
+fn usb_popup_labels_never_disclose_protocol_and_only_gamepad_uses_it() {
+    use GamepadProtocol::*;
+    assert_eq!(USB_MODES.map(UsbMode::label),["PC MODE","CHARGE ONLY","GAMEPAD"]);
+    assert_eq!(USB_MODES.map(|mode|mode.request(Gip)),["pc","charge","gip"]);
+    assert_eq!(USB_MODES.map(|mode|mode.request(Hid)),["pc","charge","hid"]);
+    assert_eq!(usb_label("gip"),usb_label("hid"));
+    assert_eq!(usb_label("standard"),"STANDARD MODE");
+    assert_eq!(GamepadProtocol::parse("unknown"),Gip);
+    assert_eq!(Gip.next().next(),Gip);
 }
 
 #[cfg(test)]
@@ -650,14 +731,14 @@ mod settings_contract_tests {
     use SettingDirection::*;
 
     #[test]
-    fn controller_moves_in_grid_and_can_enter_the_full_width_last_card() {
+    fn controller_moves_in_grid_without_skipping_either_final_card() {
         assert_eq!(settings_move(0, Left), 0);
         assert_eq!(settings_move(1, Right), 1);
         assert_eq!(settings_move(1, Up), 1);
         assert_eq!(settings_move(12, Down), 14);
-        assert_eq!(settings_move(13, Down), 14);
+        assert_eq!(settings_move(13, Down), 15);
         assert_eq!(settings_move(14, Down), 14);
-        assert_eq!(settings_move(14, Right), 14);
+        assert_eq!(settings_move(14, Right), 15);
         assert_eq!(settings_move(14, Up), 12);
     }
 
@@ -682,11 +763,14 @@ mod settings_contract_tests {
             let left = settings_card(width, 82, 44, 0, SETTINGS_COUNT);
             let right = settings_card(width, 82, 44, 1, SETTINGS_COUNT);
             let final_card = settings_card(width, 90, 44, SETTINGS_COUNT - 1, SETTINGS_COUNT);
+            let odd_final = settings_card(width, 90, 44, SETTINGS_COUNT - 2, SETTINGS_COUNT - 1);
             assert_eq!(left.x, 24);
             assert_eq!(right.x - left.x - left.w, 8);
             assert_eq!(right.x + right.w + 24, width);
-            assert_eq!(final_card.x, left.x);
-            assert_eq!(final_card.x + final_card.w, right.x + right.w);
+            assert_eq!(final_card.x, right.x);
+            assert_eq!(final_card.w, right.w);
+            assert_eq!(odd_final.x, left.x);
+            assert_eq!(odd_final.x + odd_final.w, right.x + right.w);
         }
     }
 }

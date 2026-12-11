@@ -2,18 +2,21 @@
 // The modal shares the original J36 renderer. Only the input adapter differs.
 use super::{bounded_text,view,Screen,Gamepad,Rect,Touch,Event,text_width};
 use super::input::ContactPoint;
+use view::{GamepadProtocol,USB_MODES};
 use std::{fs,io,time::{Duration,Instant}};
 const REQUEST:&str="/run/mixos-usb-mode-request";
 const PAD:&str="/run/mixos-usb-touch-pad";
 const STATE:&str="/run/mixos-usb-mode-state";
 const ATTACH:&str="/run/mixos-usb-attachment";
+const DEBUG_AVAILABLE:&str="/run/mixos-usb-debug-available";
 const ERROR:&str="/run/mixos-usb-mode-error";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit{Mode(usize),Protocol,Close,Standard}
+enum Hit{Mode(usize),Close,Standard}
 pub struct Change{pub changed:bool,pub notice:Option<String>}
 pub struct UsbUi {
-    pub available:bool,pub mode:String,pub token:String,
-    selected:Option<usize>,protocol:&'static str,pressed:Option<Hit>,
+    pub available:bool,debug_available:bool,pub mode:String,pub token:String,
+    pub protocol:GamepadProtocol,
+    selected:Option<usize>,pressed:Option<Hit>,settings:bool,
     pad:Gamepad,last_poll:Option<Instant>,last_report:Option<Instant>,
     last_error:String,pending_prompt:bool,await_release:bool,
 }
@@ -28,11 +31,13 @@ fn contains(rect:view::Rect,x:i32,y:i32)->bool {
 }
 fn standard_button(w:i32)->Rect{Rect{x:w-168,y:42,w:148,h:40}}
 impl UsbUi {
-    pub fn new()->Self{Self{available:false,mode:"standard".into(),token:String::new(),selected:None,
-        protocol:"gip",pressed:None,pad:Gamepad::new(),last_poll:None,last_report:None,
+    pub fn new()->Self{Self{available:false,debug_available:false,mode:"standard".into(),token:String::new(),selected:None,
+        protocol:GamepadProtocol::default(),pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
         last_error:String::new(),pending_prompt:false,await_release:true}}
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
-    pub fn open(&mut self){self.selected=Some(1);self.pressed=None;self.await_release=true;}
+    fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.debug_available&&self.settings)}
+    pub fn open(&mut self){self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
+    pub fn open_settings(&mut self){self.open();self.settings=true;}
     pub fn poll(&mut self,now:Instant,can_open:bool)->Change {
         let mut change=Change{changed:false,notice:None};
         if self.last_poll.is_some_and(|last|now.duration_since(last)<Duration::from_millis(200)){return change;}
@@ -40,8 +45,15 @@ impl UsbUi {
         let state=bounded_text(STATE,32);
         let available=state.is_ok();
         if available!=self.available{self.available=available;change.changed=true;}
+        let debug=available&&bounded_text(DEBUG_AVAILABLE,16).is_ok_and(|mark|mark=="enabled");
+        if self.debug_available!=debug {
+            self.debug_available=debug;
+            if self.selected.is_some_and(|index|index>=self.mode_count()) {self.selected=Some(0);}
+            change.changed=true;
+        }
         let mode=state.unwrap_or_else(|_|"standard".into());
-        let mode=if matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"){mode}else{"standard".into()};
+        let mode=if matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"|"debug"){mode}else{"standard".into()};
+        let was_connected=!self.token.is_empty();
         let token=if available{bounded_text(ATTACH,128).unwrap_or_default()}else{String::new()};
         if token!=self.token {
             self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
@@ -49,13 +61,13 @@ impl UsbUi {
             if self.token.is_empty(){self.pad=Gamepad::new();}
             change.changed=true;
         }
-        if mode!=self.mode{
+        if mode!=self.mode||was_connected!=!self.token.is_empty(){
             self.mode=mode;
             self.pad=Gamepad::new();
             self.pad.visible=!self.token.is_empty()&&matches!(self.mode.as_str(),"gip"|"hid");
             self.await_release=true;self.last_report=None;
             change.changed=true;
-            change.notice=Some(view::usb_label(&self.mode).into());
+            if was_connected {change.notice=Some(view::usb_label(&self.mode).into());}
         }
         if self.pending_prompt&&can_open{self.pending_prompt=false;self.open();change.changed=true;}
         let error=bounded_text(ERROR,512).unwrap_or_default();
@@ -68,12 +80,14 @@ impl UsbUi {
     }
     fn hit(&self,w:i32,h:i32,x:i32,y:i32)->Option<Hit>{
         if self.selected.is_some() {
-            let rect=view::usb_prompt_layout(w,h);
-            for i in 0..3 {
-                if contains(view::Rect{x:rect.x+12,y:rect.y+46+i as i32*42,w:rect.w-24,h:38},x,y){return Some(Hit::Mode(i));}
+            let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());
+            for i in 0..self.mode_count() {
+                if contains(view::usb_prompt_row(rect,i),x,y){return Some(Hit::Mode(i));}
             }
-            if contains(view::Rect{x:rect.x+12,y:rect.y+174,w:rect.w-24,h:38},x,y){
-                return Some(if x<rect.x+rect.w*2/3{Hit::Protocol}else{Hit::Close});
+            let footer=view::usb_prompt_footer(rect);
+            if contains(footer,x,y) {
+                if x>=rect.x+rect.w/2 {return Some(Hit::Close);}
+                if self.settings&&self.mode=="debug"{return Some(Hit::Standard);}
             }
         }else if self.pad.visible&&standard_button(w).contains(x,y){return Some(Hit::Standard);}
         None
@@ -88,8 +102,8 @@ impl UsbUi {
     }
     fn activate(&mut self,hit:Hit)->io::Result<()>{
         match hit {
-            Hit::Mode(i)=>{let mode=["charge","pc",self.protocol][i];self.request(mode)?;},
-            Hit::Protocol=>{self.protocol=if self.protocol=="gip"{"hid"}else{"gip"};self.selected=Some(2);},
+            Hit::Mode(i) if i==USB_MODES.len()&&self.settings&&self.debug_available=>self.request("debug")?,
+            Hit::Mode(i)=>self.request(USB_MODES[i].request(self.protocol))?,
             Hit::Close=>{self.selected=None;self.pressed=None;self.await_release=true;},
             Hit::Standard=>self.request("standard")?,
         }
@@ -100,10 +114,9 @@ impl UsbUi {
             Event::Touch(Touch::Down(x,y))=>{self.pressed=self.hit(w,h,x,y);if let Some(Hit::Mode(i))=self.pressed{self.selected=Some(i);}},
             Event::Touch(Touch::Up(x,y))=>{let hit=self.hit(w,h,x,y);if hit.is_some()&&hit==self.pressed{self.activate(hit.unwrap())?;}self.pressed=None;},
             Event::Touch(Touch::Cancel)=>{self.pressed=None;self.await_release=true;},
-            Event::Key(103|105) if self.selected.is_some()=>{self.selected=Some((self.selected.unwrap()+2)%3);},
-            Event::Key(108|106) if self.selected.is_some()=>{self.selected=Some((self.selected.unwrap()+1)%3);},
+            Event::Key(103|105) if self.selected.is_some()=>{self.selected=Some((self.selected.unwrap()+self.mode_count()-1)%self.mode_count());},
+            Event::Key(108|106) if self.selected.is_some()=>{self.selected=Some((self.selected.unwrap()+1)%self.mode_count());},
             Event::Key(28|0x130) if self.selected.is_some()=>self.activate(Hit::Mode(self.selected.unwrap()))?,
-            Event::Key(0x133) if self.selected.is_some()=>self.activate(Hit::Protocol)?,
             Event::Key(1|0x131)=>self.activate(if self.selected.is_some(){Hit::Close}else{Hit::Standard})?,
             _=>{},
         }
@@ -127,7 +140,7 @@ impl UsbUi {
             screen.text(24,49,view::usb_label(&self.mode),2,0xb7c4d9);
             let rect=standard_button(w);
             screen.rounded(rect.x,rect.y,rect.w,rect.h,8,0x465750);
-            screen.text(rect.x+12,rect.y+12,"STANDARD MODE",1,0xffffff);
+            screen.text(rect.x+12,rect.y+12,"EXIT GAMEPAD",1,0xffffff);
             for (i,(cx,cy,r)) in Gamepad::sticks(w,h).into_iter().enumerate(){
                 let(dx,dy)=self.pad.stick_offset(i,r);
                 screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);
@@ -141,11 +154,11 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            view::usb_mode_prompt(screen,selected,self.protocol,"");
-            let rect=view::usb_prompt_layout(w,h);
-            screen.text(rect.x+20,rect.y+183,"TAP MODE",1,0xd9e0df);
-            screen.text(rect.x+rect.w/3,rect.y+183,"PROTOCOL",1,0xd9e0df);
-            screen.text(rect.x+rect.w*2/3+12,rect.y+183,"CLOSE",1,0xd9e0df);
+            view::usb_mode_prompt_rows(screen,selected,if self.settings&&self.mode=="debug"{"EXIT DEBUG"}else{"TAP MODE"},
+                if self.settings {"USB SETTINGS"}else{"USB CONNECTED"},self.settings&&self.debug_available);
+            let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());
+            let footer=view::usb_prompt_footer(rect);
+            screen.text(rect.x+rect.w-64,footer.y+9,"CLOSE",1,0xd9e0df);
         }
     }
 }
@@ -153,11 +166,26 @@ impl UsbUi {
 mod tests{
     use super::*;
     #[test]
+    fn automatic_attachment_never_offers_debug_but_settings_can(){
+        let mut ui=UsbUi::new();ui.debug_available=true;ui.open();
+        assert_eq!(ui.mode_count(),USB_MODES.len());
+        ui.open_settings();
+        let rect=view::usb_prompt_layout_rows(640,480,4);
+        let row=view::usb_prompt_row(rect,USB_MODES.len());
+        assert_eq!(ui.hit(640,480,row.x+2,row.y+2),Some(Hit::Mode(USB_MODES.len())));
+    }
+    #[test]
     fn touch_prompt_uses_shared_j36_rows(){
         let mut ui=UsbUi::new();ui.open();
         let rect=view::usb_prompt_layout(640,480);
-        for i in 0..3{assert_eq!(ui.hit(640,480,rect.x+30,rect.y+55+i as i32*42),Some(Hit::Mode(i)));}
-        assert_eq!(ui.hit(640,480,rect.x+rect.w/2,rect.y+183),Some(Hit::Protocol));
-        assert_eq!(ui.hit(640,480,rect.x+rect.w-24,rect.y+183),Some(Hit::Close));
+        for i in 0..USB_MODES.len(){
+            let row=view::usb_prompt_row(rect,i);
+            assert_eq!(ui.hit(640,480,row.x+10,row.y+10),Some(Hit::Mode(i)));
+        }
+        let footer=view::usb_prompt_footer(rect);
+        assert_eq!(ui.hit(640,480,footer.x+4,footer.y+9),None);
+        assert_eq!(ui.hit(640,480,rect.x+rect.w-24,footer.y+9),Some(Hit::Close));
+        ui.event(&Event::Key(0x133),640,480).unwrap();
+        assert_eq!(ui.protocol,GamepadProtocol::Gip);
     }
 }

@@ -8,7 +8,13 @@ pub const DOWNLOADS: &str = "/share/downloads";
 pub type Entries = Vec<(PathBuf, bool)>;
 
 pub fn private_path(path:&Path)->bool {
-    path.components().any(|part|matches!(part,Component::Normal(name) if [b".Diamond-contacts".as_slice(),b".diamond-android".as_slice(),b".diamond-box86".as_slice()].iter().any(|hidden|name.as_encoded_bytes().eq_ignore_ascii_case(hidden))))
+    path.components().any(|part| {
+        let Component::Normal(name) = part else { return false; };
+        let name = name.as_encoded_bytes();
+        name.get(..b".diamond-extract-".len()).is_some_and(|prefix|prefix.eq_ignore_ascii_case(b".diamond-extract-")) ||
+            [b".Diamond-contacts".as_slice(),b".diamond-android".as_slice(),b".diamond-box86".as_slice(),b".diamond-windows".as_slice()]
+                .iter().any(|private|name.eq_ignore_ascii_case(private))
+    })
 }
 
 pub fn disk_sequence(sysfs_node: &Path) -> Option<u64> {
@@ -74,7 +80,7 @@ pub fn checked_local(path: &Path) -> io::Result<()> {
 #[cfg(test)]mod privacy_tests {
     use super::*;
     #[test]fn contact_cache_is_never_a_browser_location(){
-        for path in ["/share/.Diamond-contacts","/storage/Device/.Diamond-contacts/cache","/storage/Card/.diamond-contacts/sim"]{
+        for path in ["/share/.Diamond-contacts","/storage/Device/.Diamond-contacts/cache","/storage/Card/.diamond-contacts/sim","/storage/sda1/.diamond-windows/guest"]{
             assert!(private_path(Path::new(path)));assert!(!accepts(Path::new(path),Path::new("/")));
             assert_eq!(checked_local(Path::new(path)).unwrap_err().kind(),io::ErrorKind::PermissionDenied);
         }

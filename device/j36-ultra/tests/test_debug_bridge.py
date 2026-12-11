@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 import threading
 import time
 import unittest
@@ -23,6 +24,41 @@ spec = importlib.util.spec_from_file_location("mixos_debug", CLIENT)
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
+
+class HostAppInstall(unittest.TestCase):
+    def test_discovery_and_hello_are_board_specific(self):
+        self.assertTrue(bridge.is_debug_device(0x1209,0x0004,"Diamond Pixi 7 USB Debug"))
+        self.assertFalse(bridge.is_debug_device(0x1209,0x0004,"Diamond diag"))
+        self.assertTrue(bridge.is_debug_device(0x1d6b,0x0106,"MixOS-Debug"))
+        for identity in ("MixOS J36 debug 1\n","MixOS Pixi7 debug 1\n"):
+            with patch.object(bridge,"request",side_effect=[identity,"pair-v1 typed-apps-v1"]):
+                self.assertEqual(bridge.greet(object()),["pair-v1","typed-apps-v1"])
+
+    def test_install_waits_for_exact_process_result(self):
+        for code in (0,37):
+            with self.subTest(code=code):
+                commands=[]
+                def reply(channel,command):
+                    commands.append(command)
+                    return b"0123456789abcdef" if command.startswith("INSTALLAPK ") else json.dumps({"exit_code":code}).encode()
+                @contextlib.contextmanager
+                def connection(*args,**kwargs):
+                    yield object()
+                args=["mixos-debug","--port","fixture","install","file.apk","dev.apk"]
+                with patch.object(sys,"argv",args), patch.object(bridge,"connection",connection), \
+                     patch.object(bridge,"greet",return_value=["typed-apps-v1","apk-install-v1","logs-v3"]), \
+                     patch.object(bridge,"authenticate"), patch.object(bridge,"operation") as deploy, \
+                     patch.object(bridge,"reply_command",side_effect=reply), \
+                     patch.object(bridge.LaunchLogs,"read",return_value=True), patch.object(bridge,"output") as out:
+                    if code:
+                        with self.assertRaisesRegex(SystemExit,f"status {code}"):
+                            bridge.main()
+                        out.assert_not_called()
+                    else:
+                        bridge.main()
+                        out.assert_called_once_with("Installed dev.apk\n")
+                    self.assertEqual(deploy.call_args.args[-1],"apk")
+                self.assertEqual(commands,["INSTALLAPK dev.apk","RUNSTATUS dev.apk 0123456789abcdef"])
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux gadget and O_TMPFILE required")
 class BridgeTest(unittest.TestCase):
@@ -66,7 +102,11 @@ int main(int argc, char **argv) {
         self.env.start()
         self.addCleanup(self.env.stop)
         self.start(self.files)
-        if self._testMethodName != "test_pairing":
+        if self._testMethodName.startswith("test_typed_"):
+            # These PTY tests exercise real signature authentication and
+            # framing without needing the separate Unix consent fixture.
+            self.trust.mkdir(mode=0o700)
+        elif self._testMethodName != "test_pairing":
             result=self.enroll()
             self.assertEqual(result.returncode,0,result.stderr)
 
@@ -297,6 +337,67 @@ int main(int argc, char **argv) {
             self.stop()
         self.assertEqual(current.read_bytes(), b"old")
         self.assertEqual(list(self.files.iterdir()), [current])
+
+    def preapprove_fixture_key(self):
+        _,public=bridge.host_identity(True)
+        record=self.trust/public.hex()
+        with open(record,"x",opener=lambda path, flags: os.open(path,flags,0o600)) as f:
+            f.write("PTY fixture")
+
+    @staticmethod
+    def fp_exe(machine=0x014c):
+        # Minimal typed transport fixture, not a guest executable.
+        image=bytearray(384)
+        image[:2]=b"MZ"
+        struct.pack_into("<I",image,60,96)
+        image[96:100]=b"PE\0\0"
+        struct.pack_into("<HH",image,100,machine,1)
+        struct.pack_into("<HHH",image,116,96,2,0x010b)
+        return image
+
+    def test_typed_app_store_requires_pairing_and_preserves_old_generations(self):
+        apk=self.base/"sample.apk"
+        with zipfile.ZipFile(apk,"w") as app:
+            app.writestr("AndroidManifest.xml","package-fixture")
+            app.writestr("classes.dex","fixture")
+        bridge.host_identity(True)
+        self.assertNotEqual(self.cli("deploy",apk,"android.demo",check=False).returncode,0)
+        self.assertFalse((self.apps/"android.demo").exists())
+        self.preapprove_fixture_key()
+        with bridge.connection(self.port) as ch:
+            caps=bridge.greet(ch)
+            self.assertIn("typed-apps-v1",caps)
+            bridge.authenticate(ch,caps)
+        self.cli("deploy",apk,"android.demo")
+        installed=self.apps/"android.demo"
+        self.assertEqual((installed/".mixdbg-kind").read_text(),"apk\n")
+        self.assertEqual((installed/".mixdbg-entry").read_text(),"sample.apk")
+        self.assertEqual((installed/"sample.apk").read_bytes(),apk.read_bytes())
+        self.assertIn(b"up to date",self.cli("deploy",apk,"android.demo").stdout)
+        with zipfile.ZipFile(apk,"w") as app:
+            app.writestr("arbitrary.txt","not an APK")
+        before=(installed/"sample.apk").read_bytes()
+        self.assertNotEqual(self.cli("deploy",apk,"android.demo",check=False).returncode,0)
+        self.assertEqual((installed/"sample.apk").read_bytes(),before)
+
+    def test_typed_windows_folder_and_x64_rejection(self):
+        self.preapprove_fixture_key()
+        package=self.base/"portable"
+        package.mkdir()
+        exe=package/"test.exe"
+        exe.write_bytes(self.fp_exe())
+        (package/"asset.txt").write_bytes(b"asset")
+        self.cli("deploy",package,"desktop.demo","--exec","test.exe")
+        stored=self.apps/"desktop.demo"
+        self.assertEqual((stored/".mixdbg-kind").read_text(),"windows\n")
+        self.assertEqual((stored/"asset.txt").read_bytes(),b"asset")
+        exe.write_bytes(self.fp_exe(0x8664))
+        self.assertNotEqual(self.cli("deploy",exe,"desktop.demo",check=False).returncode,0)
+        self.assertEqual((stored/"test.exe").read_bytes(),self.fp_exe())
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            with self.assertRaisesRegex(bridge.CommandError,"invalid"):
+                bridge.reply_command(ch,"INSTALLAPK desktop.demo")
 
     def test_deploy_and_launch(self):
         exe = self.base / "hello"

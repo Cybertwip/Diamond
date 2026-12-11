@@ -7,6 +7,7 @@ SHARED_BUILD_CACHE="${DIAMOND_SHARED_BUILD_CACHE:-$WORK}"
 source "$ROOT/../common/apt-cache.sh"
 diamond_apt_cache_options "$WORK/apt-cache/usb"
 ARTIFACTS="$2"
+win32=$(python3 "$ROOT/../common/win32_config.py")
 # Reject stale kernel artifacts before the expensive application builds. The
 # complete build selects XZ in the kernel itself, while keeping the fixed
 # BOOTIMG limit and every recovery/UI component in the initial ramdisk.
@@ -50,6 +51,15 @@ install -m 755 "$init" "$stage/init/init"
 mkdir -p "$stage/init/opt/mixos/volumes/downloads"
 mkdir -p "$stage/init/opt/mixos/"{bin,etc} "$stage/init/run/mixos-userdata"
 install -m 755 "$dashboard" "$stage/init/opt/mixos/bin/dashboard"
+# Native archive tooling lives on the read-only apps volume, never in BOOTIMG.
+python3 "$ROOT/../common/prepare-sevenzip.py" --cache "$SHARED_BUILD_CACHE/sevenzip" \
+    --bin-dir "$stage/usb/system/bin" --notice-dir "$stage/usb/system/licenses/7zip"
+# Same pinned ARMhf BusyBox toolset as Pixi. The bridge never starts its
+# shell; this is a local maintenance tool kept off the tight boot ramdisk.
+shared_busybox="$SHARED_BUILD_CACHE/busybox-armhf/busybox"
+python3 "$ROOT/../alcatel-9006w/prepare-busybox.py" --arch arm --output "$shared_busybox"
+install -m 755 "$shared_busybox" "$stage/usb/system/bin/busybox"
+install -Dm644 "$shared_busybox.provenance.json" "$stage/usb/system/licenses/busybox/provenance.json"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
 printf 'ctrl_interface=/run/mixos-wifi\nupdate_config=1\n' > "$stage/init/opt/mixos/etc/wifi.conf"
 mkdir -p "$stage/usb/system/assets/ui"
@@ -130,6 +140,9 @@ install -Dm755 "$cloud_target" "$game_libs/usr/bin/openxcloud"
 arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
 python3 "$ROOT/../common/build-box86.py" --work "$SHARED_BUILD_CACHE/box86-build" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --output "$game_libs/usr/bin/box86"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$apps" "$game_libs"
+if [[ "$win32" == 1 ]]; then
+    python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" --apps-root "$apps"
+fi
 python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies
 install -Dm644 "$ROOT/../../apps/box86/LICENSE" "$apps/licenses/box86/LICENSE"
 mkdir -p "$apps/licenses/openxcloud"

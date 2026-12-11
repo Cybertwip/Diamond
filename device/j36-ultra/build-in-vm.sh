@@ -304,6 +304,9 @@ for symbol in KERNEL_GZIP KERNEL_BZIP2 KERNEL_LZMA KERNEL_LZO KERNEL_LZ4 \
     config_n "$symbol"
 done
 config_y KERNEL_XZ
+# Dashboard archive extraction runs 7-Zip in private mount/network namespaces.
+config_y NAMESPACES
+config_y NET_NS
 # The ramdisk packer still chooses the fastest supported codec that fits.
 for symbol in RD_GZIP RD_LZ4 RD_XZ RD_ZSTD XZ_DEC_ARM; do
     config_y "$symbol"

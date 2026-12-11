@@ -14,6 +14,12 @@ impl FrameClock {
     pub fn hardware_pacing(&mut self,enabled:bool){self.interval=if enabled{Duration::ZERO}else{FRAME_INTERVAL};self.dirty=true;}
     pub fn invalidate(&mut self){self.dirty=true;}
     pub fn due(&self,now:Instant,animated:bool)->bool {(self.dirty||animated)&&now>=self.next}
+    // Dirty content stays queued until the display can accept it. Otherwise a
+    // permanently unconfirmed KMS owner would spend the remaining boot painting
+    // full CPU frames that cannot be presented, starving useful diagnostics.
+    pub fn due_if_visible(&self,now:Instant,animated:bool,can_present:bool)->bool {
+        can_present&&self.due(now,animated)
+    }
     pub fn submitted(&mut self,started:Instant){self.dirty=false;self.next=started+self.interval;self.submitted=self.submitted.saturating_add(1);}
     pub fn completed(&mut self){self.completed=self.completed.saturating_add(1);}
     pub fn presented(&mut self,started:Instant){self.submitted(started);self.completed();}
@@ -34,6 +40,20 @@ mod tests {
         clock.presented(now+FRAME_INTERVAL);
         assert!(!clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL-Duration::from_nanos(1),true));
         assert!(clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL,true));
+    }
+    #[test]
+    fn blocked_scanout_does_not_paint_and_keeps_invalidation_until_released(){
+        let now=Instant::now();
+        let mut clock=FrameClock::new(now);
+        clock.presented(now);
+        clock.invalidate();
+        for sec in [1, 60, 600, 3_600, 10_800] {
+            assert!(!clock.due_if_visible(now+Duration::from_secs(sec),true,false));
+        }
+        let recovered=now+Duration::from_secs(10_800);
+        assert!(clock.due_if_visible(recovered,false,true));
+        clock.presented(recovered);
+        assert!(!clock.due_if_visible(recovered+FRAME_INTERVAL,false,true));
     }
     #[test]
     fn async_submit_does_not_count_as_present_and_completion_preserves_new_dirty_state(){

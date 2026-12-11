@@ -24,6 +24,7 @@ import kernel_source
 import multipass_host
 import host_tools
 import release_package
+from win32_config import win32_setting
 
 REPO = Path(__file__).resolve().parents[2]
 BOARDS = ("j36-ultra", "alcatel-pixi7")
@@ -720,6 +721,10 @@ def vm_worker_command(args, remote, loader_id=None):
                  "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
+    if args.target in BOARDS and args.architecture == 32 and not getattr(args, "kernel_only", False):
+        # Normalize before crossing the host/VM boundary; a stale VM-local
+        # default cannot override the caller's explicit 0.
+        command.append("DIAMOND_WIN32=" + win32_setting())
     if loader_id:
         command.append("J36_LK_ID=" + loader_id)
     command += ["python3", remote + "/Diamond/device/common/build.py", args.target,

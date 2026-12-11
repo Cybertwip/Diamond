@@ -108,6 +108,71 @@ static int arm_application(int fd)
     return -1;
 }
 
+static unsigned le16(const unsigned char *p) { return p[0] | (unsigned)p[1]<<8; }
+static uint32_t le32(const unsigned char *p) { return le16(p) | (uint32_t)le16(p+2)<<16; }
+
+/* Sanity-check the transport type only. The isolated Android runtime still
+ * owns parsing, signature/app identity policy, and installation. Do not
+ * unpack or execute any guest content in the privileged USB process. */
+static int apk_application(int fd)
+{
+    struct stat st;
+    unsigned char local[4], tail[65557], c[46], name[19];
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<22 || st.st_size>(off_t)(1u<<29) ||
+        pread(fd,local,sizeof local,0)!=sizeof local || memcmp(local,"PK\003\004",4)) goto invalid;
+    size_t size=(size_t)(st.st_size<(off_t)sizeof tail ? st.st_size : (off_t)sizeof tail);
+    off_t tail_at=st.st_size-(off_t)size;
+    if (pread(fd,tail,size,tail_at)!=(ssize_t)size) goto invalid;
+    for (size_t at=size-22;; --at) {
+        const unsigned char *e=tail+at;
+        if (!memcmp(e,"PK\005\006",4) && at+22+le16(e+20)==size && !le16(e+4) &&
+            !le16(e+6) && le16(e+8)==le16(e+10) && le16(e+10)<=16384) {
+            uint64_t off=le32(e+16), end=off+le32(e+12);
+            if (end>(uint64_t)tail_at+at) goto invalid;
+            int manifest=0;
+            for (unsigned i=0;i<le16(e+10);i++) {
+                if (off+sizeof c>end || pread(fd,c,sizeof c,(off_t)off)!=sizeof c ||
+                    memcmp(c,"PK\001\002",4)) goto invalid;
+                uint64_t next=off+sizeof c+le16(c+28)+le16(c+30)+le16(c+32);
+                if (next>end) goto invalid;
+                if (le16(c+28)==sizeof name && pread(fd,name,sizeof name,(off_t)(off+sizeof c))==sizeof name &&
+                    !memcmp(name,"AndroidManifest.xml",sizeof name)) manifest++;
+                off=next;
+            }
+            if (manifest==1 && off==end) return 0;
+            goto invalid;
+        }
+        if (!at) break;
+    }
+invalid:
+    errno=ENOEXEC; return -1;
+}
+
+static int windows_application(int fd)
+{
+    unsigned char dos[64], coff[26];
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || pread(fd,dos,sizeof dos,0)!=sizeof dos ||
+        memcmp(dos,"MZ",2)) goto invalid;
+    uint32_t offset=le32(dos+60);
+    if (offset<sizeof dos || offset>(1u<<20) || pread(fd,coff,sizeof coff,offset)!=sizeof coff ||
+        memcmp(coff,"PE\0\0",4) || le16(coff+4)!=0x014c || !le16(coff+6) || le16(coff+6)>96 ||
+        le16(coff+20)<96 || (le16(coff+22)&0x2002)!=2 || le16(coff+24)!=0x10b ||
+        (uint64_t)offset+24u+le16(coff+20)+40u*le16(coff+6)>(uint64_t)st.st_size) goto invalid;
+    return 0;
+invalid:
+    errno=ENOEXEC; return -1;
+}
+
+static int application_kind(const char *name,enum debug_app_kind kind,int fd)
+{
+    if (kind==DEBUG_APP_LINUX) return arm_application(fd);
+    const char *extension=strrchr(name,'.');
+    if (extension && kind==DEBUG_APP_APK && !strcasecmp(extension,".apk")) return apk_application(fd);
+    if (extension && kind==DEBUG_APP_WINDOWS && !strcasecmp(extension,".exe")) return windows_application(fd);
+    errno=ENOEXEC; return -1;
+}
+
 /* Only private, bridge-created app generations are retired here. */
 static void remove_app_at(int parent, const char *name)
 {
@@ -161,15 +226,16 @@ static int publish_app(int parent, const char *staged, const char *id, const cha
     return result;
 }
 
-struct package_upload { char path[PATH_MAX], id[65]; };
+struct package_upload { char path[PATH_MAX], id[65]; enum debug_app_kind kind; };
 
 static void discard_package(struct package_upload *pkg)
 {
     if (*pkg->path) remove_app_at(AT_FDCWD,pkg->path);
     pkg->path[0]=pkg->id[0]=0;
+    pkg->kind=DEBUG_APP_LINUX;
 }
 
-static int begin_package(struct package_upload *pkg, const char *apps, const char *id)
+static int begin_package(struct package_upload *pkg, const char *apps, const char *id, enum debug_app_kind kind)
 {
     if (!app_name(id)) { errno=EINVAL; return -1; }
     discard_package(pkg);
@@ -178,6 +244,7 @@ static int begin_package(struct package_upload *pkg, const char *apps, const cha
     }
     if (!mkdtemp(pkg->path)) { pkg->path[0]=0; return -1; }
     strcpy(pkg->id,id);
+    pkg->kind=kind;
     return 0;
 }
 
@@ -187,8 +254,16 @@ static int commit_package(struct package_upload *pkg, const struct debug_paths *
     if (dir<0) return -1;
     int exe=package_file(dir,entry);
     int error=0;
-    if (exe<0 || arm_application(exe) || fchmod(exe,0555) || fsync(exe)) error=errno;
+    if (exe<0 || application_kind(entry,pkg->kind,exe) ||
+        (pkg->kind==DEBUG_APP_LINUX && fchmod(exe,0555)) || fsync(exe)) error=errno;
     if (exe>=0) close(exe);
+    if (!error && pkg->kind!=DEBUG_APP_LINUX) {
+        int marker=openat(dir,DEBUG_KIND,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,0444);
+        const char *kind=pkg->kind==DEBUG_APP_APK ? "apk\n" : "windows\n";
+        size_t n=strlen(kind);
+        if (marker<0 || write(marker,kind,n)!=(ssize_t)n) error=errno ? errno : EIO;
+        if (marker>=0) close(marker);
+    }
     if (!error) {
         int manifest=openat(dir,DEBUG_ENTRY,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0444);
         size_t n=strlen(entry);
@@ -383,12 +458,23 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
         close(parent);
         return rc;
     }
+    if (!strcmp(command,"BEGINKIND")) {
+        char *id=strchr(args,' ');
+        if (!id) return v2_reply(fd,"ERR","Missing application ID");
+        *id++=0;
+        enum debug_app_kind kind=!strcmp(args,"apk") ? DEBUG_APP_APK :
+            !strcmp(args,"windows") ? DEBUG_APP_WINDOWS : DEBUG_APP_INVALID;
+        if (kind==DEBUG_APP_INVALID) return v2_reply(fd,"ERR","Unknown application kind");
+        int rc=begin_package(pkg,paths->apps,id,kind);
+        return v2_reply(fd,rc ? "ERR" : "OK",rc ? strerror(errno) : "");
+    }
     if (!strcmp(command,"BEGIN") || !strcmp(command,"COMMIT")) {
-        int rc=!strcmp(command,"BEGIN") ? begin_package(pkg,paths->apps,args) :
+        int rc=!strcmp(command,"BEGIN") ? begin_package(pkg,paths->apps,args,DEBUG_APP_LINUX) :
             commit_package(pkg,paths,args);
         return v2_reply(fd,rc ? "ERR" : "OK",rc ? strerror(errno) : "");
     }
-    if (!strcmp(command,"RUN") || !strcmp(command,"START") || !strcmp(command,"STARTV")) {
+    if (!strcmp(command,"RUN") || !strcmp(command,"START") || !strcmp(command,"STARTV") || !strcmp(command,"INSTALLAPK")) {
+        int install=!strcmp(command,"INSTALLAPK");
         char *arguments=!strcmp(command,"STARTV") ? strchr(args,' ') : NULL;
         if (arguments) *arguments=0;
         if (!app_name(args)) return v2_reply(fd,"ERR","Invalid application ID");
@@ -397,10 +483,21 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
         if (apps>=0) close(apps);
         char entry[1024];
         int exe=app<0 ? -1 : installed_executable(app,entry,sizeof entry);
-        int ok=exe>=0 && !arm_application(exe);
+        enum debug_app_kind kind=app<0 ? DEBUG_APP_INVALID : debug_package_kind(app);
+        int ok=exe>=0 && (!install || kind==DEBUG_APP_APK) && !application_kind(entry,kind,exe);
         if (app>=0) close(app);
         if (exe>=0) close(exe);
         if (!ok) return v2_reply(fd,"ERR","Application is missing or invalid");
+        if (!debug_guest_ready(kind)) return v2_reply(fd,"ERR",
+            kind==DEBUG_APP_APK ? "The matching APK Starter/ATL apps image is required" :
+            "Windows runtime not present in the apps image; install the build with i386 Wine and ARMhf Box86");
+        if (install) {
+            char message[128];
+            /* The dashboard uses its normal supervised launch path. This is
+             * one fixed runner mode, not a remote shell or an eval of argv. */
+            snprintf(message,sizeof message,"STARTV %s 2d2d6469616d6f6e642d696e7374616c6c2d6f6e6c79",args);
+            return dashboard_query(fd,paths->launch,message,0);
+        }
         if (arguments) *arguments=' ';
         if (!strcmp(command,"RUN")) return dashboard_query(fd,paths->launch,args,1);
         args[-1]=' ';
@@ -411,7 +508,7 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
         args[-1]=' ';
         return dashboard_query(fd,paths->launch,command,0);
     }
-    if (!strcmp(command,"LOG")) { args[-1]=' '; return dashboard_query(fd,paths->launch,command,0); }
+    if (!strcmp(command,"LOG") || !strcmp(command,"RUNSTATUS")) { args[-1]=' '; return dashboard_query(fd,paths->launch,command,0); }
     int app=!strcmp(command,"INSTALL"), get=!strcmp(command,"GET");
     int package=!strcmp(command,"PPUT") || !strcmp(command,"PDIR");
     int mkdir_cmd=!strcmp(command,"MKDIR") || !strcmp(command,"PDIR");

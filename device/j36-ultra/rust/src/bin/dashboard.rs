@@ -8,6 +8,10 @@
 mod shared_dashboard;
 #[path = "../notifications.rs"]
 mod phone_notifications;
+#[path = "../archive_extract.rs"]
+mod archive_extract;
+#[path = "../archive_ui.rs"]
+mod archive_ui;
 #[path = "../wifi.rs"]
 mod wifi;
 #[cfg(target_os="linux")]
@@ -142,10 +146,13 @@ impl GpuPacket {
         count | if self.surface.is_empty(){0}else{0x8000_0000}
     }
 }
+// Return the allocation with its acknowledgment. A Pixi home frame may
+// contain close to a MiB of vertices; do not malloc/free it every vblank.
+type GpuAcknowledgment = (io::Result<()>, GpuPacket);
 struct Gpu {
     child: Option<Child>,
     frames: mpsc::SyncSender<GpuPacket>,
-    results: mpsc::Receiver<io::Result<()>>,
+    results: mpsc::Receiver<GpuAcknowledgment>,
     in_flight: bool,
     #[cfg(feature = "alcatel-9006w")]
     pending_alcatel: Option<GpuPacket>,
@@ -235,7 +242,7 @@ impl Gpu {
                     else { Err(io::Error::other("GPU frame failed")) }
                 })();
                 let failed = result.is_err();
-                if done.send(result).is_err() || failed { break; }
+                if done.send((result,packet)).is_err() || failed { break; }
             }
         });
         Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
@@ -270,6 +277,19 @@ impl Gpu {
         GpuPacket{vertices:std::mem::take(&mut self.vertices),
             #[cfg(feature = "alcatel-9006w")] surface:std::mem::take(&mut self.app_texture),
             #[cfg(not(feature = "alcatel-9006w"))] surface:Vec::new()}
+    }
+    fn recycle(&mut self, mut packet: GpuPacket) {
+        // A completed packet is no longer used by the worker. Reuse storage,
+        // never its contents. A prepared (newer) frame must not be overwritten.
+        if self.vertices.is_empty() && packet.vertices.capacity() > self.vertices.capacity() {
+            packet.vertices.clear();
+            self.vertices = packet.vertices;
+        }
+        #[cfg(feature = "alcatel-9006w")]
+        if self.app_texture.is_empty() && packet.surface.capacity() > self.app_texture.capacity() {
+            packet.surface.clear();
+            self.app_texture = packet.surface;
+        }
     }
     fn vertex(&mut self, point: (f32, f32), rgb: u32, uv: (f32, f32), alpha: f32, width: usize, height: usize) {
         self.clip_vertex([2.*point.0/width as f32-1., 1.-2.*point.1/height as f32, 0., 1.], rgb, uv, alpha);
@@ -308,8 +328,9 @@ impl Gpu {
     fn poll_alcatel(&mut self) -> io::Result<bool> {
         if !self.in_flight { return Ok(false); }
         match self.results.try_recv() {
-            Ok(result) => {
+            Ok((result, reusable)) => {
                 self.in_flight=false; result?;
+                self.recycle(reusable);
                 #[cfg(feature = "alcatel-9006w")]
                 if let Some(packet)=self.pending_alcatel.take() {
                     self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
@@ -346,9 +367,9 @@ impl Gpu {
         self.retire().is_some_and(RetiringGpu::finish)
     }
     fn present(&mut self) -> io::Result<()> {
-        if self.in_flight {
+        let reusable = if self.in_flight {
             match self.results.try_recv() {
-                Ok(result) => { self.in_flight = false; result?; }
+                Ok((result, reusable)) => { self.in_flight = false; result?; Some(reusable) }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.vertices.clear();
                     #[cfg(feature = "alcatel-9006w")]
@@ -357,8 +378,9 @@ impl Gpu {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("Mali worker stopped")),
             }
-        }
+        } else { None };
         let packet=self.take_frame();
+        if let Some(reusable)=reusable { self.recycle(reusable); }
         self.frames.try_send(packet).map_err(|_| io::Error::other("Mali worker unavailable"))?;
         self.in_flight = true;
         Ok(())
@@ -878,7 +900,8 @@ mod fullscreen_splash_tests {
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
             vertices:vec![1;120],app_texture:Vec::new()};
         assert!(gpu.submit_alcatel().unwrap());
-        assert_eq!(incoming.try_recv().unwrap().vertices,vec![1;120]);
+        let first=incoming.try_recv().unwrap();
+        assert_eq!(first.vertices,vec![1;120]);
         gpu.vertices=vec![2;120];
         assert!(gpu.can_prepare_alcatel());
         assert!(gpu.submit_alcatel().unwrap());
@@ -887,14 +910,54 @@ mod fullscreen_splash_tests {
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
         gpu.vertices=vec![3;120];
         assert!(!gpu.submit_alcatel().unwrap());
-        done.send(Ok(())).unwrap();
+        done.send((Ok(()),first)).unwrap();
         assert!(gpu.poll_alcatel().unwrap());
-        assert_eq!(incoming.try_recv().unwrap().vertices,vec![2;120]);
+        let second=incoming.try_recv().unwrap();
+        assert_eq!(second.vertices,vec![2;120]);
+        assert_eq!(gpu.vertices,vec![3;120],"recycling did not overwrite a newer frame");
         assert!(gpu.can_prepare_alcatel());
         assert_eq!(gpu.frames_before_next_alcatel(),1);
-        done.send(Ok(())).unwrap();
+        done.send((Ok(()),second)).unwrap();
         assert!(gpu.poll_alcatel().unwrap());
         assert!(!gpu.in_flight);
+    }
+    #[cfg(feature="alcatel-9006w")]
+    #[test]
+    fn pixi_gpu_reuses_two_allocations_during_sustained_presentation() {
+        let (frames,incoming)=mpsc::sync_channel(1);
+        let (done,results)=mpsc::sync_channel(1);
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
+            vertices:Vec::with_capacity(960_000),app_texture:Vec::with_capacity(4096)};
+        let first=gpu.vertices.as_ptr();
+        let first_texture=gpu.app_texture.as_ptr();
+        let prepare=|gpu:&mut Gpu,n:u8|{
+            gpu.begin_alcatel_frame();
+            gpu.vertices.resize(960_000,n);
+            if n%3!=0 {gpu.app_texture.resize(4096,n);}
+            assert!(gpu.submit_alcatel().unwrap());
+        };
+        prepare(&mut gpu,1);
+        let mut rendering=incoming.recv().unwrap();
+        gpu.vertices=Vec::with_capacity(960_000);
+        gpu.app_texture=Vec::with_capacity(4096);
+        let second=gpu.vertices.as_ptr();
+        let second_texture=gpu.app_texture.as_ptr();
+        for index in 2..=2048 {
+            let current=index as u8;
+            prepare(&mut gpu,current);
+            assert!(!gpu.can_prepare_alcatel());
+            assert_eq!(rendering.vertices[0],current.wrapping_sub(1));
+            let vertex=if index%2==0 {first}else{second};
+            let texture=if index%2==0 {first_texture}else{second_texture};
+            assert_eq!(rendering.vertices.as_ptr(),vertex);
+            assert_eq!(rendering.surface.as_ptr(),texture);
+            if current.wrapping_sub(1)%3==0 {assert!(rendering.surface.is_empty());}
+            done.send((Ok(()),rendering)).unwrap();
+            assert!(gpu.poll_alcatel().unwrap());
+            assert!(gpu.can_prepare_alcatel());
+            assert!(gpu.vertices.is_empty() && gpu.app_texture.is_empty());
+            rendering=incoming.try_recv().unwrap();
+        }
     }
     #[test]
     fn cpu_splash_retires_pending_gpu_vertices_before_presenting() {
@@ -1099,6 +1162,18 @@ impl FileBrowser {
         self.refresh();
         true
     }
+    fn archive_row(&self, path: &Path, directory: bool, local_ready: bool, pc_mode: bool) -> Option<shared_dashboard::ArchiveRow> {
+        use shared_dashboard::ArchiveRow;
+        if self.root != Path::new("/storage") || directory || !path.starts_with(&self.root)
+            || library::private_path(path) || !archive_extract::is_archive(path) {
+            return None;
+        }
+        Some(if pc_mode || (!local_ready && path.starts_with("/storage/Library")) {
+            ArchiveRow::ReadOnly
+        } else {
+            ArchiveRow::Extract
+        })
+    }
     fn commands(&self) -> Vec<FileCommand> {
         let mut commands = Vec::new();
         if self.directory == self.root || (self.directory.starts_with("/storage/Library") &&
@@ -1179,6 +1254,7 @@ impl FileBrowser {
         }).collect();
         let entries:Vec<_>=self.entries.iter().skip(start).take(visible).zip(&names).map(|((path,directory),name)|shared_dashboard::FileEntry{
             name,directory:*directory,
+            archive:self.archive_row(path,*directory,local_ready,pc_mode),
             origin:if path==Path::new("/storage/Library") {
                 if local_ready {"LOCAL STORAGE"} else if pc_mode {"SHARED WITH COMPUTER / READ ONLY"} else {"LOCAL STORAGE UNAVAILABLE"}
             }else if path.file_name().is_some_and(|n|n.as_encoded_bytes().starts_with(b"mmcblk")) {"SD"}else{"USB"},
@@ -1193,11 +1269,16 @@ impl FileBrowser {
             start:0,selected:self.selected-start,empty_message,
             usb_status:if show_usb_status {usb_status} else {""},
         });
+        let selected_archive=self.entries.get(self.selected)
+            .and_then(|(path,directory)|self.archive_row(path,*directory,local_ready,pc_mode));
         let hints: &[(&str,&str)] = match &self.menu {
             Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
             Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
             None if (self.media || games) && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
             None if self.media || games => &[("B","BACK")],
+            None if selected_archive==Some(shared_dashboard::ArchiveRow::Extract) && !operation_busy && !self.commands().is_empty()
+                => &[("A","EXTRACT"),("Y","COMMANDS"),("B","BACK")],
+            None if selected_archive==Some(shared_dashboard::ArchiveRow::Extract) => &[("A","EXTRACT"),("B","BACK")],
             None if pc_mode && !local_ready && self.directory.starts_with("/storage/Library") => &[("A","OPEN"),("B","BACK")],
             None if !operation_busy && !self.commands().is_empty() => &[("A","OPEN"),("Y","COMMANDS"),("B","BACK")],
             None => &[("A","OPEN"),("B","BACK")],
@@ -1489,11 +1570,12 @@ struct Settings {
     clock_configured: bool,
     warm_boot: bool,
     notification_mode: phone_notifications::Mode,
+    gamepad_protocol: shared_dashboard::GamepadProtocol,
     language: Option<usize>,
 }
 impl Settings {
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -1506,6 +1588,7 @@ impl Settings {
                 "clock_configured" => settings.clock_configured = value == "1",
                 "warm_boot" => settings.warm_boot = value == "1",
                 "notifications" => settings.notification_mode = phone_notifications::Mode::parse(value).unwrap_or_default(),
+                "gamepad_protocol" => settings.gamepad_protocol = shared_dashboard::GamepadProtocol::parse(value),
                 "language" => settings.language = localization::parse(value),
                 _ => {}
             }
@@ -1523,6 +1606,7 @@ impl Settings {
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
             ("notifications",self.notification_mode.value().into()),
+            ("gamepad_protocol",self.gamepad_protocol.wire().into()),
         ].into_iter().map(|(key, value)| (key.into(), value)).collect();
         if let Some(language) = self.language { fields.insert("language".into(), localization::CODES[language].into()); }
         fields
@@ -1540,6 +1624,17 @@ impl Settings {
         fs::write(format!("{BACKLIGHT}/brightness"), (max * u32::from(self.brightness) / 100).max(1).to_string())
     }
 }
+#[test]
+fn gamepad_protocol_persists_independently_of_usb_mode() {
+    use shared_dashboard::GamepadProtocol;
+    let mut settings=Settings::from_fields(&Fields::new());
+    assert_eq!(settings.gamepad_protocol,GamepadProtocol::Gip);
+    settings.gamepad_protocol=settings.gamepad_protocol.next();
+    let fields=settings.fields();
+    assert_eq!(fields.get("gamepad_protocol").map(String::as_str),Some("hid"));
+    assert_eq!(Settings::from_fields(&fields).gamepad_protocol,GamepadProtocol::Hid);
+}
+
 struct SettingsSave {
     changes: preferences::Changes,
     disk: Service<(u64, Fields)>,
@@ -2241,12 +2336,16 @@ struct StorageStatus {
 }
 
 impl StorageStatus {
+    fn read_mode(value: &str, fallback: &'static str) -> &'static str {
+        match value {
+            "pc" => "pc", "gip" => "gip", "hid" => "hid", "charge" => "charge",
+            "standard" => "standard", _ => fallback,
+        }
+    }
+
     fn read(previous_mode: &'static str) -> Self {
         let read = |path| fs::read_to_string(path).unwrap_or_default();
-        let mode = match read("/storage-mode").trim() {
-            "pc" => "pc", "gip" => "gip", "hid" => "hid", "charge" => "charge",
-            "standard" => "standard", _ => previous_mode,
-        };
+        let mode = Self::read_mode(read("/storage-mode").trim(), previous_mode);
         let switching = Path::new("/storage-cancel").exists();
         let ready = !switching && Path::new("/storage-done").exists();
         let notice = if !switching && !ready && Path::new("/storage-error").exists() {
@@ -2273,6 +2372,14 @@ impl StorageStatus {
         });
         rx
     }
+}
+
+#[test]
+fn dashboard_warm_relaunch_preserves_each_reported_usb_mode() {
+    for expected in ["standard", "pc", "charge", "hid", "gip"] {
+        assert_eq!(StorageStatus::read_mode(expected, "standard"), expected);
+    }
+    assert_eq!(StorageStatus::read_mode("", "gip"), "gip");
 }
 
 #[derive(Default)]
@@ -2304,14 +2411,15 @@ fn attachment_dialogs_wait_for_dismissal_and_discard_removed_media() {
 }
 
 struct UsbPrompt {
-    token:String, selected:usize, protocol:&'static str, snapshot:Vec<u8>, suspended:Option<u32>,
+    token:String, selected:usize, snapshot:Vec<u8>, suspended:Option<u32>,
 }
 impl UsbPrompt {
     fn draw(&self, screen:&mut Screen) {
         screen.pixels.copy_from_slice(&self.snapshot);
-        let hint=if self.selected==2 && !Path::new("/usb/system/bin/gamepad-usb").is_file() {"GAMEPAD REQUIRES APP CARD"}
-            else if self.selected==2 {"A SELECT   X PROTOCOL   B CLOSE"} else {"A SELECT   B CLOSE"};
-        shared_dashboard::usb_mode_prompt(screen,self.selected,self.protocol,hint);
+        let hint=if shared_dashboard::USB_MODES[self.selected]==shared_dashboard::UsbMode::Gamepad
+            && !Path::new("/usb/system/bin/gamepad-usb").is_file() {"GAMEPAD REQUIRES APP CARD"}
+            else {"A SELECT   B CLOSE"};
+        shared_dashboard::usb_mode_prompt(screen,self.selected,hint);
     }
     fn restore(self,screen:&mut Screen,child:&Option<Child>,control:&mut Option<AppControl>,resume:bool) {
         screen.pixels.copy_from_slice(&self.snapshot);
@@ -2430,7 +2538,7 @@ fn device_info() -> Vec<(String, String)> {
         rows.push(("Settings storage".into(), error.trim().to_owned()));
     }
     if let Ok(mode) = fs::read_to_string("/storage-mode") {
-        rows.push(("USB mode".into(), match mode.trim() { "pc" => "PC / OTG device", "hid" => "Gamepad / HID", "gip" => "Gamepad / GIP", _ => "Standard / OTG host" }.into()));
+        rows.push(("USB mode".into(), match mode.trim() { "pc" => "PC / OTG device", "hid" | "gip" => "Gamepad", _ => "Standard / OTG host" }.into()));
         if let Ok(source) = fs::read_to_string("/sys/class/power_supply/usb/source_kind") {
             rows.push(("Power source".into(),source.trim().to_owned()));
         }
@@ -2506,8 +2614,10 @@ struct Notifications {
     pending: std::collections::VecDeque<(String, NoticeAction)>,
     active: Option<Notification>,
     operation: Option<FileOperation>,
+    archives: archive_ui::ArchiveUi,
 }
 impl Notifications {
+    fn file_busy(&self) -> bool { self.operation.is_some() || self.archives.active() }
     fn enqueue(&mut self, message: &str) {
         if message.is_empty() { return; }
         let action = if message.contains("SETTINGS") && !message.contains("STORAGE") && (message.contains("RETRY") || message == "SETTINGS SAVE PENDING" || message.contains(':')) { NoticeAction::Save }
@@ -2578,7 +2688,7 @@ impl Notifications {
         true
     }
     fn take_action(&mut self) -> Option<NoticeAction> {
-        if self.operation.as_ref().is_some_and(|op| op.progress.is_some()) { return None; }
+        if self.archives.visible(Instant::now()) || self.operation.as_ref().is_some_and(|op| op.progress.is_some()) { return None; }
         self.active.take().map(|n| n.action)
     }
     fn draw_transfer(screen: &mut Screen, message: &str, percent: Option<u32>, start: Instant) {
@@ -2598,6 +2708,7 @@ impl Notifications {
         }
     }
     fn draw(&mut self, screen: &mut Screen, show_action: bool) {
+        if self.archives.draw(screen, Instant::now()) { return; }
         if let Some(percent) = self.sd_erase_percent {
             let message = if percent < 100 { "ERASING SD CARD" } else { "FORMATTING SD CARD" };
             Self::draw_transfer(screen, message, Some(percent), Instant::now());
@@ -2636,6 +2747,21 @@ fn debug_launch(message: &str) -> Option<(&str, Vec<PathBuf>, bool)> {
         args.push(PathBuf::from(String::from_utf8(bytes).ok()?));
     }
     Some((id,args,legacy))
+}
+
+#[test]
+fn archive_action_is_storage_only_and_respects_writable_ownership() {
+    use shared_dashboard::ArchiveRow;
+    let browser=FileBrowser::at("/storage");
+    let library=Path::new("/storage/Library/downloads/example.ZIP");
+    let external=Path::new("/storage/usb/music.7z");
+    assert_eq!(browser.archive_row(library,false,true,false),Some(ArchiveRow::Extract));
+    assert_eq!(browser.archive_row(library,false,false,false),Some(ArchiveRow::ReadOnly));
+    assert_eq!(browser.archive_row(external,false,true,true),Some(ArchiveRow::ReadOnly));
+    assert_eq!(browser.archive_row(external,true,true,false),None);
+    assert_eq!(browser.archive_row(Path::new("/storage/.diamond-android/private.zip"),false,true,false),None);
+    assert_eq!(FileBrowser::at("/share/games").archive_row(Path::new("/share/games/game.zip"),false,true,false),None);
+    assert_eq!(FileBrowser::at("/share/media").archive_row(external,false,true,false),None);
 }
 
 #[test]
@@ -2836,7 +2962,7 @@ fn main() -> io::Result<()> {
     let mut pad_controls = false;
     let mut gip_view = gamepad_view::View::default();
     let mut storage_status = StorageStatus {
-        mode: if std::env::var("MIXOS_PC_MODE").as_deref() == Ok("1") { "pc" } else { "standard" },
+        mode: StorageStatus::read_mode(&std::env::var("MIXOS_USB_MODE").unwrap_or_default(), "standard"),
         ..StorageStatus::default()
     };
     let storage_updates = storage_status.monitor();
@@ -2937,6 +3063,7 @@ fn main() -> io::Result<()> {
                 if standby { display.submit(Some(settings.clone())); }
                 app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
                 wifi.stop();
+                notifications.archives.cancel("Cancelled for power transition", frame);
                 screen.retire_gpu();
                 power_exit_started = Some(frame);
                 let _ = fs::write("/power-transition", "1");
@@ -2994,6 +3121,11 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        if storage_switching || pc_mode || (!local_ready && notifications.archives.source()
+            .is_some_and(|path| path.starts_with("/storage/Library"))) {
+            notifications.archives.cancel("Cancelled while storage access changed", frame);
+        }
+        let extracted = notifications.archives.poll(frame).refresh_directory;
         let files_finished = notifications.poll_file_operation();
         let games_visible = !home && !settings_open && browsing.is_none() && child.is_none() && !storage_switching;
         if games_visible { games.set_visibility(settings.show_hidden); }
@@ -3011,6 +3143,10 @@ fn main() -> io::Result<()> {
                 if browser.clipboard.as_ref().is_some_and(|(file, cut)| *cut && !file.path.exists()) {
                     browser.clipboard = None;
                 }
+                browser.scan = None;
+                browser.refresh();
+            }
+            if extracted.as_ref()==Some(&browser.directory) {
                 browser.scan = None;
                 browser.refresh();
             }
@@ -3171,6 +3307,9 @@ fn main() -> io::Result<()> {
         if background.is_empty() { recent_selection = None; }
         else if let Some(selected) = &mut recent_selection { *selected = (*selected).min(background.len()-1); }
         if let Some(request) = mode_pending.take().filter(|_| exit_pending.is_none()) {
+            if !matches!(request,"debug-on"|"debug-off") {
+                notifications.archives.cancel("Cancelled for storage mode change", frame);
+            }
             let pending = "/storage-mode-request.tmp";
             if fs::write(pending, request).and_then(|_| fs::rename(pending, layout::MODE_REQUEST)).is_err() {
                 notice = "STORAGE UNAVAILABLE".into();
@@ -3200,6 +3339,10 @@ fn main() -> io::Result<()> {
                     let message=std::str::from_utf8(&packet[..n]).unwrap_or("");
                     let answer=if !enabled { Some(b"USB Debug is off".to_vec()) }
                     else if let Some(args)=message.strip_prefix("LOG ") { Some(debug_logs.reply(args)) }
+                    else if let Some(request)=message.strip_prefix("RUNSTATUS ") {
+                        Some(if let Some((id,token))=request.split_once(' ') { debug_logs.status(id,token) }
+                            else { b"Invalid launch status request".to_vec() })
+                    }
                     else if message.starts_with("APPSTATUS ") || message.starts_with("STOP ") {
                         let (action,id)=message.split_once(' ').unwrap();
                         let active=active_identity.as_ref().and_then(debug_app_id)==Some(id);
@@ -3633,7 +3776,7 @@ fn main() -> io::Result<()> {
                     let mut snapshot=screen.pixels.clone();
                     if external_frame { let _=screen.file.read_exact_at(&mut snapshot,0); }
                     let _ = keys(&mut devices);
-                    usb_prompt=Some(UsbPrompt {token,selected:1,protocol:"gip",snapshot,
+                    usb_prompt=Some(UsbPrompt {token,selected:0,snapshot,
                         suspended:if suspend {child.as_ref().map(Child::id)} else {None}});
                 }
             }
@@ -3644,13 +3787,13 @@ fn main() -> io::Result<()> {
             for key in keys(&mut devices) {
                 if alert_keys {alerts.key(key,Instant::now());continue;}
                 match key {
-                    103|105=>prompt.selected=(prompt.selected+2)%3,
-                    106|108=>prompt.selected=(prompt.selected+1)%3,
-                    0x133 if prompt.selected==2=>prompt.protocol=if prompt.protocol=="gip" {"hid"} else {"gip"},
-                    28|0x130|0x13b|1|0x131=>{
-                        let mode=if matches!(key,1|0x131) {"charge"} else {["charge","pc",prompt.protocol][prompt.selected]};
-                        if matches!(mode,"hid"|"gip") && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
-                        let request=format!("{} {}",prompt.token.trim(),mode);
+                    103|105=>prompt.selected=(prompt.selected+shared_dashboard::USB_MODES.len()-1)%shared_dashboard::USB_MODES.len(),
+                    106|108=>prompt.selected=(prompt.selected+1)%shared_dashboard::USB_MODES.len(),
+                    1|0x131=>dismiss=true,
+                    28|0x130|0x13b=>{
+                        let mode=shared_dashboard::USB_MODES[prompt.selected];
+                        if mode==shared_dashboard::UsbMode::Gamepad && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
+                        let request=format!("{} {}",prompt.token.trim(),mode.request(settings.gamepad_protocol));
                         if fs::write("/storage-mode-request.tmp",request).and_then(|_|fs::rename("/storage-mode-request.tmp",layout::MODE_REQUEST)).is_ok() { dismiss=true; }
                     }
                     _=>{}
@@ -4121,6 +4264,7 @@ fn main() -> io::Result<()> {
                                     notice = "USB DEBUG IS UNAVAILABLE IN THIS BOOT".into();
                                 }
                             }
+                            S::GamepadProtocol => { settings.gamepad_protocol=settings.gamepad_protocol.next(); changed=true; }
                             S::Wifi => if matches!(key,28|0x130) { wifi.open(); },
                             S::DateTime => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
                             S::DeviceInfo => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
@@ -4152,7 +4296,7 @@ fn main() -> io::Result<()> {
                     103 => browser.selected = browser.selected.saturating_sub(1),
                     108 => browser.selected = (browser.selected+1).min(browser.entries.len().saturating_sub(1)),
                     1|0x131 => if !browser.back() { browsing = None; },
-                    0x134 if notifications.operation.is_none() && !storage_switching && !browser.media && (local_ready || !browser.directory.starts_with("/storage/Library")) => {
+                    0x134 if !notifications.file_busy() && !storage_switching && !browser.media && (local_ready || !browser.directory.starts_with("/storage/Library")) => {
                         if !browser.commands().is_empty() { browser.menu = Some(FileMenu::Commands(0)); }
                     }
                     28|0x130|0x13b => {
@@ -4161,6 +4305,15 @@ fn main() -> io::Result<()> {
                             notice = "LOCAL STORAGE UNAVAILABLE".into();
                         } else if let Some((path,is_dir)) = browser.entries.get(browser.selected).cloned() {
                             if is_dir { browser.enter(path); }
+                            else if let Some(action)=browser.archive_row(&path,is_dir,local_ready,pc_mode) {
+                                match action {
+                                    shared_dashboard::ArchiveRow::ReadOnly => notice="ARCHIVE LOCATION IS READ-ONLY".into(),
+                                    shared_dashboard::ArchiveRow::Extract if storage_switching || notifications.file_busy() => {
+                                        notice="ANOTHER FILE OPERATION IS RUNNING".into();
+                                    },
+                                    shared_dashboard::ArchiveRow::Extract => notifications.archives.start(&path,frame),
+                                }
+                            }
                             else if browser.media {
                                 screen.retire_gpu();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("media"),path]));
@@ -4427,6 +4580,7 @@ fn main() -> io::Result<()> {
                 S::Brightness => shared_dashboard::settings_percent(Some(u32::from(settings.brightness))),
                 S::Input => "RECENTER JOYSTICKS".into(),
                 S::Usb => if !can_switch_usb {"UNAVAILABLE"} else if debug_selected {"PC DEBUG ON"} else {"PC DEBUG OFF"}.into(),
+                S::GamepadProtocol => settings.gamepad_protocol.label().into(),
                 S::Wifi => wifi.label(),
                 S::DateTime => "SET UTC".into(),
                 S::DeviceInfo => "SYSTEM / THERMALS".into(),
@@ -4462,7 +4616,7 @@ fn main() -> io::Result<()> {
             continue;
         }
         if let Some(browser) = &browsing {
-            browser.draw(&mut screen,pc_mode,local_ready,usb_status,notifications.operation.is_some());
+            browser.draw(&mut screen,pc_mode,local_ready,usb_status,notifications.file_busy());
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration {
                 notifications.draw(&mut screen, browser.media || (pc_mode && browser.directory == browser.root));
             }

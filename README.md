@@ -2,6 +2,8 @@
 
 Diamond is a lightweight Linux operating system and shared dashboard for handhelds and tablets. Current ARM32 targets: **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Both use the same carousel, settings, battery meter, notification system and application presentation, adapted to their hardware. Joinet J13 supports ARMv7 diagnostic deployment under its stock Android kernel; firmware booting and partition flashing are not yet supported.
 
+For paired USB deployment, APK installation, and application logs, see [App deployment](device/common/APP-DEPLOYMENT.md).
+
 This is the **r22.3.17 source update** (applied over r22.3.16), not a compiled release. The current changes and validation limits are in `VALIDATION_R22_3_17.json`. Existing validation records describe earlier revisions. No new boot, apps or other built firmware images are shipped.
 
 ## Build

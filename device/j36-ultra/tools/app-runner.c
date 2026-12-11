@@ -42,6 +42,8 @@
 #include "video-scanout.h"
 #include "../../common/xbox-credentials.h"
 #include "../../common/android-sd.h"
+#include "../../common/debug-apk.h"
+#include "../../common/debug-windows.h"
 #define ROOT "/usb/system/apps"
 static volatile sig_atomic_t resumed;
 static int volume_level = -1;
@@ -332,7 +334,7 @@ static void bind_xbox_profile(void) {
     close(dir);
 }
 
-static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool debug_app, int library_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream) {
+static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -402,6 +404,11 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (android && diamond_bind_android_sd(ROOT "/tmp/diamond-android",ROOT "/tmp/diamond-sd-mount",65534)) {
         fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
     }
+    if (apk_fd >= 0 && diamond_debug_apk_mount(apk_fd, guest_source, ROOT)) return -1;
+    if (windows_fd >= 0 &&
+        diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME, ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
+        fprintf(stderr,"Windows apps require a writable ext4 SD card: %s\n",strerror(errno)); return -1;
+    }
     if (box86 && diamond_bind_box86_sd(ROOT "/tmp/diamond-box86",ROOT "/tmp/diamond-sd-mount",65534)) {
         fprintf(stderr,"Box86 requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
     }
@@ -440,8 +447,13 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         if (!*render_node && mount("sysfs",ROOT "/sys","sysfs",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0) return -1;
         if (setenv("GILRS_DISABLE_UDEV","1",1)<0) return -1;
     }
-    if (debug_app) {
-        if (library_fd >= 0) {
+    if (debug_app && apk_fd < 0) {
+        if (windows_fd >= 0) {
+            const char *game = ROOT "/tmp/game";
+            /* Wine maps PE image sections executable; keep this selected
+             * package read-only and never host-exec its entry. */
+            if (mkdir(game, 0755) || diamond_debug_guest_bind(windows_fd, guest_source, game, false)) return -1;
+        } else if (library_fd >= 0) {
             char source[64], path[PATH_MAX];
             struct stat before, after;
             snprintf(source,sizeof source,"/proc/self/fd/%d",library_fd);
@@ -463,7 +475,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         }
         const char *exchange = ROOT "/tmp/bridge-files";
         if (mkdir(exchange, 0755)) return -1;
-        if (library_fd < 0 || access(DEBUG_FILES,F_OK)==0) {
+        if ((library_fd < 0 && windows_fd < 0) || access(DEBUG_FILES,F_OK)==0) {
             if (bind_path(DEBUG_FILES, exchange, 0) ||
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
@@ -1217,6 +1229,18 @@ static unsigned long startup_resident_pages(pid_t app) {
     }
     return pages;
 }
+static int debug_open_package(const char *base, const char *id)
+{
+    int root = open(base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root < 0) return -1;
+    int package = openat(root, id, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int error = errno;
+    close(root);
+    if (package < 0) { errno = error; return -1; }
+    if (flock(package, LOCK_SH | LOCK_NB)) { error = errno; close(package); errno = error; return -1; }
+    return package;
+}
+
 int main(int argc,char **argv) {
     if (argc == 2 && (!strcmp(argv[1],"--warm-firefox") || !strcmp(argv[1],"browser"))) return 2;
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
@@ -1234,6 +1258,44 @@ int main(int argc,char **argv) {
         if (*end || n<3 || n>INT_MAX || fstat(n,&st)<0 || !S_ISDIR(st.st_mode)) return 2;
         library_fd=(int)n;
         debug_app=true;
+    }
+    char executable[1024] = {0}, guest_source[PATH_MAX];
+    int package = -1, program = -1;
+    bool debug_apk = false, apk_install_only = false, debug_windows = false;
+    if (debug_app && !library_game) {
+        package = debug_open_package(DEBUG_APPS, argv[2]);
+        if (package < 0) { perror("Open deployed application"); return 1; }
+        enum debug_app_kind kind = debug_package_kind(package);
+        program = installed_executable(package, executable, sizeof executable);
+        if (kind == DEBUG_APP_INVALID || program < 0) {
+            fprintf(stderr, "Deployed application metadata or entry is invalid.\n"); return 1;
+        }
+        debug_apk = kind == DEBUG_APP_APK;
+        debug_windows = kind == DEBUG_APP_WINDOWS;
+        if (!debug_apk && !debug_windows && kind != DEBUG_APP_LINUX) {
+            fprintf(stderr, "Deployed guest kind is not available in this runtime.\n"); return 1;
+        }
+        if ((debug_apk || debug_windows) &&
+            diamond_debug_guest_source(debug_apk ? program : package, guest_source)) {
+            perror("Locate deployed guest package"); return 1;
+        }
+        if (debug_apk) {
+            /* The authenticated launcher may pass its existing --debug
+             * tag and the single reserved install action. Nothing is
+             * forwarded as an Android argument or interpreted as a path. */
+            int first = argc > 3 && !strcmp(argv[3], "--debug") ? 4 : 3;
+            apk_install_only = argc == first + 1 && !strcmp(argv[first], DIAMOND_DEBUG_APK_INSTALL_ONLY);
+            if (argc != first && !apk_install_only) {
+                fprintf(stderr, "Deployed APKs do not take guest arguments.\n"); return 2;
+            }
+            if (diamond_debug_apk_check(program, executable)) { perror("Invalid deployed APK"); return 1; }
+            if (diamond_debug_apk_available(ROOT)) {
+                fprintf(stderr, "Android runtime is unavailable; install the matching Diamond apps image.\n"); return 1;
+            }
+            android = compat = true;
+        } else if (argc == 4 && !strcmp(argv[3], DIAMOND_DEBUG_APK_INSTALL_ONLY)) {
+            fprintf(stderr, "Install-only requires a deployed APK.\n"); return 2;
+        }
     }
     int media_fd = -1;
     const char *stream=NULL;
@@ -1262,6 +1324,25 @@ int main(int argc,char **argv) {
             if (media_fd < 0) { perror("Open media snapshot"); return 1; }
         }
     }
+    if (apk_install_only) {
+        /* Install has no window. Do not create Xvfb, a framebuffer owner,
+         * input devices, or a session bus just to stage the signed APK. */
+        pid_t dashboard = getppid();
+        if (enter_runtime(false, false, true, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
+            perror("Android SD install environment"); return 1;
+        }
+        close(program); close(package);
+        char active[32];
+        int length = snprintf(active, sizeof active, "I%ld\n", (long)getpid());
+        (void)send(STDIN_FILENO, active, length, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (fcntl(STDIN_FILENO, F_SETFD, FD_CLOEXEC) || setgroups(0, NULL) ||
+            setgid(65534) || setuid(65534) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) {
+            perror("Android install credentials"); return 126;
+        }
+        stop_with_parent(dashboard);
+        diamond_debug_apk_exec(true, false);
+        perror("Android APK installer"); return 127;
+    }
     /* Prefer retiring this foreground workload under memory pressure. */
     int adj = open("/proc/self/oom_score_adj", O_WRONLY|O_CLOEXEC);
     if (adj >= 0) { if (write(adj,"400",3) < 0) perror("oom_score_adj"); close(adj); }
@@ -1278,7 +1359,7 @@ int main(int argc,char **argv) {
     notification_fd=open(notification_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
     if(notification_fd<0){perror("Notification overlay");return 1;}
     host_devices=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    if(debug_app||xbox) {
+    if ((debug_app && !debug_apk) || xbox) {
         int check=host_devices<0?-1:openat(host_devices,"uinput",O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
         if(check<0){fprintf(stderr,"Managed game controllers require /dev/uinput in the matching Diamond kernel.\n");return 1;}
         close(check);
@@ -1302,29 +1383,36 @@ int main(int argc,char **argv) {
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
-    if(enter_runtime(browser, xbox, android, box86, debug_app, library_fd, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, xbox, android, box86, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("MixOS app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
-    if (debug_app || xbox) {
+    if ((debug_app && !debug_apk) || xbox) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (gamepads < 0) { perror("Game controller directory"); return 1; }
     }
     unsigned count = refresh_inputs(input_directory, gamepads, xbox, inputs, 0);
-    char executable[1024] = {0};
-    int package = -1, program = -1;
+    if (debug_apk) { close(program); close(package); program = package = -1; }
+    if (debug_app && !debug_apk && !library_game) {
+        /* Never fchdir to an open directory from outside the guest mount.
+         * Reopen on the guest side and confirm the pinned inode identity. */
+        int local = debug_windows ? open("/tmp/game", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                                  : debug_open_package("/opt/mixos-debug", argv[2]);
+        struct stat before, after;
+        if (local < 0 || fstat(package, &before) || fstat(local, &after) ||
+            before.st_dev != after.st_dev || before.st_ino != after.st_ino) {
+            fprintf(stderr,"Deployed package changed while opening the guest environment.\n"); return 1;
+        }
+        close(package); package = local;
+        /* Keep a lease in the supervisor while the app is active. A Windows
+         * mount uses the package directory itself rather than the full store. */
+        if (debug_windows && (flock(package, LOCK_SH | LOCK_NB) ||
+            diamond_debug_windows_preflight(program))) return 1;
+    }
     if (library_game) {
         package=open("/tmp/game",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
         program=package_file(package,argv[2]);
         if (program<0 || strlen(argv[2])>=sizeof executable) { perror("Open library game"); return 1; }
         strcpy(executable,argv[2]);
-    } else if (debug_app) {
-        char path[96];
-        snprintf(path,sizeof path,"/opt/mixos-debug/%s",argv[2]);
-        package=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-        if (package<0 || flock(package,LOCK_SH|LOCK_NB) ||
-            (program=installed_executable(package,executable,sizeof executable))<0) {
-            perror("Open deployed application"); return 1;
-        }
     }
     char resolution[64], display_name[32];
     snprintf(resolution,sizeof resolution,"%ux%ux24",var.xres,var.yres);
@@ -1416,7 +1504,23 @@ int main(int argc,char **argv) {
         if(setgroups(0,NULL)<0 || setgid(65534)<0 || setuid(65534)<0) { perror("Application credentials"); _exit(126); }
         // Linux clears the parent-death signal when credentials change.
         stop_with_parent(runner);
-        if (debug_app) {
+        if (debug_apk) {
+            if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) { perror("Android launch restrictions"); _exit(126); }
+            if (*render_node) (void)configure_app_gl();
+            diamond_debug_apk_exec(false, true);
+        } else if (debug_windows) {
+            if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || fchdir(package) ||
+                setenv("MIXOS_DEBUG_APP_ID", argv[2], 1) || setenv("MIXOS_EXCHANGE", "/tmp/bridge-files", 1)) {
+                perror("Windows application environment"); _exit(126);
+            }
+            char *leaf = strrchr(executable, '/');
+            if (leaf) {
+                *leaf++ = 0;
+                if (chdir(executable)) { perror("Windows application directory"); _exit(126); }
+            } else leaf = executable;
+            (void)configure_app_gl();
+            diamond_debug_windows_exec(program, leaf, argv+3);
+        } else if (debug_app) {
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || (*executable && fchdir(package))) {
                 perror("Debug application environment"); _exit(126);
             }
@@ -1610,7 +1714,7 @@ int main(int argc,char **argv) {
             }
             has_frame=true;
         }
-        send_input(display,inputs,count,notification_captured,browser || compat,debug_app || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
+        send_input(display,inputs,count,notification_captured,browser || compat,(debug_app && !debug_apk) || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
         bool show_buttons = !debug_app && !xbox && !compat && !browser && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
