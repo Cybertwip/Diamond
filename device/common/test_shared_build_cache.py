@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+
+
+def module(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+android = module(HERE / "build-android-runtime.py", "build_android_runtime")
+apt_runtime = module(HERE.parent / "alcatel-9006w/application_runtime.py", "apt_runtime")
+
+
+class SharedToolchainTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.keyring = self.root / "keyring"
+        self.keyring.write_text("public test keyring")
+        self.packages = ["ccache", "pkg-config"]
+        self.spec = android.bootstrap_spec(self.packages, self.keyring, "default")
+
+    def test_source_changes_keep_guest_but_not_build_output(self):
+        guest, old = android.toolchain_paths(self.root, self.spec, "old")
+        self.assertEqual(guest, android.toolchain_paths(self.root, self.spec, "new")[0])
+        self.assertNotEqual(old, android.toolchain_paths(self.root, self.spec, "new")[1])
+        self.assertEqual(self.spec, android.bootstrap_spec(
+            ["pkg-config", "ccache", "ccache"], self.keyring, "default"))
+        for new_spec in (
+            android.bootstrap_spec(self.packages + ["libvixl-dev"], self.keyring, "default"),
+            android.bootstrap_spec(self.packages, self.keyring, "security20261211"),
+            dict(self.spec, arch="arm64"),
+        ):
+            self.assertNotEqual(guest, android.toolchain_paths(self.root, new_spec, "old")[0])
+        self.keyring.write_text("new keyring")
+        self.assertNotEqual(guest, android.toolchain_paths(
+            self.root, android.bootstrap_spec(self.packages, self.keyring, "default"), "old")[0])
+
+    @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
+    def test_reuses_guest_and_runs_real_cache_hooks(self):
+        guest, _ = android.toolchain_paths(self.root, self.spec, "blob")
+        pool = self.root / "pool with spaces" / "archives"
+        pool.mkdir(parents=True)
+        (pool / "existing.deb").write_bytes(b"cached")
+        invocations = []
+
+        def run(args):
+            if args[0] != "mmdebstrap":
+                subprocess.run([str(a) for a in args], check=True)
+                return
+            invocations.append(args)
+            dest = args[-3]
+            def hook(name):
+                command = next(item.partition("=")[2] for item in args if item.startswith(name + "="))
+                subprocess.run(["sh", "-c", command, "hook", str(dest)], check=True)
+            hook("--setup-hook")
+            installed = dest / "var/cache/apt/archives"
+            self.assertEqual((installed / "existing.deb").read_bytes(), b"cached")
+            (installed / "debian-package.deb").write_bytes(b"new")
+            hook("--customize-hook")
+
+        with mock.patch.object(android, "run", side_effect=run), \
+             mock.patch.object(android.shutil, "which", return_value="/fake/mmdebstrap"):
+            android.bootstrap_chroot(guest, self.spec, self.keyring, pool, [])
+            android.bootstrap_chroot(guest, self.spec, self.keyring, pool, [])
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(json.loads((guest / ".diamond-bootstrap.json").read_text()), self.spec)
+        self.assertEqual((pool / "debian-package.deb").read_bytes(), b"new")
+        self.assertEqual(guest.stat().st_mode & 0o777, 0o755)
+
+    @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
+    def test_incomplete_bootstrap_is_not_published(self):
+        guest, _ = android.toolchain_paths(self.root, self.spec, "blob")
+        pool = self.root / "pool/archives"
+
+        def run(args):
+            if args[0] == "mmdebstrap":
+                (args[-3] / "partial-root").write_text("not bootstrapped")
+                raise subprocess.CalledProcessError(1, "mmdebstrap")
+            subprocess.run([str(a) for a in args], check=True)
+
+        with mock.patch.object(android, "run", side_effect=run), \
+             mock.patch.object(android.shutil, "which", return_value="/fake/mmdebstrap"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                android.bootstrap_chroot(guest, self.spec, self.keyring, pool, [])
+        self.assertFalse(guest.exists())
+        self.assertFalse(list(guest.parent.glob(".bootstrap-*")))
+
+    def test_immutable_guest_and_resumable_work_have_private_mounts(self):
+        cmd = android.BUILD_COMMAND
+        subprocess.run(["sh", "-n", "-c", cmd], check=True)
+        self.assertIn('remount,bind,ro "$root"', cmd)
+        self.assertIn('mount --bind "$work" "$root/build"', cmd)
+        self.assertIn('--userspec="$user"', cmd)
+        self.assertIn("CCACHE_COMPILERCHECK=content", cmd)
+        self.assertIn("meson subprojects download", cmd)
+        self.assertIn("-Ddownload=false", cmd)
+
+
+class SharedAptTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Linux APT worker tooling needed")
+    def test_private_indices_and_shared_authenticated_archive(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pool = root / "common"
+            tree = root / "package"
+            (tree / "DEBIAN").mkdir(parents=True)
+            (tree / "DEBIAN/control").write_text(
+                "Package: sample\nVersion: 1.0\nArchitecture: armhf\nMaintainer: Test <test@example.com>\n"
+                "Description: temporary test package\n")
+            binary = root / "sample_1.0_armhf.deb"
+            subprocess.run(["dpkg-deb", "--build", str(tree), str(binary)], check=True, capture_output=True)
+            digest = apt_runtime.sha256(binary)
+            commands, transfers = [], []
+            shared_archive = pool / "apt/debian-trixie-armhf/archives" / binary.name
+
+            def run(cmd, **kwargs):
+                commands.append(list(cmd))
+                if "--simulate" in cmd:
+                    return "Inst sample (1.0 Debian:stable [armhf])\n"
+                if "show" in cmd:
+                    return f"Package: sample\nVersion: 1.0\nArchitecture: armhf\nSHA256: {digest}\n"
+                if "--download-only" in cmd and not shared_archive.is_file():
+                    shutil.copyfile(binary, shared_archive)
+                    transfers.append(shared_archive)
+                return ""
+
+            left, right = root / "pixi/runtime", root / "j36/runtime"
+            with mock.patch.dict(os.environ, DIAMOND_SHARED_BUILD_CACHE=str(pool)), \
+                 mock.patch.object(apt_runtime, "run", side_effect=run):
+                paths_a, records_a = apt_runtime.apt_download(left, ["sample"])
+                paths_b, records_b = apt_runtime.apt_download(right, ["sample"])
+                self.assertEqual(paths_a, paths_b)
+                self.assertEqual(records_a, records_b)
+                self.assertEqual(transfers, [shared_archive])
+                self.assertTrue((left / "lists").is_dir() and (right / "lists").is_dir())
+                for private_root in (left, right):
+                    self.assertTrue(any(f"Dir::State::lists={private_root / 'lists'}" in c for c in commands))
+                bad = bytearray(shared_archive.read_bytes())
+                # A valid deb control member still identifies package/arch, but
+                # a changed ar header timestamp changes the signed archive SHA.
+                bad[24:36] = b"1720000000  "
+                shared_archive.write_bytes(bad)
+                with self.assertRaisesRegex(RuntimeError, "does not match its authenticated Debian index"):
+                    apt_runtime.apt_download(left, ["sample"])
+
+
+
+class Box86CacheTests(unittest.TestCase):
+    def test_two_board_staging_calls_reuse_binary_and_bad_hash_relinks(self):
+        box86 = module(HERE / "build-box86.py", "build_box86")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor = root / "apps/box86"
+            vendor.mkdir(parents=True)
+            (vendor / "CMakeLists.txt").write_text("fixture")
+            package = root / "cache"
+            # The mock compiler writes a minimal ARMhf ELF header; the real
+            # validator, file digest, atomic copies and receipt are exercised.
+            expected = b"\x7fELF\x01\x01" + bytes(10) + b"\x02\x00\x28\x00" + bytes(16) + b"\x00\x04\x00\x00" + bytes(12)
+            cmake = []
+
+            def run(args, check):
+                if args[0] == "rsync":
+                    return
+                cmake.append(args)
+                if "--build" in args:
+                    binary = Path(args[args.index("--build") + 1]) / "box86"
+                    self.assertFalse(binary.exists(), "a bad cache artifact must not survive relinking")
+                    binary.parent.mkdir(parents=True, exist_ok=True)
+                    binary.write_bytes(expected)
+
+            pixi = root / "pixi/box86"
+            j36 = root / "j36/box86"
+            compiler = "/toolchain/bin/arm-linux-gnueabihf-gcc"
+            with mock.patch.object(box86, "REPO", root), \
+                 mock.patch.object(box86.shutil, "which", return_value=compiler), \
+                 mock.patch.object(box86, "compiler_identity", return_value="toolchain"), \
+                 mock.patch.object(box86.subprocess, "run", side_effect=run):
+                box86.build(package, pixi, compiler, 2)
+                box86.build(package, j36, compiler, 2)
+                self.assertEqual(len(cmake), 2, "second board must not configure or build")
+                self.assertEqual(pixi.read_bytes(), j36.read_bytes())
+                binary = package / "armhf-toolchain/build/box86"
+                binary.write_bytes(expected + b"altered")
+                box86.build(package, j36, compiler, 2)
+                self.assertEqual(len(cmake), 4)
+                self.assertEqual(j36.read_bytes(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

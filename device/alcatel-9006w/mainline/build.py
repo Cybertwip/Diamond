@@ -27,6 +27,8 @@ from splash_asset import header as splash_header
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
 sys.path.insert(0, str(BOARD))
+sys.path.insert(0, str(BOARD.parent / "common"))
+from kernel_ccache import configure as kernel_cache, locate_compiler
 from boot_image import kernel_architecture
 from kernel_config import extract_kernel_config
 from kernel_products import MAINLINE_FBDEV_REQUIRED, validate_mainline_runtime
@@ -637,7 +639,7 @@ def compile_kernel(args):
     minor = int(re.search(r"^PATCHLEVEL = (\d+)$", makefile, re.M).group(1))
     if (major, minor) < (6, 12):
         raise ValueError("mainline profile requires Linux 6.12 or later; legacy kernels are not accepted")
-    compiler = shutil.which(args.cross_compile + "gcc")
+    compiler = locate_compiler(args.cross_compile + "gcc", os.environ)
     if not compiler:
         raise ValueError("ARM32 cross compiler not found: " + args.cross_compile + "gcc")
     located_compiler = Path(compiler).absolute()
@@ -718,7 +720,9 @@ def compile_kernel(args):
     environment = dict(os.environ, LC_ALL="C", KBUILD_BUILD_USER="diamond", KBUILD_BUILD_HOST="builder",
                        KBUILD_BUILD_VERSION="1", KCONFIG_ALLCONFIG=str(effective_config))
     environment.pop("KCONFIG_CONFIG", None)
-    make = ["make", "-C", str(source), f"O={output}", "ARCH=arm", f"CROSS_COMPILE={prefix}"]
+    compiler_options, environment, cache_note = kernel_cache("arm", str(located_compiler), environment)
+    print(f"[diamond-kernel-cache] {cache_note}", file=sys.stderr, flush=True)
+    make = ["make", "-C", str(source), f"O={output}", "ARCH=arm", f"CROSS_COMPILE={prefix}", *compiler_options]
     log_path = output / "build.log"
     with log_path.open("wb") as log:
         def stage(name, targets):

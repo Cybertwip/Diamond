@@ -8,21 +8,67 @@ JDK, source checkouts and build cache are not included in the firmware.
 from __future__ import annotations
 import argparse
 import fcntl
-import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
+import re
+import shlex
 import shutil
 import stat
 import subprocess
 import tempfile
 
+from build_cache import digest_file, fingerprint_tree, identity, lock, write_marker
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 STARTER = REPO / "apps/apk-starter"
 PREFIX = "/opt/diamond-apk"
+MIRRORS = ["deb https://deb.debian.org/debian trixie main",
+           "deb https://deb.debian.org/debian-security trixie-security main"]
+
+BUILD_COMMAND = r'''
+set -eu
+root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"; wrap_id="$6"
+mount --make-rprivate /
+mount --bind "$root" "$root"
+mount -o remount,bind,ro "$root"
+mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
+mount --bind /dev "$root/dev"
+mount --bind "$work" "$root/build"
+mount --bind "$work/tmp" "$root/tmp"
+mount --bind "$cache" "$root/diamond-cache"
+chroot --userspec="$user" "$root" /usr/bin/env HOME=/build PATH=/usr/lib/ccache:/usr/bin:/bin \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 DIAMOND_JOBS="$jobs" CCACHE_DIR=/diamond-cache/ccache \
+    CCACHE_COMPILERCHECK=content CCACHE_BASEDIR=/build MAKEFLAGS=--output-sync=target \
+    /bin/sh -eu -c '
+        cd /build/src
+        if [ ! -f /build/native/build.ninja ]; then
+            # A failed configure is not a resumable Ninja build.
+            rm -rf -- /build/native
+            target="/diamond-cache/upstream/$1"
+            if [ ! -f "$target/.complete" ]; then
+                temp=$(mktemp -d /diamond-cache/upstream/.fetch-XXXXXX)
+                trap "rm -rf -- \"$temp\"" EXIT
+                cp -a native/. "$temp/"
+                meson subprojects download --sourcedir "$temp"
+                touch "$temp/.complete"
+                mv "$temp" "$target"
+                trap - EXIT
+            fi
+            if [ ! -f /build/.upstream-copied ]; then
+                cp -a "$target/subprojects/." native/subprojects/
+                touch /build/.upstream-copied
+            fi
+            meson setup /build/native native --prefix=/opt/diamond-apk --buildtype=release \
+                -Ddiamond_arm32=true -Ddigitalis=false -Ddownload=false
+        fi
+        meson compile -C /build/native -j "$DIAMOND_JOBS"
+        DESTDIR=/build/output meson install -C /build/native --no-rebuild
+    ' diamond-guest "$wrap_id"
+'''
 
 
 def package_list(path):
@@ -47,23 +93,77 @@ def authenticated_debian():
     return module
 
 
+def include_source(relative):
+    if any(part in {".git", "__pycache__", "packagecache", "build", ".pytest_cache"} for part in relative.parts):
+        return False
+    return (relative.parts[:2] != ("native", "subprojects")
+            or relative.parts[2:3] == ("packagefiles",)
+            or len(relative.parts) == 3 and relative.suffix == ".wrap")
+
+
 def source_id():
-    digest = hashlib.sha256()
-    for path in sorted(STARTER.rglob("*")):
-        relative = path.relative_to(STARTER)
-        if not path.is_file() or path.is_symlink():
-            continue
-        if any(part in {".git", "__pycache__", "packagecache", "build", ".pytest_cache"}
-               for part in relative.parts):
-            continue
-        if (relative.parts[:2] == ("native", "subprojects") and path.suffix != ".wrap"
-                and relative.parts[2:3] != ("packagefiles",)):
-            continue
-        digest.update(str(relative).encode() + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-    digest.update(Path(__file__).read_bytes())
-    digest.update((HERE / "android-runtime-packages.txt").read_bytes())
-    return digest.hexdigest()
+    return identity({"source": fingerprint_tree(STARTER, include_source),
+                     "builder": digest_file(__file__), "helpers": digest_file(HERE / "build_cache.py")})
+
+
+def wrap_id():
+    return fingerprint_tree(STARTER, lambda rel: rel.parts[:2] == ("native", "subprojects") and include_source(rel))
+
+
+def bootstrap_spec(packages, keyring, refresh):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", refresh):
+        raise ValueError("DIAMOND_RUNTIME_REFRESH must be a short ASCII label")
+    return {"recipe": 1, "arch": "armhf", "suite": "trixie", "variant": "buildd",
+            "mirrors": MIRRORS, "keyring_sha256": digest_file(keyring), "packages": sorted(set(packages)),
+            "refresh": refresh, "worker_machine": platform.machine()}
+
+
+def toolchain_paths(work, spec, source):
+    name = "armhf-" + identity(spec)
+    return work / "toolchains" / name, work / "builds" / name / source
+
+
+def bootstrap_chroot(root, spec, keyring, archives, sudo):
+    receipt = root / ".diamond-bootstrap.json"
+    if root.exists():
+        if receipt.is_symlink() or not receipt.is_file() or json.loads(receipt.read_text()) != spec:
+            raise RuntimeError(f"Unrecognized Android toolchain preserved: {root}")
+        print(f"Reusing Debian ARMhf toolchain: {root}", flush=True)
+        return
+    root.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix=".bootstrap-", dir=root.parent))
+    # Cache .debs by the Debian archive's own filename. mmdebstrap still resolves
+    # and authenticates against its signed index; the cache supplies bytes only.
+    # Copy rather than bind so APT cleanup cannot delete the shared originals.
+    pool = shlex.quote(str(archives))
+    setup = ('mkdir -p "$1/var/cache/apt/archives"; for f in ' + pool +
+             '/*.deb; do [ -f "$f" ] || continue; cp --reflink=auto -- "$f" "$1/var/cache/apt/archives/"; done')
+    collect = ('for f in "$1"/var/cache/apt/archives/*.deb; do [ -f "$f" ] || continue; '
+               'dst=' + pool + '/"${f##*/}"; [ ! -e "$dst" ] || continue; '
+               'cp --reflink=auto -- "$f" "$dst.pending"; chmod 0644 "$dst.pending"; mv -f -- "$dst.pending" "$dst"; done')
+    try:
+        with lock(archives.parent / ".download.lock"):
+            archives.mkdir(parents=True, exist_ok=True)
+            if not shutil.which("mmdebstrap"):
+                raise RuntimeError("Install mmdebstrap and qemu-user-static/binfmt-support on the Linux worker")
+            print(f"Provisioning Debian ARMhf toolchain: {root}", flush=True)
+            run([*sudo, "mmdebstrap", "--mode=root", "--architectures=armhf",
+                 "--variant=" + spec["variant"], "--include=" + ",".join(spec["packages"]),
+                 "--skip=essential/unlink", "--setup-hook=set -eu; " + setup,
+                 "--customize-hook=set -eu; " + collect, "--keyring=" + str(keyring),
+                 spec["suite"], temporary, *spec["mirrors"]])
+        run([*sudo, "chmod", "0755", temporary])
+        run([*sudo, "install", "-d", "-m", "0755", temporary / "build", temporary / "diamond-cache"])
+        # Install a root-owned receipt so normal builds cannot accidentally
+        # mutate the completed environment; publish only after success.
+        with tempfile.NamedTemporaryFile(mode="w", dir=root.parent) as marker:
+            json.dump(spec, marker, sort_keys=True)
+            marker.flush()
+            run([*sudo, "install", "-m", "0644", marker.name, temporary / receipt.name])
+        temporary.rename(root)
+    finally:
+        if temporary.exists():
+            run([*sudo, "rm", "-rf", "--one-file-system", "--", temporary])
 
 
 def validate_prefix(prefix):
@@ -92,69 +192,45 @@ def validate_prefix(prefix):
 def compile_runtime(work, jobs):
     if platform.system() != "Linux":
         raise RuntimeError("Android builds must run inside the Linux worker")
-    identity = source_id()
-    root = work / ("armhf-" + identity[:20])
-    root.mkdir(parents=True, exist_ok=True)
-    prefix = root / "build/output/opt/diamond-apk"
-    marker = root / "build/.diamond-build-complete"
-    if marker.is_file() and marker.read_text().strip() == identity:
-        validate_prefix(prefix)
-        return prefix
+    source_key = source_id()
     sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
-    if not shutil.which("mmdebstrap"):
-        raise RuntimeError("Install mmdebstrap and qemu-user-static/binfmt-support on the Linux worker")
-    packages = sorted(set(package_list(STARTER / "native/packages-debian.txt") +
-                          RUNTIME_PACKAGES + ["ca-certificates", "passwd", "util-linux"]))
-    debian = authenticated_debian()
-    keyring, _ = debian.archive_keyring()
-    # mmdebstrap configures packages (JDK, pkg-config, Java certificates,
-    # GLib schemas) that cannot be used from an unconfigured dpkg extraction.
-    if not (root / ".diamond-bootstrap-complete").is_file():
-        if any(root.iterdir()):
-            raise RuntimeError(f"Incomplete Android bootstrap at {root}; remove that build-only directory and retry")
-        run([*sudo, "mmdebstrap", "--mode=root", "--architectures=armhf",
-             "--variant=buildd", "--include=" + ",".join(packages),
-             "--keyring=" + str(keyring), "trixie", root,
-             "deb https://deb.debian.org/debian trixie main",
-             "deb https://deb.debian.org/debian-security trixie-security main"])
-        run([*sudo, "touch", root / ".diamond-bootstrap-complete"])
-    uid = os.getuid() if os.getuid() else 1000
-    gid = os.getgid() if os.getuid() else 1000
-    run([*sudo, "install", "-d", "-m", "0755", "-o", str(uid), "-g", str(gid), root / "build"])
-    source = root / "build/src"
-    if not source.exists():
-        run([*sudo, "install", "-d", "-m", "0755", "-o", str(uid), "-g", str(gid), source])
-        run(["rsync", "-a", "--exclude=.git", "--exclude=__pycache__", "--exclude=.pytest_cache",
-             "--exclude=packagecache", "--exclude=build",
-             "--include=/native/subprojects/*.wrap",
-             "--include=/native/subprojects/packagefiles/***",
-             "--exclude=/native/subprojects/*",
-             str(STARTER) + "/", str(source) + "/"])
-        # Vendored upstream sources are not substituted for the exact revisions
-        # in native/subprojects/*.wrap, which include the app-store/split hooks.
-        if os.getuid() == 0:
-            run(["chown", "-R", f"{uid}:{gid}", source])
-    # The private mount namespace dies with the build command; no host proc or
-    # dev mounts survive a failed compiler. The compiler itself is non-root.
-    command = r'''
-set -eu
-root="$1"; user="$2"; jobs="$3"
-mount --make-rprivate /
-mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
-mount --bind /dev "$root/dev"
-chroot --userspec="$user" "$root" /usr/bin/env HOME=/build PATH=/usr/bin:/bin     LANG=C.UTF-8 LC_ALL=C.UTF-8 DIAMOND_JOBS="$jobs" /bin/sh -eu -c '
-        cd /build/src
-        if [ ! -f /build/native/meson-private/coredata.dat ]; then
-            meson setup /build/native native --prefix=/opt/diamond-apk --buildtype=release                 -Ddiamond_arm32=true -Ddigitalis=false
-        fi
-        meson compile -C /build/native -j "$DIAMOND_JOBS"
-        DESTDIR=/build/output meson install -C /build/native --no-rebuild
-    '
-'''
+    packages = package_list(STARTER / "native/packages-debian.txt") + RUNTIME_PACKAGES + [
+        "ca-certificates", "passwd", "util-linux", "ccache"]
+    keyring, _ = authenticated_debian().archive_keyring()
+    spec = bootstrap_spec(packages, keyring, os.environ.get("DIAMOND_RUNTIME_REFRESH", "default"))
+    root, workspace = toolchain_paths(work, spec, source_key)
+    prefix = workspace / "output/opt/diamond-apk"
+    marker = workspace / ".diamond-build-complete"
+    if marker.is_file() and marker.read_text().strip() == source_key:
+        validate_prefix(prefix)
+        print(f"Reusing verified ARMhf Android runtime: {prefix}", flush=True)
+        return prefix
+
+    pool = Path(os.environ["DIAMOND_SHARED_BUILD_CACHE"]) if os.environ.get("DIAMOND_SHARED_BUILD_CACHE") else work
+    bootstrap_chroot(root, spec, keyring, pool / "apt/debian-trixie-armhf/archives", sudo)
+    uid, gid = (os.getuid(), os.getgid()) if os.getuid() else (1000, 1000)
+    source = workspace / "src"
+    workspace.mkdir(parents=True, exist_ok=True)
+    cache = work / "cache"
+    for directory in (workspace, workspace / "tmp", cache, cache / "ccache", cache / "upstream"):
+        run([*sudo, "install", "-d", "-m", "0755", "-o", str(uid), "-g", str(gid), directory])
+    if not source.is_dir():
+        with tempfile.TemporaryDirectory(prefix=".source-", dir=workspace) as tmp:
+            temp = Path(tmp) / "src"
+            temp.mkdir()
+            run(["rsync", "-a", "--exclude=.git", "--exclude=__pycache__", "--exclude=.pytest_cache",
+                 "--exclude=packagecache", "--exclude=build",
+                 "--include=/native/subprojects/*.wrap", "--include=/native/subprojects/packagefiles/***",
+                 "--exclude=/native/subprojects/*", str(STARTER) + "/", str(temp) + "/"])
+            if os.getuid() == 0:
+                run(["chown", "-R", f"{uid}:{gid}", temp])
+            temp.rename(source)
+    # The compiler runs unprivileged, with a reusable read-only guest and
+    # source-specific writable /build. A private mount namespace dies on exit.
     run([*sudo, "unshare", "--mount", "--propagation", "private", "/bin/sh", "-c",
-         command, "diamond-android-build", root, f"{uid}:{gid}", str(jobs)])
+         BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs), wrap_id()])
     validate_prefix(prefix)
-    marker.write_text(identity + "\n")
+    write_marker(marker, source_key + "\n")
     return prefix
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fcntl
 import hashlib
 import json
 import os
@@ -95,7 +96,17 @@ def archive_keyring():
 def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
     """Resolve a full ARMhf closure with no reliance on host installed packages."""
     work = Path(work).resolve()
-    for name in ("lists/partial", "archives/partial", "cache", "log"):
+    shared = os.environ.get("DIAMOND_SHARED_BUILD_CACHE")
+    archives = (Path(shared) / "apt/debian-trixie-armhf/archives") if shared else work / "archives"
+    archives = archives.resolve()
+    (archives / "partial").mkdir(parents=True, exist_ok=True)
+    with (archives.parent / ".download.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _apt_download(work, archives, packages, refresh=refresh, components=components)
+
+
+def _apt_download(work, archive_dir, packages, *, refresh, components):
+    for name in ("lists/partial", "cache", "log"):
         (work / name).mkdir(parents=True, exist_ok=True)
     keyring, _ = archive_keyring()
     sources = work / "sources.list"
@@ -113,7 +124,7 @@ def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
                "-o", f"Dir::Cache={work / 'cache'}",
                "-o", f"Dir::Cache::pkgcache={work / 'cache/pkgcache.bin'}",
                "-o", f"Dir::Cache::srcpkgcache={work / 'cache/srcpkgcache.bin'}",
-               "-o", f"Dir::Cache::archives={work / 'archives'}", "-o", f"Dir::Log={work / 'log'}",
+               "-o", f"Dir::Cache::archives={archive_dir}", "-o", f"Dir::Log={work / 'log'}",
                "-o", "Debug::NoLocking=true", "-o", "Acquire::Languages=none",
                "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false"]
     apt = "/usr/bin/apt-get" if Path("/usr/bin/apt-get").is_file() else _tool("apt-get")
@@ -134,7 +145,8 @@ def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
     if any(key not in authenticated for key in selected):
         raise RuntimeError("A selected application package has no hash in the authenticated Debian index")
     run([apt, *options, "--download-only", "--no-install-recommends", "-y", "install", *packages])
-    archives = sorted((work / "archives").glob("*.deb"))
+    names = {name for name, _ in selected}
+    archives = sorted(path for path in archive_dir.glob("*.deb") if path.name.partition("_")[0] in names)
     if not archives:
         raise RuntimeError("APT did not provide an authenticated ARMhf package closure")
     records = []
@@ -689,6 +701,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         raise RuntimeError("Application payloads build inside the shared Linux/Multipass worker")
     work = Path(stage).resolve() / "app-runtime"
     work.mkdir(parents=True, exist_ok=True)
+    shared = Path(os.environ.get("DIAMOND_SHARED_BUILD_CACHE") or work)
     for command in ("dpkg-deb", "readelf", "rsync", "patch", "pkg-config", "clang", "cmake", cross_compile + "gcc", cross_compile + "g++"):
         _tool(command)
     archives, packages = apt_download(work / "apt-runtime", RUNTIME_PACKAGES)
@@ -715,13 +728,13 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud", "usr/bin/diamond-gpu-render"):
             (root / name).chmod(0o755)
         run(["python3", HERE.parent / "common/build-box86.py",
-             "--work", work / "box86-build", "--output", root / "usr/bin/box86",
+             "--work", shared / "box86-build", "--output", root / "usr/bin/box86",
              "--compiler", cross_compile + "gcc", "--jobs", str(jobs)])
         box86_license = root / "opt/mixos/licenses/box86"
         box86_license.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")
         run(["python3", HERE.parent / "common/build-android-runtime.py",
-             "--work", work / "android-build", "--output", root, "--jobs", str(jobs)])
+             "--work", shared / "android-build", "--output", root, "--jobs", str(jobs)])
         # The Qualcomm UDC uses the same GIP/HID encoder as the J36. Build
         # statically so the USB supervisor can run it outside the apps chroot.
         pad = root / "usr/bin/diamond-gamepad-usb"
