@@ -683,6 +683,7 @@ def compile_kernel(args):
                     ("usb-pixi7-current-budget.patch", "9006W gadget current budget notifications"),
                     ("wcnss-regulator-selection.patch", "WCNSS Pronto power-domain regulator selection"),
                     ("wcnss-nv-trace.patch", "WCNSS control and WLAN NV metadata diagnostics"),
+                    ("wcnss-legacy-nv-header.patch", "optional 9006W legacy WCNSS control NV framing"),
                     ("wcnss-boot-votes.patch", "bounded 9006W WCNSS startup vote experiment"),
                     ("kxtj9-iio.patch", "captured Kionix alternative accelerometer"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),

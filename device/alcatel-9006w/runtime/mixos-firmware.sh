@@ -255,6 +255,23 @@ start_remoteproc() {
         vote_param=/sys/module/qcom_wcnss_pil/parameters/diamond_hold_boot_votes
         vote_marker=/run/mixos-data/system/wifi-hold-boot-votes
         control_marker=/run/mixos-data/system/wifi-control-only
+        legacy_param=/sys/module/wcnss_ctrl/parameters/diamond_legacy_nv_header
+        legacy_marker=/run/mixos-data/system/wifi-legacy-nv-header
+        # Only one experiment per boot. Never change the original NV file.
+        if [ -e "$legacy_marker" ] || [ -L "$legacy_marker" ]; then
+            [ -f "$legacy_marker" ] && [ ! -L "$legacy_marker" ] && \
+                [ "$( $BB stat -c '%a:%s' "$legacy_marker" )" = 600:0 ] && \
+                [ "$( $BB cat /run/mixos-storage-kind 2>/dev/null )" = emmc ] && \
+                [ ! -e "$vote_marker" ] && [ ! -L "$vote_marker" ] || {
+                record 'WCNSS legacy NV experiment requires a private eMMC marker and no boot-vote marker'; return 1;
+            }
+            [ -w "$legacy_param" ] || { record 'WCNSS legacy NV experiment requires matching kernel'; return 1; }
+            printf 'Y\n' > "$legacy_param" || { record 'WCNSS legacy NV parameter write failed'; return 1; }
+            [ "$($BB cat "$legacy_param")" = Y ] || { record 'WCNSS legacy NV parameter readback failed'; return 1; }
+            record 'WCNSS legacy NV control framing experiment enabled'
+        elif [ -w "$legacy_param" ]; then
+            printf 'N\n' > "$legacy_param" || { record 'WCNSS legacy NV parameter reset failed'; return 1; }
+        fi
         if [ -e "$vote_marker" ] || [ -L "$vote_marker" ]; then
             [ -f "$vote_marker" ] && [ ! -L "$vote_marker" ] && \
                 [ -f "$control_marker" ] && [ ! -L "$control_marker" ] && \

@@ -257,6 +257,8 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.storage_kind = self.root / "storage-kind"
         self.storage_kind.write_text("emmc\n")
         self.vote_param = self.root / "hold-boot-votes"
+        self.legacy_param = self.root / "legacy-nv-header"
+        source = source.replace("/sys/module/wcnss_ctrl/parameters/diamond_legacy_nv_header", str(self.legacy_param))
         source = source.replace("/run/mixos-data/system", str(self.system))
         source = source.replace("/run/mixos-storage-kind", str(self.storage_kind))
         source = source.replace("/sys/module/qcom_wcnss_pil/parameters/diamond_hold_boot_votes", str(self.vote_param))
@@ -388,6 +390,49 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.vote_param.write_text("N\n")
         self.assertEqual(self.execute("modem", "start_remoteproc").returncode, 0)
         self.assertEqual(self.vote_param.read_text(), "N\n")
+
+    def test_legacy_nv_is_opt_in_and_can_run_control_only_or_normal(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        self.legacy_param.write_text("Y\n")
+        self.assertEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual(self.legacy_param.read_text(), "N\n")
+        self.private_marker("wifi-legacy-nv-header")
+        for control in (False, True):
+            with self.subTest(control=control):
+                (wifi / "state").write_text("offline\n")
+                if control:
+                    self.private_marker("wifi-control-only")
+                result = self.execute("wifi", "start_remoteproc")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.legacy_param.read_text(), "Y\n")
+                self.assertIn("legacy NV control framing experiment enabled", self.status.read_text())
+
+    def test_legacy_nv_refuses_malformed_markers_conflicts_and_missing_kernel(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        marker = self.private_marker("wifi-legacy-nv-header")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.legacy_param.write_text("N\n")
+        marker.chmod(0o644)
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        marker.chmod(0o600)
+        marker.write_text("not empty")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        marker.write_bytes(b"")
+        self.storage_kind.write_text("tmpfs\n")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.storage_kind.write_text("emmc\n")
+        self.private_marker("wifi-hold-boot-votes")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual(self.legacy_param.read_text(), "N\n")
+        self.assertEqual((wifi / "state").read_text(), "offline\n")
+        self.assertFalse(self.timeout_calls.exists())
+
+    def test_legacy_nv_marker_never_changes_modem(self):
+        self.device(0, b"qcom,msm8916-mss-pil\0")
+        self.private_marker("wifi-legacy-nv-header")
+        self.legacy_param.write_text("N\n")
+        self.assertEqual(self.execute("modem", "start_remoteproc").returncode, 0)
+        self.assertEqual(self.legacy_param.read_text(), "N\n")
 
     def test_missing_modem_recovery_control_prevents_start(self):
         modem = self.device(1, b"qcom,msm8916-mss-pil\0")

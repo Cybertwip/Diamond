@@ -1,0 +1,49 @@
+diff --git a/drivers/soc/qcom/wcnss_ctrl.c b/drivers/soc/qcom/wcnss_ctrl.c
+--- a/drivers/soc/qcom/wcnss_ctrl.c
++++ b/drivers/soc/qcom/wcnss_ctrl.c
+@@ -8,6 +8,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/io.h>
++#include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/rpmsg.h>
+@@ -17,6 +18,12 @@ struct wcnss_ctrl {
+ 	struct work_struct probe_work;
+ };
+ 
++/* Explicitly opt in to legacy OEM NV file framing on the captured board. */
++static bool diamond_legacy_nv_header;
++module_param(diamond_legacy_nv_header, bool, 0600);
++MODULE_PARM_DESC(diamond_legacy_nv_header,
++		 "9006W: exclude legacy NV validity bitmap from control transfer");
++
+ /* message types */
+ enum {
+ 	WCNSS_VERSION_REQ = 0x01000000,
+@@ -142,6 +149,24 @@ enum {
+ 
+ 	data = fw->data;
+ 	left = fw->size;
++	/*
++	 * The downstream Pronto control protocol sends the NV payload after
++	 * the four-byte file validity bitmap. Do not alter the OEM file or
++	 * the separate wcn36xx HAL download. Restrict the experiment to the
++	 * exact 9006W and the captured raw OEM file size/name.
++	 */
++	if (READ_ONCE(diamond_legacy_nv_header) &&
++	    of_machine_is_compatible("alcatel,9006w")) {
++		if (fw->size != 29816 || strcmp(nvbin, NVBIN_FILE)) {
++			dev_err(dev, "Diamond WCNSS legacy NV format unexpected; refusing transfer\n");
++			ret = -EINVAL;
++			goto release_fw;
++		}
++		data = fw->data + 4;
++		left = fw->size - 4;
++		dev_info(dev, "Diamond WCNSS CTRL legacy NV file=%zu payload=%zd\n",
++			 fw->size, left);
++	}
+ 
+ 	req->hdr.type = WCNSS_DOWNLOAD_NV_REQ;
+ 	req->hdr.len = sizeof(*req) + NV_FRAGMENT_SIZE;
