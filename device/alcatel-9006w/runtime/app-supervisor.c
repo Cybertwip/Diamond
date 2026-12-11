@@ -611,7 +611,7 @@ static int launch(void) {
     fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
-                     gamepad ? "--gamepad" : NULL, NULL};
+                     native_app() ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
     while (!stop_requested && now_ms() < deadline && !ready_input(input)) {

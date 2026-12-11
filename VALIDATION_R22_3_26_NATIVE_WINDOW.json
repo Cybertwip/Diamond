@@ -1,0 +1,17 @@
+{
+  "revision": "r22.3.26",
+  "scope": "Alcatel native touchscreen application readiness (Phone, Alice, Network)",
+  "base": "r22.3.20 application lifecycle and r22.3.23 supervisor change, reconstructed from prior supplied patches; subsequent unrelated changes not modified",
+  "cause": "The mapped-window readiness handshake ignored every override-redirect window, including the fullscreen borderless Tk roots used by the native applications.",
+  "checks": {
+    "focused_pytest_cases_passed": 24,
+    "native_app_subtests_passed": 3,
+    "display": "Real host Xvfb at 1024x522, actual Phone/Alice/Network source with service broker mocked unavailable",
+    "x11_test_build": "GCC -Wall -Wextra -Werror; real system X11 and Xtst libraries; local test-only XTest API declarations supplied because development header was absent",
+    "negative_cases": ["small override-redirect popup rejected", "external override-redirect window rejected"],
+    "managed_window": "passed",
+    "supervisor_and_gpu_lifecycle_tests": "passed"
+  },
+  "not_verified": ["full ARM build", "physical app launch and input", "cellular registration", "Wi-Fi connectivity", "ALSA registration", "battery capacity"],
+  "preserved": ["root-owned readiness marker and process identity checks", "existing app startup deadline and cleanup", "GPU compositor", "native app sandbox and service authorization", "radio firmware", "charging policy"]
+}

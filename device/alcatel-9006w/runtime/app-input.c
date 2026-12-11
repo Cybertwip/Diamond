@@ -48,7 +48,8 @@ struct state {
     int axes[8];
     char event_path[128];
     Atom wm_state, fullscreen;
-    bool window_ready;
+    bool window_ready, native_window;
+    const char *window_ready_path;
 };
 
 static int window_error(Display *display, XErrorEvent *event) {
@@ -58,23 +59,50 @@ static int window_error(Display *display, XErrorEvent *event) {
     return 0;
 }
 
+/* Only the supervisor's input bridge may publish the root-owned readiness
+ * marker. Native Tk apps use override-redirect for their entire window; do
+ * not confuse that window with a tooltip, menu, or another transient. */
+static void publish_window_ready(struct state *state, bool borderless) {
+    if (state->window_ready) return;
+    XSync(state->display, False);
+    int fd = open(state->window_ready_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    char pid[32];
+    int n = snprintf(pid, sizeof pid, "%ld\n", (long)getpid());
+    bool ok = write(fd, pid, (size_t)n) == n;
+    close(fd);
+    if (ok) {
+        state->window_ready = true;
+        fprintf(stderr, "app-input: %s window ready\n", borderless ? "borderless native" : "managed");
+    } else unlink(state->window_ready_path);
+}
+
 static void fit_window(struct state *state, Window window) {
     XWindowAttributes attributes;
     Window transient;
     if (!XGetWindowAttributes(state->display, window, &attributes)
-        || attributes.override_redirect || attributes.class != InputOutput
-        || attributes.map_state != IsViewable
+        || attributes.class != InputOutput || attributes.map_state != IsViewable
         || XGetTransientForHint(state->display, window, &transient)) return;
+    if (attributes.override_redirect) {
+        // Native apps deliberately create a fullscreen borderless Tk window.
+        // The old filter ignored it forever, leaving the dashboard spinner up.
+        // Never move/resize override-redirect windows or accept small popups.
+        if (!state->native_window || state->window_ready || attributes.x || attributes.y
+            || attributes.width != state->width || attributes.height != state->height
+            || attributes.border_width) return;
+        Window root, parent, *children = NULL;
+        unsigned count;
+        if (!XQueryTree(state->display, window, &root, &parent, &children, &count)) return;
+        if (children) XFree(children);
+        if (parent != DefaultRootWindow(state->display)) return;
+        XSetInputFocus(state->display, window, RevertToPointerRoot, CurrentTime);
+        publish_window_ready(state, true);
+        return;
+    }
     if (attributes.x || attributes.y || attributes.width != state->width || attributes.height != state->height)
         XMoveResizeWindow(state->display, window, 0, 0, (unsigned)state->width, (unsigned)state->height);
     XSetInputFocus(state->display, window, RevertToPointerRoot, CurrentTime);
-    if (!state->window_ready && attributes.width>100 && attributes.height>100) {
-        XSync(state->display,False);
-        int fd=open("/tmp/bridge/window-ready",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
-        if(fd>=0){char pid[32];int n=snprintf(pid,sizeof pid,"%ld\n",(long)getpid());
-            bool ok=write(fd,pid,(size_t)n)==n;close(fd);
-            if(ok)state->window_ready=true;else unlink("/tmp/bridge/window-ready");}
-    }
+    if (attributes.width > 100 && attributes.height > 100) publish_window_ready(state, false);
 }
 
 static void window_events(struct state *state) {
@@ -309,9 +337,10 @@ static int self_test(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--self-test")) return self_test();
     const char *socket_path = NULL, *ready_path = NULL;
-    struct state state = {.pad = -1}; bool gamepad = false;
+    struct state state = {.pad = -1, .window_ready_path = "/tmp/bridge/window-ready"}; bool gamepad = false;
     for (int n = 1; n < argc; n++) {
         if (!strcmp(argv[n], "--gamepad")) { gamepad = true; continue; }
+        if (!strcmp(argv[n], "--native-window")) { state.native_window = true; continue; }
         if (n + 1 >= argc) return 2;
         const char *name = argv[n++], *value = argv[n];
         if (!strcmp(name, "--socket")) socket_path = value;
@@ -394,7 +423,7 @@ cleanup:
     if (socket_owned) unlink(socket_path);
     if (state.event_path[0]) unlink(state.event_path);
     if (state.pad >= 0) { (void)ioctl(state.pad, UI_DEV_DESTROY); close(state.pad); }
-    if (state.window_ready) unlink("/tmp/bridge/window-ready");
+    if (state.window_ready) unlink(state.window_ready_path);
     if (ready_owned) unlink(ready_path);
     XCloseDisplay(state.display);
     return result;

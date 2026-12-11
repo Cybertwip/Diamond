@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Actual mapped Tk windows through the production X11 readiness handler.
+
+No modem, credentials, display hardware, root privilege, or firmware is used.
+Requires a Linux host with GCC, X11/XTest development libraries, Tk and Xvfb.
+"""
+import ctypes.util
+import importlib.util
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BOARD = Path(__file__).resolve().parents[1]
+
+
+class NativeWindowReadiness(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cc = shutil.which('gcc')
+        xtst = ctypes.util.find_library('Xtst')
+        if not cc or not xtst or not shutil.which('Xvfb') or not importlib.util.find_spec('tkinter'):
+            raise unittest.SkipTest('GCC, Xvfb, Tk and XTest are required')
+        header = subprocess.run([cc, '-E', '-x', 'c', '-'], input='#include <X11/extensions/XTest.h>\n',
+                                text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if header.returncode:
+            raise unittest.SkipTest('X11/XTest development headers are required')
+        cls.work = tempfile.TemporaryDirectory(prefix='diamond-window-test-')
+        cls.addClassCleanup(cls.work.cleanup)
+        cls.runner = Path(cls.work.name) / 'window-harness'
+        source = Path(cls.work.name) / 'window-harness.c'
+        source.write_text('#define main bridge_main\n#include ' + json.dumps(str(BOARD / 'runtime/app-input.c')) + r'''
+#undef main
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    struct state state = {.pad = -1, .native_window = !strcmp(argv[1], "native"),
+                          .window_ready_path = argv[2], .width = 1024, .height = 522};
+    state.display = XOpenDisplay(NULL);
+    if (!state.display) return 2;
+    XSetErrorHandler(window_error);
+    start_window_manager(&state);
+    puts("watching"); fflush(stdout);
+    for (int i = 0; i < 300 && !state.window_ready; i++) {
+        window_events(&state);
+        usleep(10000);
+    }
+    XCloseDisplay(state.display);
+    return state.window_ready ? 0 : 1;
+}
+''')
+        subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', str(source),
+                        '-lX11', '-l:' + xtst, '-o', str(cls.runner)], check=True)
+
+    def check_window(self, body, native=True, expected=True, borderless=False):
+        with tempfile.TemporaryDirectory(dir=self.work.name) as tmp:
+            marker = Path(tmp) / 'window-ready'
+            read_fd, write_fd = os.pipe()
+            try:
+                xvfb = subprocess.Popen(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1024x522x24',
+                                         '-nolisten', 'tcp', '-noreset'], pass_fds=(write_fd,),
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            finally:
+                os.close(write_fd)
+            self.addCleanup(self.stop, xvfb)
+            try:
+                self.assertTrue(select.select([read_fd], [], [], 5)[0], 'Xvfb startup timeout')
+                number = os.read(read_fd, 32).decode().strip()
+                self.assertTrue(number.isdigit(), 'Xvfb failed to start')
+            finally:
+                os.close(read_fd)
+            env = dict(os.environ, DISPLAY=':' + number, PYTHONPATH=str(BOARD / 'applications'))
+            bridge = subprocess.Popen([str(self.runner), 'native' if native else 'managed', str(marker)],
+                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([bridge.stdout], [], [], 5)[0])
+                self.assertEqual(bridge.stdout.readline().strip(), 'watching')
+                # No D-Bus call leaves the fixture: simulate an unavailable broker.
+                app = subprocess.Popen([sys.executable, '-c', body], env=env,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                try:
+                    _, log = bridge.communicate(timeout=6)
+                    if app.poll() is not None:
+                        self.fail('App exited before the test completed: ' + app.stderr.read())
+                    self.assertEqual(bridge.returncode, 0 if expected else 1, log)
+                    self.assertEqual(marker.exists(), expected, log)
+                    if expected:
+                        self.assertIn(("borderless native" if borderless else "managed") + " window ready", log)
+                        self.assertEqual(marker.read_text(), str(bridge.pid) + '\n')
+                        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+                finally:
+                    self.stop(app)
+                    app.stderr.close()
+            finally:
+                self.stop(bridge)
+                bridge.stdout.close(); bridge.stderr.close()
+                self.stop(xvfb)
+
+    @staticmethod
+    def stop(process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill(); process.wait(timeout=2)
+
+    def test_all_native_apps_report_ready_even_without_broker(self):
+        for module, name in [('phone', 'Phone'), ('alice', 'Alice'), ('network', 'Network')]:
+            with self.subTest(app=name):
+                self.check_window('from touchui import Client\n'
+                                  'def unavailable(*a, **k): raise RuntimeError("fixture offline")\n'
+                                  'Client.request = unavailable\n'
+                                  f'from {module} import {name}\n{name}().run()', borderless=True)
+
+    def test_small_native_popup_does_not_report_ready(self):
+        self.check_window('import tkinter as tk\nr=tk.Tk();r.overrideredirect(True);'
+                          'r.geometry("240x120+0+0");r.mainloop()', expected=False)
+
+    def test_external_override_redirect_does_not_report_ready(self):
+        self.check_window('import tkinter as tk\nr=tk.Tk();r.overrideredirect(True);'
+                          'r.geometry("1024x522+0+0");r.mainloop()', native=False, expected=False)
+
+    def test_managed_window_still_reports_ready(self):
+        self.check_window('import tkinter as tk\nr=tk.Tk();r.geometry("800x400+10+10");r.mainloop()',
+                          native=False)
+
+
+if __name__ == '__main__':
+    unittest.main()
