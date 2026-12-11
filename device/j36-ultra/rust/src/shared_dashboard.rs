@@ -36,6 +36,7 @@ pub const SETTINGS_COUNT: usize = SETTINGS.len();
 
 impl Setting {
     pub fn at(index: usize) -> Option<Self> { SETTINGS.get(index).copied() }
+    #[cfg(any(test, feature = "alcatel-9006w"))]
     pub fn index(self) -> usize {
         SETTINGS.iter().position(|&entry| entry == self).expect("setting in catalog")
     }
