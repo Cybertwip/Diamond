@@ -383,7 +383,7 @@ def main():
         inbox = None
         notifications = UnavailableBackend()
     wifi = WifiBackend(api_factory)
-    router = ServiceRouter(notifications, wifi, contacts)
+    router = ServiceRouter(notifications, wifi, contacts, identity_api_factory=api_factory)
     server = PrivateServer(router)
     def post(callback, value):
         def complete():

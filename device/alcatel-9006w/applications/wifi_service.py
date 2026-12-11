@@ -149,10 +149,24 @@ class WifiBackend:
 
 
 class ServiceRouter:
-    def __init__(self, notifications, wifi, contacts=None):
+    def __init__(self, notifications, wifi, contacts=None, *, identity_api_factory=None):
         self.notifications, self.wifi, self.contacts = notifications, wifi, contacts
+        self.identity_api_factory = identity_api_factory
 
     def dispatch(self, method, args):
+        if method == "device.identity":
+            if not isinstance(args, dict) or args:
+                raise DeviceError("Invalid device identity request.")
+            if self.identity_api_factory is None:
+                return {"imei": None}
+            api = None
+            try:
+                api = self.identity_api_factory()
+                return api.device_identity()
+            except Exception:
+                return {"imei": None}
+            finally:
+                close_api(api)
         if method.startswith("contacts."):
             if self.contacts is None:
                 raise DeviceError("SIM contacts are unavailable.")

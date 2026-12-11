@@ -168,6 +168,29 @@ class DeviceAPI:
                               "More than one modem is present; automatic selection is disabled.")
         return matches[0]
 
+    def device_identity(self):
+        """Return only the live 3GPP equipment identity to the private UI.
+
+        No SIM identity, registration, radio action, NV read or persistent cache.
+        Missing, ambiguous and malformed identities are deliberately unavailable.
+        """
+        try:
+            objects = self.t.objects(timeout=1)
+            if not isinstance(objects, dict) or len(objects) > 512:
+                return {"imei": None}
+            matches = [v for v in objects.values() if isinstance(v, dict) and MODEM in v]
+            if len(matches) != 1:
+                return {"imei": None}
+            radio = matches[0].get(MODEM + ".Modem3gpp")
+            if not isinstance(radio, dict):
+                return {"imei": None}
+            value = radio.get("Imei")
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{15}", value) and value != "0" * 15:
+                return {"imei": str(value)}
+        except Exception:
+            pass  # Never publish a transport error containing identifiers.
+        return {"imei": None}
+
     def wifi(self, *, timeout=12):
         paths = self.t.props(WPA, WP, WPA, timeout=timeout).get("Interfaces", [])
         if len(paths) != 1:

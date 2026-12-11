@@ -15,6 +15,7 @@ mod native_splash;
 mod radio_status;
 mod physical_gamepad;
 mod native_wifi;
+mod device_identity;
 mod battery_estimate;
 mod touch_policy;
 
@@ -34,6 +35,7 @@ const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
 const TARGET_HELPER: &str = "/sbin/mixos-target";
 const TITLE_HEIGHT: i32 = 78;
+const DEVICE_INFO_ROWS: usize = 11;
 const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
 
@@ -333,6 +335,7 @@ fn touch_rect(rect:view::Rect)->Rect {Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}}
 struct App {
     page: Page,
     clock_digits: String,
+    device_identity:device_identity::Client,
     alerts:phone_notifications::Overlay,
     wifi:native_wifi::Panel,
     controller_available:bool,physical:physical_gamepad::Broker,
@@ -385,7 +388,7 @@ struct App {
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { page: Page::Home, clock_digits:String::new(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -639,7 +642,7 @@ impl App {
                         self.files_scroll=(gesture.files_scroll as i32-dy/44).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
                     }
                     if self.page==Page::Device&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
-                        self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,10usize.saturating_sub(view::info_visible(height)) as i32) as usize;
+                        self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,DEVICE_INFO_ROWS.saturating_sub(view::info_visible(height)) as i32) as usize;
                     }
                     if self.page==Page::Settings&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
                         if !self.controller_available {
@@ -911,7 +914,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 ("USB CONSOLE".into(),app.status.usb.clone()),("BATTERY".into(),app.status.battery.clone()),("BACKLIGHT".into(),app.status.backlight.clone()),
                 ("ACCELEROMETER".into(),app.status.orientation.clone()),("STORAGE".into(),app.status.storage.clone()),
                 ("UPTIME".into(),app.status.uptime.clone()),("MODEM".into(),if !app.status.radio.available{"UNAVAILABLE"}else if !app.status.radio.registered{"NOT REGISTERED"}else{"REGISTERED"}.into()),
+                ("IMEI".into(),app.device_identity.label().to_owned()),
             ];
+            debug_assert_eq!(rows.len(),DEVICE_INFO_ROWS);
             app.info_scroll=app.info_scroll.min(rows.len().saturating_sub(view::info_visible(h)));
             view::device_info(screen,&rows,app.info_scroll);
             footer(screen,app,&[("LB","UP"),("RB","DOWN"),("B","BACK")],&[Some(Action::Navigate(-1)),Some(Action::Navigate(1)),Some(Action::Back)]);
@@ -1183,7 +1188,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Settings=>app.setting_selected=(app.setting_selected as i32+change).rem_euclid(view::SETTINGS_COUNT as i32) as usize,
             Page::Power=>app.power_selected=(app.power_selected as i32+change).rem_euclid(3) as usize,
             Page::Language=>app.language_selected=(app.language_selected as i32+change).rem_euclid(super::localization::NAMES.len() as i32) as usize,
-            Page::Device=>app.info_scroll=(app.info_scroll as i32+change).clamp(0,10usize.saturating_sub(view::info_visible(h)) as i32) as usize,
+            Page::Device=>app.info_scroll=(app.info_scroll as i32+change).clamp(0,DEVICE_INFO_ROWS.saturating_sub(view::info_visible(h)) as i32) as usize,
             Page::Files(_)=>app.files_scroll=(app.files_scroll as i32+change).clamp(0,app.files.len().saturating_sub(1) as i32) as usize,
             _=>{},
         },
@@ -1215,7 +1220,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         },
         Action::Home=>app.close_to(Page::Home,w,h),
         Action::Settings=>{app.settings_scroll=0;app.close_to(Page::Settings,w,h);},
-        Action::Device=>app.page=Page::Device,
+        Action::Device=>{app.info_scroll=0;app.page=Page::Device;},
         Action::DateTime=>{app.clock_digits.clear();app.page=Page::DateTime;},
         Action::ClockDigit(digit)=>{if app.page==Page::DateTime&&digit<10&&app.clock_digits.len()<12{app.clock_digits.push(char::from(b'0'+digit));}},
         Action::ClockErase=>{if app.page==Page::DateTime{app.clock_digits.pop();}},
@@ -1467,6 +1472,7 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
+        if app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
         if app.alerts.modal()&&!alert_input_blocked {
             app.gesture=None;app.edge_gesture=None;app.notice_touch=None;
             let commands=app.pointer.touch(Touch::Cancel,polled);app.send(commands);
@@ -1985,6 +1991,22 @@ mod tests {
                 assert_eq!(app.edge_touch(Touch::Down(width as i32/2,height as i32-3),width as i32,height as i32),Some(None));
                 assert_eq!(app.edge_touch(Touch::Up(width as i32/2,height as i32-150),width as i32,height as i32),Some(Some(Action::AppMenu)));
             }
+        }
+    }
+    #[test]
+    fn device_info_scroll_reaches_imei_at_both_supported_sizes(){
+        let assets=Assets::new();
+        for (w,h) in [(640,480),(1024,600)] {
+            let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+            let mut app=App::new(true,Rotation::R90);app.page=Page::Device;
+            let (tx,_rx)=mpsc::channel();
+            render(&mut screen,&mut app,&assets,0.,0.);
+            dispatch(&mut app,Action::Navigate(100),w,h,&tx).unwrap();
+            let limit=DEVICE_INFO_ROWS.saturating_sub(view::info_visible(h as i32));
+            assert_eq!(app.info_scroll,limit);
+            render(&mut screen,&mut app,&assets,0.,0.);
+            assert_eq!(app.info_scroll,limit);
+            assert_eq!(app.device_identity.label(),"UNAVAILABLE");
         }
     }
     #[test]
