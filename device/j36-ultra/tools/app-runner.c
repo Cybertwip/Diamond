@@ -1444,7 +1444,7 @@ int main(int argc,char **argv) {
         } else if(android) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0 || setenv("DIAMOND_APK_ENVIRONMENT","1",1)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
-            execl("/opt/diamond-apk/bin/apk-starter","apk-starter",(char*)NULL);
+            execl("/usr/bin/dbus-run-session","dbus-run-session","--","/opt/diamond-apk/bin/apk-starter",(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
             char width[16], height[16];

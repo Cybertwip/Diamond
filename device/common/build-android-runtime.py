@@ -56,7 +56,8 @@ def source_id():
         if any(part in {".git", "__pycache__", "packagecache", "build", ".pytest_cache"}
                for part in relative.parts):
             continue
-        if relative.parts[:2] == ("native", "subprojects") and path.suffix != ".wrap":
+        if (relative.parts[:2] == ("native", "subprojects") and path.suffix != ".wrap"
+                and relative.parts[2:3] != ("packagefiles",)):
             continue
         digest.update(str(relative).encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
@@ -95,7 +96,7 @@ def compile_runtime(work, jobs):
     root = work / ("armhf-" + identity[:20])
     root.mkdir(parents=True, exist_ok=True)
     prefix = root / "build/output/opt/diamond-apk"
-    marker = root / ".diamond-build-complete"
+    marker = root / "build/.diamond-build-complete"
     if marker.is_file() and marker.read_text().strip() == identity:
         validate_prefix(prefix)
         return prefix
@@ -125,6 +126,9 @@ def compile_runtime(work, jobs):
         run([*sudo, "install", "-d", "-m", "0755", "-o", str(uid), "-g", str(gid), source])
         run(["rsync", "-a", "--exclude=.git", "--exclude=__pycache__", "--exclude=.pytest_cache",
              "--exclude=packagecache", "--exclude=build",
+             "--include=/native/subprojects/*.wrap",
+             "--include=/native/subprojects/packagefiles/***",
+             "--exclude=/native/subprojects/*",
              str(STARTER) + "/", str(source) + "/"])
         # Vendored upstream sources are not substituted for the exact revisions
         # in native/subprojects/*.wrap, which include the app-store/split hooks.

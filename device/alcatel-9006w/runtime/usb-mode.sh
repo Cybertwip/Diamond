@@ -48,7 +48,11 @@ detach_local() {
     done
 }
 attach_local() {
+    [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ] || return 0
+    [ -d "$IMAGE_DIR" ] && [ ! -L "$IMAGE_DIR" ] || return 0
+    [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
     [ -f "$IMAGE" ] && [ ! -L "$IMAGE" ] || return 0
+    [ "$("$BB" stat -c '%u:%a:%h:%s' "$IMAGE")" = 0:600:1:134217728 ] || return 1
     [ ! -L "$LOCAL" ] || return 1
     "$BB" mkdir -p "$LOCAL" || return 1
     if mounted_local; then [ "$LOCAL_OWNED" = 1 ]; return; fi
@@ -170,14 +174,22 @@ switch_mode() {
     publish "$STATE" "$MODE"
 }
 shutdown_modes() {
-    standard || error "USB mode cleanup incomplete"
-    "$BB" rm -f "$ATTACH" "$REQ"
+    if stop_pad && stop_pc && detach_local; then
+        current=$("$BB" cat "$ACM/UDC" 2>/dev/null || :)
+        [ -n "$current" ] || attr "$ACM/UDC" "$UDC" || :
+        publish "$STATE" standard
+    else
+        error "USB mode cleanup incomplete"
+    fi
+    "$BB" sync
+    "$BB" rm -f "$ATTACH" "$REQ" "$STATE"
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
 publish "$STATE" standard
 "$BB" rm -f "$ATTACH" "$REQ" "$ERROR"
 last=unknown
 stable=0
+local_checked=0
 while [ ! -e "$RUN/mixos-shutdown" ]; do
     online=$("$BB" cat "$PWR" 2>/dev/null || :)
     case "$online" in
@@ -205,6 +217,12 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
             error "USB mode $requested unavailable; restoring Standard Mode"
             standard || error "USB mode cleanup incomplete"
         fi
+    fi
+    # The USB console can start before the persistent storage service.
+    if [ "$local_checked" = 0 ] && [ "$MODE" = standard ] &&
+       [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ]; then
+        local_checked=1
+        attach_local || error "Public USB share unavailable"
     fi
     # Avoid overflowing the shell counter on an indefinitely attached cable.
     [ "$stable" -lt 3 ] || stable=3

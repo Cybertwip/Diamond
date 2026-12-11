@@ -36,6 +36,7 @@ const UI_REVISION: &str = "r22.3.50-compact-icon-pause";
 const STATE_DIR: &str = "/run/mixos-userdata/mixos";
 const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
+const USB_SHARE: &str = "/run/mixos-usb-share";
 const TARGET_HELPER: &str = "/sbin/mixos-target";
 const TITLE_HEIGHT: i32 = 78;
 const DEVICE_INFO_ROWS: usize = 11;
@@ -500,7 +501,9 @@ impl App {
     }
     fn refresh_files(&mut self) {
         self.files.clear();
-        let root=Path::new(FILE_ROOT);
+        let shared=self.file_directory.starts_with(USB_SHARE);
+        let root=Path::new(if shared {USB_SHARE}else{FILE_ROOT});
+        if shared&&self.usb.mode=="pc" {self.notice("USB share is owned by the PC. Eject and disconnect first.");return;}
         if !self.file_directory.starts_with(root)||mixos_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
@@ -515,6 +518,9 @@ impl App {
                         .filter(|c| !c.is_control()).take(128).collect::<String>();
                     if !self.show_hidden&&label.starts_with('.'){continue;}
                     self.files.push(FileEntry{name:label,path,directory:kind.is_dir()});
+                }
+                if self.file_directory==Path::new(FILE_ROOT)&&self.page==Page::Files(FileKind::Storage)&&self.usb.available&&Path::new(USB_SHARE).is_dir()&&self.usb.mode!="pc" {
+                    self.files.push(FileEntry{name:"USB Share".into(),path:PathBuf::from(USB_SHARE),directory:true});
                 }
                 self.files.sort_by(|a,b|b.directory.cmp(&a.directory).then_with(||a.name.to_lowercase().cmp(&b.name.to_lowercase())));
             }
@@ -1070,7 +1076,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         Page::Power=>{}, // The shared overlay is drawn after the underlying page.
         Page::Files(kind)=>{
             let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
-            let label=if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
+            let label=if app.file_directory.starts_with(USB_SHARE){format!("USB Share / {}",app.file_directory.strip_prefix(USB_SHARE).unwrap_or(Path::new("")).display())}
+                else if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{name:&entry.name,directory:entry.directory,origin:""}).collect();
             let areas=view::files_pressed(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
@@ -1383,7 +1390,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Application(_)=>app.close_to(app.app_return,w,h),
             Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
             Page::Files(_)=>{
-                if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
+                if app.file_directory==Path::new(USB_SHARE){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
+                else if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
                 else{app.page=Page::Home;}
             },_=>app.page=Page::Home,
         },
@@ -1453,6 +1461,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let path=entry.path.clone();
             if mixos_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
+            else if path.starts_with(USB_SHARE){app.notice("USB Share is read-only on Diamond; use the PC to manage these files.");}
             else{
                 let app_id=match kind {
                     FileKind::Games=>Some("games"),FileKind::Media=>Some("media"),
@@ -1723,6 +1732,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 inputs.discard_pending_contacts();
             }
             if let Some(notice)=usb_change.notice{app.notice(notice);}
+            if app.page==Page::Files(FileKind::Storage){app.refresh_files();}
             frame_clock.invalidate();
         }
         while let Ok((side,description))=orientation_rx.try_recv(){
