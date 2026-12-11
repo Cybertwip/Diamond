@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include "media-audio.h"
+#include "media-controls.h"
 #include <SDL.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -227,10 +228,50 @@ static struct video_scanout *open_scanout(int width, int height) {
     close((int)fd);
     return scan;
 }
+static struct media_rect video_seek_rail(int w,int h) {
+    struct media_controls l=media_controls_layout(w,h);
+    int gutter=w>=472?48:20;
+    return (struct media_rect){gutter,l.panel.y-22,w-2*gutter,5};
+}
+static void video_span(void *surface,int x,int y,int width,unsigned rgb) {
+    SDL_Renderer *r=surface;
+    SDL_SetRenderDrawColor(r,rgb>>16,(rgb>>8)&255,rgb&255,255);
+    SDL_RenderDrawLine(r,x,y,x+width-1,y);
+}
+static void render_video_hud(SDL_Renderer *r,int w,int h,int focus,bool paused,double clock,double duration) {
+    struct media_rect rail=video_seek_rail(w,h),filled=rail;
+    SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
+    for (int y=rail.y-27;y<h;++y) {
+        int opacity=205*(y-rail.y+27)/(h-rail.y+27);
+        SDL_SetRenderDrawColor(r,5,10,16,opacity);
+        SDL_RenderDrawLine(r,0,y,w-1,y);
+    }
+    SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_NONE);
+    media_round_rect(r,video_span,rail,2,0x617083);
+    if (duration>0) {
+        double fraction=FFMAX(0.,FFMIN(1.,clock/duration));
+        filled.w=(int)(rail.w*fraction);
+        media_round_rect(r,video_span,filled,2,0x87ead8);
+        struct media_rect knob={rail.x+filled.w-5,rail.y-2,10,9};
+        media_round_rect(r,video_span,knob,4,0xe2fff8);
+    }
+    draw_media_controls(r,video_span,w,h,focus,paused,duration>0);
+}
+static int draw_video_picture(SDL_Renderer *r,SDL_Texture *texture,const SDL_Rect *dest,
+                               bool hud,int w,int h,int focus,bool paused,double clock,double duration) {
+    SDL_SetRenderDrawColor(r,0,0,0,255);
+    if (SDL_RenderClear(r) || SDL_RenderCopy(r,texture,NULL,dest)) return -1;
+    if (hud) render_video_hud(r,w,h,focus,paused,clock,duration);
+    SDL_RenderPresent(r);
+    return 0;
+}
 int main(int argc, char **argv) {
-    if (argc!=4) return 2;
+    if (argc!=4 && argc!=5) return 2;
+    /* Pixi runs this player in its private X11 window. J36 still owns
+     * direct-scanout composition and its d-pad media overlay. */
+    const bool standalone=argc==5;
     int w=atoi(argv[2]),h=atoi(argv[3]);
-    if(w<2||h<2||w>4096||h>4096)return 2;
+    if(w<2||h<2||w>4096||h>4096||(standalone&&(w<160||h<120)))return 2;
     struct video_scanout *direct=open_scanout(w,h);
     struct video v={0};
     struct audio a={.fd=-1};
@@ -272,7 +313,7 @@ int main(int argc, char **argv) {
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_TIMER)<0) return fallback(argv);
     // Keep the launch animation visible until a complete frame is published.
     bool waiting_for_scanout=direct!=MAP_FAILED;
-    SDL_Window *win=SDL_CreateWindow("MixOS Video",0,0,w,h,
+    SDL_Window *win=SDL_CreateWindow(standalone?argv[4]:"Diamond Video",0,0,w,h,
                                     SDL_WINDOW_BORDERLESS | (waiting_for_scanout ? SDL_WINDOW_HIDDEN : 0));
     if(!win || !(v.lock=SDL_CreateMutex()) || !(v.space=SDL_CreateCond())) return fallback(argv);
     SDL_Renderer *renderer=NULL;
@@ -281,7 +322,7 @@ int main(int argc, char **argv) {
     struct SwsContext *recovery_scaler=NULL;
     unsigned back=2;
     v.capacity=FRAME_CAPACITY;
-    if (direct==MAP_FAILED && getenv("MIXOS_MEDIA_GL")) {
+    if (!standalone && direct==MAP_FAILED && getenv("MIXOS_MEDIA_GL")) {
         renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
         if (renderer) {
             yuv=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
@@ -294,6 +335,16 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (standalone && direct==MAP_FAILED && !renderer) {
+        renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_SOFTWARE);
+        if (!renderer) return fallback(argv);
+        rgb=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
+        if (!rgb) return fallback(argv);
+    }
+    bool seekable=v.duration>0 && v.file->pb && (v.file->pb->seekable&AVIO_SEEKABLE_NORMAL);
+    int focus=PLAY_PAUSE, pressed=-2;
+    bool have_texture=false, last_hud=false;
+    Uint64 controls_until=SDL_GetTicks64()+4500;
     v.format=AV_PIX_FMT_BGRA;
     if (!renderer && direct==MAP_FAILED) {
         surface=SDL_GetWindowSurface(win);
@@ -332,13 +383,44 @@ int main(int argc, char **argv) {
                 fprintf(stderr,"Media: reading input: %s\n",av_err2str(error));
                 rc=1; running=false; break;
             }
+            bool hud_dirty=false;
             SDL_Event e;
             while(SDL_PollEvent(&e)) {
-                if(e.type==SDL_QUIT) running=false;
-                if(e.type!=SDL_KEYDOWN||e.key.repeat)continue;
-                switch(e.key.keysym.sym) {
-                case SDLK_q:case SDLK_ESCAPE:running=false;break;
-                case SDLK_SPACE:case SDLK_p:
+                if(e.type==SDL_QUIT || (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_CLOSE)) running=false;
+                if(e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_FOCUS_LOST) pressed=-2;
+                int action=-1;
+                if (standalone && (e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_MOUSEBUTTONUP) &&
+                    e.button.button==SDL_BUTTON_LEFT) {
+                    int x=e.button.x,y=e.button.y;
+                    int hit=media_action_at(media_controls_layout(w,h),x,y);
+                    struct media_rect rail=video_seek_rail(w,h);
+                    bool over_rail=seekable&&media_contains((struct media_rect){rail.x-10,rail.y-11,rail.w+20,27},x,y);
+                    bool showing=paused || SDL_GetTicks64()<controls_until;
+                    controls_until=SDL_GetTicks64()+4200; hud_dirty=true;
+                    if (e.type==SDL_MOUSEBUTTONDOWN) pressed=showing?(over_rail?-3:hit):-2;
+                    else {
+                        if (pressed==-3) {
+                            target=media_clamp_seek(x,rail.x,rail.w)/(double)rail.w*v.duration;
+                            target=FFMIN(target,FFMAX(v.duration-.05,0));
+                            rerun=true;
+                        } else if (pressed>=0 && pressed==hit) action=focus=hit;
+                        pressed=-2;
+                    }
+                } else if(e.type==SDL_KEYDOWN && !e.key.repeat) {
+                    controls_until=SDL_GetTicks64()+4200; hud_dirty=true;
+                    switch(e.key.keysym.sym) {
+                    case SDLK_q:case SDLK_ESCAPE:action=CLOSE;break;
+                    case SDLK_SPACE:case SDLK_p:action=PLAY_PAUSE;break;
+                    case SDLK_LEFT:action=BACKWARD;break;
+                    case SDLK_RIGHT:action=FORWARD;break;
+                    case SDLK_TAB:case SDLK_DOWN:focus=(focus+1)%MEDIA_ACTIONS;break;
+                    case SDLK_UP:focus=(focus+MEDIA_ACTIONS-1)%MEDIA_ACTIONS;break;
+                    case SDLK_RETURN:if (standalone) action=focus;break;
+                    }
+                }
+                switch (action) {
+                case CLOSE:running=false;break;
+                case PLAY_PAUSE:
                     paused=!paused;
                     if (paused && a.device && a.started) {
                         SDL_PauseAudioDevice(a.device,1);
@@ -346,12 +428,16 @@ int main(int argc, char **argv) {
                     }
                     if (!paused) { buffered=false;buffer_start=SDL_GetTicks64(); }
                     break;
-                case SDLK_LEFT:case SDLK_RIGHT:
-                    target=FFMAX(0,clock+(e.key.keysym.sym==SDLK_LEFT?-10:10));
-                    if(v.duration>0)target=FFMIN(target,FFMAX(v.duration-.05,0));
-                    rerun=true;break;
+                case BACKWARD:case FORWARD:
+                    if (!standalone || seekable) {
+                        target=FFMAX(0,clock+(action==BACKWARD?-10:10));
+                        if(v.duration>0)target=FFMIN(target,FFMAX(v.duration-.05,0));
+                        rerun=true;
+                    }
+                    break;
                 }
             }
+            bool hud=standalone && (paused || SDL_GetTicks64()<controls_until);
             uint64_t now=SDL_GetPerformanceCounter();
             if(!paused && buffered)elapsed+=(now-prev)/(double)SDL_GetPerformanceFrequency();
             prev=now;
@@ -368,7 +454,15 @@ int main(int argc, char **argv) {
                     (double)(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS*MIXOS_OUTPUT_RATE);
                 if(a.eof && !queued) {audio_tail=true;elapsed=clock-target;}
             } else clock=target+elapsed;
-            if (paused) { SDL_Delay(8);continue; }
+            if (paused) {
+                if (standalone && renderer && have_texture && (hud_dirty || last_hud!=hud)) {
+                    if (draw_video_picture(renderer,rgb,&dest,hud,w,h,focus,paused,clock,seekable?v.duration:0)) {
+                        rc=1;running=false;break;
+                    }
+                    last_hud=hud;
+                }
+                SDL_Delay(8);continue;
+            }
             SDL_LockMutex(v.lock);v.clock=clock;
             AVFrame *frame=NULL;
             while (v.count && (v.queue[v.head].pts<=clock+.012 || (!presented && !frame))) {
@@ -402,10 +496,11 @@ int main(int argc, char **argv) {
                         uploaded=SDL_UpdateYUVTexture(yuv,NULL,frame->data[0],frame->linesize[0],
                             frame->data[1],frame->linesize[1],frame->data[2],frame->linesize[2]);
                     } else uploaded=SDL_UpdateTexture(rgb,NULL,frame->data[0],frame->linesize[0]);
-                    if (!uploaded && !SDL_RenderClear(renderer) && !SDL_RenderCopy(renderer,texture,NULL,&dest)) {
-                        SDL_RenderPresent(renderer);
+                    if (!uploaded && !draw_video_picture(renderer,texture,&dest,hud,w,h,focus,paused,clock,seekable?v.duration:0)) {
+                        have_texture=true; last_hud=hud;
                         av_frame_free(&frame); presented++;
                     } else {
+                        if (standalone) { av_frame_free(&frame); rc=1; running=false; break; }
                         SDL_AtomicSet(&v.gpu_yuv,0);
                         SDL_DestroyRenderer(renderer); renderer=NULL;
                         surface=SDL_GetWindowSurface(win);
@@ -434,6 +529,12 @@ int main(int argc, char **argv) {
                 SDL_UnlockSurface(surface);
                 if (SDL_UpdateWindowSurfaceRects(win,&dest,1)<0) {rc=1;running=false;}
                 av_frame_free(&frame);presented++;
+            }
+            if (standalone && renderer && have_texture && last_hud!=hud) {
+                if (draw_video_picture(renderer,rgb,&dest,hud,w,h,focus,paused,clock,seekable?v.duration:0)) {
+                    rc=1;running=false;break;
+                }
+                last_hud=hud;
             }
             if((!a.device||audio_tail) && ((SDL_AtomicGet(&v.eof)&&empty) ||
                 (v.duration>0 && clock>=v.duration+.1)))running=false;
