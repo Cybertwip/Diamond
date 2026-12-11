@@ -21,6 +21,13 @@ class UsbModeSession(unittest.TestCase):
         sys = root / "sys"
         self.gadget = sys / "kernel/config/usb_gadget"
         self.pad = self.gadget / "mixos-pad"
+        self.pc = self.gadget / "diamond-pc"
+        image_dir = self.run / "mixos-data/system/usb-share"
+        image_dir.mkdir(parents=True)
+        self.image = image_dir / "public.img"
+        self.image.touch()
+        (self.run / "mixos-storage-kind").write_text("emmc\n")
+        self.lun = self.pc / "functions/mass_storage.share/lun.0"
         self.acm = self.gadget / "diamond-9006w"
         self.acm.mkdir(parents=True)
         (self.acm / "UDC").write_text("fixture-udc\n")
@@ -46,11 +53,40 @@ while :; do sleep 0.04; done
 """)
         helper.chmod(0o755)
         busybox = root / "busybox"
-        busybox.write_text("""#!/bin/sh
+        self.samples = self.run / "power-samples"
+        busybox.write_text(f"""#!/bin/sh
 case "$1" in
   usleep) exec sleep 0.04;;
   sync) exit 0;;
-  cat|mv|rm) applet=$1; shift; exec "$applet" "$@";;
+  cat)
+    if [ "$2" = '{self.power}' ]; then
+      value=$(cat "$2") || exit
+      printf '%s\n' "$value" >>'{self.samples}'
+      printf '%s\n' "$value"
+      exit
+    fi
+    shift; exec cat "$@";;
+  stat)
+    case "$3:$4" in
+      '%u:%a:{image_dir}') echo 0:700;;
+      '%u:%a:%h:%s:{self.image}') echo 0:600:1:134217728;;
+      *) exit 127;;
+    esac;;
+  mkdir)
+    shift
+    mkdir "$@" || exit
+    for arg; do
+      if [ "$arg" = '{self.lun.parent}' ]; then mkdir '{self.lun}' || exit; fi
+    done;;
+  rmdir)
+    shift
+    case "$1" in
+      '{self.pc}'|'{self.pc}/'*) exec rm -rf -- "$1";;
+      *) exit 127;;
+    esac;;
+  awk) exit 1;; # no mounts in the fixture
+  mount) exit 1;; # never operate on a real disk
+  ln|mv|rm) applet=$1; shift; exec "$applet" "$@";;
   *) echo "unexpected fixture applet: $*" >&2; exit 127;;
 esac
 """)
@@ -63,6 +99,7 @@ esac
                            .replace("BB=/bin/busybox", f"BB={busybox}"))
         diagnostic = (root / "supervisor.log").open("w+")
         self.addCleanup(diagnostic.close)
+        self.diag = root / "supervisor.log"
         self.child = subprocess.Popen(["sh", str(fixture), "fixture-udc"], stderr=diagnostic,
                                       stdout=diagnostic, start_new_session=True)
         self.addCleanup(self.stop)
@@ -88,7 +125,7 @@ esac
             if self.lines(leaf) == value:
                 return
             time.sleep(0.01)
-        self.fail(f"{leaf} did not become {value!r}: {self.lines(leaf)!r}")
+        self.fail(f"{leaf} did not become {value!r}: {self.lines(leaf)!r}; {self.diag.read_text()}")
 
     def request(self, text):
         incoming = self.run / "dashboard-new"
@@ -118,6 +155,29 @@ esac
         self.wait_for("mixos-usb-mode-state", "standard")
         self.assertIn("unavailable after retry", self.lines("mixos-usb-mode-error"))
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+
+    def test_transient_power_report_does_not_reset_active_modes(self):
+        for mode in ("pc", "charge", "gip", "hid"):
+            with self.subTest(mode=mode):
+                self.request(f"1 {mode}")
+                self.wait_for("mixos-usb-mode-state", mode)
+                before = self.samples.read_text().splitlines().count("0")
+                self.power.write_text("0\n")
+                end = time.monotonic() + 4
+                try:
+                    while self.samples.read_text().splitlines().count("0") < before + 3:
+                        self.assertLess(time.monotonic(), end, "no simulated VBUS samples")
+                        time.sleep(0.005)
+                finally:
+                    self.power.write_text("1\n")
+                time.sleep(0.12)
+                self.assertEqual("1", self.lines("mixos-usb-attachment"))
+                self.assertEqual(mode, self.lines("mixos-usb-mode-state"))
+                self.assertEqual("", (self.acm / "UDC").read_text().strip())
+                if mode == "pc":
+                    self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
+                else:
+                    self.assertFalse(self.pc.exists())
 
     def test_charge_only_ignores_stale_requests_and_rearms_on_cable_removal(self):
         self.request("1 charge")

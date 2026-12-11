@@ -12,6 +12,9 @@ selection. Standard is still automatic and is not a popup option.
   or switch to an OTG host adapter still clears the selection. Charge Only
   intentionally has no enumerated device.
 - Pixi uses the upstream power supply signal, not host enumeration status.
+  Brief low readings do not end the USB session; consecutive low samples
+  spanning at least two seconds return it to automatic Standard. This is a
+  device-mode behavior match, not a change to the port's power or OTG role.
   If the gamepad helper unexpectedly exits, the supervisor first retries the
   same saved protocol on that attachment. After two retries it reports the
   failure and returns to Standard, never opening PC Mode to recover a gamepad.
