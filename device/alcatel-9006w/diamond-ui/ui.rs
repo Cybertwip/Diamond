@@ -328,7 +328,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -385,7 +385,7 @@ struct App {
     angles: [f32; TILE_COUNT],
     focus: [f32; TILE_COUNT],
     light: bool,
-    phone_capable:bool,show_hidden:bool,setting_selected:usize,settings_scroll:i32,setting_focus:[f32;view::SETTINGS_COUNT],info_scroll:usize,power_selected:usize,language_selected:usize,
+    phone_capable:bool,show_hidden:bool,setting_selected:usize,settings_scroll:i32,settings_touch_active:bool,touch_setting_selected:usize,setting_focus:[f32;view::SETTINGS_COUNT],info_scroll:usize,power_selected:usize,language_selected:usize,
     rotation: Rotation,
     status: Status,
     display: String,
@@ -433,7 +433,7 @@ struct App {
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
         Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
-            light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
+            light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
@@ -492,7 +492,7 @@ impl App {
         match self.selected {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.open_files(FileKind::Storage),
-            3=>{self.settings_scroll=0;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),
+            3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),
             _=>{},
         }
     }
@@ -705,9 +705,11 @@ impl App {
             Event::CalibrationTouch(_)|Event::Controller(_)=>None,
             Event::Power(down)=>{self.power_down=if down{Some(Instant::now())}else{None};None},
             Event::Key(code) => match code {
-                103=>Some(Action::Navigate(if self.page==Page::Settings{-2}else if self.page==Page::Language{-3}else{-1})),
+                103|105|106|108 if matches!(self.page, Page::Settings | Page::TouchSettings) =>
+                    view::SettingDirection::from_key(code).map(Action::MoveSetting),
+                103=>Some(Action::Navigate(if self.page==Page::Language{-3}else{-1})),
                 105=>Some(Action::Navigate(-1)),106=>Some(Action::Navigate(1)),
-                108=>Some(Action::Navigate(if self.page==Page::Settings{2}else if self.page==Page::Language{3}else{1})),
+                108=>Some(Action::Navigate(if self.page==Page::Language{3}else{1})),
                 114=>Some(Action::Volume("down")),115=>Some(Action::Volume("up")),
                 28|0x130|0x13b => Some(Action::Open),
                 1 | 158|0x131|0x13a => Some(Action::Back),116=>Some(Action::Power),
@@ -724,7 +726,10 @@ impl App {
             Event::Touch(Touch::Down(x,y)) => {
                 self.gesture=Some(Gesture{start:(x,y),max:(0,0),at:Instant::now(),
                     band:!self.app_menu&&self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,
-                    files_scroll:if self.page==Page::Device{self.info_scroll}else{self.files_scroll},settings_scroll:self.settings_scroll,
+                    files_scroll:if self.page==Page::Device{self.info_scroll}else{self.files_scroll},
+                    settings_scroll:if self.page==Page::Settings && self.controller_available && !self.settings_touch_active {
+                        view::touch_settings_offset(view::settings_start(self.setting_selected,height),view::SETTINGS_COUNT,height)
+                    } else { self.settings_scroll },
                     page:self.page,pressed:self.hits.iter().rev().find(|hit|hit.rect.contains(x,y)).copied()});None
             },
             Event::Touch(Touch::Move(x,y)) => {
@@ -743,8 +748,9 @@ impl App {
                         self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,DEVICE_INFO_ROWS.saturating_sub(view::info_visible(height)) as i32) as usize;
                     }
                     if self.page==Page::Settings&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
-                        if !self.controller_available {
-                            let (content,viewport)=view::touch_settings_extents(view::SETTINGS_COUNT,height);
+                        let (content,viewport)=view::touch_settings_extents(view::SETTINGS_COUNT,height);
+                        if content > viewport {
+                            self.settings_touch_active = true;
                             self.settings_scroll=touch_policy::scroll_offset(gesture.settings_scroll,dy,content,viewport);
                         }
                     }
@@ -894,36 +900,49 @@ fn footer(screen:&mut Screen,app:&mut App,hints:&[(&str,&str)],actions:&[Option<
 }
 
 fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
-    [
-        (Icon::Volume,"VOLUME",if app.controller_available{"USE VOLUME KEYS".into()}else{app.volume.displayed(app.status.volume,Instant::now()).map(|v|format!("{}%",v.percent())).unwrap_or_else(||"UNAVAILABLE".into())}),
-        (Icon::Storage,"SHOW HIDDEN ITEMS",if app.show_hidden{"ON"}else{"OFF"}.into()),
-        (Icon::Headphones,"AUDIO OUTPUT","SYSTEM ROUTE".into()),
-        (Icon::Brightness,"BRIGHTNESS",app.status.brightness.map(|v|format!("{v}/100")).unwrap_or_else(||"UNAVAILABLE".into())),
-        (Icon::Joystick,"TOUCH","CALIBRATION / LANDSCAPE".into()),
-        (Icon::Storage,"USB MODE",if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"USB CONSOLE".into()}),
-        (Icon::Wifi,"WI-FI",if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into()),
-        (Icon::Clock,"DATE / TIME",app.status.clock.clone()),
-        (Icon::Settings,"DEVICE INFO","SYSTEM / SENSORS".into()),
-        (Icon::Settings,"LANGUAGE",super::localization::NAMES[super::localization::current()].into()),
-        (Icon::Clock,"WARM BOOT","UNAVAILABLE".into()),
-        (Icon::Theme,"THEME",if app.light{"LIGHT"}else{"DARK"}.into()),
-        (Icon::Settings,"POWER",String::new()),
-        (Icon::Settings,"RESTORE","USB FLASHING MODE".into()),
-        (Icon::Notifications,"NOTIFICATIONS",app.alerts.mode().title().into()),
-    ]
+    use view::Setting as S;
+    view::settings_rows(|setting| match setting {
+        S::Volume => view::settings_percent(app.volume.displayed(app.status.volume,Instant::now()).map(|v|v.percent())),
+        S::HiddenItems => if app.show_hidden {"ON"}else{"OFF"}.into(),
+        S::AudioOutput => "SYSTEM MANAGED".into(),
+        S::Brightness => view::settings_percent(app.status.brightness),
+        S::Input => "TOUCH / CALIBRATION".into(),
+        S::Usb => if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
+        S::Wifi => if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into(),
+        S::DateTime => "SET UTC".into(),
+        S::DeviceInfo => "SYSTEM / SENSORS".into(),
+        S::Language => super::localization::NAMES[super::localization::current()].into(),
+        S::WarmBoot => "UNAVAILABLE".into(),
+        S::Theme => if app.light{"LIGHT"}else{"DARK"}.into(),
+        S::Power => "POWER OPTIONS".into(),
+        S::Recovery => "USB FLASHING MODE".into(),
+        S::Notifications => app.alerts.mode().title().into(),
+    })
 }
 
-fn setting_action(index:usize,change:i32)->Action {
-    match index {
-        0=>Action::Volume(if change<0{"down"}else{"up"}),1=>Action::ToggleHidden,
-        2=>Action::Info("Audio output is selected by the system audio route."),
-        3=>Action::Brightness(if change<0{-10}else{10}),4=>Action::TouchSettings,
-        5=>Action::UsbMode,6=>Action::Wifi,
-        7=>Action::DateTime,8=>Action::Device,9=>Action::Language,
-        10=>Action::Info("Warm boot is unavailable on this device."),11=>Action::Theme,12=>Action::Power,13=>Action::Edl,14=>Action::ToggleNotifications,
-        _=>Action::Info("Setting unavailable"),
-    }
+fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
+    use view::Setting as S;
+    if change < 0 && !setting.adjustable() { return None; }
+    Some(match setting {
+        S::Volume=>Action::Volume(if change<0{"down"}else{"up"}),
+        S::HiddenItems=>Action::ToggleHidden,
+        S::AudioOutput=>Action::Info("Audio output is selected by the system audio route."),
+        S::Brightness=>Action::Brightness(if change<0{-5}else{5}),
+        S::Input=>Action::TouchSettings,
+        S::Usb=>Action::UsbMode,
+        S::Wifi=>Action::Wifi,
+        S::DateTime=>Action::DateTime,
+        S::DeviceInfo=>Action::Device,
+        S::Language=>Action::Language,
+        S::WarmBoot=>Action::Info("Warm boot is unavailable on this device."),
+        S::Theme=>Action::Theme,
+        S::Power=>Action::Power,
+        S::Recovery=>Action::Edl,
+        S::Notifications=>Action::ToggleNotifications,
+    })
 }
+
+const TOUCH_SETTING_ACTIONS: [Action; 3] = [Action::Calibrate, Action::Rotate, Action::AutoRotate];
 
 fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
     app.hits.clear();screen.light=app.light;
@@ -989,7 +1008,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             button(screen,app,Rect{x:left,y:h-68,w:132,h:42},"BACK",Action::Back,false);
         },
         Page::Settings=>{
-            let areas=if app.controller_available {
+            let areas=if app.controller_available && !app.settings_touch_active {
                 view::settings_page_pressed(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0,
                     match pressed{Some(Action::Setting(i))=>Some(i),_=>None})
             }else{
@@ -998,9 +1017,15 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 view::touch_settings_pressed(screen,&setting_rows(app),app.settings_scroll,match pressed{Some(Action::Setting(i))=>Some(i),_=>None})
             };
             for(index,rect)in areas{app.hit(touch_rect(rect),Action::Setting(index));}
-            if app.setting_selected==11 {footer(screen,app,&[("A","THEME"),("B","BACK")],&[Some(Action::Theme),Some(Action::Back)]);}
-            else {footer(screen,app,&[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")],
-                &[Some(Action::Navigate(1)),Some(Action::AdjustSetting(1)),Some(Action::AdjustSetting(-1)),Some(Action::Back)]);}
+            if !app.settings_touch_active {
+                let hints = view::settings_hints(app.setting_selected);
+                let actions:&[Option<Action>]=if hints.len()==4{
+                    &[Some(Action::Navigate(1)),Some(Action::Open),Some(Action::AdjustSetting(-1)),Some(Action::Back)]
+                }else{
+                    &[Some(Action::Navigate(1)),Some(Action::Open),Some(Action::Back)]
+                };
+                footer(screen,app,hints,actions);
+            }
         },
         Page::Language=>{
             super::draw_language_picker_pressed(screen,if app.controller_available{app.language_selected}else{usize::MAX},
@@ -1015,10 +1040,13 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 (Icon::Joystick,"LANDSCAPE SIDE",format!("{} DEGREES",app.rotation.degrees())),
                 (Icon::Joystick,"AUTO LANDSCAPE",if !app.auto_rotate{"OFF / MANUAL"}else if app.status.orientation.starts_with("Auto rotation unavailable"){"ON / SENSOR UNAVAILABLE"}else{"ON"}.into()),
             ];
-            let actions=[Action::Calibrate,Action::Rotate,Action::AutoRotate];
-            let areas=view::settings_page_pressed(screen,&rows,&[],0,0,pressed.and_then(|p|actions.iter().position(|a|*a==p)));
-            for(index,rect)in areas {app.hit(touch_rect(rect),actions[index]);}
-            footer(screen,app,&[("B","BACK")],&[Some(Action::Back)]);
+            let mut focus = [0.;TOUCH_SETTING_ACTIONS.len()];
+            if app.controller_available { focus[app.touch_setting_selected] = 1.; }
+            let areas=view::settings_page_pressed(screen,&rows,&focus,0,0,
+                pressed.and_then(|p|TOUCH_SETTING_ACTIONS.iter().position(|a|*a==p)));
+            for(index,rect)in areas {app.hit(touch_rect(rect),TOUCH_SETTING_ACTIONS[index]);}
+            footer(screen,app,&[("PAD","SELECT"),("A","OPEN"),("B","BACK")],
+                &[Some(Action::MoveSetting(view::SettingDirection::Down)),Some(Action::Open),Some(Action::Back)]);
         },
         Page::BrightnessLevel|Page::VolumeLevel=>{
             let brightness=page==Page::BrightnessLevel;
@@ -1390,7 +1418,13 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Open=>match app.page {
             Page::Home=>app.activate(width,height),
             Page::Recent=>return dispatch(app,Action::ResumeApp,width,height,work),
-            Page::Settings=>return dispatch(app,setting_action(app.setting_selected,1),width,height,work),
+            Page::Settings=>{
+                app.settings_touch_active=false;
+                if let Some(action)=view::Setting::at(app.setting_selected).and_then(|s|setting_action(s,1)){
+                    return dispatch(app,action,width,height,work);
+                }
+            },
+            Page::TouchSettings=>return dispatch(app,TOUCH_SETTING_ACTIONS[app.touch_setting_selected],width,height,work),
             Page::Power=>return dispatch(app,[Action::PowerOff,Action::Reboot,Action::Suspend][app.power_selected],width,height,work),
             Page::Files(_)=>return dispatch(app,Action::File(app.files_scroll),width,height,work),
             Page::Language=>return dispatch(app,Action::ChooseLanguage(app.language_selected),width,height,work),
@@ -1405,12 +1439,35 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Files(_)=>app.files_scroll=(app.files_scroll as i32+change).clamp(0,app.files.len().saturating_sub(1) as i32) as usize,
             _=>{},
         },
-        Action::Setting(index)=>{if app.page==Page::Settings&&index<view::SETTINGS_COUNT{
-            if !app.controller_available&&matches!(index,0|3){app.page=if index==0{Page::VolumeLevel}else{Page::BrightnessLevel};}
-            else {app.setting_selected=index;return dispatch(app,setting_action(index,1),width,height,work);}
+        Action::MoveSetting(direction)=>match app.page {
+            Page::Settings=>{
+                app.settings_touch_active=false;
+                app.setting_selected=view::settings_move(app.setting_selected,direction);
+            },
+            Page::TouchSettings=>{
+                app.touch_setting_selected=view::settings_move_in(app.touch_setting_selected,direction,TOUCH_SETTING_ACTIONS.len());
+            },
+            _=>{},
+        },
+        Action::Setting(index)=>{if app.page==Page::Settings{
+            if let Some(setting)=view::Setting::at(index) {
+                app.setting_selected=index;
+                // This action comes from a hit region. A paired controller
+                // must not disable the device's direct-touch value selectors.
+                if setting.adjustable() {
+                    app.page=if setting==view::Setting::Volume {Page::VolumeLevel}else{Page::BrightnessLevel};
+                } else if let Some(action)=setting_action(setting,1) {
+                    return dispatch(app,action,width,height,work);
+                }
+            }
         }},
-        Action::AdjustSetting(change)=>{if app.page==Page::Settings{return dispatch(app,setting_action(app.setting_selected,change),width,height,work);}},
-        Action::TouchSettings=>app.page=Page::TouchSettings,
+        Action::AdjustSetting(change)=>{if app.page==Page::Settings{
+            app.settings_touch_active=false;
+            if let Some(action)=view::Setting::at(app.setting_selected).and_then(|s|setting_action(s,change)){
+                return dispatch(app,action,width,height,work);
+            }
+        }},
+        Action::TouchSettings=>{app.touch_setting_selected=0;app.page=Page::TouchSettings;},
         Action::ToggleHidden=>{app.show_hidden=!app.show_hidden;if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Settings kept in memory: {error}"));}}},
         Action::Language=>{app.language_selected=super::localization::current();app.page=Page::Language;},
         Action::ChooseLanguage(index)=>{if app.page==Page::Language&&index<super::localization::NAMES.len(){
@@ -1447,7 +1504,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
             else{app.close_to(Page::Home,w,h);}
         },
-        Action::Settings=>{app.settings_scroll=0;app.close_to(Page::Settings,w,h);},
+        Action::Settings=>{app.setting_selected=0;app.settings_scroll=0;app.settings_touch_active=false;app.close_to(Page::Settings,w,h);},
         Action::Device=>{app.info_scroll=0;app.page=Page::Device;},
         Action::DateTime=>{app.clock_digits.clear();app.page=Page::DateTime;},
         Action::ClockDigit(digit)=>{if app.page==Page::DateTime&&digit<10&&app.clock_digits.len()<12{app.clock_digits.push(char::from(b'0'+digit));}},
@@ -2401,9 +2458,14 @@ mod tests {
                 let width=(w-56)/2;let row_height=((h-154)/view::SETTINGS_COUNT.div_ceil(2) as i32).max(48);
                 let visible=((h-154)/row_height).max(1) as usize;let start=(app.setting_selected/2).saturating_sub(visible-1).min(view::SETTINGS_COUNT.div_ceil(2).saturating_sub(visible))*2;
                 for(i,(kind,label,value))in setting_rows(app).iter().enumerate().skip(start).take(visible*2){
-                    menu_card(screen,24+(i%2) as i32*(width+8),82+((i-start)/2) as i32*row_height,width,row_height-8,app.setting_focus[i],*kind,label,value);
+                    let column=i%2;
+                    let card_width=if i+1==view::SETTINGS_COUNT {w-48}else if column==0{width}else{w-56-width};
+                    menu_card(screen,24+column as i32*(width+8),82+((i-start)/2) as i32*row_height,card_width,row_height-8,app.setting_focus[i],*kind,label,value);
                 }
-                super::super::button_hints(screen,24,h-45,w-48,&[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")]);
+                let hints:&[(&str,&str)]=if matches!(app.setting_selected,0|3) {
+                    &[("PAD","SELECT"),("A","+"),("X","-"),("B","BACK")]
+                } else { &[("PAD","SELECT"),("A","OPEN"),("B","BACK")] };
+                super::super::button_hints(screen,24,h-45,w-48,hints);
             },
             _=>panic!("reference fixture page unsupported"),
         }
@@ -2486,6 +2548,65 @@ mod tests {
         dispatch(&mut app,Action::Back,640,480,&tx).unwrap();assert_eq!(app.page,Page::Home);
         app.page=Page::Settings;dispatch(&mut app,Action::Navigate(3),640,480,&tx).unwrap();assert_eq!(app.setting_selected,3);
         dispatch(&mut app,Action::Setting(4),640,480,&tx).unwrap();assert_eq!(app.page,Page::TouchSettings);
+    }
+
+    #[test]
+    fn touch_adjustments_remain_available_with_a_paired_controller() {
+        use view::Setting as S;
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Settings;app.controller_available=true;
+        let (tx,_)=mpsc::channel();
+        dispatch(&mut app,Action::Setting(S::Brightness.index()),640,480,&tx).unwrap();
+        assert_eq!(app.page,Page::BrightnessLevel);
+        dispatch(&mut app,Action::Back,640,480,&tx).unwrap();
+        dispatch(&mut app,Action::Setting(S::Volume.index()),640,480,&tx).unwrap();
+        assert_eq!(app.page,Page::VolumeLevel);
+    }
+
+    #[test]
+    fn settings_controller_arrows_never_wrap_and_minus_never_opens_or_toggles() {
+        use view::Setting as S;
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Settings;app.controller_available=true;
+        let (tx,_)=mpsc::channel();
+        for (key, expected) in [(105,S::Volume),(106,S::HiddenItems),(106,S::HiddenItems),
+                               (108,S::Brightness),(105,S::AudioOutput)] {
+            let action=app.input(Event::Key(key),640,480).unwrap();
+            dispatch(&mut app,action,640,480,&tx).unwrap();
+            assert_eq!(app.setting_selected,expected.index());
+        }
+        for setting in [S::HiddenItems,S::Wifi,S::Theme,S::Recovery,S::Notifications] {
+            app.setting_selected=setting.index();
+            let old_mode=app.alerts.mode();
+            dispatch(&mut app,Action::AdjustSetting(-1),640,480,&tx).unwrap();
+            assert_eq!(app.page,Page::Settings);
+            assert!(!app.show_hidden&&!app.light);
+            assert_eq!(app.alerts.mode(),old_mode);
+        }
+        assert_eq!(setting_action(S::Brightness,-1),Some(Action::Brightness(-5)));
+        assert_eq!(setting_action(S::WarmBoot,1),Some(Action::Info("Warm boot is unavailable on this device.")));
+    }
+
+    #[test]
+    fn paired_controller_and_touch_take_turns_without_losing_scroll() {
+        use view::Setting as S;
+        let assets=Assets::new();
+        let (w,h)=(640,480);
+        let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Settings;app.controller_available=true;
+        render(&mut screen,&mut app,&assets,0.,0.);
+        app.input(Event::Touch(Touch::Down(300,300)),w as i32,h as i32);
+        app.input(Event::Touch(Touch::Move(300,110)),w as i32,h as i32);
+        app.input(Event::Touch(Touch::Up(300,110)),w as i32,h as i32);
+        assert!(app.settings_touch_active&&app.settings_scroll>0);
+        render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Setting(S::Notifications.index())));
+        let (tx,_)=mpsc::channel();
+        let action=app.input(Event::Key(106),w as i32,h as i32).unwrap();
+        dispatch(&mut app,action,w,h,&tx).unwrap();
+        assert!(!app.settings_touch_active);
+        assert_eq!(app.setting_selected,S::HiddenItems.index());
     }
 
     #[test]
