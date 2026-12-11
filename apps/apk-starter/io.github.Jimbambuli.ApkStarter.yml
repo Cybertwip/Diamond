@@ -1,0 +1,339 @@
+id: io.github.Jimbambuli.ApkStarter
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.openjdk21
+command: apk-starter
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # game controllers (/dev/input, read like Android's EventHub; force feedback for their vibration), as Flathub games
+  # do (Flatpak 1.15.6 or newer)
+  - --device=input
+  - --socket=pulseaudio
+  - --share=network
+  - --share=ipc
+  # the desktop's GTK 4 settings and colours on GTK's own Adwaita, read only; no host-os (README «Permissions»)
+  - --filesystem=xdg-config/gtk-4.0:ro
+  # the GTK 4 themes the user installed (the one the desktop sets, e.g. kde-gtk-config's choice), read only
+  - --filesystem=xdg-data/themes:ro
+  - --filesystem=~/.themes:ro
+  # KDE draws the KWin window buttons there, for ATL's title bar (read only)
+  - --filesystem=xdg-config/gtk-3.0/assets:ro
+  # KWin's title font, decoration and Breeze button size, for the height of ATL's title bar (read only)
+  - --filesystem=xdg-config/kdeglobals:ro
+  - --filesystem=xdg-config/kwinrc:ro
+  - --filesystem=xdg-config/breezerc:ro
+  # media of the apps in the desktop's media controls (MPRIS, ATL's MediaSession)
+  - --own-name=org.mpris.MediaPlayer2.*
+  # accounts of microG (ATL's AccountManager) in the desktop's secret store (libsecret)
+  - --talk-name=org.freedesktop.secrets
+  # Wi-Fi for the apps (ATL's WifiManager): scan results, connection and radio state from NetworkManager, scan
+  # requests (polkit org.freedesktop.NetworkManager.wifi.scan); without it the apps see Wi-Fi switched off
+  - --system-talk-name=org.freedesktop.NetworkManager
+  # android.bluetooth on the desktop's BlueZ (as Flathub apps with Bluetooth do): the org.bluez API on the system
+  # bus; AF_BLUETOOTH sockets for the RFCOMM connections BlueZ hands over
+  - --system-talk-name=org.bluez
+  - --allow=bluetooth
+  # the modem for TelephonyManager/SmsManager (ATL's ModemManagerPhone): ModemManager on the system bus, as on
+  # postmarketOS/Phosh; without ModemManager or a modem the apps see a device without telephony
+  - --system-talk-name=org.freedesktop.ModemManager1
+  # fingerprint unlock for the apps (ATL's BiometricManager/FingerprintManager): the desktop's fprintd on the
+  # system bus; without it the apps see a device without a fingerprint sensor
+  - --system-talk-name=net.reactivated.Fprint
+  # NFC tags for the apps (ATL's NfcAdapter): neard on the system bus; without it the apps see a device without NFC
+  - --system-talk-name=org.neard
+  # light and proximity sensors of phones and laptops (ATL's SensorManager): iio-sensor-proxy on the system bus
+  - --system-talk-name=net.hadess.SensorProxy
+  # the shell's on-screen keyboard as the apps' input method on phones (Phosh's squeekboard, sm.puri.OSK0)
+  - --talk-name=sm.puri.OSK0
+  # «Open with» an app for a file in the standard folders: the menu entry gets the path, not a portal document (the
+  # DynamicLauncher portal writes no --file-forwarding); read only, saving goes through the file chooser portal.
+  # Downloads is writable: apps save there through MediaStore.Downloads as on Android
+  - --filesystem=xdg-download
+  - --filesystem=xdg-pictures:ro
+  - --filesystem=xdg-documents:ro
+  - --filesystem=xdg-music:ro
+  - --filesystem=xdg-videos:ro
+build-options:
+  append-path: /usr/lib/sdk/openjdk21/bin
+  env:
+    JAVA_HOME: /usr/lib/sdk/openjdk21/jvm/openjdk-21
+
+modules:
+  # Not in org.gnome.Sdk//51 (tools/sdk-probe.sh): libbsd (+ libmd) for
+  # bionic_translation, OpenXR headers for ATL (the loader is dlopen()ed
+  # only by VR apps).
+  - name: libmd
+    sources:
+      - type: archive
+        url: https://libbsd.freedesktop.org/releases/libmd-1.1.0.tar.xz
+        sha256: 1bd6aa42275313af3141c7cf2e5b964e8b1fd488025caf2f971f43b00776b332
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /share/man
+      - '*.a'
+      - '*.la'
+
+  - name: libbsd
+    sources:
+      - type: archive
+        url: https://libbsd.freedesktop.org/releases/libbsd-0.12.2.tar.xz
+        sha256: b88cc9163d0c652aaf39a99991d974ddba1c3a9711db8f1b5838af2a14731014
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /share/man
+      - '*.a'
+      - '*.la'
+
+  - name: openxr
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTS=OFF
+      - -DDYNAMIC_LOADER=ON
+    build-options:
+      arch:
+        # CMake's GNUInstallDirs picks lib64 there; ATL looks for openxr.pc under /app/lib
+        aarch64:
+          config-opts:
+            - -DCMAKE_INSTALL_LIBDIR=lib
+    sources:
+      - type: archive
+        url: https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-1.1.49.tar.gz
+        sha256: 74e9260a1876b0540171571a09bad853302ec68a911200321be8b0591ca94111
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /share/doc
+
+  - name: wolfssl
+    # The server of stream.srg-ssr.ch (SRF 3 in RadioDroid) sends the root "Go Daddy Root CA - G2", whose serial is 0.
+    # wolfSSL accepts serial 0 only when a root is loaded as trust anchor and fails the handshake with -140 otherwise;
+    # Android's TLS stack accepts the chain. Signature and chain checks stay on.
+    build-options:
+      cppflags: -DWOLFSSL_ASN_ALLOW_0_SERIAL
+    config-opts:
+      - --enable-shared
+      - --disable-opensslall
+      - --disable-opensslextra
+      - --enable-aescbc-length-checks
+      - --enable-curve25519
+      - --enable-ed25519
+      - --enable-ed25519-stream
+      - --enable-oldtls
+      - --enable-base64encode
+      - --enable-tlsx
+      - --enable-scrypt
+      - --disable-examples
+      - --enable-crl
+      - --enable-jni
+      - --enable-sessioncerts
+    sources:
+      - type: git
+        url: https://github.com/wolfSSL/wolfssl.git
+        tag: v5.9.4-stable
+        commit: 3c5eead44904df64e6a5a1f4ebdce377d35a849a
+      # A declined TLS 1.2 session ticket must fall back to a full handshake (RFC 5077 3.4), not fail with -373.
+      - type: patch
+        path: build-aux/wolfssl-ticket-decline.patch
+    cleanup:
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /share/doc
+      - '*.la'
+
+  # Fork branch fix-r4 = fix-r3 (fix-r2 (fix-r1 (fix-r6-cleanup (apk-starter: upstream 6253dec + MR !27 linker + !28 pthread, thread-local pthread cleanup stack) + fehlersuche (__pread_chk/__pwrite_chk) + firefox (dladdr names the library by its path)) + low pthread keys for bionic callers (Go cgo inittls)) + dlsym(RTLD_DEFAULT) falls back to the host libraries, __sendto_chk) + readdir returns the entry from the stream's own buffer.
+  - name: bionic_translation
+    buildsystem: meson
+    sources:
+      - type: git
+        url: https://github.com/Jimbambuli/bionic_translation.git
+        branch: fix-r5
+        commit: 68fdc917b2020919ee51cf4982cf8bc2c415a26f
+
+  # OpenSL ES of the ATL project, fork branch fix-r1 (OutputMix interface, PCM_EX float and play position, no pending seek without SL_IID_SEEK) (SDL2 + libsndfile from the runtime): native app libraries that open
+  # libOpenSLES.so (e.g. WhatsApp's libwhatsapp.so needs slCreateEngine).
+  - name: libopensles-standalone
+    buildsystem: meson
+    sources:
+      - type: git
+        url: https://github.com/Jimbambuli/libopensles-standalone.git
+        branch: fix-r2
+        commit: 199c69eb0acaab023c51477ce9a84601d10e814e
+
+  # aarch64 only: ART's arm/arm64 code generators and disassembler link the system libvixl (art_standalone 7323f7f8,
+  # headers under $C_INCLUDE_PATH/vixl). Not in the SDK; VIXL has only SCons, so plain g++ over its sources.
+  - name: vixl
+    only-arches:
+      - aarch64
+    buildsystem: simple
+    build-commands:
+      # the SCons target options (a64, a32, t32) written into the header, so ART sees the same ones
+      - printf '%s\n' '#define VIXL_INCLUDE_TARGET_A64' '#define VIXL_INCLUDE_TARGET_A32' '#define VIXL_INCLUDE_TARGET_T32' | cat - src/globals-vixl.h > g.h && mv g.h src/globals-vixl.h
+      - g++ -std=c++17 -O2 -fPIC -shared -DVIXL_CODE_BUFFER_MMAP -Isrc -o libvixl.so src/*.cc src/aarch32/*.cc src/aarch64/*.cc
+      - install -Dm755 libvixl.so /app/lib/libvixl.so
+      - cd src && find . -name '*.h' -exec install -Dm644 {} /app/include/vixl/{} \;
+    sources:
+      - type: archive
+        url: https://github.com/Linaro/vixl/archive/refs/tags/7.0.0.tar.gz
+        sha256: 2abe97bfec41995e6839051951beac9fc57ef6f1a2ae10818bf2842cdc3b1de1
+    cleanup:
+      - /include
+
+  - name: art_standalone
+    buildsystem: simple
+    build-options:
+      env:
+        # The AOSP-style makefiles ignore LDFLAGS; -lbsd lives in /app/lib.
+        LIBRARY_PATH: /app/lib
+    build-commands:
+      - make -j$FLATPAK_BUILDER_N_JOBS ____PREFIX=/app ____LIBDIR=lib
+      - make ____PREFIX=/app ____LIBDIR=lib install
+      # ART's JVMTI plugin (not in ____art_all, its make target lacks include paths): built with atl-doctor's
+      # script and template fix (needed with GCC 14 and 16); loaded only for «Start with log/debug».
+      - patch -p0 < atl-doctor/tools/openjdkjvmti-gcc14.diff
+      - J=$FLATPAK_BUILDER_N_JOBS bash atl-doctor/tools/build-jvmti-plugin.sh . /app
+      - install -Dm755 jvmti-out/libopenjdkjvmti.so /app/lib/art/libopenjdkjvmti.so
+    sources:
+      - type: git
+        url: https://github.com/Jimbambuli/art_standalone.git
+        branch: fix-r12
+        commit: 6189dc16117a247cfe55ca70f310b13903144dc0
+      - type: git
+        url: https://github.com/Jimbambuli/atl-doctor.git
+        branch: r094
+        commit: fe27011f2201d289e4f5590ba64223ff6b7a7551
+        dest: atl-doctor
+
+  # ATL's jni_upcall_gen resolves asm/asm-tree/java-getopt via xmvn5-resolve or
+  # a Maven download; the build has no network, so ship the jars and a stand-in.
+  - name: jni-upcall-deps
+    buildsystem: simple
+    build-commands:
+      - install -Dm644 -t /app/share/apk-starter-build/java asm.jar asm-tree.jar java-getopt.jar
+      - install -Dm755 xmvn5-resolve /app/bin/xmvn5-resolve
+    sources:
+      - type: file
+        url: https://repo1.maven.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.jar
+        sha256: 876eab6a83daecad5ca67eb9fcabb063c97b5aeb8cf1fca7a989ecde17522051
+        dest-filename: asm.jar
+      - type: file
+        url: https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.8/asm-tree-9.8.jar
+        sha256: 14b7880cb7c85eed101e2710432fc3ffb83275532a6a894dc4c4095d49ad59f1
+        dest-filename: asm-tree.jar
+      - type: file
+        url: https://repo1.maven.org/maven2/gnu/getopt/java-getopt/1.0.13/java-getopt-1.0.13.jar
+        sha256: f09dc6369ffc4fe4362cbd49b6ac6c4a7471375ac5d884c71b0a625a889c38c4
+        dest-filename: java-getopt.jar
+      - type: file
+        path: build-aux/xmvn5-resolve
+    cleanup:
+      - /share/apk-starter-build
+      - /bin/xmvn5-resolve
+
+  # Digitalis (github.com/DigitalisX64/digitalis, Apache-2.0): the Berberis binary translator as ATL's native
+  # bridge, so apps whose native code is only for arm64-v8a run on x86_64. Changes: branch atl-digitalis-3 of
+  # Jimbambuli/digitalis and branch atl-digitalis-threads2 of Jimbambuli/platform_frameworks_libs_binary_translation.
+  # The bundle is built from source in a Digitalis AOSP tree with build-aux/digitalis/build-bundle.sh (pinned
+  # commits; revisions of all projects in BUILD-INFO; LICENSE, NOTICE, NOTICES/) and published as a release asset
+  # of Jimbambuli/digitalis.
+  # aarch64 runs arm64-v8a natively and needs no bridge.
+  - name: digitalis
+    only-arches:
+      - x86_64
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/digitalis /app/share/licenses/digitalis
+      - cp -a system /app/lib/digitalis/
+      # the guest linker's namespaces name the real place of the tree (Berberis points it at this file)
+      - sed -i 's|/system|/app/lib/digitalis/system|g' /app/lib/digitalis/system/etc/ld.config.arm64.txt
+      - rm -rf /app/lib/digitalis/system/etc/init /app/lib/digitalis/system/etc/binfmt_misc /app/lib/digitalis/system/bin/berberis_program_runner*
+      - cp LICENSE NOTICE BUILD-INFO README.md /app/share/licenses/digitalis/
+      - cp -r NOTICES /app/share/licenses/digitalis/
+    sources:
+      - type: archive
+        url: https://github.com/Jimbambuli/digitalis/releases/download/atl-bundle-eaa900f/digitalis-bundle-eaa900f.tar.gz
+        sha256: c5ad1f0eef6f63c8acb3efb2d67a8eca855276318d394db76533c6037803f6c2
+
+  - name: android_translation_layer
+    buildsystem: meson
+    config-opts:
+      - -Ddownload_tool_deps=false
+    build-options:
+      arch:
+        x86_64:
+          config-opts:
+            - -Dnative_bridge=/app/lib/digitalis/system/lib64/libberberis_arm64.so
+            - -Dnative_bridge_abi=arm64-v8a
+    sources:
+      - type: git
+        url: https://github.com/Jimbambuli/android_translation_layer.git
+        branch: fix-r22
+        commit: 2a45291ee8731053d97c8895f9f358775b058cef
+
+  # atl-doctor (public, fixed commit): JVMTI agent and trace counter for Log/Debug, its Python package for the
+  # Debug recorder and packer (`atl-doctor pack`), and the stub list of exactly this ATL (for stub hits). The whole
+  # package stays, so that `python3 -m atl_doctor` works in the sandbox as the installed command does.
+  - name: atl-doctor
+    buildsystem: simple
+    build-commands:
+      - meson setup _build agent --prefix=/app -Djdk=$JAVA_HOME
+      - ninja -C _build libatl_doctor_agent.so atl-doctor-tracecount
+      - install -Dm755 -t /app/lib/atl-doctor _build/libatl_doctor_agent.so _build/atl-doctor-tracecount
+      - mkdir -p /app/share/apk-starter && cp -r atl_doctor /app/share/apk-starter/atl_doctor
+      - install -Dm644 LICENSE /app/share/licenses/io.github.Jimbambuli.ApkStarter/atl-doctor-LICENSE
+      - >-
+        PYTHONPATH=/app/share/apk-starter python3 -c "import pathlib, sys;
+        from atl_doctor.sources.stubs import build_stub_list, save_stub_tsv;
+        jars = sorted(pathlib.Path('/app/lib/java/dex/android_translation_layer').glob('*.jar'));
+        save_stub_tsv(build_stub_list(pathlib.Path('atl-src'), jars), pathlib.Path('/app/share/apk-starter/stubs.tsv'))"
+      - find /app/share/apk-starter/atl_doctor -name __pycache__ -prune -exec rm -rf {} +
+    sources:
+      - type: git
+        url: https://github.com/Jimbambuli/atl-doctor.git
+        branch: r094
+        commit: fe27011f2201d289e4f5590ba64223ff6b7a7551
+      - type: git
+        url: https://github.com/Jimbambuli/android_translation_layer.git
+        commit: 2a45291ee8731053d97c8895f9f358775b058cef
+        dest: atl-src
+
+  - name: apk-starter
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 apk-starter /app/bin/apk-starter
+      - mkdir -p /app/share/apk-starter
+      - cp -r src/apk_starter /app/share/apk-starter/apk_starter
+      - install -Dm644 data/build-info /app/share/apk-starter/build-info
+      - install -Dm644 $JAVA_HOME/lib/security/cacerts /app/share/apk-starter/cacerts
+      # Translations (po/LINGUAS): catalogs for the program, merged texts for the menu entry and AppStream.
+      - for l in $(cat po/LINGUAS); do install -d /app/share/locale/$l/LC_MESSAGES && msgfmt --check -o /app/share/locale/$l/LC_MESSAGES/apk-starter.mo po/$l.po || exit 1; done
+      - msgfmt --desktop --template=data/io.github.Jimbambuli.ApkStarter.desktop.in -d po -o io.github.Jimbambuli.ApkStarter.desktop
+      - msgfmt --xml --template=data/io.github.Jimbambuli.ApkStarter.metainfo.xml.in -d po -o io.github.Jimbambuli.ApkStarter.metainfo.xml
+      - install -Dm644 io.github.Jimbambuli.ApkStarter.desktop /app/share/applications/io.github.Jimbambuli.ApkStarter.desktop
+      - install -Dm644 io.github.Jimbambuli.ApkStarter.metainfo.xml /app/share/metainfo/io.github.Jimbambuli.ApkStarter.metainfo.xml
+      # The GTK 4 part of the Breeze theme (data/themes/README), so that the desktop's gtk-theme-name=Breeze works here
+      - mkdir -p /app/share/themes && cp -r data/themes/Breeze data/themes/Breeze-Dark /app/share/themes/
+      - cp -r data/themes/Breeze/assets /app/share/themes/Breeze-Dark/assets
+      - install -Dm644 data/themes/LICENSE-BSD-3-Clause.txt /app/share/licenses/io.github.Jimbambuli.ApkStarter/breeze-gtk-LICENSE-BSD-3-Clause.txt
+      - install -Dm644 data/icons/io.github.Jimbambuli.ApkStarter.svg /app/share/icons/hicolor/scalable/apps/io.github.Jimbambuli.ApkStarter.svg
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - .git
+          - .venv
+          - docs
+          - tests
+          - .github
+          - pages
+          - tools
+          - build-dir
+          - repo
+          - .flatpak-builder
