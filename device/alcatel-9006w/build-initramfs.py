@@ -125,6 +125,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["sbin/mixos-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-usb-mode"] = (HERE / "runtime/usb-mode.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-startup-log"] = (HERE / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/mixos-persistent-diagnostics"] = (HERE / "runtime/persistent-diagnostics.sh").read_bytes(), stat.S_IFREG | 0o755
     if helper_binary is not None:
         entries["sbin/mixos-target"] = helper_binary, stat.S_IFREG | 0o755
         entries["sbin/mixos-status"] = b"mixos-target", stat.S_IFLNK | 0o777
@@ -249,7 +250,7 @@ def main() -> int:
                            args.application_supervisor, args.firmware_profile, args.storage_profile, args.device,
                            HERE / "runtime/init", HERE / "runtime/usb-console.sh",
                            HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh", HERE / "runtime/usb-mode.sh",
-                           HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh",
+                           HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh", HERE / "runtime/persistent-diagnostics.sh",
                            HERE / "runtime/mdev.conf") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())
         if args.arch and args.arch != arch:
