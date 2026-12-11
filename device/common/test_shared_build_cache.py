@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -110,6 +111,51 @@ class SharedToolchainTests(unittest.TestCase):
         self.assertIn("CCACHE_COMPILERCHECK=content", cmd)
         self.assertIn("meson subprojects download", cmd)
         self.assertIn("-Ddownload=false", cmd)
+
+    @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
+    def test_guest_uses_its_jdk_even_with_runner_java_environment(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        jdk = self.root / "openjdk-21-armhf"
+        (jdk / "bin").mkdir(parents=True)
+        (jdk / "include").mkdir()
+
+        def script(path, body):
+            path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
+            path.chmod(0o755)
+
+        script(tools / "mount", 'exit 0')
+        script(tools / "chroot", 'shift 2; exec "$@"')
+        script(jdk / "bin/javac", 'exit 0')
+        (tools / "javac").symlink_to(jdk / "bin/javac")
+        script(tools / "meson", 'test -z "${JAVA_TOOL_OPTIONS+x}${JDK_JAVA_OPTIONS+x}${CLASSPATH+x}"\n'
+               'printf "meson %s %s\\n" "$1" "$JAVA_HOME"\n'
+               'printf "arg %s\\n" "$@"')
+        workspace = self.root / "build"
+        (workspace / "src").mkdir(parents=True)
+        (self.root / "diamond-cache/upstream/test").mkdir(parents=True)
+        (self.root / "diamond-cache/upstream/test/.complete").touch()
+        (workspace / ".upstream-copied").touch()
+        # Redirect absolute guest paths into a fixture; run the actual guest
+        # shell and env invocation without mounts, root or a compiler build.
+        cmd = re.sub(r'(?<![\w$/])/(build|diamond-cache)(?=[/\s\"]|$)',
+                     lambda m: str(self.root / m[1]), android.BUILD_COMMAND)
+        cmd = cmd.replace('/usr/lib/ccache:/usr/bin:/bin', f'{tools}:/usr/bin:/bin')
+        cmd = cmd.replace('/usr/bin/javac', str(tools / "javac"))
+        args = ["/bin/sh", "-c", cmd, "worker", "/guest", str(workspace),
+                "/cache", "1000:1000", "3", "test"]
+        env = dict(os.environ, PATH=f'{tools}:/usr/bin:/bin',
+                   JAVA_HOME="/usr/lib/jvm/temurin-17-jdk-amd64", CLASSPATH="/host/java",
+                   JAVA_TOOL_OPTIONS="-invalid-host-option", JDK_JAVA_OPTIONS="-invalid-host-option")
+        failure = subprocess.run(args, env=env, capture_output=True, text=True)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn("Debian ARMhf guest JDK missing", failure.stderr)
+        self.assertNotIn("meson", failure.stdout)
+        (jdk / "include/jni.h").touch()
+        result = subprocess.run(args, env=env, capture_output=True, text=True, check=True)
+        self.assertIn(f"arg -Djdk={jdk}\n", result.stdout)
+        for step in ("setup", "compile", "install"):
+            self.assertIn(f"meson {step} {jdk}\n", result.stdout)
 
 
 class SharedAptTests(unittest.TestCase):

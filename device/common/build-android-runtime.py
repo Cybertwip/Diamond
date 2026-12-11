@@ -40,11 +40,19 @@ mount --bind /dev "$root/dev"
 mount --bind "$work" "$root/build"
 mount --bind "$work/tmp" "$root/tmp"
 mount --bind "$cache" "$root/diamond-cache"
-chroot --userspec="$user" "$root" /usr/bin/env HOME=/build PATH=/usr/lib/ccache:/usr/bin:/bin \
+# Do not inherit runner JAVA_HOME, Java tool options, or host build flags.
+chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build PATH=/usr/lib/ccache:/usr/bin:/bin \
     LANG=C.UTF-8 LC_ALL=C.UTF-8 DIAMOND_JOBS="$jobs" CCACHE_DIR=/diamond-cache/ccache \
     CCACHE_COMPILERCHECK=content CCACHE_BASEDIR=/build MAKEFLAGS=--output-sync=target \
     /bin/sh -eu -c '
         cd /build/src
+        javac=$(readlink -f /usr/bin/javac) || javac=
+        JAVA_HOME=${javac%/bin/javac}
+        if [ ! -x "$javac" ] || [ ! -r "$JAVA_HOME/include/jni.h" ]; then
+            echo "Debian ARMhf guest JDK missing; install openjdk-21-jdk-headless in the guest" >&2
+            exit 1
+        fi
+        export JAVA_HOME
         if [ ! -f /build/native/build.ninja ]; then
             # A failed configure is not a resumable Ninja build.
             rm -rf -- /build/native
@@ -63,7 +71,7 @@ chroot --userspec="$user" "$root" /usr/bin/env HOME=/build PATH=/usr/lib/ccache:
                 touch /build/.upstream-copied
             fi
             meson setup /build/native native --prefix=/opt/diamond-apk --buildtype=release \
-                -Ddiamond_arm32=true -Ddigitalis=false -Ddownload=false
+                -Djdk="$JAVA_HOME" -Ddiamond_arm32=true -Ddigitalis=false -Ddownload=false
         fi
         meson compile -C /build/native -j "$DIAMOND_JOBS"
         DESTDIR=/build/output meson install -C /build/native --no-rebuild
