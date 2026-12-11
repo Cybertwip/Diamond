@@ -161,7 +161,7 @@ recover_pad() {
     stopping_mode=$MODE
     while [ "$PAD_RECOVERIES" -lt 2 ]; do
         PAD_RECOVERIES=$((PAD_RECOVERIES+1))
-        [ "$("$BB" cat "$PWR" 2>/dev/null)" = 1 ] || break
+        [ "$ATTACHED" = 1 ] || break
         printf '[usb-mode] gamepad exited; retry %s in %s mode\n' "$PAD_RECOVERIES" "$stopping_mode" >&2
         if stop_pad && start_pad "$stopping_mode"; then return 0; fi
     done
@@ -217,7 +217,12 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
     case "$online" in
         0|1)
             if [ "$online" = "$last" ]; then stable=$((stable+1)); else stable=1;last=$online;fi
-            if [ "$stable" -ge 2 ] && [ "$online" != "$ATTACHED" ]; then
+            # pm8916 supplies our only physical-attachment witness. Require
+            # nine low samples over at least two seconds before treating a
+            # power dip as unplug. Keep the existing quick attach edge.
+            required=2
+            [ "$online" = 1 ] || required=9
+            if [ "$stable" -ge "$required" ] && [ "$online" != "$ATTACHED" ]; then
                 ATTACHED=$online
                 if [ "$online" = 1 ]; then
                     TOKEN=$((TOKEN+1)); publish "$ATTACH" "$TOKEN"
@@ -257,7 +262,7 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
         attach_local || error "Public USB share unavailable"
     fi
     # Avoid overflowing the shell counter on an indefinitely attached cable.
-    [ "$stable" -lt 3 ] || stable=3
+    [ "$stable" -lt 9 ] || stable=9
     "$BB" usleep 250000
 done
 shutdown_modes
