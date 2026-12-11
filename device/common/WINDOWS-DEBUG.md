@@ -16,8 +16,9 @@ before filesystem overhead. The image must still fit the board's apps partition;
 the opt-in does not resize it or drop other apps.
 
 Windows debug starts require the trusted image's real ARMhf Box86 and i386 Wine
-plus an ext4 app SD card. Wine profiles are isolated by installed app ID from
-Linux and Android state. The Windows package is exposed read-only; its
+plus an ext4 app SD card. Wine profiles use separate directories by installed app ID, apart from
+Linux and Android state. This is a storage layout, not an isolation guarantee
+between untrusted Windows apps using the same guest UID. The Windows package is exposed read-only; its
 application can write its own Wine profile. The runner does not elevate the
 application or download a Windows runtime when it starts. If the required
 Wine or SD storage is missing, the runner reports an unavailable runtime
@@ -28,3 +29,15 @@ Windows x64/ARM, .NET/Mono, drivers, MSI deployment and arbitrary game or
 Direct3D compatibility are not promised. An ARM loader/package check does not
 by itself qualify this feature for production: smoke-test startup, stdout,
 stderr and stop with a known-good native PE32 on each physical board first.
+
+## Verification status
+
+The build stager checked a signed Debian Wine32 10.0 package closure. The
+repository-built ARMhf Box86 0.3.9 ran `wine --version` under ARM emulation.
+In this cloud environment, the console PE32 smoke did not reach application
+stdout or stderr: Wine created its prefix, then aborted with
+`free(): invalid pointer` before the application started. This environment
+also restricts the local Unix sockets required by wineserver. This is not a
+physical-board failure diagnosis, and it is not a successful Windows
+execution test. Keep Wine off in default firmware. Joinet J13 does not yet
+have a validated Diamond application runtime.
