@@ -292,13 +292,12 @@ impl Gpu {
         let child = {let mut child=child;let _=child.kill();child};
         Some(RetiringGpu::new(child))
     }
-    #[cfg(feature = "alcatel-9006w")]
     fn poll_alcatel(&mut self) -> io::Result<bool> {
         if !self.in_flight { return Ok(false); }
         match self.results.try_recv() {
             Ok(result) => { self.in_flight=false; result?; Ok(true) },
             Err(mpsc::TryRecvError::Empty) => Ok(false),
-            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("Adreno worker stopped")),
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("GPU worker stopped")),
         }
     }
     #[cfg(feature = "alcatel-9006w")]
@@ -2933,9 +2932,6 @@ fn main() -> io::Result<()> {
             if let Some(browser) = &mut browsing { browser.refresh(); }
             last_storage_refresh = frame;
         }
-        let delta = frame.duration_since(last_frame).as_secs_f32().min(0.12);
-        last_frame = frame;
-        let easing = 1. - (-delta*15.).exp();
         wifi.poll();
         if let Ok(snapshot) = status_rx.try_recv() { status = snapshot; }
         if let Some(rx) = &info_rx {
@@ -4215,6 +4211,24 @@ fn main() -> io::Result<()> {
             continue;
         }
         if language_picker { screen.retire_gpu(); }
+        // Input, timers and service results have already been processed. Do not
+        // tessellate a dashboard frame that cannot yet be submitted to Mali.
+        if let Some(gpu) = &mut screen.gpu {
+            if gpu.in_flight {
+                match gpu.poll_alcatel() {
+                    Ok(false) => { thread::sleep(Duration::from_millis(2)); continue; },
+                    Ok(true) => {},
+                    Err(error) => {
+                        eprintln!("MixOS: dashboard GPU completion: {error}");
+                        screen.gpu_failed = true;
+                        screen.retire_gpu();
+                    }
+                }
+            }
+        }
+        let delta = frame.duration_since(last_frame).as_secs_f32().min(0.12);
+        last_frame = frame;
+        let easing = 1. - (-delta*15.).exp();
         let (w,h) = (screen.width as i32,screen.height as i32);
         let page = if setup_required { 0 } else if device_info_open { 5 } else if settings_open { 1 } else if browsing.is_some() { 4 } else if home { 2 } else { 3 };
         if page != last_page { last_page = page; page_started = frame; }
@@ -4222,15 +4236,20 @@ fn main() -> io::Result<()> {
         let slide = ((1.-progress).powi(3)*22.) as i32;
         let phase = animation_start.elapsed().as_secs_f32();
         shared_dashboard::background(&mut screen,phase);
-        carousel_position = (carousel_position + home_scene::offset(home_selected,carousel_position)*easing).rem_euclid(home_scene::COUNT as f32);
+        let offset = home_scene::offset(home_selected,carousel_position);
+        carousel_position = if offset.abs() < 0.002 { home_selected as f32 }
+            else { (carousel_position + offset*easing).rem_euclid(home_scene::COUNT as f32) };
         for (i, focus) in home_focus.iter_mut().enumerate() {
             if home && i == home_selected {
                 home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
             } else {
                 let rest = (home_angles[i]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
                 home_angles[i] = rest*(1.-easing);
+                if home_angles[i].abs() < 0.002 { home_angles[i] = 0.; }
             }
-            *focus += ((i == home_selected) as u8 as f32 - *focus)*easing;
+            let target = (i == home_selected) as u8 as f32;
+            *focus += (target - *focus)*easing;
+            if (*focus-target).abs() < 0.002 { *focus = target; }
         }
         for (i, focus) in settings_focus.iter_mut().enumerate() {
             *focus += ((i == setting_row) as u8 as f32 - *focus)*easing;
@@ -4355,14 +4374,24 @@ fn main() -> io::Result<()> {
             continue;
         }
         if let Some(selected) = recent_selection {
-            screen.rounded_gradient(24,78,w-48,h-145,18,0x263e64,0x111e34);
-            screen.text(40,90,"RECENT APPS",3,0xffffff);
-            let row_height = ((h-235)/BACKGROUND_LIMIT as i32).clamp(35,65);
+            screen.text(24,78,"APP SWITCHER",3,0xffffff);
+            let count = background.len().max(1) as i32;
+            let gap = 12;
+            let card_width = ((w-48-gap*(count-1))/count).min(260);
+            let card_height = (h-172).max(60);
+            let left = (w-count*card_width-(count-1)*gap)/2;
             for (index, app) in background.iter().enumerate() {
-                let y = 132+index as i32*(row_height+6);
-                screen.rounded(40,y,w-80,row_height,12,if index == selected {0x2469ac} else {0x243855});
+                let x = left+index as i32*(card_width+gap);
+                let focused = index == selected;
+                screen.rounded(x,113,card_width,card_height,16,if focused {0x97b9ff} else {0x35445b});
+                screen.rounded_gradient(x+3,116,card_width-6,card_height-6,13,0x263e64,0x111e34);
                 let label = app.label();
-                screen.text(52,y+(row_height-16)/2,fit_text(&label,2,w-104),2,0xffffff);
+                let available = (card_width-18).max(6);
+                let scale = if text_width(&label,2)<=available {2}else{1};
+                screen.text_case(x+9,129,fit_text(&label,scale,available),scale,0xffffff);
+                screen.rounded(x+9,153,card_width-18,(card_height-70).max(8),9,0x151c29);
+                let status = if focused {"RESUME"} else {"SUSPENDED"};
+                screen.text_case(x+9,113+card_height-22,fit_text(status,1,available),1,0xe0edff);
             }
             button_hints(&mut screen,40,h-47,w-80,&[("A","RESUME"),("X","CLOSE"),("B","BACK")]);
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
