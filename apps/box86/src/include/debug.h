@@ -31,7 +31,11 @@ extern int box86_dynarec_wait;
 extern int box86_dynarec_fastpage;
 extern int box86_dynarec_bleeding_edge;
 extern int box86_dynarec_missing;
+#ifdef BOX86_NO_TESTS
+#define box86_dynarec_test 0
+#else
 extern int box86_dynarec_test;
+#endif
 extern int box86_dynarec_jvm;
 extern int box86_dynarec_tbb;
 #ifdef ARM

@@ -76,6 +76,12 @@ IGNORE(BOX86_TRACE_EMM)                                 \
 
 #endif
 
+#if defined(DYNAREC) && !defined(BOX86_NO_TESTS)
+#define BOX86_TEST_PARAMETER() ENTRYBOOL(BOX86_DYNAREC_TEST, box86_dynarec_test)
+#else
+#define BOX86_TEST_PARAMETER() IGNORE(BOX86_DYNAREC_TEST)
+#endif
+
 #ifdef DYNAREC
 #define SUPER3()                                                    \
 ENTRYBOOL(BOX86_DYNAREC, box86_dynarec)                             \
@@ -96,7 +102,7 @@ ENTRYBOOL(BOX86_DYNAREC_BLEEDING_EDGE, box86_dynarec_bleeding_edge) \
 ENTRYBOOL(BOX86_DYNAREC_JVM, box86_dynarec_jvm)                     \
 ENTRYBOOL(BOX86_DYNAREC_TBB, box86_dynarec_tbb)                     \
 ENTRYSTRING_(BOX86_NODYNAREC, box86_nodynarec)                      \
-ENTRYBOOL(BOX86_DYNAREC_TEST, box86_dynarec_test)                   \
+BOX86_TEST_PARAMETER()                                            \
 ENTRYBOOL(BOX86_DYNAREC_MISSING, box86_dynarec_missing)             \
 
 #else
@@ -541,11 +547,13 @@ void ApplyParams(const char* name, path_collection_t* preload)
     }
     if(!olddynarec && box86_dynarec)
         GatherDynarecExtensions();
+    #ifndef BOX86_NO_TESTS
     if(param->is_box86_dynarec_test_present && box86_dynarec_test) {
         box86_dynarec_fastnan = 0;
         box86_dynarec_fastround = 0;
         box86_dynarec_callret = 0;
     }
+    #endif
     #endif
     if(box86_log==3) {
         box86_log = 2;

@@ -80,7 +80,9 @@ int box86_dynarec_wait = 1;
 int box86_dynarec_fastpage = 0;
 uintptr_t box86_nodynarec_start = 0;
 uintptr_t box86_nodynarec_end = 0;
+#ifndef BOX86_NO_TESTS
 int box86_dynarec_test = 0;
+#endif
 int box86_dynarec_missing = 0;
 #ifdef ARM
 int arm_vfp = 0;     // vfp version (3 or 4), with 32 registers is mendatory
@@ -516,6 +518,7 @@ void LoadLogEnv()
             printf_log(LOG_INFO, "No Dynablock creation that start in %p - %p range\n", (void*)box86_nodynarec_start, (void*)box86_nodynarec_end);
         }
     }
+#ifndef BOX86_NO_TESTS
     p = getenv("BOX86_DYNAREC_TEST");
     if(p) {
         if(strlen(p)==1) {
@@ -529,6 +532,7 @@ void LoadLogEnv()
             printf_log(LOG_INFO, "Dynarec will compare it's execution with the interpreter (super slow, only for testing)\n");
         }
     }
+#endif
 
 #endif
 #ifdef HAVE_TRACE
