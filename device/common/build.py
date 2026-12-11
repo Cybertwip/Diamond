@@ -579,7 +579,8 @@ def linux_build(args, destination, loader_id=None):
     environment = dict(os.environ, DIAMOND_KERNEL_SOURCE=report["source_directory"],
                        DIAMOND_KERNEL_URL=report["url"], DIAMOND_KERNEL_BRANCH=report["branch"],
                        DIAMOND_ARCHITECTURE=str(args.architecture), ARCHITECTURE=str(args.architecture),
-                       DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", CARGO_BUILD_JOBS=str(args.jobs))
+                       DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", CARGO_BUILD_JOBS=str(args.jobs),
+                       DIAMOND_SHARED_BUILD_CACHE=str(args.work_root / "shared-build-cache" / args.kernel_arch))
     if args.target == "j36-ultra":
         environment.update(J36_WORK_DIR=str(args.stage), J36_JOBS=str(args.jobs),
                            J36_APP_SMP=os.environ.get("J36_APP_SMP", "staged"))
@@ -715,7 +716,8 @@ def safe_extract(archive, destination):
 def vm_worker_command(args, remote, loader_id=None):
     command = ["multipass", "exec", args.vm, "--", "env"]
     for name in ("SOURCE_DATE_EPOCH", "J36_APP_SMP", "J36_FORCE_DTB", "J36_ARM_SYSROOT",
-                 "J36_APPS_IMAGE_MODE", "DIAMOND_OPENXCLOUD_FAST_DEV"):
+                 "J36_APPS_IMAGE_MODE", "DIAMOND_OPENXCLOUD_FAST_DEV", "DIAMOND_RUNTIME_REFRESH",
+                 "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
     if loader_id:
@@ -727,7 +729,8 @@ def vm_worker_command(args, remote, loader_id=None):
                 "--kernel-url", args.kernel_url, "--kernel-branch", args.kernel_branch]
     if args.target == "j36-ultra" and args.architecture == 32:
         # Keep the established ARMhf sysroot, Mesa and app caches in the
-        # existing J36 VM. Only upstream kernel objects are shared with Alcatel.
+        # worker. Board-independent downloads/toolchains use VM_ROOT's
+        # architecture-scoped cache; board kernel products remain separate.
         command += ["--stage", "/home/ubuntu/j36-ultra-work"]
     elif args.target in BOARDS and args.architecture == 64:
         command += ["--stage", VM_ROOT + "/boards/arm64/" + args.target]

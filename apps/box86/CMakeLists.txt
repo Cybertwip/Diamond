@@ -321,11 +321,13 @@ include_directories(
     "${BOX86_ROOT}/src/wrapped/generated"
 )
 
-# git_head.h is a generated file
-set_source_files_properties(
-    "${BOX86_ROOT}/src/git_head.h"
-    PROPERTIES GENERATED TRUE
-    HEADER_FILE_ONLY TRUE)
+# Archive builds use the existing NOGIT build_info.c path; do not ask
+# Git for a revision or generate files in a source archive.
+set(BOX86_GIT_HEAD)
+if(NOT NOGIT)
+    set(BOX86_GIT_HEAD "${BOX86_ROOT}/src/git_head.h")
+    set_source_files_properties("${BOX86_GIT_HEAD}" PROPERTIES GENERATED TRUE HEADER_FILE_ONLY TRUE)
+endif()
 
 set(ELFLOADER_SRC
     "${BOX86_ROOT}/src/main.c"
@@ -702,14 +704,14 @@ if(ARM_DYNAREC)
 
 endif()
 
-# creates git_head.h
-if(ARM_DYNAREC)
+# creates git_head.h only for Git builds
+if(NOT NOGIT AND ARM_DYNAREC)
     add_custom_command(
         OUTPUT "${BOX86_ROOT}/src/git_head.h"
         COMMAND bash -c "echo \\\#define GITREV \\\"$(git rev-parse --short HEAD)\\\">\"${BOX86_ROOT}/src/git_head.h\""
         DEPENDS dynarec ${ELFLOADER_SRC} ${INTERPRETER} ${WRAPPEDS}
         VERBATIM)
-else()
+elseif(NOT NOGIT)
     add_custom_command(
         OUTPUT "${BOX86_ROOT}/src/git_head.h"
         COMMAND bash -c "echo \\\#define GITREV \\\"$(git rev-parse --short HEAD)\\\">\"${BOX86_ROOT}/src/git_head.h\""
@@ -722,9 +724,9 @@ add_library(interpreter OBJECT ${INTERPRETER})
 if(BOX86LIB)
 #build a static or dynamic lib...
 if(BOX86DYNAMIC)
-    add_library(box86 SHARED ${ELFLOADER_SRC} ${WRAPPEDS} "${BOX86_ROOT}/src/git_head.h")
+    add_library(box86 SHARED ${ELFLOADER_SRC} ${WRAPPEDS} ${BOX86_GIT_HEAD})
 else()
-    add_library(${BOX86} OBJECT ${ELFLOADER_SRC} ${WRAPPEDS} "${BOX86_ROOT}/src/git_head.h")
+    add_library(${BOX86} OBJECT ${ELFLOADER_SRC} ${WRAPPEDS} ${BOX86_GIT_HEAD})
 endif()
 if(ARM_DYNAREC)
     if(ANDROID)
@@ -750,7 +752,7 @@ add_custom_target(buildinfo ${BOX86}
 
 else(BOX86LIB)
 
-add_executable(${BOX86} ${ELFLOADER_SRC} ${WRAPPEDS} "${BOX86_ROOT}/src/git_head.h")
+add_executable(${BOX86} ${ELFLOADER_SRC} ${WRAPPEDS} ${BOX86_GIT_HEAD})
 add_dependencies(${BOX86} WRAPPERS)
 add_dependencies(${BOX86} PRINTER)
 if(ANDROID)

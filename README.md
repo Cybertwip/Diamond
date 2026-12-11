@@ -16,6 +16,22 @@ DIAMOND_JOBS=16 make j36-ultra
 
 On macOS the build uses Multipass (`darkos-r36` by default; set `DIAMOND_VM` to change it). Keep your existing VM, kernel cache, J36 signing key (`J36_UPDATE_KEY`) and ARMhf sysroot (`J36_ARM_SYSROOT`). The pinned kernel branch is `linux-6.12.y`; `make kernel-refresh` deliberately advances the selected revision. The dashboard builders fetch any missing locked Cargo dependencies before compiling offline. APT caches and generated fonts stay in the build workspace.
 
+Pixi 7 and J36 Ultra use one worker-side ARMhf build cache. On Multipass it lives under
+`/home/ubuntu/diamond-work/shared-build-cache/arm`; on native Linux it is under
+`$DIAMOND_WORK_ROOT/shared-build-cache/arm`. Android builds reuse a configured Debian toolchain
+when only source changes, and retry failed compiles in the same source-keyed workspace. Both
+boards reuse exact completed APK Starter/ATL/ART and Box86 binaries. Changed runtime sources get an
+isolated build workspace with the existing pinned upstream source and compiler caches. Debian runtime
+and SDK downloads reuse authenticated archives; all native board images, generated kernel configs,
+modules, and DTBs remain board-specific.
+
+The first build on this cache layout creates a new shared toolchain; older board-local trees are
+not deleted. A changed Debian package set, archive keyring, or refresh label still requires a new
+toolchain, but existing package downloads remain reusable. To intentionally pick up newer Debian
+toolchain packages without deleting any caches, keep a new explicit label for both builds, e.g.
+`export DIAMOND_RUNTIME_REFRESH=security-20261211`. Reuse the same VM and work root on subsequent
+builds; a new VM or work root starts cold.
+
 `device/<board>/device.json` records the reviewed model geometry and compatibility. Normal Alcatel builds no longer require a personal stock boot or GPT dump. Do not change model offsets to force acceptance: the flasher checks the actual board, partition layout and supported bootloader. Preserve OEM radio/calibration data. The capture-specific persistent BOOT-tail logger remains available only with an explicitly validated per-device capture.
 
 Output: `build/package/arm/<board>/` (boot, apps, splash and release metadata); reports: `build/reports/arm/<board>/`. Always use matching images from one successful build.

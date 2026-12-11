@@ -34,6 +34,7 @@ tools-gui:
 test-build-pipeline:
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) -m unittest discover -s device/common -p test_component_ota.py -v
+	$(PYTHON) -m unittest discover -s device/common -p test_shared_build_cache.py -v
 	$(PYTHON) device/alcatel-9006w/mainline/test_captured.py
 test-qualcomm: test-build-pipeline
 	cd tools && $(GO) test $(if $(HOST_TOOL_TAGS),-tags '$(HOST_TOOL_TAGS)') ./internal/qdl/... ./internal/qdlcli/... ./cmd/mvii-flash

@@ -255,11 +255,18 @@ for object in j36_mt6592_pmic.o j36_mt6592_input.o; do
     fi
 done
 
+# Scope the compiler cache to Kbuild; host tools, boot packaging and the
+# application chroot retain their own environments and build outputs.
+kernel_make() {
+    python3 "$ROOT/device/common/kernel_ccache.py" --arch arm \
+        --compiler arm-linux-gnueabihf-gcc -- make -C "$KERNEL_SRC" \
+        O="$KERNEL_OUT" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- "$@"
+}
+
 mkdir -p "$KERNEL_OUT"
 if [[ ! -f "$KERNEL_OUT/.config" ]]; then
     log "Creating the initial MT6592 ARMv7 kernel configuration"
-    make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
-        CROSS_COMPILE=arm-linux-gnueabihf- multi_v7_defconfig
+    kernel_make multi_v7_defconfig
 fi
 
 CONFIG="$KERNEL_OUT/.config"
@@ -1125,8 +1132,7 @@ config_n CFG80211_DEFAULT_PS
 config_n CFG80211_WEXT
 config_n CFG80211_DEBUGFS
 
-make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
-    CROSS_COMPILE=arm-linux-gnueabihf- olddefconfig
+kernel_make olddefconfig
 # Normal staged startup must be able to online both four-core clusters.
 for required in CONFIG_SMP=y CONFIG_HOTPLUG_CPU=y CONFIG_NR_CPUS=8; do
     grep -qxF "$required" "$CONFIG" || die "MT6592 full-core configuration missing: $required"
@@ -1429,17 +1435,13 @@ log "Sound configuration: $(grep -E '^CONFIG_(SOUND|SND)[A-Z0-9_]*=(y|m)$' "$CON
 log "Storage configuration: $(grep -E '^CONFIG_(SCSI|BLK_DEV_SD|BLK_DEV_SR|CHR_DEV_|USB_STORAGE|NTFS)[A-Z0-9_]*=(y|m)$' "$CONFIG" | tr '\n' ' ')"
 
 log "Building the incremental ARMv7 kernel and its symbol table"
-export CCACHE_DIR="${CCACHE_DIR:-$WORK/ccache}"
-mkdir -p "$CCACHE_DIR"
-if [[ -d /usr/lib/ccache ]]; then export PATH="/usr/lib/ccache:$PATH"; fi
 # `modules' is not optional here even though this configuration selects almost no
 # in-tree modules.  It is the target that runs modpost over vmlinux.o and writes
 # $KERNEL_OUT/Module.symvers, and the out-of-tree J36 input adapter below is
 # resolved against that file.  Building only zImage leaves it absent, and modpost
 # then reports every core symbol the adapter uses -- __platform_driver_register,
 # devm_kmalloc, memset, __aeabi_unwind_cpp_pr0 -- as "undefined!".
-make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
-    CROSS_COMPILE=arm-linux-gnueabihf- -j"$JOBS" zImage modules
+kernel_make -j"$JOBS" zImage modules
 
 # Kbuild runs modpost in two passes and the first one writes vmlinux.symvers: the
 # vmlinux exports alone, which is exactly what an external module needs.  If the
@@ -1499,10 +1501,8 @@ log "Verified a 32-bit ARMv7 zImage: $(stat -c %s "$ZIMAGE") bytes"
 log "Building the out-of-tree J36 modules: the panel, the AFE, the USB PHY, the backlight, the framebuffer exporter and the radio"
 mkdir -p "$MODULE_SRC"
 rsync -a --delete "$ROOT/device/j36-ultra/linux/" "$MODULE_SRC/"
-make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
-    CROSS_COMPILE=arm-linux-gnueabihf- M="$MODULE_SRC" -j"$JOBS" modules
-KERNEL_RELEASE="$(make -s -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm \
-    CROSS_COMPILE=arm-linux-gnueabihf- kernelrelease)"
+kernel_make M="$MODULE_SRC" -j"$JOBS" modules
+KERNEL_RELEASE="$(kernel_make -s kernelrelease)"
 for builtin in j36_mt6592_pmic j36_mt6592_input; do
     grep -Eq "(^|/)init/${builtin}\.ko$" "$KERNEL_OUT/modules.builtin" || die "$builtin was not built into the kernel"
 done
