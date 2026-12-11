@@ -37,14 +37,35 @@ snapshot() {
     for f in "$DIR/current.log" "$DIR/.snapshot.tmp"; do safe_file "$f" || return 1; done
     {
         printf 'Diamond bounded diagnostic snapshot (not a complete console)\n'
+        printf '\n--- boot ID / kernel release ---\n'
+        "$BB" cat /proc/sys/kernel/random/boot_id /proc/sys/kernel/osrelease
         printf '\n--- uptime ---\n'
         "$BB" cat /proc/uptime
         printf '\n--- CPU online / load ---\n'
         "$BB" cat /sys/devices/system/cpu/online /proc/loadavg /proc/stat
         printf '\n--- memory ---\n'
         "$BB" cat /proc/meminfo
+        for f in /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory; do
+            [ -f "$f" ] || continue
+            printf '\n--- %s ---\n' "$f"
+            "$BB" head -c 512 "$f"
+        done
+        dashboard_pid=
+        if [ -f "$RUN/dashboard-heartbeat" ] && [ ! -L "$RUN/dashboard-heartbeat" ]; then
+            dashboard_pid=$("$BB" head -c 1024 "$RUN/dashboard-heartbeat" |
+                "$BB" awk '$1 ~ /^pid=[1-9][0-9]*$/ {print substr($1,5); exit}')
+        fi
+        if [ -n "$dashboard_pid" ] && [ -r "/proc/$dashboard_pid/status" ]; then
+            printf '\n--- dashboard process ---\n'
+            "$BB" awk '
+                NR==1 && ($1!="Name:" || $2!="dashboard") {exit}
+                /^(Name:|State:|VmRSS:|VmHWM:|Threads:)/ ||
+                /^(voluntary|nonvoluntary)_ctxt_switches:/
+            ' "/proc/$dashboard_pid/status"
+        fi
         for f in "$RUN"/dashboard-heartbeat "$RUN"/dashboard-startup "$RUN"/dashboard-last-exit \
-                 "$RUN"/gpu-dashboard-phase "$RUN"/renderer.json "$RUN"/gpu-frame-timing.json \
+                 "$RUN"/dashboard-renderer-policy /run/mixos-gpu-scanout-unconfirmed \
+                 "$RUN"/gpu-dashboard-phase "$RUN"/gpu-dashboard-startup.json "$RUN"/renderer.json "$RUN"/gpu-frame-timing.json \
                  "$RUN"/dashboard-cpu-timing.json "$RUN"/boot-timing.log "$RUN"/modem-health.json \
                  "$RUN"/services-state.json "$RUN"/diamond.log "$RUN"/usb-mode.log; do
             [ -f "$f" ] && [ ! -L "$f" ] || continue
