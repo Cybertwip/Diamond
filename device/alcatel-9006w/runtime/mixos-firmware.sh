@@ -237,6 +237,21 @@ remoteproc_path() {
 start_remoteproc() {
     family=$1
     path=$(remoteproc_path "$family") || { record "$family remoteproc absent; inspect kernel SCM/PAS or regulator probe errors"; return 1; }
+    # A Wi-Fi-only cold boot must never start or stop the modem. Mirror the
+    # supervisor's opt-in gate here, before any recovery or state writes.
+    if [ "$family" = modem ]; then
+        isolation_marker=/run/mixos-data/system/wifi-isolate-modem
+        if [ -e "$isolation_marker" ] || [ -L "$isolation_marker" ]; then
+            if [ -f "$isolation_marker" ] && [ ! -L "$isolation_marker" ] && \
+                [ "$($BB stat -c '%a:%s' "$isolation_marker")" = 600:0 ] && \
+                [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ]; then
+                record 'Wi-Fi isolation: modem startup deliberately omitted'
+            else
+                record 'Invalid Wi-Fi isolation marker; modem startup refused'
+            fi
+            return 1
+        fi
+    fi
     # Contain a failed firmware boot, not the hardware watchdog. In particular,
     # WCNSS recovery recreates wlan0 with an uninitialized address and loses the
     # initial supervisor's interface identity. Keep the first crash observable.

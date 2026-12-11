@@ -667,6 +667,28 @@ func (m *serviceManager) startModem() {
 	if m.ctx.Err() != nil {
 		return
 	}
+	// Keep the complete modem service chain out of the diagnostic boot.
+	// Never stop an already-running processor to manufacture a valid test.
+	isolate, isolationErr := wifiModemIsolation("/run/mixos-data/system/wifi-isolate-modem", "/run/mixos-storage-kind")
+	if isolationErr != nil {
+		m.state("wifi-isolation", "invalid isolation marker; modem startup refused")
+		m.state("modem", "startup omitted due to invalid Wi-Fi isolation marker")
+		return
+	}
+	if isolate {
+		m.state("modem", "startup deliberately omitted for Wi-Fi isolation")
+		processor, err := modemRemoteproc("/sys/class/remoteproc")
+		if err == nil {
+			state, readErr := os.ReadFile(filepath.Join(processor, "state"))
+			if readErr == nil && strings.TrimSpace(string(state)) == "offline" {
+				m.state("modem-processor", "offline")
+				m.state("wifi-isolation", "active: modem observed offline")
+				return
+			}
+		}
+		m.state("wifi-isolation", "invalid test: modem offline state not confirmed")
+		return
+	}
 	if _, err := os.Stat("/run/mixos-firmware/files/modem.mdt"); err != nil {
 		m.state("modem", "OEM modem firmware missing")
 		return

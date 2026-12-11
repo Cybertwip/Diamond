@@ -434,6 +434,40 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.assertEqual(self.execute("modem", "start_remoteproc").returncode, 0)
         self.assertEqual(self.legacy_param.read_text(), "N\n")
 
+    def test_wifi_isolation_omits_modem_without_changing_wifi(self):
+        modem = self.device(0, b"qcom,msm8916-mss-pil\0")
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        marker = self.private_marker("wifi-isolate-modem")
+        result = self.execute("modem", "start_remoteproc")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("modem startup deliberately omitted", self.status.read_text())
+        self.assertEqual((modem / "state").read_text(), "offline\n")
+        self.assertEqual((modem / "recovery").read_text(), "enabled\n")
+        self.assertFalse(self.timeout_calls.exists())
+        self.assertEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual((wifi / "state").read_text(), "start\n")
+        marker.unlink()
+        self.assertEqual(self.execute("modem", "start_remoteproc").returncode, 0)
+
+    def test_wifi_isolation_refuses_malformed_marker(self):
+        modem = self.device(0, b"qcom,msm8916-mss-pil\0")
+        marker = self.private_marker("wifi-isolate-modem")
+        for mode, payload, kind in ((0o644, b"", "emmc"), (0o600, b"x", "emmc"),
+                                    (0o600, b"", "tmpfs")):
+            with self.subTest(mode=mode, payload=payload, kind=kind):
+                marker.write_bytes(payload)
+                marker.chmod(mode)
+                self.storage_kind.write_text(kind+"\n")
+                self.assertNotEqual(self.execute("modem", "start_remoteproc").returncode, 0)
+                self.assertIn("Invalid Wi-Fi isolation marker", self.status.read_text())
+                self.assertEqual((modem / "state").read_text(), "offline\n")
+                self.assertEqual((modem / "recovery").read_text(), "enabled\n")
+                self.assertFalse(self.timeout_calls.exists())
+        marker.unlink()
+        marker.symlink_to(self.root / "missing")
+        self.assertNotEqual(self.execute("modem", "start_remoteproc").returncode, 0)
+        self.assertFalse(self.timeout_calls.exists())
+
     def test_missing_modem_recovery_control_prevents_start(self):
         modem = self.device(1, b"qcom,msm8916-mss-pil\0")
         (modem / "recovery").unlink()
