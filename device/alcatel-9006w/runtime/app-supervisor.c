@@ -636,7 +636,16 @@ static int launch(void) {
     close(notify[0]);
     if (!bus_ready) goto cleanup;
     char *xbox[] = {"/usr/bin/openxcloud", NULL};
-    char *media[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};
+    const char *media_ext = strrchr(selected_name, '.');
+    bool music_media = media_ext && !strcasecmp(media_ext, ".mp3");
+    bool visual_media = media_ext && (!strcasecmp(media_ext, ".mp4") || !strcasecmp(media_ext, ".mkv") ||
+                           !strcasecmp(media_ext, ".avi") || !strcasecmp(media_ext, ".mov") ||
+                           !strcasecmp(media_ext, ".webm") || !strcasecmp(media_ext, ".m4v") ||
+                           !strcasecmp(media_ext, ".mpeg") || !strcasecmp(media_ext, ".mpg"));
+    char *media_music[] = {"/usr/bin/mixos-music", "/tmp/selected", w, h, selected_name, NULL};
+    char *media_video[] = {"/usr/bin/mixos-video", "/tmp/selected", w, h, selected_name, NULL};
+    char *media_fallback[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};
+    char **media = music_media ? media_music : visual_media ? media_video : media_fallback;
     char *games[] = {"/tmp/selected", NULL};
     char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};

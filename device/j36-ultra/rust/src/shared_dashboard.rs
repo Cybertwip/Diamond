@@ -19,7 +19,105 @@ impl Rect {
 }
 
 pub const HOME_COUNT: usize = home_scene::COUNT;
-pub const SETTINGS_COUNT: usize = 15;
+/// Stable semantic identity for each dashboard settings card. Board-specific
+/// adapters supply values and perform side effects without their own numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, Wifi, DateTime,
+    DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications,
+}
+
+const SETTINGS: [Setting; 15] = {
+    use Setting::*;
+    [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, Wifi, DateTime,
+     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications]
+};
+pub const SETTINGS_COUNT: usize = SETTINGS.len();
+
+impl Setting {
+    pub fn at(index: usize) -> Option<Self> { SETTINGS.get(index).copied() }
+    pub fn index(self) -> usize {
+        SETTINGS.iter().position(|&entry| entry == self).expect("setting in catalog")
+    }
+    fn appearance(self) -> (Icon, &'static str) {
+        match self {
+            Self::Volume => (Icon::Volume, "VOLUME"),
+            Self::HiddenItems => (Icon::Storage, "SHOW HIDDEN ITEMS"),
+            Self::AudioOutput => (Icon::Headphones, "AUDIO OUTPUT"),
+            Self::Brightness => (Icon::Brightness, "BRIGHTNESS"),
+            Self::Input => (Icon::Joystick, "INPUT"),
+            Self::Usb => (Icon::Storage, "USB"),
+            Self::Wifi => (Icon::Wifi, "WI-FI"),
+            Self::DateTime => (Icon::Clock, "DATE / TIME"),
+            Self::DeviceInfo => (Icon::Settings, "DEVICE INFO"),
+            Self::Language => (Icon::Settings, "LANGUAGE"),
+            Self::WarmBoot => (Icon::Clock, "WARM BOOT"),
+            Self::Theme => (Icon::Theme, "THEME"),
+            Self::Power => (Icon::Settings, "POWER"),
+            Self::Recovery => (Icon::Settings, "RESTORE / RECOVERY"),
+            Self::Notifications => (Icon::Notifications, "NOTIFICATIONS"),
+        }
+    }
+    pub fn adjustable(self) -> bool { matches!(self, Self::Volume | Self::Brightness) }
+}
+
+pub fn settings_rows(mut value: impl FnMut(Setting) -> String) -> [(Icon, &'static str, String); SETTINGS_COUNT] {
+    SETTINGS.map(|setting| {
+        let (icon, title) = setting.appearance();
+        (icon, title, value(setting))
+    })
+}
+
+pub fn settings_percent(value: Option<u32>) -> String {
+    value.map_or_else(|| "UNAVAILABLE".into(), |p| format!("{}%", p.min(100)))
+}
+
+pub fn settings_hints(index: usize) -> &'static [(&'static str, &'static str)] {
+    if Setting::at(index).is_some_and(Setting::adjustable) {
+        &[("PAD","SELECT"),("A","+"),("X","-"),("B","BACK")]
+    } else {
+        &[("PAD","SELECT"),("A","OPEN"),("B","BACK")]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingDirection { Up, Left, Right, Down }
+
+impl SettingDirection {
+    pub fn from_key(key: u16) -> Option<Self> {
+        match key { 103 => Some(Self::Up), 105 => Some(Self::Left),
+            106 => Some(Self::Right), 108 => Some(Self::Down), _ => None }
+    }
+}
+
+/// Navigate the same two-column grid on both boards. The final full-width
+/// card can be entered from either column; arrows never wrap into another row.
+pub fn settings_move(index: usize, direction: SettingDirection) -> usize {
+    settings_move_in(index,direction,SETTINGS_COUNT)
+}
+
+pub fn settings_move_in(index: usize, direction: SettingDirection, count: usize) -> usize {
+    if count == 0 { return 0; }
+    let last = count - 1;
+    let index = index.min(last);
+    let col = index % 2;
+    match direction {
+        SettingDirection::Up => if index >= 2 { index - 2 } else { index },
+        SettingDirection::Down => if index / 2 < last / 2 { (index + 2).min(last) } else { index },
+        SettingDirection::Left => index - col,
+        SettingDirection::Right => (index + 1 - col).min(last),
+    }
+}
+
+fn settings_card(width: i32, y: i32, height: i32, index: usize, count: usize) -> Rect {
+    let spread = count % 2 == 1 && index + 1 == count;
+    let inner = (width - 48).max(0);
+    let left = (inner - 8).max(0) / 2;
+    let right = (inner - left - 8).max(0);
+    let (x, w) = if spread { (24, inner) } else if index % 2 == 0 { (24, left) }
+        else { (24 + left + 8, right) };
+    Rect { x, y, w, h: height }
+}
 pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games];
 pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "ANDROID APPS", "BOX86 APPS"];
 
@@ -307,12 +405,11 @@ pub fn settings_page(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],
 }
 pub fn settings_page_pressed(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],start_row:usize,slide:i32,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
-    let width=(w-56)/2;
     let row_height=settings_row_height(h);let count=settings_visible_rows(h);
     let start=start_row.min(rows.len().div_ceil(2).saturating_sub(count))*2;
     let mut areas=Vec::with_capacity(rows.len().min(SETTINGS_COUNT));
     for (i,(kind,label,value)) in rows.iter().enumerate().skip(start).take(count*2) {
-        let rect=Rect{x:24+(i%2) as i32*(width+8),y:82+slide+((i-start)/2) as i32*row_height,w:width,h:row_height-8};
+        let rect=settings_card(w,82+slide+((i-start)/2) as i32*row_height,row_height-8,i,rows.len());
         let focused=focus.get(i).copied().unwrap_or(0.);
         let visual=rect.pressed(pressed==Some(i),3,3);
         menu_card(screen,visual.x,visual.y,visual.w,visual.h,focused,*kind,label,value);
@@ -335,6 +432,11 @@ pub fn touch_settings_extents(rows:usize,height:i32)->(i32,i32) {
     (rows.div_ceil(2) as i32*touch_settings_row_height(rows,height),(height-82-24).max(1))
 }
 #[cfg(feature="alcatel-9006w")]
+pub fn touch_settings_offset(start_row:usize,rows:usize,height:i32)->i32 {
+    let (content,viewport)=touch_settings_extents(rows,height);
+    (start_row as i32*touch_settings_row_height(rows,height)).clamp(0,(content-viewport).max(0))
+}
+#[cfg(feature="alcatel-9006w")]
 pub fn touch_settings(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32)->Vec<(usize,Rect)> {
     touch_settings_pressed(screen,rows,scroll,None)
 }
@@ -343,15 +445,15 @@ pub fn touch_settings_pressed(screen:&mut Screen,rows:&[(Icon,&str,String)],scro
     let(w,h)=(screen.width as i32,screen.height as i32);
     let(content,viewport)=touch_settings_extents(rows.len(),h);
     let scroll=scroll.clamp(0,(content-viewport).max(0));
-    let row=touch_settings_row_height(rows.len(),h);let width=(w-56)/2;
+    let row=touch_settings_row_height(rows.len(),h);
     let mut hits=Vec::new();
     for(i,(kind,label,value))in rows.iter().enumerate(){
-        let x=24+(i%2) as i32*(width+8);let y=82+(i/2) as i32*row-scroll;
-        let top=y.max(82);let bottom=(y+row-8).min(h-24);
+        let rect=settings_card(w,82+(i/2) as i32*row-scroll,row-8,i,rows.len());
+        let top=rect.y.max(82);let bottom=(rect.y+rect.h).min(h-24);
         if bottom<=top {continue;}
-        let visual=Rect{x,y,w:width,h:row-8}.pressed(pressed==Some(i),3,3);
+        let visual=rect.pressed(pressed==Some(i),3,3);
         menu_card(screen,visual.x,visual.y,visual.w,visual.h,0.,*kind,label,value);
-        hits.push((i,Rect{x,y:top,w:width,h:bottom-top}));
+        hits.push((i,Rect{y:top,h:bottom-top,..rect}));
     }
     // The renderer has no viewport scissor. Mask the two reserved strips
     // after drawing; hit regions use the same clipped viewport geometry.
@@ -539,4 +641,51 @@ pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,protocol:&str,hint:&str
         screen.text(x+24,top+9,usb_label(mode),2,0xf2f5f3);
     }
     screen.text(x+20,y+183,hint,1,0xd9e0df);
+}
+
+#[cfg(test)]
+mod settings_contract_tests {
+    use super::*;
+    use SettingDirection::*;
+
+    #[test]
+    fn controller_moves_in_grid_and_can_enter_the_full_width_last_card() {
+        assert_eq!(settings_move(0, Left), 0);
+        assert_eq!(settings_move(1, Right), 1);
+        assert_eq!(settings_move(1, Up), 1);
+        assert_eq!(settings_move(12, Down), 14);
+        assert_eq!(settings_move(13, Down), 14);
+        assert_eq!(settings_move(14, Down), 14);
+        assert_eq!(settings_move(14, Right), 14);
+        assert_eq!(settings_move(14, Up), 12);
+    }
+
+    #[test]
+    fn catalog_has_one_semantic_setting_per_slot_and_only_two_step_controls() {
+        let rows = settings_rows(|setting| setting.index().to_string());
+        for (index, row) in rows.iter().enumerate() {
+            let setting = Setting::at(index).unwrap();
+            assert_eq!(row.2, index.to_string());
+            assert_eq!(setting.index(), index);
+            assert_eq!(settings_hints(index).iter().any(|hint| hint.0 == "X"),
+                       matches!(setting, Setting::Volume | Setting::Brightness));
+        }
+        assert!(Setting::at(SETTINGS_COUNT).is_none());
+        assert_eq!(settings_percent(None), "UNAVAILABLE");
+        assert_eq!(settings_percent(Some(61)), "61%");
+    }
+
+    #[test]
+    fn cards_keep_balanced_edges_at_odd_widths_and_fill_the_final_row() {
+        for width in [639, 640, 1024] {
+            let left = settings_card(width, 82, 44, 0, SETTINGS_COUNT);
+            let right = settings_card(width, 82, 44, 1, SETTINGS_COUNT);
+            let final_card = settings_card(width, 90, 44, SETTINGS_COUNT - 1, SETTINGS_COUNT);
+            assert_eq!(left.x, 24);
+            assert_eq!(right.x - left.x - left.w, 8);
+            assert_eq!(right.x + right.w + 24, width);
+            assert_eq!(final_card.x, left.x);
+            assert_eq!(final_card.x + final_card.w, right.x + right.w);
+        }
+    }
 }

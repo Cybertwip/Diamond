@@ -18,6 +18,8 @@ BORDER = '#304055'
 POSITIVE = '#196f5e'
 DANGER = '#883f53'
 ALICE = '#c2b0ff'
+ALICE_SURFACE = '#40375c'
+STATUS_SURFACE = '#182e35'
 
 
 def face(px, bold=False):
@@ -71,6 +73,8 @@ def icon(c, name, x, y, size=20, color=FG, tag='art'):
     elif name=='left': line(15,4,7,12,15,20)
     elif name=='right': line(9,4,17,12,9,20)
     elif name=='close': line(5,5,19,19);line(19,5,5,19)
+    elif name=='inbox':
+        line(4,5,20,5,23,13,23,21,1,21,1,13,4,5);line(1,13,8,13,9,16,15,16,16,13,23,13)
     elif name=='refresh':
         line(20,8,18,4,12,2,6,4,3,10,4,17,10,21,17,20,21,15,smooth=True);line(20,3,20,9,14,9)
     elif name=='check': line(4,12,9,17,20,6)
@@ -213,10 +217,11 @@ class Action(tk.Canvas):
 
 class CardList(tk.Canvas):
     """Bounded touch-scroll card list, with stable selection across polling."""
-    def __init__(self,parent,*,empty='Nothing here yet',row_height=64,on_select=None):
+    def __init__(self,parent,*,empty='Nothing here yet',row_height=64,on_select=None,activate_on_step=True):
         super().__init__(parent,bg=parent.cget('bg'),bd=0,highlightthickness=0,height=120,takefocus=1)
         self.rows=[];self.selected=None;self.empty=empty;self.row_height=row_height;self.on_select=on_select
         self.press=None;self.pressed_id=None
+        self.activate_on_step=activate_on_step
         self.title_font=tkfont.Font(root=parent,font=face(15,True));self.meta_font=tkfont.Font(root=parent,font=face(11));self.sub_font=tkfont.Font(root=parent,font=face(13))
         self.bind('<Configure>',lambda e:self.paint());self.bind('<ButtonPress-1>',self._down);self.bind('<B1-Motion>',self._move);self.bind('<ButtonRelease-1>',self._up)
         self.bind('<Leave>',self._cancel_press);self.bind('<Unmap>',self._cancel_press);self.bind('<FocusOut>',self._cancel_press)
@@ -245,13 +250,13 @@ class CardList(tk.Canvas):
 
     def _step(self,step):
         if self.rows:
-            i=self.curselection();index=max(0,min(len(self.rows)-1,(i[0] if i else 0)+step))
+            i=self.curselection();index=max(0,min(len(self.rows)-1,(i[0]+step) if i else 0))
             self.selection_set(index)
             top=self.canvasy(0);bottom=top+self.winfo_height(); y=index*self.row_height
             total=max(self.winfo_height(),len(self.rows)*self.row_height)
             if y<top:self.yview_moveto(y/total)
             elif y+self.row_height>bottom:self.yview_moveto((y+self.row_height-self.winfo_height())/total)
-            self._notify()
+            if self.activate_on_step:self._notify()
         return 'break'
 
     def _cancel_press(self,_event=None):
@@ -401,21 +406,54 @@ class CommsWindow(Window):
         try:super().draw_keyboard(numeric)
         finally:self._keyboard_build=False
 
-    def card_list(self,parent,*,empty='Nothing here yet',on_select=None,row_height=64):
-        return CardList(parent,empty=empty,on_select=on_select,row_height=row_height)
+    def card_list(self,parent,*,empty='Nothing here yet',on_select=None,row_height=64,activate_on_step=True):
+        return CardList(parent,empty=empty,on_select=on_select,row_height=row_height,activate_on_step=activate_on_step)
 
     def entry(self,parent,**kw):
         kw.setdefault('font',face(15));kw.setdefault('bg',PANEL);kw.setdefault('fg',FG);kw.setdefault('insertbackground',FG)
         return super().entry(parent,**kw)
 
-    def app_header(self,parent,title,subtitle,glyph,accent=ACCENT):
-        row=tk.Frame(parent,bg=BG);row.pack(fill='x',pady=(0,9))
-        tile=tk.Canvas(row,bg=BG,width=46,height=46,bd=0,highlightthickness=0);tile.pack(side='left',padx=(0,11))
-        rounded(tile,1,1,44,44,13,PANEL);icon(tile,glyph,11,11,24,accent)
-        col=tk.Frame(row,bg=BG);col.pack(side='left')
-        self.label(col,title,font=face(24,True),fg=FG,anchor='w').pack(anchor='w')
-        self.label(col,subtitle,font=face(11),fg=MUTED,anchor='w').pack(anchor='w')
+    def app_header(self, parent, title, subtitle, glyph, accent=ACCENT):
+        row = self.frame(parent)
+        row.pack(fill="x", pady=(0, 8))
+        tile = tk.Canvas(row, bg=BG, width=50, height=50, bd=0, highlightthickness=0)
+        tile.pack(side="left", padx=(0, 12))
+        rounded(tile, 1, 1, 48, 48, 15, ALICE_SURFACE if accent == ALICE else STATUS_SURFACE)
+        icon(tile, glyph, 12, 12, 26, accent)
+        col = self.frame(row)
+        col.pack(side="left", fill="x", expand=True)
+        self.label(col, subtitle, font=face(10, True), fg=accent, anchor="w").pack(anchor="w")
+        self.label(col, title, font=face(26, True), fg=FG, anchor="w").pack(anchor="w")
         return row
+
+    def header_status(self, header, text, accent=ACCENT):
+        badge = self.label(header, text, font=face(12, True), fg=accent, bg=STATUS_SURFACE,
+                           anchor="e", justify="right", wraplength=205, padx=10, pady=6)
+        badge.pack(side="right", padx=(8, 0))
+        def fit_badge(event):
+            badge.configure(wraplength=max(96, min(270, event.width // 2 - 22)))
+        header.bind("<Configure>", fit_badge, add="+")
+        return badge
+
+    def command_strip(self, parent):
+        strip = self.frame(parent)
+        strip.pack(fill="x", pady=(0, 9))
+        return strip
+
+    def section_title(self, parent, title, subtitle=None, *, accent=ACCENT):
+        text = self.frame(parent)
+        self.label(text, title, font=face(20, True), anchor="w").pack(fill="x")
+        if subtitle:
+            self.label(text, subtitle, font=face(12), fg=accent, anchor="w").pack(fill="x", pady=(2, 0))
+        return text
+
+    def track_editor(self, editor, callback):
+        def edited(_event=None):
+            if editor.edit_modified():
+                editor.edit_modified(False)
+                callback()
+        editor.bind("<<Modified>>", edited, add="+")
+        editor.edit_modified(False)
 
 
 class BubbleHistory(tk.Canvas):
@@ -467,7 +505,7 @@ class BubbleHistory(tk.Canvas):
             box=self.bbox(text_id);bw=min(w-24,max(64,box[2]-box[0]+22));bh=max(35,box[3]-box[1]+18)
             x=w-12-bw if outgoing else 12
             self.coords(text_id,x+10,y+8)
-            rounded(self,x,y,bw,bh,12,'#355473' if outgoing else PANEL,tag='art')
+            rounded(self,x,y,bw,bh,12,ALICE_SURFACE if outgoing else PANEL,tag='art')
             self.tag_raise(text_id)
             y+=bh+14
         self.total=max(h,y+8);self.configure(scrollregion=(0,0,w,self.total))
