@@ -1,9 +1,0 @@
-{
-  "revision": "r22.3.31",
-  "scope": "Legacy MSM8916 primary USIM provisioning preparation before ModemManager startup",
-  "base": "Recovered r22.3.30 relevant files; application_runtime.py r22.3.23, app-supervisor.c r22.3.26, services_linux.go r22.3.28",
-  "observed": "Successful network scan; modem enabled and searching; repeated UimUninitialized; SIM operator unavailable. Missing primary GW session is a hypothesis, not yet a measured device state.",
-  "reference": "https://gitlab.com/postmarketOS/pmaports/-/blob/master/modem/msm-modem/msm-modem-uim-selection.initd",
-  "checks": {"mocked_python_tests": 11, "host_c_supervisor_syntax": "passed -Wall -Wextra -Werror", "go_tests": "passed against recovered target-tools with board fixtures", "armv7_go_build": "passed"},
-  "limitations": ["No complete ARM image build or package download performed", "qmicli output fixtures and QMI behavior not tested on physical modem", "Existing, ambiguous, locked and unsupported sessions are preserved; no recovery attempt when session is already selected", "Registration and calls/SMS are not verified", "Wi-Fi, GPU, audio and battery code unchanged"]
-}

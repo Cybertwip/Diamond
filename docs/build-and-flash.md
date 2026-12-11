@@ -1,0 +1,46 @@
+# Build and flash Diamond
+
+The firmware targets are the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Verify the exact model, not just the chipset or product family. The [Joinet J13 port](../device/joinet-j13/KERNEL_PORT.md) is for diagnostics on stock Android; it does not produce a flashable Diamond image.
+
+## Build
+
+Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. On macOS, the builder uses the `darkos-r36` Multipass VM by default; set `DIAMOND_VM` to use a different instance. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
+
+Run from the repository root:
+
+```sh
+make tools
+make j36-ultra      # J36 Ultra
+# or
+make alcatel-pixi7  # Pixi 7 / 9006W
+```
+
+For the default ARM32 build, packages land in `build/package/arm/<board>/` and reports in `build/reports/arm/<board>/`. Use matching images from one successful build.
+
+## Install
+
+Back up your data first. Use a healthy battery charged to **at least 50%** and a reliable USB data cable. Do not disconnect or power off during writes or verification. Stop if the flasher reports a model, layout or verification mismatch. Never change offsets to force a match.
+
+Set `board` to your exact target, then check both local images without writing anything or opening USB:
+
+```sh
+board=j36-ultra  # or: board=alcatel-pixi7
+./flash "$board" apps --dry-run
+./flash "$board" diamond --dry-run
+```
+
+If the correct device is already in download mode, `./flash list "$board"` shows compatible connections. A list result does not replace the flasher's model and partition checks.
+
+Start each write command before connecting the powered-off J36 or entering Pixi EDL. Enter download mode as needed for each write:
+
+- **J36 Ultra:** With the device powered off and its battery connected, hold **Power + L1** and connect the data cable to the **OTG** port. This is the owner's reported BROM sequence. If the board repeatedly resets before detection, recharge and retry rather than flashing an unstable device.
+- **Pixi 7 / 9006W:** Use the installed Diamond **Volume Up + Volume Down** recovery gesture if the device reaches its early boot handler. Otherwise use the verified model-specific OEM service procedure for Qualcomm EDL.
+
+Install the apps image first. After successful verification, install Diamond and request a normal reboot:
+
+```sh
+./flash "$board" apps
+./flash "$board" diamond --reboot
+```
+
+Keep the interactive confirmation enabled. If either write fails, stop and resolve the error before continuing. For signed, targeted updates on an existing installation, see [Component OTA](../device/common/COMPONENT-OTA.md).

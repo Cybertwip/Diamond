@@ -1,8 +1,0 @@
-{
-  "revision": "r22.3.38",
-  "scope": "Pixi7 Device Info read-only IMEI row via the existing local UID-checked broker",
-  "base": "Recovered r22.3.37 UI, r22.3.33 import-compatible device API and service broker, unchanged Wi-Fi router. Remote HEAD not independently verified.",
-  "checks": {"python_tests_passed": 100, "python_syntax": "passed", "rust_regression_tests": "added, not executed (Rust toolchain unavailable)", "patch_application": "checked against recovered baseline"},
-  "privacy": "Only the 3GPP Imei property is exposed, over the existing private socket; no newly added persistent cache, public status, modem command, identifier write, SIM change or logging. Invalid or ambiguous values are unavailable. Only poll on the Device Info page.",
-  "limitations": "No complete ARM or Rust build or physical device test. Existing non-cellular board UI unchanged. Multiple modem objects are deliberately ambiguous; no fallback to IMSI, ICCID or other device identifiers."
-}

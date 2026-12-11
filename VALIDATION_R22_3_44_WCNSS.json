@@ -1,9 +1,0 @@
-{
-  "revision": "r22.3.44",
-  "scope": "Control-channel NV acknowledgement and cold-boot logging, WLAN NV fragment metadata, optional control-only boot test",
-  "evidence": "r22.3.42 hardware: eight-second settling completed, request 55 timed out at 124.008787 s, WCNSS watchdog crash at 167.275519 s",
-  "base": "Recovered r22.3.24 kernel installer and r22.3.42 target tools; r22.3.43 audio patch does not modify these files",
-  "checks": {"go_tests_passed": 104, "go_subtests_passed": 126, "go_tests_skipped": 1, "linux_armv7_target_helper": "compiled", "python_syntax": "passed", "inner_kernel_patch": "applies and reverses on reconstructed upstream contexts including shifted line offsets", "outer_patch": "application and reversal checked against recovered source"},
-  "limitations": ["Exact Linux 6.12.y checkout not accessible in this environment; actual kernel patch preflight and full ARM kernel compile must run in user's build", "Kernel changes are diagnostics only, not a validated Wi-Fi fix", "Control-only marker skips the service's explicit link-up request, not initial WCNSS control-channel setup or kernel driver probe", "No hardware testing of this revision"],
-  "preserved": ["Signed firmware, NV calibration, RF settings, watchdog and disabled automatic recovery", "Existing single-attempt and eight-second settle policy in normal mode", "UI, audio, modem storage and clock settings"]
-}
