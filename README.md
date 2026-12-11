@@ -41,6 +41,8 @@ Phone and Alice now navigate between single-screen views rather than split panel
 
 ## Flashing
 
+See [signed component OTA](device/common/COMPONENT-OTA.md) for the targeted host update workflow on this feature branch.
+
 Before writing anything, save your data, connect a healthy battery and charge to **at least 50%** as a practical precaution, preferably more. Use a reliable USB data cable and port; do not disconnect during writing or verification. The J36 needs its battery for stable operation; recovery with no battery or low charge may reset repeatedly. Alcatel flashing without its battery has not been validated. Do not assume the same recovery sequence is safe on other Qualcomm or MediaTek boards.
 
 **Alcatel Pixi 7 (Qualcomm EDL):** start the appropriate `./flash alcatel-pixi7 ...` command first. Use the installed Volume Up + Volume Down recovery gesture when Diamond can reach its early boot input handler, or the model-specific OEM service recovery procedure when it cannot boot. Connect the data cable and confirm that the expected Qualcomm download device and model are detected. Use only a suitable verified service cable for hardware recovery; do not short or modify the conductors of an ordinary powered USB cable. Other Qualcomm variants are not supported merely because they share a chipset.

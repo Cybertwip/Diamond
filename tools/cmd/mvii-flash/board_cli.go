@@ -32,6 +32,7 @@ const boardGPTLimit = 8 * 1024 * 1024
 type boardOptions struct {
 	board, action, device, packageDir string
 	dryRun, help, yes, reboot         bool
+	noPreRead, deviceDigest           bool
 }
 
 type boardMTKDevice struct{ ID, Description string }
@@ -141,6 +142,10 @@ connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
 default. Use --reboot on the last image to request normal boot after successful
 readback verification; otherwise power the device on manually after all writes.
 --dry-run never opens USB; list returns immediately. A failed write is not retried.
+--no-pre-read skips the optional J36 resume comparison for diamond/apps.
+Device/layout checks and post-write verification still run.
+--device-digest prefers target SHA-256 on Pixi 7 diamond/apps. Clean unsupported
+responses fall back to streamed readback; a digest mismatch stops the flash.
 With no image action, --reboot requests normal reboot only, without image or
 partition writes. No firmware package or FLASH confirmation is needed. Release
 boot-mode buttons first. Alcatel uses EDL and its bundled signed programmer;
@@ -180,7 +185,7 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			}
 			seen[name] = true
 			switch name {
-			case "dry-run", "yes", "reboot":
+			case "dry-run", "yes", "reboot", "no-pre-read", "device-digest":
 				if hasValue {
 					return o, fmt.Errorf("--%s does not take a value", name)
 				}
@@ -188,6 +193,10 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 					o.yes = true
 				} else if name == "reboot" {
 					o.reboot = true
+				} else if name == "no-pre-read" {
+					o.noPreRead = true
+				} else if name == "device-digest" {
+					o.deviceDigest = true
 				} else {
 					o.dryRun = true
 				}
@@ -246,6 +255,12 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 	}
 	if o.action != "list" && o.action != "reboot" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
 		return o, fmt.Errorf("unsupported action %q; use diamond, apps, splash or Alcatel diagnostic", o.action)
+	}
+	if o.deviceDigest && (o.board != "alcatel-pixi7" || (o.action != "diamond" && o.action != "apps")) {
+		return o, errors.New("--device-digest only applies to Pixi 7 diamond/apps writes")
+	}
+	if o.noPreRead && (o.board != "j36-ultra" || (o.action != "diamond" && o.action != "apps")) {
+		return o, errors.New("--no-pre-read only applies to J36 diamond/apps writes")
 	}
 	if runtime.GOOS == "darwin" && o.board == "j36-ultra" && o.device != "auto" {
 		return o, errors.New("J36 on macOS uses unique USB selection; connect only one J36 and omit --device")
@@ -414,7 +429,9 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 			return err
 		}
 	}
-	if o.reboot {
+	if o.deviceDigest {
+		fmt.Fprintln(out, "Flash and write verification completed.")
+	} else if o.reboot {
 		fmt.Fprintln(out, "Flash and readback verification completed. Reboot request acknowledged.")
 	} else {
 		fmt.Fprintln(out, "Flash and readback verification completed. No reboot was requested. Power the device on manually after all desired writes.")
@@ -472,7 +489,7 @@ func (p *boardFlashPlan) mtkConfig(device string) config {
 	return config{root: p.directory, target: "arm", image: p.image, backend: "mtk-serial", device: device,
 		rawOffset: fmt.Sprintf("0x%x", offset), rawLength: "minimal", mtkFeedPart: "user", mtkFeedPayload: p.payload,
 		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkNoWriteRetry: true,
-		mtkRebootAfterVerify: p.options.reboot, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
+		mtkRebootAfterVerify: p.options.reboot, mtkBoardSkipPreRead: p.options.noPreRead, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
 }
 
 func listBoardMTKDevices() ([]boardMTKDevice, error) {

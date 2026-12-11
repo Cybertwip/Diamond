@@ -753,3 +753,42 @@ func TestConfigureProgressWaitsWithoutDuplicateOUT(t *testing.T) {
 		})
 	}
 }
+
+func TestFirehoseStorageDigest(t *testing.T) {
+	const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const other = "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	command := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+		"<data><getsha256digest SECTOR_SIZE_IN_BYTES=\"512\" num_partition_sectors=\"8\" physical_partition_number=\"0\" start_sector=\"2048\"/></data>\n")
+	ack := xmlResponse(`value="ACK" rawmode="false"`)
+	cases := []struct {
+		name        string
+		reply       []byte
+		want        string
+		unsupported bool
+	}{
+		{"attribute", xmlResponse(`value="ACK" SHA256="` + hash + `"`), hash, false},
+		{"trailing log", append(append([]byte{}, ack...), xmlLog("SHA256: "+hash)...), hash, false},
+		{"missing", ack, "", true},
+		{"nak", xmlResponse(`value="NAK"`), "", true},
+		{"conflicting", append(xmlResponse(`value="ACK" Digest="`+hash+`"`), xmlLog("SHA256: "+other)...), "", false},
+		{"wrong mode", xmlResponse(`value="ACK" rawmode="true"`), "", false},
+		{"transport timeout", nil, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &transcriptTransport{steps: []transcriptStep{{command, tc.reply}}}
+			firehose := NewFirehose(transport, FirehoseOptions{})
+			firehose.configured = true
+			firehose.logs = []string{"old log: " + hash}
+			sum, err := firehose.Digest(context.Background(), 0, 2048, 8, 512)
+			if tc.want != "" {
+				if err != nil || fmt.Sprintf("%x", sum) != tc.want {
+					t.Fatal(sum, err)
+				}
+			} else if err == nil || errors.Is(err, ErrDigestUnsupported) != tc.unsupported {
+				t.Fatal(err)
+			}
+			transport.done(t)
+		})
+	}
+}

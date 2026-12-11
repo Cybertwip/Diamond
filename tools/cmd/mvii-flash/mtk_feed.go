@@ -2595,7 +2595,7 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			sessErr = ensureSession()
 			if sessErr == nil {
 				matched := false
-				if cfg.mtkFeedResume {
+				if cfg.mtkFeedResume && !cfg.mtkBoardSkipPreRead {
 					matched, sessErr = client.matchMTKFeedRange(&seq, source, readSize, targetOffset, session, emmcPart, chunkSize)
 				}
 				if sessErr == nil && matched && !(final && cfg.mtkRebootAfterVerify) {

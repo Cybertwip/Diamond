@@ -162,7 +162,7 @@ type boardRebootFeedPort struct {
 	mode                   string
 	active                 bool
 	flags                  uint32
-	readback               uint64
+	readback, allReadback  uint64
 	reboots, finalFinishes int
 	finalACKLost           bool
 }
@@ -208,6 +208,9 @@ func (p *boardRebootFeedPort) WriteAll(data []byte, timeout time.Duration) error
 	if f.Type == mtkFeedFrameData && p.flags == mtkFeedFlagRebootAfterFlash && p.received == p.length && p.mode == "mismatch" {
 		p.storage[p.start-p.base] ^= 1
 	}
+	if f.Type == mtkFeedFrameRead {
+		p.allReadback += uint64(binary.LittleEndian.Uint32(f.Payload[8:]))
+	}
 	if finalRead {
 		p.readback += uint64(binary.LittleEndian.Uint32(f.Payload[8:]))
 		if p.mode == "cancel-after-read" && p.readback == p.length {
@@ -235,7 +238,7 @@ func (p *boardRebootFeedPort) ReadExact(n int, timeout time.Duration) ([]byte, e
 
 func TestBoardMTKRebootFollowsFinalReadbackAndNeverReplays(t *testing.T) {
 	const length, limit, chunk = 2048, 1024, 512
-	for _, mode := range []string{"default", "success", "matching", "mismatch", "read-error", "cancel-read", "cancel-after-read", "data-error", "lost-ack"} {
+	for _, mode := range []string{"default", "manifest", "success", "matching", "mismatch", "read-error", "cancel-read", "cancel-after-read", "data-error", "lost-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			image := bytes.Repeat([]byte{0x5a}, length)
 			path := filepath.Join(t.TempDir(), "boot.img")
@@ -247,7 +250,7 @@ func TestBoardMTKRebootFollowsFinalReadbackAndNeverReplays(t *testing.T) {
 			var completed []feedSession
 			var starts []uint64
 			failed := false
-			base := &segmentedFeedTestPort{t: t, image: image, storage: make([]byte, length), base: j36UltraScatterBootImageOffset, limit: limit, completed: &completed, starts: &starts, failed: &failed, rebootFinal: mode != "default"}
+			base := &segmentedFeedTestPort{t: t, image: image, storage: make([]byte, length), base: j36UltraScatterBootImageOffset, limit: limit, completed: &completed, starts: &starts, failed: &failed, rebootFinal: mode != "default" && mode != "manifest"}
 			if mode == "matching" {
 				copy(base.storage, image)
 			}
@@ -263,15 +266,18 @@ func TestBoardMTKRebootFollowsFinalReadbackAndNeverReplays(t *testing.T) {
 				}
 				return &mtkSerialClient{port: port, feedNoReset: true}, mtkFeedHello{BlockSize: 512, MaxChunk: chunk}, func() {}, nil
 			}
-			cfg := config{mtkFeedNoReset: true, mtkNoWriteRetry: true, mtkFeedResume: true, mtkRebootAfterVerify: mode != "default", mtkBoardContext: ctx}
+			cfg := config{mtkFeedNoReset: true, mtkNoWriteRetry: true, mtkFeedResume: true, mtkRebootAfterVerify: mode != "default" && mode != "manifest", mtkBoardSkipPreRead: mode == "manifest", mtkBoardContext: ctx}
 			err := feedPayloadMTKSerialSegmented(cfg, mtkFeedPayloadImage{}, path, length, j36UltraScatterBootImageOffset, length, 8, chunk, 0, limit, connect)
 			wantReboot := mode == "success" || mode == "matching" || mode == "lost-ack"
 			if (port.reboots == 1) != wantReboot || port.finalFinishes != port.reboots || connections != 1 || !port.closed {
 				t.Fatal(mode, err, port.reboots, port.finalFinishes, connections, port.closed)
 			}
-			wantSuccess := mode == "default" || mode == "success" || mode == "matching"
+			wantSuccess := mode == "default" || mode == "manifest" || mode == "success" || mode == "matching"
 			if wantSuccess != (err == nil) {
 				t.Fatal(mode, err)
+			}
+			if mode == "manifest" && (port.allReadback != length || len(completed) != 2) {
+				t.Fatal("manifest mode must omit comparisons before both writes and verify both after", port.allReadback, completed)
 			}
 			if mode == "matching" && (len(starts) != 1 || len(completed) != 1) {
 				t.Fatal("matching range did not use one final completion transaction", starts, completed)
