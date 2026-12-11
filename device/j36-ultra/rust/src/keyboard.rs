@@ -72,20 +72,44 @@ impl Keyboard {
         let input = if delete { Some("D\n".into()) } else if !text.is_empty() { Some(format!("T{text}\n")) } else { None };
         (outcome, input)
     }
-    pub fn touch(&mut self,x:i32,y:i32,width:i32,height:i32)->Option<Outcome> {
+    // Same unpressed rectangles for controller rendering and touch hit testing.
+    pub fn key_rects(&self,width:i32,height:i32)->Vec<(usize,usize,i32,i32,i32,i32)> {
         let row_height=((height-155)/4).clamp(26,48);
         let top=height-row_height*4-38;
         let unit=(width-32)/20;
+        let mut result=Vec::new();
+        if unit<3 {return result;}
         for (r,row) in self.rows().iter().enumerate() {
             let mut left=(width-row.iter().map(|key|key.units).sum::<i32>()*unit)/2;
             for (c,key) in row.iter().enumerate() {
-                if x>=left&&x<left+key.units*unit-5&&y>=top+r as i32*row_height&&y<top+(r as i32+1)*row_height-7 {
-                    self.row=r;self.column=c;return Some(self.key(28));
-                }
+                result.push((r,c,left,top+r as i32*row_height,key.units*unit-5,row_height-7));
                 left+=key.units*unit;
             }
         }
-        None
+        result
+    }
+    fn hit_key(&self,x:i32,y:i32,width:i32,height:i32)->Option<(usize,usize)> {
+        self.key_rects(width,height).into_iter().find(|&(_,_,left,top,w,h)|
+            x>=left&&x<left+w&&y>=top&&y<top+h).map(|(r,c,_,_,_,_)|(r,c))
+    }
+    pub fn touch(&mut self,x:i32,y:i32,width:i32,height:i32)->Option<Outcome> {
+        let (r,c)=self.hit_key(x,y,width,height)?;
+        self.row=r;self.column=c;Some(self.key(28))
+    }
+    #[cfg(feature="alcatel-9006w")]
+    pub fn touch_release(&mut self,start:(i32,i32),end:(i32,i32),width:i32,height:i32)->Option<Outcome> {
+        let key=self.hit_key(start.0,start.1,width,height)?;
+        if self.hit_key(end.0,end.1,width,height)!=Some(key){return None;}
+        self.row=key.0;self.column=key.1;Some(self.key(28))
+    }
+    #[cfg(feature="alcatel-9006w")]
+    pub fn inline_select(&mut self,r:usize,c:usize)->(Outcome,Option<String>) {
+        if self.rows().get(r).and_then(|row|row.get(c)).is_none(){return (Outcome::Editing,None);}
+        self.row=r;self.column=c;self.inline_key(28)
+    }
+    #[cfg(feature="alcatel-9006w")]
+    pub fn draw_inline_touch(&self,s:&mut Screen,pressed:Option<(i32,i32)>)->i32 {
+        self.draw_panel_mode(s,0,false,pressed)
     }
     pub fn draw(&self, s: &mut Screen, title: &str, min: usize) {
         self.draw_mode(s,title,min,true,None);
@@ -115,15 +139,11 @@ impl Keyboard {
         let (w,h) = (s.width as i32,s.height as i32);
         let row_height = ((h-155)/4).clamp(26,48);
         let top = h-row_height*4-38;
-        let unit = (w-32)/20;
         s.rounded_gradient(0,top-8,w,h-top+8,0,0x27344e,0x111728);
         s.rounded(8,top-6,w-16,h-top+6,18,0x17263d);
-        for (r,row) in self.rows().iter().enumerate() {
-            let width = row.iter().map(|k| k.units).sum::<i32>()*unit;
-            let mut x = (w-width)/2;
-            let y = top+r as i32*row_height;
-            for (c,k) in row.iter().enumerate() {
-                let key_width = k.units*unit-5;
+        let rows=self.rows();
+        for (r,c,x,y,key_width,_) in self.key_rects(w,h) {
+                let k=&rows[r][c];
                 let selected=controller&&self.row==r&&self.column==c;
                 let touched=!controller&&pressed.is_some_and(|(px,py)|px>=x&&px<x+key_width&&py>=y&&py<y+row_height-7);
                 let visual=super::shared_dashboard::Rect{x,y,w:key_width,h:row_height-7}.pressed(touched,2,2);
@@ -141,7 +161,6 @@ impl Keyboard {
                         s.rounded(cx+12,cy-6,5,7,2,color);
                         s.rounded(cx+8,cy-2,13,10,2,0xffffff);
                     }
-                    x += k.units*unit;
                     continue;
                 }
                 let cap_height=row_height-7;
@@ -155,8 +174,6 @@ impl Keyboard {
                     let label = super::fit_text(label,scale,key_width-4);
                     s.text_case(x+(key_width-super::text_width(label,scale))/2,y+(cap_height-7*scale)/2,label,scale,0xffffff);
                 }
-                x += k.units*unit;
-            }
         }
         if controller{s.text(20,h-24,"A TYPE  B CANCEL  X DELETE",1,0xbcc8df);}
         top-8

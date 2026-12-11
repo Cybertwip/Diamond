@@ -266,7 +266,7 @@ mod tests {
                 let (x, y) = rotation.from_physical(physical_x, physical_y, 600, 1024);
                 assert_eq!((x, y), (*app_x, app_y + 78));
                 let mut pointer = Pointer::new(); let now = Instant::now();
-                assert!(pointer.touch(content_touch(Touch::Down(x as i32, y as i32), 1024, 600, 78).unwrap(), now).is_empty());
+                assert_eq!(pointer.touch(content_touch(Touch::Down(x as i32, y as i32), 1024, 600, 78).unwrap(), now), vec![format!("M {app_x} {app_y}\n")]);
                 assert_eq!(pointer.touch(content_touch(Touch::Up(x as i32, y as i32), 1024, 600, 78).unwrap(), now),
                     vec![format!("M {app_x} {app_y}\n"), "B 1 1\n".into(), "B 1 0\n".into()]);
             }

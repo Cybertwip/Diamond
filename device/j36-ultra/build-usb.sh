@@ -118,7 +118,9 @@ if [[ ! -x "$browser/firefox-esr" ]]; then
 fi
 bash "$ROOT/build-app-gl.sh" "$WORK" "$SYSROOT" "$game_libs"
 bash "$ROOT/build-openxcloud.sh" "$WORK" "$SYSROOT"
-cloud_target="$WORK/openxcloud-build/target/armv7-unknown-linux-gnueabihf/release/openxcloud"
+source "$ROOT/../common/openxcloud-profile.sh"
+cloud_cache=$(diamond_openxcloud_target "$WORK/openxcloud-build")
+cloud_target="$cloud_cache/armv7-unknown-linux-gnueabihf/release/openxcloud"
 install -Dm755 "$cloud_target" "$game_libs/usr/bin/openxcloud"
 arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$browser" "$apps" "$game_libs"

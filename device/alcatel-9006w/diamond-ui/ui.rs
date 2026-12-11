@@ -529,7 +529,7 @@ impl App {
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
-        self.keyboard.visible=false;self.gamepad=Gamepad::new();self.gamepad.visible=matches!(id,"xbox"|"games");
+        self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=matches!(id,"xbox"|"games");
         self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
         if self.preview {return;}
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-TITLE_HEIGHT as usize) {
@@ -652,7 +652,7 @@ impl App {
         }
         if let Touch::Down(x,y)=event {
             if self.gamepad.captures(width,height,x,y) {self.gesture=None;return true;}
-            let keyboard_top=self.keyboard.keys(width,height).first().map(|key|key.rect.y).unwrap_or(height);
+            let keyboard_top=self.keyboard.keys(width,height).first().map(|key|key.rect.y-8).unwrap_or(height);
             if y>=TITLE_HEIGHT&&(!self.keyboard.visible||y<keyboard_top) {
                 if let Some(mapped)=app_bridge::content_touch(Touch::Down(x,y),width,height,TITLE_HEIGHT){
                     let commands=self.pointer.touch(mapped,now);self.send(commands);self.gesture=None;return true;
@@ -1118,9 +1118,11 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 }
             }
             if app.keyboard.visible {
-                let caps=app.keyboard.keys(w,h);let y=caps.first().map(|cap|cap.rect.y).unwrap_or(h);
-                screen.rect(0,y-8,w,h-y+8,0x1c302a);
-                for cap in caps {button(screen,app,cap.rect,&cap.label,Action::Key(cap.key),matches!(cap.key,Key::Return));}
+                let pressed=if matches!(app.pressed_action(),Some(Action::Key(_))) {
+                    app.gesture.as_ref().map(|gesture|gesture.start)
+                }else{None};
+                app.keyboard.draw(screen,pressed);
+                for cap in app.keyboard.keys(w,h) {app.hit(cap.rect,Action::Key(cap.key));}
             }
             if app.session.as_ref().is_some_and(|session|session.closing()) {
                 screen.rounded(w/2-160,TITLE_HEIGHT+18,320,44,12,0x344c43);
@@ -1453,7 +1455,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Retry=>{if let Page::Application(id)=app.page{app.launch(id,app.app_path.clone(),width,height);}},
         Action::Keyboard=>{
             let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
-            app.keyboard.visible=!app.keyboard.visible;
+            if app.keyboard.visible {app.keyboard=Keyboard::new();}else{app.keyboard.visible=true;}
             if app.keyboard.visible{app.gamepad.visible=false;let commands=app.gamepad.update(&[],w,h);app.send(commands);}
         },
         Action::Key(key)=>{if let Some(command)=app.keyboard.apply(key){app.send(vec![command]);}},
@@ -1558,6 +1560,7 @@ fn run_live(options: Options) -> io::Result<()> {
     app.display=format!("{} {}: {}x{}, stride {}, {} bpp",framebuffer.path,framebuffer.id,
         framebuffer.layout.width,framebuffer.layout.height,framebuffer.layout.stride,framebuffer.layout.bytes_per_pixel*8);
     eprintln!("Diamond UI revision: {UI_REVISION}");
+    eprintln!("Diamond touch input: contact-down hotspot; shared J36 keyboard geometry");
     let _=fs::write("/run/diagnostics/dashboard-ui-revision",format!("{UI_REVISION}\n"));
     eprintln!("Diamond Alcatel UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());

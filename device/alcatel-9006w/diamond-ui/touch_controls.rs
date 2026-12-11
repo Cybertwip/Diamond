@@ -11,53 +11,34 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key { Text(char), Shift, Page, Symbols, Backspace, Return, Hide }
-pub struct KeyCap { pub rect: Rect, pub label: String, pub key: Key }
+pub struct Key { row:usize, column:usize }
+pub struct KeyCap { pub rect: Rect, pub key: Key }
 
-pub struct Keyboard { pub visible: bool, shifted: bool, page: u8 }
+pub struct Keyboard { pub visible: bool, editor: super::super::keyboard::Keyboard }
 impl Keyboard {
-    pub fn new() -> Self { Self { visible: false, shifted: false, page: 0 } }
-    pub fn keys(&self, width: i32, height: i32) -> Vec<KeyCap> {
-        let row_height = (height / 11).clamp(32, 52);
-        let top = height - row_height * 4 - 24;
-        let rows = match self.page {
-            0 => ["qwertyuiop", "asdfghjkl", "zxcvbnm"],
-            1 => ["1234567890", "-/:;()$&@", ".,?!'\"%"],
-            _ => ["[]{}#^*+=_", "\\|~<>`$&@", ".,?!'\"%"],
-        };
-        let mut result = Vec::new();
-        for (row, letters) in rows.into_iter().enumerate() {
-            let count = if row == 2 { 9 } else { letters.len() };
-            let unit = (width - 24) / 10;
-            let mut x = (width - count as i32 * unit) / 2;
-            if row == 2 {
-                result.push(KeyCap { rect: Rect{x,y:top+row as i32*row_height,w:unit-5,h:row_height-6},
-                    label: if self.page == 0 { "SHIFT" } else { "#+=" }.into(), key: if self.page == 0 {Key::Shift} else {Key::Symbols} });
-                x += unit;
-            }
-            for mut letter in letters.chars() {
-                if self.shifted && self.page == 0 { letter = letter.to_ascii_uppercase(); }
-                result.push(KeyCap {rect:Rect{x,y:top+row as i32*row_height,w:unit-5,h:row_height-6},label:letter.to_string(),key:Key::Text(letter)});
-                x += unit;
-            }
-            if row == 2 { result.push(KeyCap {rect:Rect{x,y:top+row as i32*row_height,w:unit-5,h:row_height-6},label:"DEL".into(),key:Key::Backspace}); }
-        }
-        let widths = [2, 5, 2, 1]; let unit = (width - 24) / 10; let mut x = 12;
-        for ((units,key),label) in widths.into_iter().zip([Key::Page,Key::Text(' '),Key::Return,Key::Hide])
-            .zip([if self.page == 0 {"123"} else {"ABC"},"SPACE","ENTER","HIDE"]) {
-            result.push(KeyCap {rect:Rect{x,y:top+3*row_height,w:unit*units-5,h:row_height-6},label:label.into(),key});
-            x += unit * units;
-        }
-        result
+    pub fn new() -> Self { Self { visible: false, editor:super::super::keyboard::Keyboard::new(256,false) } }
+    pub fn keys(&self,width:i32,height:i32)->Vec<KeyCap> {
+        self.editor.key_rects(width,height).into_iter().map(|(row,column,x,y,w,h)|
+            KeyCap{rect:Rect{x,y,w,h},key:Key{row,column}}).collect()
     }
-    pub fn apply(&mut self, key: Key) -> Option<String> {
-        match key {
-            Key::Text(character) => { self.shifted = false; Some(format!("T {:02x}\n", character as u32)) },
-            Key::Backspace => Some("S 65288\n".into()), Key::Return => Some("S 65293\n".into()),
-            Key::Shift => {self.shifted = !self.shifted; None},
-            Key::Page => {self.page = if self.page == 0 {1} else {0}; None},
-            Key::Symbols => {self.page = if self.page == 2 {1} else {2}; None},
-            Key::Hide => {self.visible = false; None},
+    pub fn draw(&self,screen:&mut super::Screen,pressed:Option<(i32,i32)>) {
+        self.editor.draw_inline_touch(screen,pressed);
+    }
+    pub fn apply(&mut self,key:Key)->Option<String> {
+        use super::super::keyboard::Outcome;
+        let (outcome,input)=self.editor.inline_select(key.row,key.column);
+        if matches!(outcome,Outcome::Done|Outcome::Cancel) {
+            // The generic X11 overlay retains its Enter action for app forms.
+            // J36 browser-specific handling remains unchanged.
+            self.visible=false;
+            self.editor=super::super::keyboard::Keyboard::new(256,false);
+            return matches!(outcome,Outcome::Done).then(||"S 65293\n".into());
+        }
+        match input.as_deref() {
+            Some("D\n")=>Some("S 65288\n".into()),
+            Some(line)=>line.strip_prefix('T').and_then(|v|v.strip_suffix('\n'))
+                .filter(|v|v.len()==1&&v.is_ascii()).map(|v|format!("T {:02x}\n",v.as_bytes()[0])),
+            None=>None,
         }
     }
 }
@@ -83,7 +64,7 @@ impl Pointer {
     pub fn touch(&mut self,event:Touch,now:Instant)->Vec<String> {
         let mut output=Vec::new();
         match event {
-            Touch::Down(x,y)=>{output=self.touch(Touch::Cancel,now);self.press=Some(Press{start:(x,y),last:(x,y),at:now,mode:PointerMode::Pending});},
+            Touch::Down(x,y)=>{output=self.touch(Touch::Cancel,now);output.push(format!("M {x} {y}\n"));self.press=Some(Press{start:(x,y),last:(x,y),at:now,mode:PointerMode::Pending});},
             Touch::Move(x,y)=>{
                 if let Some(press)=&mut self.press {
                     let (dx,dy)=(x-press.start.0,y-press.start.1);
@@ -106,7 +87,7 @@ impl Pointer {
                 if let Some(press)=self.press.take() {
                     if press.mode==PointerMode::Drag {output.push("B 1 0\n".into());}
                     else if press.mode==PointerMode::Pending&&(x-press.start.0).abs().max((y-press.start.1).abs())<12 {
-                        output.extend([format!("M {x} {y}\n"),"B 1 1\n".into(),"B 1 0\n".into()]);
+                        output.extend([format!("M {} {}\n",press.start.0,press.start.1),"B 1 1\n".into(),"B 1 0\n".into()]);
                     }
                 }
             },
@@ -202,23 +183,33 @@ impl Gamepad {
 mod tests {
     use super::*;
     #[test]
-    fn touch_keyboard_covers_printable_ascii_and_stays_within_landscape() {
-        let mut keyboard=Keyboard::new();let mut letters=std::collections::BTreeSet::new();
-        for page in 0..3 {for shifted in [false,true] {
-            keyboard.page=page;keyboard.shifted=shifted;
-            for cap in keyboard.keys(1024,600) {
-                assert!(cap.rect.x>=0&&cap.rect.y>=78&&cap.rect.x+cap.rect.w<=1024&&cap.rect.y+cap.rect.h<=600);
-                if let Key::Text(letter)=cap.key {letters.insert(letter);}
+    fn touch_overlay_uses_the_same_geometry_and_actions_as_j36() {
+        let mut keyboard=Keyboard::new();
+        for (w,h) in [(1024,600),(640,480),(600,1024)] {
+            let native=keyboard.editor.key_rects(w,h);
+            let overlay=keyboard.keys(w,h);
+            assert_eq!(native.len(),overlay.len());
+            for ((r,c,x,y,w,h),cap) in native.into_iter().zip(overlay) {
+                assert_eq!(cap.key,Key{row:r,column:c});assert_eq!(cap.rect,Rect{x,y,w,h});
             }
-        }}
-        assert_eq!(letters,(32u8..=126).map(char::from).collect());
-        assert_eq!(keyboard.apply(Key::Text('$')).as_deref(),Some("T 24\n"));
-        assert_eq!(keyboard.apply(Key::Backspace).as_deref(),Some("S 65288\n"));
+        }
+        assert_eq!(keyboard.apply(Key{row:0,column:0}).as_deref(),Some("T 71\n"));
+        assert!(keyboard.apply(Key{row:2,column:0}).is_none());
+        assert_eq!(keyboard.apply(Key{row:0,column:0}).as_deref(),Some("T 51\n"));
+        assert_eq!(keyboard.apply(Key{row:2,column:8}).as_deref(),Some("S 65288\n"));
+        keyboard.visible=true;assert_eq!(keyboard.apply(Key{row:3,column:2}).as_deref(),Some("S 65293\n"));
+        assert!(!keyboard.visible);
+    }
+    #[test]
+    fn pointer_tap_keeps_contact_hotspot_even_with_release_drift() {
+        let mut pointer=Pointer::new();let now=Instant::now();
+        assert_eq!(pointer.touch(Touch::Down(100,200),now),vec!["M 100 200\n"]);
+        assert_eq!(pointer.touch(Touch::Up(107,208),now),vec!["M 100 200\n","B 1 1\n","B 1 0\n"]);
     }
     #[test]
     fn app_pointer_distinguishes_click_scroll_hold_drag_and_cancel() {
         let mut pointer=Pointer::new();let now=Instant::now();
-        assert!(pointer.touch(Touch::Down(50,50),now).is_empty());
+        assert_eq!(pointer.touch(Touch::Down(50,50),now),vec!["M 50 50\n"]);
         assert_eq!(pointer.touch(Touch::Up(50,50),now),vec!["M 50 50\n","B 1 1\n","B 1 0\n"]);
         pointer.touch(Touch::Down(50,50),now);
         let scroll=pointer.touch(Touch::Move(50,120),now+Duration::from_millis(70));

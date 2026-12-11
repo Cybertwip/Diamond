@@ -15,7 +15,7 @@ mkdir -p "$cache/debs"
 # pinned submodule clean. Preserve mtimes on identical inputs for Cargo.
 app=crates/xcloud-app/src/app.rs
 main=crates/xcloud-app/src/main.rs
-rsync -a --delete --exclude='/.git' --exclude='/target' --exclude="/$app" --exclude="/$main" "$source_dir/" "$cache/source/"
+rsync -a --checksum --no-times --omit-dir-times --delete --exclude='/.git' --exclude='/target' --exclude="/$app" --exclude="/$main" "$source_dir/" "$cache/source/"
 patched=$(mktemp "$cache/app-rs.XXXXXX")
 trap 'rm -f "$patched"' EXIT
 patch --silent --fuzz=0 -o "$patched" "$source_dir/$app" "$board/openxcloud-gl.patch"
@@ -63,7 +63,8 @@ for library in libavcodec libavformat libavutil libswscale libswresample; do
     ln -sfn "$dev/usr/include/$arch/$library" "$FFMPEG_DIR/include/$library"
 done
 ln -sfn "$dev/usr/lib/$arch" "$FFMPEG_DIR/lib"
-export CARGO_TARGET_DIR="$cache/target"
+source "$board/../common/openxcloud-profile.sh"
+diamond_openxcloud_profile "$cache"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$arch-gcc"
 export CC_armv7_unknown_linux_gnueabihf="$arch-gcc" CXX_armv7_unknown_linux_gnueabihf="$arch-g++" AR_armv7_unknown_linux_gnueabihf="$arch-ar"
 export CFLAGS_armv7_unknown_linux_gnueabihf="-mcpu=cortex-a7 -mfpu=neon-vfpv4"

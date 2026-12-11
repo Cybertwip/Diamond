@@ -154,7 +154,9 @@ impl Guide {
                     eprintln!("Diamond touch calibration: tap={}/5 rejected drag; start={start:?} end={end:?}",self.step()+1);
                     self.message="Use one short tap on the cross, without dragging.";return None;
                 }
-                let point=((start.0+end.0)/2.,(start.1+end.1)/2.);
+                // Use the actual first contact, matching the pointer click anchor.
+                // Lifting a finger can move its reported centroid.
+                let point=start;
                 eprintln!("Diamond touch calibration: tap={}/5 received raw={point:?} target={:?}",self.step()+1,self.physical_point(self.target()));
                 self.raw.push(point);
                 if self.raw.len()==5 {
@@ -198,6 +200,22 @@ mod tests {
                 let loaded=Calibration::parse(&calibration.encode()).unwrap();
                 assert!((loaded.apply(x,y).0-corrected.0).abs()<1e-6);
             }}}
+        }
+    }
+    #[test]
+    fn calibration_uses_first_contact_not_release_centroid() {
+        for rotation in [Rotation::R90,Rotation::R270] {
+            let mut guide=Guide::new(1024,600,rotation);
+            let mut result=None;
+            for target in guide.targets {
+                let (x,y)=sample(&guide,target);
+                guide.touch_raw(Touch::Down(x,y));
+                // The release centroid has drifted 1.5% in both axes.
+                result=guide.touch_raw(Touch::Up(x+15_000,y+15_000));
+            }
+            let result=result.expect("five first-contact samples must fit");
+            let (x,y)=result.apply(0.33,0.67);
+            assert!((x-0.33).abs()<0.001 && (y-0.67).abs()<0.001);
         }
     }
     #[test]

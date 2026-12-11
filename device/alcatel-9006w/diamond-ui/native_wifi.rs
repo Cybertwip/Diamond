@@ -180,7 +180,7 @@ impl Panel{
             }},
             Touch::Up(x,y)=>{if let Some((sx,sy,max,_,pressed))=self.gesture.take(){if max.max((x-sx).abs()).max((y-sy).abs())<=12{
                 if let Some((_,button))=self.hits.iter().rev().find(|(r,b)|Some(*b)==pressed&&contains(r,x,y)&&contains(r,sx,sy)){return self.button(*button);}
-                if let Some((_,keyboard))=&mut self.keyboard{if let Some(outcome)=keyboard.touch(x,y,width,height){self.finish_keyboard(outcome);}}
+                if let Some((_,keyboard))=&mut self.keyboard{if let Some(outcome)=keyboard.touch_release((sx,sy),(x,y),width,height){self.finish_keyboard(outcome);}}
             }}},Touch::Cancel=>self.gesture=None,
         }false
     }

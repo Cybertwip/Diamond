@@ -39,7 +39,7 @@ VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl
                    "device-tree-compiler", "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
                    "rsync", "zstd", "lz4", "kmod", "e2fsprogs", "dosfstools", "cmake",
                    "meson", "ninja-build", "pkg-config", "python3-mako", "python3-ply", "python3-jinja2",
-                   "debian-archive-keyring", "clang", "libclang-dev", "patch", "dpkg-dev")
+                   "debian-archive-keyring", "clang", "libclang-dev", "patch", "dpkg-dev", "cryptsetup-bin")
 
 
 def run(command, **kwargs):
@@ -553,7 +553,27 @@ def j36_package(args, artifacts, destination):
         shutil.copy2(REPO / "device/j36-ultra/examples/usb-debug" / name, examples / name)
 
 
+def ensure_veritysetup():
+    """Install the independent verifier before a full native Pixi 7 build."""
+    if shutil.which("veritysetup"):
+        return
+    if not shutil.which("apt-get"):
+        raise ValueError("veritysetup is required; install your distribution's cryptsetup tools")
+    privilege = []
+    if os.geteuid() != 0:
+        if not shutil.which("sudo"):
+            raise ValueError("Install cryptsetup-bin before building a sealed apps image")
+        privilege = ["sudo"]
+    print("Installing required dm-verity image verifier (cryptsetup-bin).", flush=True)
+    run([*privilege, "apt-get", "update"])
+    run([*privilege, "apt-get", "install", "-y", "cryptsetup-bin"])
+    if not shutil.which("veritysetup"):
+        raise ValueError("cryptsetup-bin installed but veritysetup is not on PATH")
+
+
 def linux_build(args, destination, loader_id=None):
+    if args.target == "alcatel-pixi7" and not args.kernel_only:
+        ensure_veritysetup()
     report = kernel_source.prepare(args.cache, args.stage / "kernel-sources", args.kernel_url,
                                    args.kernel_branch, update=args.update_kernel)
     environment = dict(os.environ, DIAMOND_KERNEL_SOURCE=report["source_directory"],
@@ -756,7 +776,9 @@ def mac_build(args, destination, loader_id=None):
             run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
                  "tar", "-xzf", remote_input, "-C", remote])
             run(["multipass", "exec", args.vm, "--", "rm", "-f", "--", remote_input])
-            dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "test", "-f", VM_DEPENDENCIES_MARKER],
+            dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "sh", "-c",
+                                           'test -f "$1" && command -v veritysetup >/dev/null',
+                                           "diamond-dependencies", VM_DEPENDENCIES_MARKER],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if dependencies.returncode:
                 run(["multipass", "exec", args.vm, "--", "sudo", "apt-get", "update"])
