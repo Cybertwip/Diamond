@@ -84,8 +84,8 @@ func (m *serviceManager) start(name string, args ...string) (*serviceProcess, er
 	}
 	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	remaining := int64(4 * 1024 * 1024)
-	// Preserve the first broker startup failure across supervised retries.
-	if name == "diamond-services" {
+	// Preserve the first broker or modem manager failure across supervised retries.
+	if name == "diamond-services" || name == "ModemManager" {
 		flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		if info, e := os.Stat("/run/diagnostics/" + name + ".log"); e == nil {
 			remaining -= info.Size()
@@ -378,6 +378,13 @@ func wifiInterface() string {
 }
 
 func (m *serviceManager) startWifi() {
+	// The board-specific firmware staging helper rejects malformed NV before
+	// any link attempt. Keep this failure separate from cellular startup.
+	nv, err := os.Stat("/run/mixos-firmware/files/wlan/prima/WCNSS_qcom_wlan_nv.bin")
+	if err != nil || !nv.Mode().IsRegular() || nv.Size() != 29816 {
+		m.state("wifi", "Missing complete 9006W Wi-Fi NV table; inspect mixos-firmware status")
+		return
+	}
 	m.reloadRegulatoryDB()
 	// Remoteproc running precedes asynchronous SMD/NV/wcn36xx registration.
 	iface := waitWifiInterface(m.ctx, wifiInterface, 20*time.Second)
@@ -656,23 +663,84 @@ func (m *serviceManager) startModem() {
 		m.state("modem", "Modem control discovery unavailable: "+err.Error())
 		return
 	}
-	// The board uses mdev. Udev supplies only measured modem-port properties;
-	// explicit events below keep unrelated serial/USB devices out of probing.
-	modem, err := m.start("ModemManager", "--no-auto-scan")
-	if err != nil {
-		return
+	// Only the userspace manager is supervised. The modem processor and
+	// RMTFS remain untouched; a crashed DSP is never automatically restarted.
+	m.superviseModemManager(processor)
+}
+
+// A missing D-Bus name after firmware startup must not strand the phone for
+// this entire boot. Retry only after an owned process has actually exited.
+func (m *serviceManager) superviseModemManager(processor string) {
+	for attempt := 1; attempt <= 3; attempt++ {
+		if m.ctx.Err() != nil {
+			return
+		}
+		state, err := os.ReadFile(filepath.Join(processor, "state"))
+		if modemHealthState(state, err) != "running" {
+			return
+		}
+		if m.busNameOwned("org.freedesktop.ModemManager1") {
+			m.state("modem", "Existing ModemManager owner; not launching a duplicate")
+			return
+		}
+		m.state("modem-manager-attempt", strconv.Itoa(attempt))
+		modem, err := m.start("ModemManager", "--no-auto-scan")
+		if err == nil {
+			if e := m.ready(modem, func() bool { return m.busNameOwned("org.freedesktop.ModemManager1") }, 15*time.Second); e != nil {
+				m.state("modem", "ModemManager not ready; waiting for owned process or late bus registration")
+			}
+			// Discovery belongs to the particular manager process. Do not
+			// send events to a new manager until it has claimed the bus.
+			ticker := time.NewTicker(time.Second)
+			ready := false
+			discoveryStarted := false
+		monitor:
+			for {
+				select {
+				case <-m.ctx.Done():
+					ticker.Stop()
+					return
+				case <-modem.done:
+					break monitor
+				case <-ticker.C:
+					state, e := os.ReadFile(filepath.Join(processor, "state"))
+					if modemHealthState(state, e) != "running" {
+						ticker.Stop()
+						return
+					}
+					owned := m.busNameOwned("org.freedesktop.ModemManager1")
+					if owned && !ready {
+						ready = true
+						m.state("ModemManager", "running")
+						m.state("modem", "ModemManager bus ready; discovery and SIM registration measured separately")
+						if !discoveryStarted {
+							discoveryStarted = true
+							go m.monitorModemPorts(processor, modem)
+						}
+					} else if !owned && ready {
+						// A living process must never be duplicated. Preserve its
+						// diagnostics until it exits or claims the bus again.
+						ready = false
+						m.state("modem", "ModemManager lost its bus name; waiting for owned process")
+					}
+				}
+			}
+			ticker.Stop()
+		}
+		if m.ctx.Err() != nil {
+			return
+		}
+		m.state("modem", "ModemManager exited; inspect private ModemManager.log")
+		if attempt == 3 {
+			break
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-time.After(time.Duration(attempt) * 3 * time.Second):
+		}
 	}
-	if err := m.ready(modem, func() bool { return m.busNameOwned("org.freedesktop.ModemManager1") }, 15*time.Second); err != nil {
-		m.state("modem", "ModemManager unavailable: "+err.Error())
-		return
-	}
-	state, _ := os.ReadFile(filepath.Join(processor, "state"))
-	if strings.TrimSpace(string(state)) != "running" {
-		m.state("modem", "Modem processor is not running; inspect modem-health.json and rmtfs.log")
-		return
-	}
-	m.state("modem", "ModemManager is running; registration and signal are measured separately")
-	go m.monitorModemPorts(processor, modem)
+	m.state("modem-manager-attempt", "restart budget exhausted; inspect ModemManager.log")
 }
 
 func qrtrServiceListed(data []byte, service uint64) bool {

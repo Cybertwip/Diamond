@@ -155,7 +155,18 @@ install_firmware_view() {
                "$RUN/modem/image/wlan/prima/WCNSS_qcom_wlan_nv.bin" \
                "$RUN/modem/wlan/prima/WCNSS_qcom_wlan_nv.bin"; do
         [ -e "$src" ] || continue
-        bounded_file "$src" 65536 && [ "$bytes" -gt 4 ] || fail 'OEM Wi-Fi calibration is outside the WCN36xx NV format bounds'
+        # SOURCE-MANIFEST.json records the 9006W OEM NV table as 29816
+        # bytes (including the WCN36xx validity bitmap). A tiny placeholder
+        # is not a complete calibration table. Check every same-device path.
+        # Do not follow external links or synthesize calibration from another board.
+        if ! bounded_file "$src" 65536; then
+            record "Wi-Fi calibration rejected: ${src#"$RUN/"} outside NV format bounds"
+            continue
+        fi
+        if [ "$bytes" -ne 29816 ]; then
+            record "Wi-Fi calibration rejected: ${src#"$RUN/"} ($bytes bytes; expected 29816)"
+            continue
+        fi
         nv=$src
         break
     done
@@ -166,7 +177,7 @@ install_firmware_view() {
         else
             $BB ln -s "$nv" "$dest"
         fi
-        record "Wi-Fi calibration: same-device ${nv#"$RUN/"}"
+        record "Wi-Fi calibration: same-device ${nv#"$RUN/"} ($bytes bytes)"
     else
         record 'Wi-Fi unavailable: matching WCNSS_qcom_wlan_nv.bin is absent from OEM persist/modem'
     fi

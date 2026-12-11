@@ -2522,23 +2522,10 @@ impl Notifications {
             Self::draw_transfer(screen, &n.message, Some(100), *n.started.get_or_insert_with(Instant::now));
             return;
         }
-        let width = (screen.width as i32 - 32).min(420);
-        let elapsed = n.started.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
-        let progress = (elapsed / 0.45).clamp(0., 1.).min(((6. - elapsed) / 0.35).clamp(0., 1.));
-        let x = (screen.width as i32 - width) / 2;
-        let y = -76 + (88. * progress * progress * (3. - 2. * progress)).round() as i32;
-        screen.rounded_gradient(x, y, width, 72, 13, 0x355d86, 0x182c48);
-        screen.rounded(x+9, y+10, 4, 52, 2, 0x79e9c4);
-        let message = localization::translate(&n.message);
-        let first = fit_text(message,2,width-35);
-        let second = fit_text(message[first.len()..].trim_start(),2,width-35);
-        screen.text_case(x+22,y+9,first,2,0xf4f6ff);
-        screen.text_case(x+22,y+27,second,2,0xf4f6ff);
-        if show_action {
-            let action = match n.action { NoticeAction::Dismiss => "DISMISS", NoticeAction::Save => "RETRY SAVE",
-                NoticeAction::Clock => "SET DATE/TIME", NoticeAction::Storage => "OPEN STORAGE" };
-            button_hints(screen,x+22,y+45,width-35,&[("Y",action)]);
-        }
+        let elapsed=n.started.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+        let action=match n.action {NoticeAction::Dismiss=>"DISMISS",NoticeAction::Save=>"RETRY SAVE",
+            NoticeAction::Clock=>"SET DATE/TIME",NoticeAction::Storage=>"OPEN STORAGE"};
+        shared_dashboard::system_notice(screen,&n.message,elapsed,show_action.then_some(action),true);
     }
 }
 

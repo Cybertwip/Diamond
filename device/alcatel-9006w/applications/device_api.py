@@ -94,7 +94,10 @@ class BusTransport:
         # name can invoke D-Bus StartServiceByName, whose Debian setuid launch
         # helper is intentionally unavailable in the nosuid application root.
         destination = service
-        if service != "org.freedesktop.DBus":
+        # Registration already resolves and pins the unique owner. Do not
+        # run another name-owner lookup for that connection name; a vanished
+        # owner must fail the call, never redirect it to a replacement daemon.
+        if service != "org.freedesktop.DBus" and not service.startswith(":"):
             try:
                 destination = str(self.bus.get_name_owner(service))
             except Exception:

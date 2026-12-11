@@ -110,7 +110,7 @@ class FirmwareView(unittest.TestCase):
 
     def test_view_uses_same_device_calibration_and_preserves_source(self):
         nv = self.run / "persist/WCNSS_qcom_wlan_nv.bin"
-        nv.write_bytes(b"fixture-device-calibration")
+        nv.write_bytes(b"\x00" * 29816)
         before = {p: p.read_bytes() for p in self.run.rglob("*") if p.is_file()}
         result = self.execute()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -140,16 +140,31 @@ class FirmwareView(unittest.TestCase):
         (self.run / "persist/wlan").mkdir()
         (self.run / "persist/wlan/prima").symlink_to(private)
         result = self.execute()
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("NV format bounds", result.stderr)
+        self.assertFalse((self.run / "files/wlan/prima/WCNSS_qcom_wlan_nv.bin").exists())
 
     def test_truncated_and_oversized_nv_are_refused(self):
-        for content in (b"abcd", b"0" * 65537):
+        for content in (b"abcd", b"0" * 50, b"0" * 65537):
             with self.subTest(size=len(content)):
                 (self.run / "persist/WCNSS_qcom_wlan_nv.bin").write_bytes(content)
                 result = self.execute()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("NV format bounds", result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Wi-Fi calibration rejected", result.stderr)
+                self.assertFalse((self.run / "files/wlan/prima/WCNSS_qcom_wlan_nv.bin").exists())
+                self.assertTrue((self.run / "files/modem.mdt").exists())
+
+    def test_invalid_50_byte_candidate_does_not_mask_complete_same_device_table(self):
+        first = self.run / "persist/WCNSS_qcom_wlan_nv.bin"
+        first.write_bytes(b"x" * 50)
+        second = self.run / "modem/image/wlan/prima/WCNSS_qcom_wlan_nv.bin"
+        second.parent.mkdir(parents=True)
+        second.write_bytes(b"\x00" * 29816)
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("50 bytes; expected 29816", result.stderr)
+        self.assertEqual((self.run / "files/wlan/prima/WCNSS_qcom_wlan_nv.bin").resolve(), second)
+        self.assertEqual(first.read_bytes(), b"x" * 50)
 
 
 class FactoryWifiAddress(unittest.TestCase):

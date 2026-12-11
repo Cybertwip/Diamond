@@ -333,6 +333,9 @@ struct App {
     touch: String,
     notice: String,
     notice_until: Instant,
+    notice_started: Instant,
+    notice_pending: std::collections::VecDeque<String>,
+    notice_touch: Option<Rect>,
     gesture: Option<Gesture>,
     edge_gesture: Option<(i32,i32)>,
     app_menu: bool,
@@ -370,7 +373,7 @@ impl App {
         Self { page: Page::Home, alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
-            notice: String::new(), notice_until: Instant::now(), gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
+            notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             session:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
@@ -382,7 +385,7 @@ impl App {
         self.calibration_return=if matches!(self.page,Page::Calibration|Page::Application(_)){Page::Home}else{self.page};
         self.release_input(width as i32,height as i32);
         self.calibration_guide=Some(Guide::new(width,height,self.rotation));
-        self.page=Page::Calibration;self.notice_until=Instant::now();
+        self.page=Page::Calibration;self.notice_until=Instant::now();self.notice_pending.clear();self.notice_touch=None;
         self.orientation_stability.reset();
     }
     fn cancel_calibration(&mut self) {
@@ -392,13 +395,30 @@ impl App {
     fn animate(&mut self) {self.animation_until=Instant::now()+Duration::from_millis(450);}
     fn animating(&self,now:Instant)->bool {
         if self.alerts.animating(now){return true;}
+        if !self.busy&&now<self.notice_until&&(now.saturating_duration_since(self.notice_started)<Duration::from_millis(450)||self.notice_until.saturating_duration_since(now)<Duration::from_millis(350)){return true;}
         match self.page {
             Page::Home=>true,
             Page::Settings=>now<self.animation_until&&self.setting_focus.iter().enumerate().any(|(i,&v)|(v-if i==self.setting_selected{1.}else{0.}).abs()>0.01),
             _=>false,
         }
     }
-    fn notice(&mut self, text: impl Into<String>) { self.notice = text.into(); self.notice_until = Instant::now() + Duration::from_secs(5); }
+    fn notice(&mut self,text:impl Into<String>) {
+        let text=text.into();let now=Instant::now();
+        if text.is_empty()||(now<self.notice_until&&self.notice==text)||self.notice_pending.contains(&text){return;}
+        if self.notice_pending.len()>=6{self.notice_pending.pop_front();}
+        self.notice_pending.push_back(text);self.advance_notice(now);
+    }
+    fn advance_notice(&mut self,now:Instant)->bool {
+        if self.busy||now<self.notice_until||self.page==Page::Calibration{return false;}
+        if self.notice_touch.is_some(){return false;}
+        if let Some(text)=self.notice_pending.pop_front(){self.notice=text;self.notice_started=now;self.notice_until=now+Duration::from_secs(6);return true;}
+        false
+    }
+    fn dismiss_notice(&mut self,now:Instant){self.notice_until=now;self.advance_notice(now);}
+    fn notice_rect(&self,width:i32,now:Instant)->Option<Rect>{
+        if self.busy||now>=self.notice_until||self.page==Page::Calibration{return None;}
+        Some(touch_rect(view::system_notice_bounds(width,now.saturating_duration_since(self.notice_started).as_secs_f32())))
+    }
     fn hit(&mut self, rect: Rect, action: Action) { self.hits.push(Hit { rect, action }); }
     fn activate(&mut self,width:usize,height:usize) {
         match self.selected {
@@ -465,7 +485,7 @@ impl App {
     }
     fn rotate_to(&mut self,rotation:Rotation,width:i32,height:i32) {
         let controls=(self.keyboard.visible,self.gamepad.visible);
-        self.release_input(width,height);self.alerts.cancel_touch();self.rotation=rotation;
+        self.release_input(width,height);self.alerts.cancel_touch();self.notice_touch=None;self.rotation=rotation;
         self.keyboard.visible=controls.0;self.gamepad.visible=controls.1;
     }
     fn poll_session(&mut self,width:usize,height:usize) {
@@ -928,10 +948,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         app.hit(touch_rect(layout.cancel),Action::Back);
         app.hit(touch_rect(layout.confirm),Action::Open);
     }
-    if app.busy||Instant::now()<app.notice_until {
-        let text=if app.busy{"Applying system action..."}else{app.notice.as_str()};
-        screen.rounded(18,TITLE_HEIGHT+7,w-36,40,10,0x36413f);
-        screen.text_case(30,TITLE_HEIGHT+22,fit_text(text,1,w-60),1,0xffffff);
+    let now=Instant::now();
+    if app.busy {view::system_notice(screen,"Applying system action...",1.,None,app.controller_available);}
+    else if now<app.notice_until {
+        view::system_notice(screen,&app.notice,now.saturating_duration_since(app.notice_started).as_secs_f32(),Some("DISMISS"),app.controller_available);
     }
     app.alerts.draw(screen);
 }
@@ -1301,7 +1321,7 @@ fn run_live(options: Options) -> io::Result<()> {
         if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
         if app.alerts.modal()&&!alert_input_blocked {
-            app.gesture=None;app.edge_gesture=None;
+            app.gesture=None;app.edge_gesture=None;app.notice_touch=None;
             let commands=app.pointer.touch(Touch::Cancel,polled);app.send(commands);
             let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
             let commands=app.physical.commands(false);app.send(commands);
@@ -1443,6 +1463,25 @@ fn run_live(options: Options) -> io::Result<()> {
                     _=>{},
                 }
             }
+            if let Event::Touch(touch)=event {
+                let now=Instant::now();
+                if let Some(rect)=app.notice_touch {
+                    match touch {
+                        Touch::Up(x,y)=>{app.notice_touch=None;if rect.contains(x,y){app.dismiss_notice(now);}},
+                        Touch::Cancel=>app.notice_touch=None,
+                        _=>{},
+                    }
+                    continue;
+                }
+                if let Touch::Down(x,y)=touch {
+                    if let Some(rect)=app.notice_rect(screen.width as i32,now).filter(|r|r.contains(x,y)) {
+                        app.notice_touch=Some(rect);app.gesture=None;app.edge_gesture=None;
+                        let commands=app.pointer.touch(Touch::Cancel,now);app.send(commands);
+                        let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
+                        inputs.take_contact_frames();continue;
+                    }
+                }
+            }
             let was_calibrating=app.page==Page::Calibration;let event_rotation=app.rotation;
             if let Event::Touch(touch)=event {
                 if let Some(open)=app.edge_touch(touch,screen.width as i32,screen.height as i32) {
@@ -1470,20 +1509,22 @@ fn run_live(options: Options) -> io::Result<()> {
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
-        if accept_actions&&!alert_input_blocked&&!app.app_menu&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
+        if accept_actions&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
             }
             let commands=app.gamepad.update(&inputs.contacts(),screen.width as i32,screen.height as i32);app.send(commands);
         }
-        if app.app_menu||app.edge_gesture.is_some(){inputs.take_contact_frames();}
+        if app.app_menu||app.notice_touch.is_some()||app.edge_gesture.is_some(){inputs.take_contact_frames();}
+        if inputs.contacts().is_empty(){app.notice_touch=None;}
         if alert_input_blocked {
             inputs.take_contact_frames();
             if !app.alerts.modal()&&inputs.contacts().is_empty(){alert_input_blocked=false;}
         }
         if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
         let now=Instant::now();
+        if app.advance_notice(now){frame_clock.invalidate();}
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
         let animated=framebuffer.turning()||app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
@@ -1867,6 +1908,16 @@ mod tests {
             }
             screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);
         }
+    }
+    #[test]
+    fn system_notices_queue_deduplicate_and_allow_touch_dismissal() {
+        let mut app=App::new(true,Rotation::R90);
+        app.notice("FIRST");app.notice("SECOND");app.notice("FIRST");app.notice("SECOND");
+        assert_eq!(app.notice,"FIRST");assert_eq!(app.notice_pending.len(),1);
+        let now=app.notice_started+Duration::from_secs(1);
+        assert_eq!(app.notice_rect(1024,now),Some(Rect{x:302,y:12,w:420,h:72}));
+        app.dismiss_notice(now);assert_eq!(app.notice,"SECOND");assert!(app.notice_pending.is_empty());
+        assert!(app.notice_rect(1024,now+Duration::from_secs(6)).is_none());
     }
     #[test]
     fn shared_alcatel_pages_match_original_j36_pixels_at_identical_state() {

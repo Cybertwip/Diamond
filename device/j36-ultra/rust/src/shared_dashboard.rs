@@ -144,6 +144,35 @@ pub fn hints_for(s: &mut Screen, mut x: i32, y: i32, width: i32, hints: &[(&str,
     areas
 }
 
+// The system notification card is identical on controller and touch dashboards.
+// Only the action hint differs. Keep layout independent of screen ownership.
+pub fn system_notice_bounds(width:i32,elapsed:f32)->Rect {
+    let w=(width-32).min(420).max(1);
+    let progress=(elapsed/0.45).clamp(0.,1.).min(((6.-elapsed)/0.35).clamp(0.,1.));
+    let y=-76+(88.*progress*progress*(3.-2.*progress)).round() as i32;
+    Rect{x:(width-w)/2,y,w,h:72}
+}
+pub fn system_notice(screen:&mut Screen,message:&str,elapsed:f32,action:Option<&str>,controller:bool) {
+    let Rect{x,y,w,h}=system_notice_bounds(screen.width as i32,elapsed);
+    screen.rounded_gradient(x,y,w,h,13,0x355d86,0x182c48);
+    screen.rounded(x+9,y+10,4,52,2,0x79e9c4);
+    let message=localization::translate(message);
+    let first=fit_text(message,2,w-35);
+    let second=fit_text(message[first.len()..].trim_start(),2,w-35);
+    screen.text_case(x+22,y+9,first,2,0xf4f6ff);
+    screen.text_case(x+22,y+27,second,2,0xf4f6ff);
+    if let Some(action)=action {hints_for(screen,x+22,y+45,w-35,&[("Y",action)],controller);}
+}
+
+#[test]
+fn system_notice_has_j36_geometry_and_smoothstep() {
+    assert_eq!(system_notice_bounds(1024,0.),Rect{x:302,y:-76,w:420,h:72});
+    assert_eq!(system_notice_bounds(1024,0.45),Rect{x:302,y:12,w:420,h:72});
+    assert_eq!(system_notice_bounds(640,3.).y,12);
+    assert_eq!(system_notice_bounds(640,6.).y,-76);
+    assert_eq!(system_notice_bounds(320,1.).w,288);
+}
+
 // Both board adapters provide measured data to this same native Wi-Fi view.
 // Supplicant ownership and credentials remain outside the renderer.
 pub struct WifiNetwork<'a> {

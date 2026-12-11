@@ -242,6 +242,165 @@ class DeviceServicesTests(unittest.TestCase):
         self.assertIsNone(result["wifi_dbm"])
 
 
+
+class RegistrationTests(unittest.TestCase):
+    def setUp(self):
+        self.owner = ":1.77"
+        self.path = api.MP + "/Modem/0"
+        self.objects = {self.path: {api.MODEM: {"State": 3, "UnlockRequired": 1,
+                          "Sim": api.MP + "/SIM/0"}, api.MODEM + ".Modem3gpp": {"RegistrationState": 0}}}
+        self.calls = []
+        self.policy = services.ModemRegistration()
+        self.error = None
+
+    def call(self, service, path, interface, method, *args, **kwargs):
+        if method == "GetNameOwner":
+            if self.owner is None:
+                raise RuntimeError("no owner")
+            return self.owner
+        if method == "GetManagedObjects":
+            self.assertEqual(service, self.owner)
+            return self.objects
+        self.calls.append((service, path, interface, method, args))
+        if self.error:
+            raise self.error
+
+    @property
+    def props(self):
+        return self.objects[self.path][api.MODEM]
+
+    def test_enable_once_on_unlocked_sim(self):
+        self.assertEqual(self.policy.step(self, 0)["state"], "enable-requested")
+        self.assertEqual(self.policy.step(self, 30)["state"], "enable-already-attempted")
+        self.assertEqual(self.calls, [(self.owner, self.path, api.MODEM, "Enable", (True,))])
+
+    def test_registration_only_after_idle_window_and_uses_home_network(self):
+        self.props["State"] = 6
+        self.assertEqual(self.policy.step(self, 0)["state"], "waiting-for-registration")
+        self.policy.step(self, 14)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.policy.step(self, 15)["state"], "home-registration-requested")
+        self.policy.step(self, 90)
+        self.assertEqual(self.calls, [(self.owner, self.path, api.MODEM + ".Modem3gpp", "Register", ("",))])
+        self.props["State"] = 8
+        self.assertEqual(self.policy.step(self, 100)["state"], "registered")
+
+    def test_locked_missing_sim_multiple_modems_or_no_bus_never_acts(self):
+        self.props["UnlockRequired"] = 2
+        self.policy.step(self, 0)
+        self.props["UnlockRequired"] = 1
+        self.props["Sim"] = "/"
+        self.policy.step(self, 30)
+        self.props["Sim"] = api.MP + "/SIM/0"
+        self.objects[api.MP + "/Modem/1"] = self.objects[self.path]
+        self.policy.step(self, 60)
+        self.owner = None
+        self.assertEqual(self.policy.step(self, 90)["state"], "waiting-for-modem-manager")
+        self.assertFalse(self.calls)
+
+    def test_searching_denied_registered_or_invalid_state_never_forces_registration(self):
+        for state, registration in ((7, 2), (6, 3), (6, 4), (8, 1), (None, 0), (True, 0)):
+            with self.subTest(state=state, registration=registration):
+                self.props["State"] = state
+                self.objects[self.path][api.MODEM + ".Modem3gpp"]["RegistrationState"] = registration
+                self.policy.step(self, 0)
+                self.policy.step(self, 90)
+        self.assertFalse(self.calls)
+
+    def test_ambiguous_timeout_is_not_replayed(self):
+        self.error = TimeoutError()
+        self.assertEqual(self.policy.step(self, 0)["state"], "enable-failed-or-unconfirmed")
+        self.policy.step(self, 90)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_new_owned_daemon_gets_new_attempt_budget(self):
+        self.policy.step(self, 0)
+        self.owner = ":1.78"
+        self.policy.step(self, 90)
+        self.assertEqual([x[0] for x in self.calls], [":1.77", ":1.78"])
+
+    def test_production_transport_pins_unique_owner_without_relookup(self):
+        class Proxy:
+            def __init__(self, test, destination, path):
+                self.test, self.destination, self.path = test, destination, path
+            def get_dbus_method(self, method, interface):
+                def invoke(*args, **kwargs):
+                    if method == "GetNameOwner":
+                        self.test.assertEqual(self.destination, "org.freedesktop.DBus")
+                        return self.test.owner
+                    self.test.assertEqual(self.destination, self.test.owner)
+                    if method == "GetManagedObjects":
+                        self.test.assertEqual(self.path, api.MP)
+                        return self.test.objects
+                    self.test.calls.append((self.destination, self.path, interface, method, args))
+                return invoke
+        def lookup(service):
+            self.fail("Unexpected extra owner lookup for " + service)
+        transport = object.__new__(api.BusTransport)
+        transport.bus = SimpleNamespace(get_name_owner=lookup,
+            get_object=lambda destination, path, **kw: Proxy(self, destination, path))
+        self.assertEqual(self.policy.step(transport, 0)["state"], "enable-requested")
+        self.assertEqual(self.calls, [(self.owner, self.path, api.MODEM, "Enable", (True,))])
+
+    def test_owner_change_between_inventory_and_enable_blocks_mutation(self):
+        original = self.call
+        def call(service, path, interface, method, *args, **kw):
+            result = original(service, path, interface, method, *args, **kw)
+            if method == "GetManagedObjects":
+                self.owner = ":1.78"
+            return result
+        with patch.object(self, "call", side_effect=call):
+            result = self.policy.step(self, 0)
+        self.assertEqual(result["state"], "modem-owner-changed")
+        self.assertFalse(result["enable_attempted"])
+        self.assertFalse(self.calls)
+        self.assertEqual(self.policy.step(self, 1)["state"], "enable-requested")
+        self.assertEqual(self.calls[0][0], ":1.78")
+
+    def test_inventory_failure_exposes_stage_not_private_reply(self):
+        original = self.call
+        def call(service, path, interface, method, *args, **kw):
+            if method == "GetManagedObjects":
+                raise TimeoutError("private subscriber ID")
+            return original(service, path, interface, method, *args, **kw)
+        with patch.object(self, "call", side_effect=call):
+            result = self.policy.step(self, 0)
+        self.assertEqual(result["state"], "modem-inventory-unavailable")
+        self.assertEqual(result["stage"], "read-inventory")
+        self.assertEqual(result["error_class"], "TimeoutError")
+        self.assertNotIn("private subscriber ID", repr(result))
+        self.assertFalse(result["enable_attempted"])
+        self.assertEqual(self.policy.step(self, 1)["state"], "enable-requested")
+
+    def test_enable_error_remains_in_following_snapshots(self):
+        self.error = TimeoutError("private data")
+        result = self.policy.step(self, 0)
+        self.assertEqual(result["state"], "enable-failed-or-unconfirmed")
+        self.assertEqual(result["last_operation"]["stage"], "enable")
+        self.assertEqual(result["last_operation"]["error_class"], "TimeoutError")
+        result = self.policy.step(self, 3)
+        self.assertEqual(result["state"], "enable-already-attempted")
+        self.assertEqual(result["last_operation"]["result"], "failed-or-unconfirmed")
+        self.assertNotIn("private data", repr(result))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_malformed_inventory_does_not_enable(self):
+        self.objects = {self.path: None}
+        self.assertEqual(self.policy.step(self, 0)["state"], "invalid-modem-inventory")
+        self.assertFalse(self.calls)
+
+    def test_registration_snapshot_excludes_private_inventory(self):
+        self.props["EquipmentIdentifier"] = "private-device-id"
+        self.props["State"] = 8
+        result = self.policy.step(self, 0)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "modem-registration.json"
+            services.write_registration_status(path, result)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("private-device-id", path.read_text())
+            self.assertNotIn(self.path, path.read_text())
+
+
 class RadioSnapshotTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

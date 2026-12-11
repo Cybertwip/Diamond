@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import signal
 import tempfile
 import threading
 import time
 
-from device_api import BusTransport, DeviceAPI, DeviceError, MM, empty_radio_status
+from device_api import BusTransport, DeviceAPI, DeviceError, MM, MP, MODEM, empty_radio_status, bounded_integer
 
 BUS = "org.diamond.Services1"
 OBJECT = "/org/diamond/Services1"
@@ -94,6 +95,168 @@ def write_radio_status(path, status, *, boottime_ms=None):
         with os.fdopen(fd, "w", encoding="ascii") as stream:
             os.fchmod(stream.fileno(), 0o644)
             stream.write(payload)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+
+def registration_error(error, stage):
+    """Expose an error category, never D-Bus reply text or modem inventory."""
+    name = getattr(error, "get_dbus_name", None)
+    try:
+        name = name() if callable(name) else None
+    except Exception:
+        name = None
+    # D-Bus and ModemManager's fixed error namespace are useful diagnostics;
+    # restrict names to bounded static protocol identifiers, not message text.
+    if not isinstance(name, str) or not re.fullmatch(
+            r"(?:org\.freedesktop\.DBus\.Error|org\.freedesktop\.ModemManager1\.Error)(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){1,3}", name):
+        name = None
+    category = type(error).__name__
+    if category not in ("DeviceError", "DBusException", "TimeoutError", "RuntimeError",
+                        "TypeError", "ValueError", "AttributeError", "KeyError", "OSError"):
+        category = "OtherError"
+    return {"stage": stage, "error_class": category, "dbus_error": name}
+
+
+class ModemRegistration:
+    """One automatic enable and one home-network request per owned MM instance.
+
+    Calls are made on a dedicated private connection. Never try a PIN, switch
+    radio bands, select a specific carrier, connect a data bearer or send SMS.
+    Unknown/denied registration and ambiguous operations are not retried.
+    """
+    def __init__(self):
+        self.owner = None
+        self.enable_attempted = False
+        self.register_attempted = False
+        self.idle_since = None
+        self.last_operation = None
+
+    @staticmethod
+    def current_owner(transport):
+        owner = str(transport.call("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                   "org.freedesktop.DBus", "GetNameOwner", MM, timeout=3))
+        return owner if re.fullmatch(r":[0-9]+\.[0-9]+", owner) else None
+
+    def observe(self, transport, now):
+        result = {"state": "waiting-for-modem-manager"}
+        try:
+            owner = self.current_owner(transport)
+            if owner is None:
+                self.idle_since = None
+                return result
+        except Exception as error:
+            self.idle_since = None
+            return {**result, **registration_error(error, "resolve-owner")}
+        if owner != self.owner:
+            self.owner = owner
+            self.enable_attempted = self.register_attempted = False
+            self.idle_since = None
+            self.last_operation = None
+        stage = "read-inventory"
+        try:
+            # Read the same ObjectManager inventory as the radio-status worker,
+            # addressed directly to the already pinned unique owner. Inventory
+            # reads are idempotent and may be retried on subsequent polls.
+            objects = transport.call(owner, MP, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", timeout=6)
+            stage = "validate-inventory"
+            if not isinstance(objects, dict) or len(objects) > 512:
+                return {"state": "invalid-modem-inventory", "stage": stage}
+            if any(not isinstance(interfaces, dict) for interfaces in objects.values()):
+                return {"state": "invalid-modem-inventory", "stage": stage}
+            modems = [(str(path), interfaces) for path, interfaces in objects.items() if MODEM in interfaces]
+            if len(modems) != 1:
+                self.idle_since = None
+                return {"state": "waiting-for-modem" if not modems else "multiple-modems", "modem_count": len(modems)}
+            path, interfaces = modems[0]
+            if not re.fullmatch(re.escape(MP) + r"/Modem/[0-9]+", path):
+                return {"state": "invalid-modem-path"}
+            props = interfaces[MODEM]
+            radio = interfaces.get(MODEM + ".Modem3gpp", {})
+            if not isinstance(props, dict) or not isinstance(radio, dict):
+                return {"state": "invalid-modem-inventory", "stage": stage}
+            state = bounded_integer(props.get("State"), -1, 11)
+            lock = bounded_integer(props.get("UnlockRequired"), 0, 32)
+            registration = bounded_integer(radio.get("RegistrationState"), 0, 32)
+            sim = str(props.get("Sim", "/"))
+            sim_present = bool(re.fullmatch(re.escape(MP) + r"/SIM/[0-9]+", sim))
+            result = {"state": "observing", "modem_state": state, "unlock_required": lock,
+                      "sim_present": sim_present, "registration_state": registration,
+                      "voice_supported": MODEM + ".Voice" in interfaces,
+                      "sms_supported": MODEM + ".Messaging" in interfaces}
+            if state in (8, 9, 10, 11):
+                result["state"] = "registered"
+                self.idle_since = None
+            elif state == -1:
+                result["state"] = "modem-failed"
+                result["failed_reason"] = bounded_integer(props.get("StateFailedReason"), 0, 32)
+            elif not sim_present or lock != 1:
+                result["state"] = "sim-missing-or-locked"
+                self.idle_since = None
+            elif state == 3:
+                self.idle_since = None
+                if not self.enable_attempted:
+                    stage = "verify-enable-owner"
+                    if self.current_owner(transport) != owner:
+                        return {**result, "state": "modem-owner-changed"}
+                    # Mark before issuing the command: timeout is ambiguous.
+                    self.enable_attempted = True
+                    try:
+                        transport.call(owner, path, MODEM, "Enable", True, timeout=30)
+                        result["state"] = "enable-requested"
+                        self.last_operation = {"operation": "enable", "result": "acknowledged"}
+                    except Exception as error:
+                        result["state"] = "enable-failed-or-unconfirmed"
+                        self.last_operation = {"operation": "enable", "result": "failed-or-unconfirmed", **registration_error(error, "enable")}
+                else:
+                    result["state"] = "enable-already-attempted"
+            elif state == 6 and registration == 0 and MODEM + ".Modem3gpp" in interfaces:
+                # Enable already initiates automatic registration. Let it settle
+                # before making a single explicit home-network request.
+                if self.idle_since is None:
+                    self.idle_since = now
+                if not self.register_attempted and now - self.idle_since >= 15:
+                    stage = "verify-registration-owner"
+                    if self.current_owner(transport) != owner:
+                        self.idle_since = None
+                        return {**result, "state": "modem-owner-changed"}
+                    self.register_attempted = True
+                    try:
+                        transport.call(owner, path, MODEM + ".Modem3gpp", "Register", "", timeout=90)
+                        result["state"] = "home-registration-requested"
+                        self.last_operation = {"operation": "register", "result": "acknowledged"}
+                    except Exception as error:
+                        result["state"] = "home-registration-failed-or-unconfirmed"
+                        self.last_operation = {"operation": "register", "result": "failed-or-unconfirmed", **registration_error(error, "register")}
+                else:
+                    result["state"] = "waiting-for-registration" if not self.register_attempted else "registration-already-attempted"
+            else:
+                self.idle_since = None
+                result["state"] = "registration-denied" if registration == 3 else "searching" if state == 7 else "observing"
+            return result
+        except Exception as error:
+            self.idle_since = None
+            return {"state": "modem-inventory-unavailable" if stage in ("read-inventory", "validate-inventory") else "modem-owner-unavailable",
+                    **registration_error(error, stage)}
+
+    def step(self, transport, now):
+        result = self.observe(transport, now)
+        return {**result, "enable_attempted": self.enable_attempted,
+                "register_attempted": self.register_attempted,
+                "last_operation": self.last_operation}
+
+
+def write_registration_status(path, status):
+    """Private, atomic status without subscriber, operator or device IDs."""
+    path = Path(path)
+    fd, temporary = tempfile.mkstemp(prefix=".modem-registration-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(dict(status, updated_boottime_ms=time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000), stream)
+            stream.write("\n")
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -225,6 +388,22 @@ def main():
                     Path("/run/mixos-call-active").unlink(missing_ok=True)
             requests.stop.wait(3)
     threading.Thread(target=radio_worker, name="diamond-radio-status", daemon=True).start()
+
+    def registration_worker():
+        policy = ModemRegistration()
+        transport = None
+        while not requests.stop.is_set():
+            try:
+                if transport is None:
+                    transport = api_factory().t
+                status = policy.step(transport, time.monotonic())
+                write_registration_status("/run/diagnostics/modem-registration.json", status)
+            except Exception:
+                # The registration attempt budget survives transient bus errors.
+                # A diagnostic failure must not stop the rest of the broker.
+                pass
+            requests.stop.wait(3)
+    threading.Thread(target=registration_worker, name="diamond-modem-registration", daemon=True).start()
 
     def call_indicator():
         if inbox is None:
