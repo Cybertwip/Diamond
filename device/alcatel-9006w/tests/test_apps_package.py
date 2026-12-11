@@ -100,6 +100,8 @@ class AppsFilesystemTests(unittest.TestCase):
         self.assertEqual(receipt["partition_capacity_bytes"], 64 * 1024 * 1024)
         self.assertEqual(receipt["image_sha256"], apps.file_sha256(image))
         self.assertLessEqual(image.stat().st_size, receipt["partition_capacity_bytes"])
+        self.assertEqual(image.stat().st_size % (1024*1024), 0)
+        self.assertLess(receipt["flash_alignment_padding_bytes"], 1024*1024)
         for name, source in self.inputs.items():
             self.assertEqual(self.extract("opt/mixos/bin/" + name), source.read_bytes())
         manifest = self.extract("etc/diamond-apps.sha256")

@@ -3,14 +3,16 @@
 New full builds create a compact, journal-free ext4 filesystem followed by a
 Linux dm-verity format-1 SHA-256 tree on the existing system partition. The
 4096-byte data and hash block size is fixed. The tree is root-first, has no
-on-disk superblock, and starts immediately after the filesystem. The trusted
+on-disk superblock, and starts immediately after the filesystem. Zero padding
+after the tree rounds the flash file to a whole MiB; it is not mapped as data
+or part of the hash tree and is checked by the offline verifier. The trusted
 boot ramdisk's `/etc/mixos-apps.conf` pins the data block count, root digest,
 salt, filesystem UUID, release identity, and captured partition geometry.
 
 ## Build and installation
 
-On a Linux build worker install `cryptsetup-bin` once (as well as the existing
-`e2fsprogs` dependency). The builder retains e2fsck, source inventory and link
+The normal Multipass build provisions `cryptsetup-bin` alongside the existing
+`e2fsprogs` dependency. Native Linux builders must provide both tools. The builder retains e2fsck, source inventory and link
 policy checks, performs a full top-down authentication of the sealed image,
 and requires an independent `veritysetup verify` before publication. Release
 publication again authenticates the image using the matching configuration.

@@ -37,8 +37,14 @@ def levels(blocks):
     return result  # leaves first; on disk reverse this order
 
 
-def image_bytes(blocks):
+def tree_end_bytes(blocks):
     return (blocks + sum(levels(blocks))) * BLOCK
+
+
+def image_bytes(blocks):
+    # The flash transport requires whole-MiB images. Keep padding outside
+    # the mapped filesystem and hash tree; the pinned geometry is unchanged.
+    return ((tree_end_bytes(blocks) + MIB - 1) // MIB) * MIB
 
 
 def data_capacity(partition_bytes):
@@ -110,6 +116,7 @@ def seal(image, partition_bytes, *, salt=None):
         for layer in reversed(tree):
             for b in layer:
                 f.write(b)
+        f.write(bytes(image_bytes(n) - tree_end_bytes(n)))
         f.flush()
         os.fsync(f.fileno())
     fields = {"verity_data_blocks": str(n), "verity_root_hash": root.hex(), "verity_salt": salt.hex()}
@@ -148,8 +155,10 @@ def verify(image, fields):
             if any(h != bytes(32) for h in next_hashes[lower:]):
                 raise ValueError("nonzero verity tree padding")
             expected = next_hashes[:lower]
-        if len(expected) != n or f.tell() != info.st_size:
+        if len(expected) != n or f.tell() != tree_end_bytes(n):
             raise ValueError("verity tree length mismatch")
+        if f.read() != bytes(image_bytes(n) - tree_end_bytes(n)):
+            raise ValueError("nonzero flash alignment padding")
         f.seek(0)
         for i, want in enumerate(expected):
             if not hmac.compare_digest(digest(salt, f.read(BLOCK)), want):

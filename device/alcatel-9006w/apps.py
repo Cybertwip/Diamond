@@ -226,9 +226,11 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
                            partition_capacity_bytes=capacity, bytes_saved_against_full_slot=capacity-total,
                            layout_policy="content-sized-dm-verity-v1", verity_full_verification="passed",
                            veritysetup_verification="passed",
-                           verity_hash_tree_bytes=total-receipt["filesystem"]["filesystem_bytes"])
+                           verity_hash_tree_bytes=apps_verity.tree_end_bytes(int(fields["verity_data_blocks"]))-receipt["filesystem"]["filesystem_bytes"],
+                           flash_alignment_padding_bytes=total-apps_verity.tree_end_bytes(int(fields["verity_data_blocks"])))
             receipt["size_breakdown"]["image_bytes"] = total
             receipt["size_breakdown"]["verity_hash_tree_bytes"] = receipt["verity_hash_tree_bytes"]
+            receipt["size_breakdown"]["flash_alignment_padding_bytes"] = receipt["flash_alignment_padding_bytes"]
             write_atomic(sealed_report, (json.dumps(receipt, indent=2) + "\n").encode())
             os.replace(sealed, image)
             os.replace(sealed_report, package / "apps-image.json")

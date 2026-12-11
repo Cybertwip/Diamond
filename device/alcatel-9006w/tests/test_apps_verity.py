@@ -35,9 +35,10 @@ class VerityTests(unittest.TestCase):
         first = b"".join(leaves[:128])
         second = leaves[128] + bytes(4096-32)
         top = H(first)+H(second)+bytes(4096-64)
-        self.assertEqual(data[129*4096:], top+first+second)
+        self.assertEqual(data[129*4096:132*4096], top+first+second)
         self.assertEqual(fields["verity_root_hash"], H(top).hex())
-        self.assertEqual(v.verify(self.path, fields), 132*4096)
+        self.assertEqual(data[132*4096:], bytes(v.MIB-132*4096))
+        self.assertEqual(v.verify(self.path, fields), v.MIB)
 
     def test_multilevel_geometry_and_capacity(self):
         for n in (2, 128, 129, 16385):
@@ -47,10 +48,11 @@ class VerityTests(unittest.TestCase):
         for mib in (32, 64, 1024, 2048):
             capacity = mib*v.MIB
             self.assertLessEqual(v.image_bytes(v.data_capacity(capacity)//4096), capacity)
+            self.assertEqual(v.image_bytes(v.data_capacity(capacity)//4096) % v.MIB, 0)
 
     def test_data_tree_padding_corruption_rejected(self):
         fields = self.seal(129)
-        for offset in (1, 128*4096, 129*4096, 130*4096+15, 132*4096-1):
+        for offset in (1, 128*4096, 129*4096, 130*4096+15, 132*4096-1, 132*4096, v.MIB-1):
             with self.subTest(offset=offset):
                 with self.path.open("r+b") as f:
                     f.seek(offset); old = f.read(1); f.seek(offset); f.write(bytes([old[0]^1]))
