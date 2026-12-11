@@ -310,11 +310,10 @@ static int debug_mount(void) {
         diamond_bind_sd_environment(RUNTIME DIAMOND_WIN_HOME,RUNTIME "/tmp/diamond-sd-mount",APP_UID,".diamond-windows")) return -1;
     const char *target=RUNTIME DEBUG_TARGET;
     if (*debug_entry ? new_directory(target,0755,0) : regular(target,0755)) return -1;
-    if (diamond_debug_guest_bind(debug_package,debug_source,target)) return -1;
-    // Only the pinned Linux payload is executable, inside the private mount
-    // namespace. The underlying userdata bind remains globally noexec.
-    if (debug_kind!=DEBUG_APP_LINUX) return 0;
-    return mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL);
+    // Native ELF execution and Wine PE mappings need executable pages.
+    // Only this pinned, read-only private bind permits them; APK uses the
+    // separate noexec file binding above.
+    return diamond_debug_guest_bind(debug_package,debug_source,target,false);
 }
 static int shared_runtime(bool service) {
     struct stat st;

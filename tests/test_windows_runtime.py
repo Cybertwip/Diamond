@@ -15,6 +15,24 @@ wine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wine)
 
 
+class WindowsBuildConfig(unittest.TestCase):
+    def test_shell_and_python_builder_setting_cli(self):
+        cases = (
+            ({}, "1", 0),
+            ({"DIAMOND_WIN32": "0"}, "0", 0),
+            ({"DIAMOND_WINE32": "0"}, "0", 0),
+            ({"DIAMOND_WIN32": "0", "DIAMOND_WINE32": "1"}, "0", 0),
+            ({"DIAMOND_WIN32": "", "DIAMOND_WINE32": "1"}, "", 1),
+        )
+        for values, expected, code in cases:
+            env = {k:v for k,v in os.environ.items() if k not in ("DIAMOND_WIN32", "DIAMOND_WINE32")}
+            result = subprocess.run(["python3", str(COMMON/"win32_config.py")], env=env | values,
+                                    text=True, capture_output=True, check=False)
+            with self.subTest(values=values):
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stdout.strip(), expected)
+
+
 def pe32():
     data = bytearray(512)
     data[:2] = b"MZ"

@@ -7,6 +7,7 @@ SHARED_BUILD_CACHE="${DIAMOND_SHARED_BUILD_CACHE:-$WORK}"
 source "$ROOT/../common/apt-cache.sh"
 diamond_apt_cache_options "$WORK/apt-cache/usb"
 ARTIFACTS="$2"
+win32=$(python3 "$ROOT/../common/win32_config.py")
 # Reject stale kernel artifacts before the expensive application builds. The
 # complete build selects XZ in the kernel itself, while keeping the fixed
 # BOOTIMG limit and every recovery/UI component in the initial ramdisk.
@@ -139,7 +140,7 @@ install -Dm755 "$cloud_target" "$game_libs/usr/bin/openxcloud"
 arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
 python3 "$ROOT/../common/build-box86.py" --work "$SHARED_BUILD_CACHE/box86-build" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --output "$game_libs/usr/bin/box86"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$apps" "$game_libs"
-if [[ "${DIAMOND_WINE32:-0}" == 1 ]]; then
+if [[ "$win32" == 1 ]]; then
     python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" --apps-root "$apps"
 fi
 python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies

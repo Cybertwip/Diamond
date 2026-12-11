@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.request
@@ -725,6 +726,9 @@ def validate_runtime(root: Path, *, staged_wine32=False):
 def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=4):
     if platform.system() != "Linux":
         raise RuntimeError("Application payloads build inside the shared Linux/Multipass worker")
+    wine32 = subprocess.check_output(
+        [sys.executable, str(HERE.parent / "common/win32_config.py")], text=True
+    ).strip() == "1"
     work = Path(stage).resolve() / "app-runtime"
     work.mkdir(parents=True, exist_ok=True)
     shared = Path(os.environ.get("DIAMOND_SHARED_BUILD_CACHE") or work)
@@ -764,7 +768,6 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         run(["python3", HERE.parent / "common/build-box86.py",
              "--work", shared / "box86-build", "--output", root / "usr/bin/box86",
              "--compiler", cross_compile + "gcc", "--jobs", str(jobs)])
-        wine32 = os.environ.get("DIAMOND_WINE32") == "1"
         if wine32:
             run(["python3", HERE.parent / "common/stage-wine32.py",
                  "--work", shared / "wine32", "--apps-root", root])

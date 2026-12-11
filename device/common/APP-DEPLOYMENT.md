@@ -56,12 +56,10 @@ This path targets portable **32-bit x86 PE executables** and their adjacent
 assets; it does not accept x64, ARM PE, DLLs as entry points, or MSI packages.
 Box86 by itself executes Linux x86 binaries, not Windows PE. Running a
 Windows package also needs a trusted 32-bit Wine runtime in the apps image
-and a writable ext4 Windows profile volume. Build the matching images
-with `DIAMOND_WINE32=1 make alcatel-pixi7` or
-`DIAMOND_WINE32=1 make j36-ultra`; this optional runtime increases the
-apps image and is subject to the usual partition-capacity checks.
-The app runner must refuse launch
-when those prerequisites are missing. Transport success alone only confirms
+and a writable ext4 Windows profile volume. Normal J36 and Pixi ARM32
+apps builds include Wine by default (`DIAMOND_WIN32=1`). Use
+`DIAMOND_WIN32=0` for a lean image; partition-capacity checks still apply.
+The app runner refuses Windows launches when those prerequisites are missing. Transport success alone only confirms
 staging.
 
 Both types use the same start/stop/status and stdout/stderr launch logs as
