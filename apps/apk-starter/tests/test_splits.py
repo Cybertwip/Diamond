@@ -223,3 +223,23 @@ def test_legacy_split_required_needs_parts(tmp_path):
 def test_app_without_requirement_needs_no_parts(tmp_path):
     base = part(tmp_path, "b.apk")
     assert splits.select(splits.SplitSet(PKG, base, ()), "Demo").splits == ()
+
+@pytest.mark.parametrize("machine", ["armv7l", "armv8l", "arm"])
+def test_arm32_selects_v7_and_not_64_bit_splits(tmp_path, monkeypatch, machine):
+    monkeypatch.setattr(splits.platform, "machine", lambda: machine)
+    bridge = tmp_path / "unexpected-bridge.so"
+    bridge.touch()
+    monkeypatch.setattr(splits, "NATIVE_BRIDGE", bridge)
+    assert splits.supported_abis() == ("armeabi-v7a",)
+    s = splits.collect([part(tmp_path, "base.apk"),
+                        part(tmp_path, "v7.apk", "config.armeabi_v7a",
+                             files={"lib/armeabi-v7a/liba.so": b"x"}),
+                        part(tmp_path, "v8.apk", "config.arm64_v8a",
+                             files={"lib/arm64-v8a/liba.so": b"x"}),
+                        part(tmp_path, "density.apk", "config.mdpi")])
+    assert {n for n, _p in splits.select(s, "Demo").splits} == {"config.armeabi_v7a", "config.mdpi"}
+    assert not splits.translated("armeabi-v7a")
+    assert splits.architecture({"armeabi-v7a"}) == "ARMv7"
+    s = splits.collect([part(tmp_path, "only64.apk", files={"lib/arm64-v8a/liba.so": b"x"})])
+    with pytest.raises(splits.IncompatibleError, match="no compatible armeabi-v7a"):
+        splits.select(s, "Demo")

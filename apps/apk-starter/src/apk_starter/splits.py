@@ -22,12 +22,13 @@ ABI_SPLITS = {"config.armeabi": "armeabi", "config.armeabi_v7a": "armeabi-v7a", 
               "config.riscv64": "riscv64"}
 MAX_PARTS = 200
 # the Android ABI of this computer's processor (platform.machine())
-HOST_ABIS = {"x86_64": "x86_64", "aarch64": "arm64-v8a"}
+HOST_ABIS = {"x86_64": "x86_64", "aarch64": "arm64-v8a",
+             "armv7l": "armeabi-v7a", "armv8l": "armeabi-v7a", "arm": "armeabi-v7a"}
 # ATL's native bridge, Digitalis (Flatpak module digitalis, only in x86_64 builds; a native build or the AppImage with
 # -Ddigitalis=true has it in its prefix), and the ABIs it runs
 NATIVE_BRIDGE = Path(os.environ.get("APK_STARTER_PREFIX") or "/app") / "lib/digitalis/system/lib64/libberberis_arm64.so"
 BRIDGED_ABIS = ("arm64-v8a",)
-# ABIs ATL never runs: it is a 64-bit process
+# ABIs requiring a 32-bit process; ARMv7 builds support armeabi-v7a natively.
 ABIS_32_BIT = {"armeabi", "armeabi-v7a", "x86", "mips"}
 
 
@@ -146,7 +147,7 @@ def supported_abis() -> tuple[str, ...]:
     native bridge if it is installed."""
     host = HOST_ABIS.get(platform.machine())
     supported = (host,) if host else ()
-    if NATIVE_BRIDGE.is_file():
+    if host == "x86_64" and NATIVE_BRIDGE.is_file():
         supported += tuple(a for a in BRIDGED_ABIS if a not in supported)
     return supported
 
@@ -170,7 +171,7 @@ def architecture(native: set[str]) -> str:
     abi = primary_abi(native)
     if abi is None:
         return _("Not supported ({abis})").format(abis=", ".join(sorted(native)))
-    names = {"x86_64": "x86_64", "arm64-v8a": "ARM64"}
+    names = {"x86_64": "x86_64", "arm64-v8a": "ARM64", "armeabi-v7a": "ARMv7"}
     name = names[abi]
     if translated(abi):
         return _("{arch} (translated)").format(arch=name)
@@ -192,6 +193,9 @@ def select(s: SplitSet, label: str) -> SplitSet:
     native = abis(s)
     abi = primary_abi(native)
     if native and abi is None:
+        if HOST_ABIS.get(platform.machine()) == "armeabi-v7a":
+            raise IncompatibleError(_("{app} has no compatible armeabi-v7a native code ({abis}).")
+                                    .format(app=label, abis=", ".join(sorted(native))))
         if native <= ABIS_32_BIT:
             raise IncompatibleError(_("{app} contains program code only for 32-bit x86 or ARM processors, which is not "
                                       "supported.").format(app=label))
