@@ -381,6 +381,7 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (app && !strcmp(app_id,"android")) setenv("DIAMOND_APK_ENVIRONMENT","1",1);
     if (app && !strcmp(app_id, "xbox")) {
         setenv("GILRS_DISABLE_UDEV", "1", 1);
+        setenv("OPENXCLOUD_DIAMOND_TOUCH_STATE", "1", 1);
         if (xbox_credentials) setenv("OPENXCLOUD_DIAMOND_CREDENTIALS", "/tmp/xbox-credentials", 1);
         else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }

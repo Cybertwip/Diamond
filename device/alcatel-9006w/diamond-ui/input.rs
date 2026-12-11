@@ -476,6 +476,7 @@ impl Input {
             description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new(),trace:TraceLog::new(),pending:Vec::new(),next_device_id:1 }
     }
     pub fn controller_connected(&self)->bool{self.devices.iter().any(|device|device.controller.is_some())}
+    pub fn touch_connected(&self)->bool{self.devices.iter().any(|device|device.touch.is_some())}
 
     pub fn set_rotation(&mut self,rotation:Rotation) {
         if self.rotation==rotation{return;}
