@@ -1,0 +1,9 @@
+{
+  "revision": "r22.3.30",
+  "base": "Recovered affected r22.3.29 services and device API source",
+  "observation": "Manual ModemManager Enable succeeds with SIM PIN2 reported; registration remains searching; UIM IMSI initialization fails",
+  "scope": "Permit ordinary modem enablement with PIN2 status, retaining ModemManager authorization and all SIM security; report SIM identity presence without exposing identifiers",
+  "checks": {"python_tests": 44, "python_compile": "passed", "git_apply_check": "passed on recovered source"},
+  "limitations": ["UIM initialization failure not resolved", "Actual network registration, calls and SMS not verified", "No full ARM build performed"],
+  "unchanged": ["No PIN or PUK submission, no change to SIM security or carrier restrictions", "No Wi-Fi, audio, GPU, charging or flash changes"]
+}

@@ -182,8 +182,16 @@ class ModemRegistration:
             registration = bounded_integer(radio.get("RegistrationState"), 0, 32)
             sim = str(props.get("Sim", "/"))
             sim_present = bool(re.fullmatch(re.escape(MP) + r"/SIM/[0-9]+", sim))
+            # PIN2 is a secondary credential, not a primary SIM PIN. The
+            # ModemManager Enable API still enforces its own authorization and
+            # modem security checks. Never send PIN/PUK or change SIM security.
+            normal_enable_allowed = sim_present and lock in (1, 3)
+            sim_props = objects.get(sim, {}).get(MM + ".Sim", {}) if sim_present else {}
+            identity = sim_props.get("Imsi") if isinstance(sim_props, dict) else None
             result = {"state": "observing", "modem_state": state, "unlock_required": lock,
                       "sim_present": sim_present, "registration_state": registration,
+                      "normal_enable_allowed": normal_enable_allowed,
+                      "sim_identity_reported": bool(identity) if isinstance(identity, str) else None,
                       "voice_supported": MODEM + ".Voice" in interfaces,
                       "sms_supported": MODEM + ".Messaging" in interfaces}
             if state in (8, 9, 10, 11):
@@ -192,7 +200,7 @@ class ModemRegistration:
             elif state == -1:
                 result["state"] = "modem-failed"
                 result["failed_reason"] = bounded_integer(props.get("StateFailedReason"), 0, 32)
-            elif not sim_present or lock != 1:
+            elif not normal_enable_allowed:
                 result["state"] = "sim-missing-or-locked"
                 self.idle_since = None
             elif state == 3:

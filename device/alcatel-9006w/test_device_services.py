@@ -274,6 +274,38 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(self.policy.step(self, 30)["state"], "enable-already-attempted")
         self.assertEqual(self.calls, [(self.owner, self.path, api.MODEM, "Enable", (True,))])
 
+    def test_pin2_permits_normal_enable_but_never_unlocks_sim(self):
+        self.props["UnlockRequired"] = 3  # MM_MODEM_LOCK_SIM_PIN2
+        result = self.policy.step(self, 0)
+        self.assertEqual(result["state"], "enable-requested")
+        self.assertTrue(result["normal_enable_allowed"])
+        self.assertEqual(result["unlock_required"], 3)
+        self.assertEqual(self.calls, [(self.owner, self.path, api.MODEM, "Enable", (True,))])
+        self.props["State"] = 7
+        self.objects[self.path][api.MODEM + ".Modem3gpp"]["RegistrationState"] = 2
+        self.assertEqual(self.policy.step(self, 90)["state"], "searching")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_other_security_states_remain_blocked(self):
+        for lock in (0, 2, 4, 5, 6, 8, 16, None, True, "3"):
+            with self.subTest(lock=lock):
+                self.props["UnlockRequired"] = lock
+                result = self.policy.step(self, 0)
+                self.assertEqual(result["state"], "sim-missing-or-locked")
+                self.assertFalse(result["normal_enable_allowed"])
+                self.assertFalse(self.calls)
+
+    def test_sim_identity_diagnostic_contains_only_presence(self):
+        self.props["State"] = 7
+        path = self.props["Sim"]
+        self.assertIsNone(self.policy.step(self, 0)["sim_identity_reported"])
+        self.objects[path] = {api.MM + ".Sim": {"Imsi": ""}}
+        self.assertIs(self.policy.step(self, 1)["sim_identity_reported"], False)
+        self.objects[path][api.MM + ".Sim"]["Imsi"] = "123456789012345"
+        result = self.policy.step(self, 2)
+        self.assertIs(result["sim_identity_reported"], True)
+        self.assertNotIn("123456789012345", repr(result))
+
     def test_registration_only_after_idle_window_and_uses_home_network(self):
         self.props["State"] = 6
         self.assertEqual(self.policy.step(self, 0)["state"], "waiting-for-registration")
