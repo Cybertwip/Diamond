@@ -1074,12 +1074,12 @@ mod tests {
         let assets=Assets::new();
         for(rotation,swapped,raw)in [(Rotation::R90,false,(299,512)),(Rotation::R270,false,(300,511)),
             (Rotation::R90,true,(512,300)),(Rotation::R270,true,(511,299))] {
-            let mut app=App::new(true,rotation);app.selected=4;app.carousel=4.;app.focus[4]=1.;
+            let mut app=App::new(true,rotation);app.selected=3;app.carousel=3.;app.focus[3]=1.;
             let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);render(&mut screen,&mut app,&assets,0.,0.);
             let mut action=None;let events=portrait_trace(rotation,swapped,&[raw],4);
             assert_eq!(events,vec![Event::Touch(Touch::Down(512,300)),Event::Touch(Touch::Up(512,300))]);
             for event in events{action=app.input(event,1024,600).or(action);}
-            assert_eq!(action,Some(Action::Activate(4)));
+            assert_eq!(action,Some(Action::Activate(3)));
             let(tx,_rx)=mpsc::channel();dispatch(&mut app,action.unwrap(),1024,600,&tx).unwrap();assert_eq!(app.page,Page::Settings);
         }
     }
