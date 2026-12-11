@@ -11,6 +11,9 @@ on:
       - .github/workflows/nightly-firmware.yml
       - .github/scripts/prepare-firmware-runner.sh
       - device/common/build-android-runtime.py
+      - device/common/build-box86.py
+      - apps/apk-starter/native/build.py
+      - apps/apk-starter/build-aux/art-armhf-vfp-probe.patch
 
 permissions:
   contents: read
