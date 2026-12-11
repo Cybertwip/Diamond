@@ -120,23 +120,17 @@ pub(super) fn camera(m: &mut Model) {
 }
 
 pub(super) fn phone(m: &mut Model) {
-    // A tall glass handset, metal enclosure and shallow tactile controls.
-    panel(m,[0.,0.,0.],[7.75,13.9,2.05],2.42,[BLACK,STEEL,0x879397]);
-    panel(m,[0.,0.,2.18],[7.0,13.1,0.51],2.06,[GRAPHITE,STEEL,0x132522]);
-    panel(m,[0.,0.,2.73],[6.62,12.1,0.20],1.77,[BLACK,0x1b3f34,0x225044]);
-    panel(m,[0.,-10.25,3.01],[1.62,0.29,0.12],0.26,[BLACK,CARBON,BLACK]);
-    panel(m,[0.,10.38,3.01],[2.15,0.24,0.11],0.21,[CARBON,STEEL,WHITE]);
-    for (y,h) in [(-5.45,1.5),(-1.98,0.91)] {
-        panel(m,[7.73,y,-0.55],[0.44,h,0.43],0.24,[CARBON,STEEL,GRAPHITE]);
-    }
-    // Raised call affordance, separate from the glass and slightly domed.
-    disc(m,[0.,0.75,2.89],28,&[
-        (4.86,-0.03,0.,0x17382a),(4.86,0.12,0.20,GREEN_DARK),
-        (4.49,0.22,0.66,GREEN),(4.12,0.25,1.,0x367e33),(0.,0.25,1.,0x367e33),
-    ]);
-    m.tube(13,BRIGHT,0.51,|t|[-1.62+3.34*t,-0.95+3.2*t+2.15*(PI*t).sin(),3.3]);
-    for (x,y,w,h) in [(-1.59,0.05,0.73,1.03),(1.65,3.01,1.02,0.67)] {
-        panel(m,[x,y,3.38],[w,h,0.32],0.42,[WHITE,BRIGHT,BRIGHT]);
+    // A blank lit screen and one Diamond mark. The thin glass sits above
+    // the frame; the colored facets share edges without overlapping.
+    panel(m,[0.,0.,0.],[7.7,14.0,1.47],2.18,[BLACK,STEEL,GRAPHITE]);
+    panel(m,[0.,0.,1.59],[7.05,13.33,0.23],1.93,[GRAPHITE,0x82ac9f,0xddfff4]);
+    const POINTS: [[f32;2]; 5] = [[0.,-4.0],[3.55,0.],[0.,4.0],[-3.55,0.],[0.,0.]];
+    for (a,b,color) in [(0,1,0x43a950),(1,2,0x176943),(2,3,0x267e4a),(3,0,0x69ce60)] {
+        let first=m.vertices.len();
+        for p in [POINTS[4],POINTS[a],POINTS[b]] {
+            m.vertices.push(Vertex {position:[p[0],p[1],1.85],normal:[0.,0.,1.],color});
+        }
+        m.faces.push(Face {indices:[first,first+1,first+2,first],material:color});
     }
 }
 
@@ -176,29 +170,6 @@ pub(super) fn media(m: &mut Model) {
     // Front-facing, compact mic boom on the left cup and rounded white capsule.
     m.tube(13,GRAPHITE,0.48,|t|[-8.6+7.15*t,7.2+5.43*t-0.53*(PI*t).sin(),2.6+2.2*t]);
     panel(m,[-0.92,12.65,4.82],[1.22,0.65,0.59],0.5,[GRAPHITE,STEEL,WHITE]);
-}
-
-pub(super) fn storage(m: &mut Model) {
-    // A short Robot White external SSD: part Xbox Series S vent, part memory
-    // card. The matching dark edge is structural, not a decal.
-    panel(m,[0.,0.,-0.65],[12.4,9.5,3.40],2.7,[BLACK,GRAPHITE,CARBON]);
-    panel(m,[0.,-0.13,2.79],[11.91,9.02,1.44],2.59,[STEEL,WHITE,BRIGHT]);
-    disc(m,[-3.7,0.0,4.14],28,&[
-        (7.35,-0.06,0.20,STEEL),(7.13,0.12,0.67,STEEL),(6.85,0.22,0.96,CARBON),
-        (6.31,0.23,1.,BLACK),(0.,0.23,1.,BLACK),
-    ]);
-    // Rounded vent punches on their own leading depth; broad enough to read on
-    // a side tile but never coplanar with the vent bed.
-    for iy in -2i32..=2 {
-        for ix in -2i32..=2 {
-            if ix*ix+iy*iy>5 {continue;}
-            disc(m,[-3.7+2.36*ix as f32,2.36*iy as f32,4.39],8,&[
-                (0.40,0.,0.4,GRAPHITE),(0.47,0.07,0.8,GRAPHITE),(0.,0.10,1.,0x45524f),
-            ]);
-        }
-    }
-    panel(m,[7.0,-4.8,4.31],[1.58,0.32,0.17],0.26,[CARBON,GREEN_DARK,GREEN]);
-    panel(m,[7.14,4.62,4.29],[2.08,0.58,0.18],0.33,[GRAPHITE,STEEL,CARBON]);
 }
 
 pub(super) fn settings(m: &mut Model) {

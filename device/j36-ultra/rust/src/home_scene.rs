@@ -33,7 +33,7 @@ struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
 type MeshCache = std::cell::RefCell<Option<([u32; 6], Vec<u8>)>>;
-pub struct Model { cached: MeshCache, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
+pub struct Model { cached: MeshCache, xbox: bool, gloss: f32, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -113,13 +113,14 @@ impl Model {
     pub fn for_home(mesh: HomeMesh) -> Self {
         use HomeMesh::*;
         let mut model = Self {
-            cached: Default::default(), xbox: matches!(mesh, Xbox), alice: None,
+            cached: Default::default(), xbox: matches!(mesh, Xbox),
+            gloss: if matches!(mesh, Xbox | Storage) { 0.64 } else { 0.50 }, alice: None,
             vertices: Vec::new(), faces: Vec::new(),
         };
         match mesh {
             Games => mesh_game::games(&mut model),
             Media => mesh_objects::media(&mut model),
-            Storage => mesh_objects::storage(&mut model),
+            Storage => mesh_badges::storage(&mut model),
             Settings => mesh_objects::settings(&mut model),
             Xbox => mesh_badges::xbox(&mut model),
             Alice => model.alice = Some(alice_mesh::Relief::new()),
@@ -162,9 +163,9 @@ impl Model {
             [x,0.975*y+0.222*z,0.975*z-0.222*y]
         };
         let shade=|material:u32,diffuse:f32,highlight:f32| {
-            let gloss=if self.xbox && material < 0x304030 {0.09} else {0.50};
+            let gloss=if self.xbox && material==0x0d110d {0.08} else {self.gloss};
             let rgb=blend(blend(0x111b2a,material,0.43+0.57*diffuse),0xfff7e8,gloss*highlight);
-            if self.xbox && (material>>8 & 255)>105 { blend(rgb,0xc6ffad,pulse) } else { rgb }
+            if self.xbox && (material>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb }
         };
         let points:Vec<_>=self.vertices.iter().map(|vertex| {
             let [x,y,z]=rotate(vertex.position);
@@ -196,7 +197,8 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
             focus: f32, kind: Icon, label: &str, value: &str) {
     let (x,y,w,h)=bounds;
     let tint=match kind {
-        Icon::Xbox | Icon::Games | Icon::Storage | Icon::Phone => 0x81cf75,
+        Icon::Xbox => 0x65d923, Icon::Storage => 0xe99a50,
+        Icon::Games | Icon::Phone => 0x81cf75,
         Icon::Media | Icon::Settings => 0xc6cbd0,
         Icon::Alice => 0xba9cf3, Icon::Camera => 0x84c8c3, _ => 0xbac0c5,
     };
@@ -270,8 +272,13 @@ mod tests {
         for kind in super::super::shared_dashboard::HOME_MESHES {
             let model = Model::for_home(kind);
             if matches!(kind, HomeMesh::Alice) { assert!(model.alice.is_some()); continue; }
-            assert!((120..=1200).contains(&model.faces.len()), "{kind:?}: {} faces", model.faces.len());
-            assert!(model.vertices.len() <= 1700, "{kind:?}: {} vertices", model.vertices.len());
+            if matches!(kind, HomeMesh::Xbox) {
+                // The original Xbox emblem has a denser spherical shell.
+                assert_eq!(model.faces.len(), if cfg!(feature="alcatel-9006w") {3792} else {7936});
+            } else {
+                assert!((120..=1200).contains(&model.faces.len()), "{kind:?}: {} faces", model.faces.len());
+                assert!(model.vertices.len() <= 1700, "{kind:?}: {} vertices", model.vertices.len());
+            }
             assert!(model.faces.iter().all(|face| face.indices.iter().all(|&i| i < model.vertices.len())));
             assert!(model.vertices.iter().all(|v| v.position.into_iter().chain(v.normal).all(f32::is_finite)));
             assert!(model.vertices.iter().all(|v| v.position[0].abs() < 17. && v.position[1].abs() < 16.5));
