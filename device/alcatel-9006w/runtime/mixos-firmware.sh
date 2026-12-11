@@ -237,14 +237,15 @@ remoteproc_path() {
 start_remoteproc() {
     family=$1
     path=$(remoteproc_path "$family") || { record "$family remoteproc absent; inspect kernel SCM/PAS or regulator probe errors"; return 1; }
-    if [ "$family" = modem ]; then
-        # A failed OEM EFS request must remain a visible failure, not a rapid
-        # kernel recovery loop. No raw modem/NV storage is modified here.
-        [ -w "$path/recovery" ] || { record 'modem recovery control is unavailable; start refused'; return 1; }
-        printf 'disabled\n' > "$path/recovery"
-        [ "$($BB cat "$path/recovery")" = disabled ] || { record 'modem recovery policy readback failed'; return 1; }
-        record 'modem automatic crash recovery disabled; this boot makes one explicit start attempt'
-    fi
+    # Contain a failed firmware boot, not the hardware watchdog. In particular,
+    # WCNSS recovery recreates wlan0 with an uninitialized address and loses the
+    # initial supervisor's interface identity. Keep the first crash observable.
+    # No raw modem/NV storage is modified here.
+    case "$family" in modem|wifi) :;; *) return 1;; esac
+    [ -w "$path/recovery" ] || { record "$family recovery control is unavailable; start refused"; return 1; }
+    printf 'disabled\n' > "$path/recovery" || { record "$family recovery policy write failed"; return 1; }
+    [ "$($BB cat "$path/recovery")" = disabled ] || { record "$family recovery policy readback failed"; return 1; }
+    record "$family automatic crash recovery disabled; this boot makes one explicit start attempt"
     state=$($BB cat "$path/state")
     if [ "$state" = running ]; then record "$family remoteproc already running"; return 0; fi
     [ "$state" = offline ] || { record "$family remoteproc state=$state; automatic restart refused"; return 1; }

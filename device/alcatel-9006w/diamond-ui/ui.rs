@@ -38,7 +38,7 @@ const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language, Wifi, BrightnessLevel, VolumeLevel }
+enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language, Wifi, BrightnessLevel, VolumeLevel, DateTime }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind { Storage, Media, Games }
 
@@ -93,7 +93,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-page" => value.preview_page = match argument.as_str() {
                 "home" => Page::Home, "settings" => Page::Settings,
                 "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
-                "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,
+                "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,
                 _ => return Err(invalid("unknown preview page")),
             },
             _ => return Err(invalid("unknown dashboard option; use --help")),
@@ -311,7 +311,7 @@ impl Assets {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi,
+enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
     File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,CloseApp,GestureBack,MenuKeyboard,MenuPad }
 
@@ -332,6 +332,7 @@ fn touch_rect(rect:view::Rect)->Rect {Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}}
 
 struct App {
     page: Page,
+    clock_digits: String,
     alerts:phone_notifications::Overlay,
     wifi:native_wifi::Panel,
     controller_available:bool,physical:physical_gamepad::Broker,
@@ -384,7 +385,7 @@ struct App {
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { page: Page::Home, alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { page: Page::Home, clock_digits:String::new(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -745,7 +746,7 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
 
 fn page_title(page:Page)->&'static str {
     match page {
-        Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",
+        Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
         Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice",_=>"Application"},
@@ -768,7 +769,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         (Icon::Joystick,"TOUCH","CALIBRATION / LANDSCAPE".into()),
         (Icon::Storage,"USB DEBUG","USB CONSOLE".into()),
         (Icon::Wifi,"WI-FI",if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into()),
-        (Icon::Clock,"DATE / TIME","SYSTEM CLOCK".into()),
+        (Icon::Clock,"DATE / TIME",app.status.clock.clone()),
         (Icon::Settings,"DEVICE INFO","SYSTEM / SENSORS".into()),
         (Icon::Settings,"LANGUAGE",super::localization::NAMES[super::localization::current()].into()),
         (Icon::Clock,"WARM BOOT","UNAVAILABLE".into()),
@@ -785,7 +786,7 @@ fn setting_action(index:usize,change:i32)->Action {
         2=>Action::Info("Audio output is selected by the system audio route."),
         3=>Action::Brightness(if change<0{-10}else{10}),4=>Action::TouchSettings,
         5=>Action::Info("USB console status is shown in Device Info."),6=>Action::Wifi,
-        7=>Action::Info("Clock editing is unavailable on this device."),8=>Action::Device,9=>Action::Language,
+        7=>Action::DateTime,8=>Action::Device,9=>Action::Language,
         10=>Action::Info("Warm boot is unavailable on this device."),11=>Action::Theme,12=>Action::Power,13=>Action::Edl,14=>Action::ToggleNotifications,
         _=>Action::Info("Setting unavailable"),
     }
@@ -867,6 +868,24 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                     app.hit(rect,if brightness{Action::SetBrightness(percent)}else{Action::SetVolume(percent)});
                 }
                 screen.text_case(x,y+68,if brightness{"Tap a level (5–100%)"}else{"Tap lower or higher to adjust"},2,0xb7c4d9);
+            }
+        },
+        Page::DateTime=>{
+            // UTC is explicit until the packaged timezone database is available.
+            // A dedicated input keypad is not a controller-style settings footer.
+            let x=24;let left=(w/2-48).max(160);
+            screen.text_case(x,104,"SET UTC DATE / TIME",2,0xe5edf5);
+            let mut digits=app.clock_digits.clone();while digits.len()<12 {digits.push('_');}
+            let value=format!("{}-{}-{}  {}:{}",&digits[0..4],&digits[4..6],&digits[6..8],&digits[8..10],&digits[10..12]);
+            let scale=if text_width(&value,3)<=left {3}else{2};
+            screen.text_case(x,155,&value,scale,0xe5edf5);
+            screen.text_case(x,204,"YYYY MM DD HH MM (UTC)",1,0xb7c4d9);
+            wrapped(screen,x,236,"Enter the 12 digits, then tap Save. Swipe right to return without saving.",2,left,0xb7c4d9);
+            let px=w/2;let pw=w-px-24;let cell=(pw-16)/3;let cell_h=((h-124)/4).min(82).max(34);
+            for (i,label) in ["1","2","3","4","5","6","7","8","9","ERASE","0","SAVE"].iter().enumerate() {
+                let action=match i {9=>Action::ClockErase,10=>Action::ClockDigit(0),11=>Action::ClockSave,_=>Action::ClockDigit((i+1) as u8)};
+                let rect=Rect{x:px+(i%3) as i32*(cell+8),y:94+(i/3) as i32*(cell_h+4),w:cell,h:cell_h};
+                button(screen,app,rect,label,action,i==11);
             }
         },
         Page::Calibration=>{
@@ -1066,7 +1085,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Work { Brightness(u32), Target(&'static str), Volume(&'static str) }
+enum Work { Brightness(u32), Target(&'static str), Volume(&'static str), Clock([u8;12]) }
 
 fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,String>)>) {
     let (send,work)=mpsc::channel();let (done,receive)=mpsc::channel();
@@ -1082,6 +1101,20 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,Str
                         else{Err(if report.is_empty(){format!("Volume helper exited {}; inspect mixos-status audio",output.status)}else{report})}
                     },Err(error)=>Err(format!("Volume control unavailable: {error}")),
                 }}
+            },
+            Work::Clock(digits)=>{
+                // ASCII digits are validated by dispatch; the target helper
+                // validates the actual calendar and restricts clock_settime to the board.
+                let text=std::str::from_utf8(&digits).unwrap_or("");
+                if text.len()!=12||!text.bytes().all(|b|b.is_ascii_digit()){Err("Invalid date/time".into())}
+                else{
+                    let value=format!("{}-{}-{}T{}:{}:00Z",&text[0..4],&text[4..6],&text[6..8],&text[8..10],&text[10..12]);
+                    match Command::new(TARGET_HELPER).arg("clock-set").arg(value).stdin(Stdio::null()).output(){
+                        Ok(out) if out.status.success()=>Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
+                        Ok(out)=>Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+                        Err(error)=>Err(format!("Clock setting unavailable: {error}")),
+                    }
+                }
             },
             Work::Target(target)=>{
                 // The target helper owns identity checks, graceful service shutdown,
@@ -1174,7 +1207,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Calibration=>app.cancel_calibration(),
             Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
             Page::Application(_)=>app.close_to(app.app_return,w,h),
-            Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel=>app.page=Page::Settings,
+            Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
             Page::Files(_)=>{
                 if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
                 else{app.page=Page::Home;}
@@ -1183,6 +1216,14 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Home=>app.close_to(Page::Home,w,h),
         Action::Settings=>{app.settings_scroll=0;app.close_to(Page::Settings,w,h);},
         Action::Device=>app.page=Page::Device,
+        Action::DateTime=>{app.clock_digits.clear();app.page=Page::DateTime;},
+        Action::ClockDigit(digit)=>{if app.page==Page::DateTime&&digit<10&&app.clock_digits.len()<12{app.clock_digits.push(char::from(b'0'+digit));}},
+        Action::ClockErase=>{if app.page==Page::DateTime{app.clock_digits.pop();}},
+        Action::ClockSave=>{if app.page==Page::DateTime{
+            if let Ok(digits)=<[u8;12]>::try_from(app.clock_digits.as_bytes()){
+                if !app.preview {work.send(Work::Clock(digits)).map_err(|_|io::Error::other("system worker stopped"))?;app.busy=true;}
+            }else{app.notice("Enter the complete UTC date and time.");}
+        }},
         Action::Wifi=>{app.wifi.open();app.page=Page::Wifi;},
         Action::Calibrate=>{if app.session.is_none(){app.start_calibration(width,height);}else{app.notice("Close the application before touch setup.");}},
         Action::CancelCalibration=>{if app.page==Page::Calibration{app.cancel_calibration();}},

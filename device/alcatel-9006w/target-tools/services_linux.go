@@ -262,6 +262,11 @@ func (m *serviceManager) startup() {
 		return
 	}
 	m.state("storage", "prepared; see /run/mixos-data/status.json")
+	if source, err := restorePersistentClock(); err == nil {
+		m.state("clock", source)
+	} else {
+		m.state("clock", "UTC not established; set date/time in Settings or via mixos-target clock-set")
+	}
 	for _, path := range []string{"/run/dbus", "/run/diamond-services", "/run/diamond-services/var", "/run/mixos",
 		"/run/diamond-services/var/lib/dbus", "/run/diamond-services/var/lib/ModemManager",
 		"/run/diamond-services/var/lib/dhcpcd", "/run/diamond-services/var/log"} {
@@ -303,6 +308,13 @@ func (m *serviceManager) startup() {
 	m.brokerWG.Add(1)
 	go func() { defer m.brokerWG.Done(); m.superviseBroker() }()
 
+	// IPv4 loopback is required for local resolver/Chrony command traffic.
+	// Failure does not block radio initialization.
+	if _, err := m.run(3*time.Second, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", "lo", "up"); err != nil {
+		m.state("loopback", "could not enable local interface")
+	} else {
+		m.state("loopback", "up")
+	}
 	chrony := "pool 2.debian.pool.ntp.org iburst\nmakestep 1.0 3\nrtcsync\n" +
 		"driftfile /run/mixos-data/system/chrony.drift\nlogdir /run/diagnostics\n"
 	if err := os.WriteFile(serviceRoot+"/chrony.conf", []byte(chrony), 0600); err == nil {
@@ -378,6 +390,17 @@ func wifiInterface() string {
 }
 
 func (m *serviceManager) startWifi() {
+	processor, err := wifiRemoteproc("/sys/class/remoteproc")
+	if err != nil {
+		m.state("wifi", "WCNSS processor not identified")
+		return
+	}
+	if err := wifiProcessorReady(processor); err != nil {
+		m.state("wifi", err.Error())
+		m.captureRadioKernel("wifi-link")
+		return
+	}
+	go m.monitorWifi(processor)
 	// The board-specific firmware staging helper rejects malformed NV before
 	// any link attempt. Keep this failure separate from cellular startup.
 	nv, err := os.Stat("/run/mixos-firmware/files/wlan/prima/WCNSS_qcom_wlan_nv.bin")
@@ -405,23 +428,32 @@ func (m *serviceManager) startWifi() {
 	// Only retry a definite kernel ETIME after checking that the same
 	// interface is still down and its WCNSS processor is still running.
 	// A killed command, unknown completion or crashed DSP is never retried.
-	index, _ := os.ReadFile(filepath.Join("/sys/class/net", iface, "ifindex"))
+	index, indexErr := os.ReadFile(filepath.Join("/sys/class/net", iface, "ifindex"))
+	if indexErr != nil || !wifiLinkIdentity("/sys/class/net", iface, index) || !wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) {
+		m.state("wifi", "WCNSS/interface changed before link-up; retry refused")
+		return
+	}
+	endTrace, traced := wifiStartupTrace("/sys/module/wcn36xx/parameters/debug_mask")
+	if traced {
+		m.state("wifi-trace", "SMD/HAL metadata captured during startup; no payload dump")
+	}
 	out, err := wifiLinkBringup(m.ctx, func() ([]byte, error) {
 		return m.run(wifiLinkDeadline, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up")
 	}, func() bool {
-		return wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) && wifiInterface() == iface
+		return wifiProcessorReady(processor) == nil && wifiLinkIdentity("/sys/class/net", iface, index) && wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) && wifiInterface() == iface
 	}, func(ctx context.Context) error {
 		m.state("wifi", "WCNSS returned ETIME; waiting for one confirmed-down link retry")
 		m.captureRadioKernel("wifi-link")
 		return waitWifiFirmware(ctx, 5*time.Second)
 	})
+	endTrace()
 	if err != nil {
 		m.state("wifi", wifiLinkFailure(err, out))
 		m.captureRadioKernel("wifi-link")
 		return
 	}
 	flags, err := os.ReadFile(filepath.Join("/sys/class/net", iface, "flags"))
-	if err != nil || !wifiLinkIsUp(flags) {
+	if err != nil || !wifiLinkIsUp(flags) || !wifiLinkIdentity("/sys/class/net", iface, index) || wifiProcessorReady(processor) != nil {
 		m.state("wifi", "Link command returned but kernel IFF_UP is not confirmed; supplicant not started")
 		m.captureRadioKernel("wifi-link")
 		return
@@ -445,6 +477,10 @@ func (m *serviceManager) startWifi() {
 	_, err = m.start("dhcpcd", "-B", "--script", "/opt/mixos/libexec/dhcp-hook.sh", iface)
 	if err != nil {
 		m.state("wifi", err.Error())
+		return
+	}
+	if wifiProcessorReady(processor) != nil || !wifiLinkIdentity("/sys/class/net", iface, index) {
+		m.state("wifi", "WCNSS/interface lost during service startup; reboot after inspecting diagnostics")
 		return
 	}
 	m.state("wifi", "supplicant ready; choose a network in Settings")

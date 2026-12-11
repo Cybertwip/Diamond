@@ -22,6 +22,7 @@ const usage = `Usage: mixos-target status
        mixos-target reboot-edl
        mixos-target boot-keys
        mixos-target charger-wait
+       mixos-target clock-set RFC3339
        mixos-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
@@ -44,6 +45,9 @@ boot-keys   Internal early PID1 watcher: hold both native volume buttons for
 
 charger-wait Internal charger-mode PID1 watcher. Press and release the native
              power key to continue normal boot. No battery limits are changed.
+
+clock-set   Set UTC from an explicit date/time and save against the PMIC RTC
+            when persistent storage is available. Requires root on the tablet.
 
 With no command, print this help. No key watcher is started by help or status.
 `
@@ -77,6 +81,19 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
 		_, err := io.WriteString(output, usage)
 		return err
+	}
+	if len(args) == 2 && args[0] == "clock-set" {
+		if !deps.rebootSupported {
+			return fmt.Errorf("clock-set requires an ARM32 Linux target build")
+		}
+		uid, euid := deps.identity()
+		if uid != 0 || euid != 0 {
+			return fmt.Errorf("clock-set requires root on the tablet")
+		}
+		if err := identifyBootKeyBoard(deps.files); err != nil {
+			return err
+		}
+		return setDeviceClock(args[1], output)
 	}
 	if len(args) != 1 {
 		return fmt.Errorf("expected one command; use mixos-target --help")

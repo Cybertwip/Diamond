@@ -296,15 +296,15 @@ class RemoteprocDiscovery(unittest.TestCase):
             with self.subTest(family=family):
                 (path / "state").write_text("offline\n")
                 (other / "state").write_text("offline\n")
+                other_recovery = (other / "recovery").read_text()
                 result = self.execute(family, "start_remoteproc")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((path / "state").read_text(), "start\n")
                 self.assertEqual((other / "state").read_text(), "offline\n")
                 self.assertIn(f"{family} remoteproc running", self.status.read_text())
-                if family == "modem":
-                    self.assertEqual((path / "recovery").read_text(), "disabled\n")
-                else:
-                    self.assertEqual((path / "recovery").read_text(), "enabled\n")
+                self.assertEqual((path / "recovery").read_text(), "disabled\n")
+                # Never change the other remote processor's recovery policy.
+                self.assertEqual((other / "recovery").read_text(), other_recovery)
         calls = self.timeout_calls.read_text().splitlines()
         self.assertEqual(calls.count("timeout"), 2)
         self.assertEqual(calls.count("KILL"), 2)
@@ -320,6 +320,21 @@ class RemoteprocDiscovery(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual((modem / "state").read_text(), state + "\n")
                 self.assertFalse(self.timeout_calls.exists())
+
+    def test_wifi_crash_remains_visible_and_missing_recovery_prevents_start(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        (wifi / "state").write_text("crashed\n")
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((wifi / "recovery").read_text(), "disabled\n")
+        self.assertEqual((wifi / "state").read_text(), "crashed\n")
+        self.assertFalse(self.timeout_calls.exists())
+        (wifi / "state").write_text("offline\n")
+        (wifi / "recovery").unlink()
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((wifi / "state").read_text(), "offline\n")
+        self.assertFalse(self.timeout_calls.exists())
 
     def test_missing_modem_recovery_control_prevents_start(self):
         modem = self.device(1, b"qcom,msm8916-mss-pil\0")

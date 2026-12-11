@@ -21,7 +21,7 @@ func radioKernelTail(data []byte) []byte {
 
 func (m *serviceManager) captureRadioKernel(stage string) {
 	switch stage {
-	case "wifi-link", "modem-start", "modem-crash":
+	case "wifi-link", "wifi-crash", "modem-start", "modem-crash":
 	default:
 		return
 	}
