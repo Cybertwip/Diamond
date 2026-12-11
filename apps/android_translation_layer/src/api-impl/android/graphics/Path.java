@@ -1,7 +1,6 @@
 package android.graphics;
 
 import android.annotation.UnsupportedAppUsage;
-import android.util.Log;
 
 /*
  * Path is implemented as a GskPath or a GskPathBuilder. It can only be one of the two at a time.
@@ -49,11 +48,13 @@ public class Path {
 
 	public Path() {}
 
+	/* AOSP: the copy has the fill type of the source as well */
 	public Path(Path path) {
 		this.path = native_ref_path(path.getGskPath());
+		this.fillType = path.fillType;
 	}
 
-	private long getBuilder() {
+	long getBuilder() {
 		if (builder == 0 || path != 0) {
 			builder = native_create_builder(path, builder);
 			path = 0;
@@ -89,6 +90,11 @@ public class Path {
 
 	public FillType getFillType() {
 		return fillType;
+	}
+
+	/* AOSP Path.isInverseFillType(): the inverse bit of the fill type */
+	public boolean isInverseFillType() {
+		return fillType.inverse;
 	}
 
 	public void moveTo(float x, float y) {
@@ -139,7 +145,18 @@ public class Path {
 		addArc(oval.left, oval.top, oval.right, oval.bottom, startAngle, sweepAngle);
 	}
 
+	/* SkPath::addArc: nothing for an empty oval or no sweep; a sweep of 360 degrees or more that starts at a multiple
+	 * of 90 degrees is the oval (an arc to its own start point would add nothing). */
 	public void addArc(float left, float top, float right, float bottom, float startAngle, float sweepAngle) {
+		if (!(left < right && top < bottom) || sweepAngle == 0)
+			return;
+		if (Math.abs(sweepAngle) >= 360.0f) {
+			float startOver90 = startAngle / 90.f;
+			if (Math.abs(startOver90 - Math.round(startOver90)) <= 1.0f / (1 << 12)) {
+				addOval(left, top, right, bottom, sweepAngle > 0 ? Direction.CW : Direction.CCW);
+				return;
+			}
+		}
 		native_add_arc(getBuilder(), left, top, right, bottom, startAngle, sweepAngle);
 	}
 
@@ -162,12 +179,23 @@ public class Path {
 	}
 
 	public void addRect(float left, float top, float right, float bottom, Path.Direction dir) {
-		native_add_rect(getBuilder(), left, top, right, bottom);
+		if (dir == Direction.CCW) {
+			/* GSK adds rectangles clockwise; the direction decides the winding number, e.g. for a mask
+			 * built as shape (CW) plus bounds (CCW). Same points as Skia's SkPath::addRect(). */
+			long builder = getBuilder();
+			native_move_to(builder, left, top);
+			native_line_to(builder, left, bottom);
+			native_line_to(builder, right, bottom);
+			native_line_to(builder, right, top);
+			native_close(builder);
+		} else {
+			native_add_rect(getBuilder(), left, top, right, bottom);
+		}
 	}
 
 	public void addRoundRect(float left, float top, float right, float bottom,
 	                         float[] radii, Direction direction) {
-		native_add_round_rect(getBuilder(), left, top, right, bottom, radii);
+		native_add_round_rect(getBuilder(), left, top, right, bottom, radii, direction == Direction.CCW);
 	}
 
 	public void addRoundRect(RectF rect, float[] radii, Direction direction) {
@@ -194,7 +222,7 @@ public class Path {
 	}
 
 	public void addCircle(float x, float y, float radius, Direction direction) {
-		Log.w("Path", "STUB: addCircle");
+		addOval(x - radius, y - radius, x + radius, y + radius, direction);
 	}
 
 	public void transform(Matrix matrix) {
@@ -211,6 +239,11 @@ public class Path {
 
 	public void computeBounds(RectF bounds, boolean exact) {
 		native_get_bounds(getGskPath(), bounds);
+	}
+
+	/* AOSP computeBounds(RectF): the exact bounds */
+	public void computeBounds(RectF bounds) {
+		computeBounds(bounds, true);
 	}
 
 	public boolean op(Path path, Op op) {
@@ -238,10 +271,35 @@ public class Path {
 		}
 		Region region1 = new Region();
 		Region region2 = new Region();
-		region1.setPath(path1, null);
-		region2.setPath(path2, null);
+		boolean inverse1 = path1.isInverseFillType();
+		boolean inverse2 = path2.isInverseFillType();
+		if (!inverse1 && !inverse2) {
+			region1.setPath(path1, null);
+			region2.setPath(path2, null);
+			region1.op(region2, op.region_op);
+			region1.getBoundaryPath(this);
+			return true;
+		}
+		/* AOSP SkPathOps with an inverse operand: far outside both paths the result is the op applied to the
+		 * inverse bits; inside their bounds it is computed on regions clipped to these bounds. If the outside
+		 * belongs to the result, the result is the complement within the bounds, with an inverse fill type */
+		bounds1.union(bounds2);
+		Region clip = new Region((int)Math.floor(bounds1.left) - 1, (int)Math.floor(bounds1.top) - 1, (int)Math.ceil(bounds1.right) + 1, (int)Math.ceil(bounds1.bottom) + 1);
+		region1.setPath(path1, clip);
+		region2.setPath(path2, clip);
 		region1.op(region2, op.region_op);
+		boolean outside;
+		switch (op) {
+			case DIFFERENCE: outside = inverse1 && !inverse2; break;
+			case INTERSECT: outside = inverse1 && inverse2; break;
+			case UNION: outside = inverse1 || inverse2; break;
+			case XOR: outside = inverse1 != inverse2; break;
+			default: outside = inverse2 && !inverse1; break; // REVERSE_DIFFERENCE
+		}
+		if (outside)
+			region1.op(clip, region1, Region.Op.DIFFERENCE);
 		region1.getBoundaryPath(this);
+		setFillType(outside ? FillType.INVERSE_WINDING : FillType.WINDING);
 		return true;
 	}
 
@@ -251,14 +309,24 @@ public class Path {
 
 	public void incReserve(int additionalPoints) {}
 
+	/* AOSP Path.isConvex() -> SkPath::isConvex(): computed natively from the control points like Skia */
+	@Deprecated
 	public boolean isConvex() {
-		Log.w("Path", "STUB: isConvex");
-		return false;
+		return native_is_convex(getGskPath());
 	}
 
+	/* AOSP Path.getPathIterator() */
+	public PathIterator getPathIterator() {
+		return new PathIterator(this);
+	}
+
+	/* AOSP SkPath assignment: the fill type is copied as well */
 	public void set(Path src) {
+		if (src == this)
+			return;
 		reset();
 		addPath(src);
+		fillType = src.fillType;
 	}
 
 	public void offset(float dx, float dy) {
@@ -267,11 +335,39 @@ public class Path {
 		transform(matrix);
 	}
 
-	public void setLastPoint(float x, float y) {
-		Log.w("Path", "STUB: setLastPoint");
+	/* AOSP offset(dx, dy, dst): a translated copy in dst, this path itself when dst is null */
+	public void offset(float dx, float dy, Path dst) {
+		if (dst == null) {
+			offset(dx, dy);
+			return;
+		}
+		dst.set(this);
+		dst.offset(dx, dy);
 	}
 
-	public void toggleInverseFillType() {}
+	/* AOSP Path.setLastPoint() -> SkPath::setLastPt(): the last point replaced, a moveTo on an empty path */
+	public void setLastPoint(float dx, float dy) {
+		builder = native_set_last_point(getGskPath(), dx, dy);
+		path = 0;
+	}
+
+	/* AOSP SkPath::toggleInverseFillType(): flips the inverse bit of the fill type */
+	public void toggleInverseFillType() {
+		switch (fillType) {
+			case WINDING:
+				fillType = FillType.INVERSE_WINDING;
+				break;
+			case EVEN_ODD:
+				fillType = FillType.INVERSE_EVEN_ODD;
+				break;
+			case INVERSE_WINDING:
+				fillType = FillType.WINDING;
+				break;
+			case INVERSE_EVEN_ODD:
+				fillType = FillType.EVEN_ODD;
+				break;
+		}
+	}
 
 	@SuppressWarnings("deprecation")
 	@Override
@@ -281,6 +377,68 @@ public class Path {
 		} finally {
 			super.finalize();
 		}
+	}
+
+	/**
+	 * Approximate the <code>Path</code> with a series of line segments.
+	 * This returns float[] with the array containing point components.
+	 * There are three components for each point, in order:
+	 * <ul>
+	 *     <li>Fraction along the length of the path that the point resides</li>
+	 *     <li>The x coordinate of the point</li>
+	 *     <li>The y coordinate of the point</li>
+	 * </ul>
+	 * <p>Two points may share the same fraction along its length when there is
+	 * a move action within the Path.</p>
+	 *
+	 * ATL: the points are measured along each contour with PathMeasure, one point per
+	 * max(2 * acceptableError, 0.25) of length (at most 4096 per contour); AOSP's Skia picks the
+	 * points by the flatness of each segment.
+	 *
+	 * @param acceptableError The acceptable error for a line on the
+	 *                        Path. Typically this would be 0.5 so that
+	 *                        the error is less than half a pixel.
+	 * @return An array of components for points approximating the Path.
+	 */
+	public float[] approximate(float acceptableError) {
+		if (acceptableError < 0) {
+			throw new IllegalArgumentException("AcceptableError must be greater than or equal to 0");
+		}
+		float step = Math.max(2 * acceptableError, 0.25f);
+		PathMeasure measure = new PathMeasure(this, false);
+		float total = 0;
+		do {
+			total += measure.getLength();
+		} while (measure.nextContour());
+		if (!(total > 0)) {
+			return new float[] {0, 0, 0, 1, 0, 0};
+		}
+		float[] out = new float[3 * 256];
+		int n = 0;
+		float done = 0;
+		float[] pos = new float[2];
+		measure = new PathMeasure(this, false);
+		do {
+			float length = measure.getLength();
+			if (!(length > 0)) {
+				continue;
+			}
+			int count = (int)Math.min(4096, Math.ceil(length / step));
+			for (int i = 0; i <= count; i++) {
+				float d = i == count ? length : length * i / count;
+				if (!measure.getPosTan(d, pos, null)) {
+					continue;
+				}
+				if (n + 3 > out.length) {
+					out = java.util.Arrays.copyOf(out, out.length * 2);
+				}
+				out[n++] = (done + d) / total;
+				out[n++] = pos[0];
+				out[n++] = pos[1];
+			}
+			done += length;
+		} while (measure.nextContour());
+		return java.util.Arrays.copyOf(out, n);
 	}
 
 	private static native long native_create_builder(long path, long builder);
@@ -300,8 +458,11 @@ public class Path {
 	private static native void native_add_arc(long builder, float left, float top, float right, float bottom, float startAngle, float sweepAngle);
 	private static native void native_add_path(long builder, long path, long matrix);
 	private static native void native_add_rect(long builder, float left, float top, float right, float bottom);
-	private static native void native_add_round_rect(long builder, float left, float top, float right, float bottom, float[] radii);
+	private static native void native_add_round_rect(long builder, float left, float top, float right, float bottom, float[] radii, boolean ccw);
 	private static native void native_get_bounds(long path, RectF rect);
 	private static native long native_transform(long path, long matrix);
 	private static native boolean native_contains(long path, int fill_rule, boolean inverse, float x, float y);
+	static native float[] native_get_segments(long path);
+	private static native boolean native_is_convex(long path);
+	private static native long native_set_last_point(long path, float x, float y);
 }

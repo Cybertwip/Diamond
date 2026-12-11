@@ -7,13 +7,151 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_hardware_SensorManager_SENSOR_ORIENTATION
+#define android_hardware_SensorManager_SENSOR_ORIENTATION 1L
+#undef android_hardware_SensorManager_SENSOR_ACCELEROMETER
+#define android_hardware_SensorManager_SENSOR_ACCELEROMETER 2L
+#undef android_hardware_SensorManager_SENSOR_TEMPERATURE
+#define android_hardware_SensorManager_SENSOR_TEMPERATURE 4L
+#undef android_hardware_SensorManager_SENSOR_MAGNETIC_FIELD
+#define android_hardware_SensorManager_SENSOR_MAGNETIC_FIELD 8L
+#undef android_hardware_SensorManager_SENSOR_LIGHT
+#define android_hardware_SensorManager_SENSOR_LIGHT 16L
+#undef android_hardware_SensorManager_SENSOR_PROXIMITY
+#define android_hardware_SensorManager_SENSOR_PROXIMITY 32L
+#undef android_hardware_SensorManager_SENSOR_TRICORDER
+#define android_hardware_SensorManager_SENSOR_TRICORDER 64L
+#undef android_hardware_SensorManager_SENSOR_ORIENTATION_RAW
+#define android_hardware_SensorManager_SENSOR_ORIENTATION_RAW 128L
+#undef android_hardware_SensorManager_SENSOR_ALL
+#define android_hardware_SensorManager_SENSOR_ALL 127L
+#undef android_hardware_SensorManager_SENSOR_MIN
+#define android_hardware_SensorManager_SENSOR_MIN 1L
+#undef android_hardware_SensorManager_SENSOR_MAX
+#define android_hardware_SensorManager_SENSOR_MAX 64L
+#undef android_hardware_SensorManager_DATA_X
+#define android_hardware_SensorManager_DATA_X 0L
+#undef android_hardware_SensorManager_DATA_Y
+#define android_hardware_SensorManager_DATA_Y 1L
+#undef android_hardware_SensorManager_DATA_Z
+#define android_hardware_SensorManager_DATA_Z 2L
+#undef android_hardware_SensorManager_RAW_DATA_INDEX
+#define android_hardware_SensorManager_RAW_DATA_INDEX 3L
+#undef android_hardware_SensorManager_RAW_DATA_X
+#define android_hardware_SensorManager_RAW_DATA_X 3L
+#undef android_hardware_SensorManager_RAW_DATA_Y
+#define android_hardware_SensorManager_RAW_DATA_Y 4L
+#undef android_hardware_SensorManager_RAW_DATA_Z
+#define android_hardware_SensorManager_RAW_DATA_Z 5L
+#undef android_hardware_SensorManager_STANDARD_GRAVITY
+#define android_hardware_SensorManager_STANDARD_GRAVITY 9.80665f
+#undef android_hardware_SensorManager_GRAVITY_SUN
+#define android_hardware_SensorManager_GRAVITY_SUN 275.0f
+#undef android_hardware_SensorManager_GRAVITY_MERCURY
+#define android_hardware_SensorManager_GRAVITY_MERCURY 3.7f
+#undef android_hardware_SensorManager_GRAVITY_VENUS
+#define android_hardware_SensorManager_GRAVITY_VENUS 8.87f
+#undef android_hardware_SensorManager_GRAVITY_EARTH
+#define android_hardware_SensorManager_GRAVITY_EARTH 9.80665f
+#undef android_hardware_SensorManager_GRAVITY_MOON
+#define android_hardware_SensorManager_GRAVITY_MOON 1.6f
+#undef android_hardware_SensorManager_GRAVITY_MARS
+#define android_hardware_SensorManager_GRAVITY_MARS 3.71f
+#undef android_hardware_SensorManager_GRAVITY_JUPITER
+#define android_hardware_SensorManager_GRAVITY_JUPITER 23.12f
+#undef android_hardware_SensorManager_GRAVITY_SATURN
+#define android_hardware_SensorManager_GRAVITY_SATURN 8.96f
+#undef android_hardware_SensorManager_GRAVITY_URANUS
+#define android_hardware_SensorManager_GRAVITY_URANUS 8.69f
+#undef android_hardware_SensorManager_GRAVITY_NEPTUNE
+#define android_hardware_SensorManager_GRAVITY_NEPTUNE 11.0f
+#undef android_hardware_SensorManager_GRAVITY_PLUTO
+#define android_hardware_SensorManager_GRAVITY_PLUTO 0.6f
+#undef android_hardware_SensorManager_GRAVITY_DEATH_STAR_I
+#define android_hardware_SensorManager_GRAVITY_DEATH_STAR_I 3.5303614E-7f
+#undef android_hardware_SensorManager_GRAVITY_THE_ISLAND
+#define android_hardware_SensorManager_GRAVITY_THE_ISLAND 4.815162f
+#undef android_hardware_SensorManager_MAGNETIC_FIELD_EARTH_MAX
+#define android_hardware_SensorManager_MAGNETIC_FIELD_EARTH_MAX 60.0f
+#undef android_hardware_SensorManager_MAGNETIC_FIELD_EARTH_MIN
+#define android_hardware_SensorManager_MAGNETIC_FIELD_EARTH_MIN 30.0f
+#undef android_hardware_SensorManager_LIGHT_SUNLIGHT_MAX
+#define android_hardware_SensorManager_LIGHT_SUNLIGHT_MAX 120000.0f
+#undef android_hardware_SensorManager_LIGHT_SUNLIGHT
+#define android_hardware_SensorManager_LIGHT_SUNLIGHT 110000.0f
+#undef android_hardware_SensorManager_LIGHT_SHADE
+#define android_hardware_SensorManager_LIGHT_SHADE 20000.0f
+#undef android_hardware_SensorManager_LIGHT_OVERCAST
+#define android_hardware_SensorManager_LIGHT_OVERCAST 10000.0f
+#undef android_hardware_SensorManager_LIGHT_SUNRISE
+#define android_hardware_SensorManager_LIGHT_SUNRISE 400.0f
+#undef android_hardware_SensorManager_LIGHT_CLOUDY
+#define android_hardware_SensorManager_LIGHT_CLOUDY 100.0f
+#undef android_hardware_SensorManager_LIGHT_FULLMOON
+#define android_hardware_SensorManager_LIGHT_FULLMOON 0.25f
+#undef android_hardware_SensorManager_LIGHT_NO_MOON
+#define android_hardware_SensorManager_LIGHT_NO_MOON 0.001f
+#undef android_hardware_SensorManager_SENSOR_STATUS_NO_CONTACT
+#define android_hardware_SensorManager_SENSOR_STATUS_NO_CONTACT -1L
+#undef android_hardware_SensorManager_SENSOR_STATUS_UNRELIABLE
+#define android_hardware_SensorManager_SENSOR_STATUS_UNRELIABLE 0L
+#undef android_hardware_SensorManager_SENSOR_STATUS_ACCURACY_LOW
+#define android_hardware_SensorManager_SENSOR_STATUS_ACCURACY_LOW 1L
+#undef android_hardware_SensorManager_SENSOR_STATUS_ACCURACY_MEDIUM
+#define android_hardware_SensorManager_SENSOR_STATUS_ACCURACY_MEDIUM 2L
+#undef android_hardware_SensorManager_SENSOR_STATUS_ACCURACY_HIGH
+#define android_hardware_SensorManager_SENSOR_STATUS_ACCURACY_HIGH 3L
+#undef android_hardware_SensorManager_SENSOR_DELAY_FASTEST
+#define android_hardware_SensorManager_SENSOR_DELAY_FASTEST 0L
+#undef android_hardware_SensorManager_SENSOR_DELAY_GAME
+#define android_hardware_SensorManager_SENSOR_DELAY_GAME 1L
+#undef android_hardware_SensorManager_SENSOR_DELAY_UI
+#define android_hardware_SensorManager_SENSOR_DELAY_UI 2L
+#undef android_hardware_SensorManager_SENSOR_DELAY_NORMAL
+#define android_hardware_SensorManager_SENSOR_DELAY_NORMAL 3L
+#undef android_hardware_SensorManager_PROXY_LIGHT
+#define android_hardware_SensorManager_PROXY_LIGHT 1L
+#undef android_hardware_SensorManager_PROXY_PROXIMITY
+#define android_hardware_SensorManager_PROXY_PROXIMITY 2L
+#undef android_hardware_SensorManager_AXIS_X
+#define android_hardware_SensorManager_AXIS_X 1L
+#undef android_hardware_SensorManager_AXIS_Y
+#define android_hardware_SensorManager_AXIS_Y 2L
+#undef android_hardware_SensorManager_AXIS_Z
+#define android_hardware_SensorManager_AXIS_Z 3L
+#undef android_hardware_SensorManager_AXIS_MINUS_X
+#define android_hardware_SensorManager_AXIS_MINUS_X 129L
+#undef android_hardware_SensorManager_AXIS_MINUS_Y
+#define android_hardware_SensorManager_AXIS_MINUS_Y 130L
+#undef android_hardware_SensorManager_AXIS_MINUS_Z
+#define android_hardware_SensorManager_AXIS_MINUS_Z 131L
+#undef android_hardware_SensorManager_PRESSURE_STANDARD_ATMOSPHERE
+#define android_hardware_SensorManager_PRESSURE_STANDARD_ATMOSPHERE 1013.25f
+#undef android_hardware_SensorManager_MIN_DIRECT_CHANNEL_BUFFER_SIZE
+#define android_hardware_SensorManager_MIN_DIRECT_CHANNEL_BUFFER_SIZE 104L
 /*
  * Class:     android_hardware_SensorManager
- * Method:    register_accelerometer_listener_native
- * Signature: (Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)V
+ * Method:    nativeProxySensors
+ * Signature: ()I
  */
-JNIEXPORT void JNICALL Java_android_hardware_SensorManager_register_1accelerometer_1listener_1native
-  (JNIEnv *, jobject, jobject, jobject, jint);
+JNIEXPORT jint JNICALL Java_android_hardware_SensorManager_nativeProxySensors
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_hardware_SensorManager
+ * Method:    nativeProxyClaim
+ * Signature: (IZ)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_hardware_SensorManager_nativeProxyClaim
+  (JNIEnv *, jclass, jint, jboolean);
+
+/*
+ * Class:     android_hardware_SensorManager
+ * Method:    nativeProxyValue
+ * Signature: (I)F
+ */
+JNIEXPORT jfloat JNICALL Java_android_hardware_SensorManager_nativeProxyValue
+  (JNIEnv *, jclass, jint);
 
 #ifdef __cplusplus
 }

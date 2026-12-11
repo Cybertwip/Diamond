@@ -14,7 +14,9 @@ extern "C" {
 #undef android_widget_TextView_FOCUSABLE
 #define android_widget_TextView_FOCUSABLE 1L
 #undef android_widget_TextView_FOCUSABLE_MASK
-#define android_widget_TextView_FOCUSABLE_MASK 1L
+#define android_widget_TextView_FOCUSABLE_MASK 17L
+#undef android_widget_TextView_FOCUSABLE_AUTO
+#define android_widget_TextView_FOCUSABLE_AUTO 16L
 #undef android_widget_TextView_FITS_SYSTEM_WINDOWS
 #define android_widget_TextView_FITS_SYSTEM_WINDOWS 2L
 #undef android_widget_TextView_VISIBLE
@@ -127,10 +129,30 @@ extern "C" {
 #define android_widget_TextView_MEASURED_HEIGHT_STATE_SHIFT 16L
 #undef android_widget_TextView_MEASURED_STATE_TOO_SMALL
 #define android_widget_TextView_MEASURED_STATE_TOO_SMALL 16777216L
+#undef android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_MASK_SHIFT
+#define android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_MASK_SHIFT 13L
+#undef android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_MASK
+#define android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_MASK 57344L
+#undef android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED
+#define android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED 65536L
+#undef android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK_SHIFT
+#define android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK_SHIFT 17L
+#undef android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK
+#define android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK 917504L
+#undef android_widget_TextView_TEXT_ALIGNMENT_DEFAULT
+#define android_widget_TextView_TEXT_ALIGNMENT_DEFAULT 1L
+#undef android_widget_TextView_TEXT_ALIGNMENT_RESOLVED_DEFAULT
+#define android_widget_TextView_TEXT_ALIGNMENT_RESOLVED_DEFAULT 1L
+#undef android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED_DEFAULT
+#define android_widget_TextView_PFLAG2_TEXT_ALIGNMENT_RESOLVED_DEFAULT 131072L
 #undef android_widget_TextView_PFLAG2_DRAG_CAN_ACCEPT
 #define android_widget_TextView_PFLAG2_DRAG_CAN_ACCEPT 1L
 #undef android_widget_TextView_PFLAG2_DRAG_HOVERED
 #define android_widget_TextView_PFLAG2_DRAG_HOVERED 2L
+#undef android_widget_TextView_DRAG_MASK
+#define android_widget_TextView_DRAG_MASK 3L
+#undef android_widget_TextView_LAYOUT_DIRECTION_UNDEFINED
+#define android_widget_TextView_LAYOUT_DIRECTION_UNDEFINED -1L
 #undef android_widget_TextView_LAYOUT_DIRECTION_LTR
 #define android_widget_TextView_LAYOUT_DIRECTION_LTR 0L
 #undef android_widget_TextView_LAYOUT_DIRECTION_RTL
@@ -211,16 +233,184 @@ extern "C" {
 #define android_widget_TextView_TEXT_DIRECTION_LTR 3L
 #undef android_widget_TextView_TEXT_DIRECTION_RTL
 #define android_widget_TextView_TEXT_DIRECTION_RTL 4L
+#undef android_widget_TextView_PFLAG_FORCE_LAYOUT
+#define android_widget_TextView_PFLAG_FORCE_LAYOUT 4096L
+#undef android_widget_TextView_PFLAG_LAYOUT_REQUIRED
+#define android_widget_TextView_PFLAG_LAYOUT_REQUIRED 8192L
 #undef android_widget_TextView_PFLAG_SELECTED
 #define android_widget_TextView_PFLAG_SELECTED 4L
 #undef android_widget_TextView_PFLAG_DRAWABLE_STATE_DIRTY
 #define android_widget_TextView_PFLAG_DRAWABLE_STATE_DIRTY 1024L
 #undef android_widget_TextView_PFLAG_PRESSED
 #define android_widget_TextView_PFLAG_PRESSED 16384L
-#undef android_widget_TextView_PFLAG_HOVERED
-#define android_widget_TextView_PFLAG_HOVERED 268435456L
 #undef android_widget_TextView_PFLAG_ACTIVATED
 #define android_widget_TextView_PFLAG_ACTIVATED 1073741824L
+#undef android_widget_TextView_PFLAG_HOVERED
+#define android_widget_TextView_PFLAG_HOVERED 268435456L
+#undef android_widget_TextView_PFLAG3_IS_LAID_OUT
+#define android_widget_TextView_PFLAG3_IS_LAID_OUT 4L
+#undef android_widget_TextView_PFLAG3_APPLYING_INSETS
+#define android_widget_TextView_PFLAG3_APPLYING_INSETS 32L
+#undef android_widget_TextView_PFLAG3_FITTING_SYSTEM_WINDOWS
+#define android_widget_TextView_PFLAG3_FITTING_SYSTEM_WINDOWS 64L
+#undef android_widget_TextView_PFLAG3_CLUSTER
+#define android_widget_TextView_PFLAG3_CLUSTER 32768L
+#undef android_widget_TextView_UNDEFINED_PADDING
+#define android_widget_TextView_UNDEFINED_PADDING -2147483648L
+#undef android_widget_TextView_PFLAG_PREPRESSED
+#define android_widget_TextView_PFLAG_PREPRESSED 33554432L
+#undef android_widget_TextView_PUBLIC_STATUS_BAR_VISIBILITY_MASK
+#define android_widget_TextView_PUBLIC_STATUS_BAR_VISIBILITY_MASK 16375L
+#undef android_widget_TextView_SYSTEM_UI_CLEARABLE_FLAGS
+#define android_widget_TextView_SYSTEM_UI_CLEARABLE_FLAGS 7L
+#undef android_widget_TextView_PFLAG_SAVE_STATE_CALLED
+#define android_widget_TextView_PFLAG_SAVE_STATE_CALLED 131072L
+#undef android_widget_TextView_SCROLL_CAPTURE_HINT_AUTO
+#define android_widget_TextView_SCROLL_CAPTURE_HINT_AUTO 0L
+#undef android_widget_TextView_SCROLL_CAPTURE_HINT_EXCLUDE
+#define android_widget_TextView_SCROLL_CAPTURE_HINT_EXCLUDE 1L
+#undef android_widget_TextView_SCROLL_CAPTURE_HINT_INCLUDE
+#define android_widget_TextView_SCROLL_CAPTURE_HINT_INCLUDE 2L
+#undef android_widget_TextView_SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS
+#define android_widget_TextView_SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS 4L
+#undef android_widget_TextView_LAYER_TYPE_NONE
+#define android_widget_TextView_LAYER_TYPE_NONE 0L
+#undef android_widget_TextView_LAYER_TYPE_SOFTWARE
+#define android_widget_TextView_LAYER_TYPE_SOFTWARE 1L
+#undef android_widget_TextView_LAYER_TYPE_HARDWARE
+#define android_widget_TextView_LAYER_TYPE_HARDWARE 2L
+#undef android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_UNDEFINED
+#define android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_UNDEFINED 0L
+#undef android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_SCROLL_ONLY
+#define android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_SCROLL_ONLY 1L
+#undef android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_TEXT_CURSOR
+#define android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_TEXT_CURSOR 2L
+#undef android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_INPUT_FOCUS
+#define android_widget_TextView_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_INPUT_FOCUS 3L
+#undef android_widget_TextView_POINTER_CAPTURE_MODE_UNCAPTURED
+#define android_widget_TextView_POINTER_CAPTURE_MODE_UNCAPTURED 0L
+#undef android_widget_TextView_POINTER_CAPTURE_MODE_ABSOLUTE
+#define android_widget_TextView_POINTER_CAPTURE_MODE_ABSOLUTE 1L
+#undef android_widget_TextView_POINTER_CAPTURE_MODE_RELATIVE
+#define android_widget_TextView_POINTER_CAPTURE_MODE_RELATIVE 2L
+#undef android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_AUTO
+#define android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_AUTO 0L
+#undef android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_YES
+#define android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_YES 1L
+#undef android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_NO
+#define android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_NO 2L
+#undef android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_YES_EXCLUDE_DESCENDANTS
+#define android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_YES_EXCLUDE_DESCENDANTS 4L
+#undef android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+#define android_widget_TextView_IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS 8L
+#undef android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_AUTO
+#define android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_AUTO 0L
+#undef android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_YES
+#define android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_YES 1L
+#undef android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_NO
+#define android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_NO 2L
+#undef android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+#define android_widget_TextView_IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS 4L
+#undef android_widget_TextView_ACCESSIBILITY_LIVE_REGION_NONE
+#define android_widget_TextView_ACCESSIBILITY_LIVE_REGION_NONE 0L
+#undef android_widget_TextView_ACCESSIBILITY_LIVE_REGION_POLITE
+#define android_widget_TextView_ACCESSIBILITY_LIVE_REGION_POLITE 1L
+#undef android_widget_TextView_ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+#define android_widget_TextView_ACCESSIBILITY_LIVE_REGION_ASSERTIVE 2L
+#undef android_widget_TextView_ACCESSIBILITY_DATA_SENSITIVE_AUTO
+#define android_widget_TextView_ACCESSIBILITY_DATA_SENSITIVE_AUTO 0L
+#undef android_widget_TextView_ACCESSIBILITY_DATA_SENSITIVE_YES
+#define android_widget_TextView_ACCESSIBILITY_DATA_SENSITIVE_YES 1L
+#undef android_widget_TextView_ACCESSIBILITY_DATA_SENSITIVE_NO
+#define android_widget_TextView_ACCESSIBILITY_DATA_SENSITIVE_NO 2L
+#undef android_widget_TextView_POPULATING_ACCESSIBILITY_EVENT_TYPES
+#define android_widget_TextView_POPULATING_ACCESSIBILITY_EVENT_TYPES 8511935L
+#undef android_widget_TextView_FIND_VIEWS_WITH_TEXT
+#define android_widget_TextView_FIND_VIEWS_WITH_TEXT 1L
+#undef android_widget_TextView_FIND_VIEWS_WITH_CONTENT_DESCRIPTION
+#define android_widget_TextView_FIND_VIEWS_WITH_CONTENT_DESCRIPTION 2L
+#undef android_widget_TextView_SCROLL_INDICATOR_TOP
+#define android_widget_TextView_SCROLL_INDICATOR_TOP 1L
+#undef android_widget_TextView_SCROLL_INDICATOR_BOTTOM
+#define android_widget_TextView_SCROLL_INDICATOR_BOTTOM 2L
+#undef android_widget_TextView_SCROLL_INDICATOR_LEFT
+#define android_widget_TextView_SCROLL_INDICATOR_LEFT 4L
+#undef android_widget_TextView_SCROLL_INDICATOR_RIGHT
+#define android_widget_TextView_SCROLL_INDICATOR_RIGHT 8L
+#undef android_widget_TextView_SCROLL_INDICATOR_START
+#define android_widget_TextView_SCROLL_INDICATOR_START 16L
+#undef android_widget_TextView_SCROLL_INDICATOR_END
+#define android_widget_TextView_SCROLL_INDICATOR_END 32L
+#undef android_widget_TextView_CONTENT_SENSITIVITY_AUTO
+#define android_widget_TextView_CONTENT_SENSITIVITY_AUTO 0L
+#undef android_widget_TextView_CONTENT_SENSITIVITY_SENSITIVE
+#define android_widget_TextView_CONTENT_SENSITIVITY_SENSITIVE 1L
+#undef android_widget_TextView_CONTENT_SENSITIVITY_NOT_SENSITIVE
+#define android_widget_TextView_CONTENT_SENSITIVITY_NOT_SENSITIVE 2L
+#undef android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+#define android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_DEFAULT NaNf
+#undef android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
+#define android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE -1.0f
+#undef android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_LOW
+#define android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_LOW -2.0f
+#undef android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_NORMAL
+#define android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_NORMAL -3.0f
+#undef android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_HIGH
+#define android_widget_TextView_REQUESTED_FRAME_RATE_CATEGORY_HIGH -4.0f
+#undef android_widget_TextView_AUTOFILL_TYPE_NONE
+#define android_widget_TextView_AUTOFILL_TYPE_NONE 0L
+#undef android_widget_TextView_AUTOFILL_TYPE_TEXT
+#define android_widget_TextView_AUTOFILL_TYPE_TEXT 1L
+#undef android_widget_TextView_AUTOFILL_TYPE_TOGGLE
+#define android_widget_TextView_AUTOFILL_TYPE_TOGGLE 2L
+#undef android_widget_TextView_AUTOFILL_TYPE_LIST
+#define android_widget_TextView_AUTOFILL_TYPE_LIST 3L
+#undef android_widget_TextView_AUTOFILL_TYPE_DATE
+#define android_widget_TextView_AUTOFILL_TYPE_DATE 4L
+#undef android_widget_TextView_IMPORTANT_FOR_AUTOFILL_AUTO
+#define android_widget_TextView_IMPORTANT_FOR_AUTOFILL_AUTO 0L
+#undef android_widget_TextView_IMPORTANT_FOR_AUTOFILL_YES
+#define android_widget_TextView_IMPORTANT_FOR_AUTOFILL_YES 1L
+#undef android_widget_TextView_IMPORTANT_FOR_AUTOFILL_NO
+#define android_widget_TextView_IMPORTANT_FOR_AUTOFILL_NO 2L
+#undef android_widget_TextView_IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS
+#define android_widget_TextView_IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS 4L
+#undef android_widget_TextView_IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+#define android_widget_TextView_IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS 8L
+#undef android_widget_TextView_AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+#define android_widget_TextView_AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS 1L
+#undef android_widget_TextView_LINES
+#define android_widget_TextView_LINES 1L
+#undef android_widget_TextView_EMS
+#define android_widget_TextView_EMS 1L
+#undef android_widget_TextView_PIXELS
+#define android_widget_TextView_PIXELS 2L
+#undef android_widget_TextView_MAX_LENGTH_FOR_SINGLE_LINE_EDIT_TEXT
+#define android_widget_TextView_MAX_LENGTH_FOR_SINGLE_LINE_EDIT_TEXT 5000L
+#undef android_widget_TextView_ELLIPSIZE_NOT_SET
+#define android_widget_TextView_ELLIPSIZE_NOT_SET -1L
+#undef android_widget_TextView_ELLIPSIZE_NONE
+#define android_widget_TextView_ELLIPSIZE_NONE 0L
+#undef android_widget_TextView_ELLIPSIZE_START
+#define android_widget_TextView_ELLIPSIZE_START 1L
+#undef android_widget_TextView_ELLIPSIZE_MIDDLE
+#define android_widget_TextView_ELLIPSIZE_MIDDLE 2L
+#undef android_widget_TextView_ELLIPSIZE_END
+#define android_widget_TextView_ELLIPSIZE_END 3L
+#undef android_widget_TextView_ELLIPSIZE_MARQUEE
+#define android_widget_TextView_ELLIPSIZE_MARQUEE 4L
+#undef android_widget_TextView_SANS
+#define android_widget_TextView_SANS 1L
+#undef android_widget_TextView_SERIF
+#define android_widget_TextView_SERIF 2L
+#undef android_widget_TextView_MONOSPACE
+#define android_widget_TextView_MONOSPACE 3L
+#undef android_widget_TextView_DEFAULT_TYPEFACE
+#define android_widget_TextView_DEFAULT_TYPEFACE -1L
+#undef android_widget_TextView_AUTO_SIZE_TEXT_TYPE_NONE
+#define android_widget_TextView_AUTO_SIZE_TEXT_TYPE_NONE 0L
+#undef android_widget_TextView_AUTO_SIZE_TEXT_TYPE_UNIFORM
+#define android_widget_TextView_AUTO_SIZE_TEXT_TYPE_UNIFORM 1L
 /*
  * Class:     android_widget_TextView
  * Method:    native_constructor
@@ -231,11 +421,19 @@ JNIEXPORT jlong JNICALL Java_android_widget_TextView_native_1constructor
 
 /*
  * Class:     android_widget_TextView
- * Method:    native_set_markup
- * Signature: (I)V
+ * Method:    native_getPlaceholderPosition
+ * Signature: (JI[F)Z
  */
-JNIEXPORT void JNICALL Java_android_widget_TextView_native_1set_1markup
-  (JNIEnv *, jobject, jint);
+JNIEXPORT jboolean JNICALL Java_android_widget_TextView_native_1getPlaceholderPosition
+  (JNIEnv *, jobject, jlong, jint, jfloatArray);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setMarkup
+ * Signature: (Ljava/lang/String;[I)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setMarkup
+  (JNIEnv *, jobject, jstring, jintArray);
 
 /*
  * Class:     android_widget_TextView
@@ -247,11 +445,19 @@ JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setText
 
 /*
  * Class:     android_widget_TextView
- * Method:    setTextSize
+ * Method:    native_setTextSize
  * Signature: (F)V
  */
-JNIEXPORT void JNICALL Java_android_widget_TextView_setTextSize
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setTextSize
   (JNIEnv *, jobject, jfloat);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setPaintFlags
+ * Signature: (I)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setPaintFlags
+  (JNIEnv *, jobject, jint);
 
 /*
  * Class:     android_widget_TextView
@@ -263,11 +469,83 @@ JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setTextColor
 
 /*
  * Class:     android_widget_TextView
+ * Method:    native_setLines
+ * Signature: (II)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setLines
+  (JNIEnv *, jobject, jint, jint);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setWrap
+ * Signature: (Z)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setWrap
+  (JNIEnv *, jobject, jboolean);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setAlignment
+ * Signature: (FF)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setAlignment
+  (JNIEnv *, jobject, jfloat, jfloat);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_getBaseline
+ * Signature: (JII)I
+ */
+JNIEXPORT jint JNICALL Java_android_widget_TextView_native_1getBaseline
+  (JNIEnv *, jobject, jlong, jint, jint);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setCompoundDrawablePadding
+ * Signature: (JI)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setCompoundDrawablePadding
+  (JNIEnv *, jobject, jlong, jint);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setTypeface
+ * Signature: (JLandroid/graphics/Typeface;)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setTypeface
+  (JNIEnv *, jobject, jlong, jobject);
+
+/*
+ * Class:     android_widget_TextView
  * Method:    native_setCompoundDrawables
- * Signature: (JJJJJ)V
+ * Signature: (JLandroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V
  */
 JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setCompoundDrawables
-  (JNIEnv *, jobject, jlong, jlong, jlong, jlong, jlong);
+  (JNIEnv *, jobject, jlong, jobject, jobject, jobject, jobject);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setSelectable
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setSelectable
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setFontPadding
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setFontPadding
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_widget_TextView
+ * Method:    native_setLetterSpacing
+ * Signature: (JF)V
+ */
+JNIEXPORT void JNICALL Java_android_widget_TextView_native_1setLetterSpacing
+  (JNIEnv *, jobject, jlong, jfloat);
 
 #ifdef __cplusplus
 }

@@ -397,7 +397,8 @@ public class JNIUpcallWrapperGenerator {
 			for (int i = 0; i < argTypes.length; i++) {
 				String argName = (args != null) ? args.get(i).name : "_arg" + i;
 				params.append(String.format(", %s %s", toJniType(argTypes[i]), argName));
-				passedParams.append(String.format(", %s", argName));
+				String passed = argTypes[i].getSort() == Type.BOOLEAN ? String.format("(%s ? JNI_TRUE : JNI_FALSE)", argName) : argName;
+				passedParams.append(String.format(", %s", passed));
 			}
 		}
 		String g = ("__attribute__((always_inline)) inline jmethodID J_get_method__" + mangledClassName + "__" + mangledMethodName + "(JNIEnv *env)\n"

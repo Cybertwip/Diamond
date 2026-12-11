@@ -1,0 +1,6 @@
+docs/superpowers/
+.venv/
+build/
+__pycache__/
+*.egg-info/
+!tests/data/aosp-*/build/

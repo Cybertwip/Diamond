@@ -6,11 +6,19 @@ import android.util.AttributeSet;
 public class CheckBox extends CompoundButton {
 
 	public CheckBox(Context context) {
-		super(context);
+		this(context, null);
 	}
 
-	public CheckBox(Context context, AttributeSet attributeSet) {
-		super(context, attributeSet);
+	public CheckBox(Context context, AttributeSet attrs) {
+		this(context, attrs, com.android.internal.R.attr.checkboxStyle);
+	}
+
+	public CheckBox(Context context, AttributeSet attrs, int defStyleAttr) {
+		this(context, attrs, defStyleAttr, 0);
+	}
+
+	public CheckBox(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+		super(context, attrs, defStyleAttr, defStyleRes);
 	}
 
 	public void setLines(int lines) {}
@@ -19,18 +27,10 @@ public class CheckBox extends CompoundButton {
 	protected native long native_constructor(Context context, AttributeSet attrs);
 
 	@Override
-	public native void setOnCheckedChangeListener(OnCheckedChangeListener listener);
+	protected native void native_setChecked(boolean checked);
 
 	@Override
-	public native void setChecked(boolean checked);
-
-	@Override
-	public native boolean isChecked();
-
-	@Override
-	public void setText(CharSequence text) {
-		native_setText(widget, text == null ? "" : text.toString());
-	}
+	protected native boolean native_isChecked();
 
 	// following methods are overridden to prevent calling incompatible methods from superclasses
 	@Override
@@ -38,7 +38,7 @@ public class CheckBox extends CompoundButton {
 	@Override
 	public void setTextColor(int color) {}
 	@Override
-	public void setTextSize(float size) {}
+	protected void applyNativeTextSize(float size) {}
 
 	@Override
 	public native void native_setText(long widget, String text);

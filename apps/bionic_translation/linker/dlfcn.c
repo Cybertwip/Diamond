@@ -1,3 +1,5 @@
+#include <inttypes.h>
+#include <stdbool.h>
 /*
  * Copyright (C) 2007 The Android Open Source Project
  *
@@ -96,12 +98,98 @@ struct android_dlextinfo {
 	struct android_namespace_t* library_namespace;
 };
 
+/* android/dlext.h */
+#define ANDROID_DLEXT_RESERVED_ADDRESS 0x1
+#define ANDROID_DLEXT_RESERVED_ADDRESS_HINT 0x2
+#define ANDROID_DLEXT_FORCE_LOAD 0x40
+#define ANDROID_DLEXT_USE_NAMESPACE 0x200
+
+extern void *apkenv_dlext_reserved_addr;
+extern size_t apkenv_dlext_reserved_size;
+extern bool apkenv_dlext_reserved_hint;
+
 void *bionic_android_dlopen_ext(const char *filename, int flags, const struct android_dlextinfo *info)
 {
-	if (info) {
-		fprintf(stderr, "ERROR: android_dlopen_ext with android_dlextinfo not implemented\n");
-	}
-	return bionic_dlopen(filename, flags);
+	/* the shim linker has a single namespace and never loads a library twice, so USE_NAMESPACE
+	 * and FORCE_LOAD need no action */
+	const uint64_t handled = ANDROID_DLEXT_RESERVED_ADDRESS | ANDROID_DLEXT_RESERVED_ADDRESS_HINT |
+	                         ANDROID_DLEXT_FORCE_LOAD | ANDROID_DLEXT_USE_NAMESPACE;
+	if (info && (info->flags & ~handled))
+		fprintf(stderr, "ERROR: android_dlopen_ext: android_dlextinfo flags 0x%" PRIx64 " not implemented\n",
+		        info->flags & ~handled);
+	if (!info || !(info->flags & (ANDROID_DLEXT_RESERVED_ADDRESS | ANDROID_DLEXT_RESERVED_ADDRESS_HINT)))
+		return bionic_dlopen(filename, flags);
+
+	pthread_mutex_lock(&apkenv_dl_lock); /* recursive: bionic_dlopen takes it again */
+	apkenv_dlext_reserved_addr = info->reserved_addr;
+	apkenv_dlext_reserved_size = info->reserved_size;
+	apkenv_dlext_reserved_hint = !(info->flags & ANDROID_DLEXT_RESERVED_ADDRESS);
+	void *ret = bionic_dlopen(filename, flags);
+	apkenv_dlext_reserved_addr = NULL;
+	pthread_mutex_unlock(&apkenv_dl_lock);
+	return ret;
+}
+
+/* libdl_android (bionic/libdl/libdl_android.cpp): the linker namespace API. This linker has one
+ * namespace, the one ATL configures with the app's library directory; every namespace a caller
+ * creates or asks for stands for it, so linking namespaces has nothing to do. */
+struct android_namespace_t {
+	const char *name;
+};
+
+static struct android_namespace_t default_namespace = { .name = "default" };
+
+struct android_namespace_t *bionic_android_create_namespace(const char *name, const char *ld_library_path,
+                                                            const char *default_library_path, uint64_t type,
+                                                            const char *permitted_when_isolated_path,
+                                                            struct android_namespace_t *parent)
+{
+	(void)ld_library_path;
+	(void)default_library_path;
+	(void)type;
+	(void)permitted_when_isolated_path;
+	(void)parent;
+	struct android_namespace_t *ns = malloc(sizeof(*ns));
+	if (!ns)
+		return NULL;
+	ns->name = strdup(name ? name : "(anonymous)");
+	return ns;
+}
+
+bool bionic_android_link_namespaces(struct android_namespace_t *namespace_from, struct android_namespace_t *namespace_to,
+                                    const char *shared_libs_sonames)
+{
+	(void)namespace_from;
+	(void)namespace_to;
+	(void)shared_libs_sonames;
+	return true;
+}
+
+bool bionic_android_init_anonymous_namespace(const char *shared_libs_sonames, const char *library_search_path)
+{
+	(void)shared_libs_sonames;
+	(void)library_search_path;
+	return true;
+}
+
+struct android_namespace_t *bionic_android_get_exported_namespace(const char *name)
+{
+	(void)name;
+	return &default_namespace;
+}
+
+/* set by the runtime (VMRuntime.setTargetSdkVersion), read by libc and the linker for compatibility
+ * behaviour; __ANDROID_API_FUTURE__ until set, as bionic's linker */
+static _Atomic int target_sdk_version = 10000;
+
+void bionic_android_set_application_target_sdk_version(int target)
+{
+	target_sdk_version = target == 0 ? 10000 : target;
+}
+
+int bionic_android_get_application_target_sdk_version(void)
+{
+	return target_sdk_version;
 }
 
 const char *bionic_dlerror(void)
@@ -117,7 +205,8 @@ enum {
 
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 
-void *bionic_dlsym(void *handle, const char *symbol)
+/* caller: the code that asked, for RTLD_NEXT (bionic: the libraries loaded after the caller's) */
+static void *dlsym_for_caller(void *handle, const char *symbol, const void *caller)
 {
 	verbose("bionic_dlsym(%p, %s) called\n", handle, symbol);
 
@@ -141,7 +230,7 @@ void *bionic_dlsym(void *handle, const char *symbol)
 		is_this_our_handle = do_we_have_this_handle(handle);
 
 	if (!is_this_our_handle) { // if the handle is not our handle, we can probably just try calling glibc dlsym
-		if ((sym = dlsym(RTLD_DEFAULT, wrap_sym_name))) { // TODO: this is not ideal, we should probably translate all android system libary names to ..._android.so.0 and have those either be symlinks or small libs which depend on the actual lib and in addition implement bionic_ overrides
+		if ((sym = apkenv_global_dlsym(wrap_sym_name))) { // TODO: this is not ideal, we should probably translate all android system libary names to ..._android.so.0 and have those either be symlinks or small libs which depend on the actual lib and in addition implement bionic_ overrides
 			pthread_mutex_unlock(&apkenv_dl_lock);
 			verbose("system dlopen handle: found bionic_ version");
 			return wrapper_create(symbol, sym);
@@ -156,7 +245,7 @@ void *bionic_dlsym(void *handle, const char *symbol)
 	}
 
 	/* allow overriding stuff even when the app specifies a particular .so; TODO: we should probably not do this */
-	if ((sym = dlsym(RTLD_DEFAULT, wrap_sym_name))) {
+	if ((sym = apkenv_global_dlsym(wrap_sym_name))) {
 		pthread_mutex_unlock(&apkenv_dl_lock);
 		verbose("RTLD_DEFAULT: found bionic_ version");
 		return wrapper_create(symbol, sym);
@@ -167,8 +256,7 @@ void *bionic_dlsym(void *handle, const char *symbol)
 	if (handle == RTLD_DEFAULT) {
 		sym = apkenv_lookup(symbol, &found, NULL);
 	} else if (handle == RTLD_NEXT) {
-		void *ret_addr = __builtin_return_address(0);
-		soinfo *si = apkenv_find_containing_library(ret_addr);
+		soinfo *si = apkenv_find_containing_library(caller);
 
 		sym = NULL;
 		if (si && si->next) {
@@ -179,6 +267,19 @@ void *bionic_dlsym(void *handle, const char *symbol)
 		sym = apkenv_lookup_in_library(&found, symbol);
 	} else {
 		sym = 0;
+	}
+
+	/* On Android, the global group (RTLD_DEFAULT) and the libraries after the caller (RTLD_NEXT)
+	 * include libc and the other system libraries. Here those are the host libraries: look there
+	 * last. Firefox's mozglue finds the real putenv() with dlsym(RTLD_NEXT), Dart's FFI finds
+	 * calloc() with dlsym(RTLD_DEFAULT). */
+	if (!sym && (handle == RTLD_DEFAULT || handle == RTLD_NEXT)) {
+		void *host_sym = apkenv_global_dlsym(symbol);
+		if (host_sym) {
+			pthread_mutex_unlock(&apkenv_dl_lock);
+			verbose("RTLD_DEFAULT / RTLD_NEXT: found system version");
+			return wrapper_create((char *)symbol, host_sym);
+		}
 	}
 
 	if (likely(sym != 0)) {
@@ -200,6 +301,11 @@ err:
 	return 0;
 }
 
+void *bionic_dlsym(void *handle, const char *symbol)
+{
+	return dlsym_for_caller(handle, symbol, __builtin_return_address(0));
+}
+
 int bionic_dladdr(const void *addr, Dl_info *info)
 {
 	int ret = 0;
@@ -212,7 +318,9 @@ int bionic_dladdr(const void *addr, Dl_info *info)
 	if (si) {
 		memset(info, 0, sizeof(*info));
 
-		info->dli_fname = si->name;
+		/* the path the library was loaded from, as bionic (soinfo::get_realpath()), not only its name: Gecko looks
+		 * for libmozavcodec.so next to the library of a symbol it found this way */
+		info->dli_fname = si->fullpath[0] ? si->fullpath : si->name;
 		info->dli_fbase = (void *)(uintptr_t)si->base;
 
 		/* Determine if any symbol in the library contains the specified address */
@@ -249,6 +357,47 @@ int bionic_dlclose(void *handle)
 	(void)apkenv_unload_library((soinfo *)handle);
 	pthread_mutex_unlock(&apkenv_dl_lock);
 	return 0;
+}
+
+/* bionic's linker exports these (linker/dlfcn.cpp, __LINKER_PUBLIC__); libdl's dlopen() and the others call them with the
+ * caller's address, which picks the linker namespace. Apps look them up with dlsym() to load libraries as another caller
+ * (Facebook's libraries: dlsym(libdl.so, "__loader_dlopen")). There are no linker namespaces here. */
+void *bionic___loader_dlopen(const char *filename, int flags, const void *caller_addr)
+{
+	return bionic_dlopen(filename, flags);
+}
+
+void *bionic___loader_android_dlopen_ext(const char *filename, int flags, const struct android_dlextinfo *extinfo,
+                                         const void *caller_addr)
+{
+	return bionic_android_dlopen_ext(filename, flags, extinfo);
+}
+
+void *bionic___loader_dlsym(void *handle, const char *symbol, const void *caller_addr)
+{
+	return dlsym_for_caller(handle, symbol, caller_addr);
+}
+
+char *bionic___loader_dlerror(void)
+{
+	return (char *)bionic_dlerror();
+}
+
+int bionic___loader_dladdr(const void *addr, Dl_info *info)
+{
+	return bionic_dladdr(addr, info);
+}
+
+int bionic___loader_dlclose(void *handle)
+{
+	return bionic_dlclose(handle);
+}
+
+int bionic_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *info, size_t size, void *data), void *data);
+
+int bionic___loader_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *info, size_t size, void *data), void *data)
+{
+	return bionic_dl_iterate_phdr(cb, data);
 }
 
 #if defined(__arm__)

@@ -16,10 +16,6 @@
 
 #include "asm_support_arm.S"
 
-// ARMhf guarantees this baseline. The host assembler may have no FPU
-// selected; enable the VMOV save/restore without enabling ARMv8 instructions.
-.fpu vfpv3-d16
-
 .section .text
 // These functions are used to check for the CPU's support for the sdiv and
 // ARMv8-A instructions at runtime. They will either return the value 1 or will

@@ -129,6 +129,8 @@ public class LinearLayout extends ViewGroup {
 	private int mBaselineChildTop = 0;
 	private int mOrientation;
 
+	private int mLayoutDirection = View.LAYOUT_DIRECTION_UNDEFINED;
+
 	private int mGravity = Gravity.START | Gravity.TOP;
 	private int mTotalLength;
 	private float mWeightSum;
@@ -227,6 +229,7 @@ public class LinearLayout extends ViewGroup {
 		requestLayout();
 	}
 
+	@Override
 	public boolean shouldDelayChildPressedState() {
 		return false;
 	}
@@ -371,7 +374,7 @@ public class LinearLayout extends ViewGroup {
 
 	void drawDividersHorizontal(Canvas canvas) {
 		final int count = getVirtualChildCount();
-		final boolean isLayoutRtl = /*isLayoutRtl()*/ false;
+		final boolean isLayoutRtl = isLayoutRtl();
 		for (int i = 0; i < count; i++) {
 			final View child = getVirtualChildAt(i);
 			if (child != null && child.getVisibility() != GONE) {
@@ -1480,7 +1483,7 @@ public class LinearLayout extends ViewGroup {
 	 * @param bottom
 	 */
 	void layoutHorizontal(int left, int top, int right, int bottom) {
-		final boolean isLayoutRtl = /*isLayoutRtl()*/ false;
+		final boolean isLayoutRtl = isLayoutRtl();
 		int childTop;
 		int childLeft;
 		// Where bottom of child should go
@@ -1787,6 +1790,18 @@ public class LinearLayout extends ViewGroup {
 			super(source);
 			this.weight = source.weight;
 			this.gravity = source.gravity;
+		}
+	}
+
+	/** AOSP LinearLayout.onRtlPropertiesChanged(): a horizontal layout is laid out again when the direction changes */
+	@Override
+	public void onRtlPropertiesChanged(int layoutDirection) {
+		super.onRtlPropertiesChanged(layoutDirection);
+		if (layoutDirection != mLayoutDirection) {
+			mLayoutDirection = layoutDirection;
+			if (mOrientation == HORIZONTAL) {
+				requestLayout();
+			}
 		}
 	}
 }

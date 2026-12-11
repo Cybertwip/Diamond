@@ -17,6 +17,7 @@
 package android.util;
 
 import com.android.internal.util.ArrayUtils;
+import java.util.Arrays;
 
 /**
  * SparseIntArrays map integers to integers.  Unlike a normal array of integers,
@@ -201,6 +202,15 @@ public class SparseIntArray implements Cloneable {
 		return mValues[index];
 	}
 
+	/* AOSP SparseIntArray.setValueAt(): replaces the value of the mapping at the index */
+	public void setValueAt(int index, int value) {
+		if (index >= mSize) {
+			// The array might be slightly bigger than mSize, in which case, indexing won't fail.
+			throw new ArrayIndexOutOfBoundsException(index);
+		}
+		mValues[index] = value;
+	}
+
 	/**
 	 * Returns the index for which {@link #keyAt} would return the
 	 * specified key, or a negative number if the specified
@@ -261,6 +271,18 @@ public class SparseIntArray implements Cloneable {
 		mKeys[pos] = key;
 		mValues[pos] = value;
 		mSize = pos + 1;
+	}
+
+	/**
+	 * Provides a copy of keys.
+	 *
+	 * @hide
+	 * */
+	public int[] copyKeys() {
+		if (size() == 0) {
+			return null;
+		}
+		return Arrays.copyOf(mKeys, size());
 	}
 
 	/**

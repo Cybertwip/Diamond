@@ -1,6 +1,7 @@
 non_openjdk_javadoc_files := \
   luni/src/main/java/android/system/ErrnoException.java \
   luni/src/main/java/android/system/GaiException.java \
+  luni/src/main/java/android/system/Int64Ref.java \
   luni/src/main/java/android/system/NetlinkSocketAddress.java \
   luni/src/main/java/android/system/Os.java \
   luni/src/main/java/android/system/OsConstants.java \
@@ -69,6 +70,7 @@ non_openjdk_javadoc_files := \
   dalvik/src/main/java/dalvik/system/VMDebug.java \
   libart/src/main/java/dalvik/system/VMRuntime.java \
   libart/src/main/java/dalvik/system/VMStack.java \
+  dalvik/src/main/java/dalvik/system/ZipPathValidator.java \
   dalvik/src/main/java/dalvik/system/ZygoteHooks.java \
   libart/src/main/java/java/lang/AndroidHardcodedSystemProperties.java \
   libart/src/main/java/java/lang/Daemons.java \
@@ -233,8 +235,11 @@ non_openjdk_javadoc_files := \
   xml/src/main/java/org/xmlpull/v1/sax2/Driver.java \
 
 non_openjdk_java_files := \
+  luni/src/main/java/android/compat/annotation/UnsupportedAppUsage.java \
   luni/src/main/java/android/system/UnixSocketAddress.java \
   luni/src/main/java/java/net/AddressCache.java \
+  luni/src/main/java/libcore/api/CorePlatformApi.java \
+  luni/src/main/java/libcore/api/IntraCoreApi.java \
   luni/src/main/java/libcore/icu/CollationKeyICU.java \
   luni/src/main/java/libcore/icu/DateIntervalFormat.java \
   luni/src/main/java/libcore/icu/DateTimeFormat.java \

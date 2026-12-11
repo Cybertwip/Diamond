@@ -25,6 +25,22 @@ JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1egl
 
 /*
  * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglBindAPI
+ * Signature: (I)Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglBindAPI
+  (JNIEnv *, jclass, jint);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglGetError
+ * Signature: ()I
+ */
+JNIEXPORT jint JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglGetError
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
  * Method:    native_eglCreateWindowSurface
  * Signature: (JJLandroid/view/Surface;[I)J
  */
@@ -38,6 +54,62 @@ JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglCre
  */
 JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglGetDisplay
   (JNIEnv *, jobject, jobject);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglGetCurrentContext
+ * Signature: ()J
+ */
+JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglGetCurrentContext
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglGetCurrentDisplay
+ * Signature: ()J
+ */
+JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglGetCurrentDisplay
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglSwapInterval
+ * Signature: (JI)Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglSwapInterval
+  (JNIEnv *, jobject, jlong, jint);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglGetCurrentSurface
+ * Signature: (I)J
+ */
+JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglGetCurrentSurface
+  (JNIEnv *, jobject, jint);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglQueryContext
+ * Signature: (JJI[I)Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglQueryContext
+  (JNIEnv *, jobject, jlong, jlong, jint, jintArray);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglQuerySurface
+ * Signature: (JJI[I)Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglQuerySurface
+  (JNIEnv *, jobject, jlong, jlong, jint, jintArray);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglQueryString
+ * Signature: (JI)Ljava/lang/String;
+ */
+JNIEXPORT jstring JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglQueryString
+  (JNIEnv *, jobject, jlong, jint);
 
 /*
  * Class:     com_google_android_gles_jni_EGLImpl

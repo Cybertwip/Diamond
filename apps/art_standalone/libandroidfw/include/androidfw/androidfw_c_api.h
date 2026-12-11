@@ -162,6 +162,35 @@ struct ResTable_ref
     uint32_t ident;
 };
 
+/**
+ * Reference to a string in a string pool.
+ */
+struct ResStringPool_ref
+{
+    // Index into the string pool table (uint32_t-offset from the indices
+    // immediately after ResStringPool_header) at which to find the location
+    // of the string data in the pool.
+    uint32_t index;
+};
+
+// ResStringPool_span::END in C++, an enum inside a struct would be global in C
+#define ResStringPool_span_END 0xFFFFFFFF
+
+/**
+ * This structure defines a span of style information associated with
+ * a string in the pool.
+ */
+struct ResStringPool_span
+{
+    // This is the name of the span -- that is, the name of the XML
+    // tag that defined it.  The special value END (0xFFFFFFFF) indicates
+    // the end of an array of spans.
+    struct ResStringPool_ref name;
+
+    // The range of characters in the string that this span applies to.
+    uint32_t firstChar, lastChar;
+};
+
 // A single key-value entry in a bag.
 struct ResolvedBag_Entry {
   // The key, as described in ResTable_map::name.
@@ -487,9 +516,24 @@ const struct ApkAssets *ApkAssets_load(const char *path, bool system);
 const struct ApkAssets *ApkAssets_loadDir(const char *path);
 
 struct AssetManager *AssetManager_new(void);
+void AssetManager_delete(struct AssetManager *asset_manager);
 void AssetManager_lock(struct AssetManager *asset_manager);
 void AssetManager_unlock(struct AssetManager *asset_manager);
 void AssetManager_setConfiguration(struct AssetManager *asset_manager, const struct ResTable_config *config);
+void ResTable_config_setBcp47Locale(struct ResTable_config *config, const char *in);
+/* the configuration resources are chosen for (AssetManager2::GetConfigurations()[0]), for AConfiguration_fromAssetManager() */
+void AssetManager_getConfiguration(struct AssetManager *asset_manager, struct ResTable_config *out_config);
+/* ResTable_config::diff(), match() and isBetterThan(), for AConfiguration_diff(), _match() and _isBetterThan() */
+int ResTable_config_diff(const struct ResTable_config *config, const struct ResTable_config *other);
+bool ResTable_config_match(const struct ResTable_config *config, const struct ResTable_config *settings);
+bool ResTable_config_isBetterThan(const struct ResTable_config *config, const struct ResTable_config *other, const struct ResTable_config *requested);
+/* ObbFile, for libandroid's AObbScanner_getObbInfo() and AObbInfo_*(); readFrom() returns NULL if the file has no OBB footer */
+struct ObbFile;
+struct ObbFile *ObbFile_readFrom(const char *filename);
+void ObbFile_delete(struct ObbFile *obb);
+const char *ObbFile_getPackageName(struct ObbFile *obb);
+int32_t ObbFile_getVersion(struct ObbFile *obb);
+int32_t ObbFile_getFlags(struct ObbFile *obb);
 bool AssetManager_setApkAssets(struct AssetManager *asset_manager, const struct ApkAssets* apk_assets[], size_t num_assets, bool invalidate_caches, bool filter_incompatible_configs);
 const struct ResStringPool *AssetManager_getStringPoolForCookie(struct AssetManager *asset_manager, ApkAssetsCookie cookie);
 const struct ResolvedBag *AssetManager_getBag(struct AssetManager *asset_manager, uint32_t resid);
@@ -509,6 +553,8 @@ struct ResStringPool *ResStringPool_new(const void* data, size_t size, bool copy
 size_t ResStringPool_getSize(const struct ResStringPool *res_string_pool);
 const char* ResStringPool_string8At(const struct ResStringPool *res_string_pool, size_t idx, size_t *outLen);
 const char16_t* ResStringPool_stringAt(const struct ResStringPool *res_string_pool, size_t idx, size_t *outLen);
+/* the spans of the string at idx, terminated by a span with name.index == END; NULL if it has none */
+const struct ResStringPool_span *ResStringPool_styleAt(const struct ResStringPool *res_string_pool, size_t idx);
 int32_t ResStringPool_getErrors(const struct ResStringPool *res_string_pool);
 void ResStringPool_delete(const struct ResStringPool *res_string_pool);
 
@@ -523,6 +569,9 @@ void Theme_setTo(struct Theme *theme, const struct Theme *other);
 struct Asset *AssetManager_openNonAsset(struct AssetManager *asset_manager, const char* filename, enum AccessMode mode);
 struct AssetDir *AssetManager_openDir(struct AssetManager *asset_manager, const char* dirName);
 char **AssetManager_getLocales(struct AssetManager *asset_manager, bool exclude_system, bool merge_equivalent_languages);
+/* screenWidthDp, screenHeightDp and smallestScreenWidthDp of every configuration that has resources
+ * (like AssetManager.getSizeConfigurations()), as count triplets in a malloc()ed array; returns count */
+size_t AssetManager_getSizeConfigurations(struct AssetManager *asset_manager, uint16_t **out_sizes);
 
 int Asset_openFileDescriptor(struct Asset *asset, off64_t* outStart, off64_t* outLength);
 const void *Asset_getBuffer(struct Asset *asset, bool wordAligned);
@@ -549,6 +598,7 @@ enum event_code_t ResXMLParser_next(struct ResXMLParser *parser);
 int ResXMLParser_getElementNameID(struct ResXMLParser *parser);
 const struct ResStringPool *ResXMLParser_getStrings(struct ResXMLParser *parser);
 size_t ResXMLParser_getAttributeCount(const struct ResXMLParser *parser);
+int32_t ResXMLParser_getTextID(const struct ResXMLParser *parser);
 uint32_t ResXMLParser_getAttributeNameID(const struct ResXMLParser *parser, size_t idx);
 uint32_t ResXMLParser_getAttributeNameResID(const struct ResXMLParser *parser, size_t idx);
 ssize_t ResXMLParser_indexOfAttribute(const struct ResXMLParser *parser, const char16_t* ns, size_t nsLen, const char16_t* attr, size_t attrLen);

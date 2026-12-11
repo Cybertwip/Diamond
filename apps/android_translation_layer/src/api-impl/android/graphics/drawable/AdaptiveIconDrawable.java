@@ -43,7 +43,7 @@ import android.graphics.Shader;
 import android.graphics.Shader.TileMode;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
-//import android.util.PathParser;
+import android.util.PathParser;
 import com.android.internal.R;
 import java.io.IOException;
 import org.xmlpull.v1.XmlPullParser;
@@ -484,11 +484,11 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
 	 *
 	 * @hide
 	 */
-	/*@DrawableRes
+	/*@DrawableRes*/
 	public int getSourceDrawableResId() {
 		final LayerState state = mLayerState;
 		return state == null ? 0 : state.mSourceDrawableId;
-	}*/
+	}
 
 	/**
 	 * Inflates child layers using the specified parser.

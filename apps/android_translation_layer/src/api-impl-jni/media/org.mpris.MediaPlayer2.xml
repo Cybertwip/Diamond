@@ -1,9 +1,14 @@
 <node>
   <interface name="org.mpris.MediaPlayer2">
     <method name="Raise"/>
+    <method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/>
     <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
     <property name="Identity" type="s" access="read"/>
     <property name="DesktopEntry" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
   </interface>
   <interface name="org.mpris.MediaPlayer2.Player">
     <method name="Play"/>
@@ -11,6 +16,7 @@
     <method name="PlayPause"/>
     <method name="Next"/>
     <method name="Previous"/>
+    <method name="Stop"/>
     <method name="Seek">
       <arg name="Offset" direction="in" type="x"/>
     </method>
@@ -26,6 +32,14 @@
     <property name="CanGoPrevious" type="b" access="read"/>
     <property name="Metadata" type="a{sv}" access="read"/>
     <property name="PlaybackStatus" type="s" access="read"/>
-    <property name="Position" type="x" access="read"/>
+    <property name="Rate" type="d" access="read"/>
+    <property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/>
+    <property name="Position" type="x" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+    </property>
+    <signal name="Seeked">
+      <arg name="Position" type="x"/>
+    </signal>
   </interface>
 </node>

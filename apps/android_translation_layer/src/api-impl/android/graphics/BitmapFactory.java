@@ -429,6 +429,11 @@ public class BitmapFactory {
 		if (opts.inTargetDensity == 0 && res != null) {
 			opts.inTargetDensity = res.getDisplayMetrics().densityDpi;
 		}
+		/* like AOSP's compatibility mode, the app sees a lower density than that of the device
+		 * pixels: a bitmap for those keeps its pixels and gets drawn at its density */
+		if (opts.inScreenDensity == 0) {
+			opts.inScreenDensity = DisplayMetrics.DENSITY_DEVICE_PIXELS;
+		}
 
 		return decodeStream(is, pad, opts);
 	}
@@ -446,7 +451,8 @@ public class BitmapFactory {
 	 *         size be returned (in opts.outWidth and opts.outHeight)
 	 */
 	public static Bitmap decodeResource(Resources res, int id, Options opts) throws NotFoundException {
-		Bitmap bitmap = decodeStreamInternal(res.openRawResource(id), null, opts);
+		TypedValue value = new TypedValue();
+		Bitmap bitmap = decodeResourceStream(res, value, res.openRawResource(id, value), null, opts);
 		if (bitmap == null && opts != null && opts.inBitmap != null) {
 			throw new IllegalArgumentException("Problem decoding into existing bitmap");
 		}
@@ -508,29 +514,25 @@ public class BitmapFactory {
 	}
 
 	/**
-	 * Set the newly decoded bitmap's density based on the Options.
+	 * Give the newly decoded bitmap the density from the Options and, as AOSP does with
+	 * inScaled, scale it to inTargetDensity.
 	 */
-	private static void setDensityFromOptions(Bitmap outputBitmap, Options opts) { /*
-	     if (outputBitmap == null || opts == null) return;
-
-	     final int density = opts.inDensity;
-	     if (density != 0) {
-		 outputBitmap.setDensity(density);
-		 final int targetDensity = opts.inTargetDensity;
-		 if (targetDensity == 0 || density == targetDensity || density == opts.inScreenDensity) {
-		     return;
-		 }
-
-		 byte[] np = outputBitmap.getNinePatchChunk();
-		 final boolean isNinePatch = np != null && NinePatch.isNinePatchChunk(np);
-		 if (opts.inScaled || isNinePatch) {
-		     outputBitmap.setDensity(targetDensity);
-		 }
-	     } else if (opts.inBitmap != null) {
-		 // bitmap was reused, ensure density is reset
-		 outputBitmap.setDensity(Bitmap.getDefaultDensity());
-	     }
-	 */
+	private static Bitmap applyDensityFromOptions(Bitmap bitmap, Options opts) {
+		if (bitmap == null || opts == null || opts.inDensity == 0)
+			return bitmap;
+		final int density = opts.inDensity;
+		final int targetDensity = opts.inTargetDensity;
+		if (opts.inScaled && opts.inBitmap == null && targetDensity != 0 && density != targetDensity && density != opts.inScreenDensity) {
+			/* as AOSP's decoder, scale by a float factor: image loaders (Coil, Glide) pass densities
+			 * near Integer.MAX_VALUE to express arbitrary factors, which overflow integer arithmetic */
+			final float scale = (float)targetDensity / density;
+			Bitmap scaled = Bitmap.createScaledBitmap(bitmap, (int)(bitmap.getWidth() * scale + 0.5f),
+			                                          (int)(bitmap.getHeight() * scale + 0.5f), true);
+			scaled.setDensity(targetDensity);
+			return scaled;
+		}
+		bitmap.setDensity(density);
+		return bitmap;
 	}
 
 	/**
@@ -573,7 +575,7 @@ public class BitmapFactory {
 				throw new IllegalArgumentException("Problem decoding into existing bitmap");
 			}
 
-			setDensityFromOptions(bm, opts);
+			bm = applyDensityFromOptions(bm, opts);
 		} finally {
 			Trace.traceEnd(Trace.TRACE_TAG_GRAPHICS);
 		}
@@ -592,10 +594,27 @@ public class BitmapFactory {
 			tempStorage = opts.inTempStorage;
 		if (tempStorage == null)
 			tempStorage = new byte[DECODE_BUFFER_SIZE];
-		final long texture = nativeDecodeStream(is, tempStorage, outPadding, opts);
-		if (texture == 0)
+		/* the 9-patch chunk of a PNG goes with the Bitmap, as AOSP's decoder does (getNinePatchChunk()) */
+		final byte[][] ninePatchChunk = new byte[1][];
+		final long texture = nativeDecodeStream(is, tempStorage, outPadding, opts, ninePatchChunk);
+		if (texture == 0) {
+			/* AOSP: outWidth and outHeight are -1 after a failed decode */
+			if (opts != null) {
+				opts.outWidth = -1;
+				opts.outHeight = -1;
+			}
 			return null;
-		Bitmap decoded = new Bitmap(texture);
+		}
+		/* AOSP BitmapFactory.cpp doDecode(): RGB_565 only for an opaque image (SkAndroidCodec::computeOutputColorType())
+		 * that is not a 9-patch, ALPHA_8 only for a grayscale image (the native decoder made its gray the alpha),
+		 * otherwise ARGB_8888 */
+		Bitmap.Config config = Bitmap.Config.ARGB_8888;
+		if (opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565 && ninePatchChunk[0] == null && Bitmap.native_is_opaque(texture))
+			config = Bitmap.Config.RGB_565;
+		else if (nativeIsAlpha8(texture))
+			config = Bitmap.Config.ALPHA_8;
+		Bitmap decoded = new Bitmap(texture, config);
+		decoded.setNinePatchChunk(ninePatchChunk[0]);
 		if (opts != null) {
 			opts.outWidth = decoded.getWidth();
 			opts.outHeight = decoded.getHeight();
@@ -663,7 +682,7 @@ public class BitmapFactory {
 				throw new IllegalArgumentException("Problem decoding into existing bitmap");
 			}
 
-			setDensityFromOptions(bm, opts);
+			bm = applyDensityFromOptions(bm, opts);
 		} finally {
 			Trace.traceEnd(Trace.TRACE_TAG_GRAPHICS);
 		}
@@ -683,11 +702,12 @@ public class BitmapFactory {
 	}
 
 	private static native long nativeDecodeStream(InputStream is, byte[] storage,
-	                                              Rect padding, Options opts);
+	                                              Rect padding, Options opts, byte[][] outNinePatchChunk);
 	private static native Bitmap nativeDecodeFileDescriptor(FileDescriptor fd,
 	                                                        Rect padding, Options opts);
 	private static native Bitmap nativeDecodeAsset(int asset, Rect padding, Options opts);
 	private static native Bitmap nativeDecodeByteArray(byte[] data, int offset,
 	                                                   int length, Options opts);
 	private static native boolean nativeIsSeekable(FileDescriptor fd);
+	private static native boolean nativeIsAlpha8(long texture);
 }

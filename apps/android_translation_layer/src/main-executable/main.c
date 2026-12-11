@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 
 #include <cairo-svg.h>
+#include <fontconfig/fontconfig.h>
+#include <pango/pangofc-fontmap.h>
 #include <gdk/wayland/gdkwayland.h>
 #include <gtk/gtk.h>
 #include <libportal/portal.h>
@@ -14,14 +16,21 @@
 #include "actions.h"
 #include "back_button.h"
 #include "libc_bio_path_overrides.h"
+#include "navigation_bar.h"
+#include "system_theme.h"
+#include "zygote.h"
+#include "apk_abi.h"
 
 #include <dlfcn.h>
 #include <errno.h>
 #include <libgen.h>
 #include <locale.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #ifndef DEFFILEMODE
 	#define DEFFILEMODE (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH) /* 0666*/
@@ -39,19 +48,179 @@
 	#error unknown native architecture
 #endif
 
+/* The native bridge: a library that runs native code of another ABI (build options native_bridge and
+ * native_bridge_abi, empty when there is none). AOSP names it in ro.dalvik.vm.native.bridge, AndroidRuntime
+ * passes it as -XX:NativeBridge=, and ro.product.cpu.abilist of such a device goes on with the bridged ABI. */
+#ifndef ATL_NATIVE_BRIDGE
+	#define ATL_NATIVE_BRIDGE ""
+#endif
+#ifndef ATL_NATIVE_BRIDGE_ABI
+	#define ATL_NATIVE_BRIDGE_ABI ""
+#endif
+
+static const char *native_bridge(void)
+{
+	static int available = -1;
+	static char *path;
+	if (available < 0) {
+		/* relative to ATL's installation when the bridge is installed with it (see atl_install_path()) */
+		path = atl_install_path(ATL_NATIVE_BRIDGE);
+		available = ATL_NATIVE_BRIDGE[0] && ATL_NATIVE_BRIDGE_ABI[0] && !access(path, R_OK);
+	}
+	return available ? path : NULL;
+}
+
+/* What Berberis (Digitalis) needs to know about this host, set before ART loads it; settings already in the
+ * environment win. ATL runs on glibc with bionic_translation as the bionic layer, so the guest's thread
+ * records come from the bridge (glibc-host-thread-id-handoff), and the bridge's system tree is where the
+ * bridge lies (<root>/system/lib64/<bridge>), not in /system. */
+static void native_bridge_environment(void)
+{
+	const char *flag = "glibc-host-thread-id-handoff";
+	const char *flags = getenv("BERBERIS_FLAGS");
+	if (!flags || !*flags) {
+		setenv("BERBERIS_FLAGS", flag, 1);
+	} else if (!strstr(flags, flag)) {
+		char *both = g_strdup_printf("%s,%s", flags, flag);
+		setenv("BERBERIS_FLAGS", both, 1);
+		g_free(both);
+	}
+	if (!getenv("BERBERIS_SYSTEM_ROOT")) {
+		char *lib_dir = g_path_get_dirname(native_bridge());
+		if (g_str_has_suffix(lib_dir, "/system/lib64")) {
+			char *root = g_strndup(lib_dir, strlen(lib_dir) - strlen("/system/lib64"));
+			if (strcmp(root, ""))
+				setenv("BERBERIS_SYSTEM_ROOT", root, 1);
+			g_free(root);
+		}
+		g_free(lib_dir);
+	}
+}
+
+/* libnativebridge (art), what the zygote calls for an app that needs the bridge */
+bool NativeBridgeAvailable(void);
+bool NeedsNativeBridge(const char *instruction_set);
+bool PreInitializeNativeBridge(const char *app_data_dir, const char *instruction_set);
+bool InitializeNativeBridge(JNIEnv *env, const char *instruction_set);
+
+/* AOSP VMRuntime.ABI_TO_INSTRUCTION_SET_MAP */
+static const char *abi_to_instruction_set(const char *abi)
+{
+	static const char *const map[][2] = {
+		{"armeabi", "arm"}, {"armeabi-v7a", "arm"}, {"x86", "x86"}, {"x86_64", "x86_64"},
+		{"arm64-v8a", "arm64"}, {"riscv64", "riscv64"},
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(map); i++) {
+		if (!strcmp(abi, map[i][0]))
+			return map[i][1];
+	}
+	return NULL;
+}
+
+/* the ABI of the app's native code, as PackageManager picks it from the device's ABI list (host ABI first, then the
+ * bridged one): x86_64 code is used whenever the app has any, the bridge only for an app without; NULL: no native
+ * code of a listed ABI */
+static const char *app_abi;
+
+static void choose_app_abi(const char *apk_classpath)
+{
+	const char *abis[] = {NATIVE_ARCH, ATL_NATIVE_BRIDGE_ABI};
+	int index = apk_find_supported_abi(apk_classpath, abis, native_bridge() ? 2 : 1);
+	app_abi = index >= 0 ? abis[index] : NULL;
+}
+
+static gboolean app_needs_native_bridge(void)
+{
+	return native_bridge() && app_abi && strcmp(app_abi, NATIVE_ARCH);
+}
+
 GtkWidget *window;
 char *apk_path;
 
 // standard Gtk Application stuff, more or less
 
+/* The process ends with its last window, like an Android app that has nothing left to run. Normally
+ * g_application_run() returns and System.exit() ends the VM; a non-daemon thread, a shutdown hook or a
+ * GApplication hold that never lets go would keep the process (and the Flatpak instance around it)
+ * alive for good, so a watchdog ends it hard after a grace period. */
+#define EXIT_GRACE_SECONDS 10
+static void *exit_watchdog(void *unused)
+{
+	sleep(EXIT_GRACE_SECONDS);
+	fprintf(stderr, "the app did not end within %d s of its last window, ending it\n", EXIT_GRACE_SECONDS);
+	fflush(NULL);
+	_exit(0);
+	return NULL;
+}
+
+static void start_exit_watchdog(void)
+{
+	static gboolean started = FALSE;
+	pthread_t thread;
+	if (started)
+		return;
+	started = TRUE;
+	if (!pthread_create(&thread, NULL, exit_watchdog, NULL))
+		pthread_detach(thread);
+}
+
 gboolean app_exit(GtkWindow *self, JNIEnv *env) // TODO: do more cleanup?
 {
+	/* the window of another process of the app (android:process): its activities end with it, the process
+	 * ends unless it has services (ATLProcess.onActivitiesGone()); the window hides, it is shown again for the
+	 * next activity that comes */
+	if (getenv("ATL_PROCESS_NAME")) {
+		activity_close_all();
+		gtk_widget_set_visible(GTK_WIDGET(self), FALSE);
+		J__ATLProcess__onActivitiesGone(env);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
+		return TRUE;
+	}
+	if (activity_window_close_request())
+		return TRUE;
+	start_exit_watchdog();
 	activity_close_all();
+	/* popups (PopupWindow, WindowManager windows) are popovers in AtlPages next to the
+	 * activities' pages; they go first, as AOSP removes the remaining windows of a closed app */
+	GtkWidget *stack = activity_pages_stack();
+	GtkWidget *child = stack ? gtk_widget_get_first_child(stack) : NULL;
+	while (child) {
+		GtkWidget *next = gtk_widget_get_next_sibling(child);
+		if (GTK_IS_POPOVER(child))
+			gtk_widget_unparent(child);
+		child = next;
+	}
 	return false;
 }
 
 // this is the equivalent of /data/data/com.example.app/
 char *app_data_dir = NULL;
+static char *app_data_dir_base;
+
+/* Android's public directories of the external storage are the user's folders on this system */
+static void link_media_dirs(void)
+{
+	static const struct {
+		const char *name;
+		GUserDirectory dir;
+	} dirs[] = {
+		{"Movies", G_USER_DIRECTORY_VIDEOS},
+		{"Music", G_USER_DIRECTORY_MUSIC},
+		{"Download", G_USER_DIRECTORY_DOWNLOAD},
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(dirs); i++) {
+		const char *target = g_get_user_special_dir(dirs[i].dir);
+		if (!target || !strcmp(target, g_get_home_dir()))
+			continue;
+		char *link = g_strdup_printf("%s/%s", app_data_dir, dirs[i].name);
+		if (g_file_test(target, G_FILE_TEST_IS_DIR) && !g_file_test(link, G_FILE_TEST_EXISTS) && symlink(target, link))
+			fprintf(stderr, "can't link %s to %s (%s)\n", link, target, strerror(errno));
+		g_free(link);
+	}
+}
 char *get_app_data_dir()
 {
 	return app_data_dir;
@@ -81,13 +250,30 @@ char *construct_classpath(char *prefix, char **cp_array, size_t len)
 #define JDWP_ARG    "-XjdwpOptions:transport=dt_socket,server=y,suspend=y,address="
 #define SDK_INT_ARG "-DBuild.VERSION.SDK_INT="
 
-JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_apk, char *test_runner_jar, char *api_impl_natives_dir, char *app_lib_dir, char *sdk_int, char **extra_jvm_options)
+/* -Duser.language= and -Duser.region= options for the user's locale, determined before LC_ALL is overridden */
+static char *locale_options[2];
+
+static void init_locale_options(void)
+{
+	// e.g. "de_CH.UTF-8" or "de_CH@euro"; the first entry is the most preferred one
+	const char *name = g_get_language_names()[0];
+	if (!strcmp(name, "C") || !strcmp(name, "POSIX") || g_str_has_prefix(name, "C."))
+		return;
+	size_t language_len = strcspn(name, "_.@");
+	locale_options[0] = g_strdup_printf("-Duser.language=%.*s", (int)language_len, name);
+	if (name[language_len] == '_') {
+		const char *region = name + language_len + 1;
+		locale_options[1] = g_strdup_printf("-Duser.region=%.*s", (int)strcspn(region, ".@"), region);
+	}
+}
+
+JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_apk, char *test_runner_jar, char *api_impl_natives_dir, char *app_lib_dir, char *sdk_int, char **extra_jvm_options, gboolean zygote)
 {
 	JavaVM *jvm;
 	JNIEnv *env;
 	JavaVMInitArgs args = {
 		.version = JNI_VERSION_1_6,
-		.nOptions = 5,
+		.nOptions = 7,
 	};
 	JavaVMOption *options;
 
@@ -102,8 +288,18 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 		args.nOptions += 2;
 	if (sdk_int)
 		args.nOptions += 1;
+	for (int i = 0; i < 2; i++) {
+		if (locale_options[i])
+			args.nOptions += 1;
+	}
 	if (extra_jvm_options)
 		args.nOptions += g_strv_length(extra_jvm_options);
+	if (zygote)
+		args.nOptions += 3;
+	if (native_bridge())
+		args.nOptions += 2;
+	if (app_needs_native_bridge())
+		args.nOptions += 1;
 	options = malloc(sizeof(JavaVMOption) * args.nOptions);
 
 	if (getenv("RUN_FROM_BUILDDIR")) {
@@ -118,6 +314,10 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	options[2].optionString = construct_classpath("-Datl.app.class.path=", (char *[]){apk_classpath}, 1);
 	options[3].optionString = construct_classpath("-Datl.app.library.path=", (char *[]){api_impl_natives_dir, app_lib_dir}, 2);
 	options[4].optionString = "-Xcheck:jni";
+	// like the zygote's dalvik.vm.heapsize / dalvik.vm.heapgrowthlimit: apps get 256 MB as before,
+	// apps with android:largeHeap lift the growth limit (Context) and get up to 512 MB
+	options[5].optionString = "-Xmx512m";
+	options[6].optionString = "-XX:HeapGrowthLimit=256m";
 	if (jdwp_port) {
 		strncat(jdwp_option_string, jdwp_port, 5); // 5 chars is enough for a port number, and won't overflow our array
 		options[option_counter++].optionString = "-XjdwpProvider:internal";
@@ -129,8 +329,34 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 		options[option_counter++].optionString = sdk_int_option_string;
 	}
 
+	for (int i = 0; i < 2; i++) {
+		if (locale_options[i])
+			options[option_counter++].optionString = locale_options[i];
+	}
+
 	while (extra_jvm_options && *extra_jvm_options) {
 		options[option_counter++].optionString = *(extra_jvm_options++);
+	}
+
+	/* the app's zygote (see zygote.c). Nothing marks its boot as complete, so it must not count "failed boots" and
+	 * prune the dalvik cache the app's processes share, nor compile a missing boot image (which prunes it too) */
+	if (zygote) {
+		options[option_counter++].optionString = "-Xzygote";
+		options[option_counter++].optionString = "-Xzygote-max-boot-retry=0";
+		options[option_counter++].optionString = "-Xnoimage-dex2oat";
+	}
+
+	/* the device has the bridge: ro.dalvik.vm.native.bridge and an ABI list with the bridged ABI after the host's */
+	if (native_bridge()) {
+		options[option_counter++].optionString = g_strdup_printf("-Dro.dalvik.vm.native.bridge=%s", native_bridge());
+		options[option_counter++].optionString = "-Dro.product.cpu.abilist=" NATIVE_ARCH "," ATL_NATIVE_BRIDGE_ABI;
+	}
+	/* like AndroidRuntime::startVm with ro.dalvik.vm.native.bridge set, ART loads the bridge and leaves its
+	 * initialization to us (init_native_bridge()); unlike the zygote, which loads it for every app, only for an
+	 * app whose native code needs it */
+	if (app_needs_native_bridge()) {
+		native_bridge_environment();
+		options[option_counter++].optionString = g_strdup_printf("-XX:NativeBridge=%s", native_bridge());
 	}
 
 	args.options = options;
@@ -145,6 +371,47 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 
 	free(options);
 	return env;
+}
+
+/* The title bar of the window (ATL_TITLEBAR): "atl" (the default) is ATL's own with a back button, in the
+ * desktop's GTK theme; "system" is the desktop's where the compositor draws one (server-side decorations, e.g.
+ * KWin), back is the Escape key and the back button of the mouse; "system-navigation" is the desktop's title bar
+ * and Android's navigation bar under the window (see navigation_bar.c). ATL_SYSTEM_TITLEBAR=1 is "system". */
+enum titlebar_kind {
+	TITLEBAR_ATL,
+	TITLEBAR_SYSTEM,
+	TITLEBAR_SYSTEM_NAVIGATION,
+};
+
+static enum titlebar_kind titlebar_kind(void)
+{
+	const char *kind = getenv("ATL_TITLEBAR");
+	if (kind && !strcmp(kind, "system"))
+		return TITLEBAR_SYSTEM;
+	if (kind && !strcmp(kind, "system-navigation"))
+		return TITLEBAR_SYSTEM_NAVIGATION;
+	if (kind)
+		return TITLEBAR_ATL;
+	const char *system = getenv("ATL_SYSTEM_TITLEBAR");
+	if (system && strcmp(system, "0") && strcmp(system, "false"))
+		return TITLEBAR_SYSTEM;
+	return TITLEBAR_ATL;
+}
+
+/* the app's icon also by name, for the icon of ATL's title bar ("icon" in the desktop's button layout, e.g.
+ * KDE's, as KWin shows it): GTK finds window icons by name only */
+static void set_window_icon_name(GtkWindow *window, GdkTexture *texture, const char *name)
+{
+	char *dir = g_build_filename(g_get_user_cache_dir(), "atl", "window-icons", NULL);
+	char *file_name = g_strconcat(name, ".png", NULL);
+	char *path = g_build_filename(dir, file_name, NULL);
+	if (g_mkdir_with_parents(dir, 0700) == 0 && gdk_texture_save_to_png(texture, path)) {
+		gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gtk_widget_get_display(GTK_WIDGET(window))), dir);
+		gtk_window_set_icon_name(window, name);
+	}
+	g_free(path);
+	g_free(file_name);
+	g_free(dir);
 }
 
 void icon_override(GtkWidget *window, GList *icon_list)
@@ -209,6 +476,8 @@ static cairo_status_t cairo_write_func_gstring(void *closure, const unsigned cha
 
 // this is exported by the shim bionic linker
 void dl_parse_library_path(const char *path, char *delim);
+/* the library path given to the shim bionic linker, see android_atl_ATLLoadedAppManager.c */
+char *bionic_ld_library_path;
 
 #define REL_DEX_INSTALL_PATH              "../java/dex"
 
@@ -232,6 +501,7 @@ struct jni_callback_data {
 	char **extra_jvm_options;
 	char **extra_string_keys;
 	char *sdk_int;
+	char *attach_agent;
 };
 
 static char *uri_option = NULL;
@@ -273,6 +543,7 @@ static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, do
 	jobject activity = J__Context__resolveActivityInternal(env, intent);
 	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
 	}
 	if (!activity) {
 		fprintf(stderr, "failed to resolve activity to handle URI: %s\n", data);
@@ -335,45 +606,116 @@ static gboolean install_dbus_service_file(const char *package_name, const char *
 	return TRUE;
 }
 
-static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *hint, struct jni_callback_data *d)
+static void update_animator_duration_scale(GtkSettings *settings)
 {
-	if (window) { // this is not the first launch, but a DBus request to open an URI in the running app
-		fprintf(stderr, "opening uri over DBus %p\n", files[0]);
-		char *uri = g_file_get_uri(files[0]);
-		JNIEnv *env = get_jni_env();
-		fprintf(stderr, "opening uri over DBus: %s\n", uri);
-		jobject activity = J__Activity__createMainActivity(env,
-		                                                   _JSTRING(d->apk_main_activity_class),
-		                                                   _INTPTR(window), _JSTRING(uri));
-		if ((*env)->ExceptionCheck(env))
-			(*env)->ExceptionDescribe(env);
-		activity_start(env, activity);
-		return;
+	JNIEnv *env = get_jni_env();
+	gboolean enable_animations;
+	g_object_get(settings, "gtk-enable-animations", &enable_animations, NULL);
+	jclass value_animator = (*env)->FindClass(env, "android/animation/ValueAnimator");
+	(*env)->CallStaticVoidMethod(env, value_animator, _STATIC_METHOD(value_animator, "setDurationScale", "(F)V"), enable_animations ? 1.0f : 0.0f);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
 	}
+	(*env)->DeleteLocalRef(env, value_animator);
+}
+
+/* The fonts of the Android families that ATL brings along: Roboto as in AOSP's external/roboto-fonts
+ * (android-14), one variable font for the families of frameworks/base/data/fonts/fonts.xml
+ * sans-serif (and its -thin/-light/-medium/-black aliases, by weight) and sans-serif-condensed (axis
+ * wdth 75). It is added to the fontconfig configuration of Pango as an application font, so it
+ * is used even where Roboto is not installed. android.graphics.Typeface names the condensed
+ * family "Roboto Condensed", the family name of the condensed Roboto fonts; the rule below makes
+ * it Roboto at width 75 (the Condensed instances of the variable font). */
+#define ROBOTO_FONT "Roboto-Regular.ttf"
+static void add_android_fonts(void)
+{
+	char *installed = atl_install_path(ATL_DATADIR "/atl/fonts/" ROBOTO_FONT);
+	const char *roboto_font_paths[] = {
+		installed,
+		/* Relative path when running from ./android_translation_layer/builddir */
+		"../res/fonts/" ROBOTO_FONT,
+		NULL,
+	};
+	FcConfig *config = FcConfigGetCurrent();
+	for (const char **path = roboto_font_paths; *path; path++) {
+		if (FcConfigAppFontAddFile(config, (const FcChar8 *)*path))
+			break;
+		if (!path[1])
+			fprintf(stderr, "add_android_fonts: %s not found, Roboto is used only if it is installed\n", ROBOTO_FONT);
+	}
+	g_free(installed);
+	FcConfigParseAndLoadFromMemory(config, (const FcChar8 *)
+	    "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+	    "<match target=\"pattern\"><test name=\"family\"><string>Roboto Condensed</string></test>"
+	    "<edit name=\"family\" mode=\"assign\" binding=\"same\"><string>Roboto</string></edit>"
+	    "<edit name=\"width\" mode=\"assign\"><const>condensed</const></edit></match>"
+	    "</fontconfig>",
+	    FcTrue);
+	PangoFontMap *font_map = pango_cairo_font_map_get_default();
+	if (PANGO_IS_FC_FONT_MAP(font_map))
+		pango_fc_font_map_config_changed(PANGO_FC_FONT_MAP(font_map));
+}
+
+/* --uri while the app runs already (it owns its application ID on the bus): like a browser on Android, hand the
+ * link to the running instance as a VIEW intent (startActivity there, onNewIntent() for a singleTop/singleTask
+ * activity) instead of starting the app a second time. Returns TRUE if the running instance took it. */
+static gboolean forward_uri_to_running_app(GApplication *app, const char *uri)
+{
+	const char *app_id = g_application_get_application_id(app);
+	GDBusConnection *bus = g_application_get_dbus_connection(app);
+	if (!bus || !strcmp(app_id, "com.example.demo_application"))
+		return FALSE;
+	GVariant *has_owner = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+	                                                  "NameHasOwner", g_variant_new("(s)", app_id), G_VARIANT_TYPE("(b)"),
+	                                                  G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+	gboolean running = FALSE;
+	if (has_owner) {
+		g_variant_get(has_owner, "(b)", &running);
+		g_variant_unref(has_owner);
+	}
+	if (!running)
+		return FALSE;
+	/* object path of a GApplication: the ID with '/' for '.' and '_' for '-' */
+	char *path = g_strdup_printf("/%s", app_id);
+	g_strdelimit(path, ".", '/');
+	g_strdelimit(path, "-", '_');
+	GVariantBuilder platform_data;
+	g_variant_builder_init(&platform_data, G_VARIANT_TYPE_VARDICT);
+	const char *token = getenv("XDG_ACTIVATION_TOKEN");
+	if (token && *token)
+		g_variant_builder_add(&platform_data, "{sv}", "activation-token", g_variant_new_string(token));
+	const char *startup_id = getenv("DESKTOP_STARTUP_ID");
+	if (startup_id && *startup_id)
+		g_variant_builder_add(&platform_data, "{sv}", "desktop-startup-id", g_variant_new_string(startup_id));
+	GVariant *intent = g_variant_new(INTENT_G_VARIANT_TYPE_STRING, "android.intent.action.VIEW", "", uri, NULL, "");
+	GError *error = NULL;
+	GVariant *ret = g_dbus_connection_call_sync(bus, app_id, path, "org.freedesktop.Application", "ActivateAction",
+	                                            g_variant_new("(s@av@a{sv})", "startActivity",
+	                                                          g_variant_new_array(G_VARIANT_TYPE_VARIANT, (GVariant *[]){g_variant_new_variant(intent)}, 1),
+	                                                          g_variant_builder_end(&platform_data)),
+	                                            NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
+	g_free(path);
+	if (!ret) {
+		fprintf(stderr, "the running app did not take the URI: %s\n", error->message);
+		g_error_free(error);
+		return FALSE;
+	}
+	g_variant_unref(ret);
+	fprintf(stderr, "handed the URI to the running app: %s\n", uri);
+	return TRUE;
+}
+
+/* the app's paths and the runtime with ATL's JNI library, before anything of GTK: in the main process from
+ * open(), in the app's zygote from zygote_main() (whose processes inherit it all) */
+static JNIEnv *start_runtime(char *apk_classpath, char *apk_name, struct jni_callback_data *d, gboolean zygote)
+{
+	choose_app_abi(apk_classpath);
 	char *dex_install_dir;
 	char *api_impl_jar;
 	char *test_runner_jar = NULL;
 	char *framework_res_apk = NULL;
-	const char *package_name;
 	int ret;
-	jobject activity_object;
-	jobject application_object;
-
-	char **apk_classpaths = g_new0(gchar *, nfiles + 1); // +1 for NULL terminator for g_strjoinv
-	char *apk_name = g_file_get_basename(files[0]);
-	for (int i = 0; i < nfiles; i++) {
-		apk_classpaths[i] = g_file_get_path(files[i]);
-		if (apk_classpaths[i] == NULL) {
-			fprintf(stderr, "error: the specified file path (%s) doesn't seem to be valid\n", g_file_get_uri(files[i]));
-			exit(1);
-		}
-		if (access(apk_classpaths[i], F_OK) < 0) {
-			fprintf(stderr, "error: the specified file path (%s) doesn't seem to exist (%m)\n", apk_classpaths[i]);
-			exit(1);
-		}
-	}
-	char *apk_classpath = g_strjoinv(":", apk_classpaths);
-	g_free(apk_classpaths);
 
 	Dl_info libart_so_dl_info;
 	// JNI_CreateJavaVM chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
@@ -392,7 +734,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		exit(1);
 	}
 
-	char *app_data_dir_base = getenv("ANDROID_APP_DATA_DIR");
+	app_data_dir_base = getenv("ANDROID_APP_DATA_DIR");
 	if (!app_data_dir_base) {
 		const char *user_data_dir = g_get_user_data_dir();
 		if (user_data_dir) {
@@ -420,6 +762,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		fprintf(stderr, "can't create app data dir %s (%s)\n", app_data_dir, strerror(errno));
 		exit(1);
 	}
+	link_media_dirs();
 
 	// check for jars and apks  in './' (if running from builddir), or in system install path
 	api_impl_jar = find_jar_or_die(API_IMPL_JAR_PATH_LOCAL, REL_API_IMPL_JAR_INSTALL_PATH, dex_install_dir);
@@ -438,14 +781,24 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	// Apps which extract libraries on their own can place them anywhere in app_data_dir. Therefore, we add app_data_dir/** to the
 	// BIONIC_LD_LIBRARY_PATH. While app_data_dir/lib is already matched by the wildcard, it needs to be specified again to allow loading
 	// libraries by libname from app_data_dir/lib
+	/* AOSP permits an app to load libraries from all of /data (LoadedApk.createOrUpdateClassLoaderLocked), its cache
+	 * dir included; ATL keeps the cache dirs in /tmp/atl_cache (Context.getCacheDir()), so that is permitted too */
 	char *ld_path = getenv("BIONIC_LD_LIBRARY_PATH");
 	ld_path = (ld_path ? ld_path : "");
-	ld_path = g_strdup_printf("%s:%s**:%s", app_lib_dir, app_data_dir, ld_path);
+	ld_path = g_strdup_printf("%s:%s**:/tmp/atl_cache/**:%s", app_lib_dir, app_data_dir, ld_path);
+	/* the bridge's own directory, like /system/lib64 on a device, holds the host libraries it loads */
+	if (native_bridge()) {
+		char *bridge_dir = g_path_get_dirname(native_bridge());
+		char *with_bridge = g_strdup_printf("%s:%s", ld_path, bridge_dir);
+		g_free(ld_path);
+		g_free(bridge_dir);
+		ld_path = with_bridge;
+	}
 	// calling directly into the shim bionic linker to whitelist the app's lib dir as containing bionic-linked libraries
 	dl_parse_library_path(ld_path, ":");
-	g_free(ld_path);
+	bionic_ld_library_path = ld_path; // kept: a package loaded later adds its lib dir to it (ATLLoadedAppManager)
 
-	JNIEnv *env = create_vm(api_impl_jar, apk_classpath, framework_res_apk, test_runner_jar, api_impl_natives_dir, app_lib_dir, d->sdk_int, d->extra_jvm_options);
+	JNIEnv *env = create_vm(api_impl_jar, apk_classpath, framework_res_apk, test_runner_jar, api_impl_natives_dir, app_lib_dir, d->sdk_int, d->extra_jvm_options, zygote);
 
 	free(app_lib_dir);
 
@@ -463,17 +816,149 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	/* this method is private, but it seems we get away with calling it from C */
 	J__Runtime__loadLibrary(env, java_runtime, _JSTRING("translation_layer_main"), class_loader);
 
+	(*env)->GetJavaVM(env, &jvm);
+	return env;
+}
+
+static void init_native_bridge(JNIEnv *env, const char *instruction_set)
+{
+	if (!instruction_set || !NativeBridgeAvailable() || !NeedsNativeBridge(instruction_set))
+		return;
+	fprintf(stderr, "native bridge: %s runs %s code\n", native_bridge(), instruction_set);
+	/* the app's data directory as Android has it, without the trailing '/' (the bridge takes the last part of
+	 * <data dir>/code_cache as the app's name) */
+	char *data_dir = g_strdup(app_data_dir);
+	for (size_t len = strlen(data_dir); len > 1 && data_dir[len - 1] == '/'; len--)
+		data_dir[len - 1] = '\0';
+	if (!PreInitializeNativeBridge(data_dir, instruction_set) || !InitializeNativeBridge(env, instruction_set))
+		fprintf(stderr, "native bridge: initialization for %s failed\n", instruction_set);
+	g_free(data_dir);
+}
+
+/* The first time the window is on screen: tells whoever started ATL (ATL_READY_FILE, the APK Starter shows
+ * «Starting…» until then) by creating that file. Once only: the window can be hidden and shown again. */
+static void window_first_mapped(GtkWidget *widget, gpointer data)
+{
+	const char *ready_file = getenv("ATL_READY_FILE");
+	if (ready_file && *ready_file)
+		g_file_set_contents(ready_file, "", 0, NULL);
+	g_signal_handlers_disconnect_by_func(widget, G_CALLBACK(window_first_mapped), data);
+}
+
+static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *hint, struct jni_callback_data *d)
+{
+	if (window) { // this is not the first launch, but a DBus request to open an URI in the running app
+		fprintf(stderr, "opening uri over DBus %p\n", files[0]);
+		char *uri = g_file_get_uri(files[0]);
+		JNIEnv *env = get_jni_env();
+		fprintf(stderr, "opening uri over DBus: %s\n", uri);
+		jobject activity = J__Activity__createMainActivity(env,
+		                                                   _JSTRING(d->apk_main_activity_class),
+		                                                   _INTPTR(window), _JSTRING(uri));
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
+		activity_start(env, activity);
+		return;
+	}
+	/* a process of the app for its components with android:process, started by the main process (ATLProcess.java):
+	 * it creates the Application and then serves the main process; its window shows only for its activities */
+	const char *atl_process_name = getenv("ATL_PROCESS_NAME");
+	if (!atl_process_name && uri_option && *uri_option && forward_uri_to_running_app(G_APPLICATION(app), uri_option))
+		exit(0);
+	const char *package_name;
+	jobject activity_object;
+	jobject application_object;
+
+	char **apk_classpaths = g_new0(gchar *, nfiles + 1); // +1 for NULL terminator for g_strjoinv
+	char *apk_name = g_file_get_basename(files[0]);
+	for (int i = 0; i < nfiles; i++) {
+		apk_classpaths[i] = g_file_get_path(files[i]);
+		if (apk_classpaths[i] == NULL) {
+			fprintf(stderr, "error: the specified file path (%s) doesn't seem to be valid\n", g_file_get_uri(files[i]));
+			exit(1);
+		}
+		if (access(apk_classpaths[i], F_OK) < 0) {
+			fprintf(stderr, "error: the specified file path (%s) doesn't seem to exist (%m)\n", apk_classpaths[i]);
+			exit(1);
+		}
+	}
+	char *apk_classpath = g_strjoinv(":", apk_classpaths);
+	g_free(apk_classpaths);
+
+	JNIEnv *env = jvm ? get_jni_env() /* forked from the zygote, which started the runtime */ : start_runtime(apk_classpath, apk_name, d, FALSE);
+
+	/* like Android's RuntimeInit.commonInit(): process-wide setup before any app code runs */
+	J__RuntimeInit__commonInit(env);
+
+	/* like Android's ActivityThread.handleBindApplication() for "am start --attach-agent": attach a JVMTI agent
+	 * once the runtime runs, before any app code. Unlike -agentpath (Agent_OnLoad) this keeps the runtime
+	 * non-debuggable, so the app runs at its normal speed. */
+	if (d->attach_agent) {
+		jclass vm_debug = (*env)->FindClass(env, "dalvik/system/VMDebug");
+		jmethodID attach = vm_debug ? (*env)->GetStaticMethodID(env, vm_debug, "attachAgent", "(Ljava/lang/String;)V") : NULL;
+		if (attach)
+			(*env)->CallStaticVoidMethod(env, vm_debug, attach, _JSTRING(d->attach_agent));
+		if ((*env)->ExceptionCheck(env)) {
+			fprintf(stderr, "error: cannot attach agent %s\n", d->attach_agent);
+			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
+	}
+
 	// some apps need the apk path since they directly read their apk
 	apk_path = strdup(apk_classpath);
 
 	(*env)->GetJavaVM(env, &jvm);
 
+	/* the desktop's GTK theme, also in a sandbox (see system_theme.c) */
+	char *host_config_dir = system_theme_host_config_dir();
+	system_theme_init(host_config_dir);
+	g_free(host_config_dir);
+
+	/* turning off animations on the desktop is what "Remove animations" (animator duration scale 0) is on Android */
+	g_signal_connect(gtk_settings_get_default(), "notify::gtk-enable-animations", G_CALLBACK(update_animator_duration_scale), NULL);
+	update_animator_duration_scale(gtk_settings_get_default());
+
+	/* Android's default font (sans-serif) is Roboto; ATL brings it along, see add_android_fonts() */
+	add_android_fonts();
+	char *font_name;
+	g_object_get(gtk_settings_get_default(), "gtk-font-name", &font_name, NULL);
+	PangoFontDescription *font = pango_font_description_from_string(font_name ? font_name : "");
+	pango_font_description_set_family(font, "Roboto,sans-serif");
+	char *android_font_name = pango_font_description_to_string(font);
+	g_object_set(gtk_settings_get_default(), "gtk-font-name", android_font_name, NULL);
+	g_free(android_font_name);
+	pango_font_description_free(font);
+	g_free(font_name);
+	/* Android rasterizes text without FreeType's autohinter (Skia's FreeType port loads glyphs with
+	 * FT_LOAD_NO_AUTOHINT), so Roboto, which has no TrueType instructions, is not hinted at all. GTK's automatic
+	 * font rendering would autohint it (slight), which moves cap heights onto the pixel grid. So GTK's automatic
+	 * settings (grayscale antialiasing, unhinted metrics), but no hinting */
+	g_object_set(gtk_settings_get_default(), "gtk-font-rendering", GTK_FONT_RENDERING_MANUAL, "gtk-xft-antialias", 1,
+	             "gtk-xft-hinting", 0, "gtk-xft-hintstyle", "hintnone", "gtk-xft-rgba", "none", "gtk-hint-font-metrics", FALSE, NULL);
+
 	/* -- misc -- */
 
 	window = gtk_application_window_new(app);
-	GtkWidget *stack = gtk_stack_new();
-	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
-	gtk_window_set_child(GTK_WINDOW(window), stack);
+	atl_display_info_init(window);
+	if (titlebar_kind() == TITLEBAR_SYSTEM_NAVIGATION) {
+		GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		GtkWidget *pages = activity_pages_new();
+		gtk_widget_set_vexpand(pages, TRUE);
+		gtk_box_append(GTK_BOX(box), pages);
+		gtk_box_append(GTK_BOX(box), navigation_bar_new());
+		gtk_window_set_child(GTK_WINDOW(window), box);
+	} else {
+		gtk_window_set_child(GTK_WINDOW(window), activity_pages_new());
+	}
+	atl_window_android_tab_focus(GTK_WINDOW(window));
+	atl_window_android_wheel_acceleration(GTK_WINDOW(window));
+	atl_window_android_mouse_back(GTK_WINDOW(window), G_CALLBACK(current_activity_back_pressed), NULL);
+	/* the keys no view consumed go to the activity; an Escape nobody handled is the back key */
+	activity_window_add_key_controller(GTK_WINDOW(window));
+	atl_window_android_touch_targets(GTK_WINDOW(window));
 
 	const char *disable_decoration_env = getenv("ATL_DISABLE_WINDOW_DECORATIONS");
 	gboolean decorated;
@@ -501,22 +986,45 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 
 	prepare_main_looper(env);
 
-	/* extract native libraries from apk*/
-	if (!getenv("ATL_SKIP_NATIVES_EXTRACTION"))
-		extract_from_apk("lib/" NATIVE_ARCH "/", "lib/");
+	/* extract native libraries from apk: those of the first ABI of the device's list the app has (as
+	 * PackageManager does), and for an ABI that is not the host's start the native bridge for it (as
+	 * the zygote does for such an app) */
+	if (app_abi && !getenv("ATL_SKIP_NATIVES_EXTRACTION")) {
+		char *lib_prefix = g_strdup_printf("lib/%s/", app_abi);
+		extract_from_apk(lib_prefix, "lib/");
+		g_free(lib_prefix);
+	}
+	if (app_abi)
+		init_native_bridge(env, abi_to_instruction_set(app_abi));
 
 	// construct Application
 	application_object = J__Context__createApplication(env, _INTPTR(window));
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
+		/* like ActivityThread.handleBindApplication(): an app whose Application can't be created
+		 * (constructor or attachBaseContext() threw) dies with that exception. Going on with a
+		 * null Application made CheckJNI abort the runtime at Application.onCreate(). */
+		fprintf(stderr, "FATAL EXCEPTION: main\n");
 		(*env)->ExceptionDescribe(env);
+		jthrowable exception = (*env)->ExceptionOccurred(env);
+		(*env)->ExceptionClear(env);
+		jclass thread_class = (*env)->FindClass(env, "java/lang/Thread");
+		jobject thread = (*env)->CallStaticObjectMethod(env, thread_class, _STATIC_METHOD(thread_class, "currentThread", "()Ljava/lang/Thread;"));
+		(*env)->CallVoidMethod(env, thread, _METHOD(thread_class, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V"), exception);
+		fflush(NULL);
+		_exit(10);
+	}
 
 	J__ContentProvider__createContentProviders(env);
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
 
 	J__Application__onCreate(env, application_object);
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
 
 	if (d->apk_instrumentation_class) {
 		if (d->apk_main_activity_class) {
@@ -533,16 +1041,20 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 
 		J__Instrumentation__create(env, _JSTRING(d->apk_instrumentation_class), intent);
 
-		if ((*env)->ExceptionCheck(env))
+		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
 	}
 
 	// construct main Activity
-	if (!d->apk_instrumentation_class && !d->install_internal) {
+	if (!d->apk_instrumentation_class && !d->install_internal && !atl_process_name) {
 		activity_object = J__Activity__createMainActivity(env, _JSTRING(d->apk_main_activity_class),
 		                                                  _INTPTR(window), (uri_option && *uri_option) ? _JSTRING(uri_option) : NULL);
-		if ((*env)->ExceptionCheck(env))
+		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
 		if (uri_option)
 			g_free(uri_option);
 
@@ -557,14 +1069,18 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	if (!d->apk_instrumentation_class) {
 		jstring package_name_jstr = J__Context__getPackageName(env, application_object);
 		package_name = package_name_jstr ? _CSTRING(package_name_jstr) : NULL;
-		if ((*env)->ExceptionCheck(env))
+		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
 	}
 
 	jstring app_icon_path_jstr = J__Application__get_app_icon_path(env, application_object);
 	const char *app_icon_path = app_icon_path_jstr ? _CSTRING(app_icon_path_jstr) : NULL;
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
 
 	if (d->install || d->install_internal) {
 		if (d->apk_instrumentation_class) {
@@ -575,8 +1091,10 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		XdpPortal *portal = xdp_portal_new();
 
 		const char *app_label = _CSTRING(J__Application__get_app_label(env, application_object));
-		if ((*env)->ExceptionCheck(env))
+		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
 
 		GVariant *icon_serialized = NULL;
 		if (!d->install_internal) {
@@ -616,7 +1134,11 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		}
 
 		gchar *dest_name = g_strdup_printf("%s.apk", package_name);
-		GFile *dest = g_file_new_build_filename(app_data_dir_base, "_installed_apks_", d->install_internal ? dest_name : apk_name, NULL);
+		/* like ATLPaths.installed_apks_dir */
+		const char *installed_apks_dir = g_getenv("ATL_INSTALLED_APKS_DIR");
+		GFile *dest = (installed_apks_dir && *installed_apks_dir)
+		                  ? g_file_new_build_filename(installed_apks_dir, d->install_internal ? dest_name : apk_name, NULL)
+		                  : g_file_new_build_filename(app_data_dir_base, "_installed_apks_", d->install_internal ? dest_name : apk_name, NULL);
 		free(dest_name);
 		printf("installing %s to %s\n", apk_name, g_file_get_path(dest));
 		g_file_make_directory(g_file_get_parent(dest), NULL, NULL);
@@ -630,15 +1152,17 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 
 		jstring supported_mime_types_jstr = J__Application__get_supported_mime_types(env, application_object);
 		const char *supported_mime_types = supported_mime_types_jstr ? _CSTRING(supported_mime_types_jstr) : NULL;
-		if ((*env)->ExceptionCheck(env))
+		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
 
 		GString *exec_cmd = g_string_new("env ");
 		if (getenv("RUN_FROM_BUILDDIR")) {
 			printf("WARNING: RUN_FROM_BUILDDIR set and --install given: using current directory in desktop entry\n");
 			g_string_append_printf(exec_cmd, "-C %s ", g_get_current_dir());
 		}
-		char *envs[] = {"RUN_FROM_BUILDDIR", "LD_LIBRARY_PATH", "ANDROID_APP_DATA_DIR", "ATL_UGLY_ENABLE_LOCATION", "ATL_UGLY_ENABLE_MICROPHONE", "ATL_UGLY_ENABLE_WEBVIEW", "ATL_DISABLE_WINDOW_DECORATIONS", "ATL_FORCE_FULLSCREEN", "ATL_IS_AUTOMOTIVE", "ATL_IS_TELEVISION", "ATL_IS_WATCH"};
+		char *envs[] = {"RUN_FROM_BUILDDIR", "LD_LIBRARY_PATH", "ANDROID_APP_DATA_DIR", "ATL_UGLY_ENABLE_MICROPHONE", "ATL_UGLY_ENABLE_WEBVIEW", "ATL_DISABLE_WINDOW_DECORATIONS", "ATL_TITLEBAR", "ATL_SYSTEM_TITLEBAR", "ATL_APP_ICON", "ATL_FORCE_FULLSCREEN", "ATL_IS_AUTOMOTIVE", "ATL_IS_TELEVISION", "ATL_IS_WATCH", "ATL_DENIED_PERMISSIONS"};
 		for (int i = 0; i < ARRAY_SIZE(envs); i++) {
 			if (getenv(envs[i])) {
 				g_string_append_printf(exec_cmd, "%s=%s ", envs[i], getenv(envs[i]));
@@ -674,20 +1198,44 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		return;
 	}
 
+	/* the name of the application for the desktop, which notifications carry as their app_name
+	 * (GLib takes the program name otherwise, android-translation-layer) */
+	jstring app_label_jstr = J__Application__get_app_label(env, application_object);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+	else if (app_label_jstr)
+		g_set_application_name(_CSTRING(app_label_jstr));
+
+	/* until the activity sets its title: the application's label, as the caption of a desktop window in AOSP
+	 * (WindowDecorTaskResourceLoader: pm.getApplicationLabel()) */
 	if (!d->apk_instrumentation_class)
-		gtk_window_set_title(GTK_WINDOW(window), package_name);
+		gtk_window_set_title(GTK_WINDOW(window), app_label_jstr ? _CSTRING(app_label_jstr) : package_name);
 	gtk_window_set_default_size(GTK_WINDOW(window), d->window_width, d->window_height);
 	g_signal_connect(window, "close-request", G_CALLBACK(app_exit), env);
+	g_signal_connect(window, "map", G_CALLBACK(window_first_mapped), NULL);
 
-	GtkWidget *header_bar = gtk_header_bar_new();
-	GtkWidget *back_button = back_button_new();
+	/* An Android window has no title bar of its own. ATL draws one with a back button, so that back is at
+	 * hand; the desktop's GTK theme styles it like the title bars of the other windows. With
+	 * ATL_TITLEBAR=system (or system-navigation) the window gets the desktop's title bar where the compositor
+	 * draws one (server-side decorations, e.g. KWin): GTK asks for it when the window has no title bar of its
+	 * own, and back is the Escape key and the back button of the mouse, as on Android with keyboard and mouse
+	 * (see on_escape_released()). Where GTK draws the title bar itself (client-side decorations, e.g.
+	 * Mutter), it is GTK's default title bar, without a back button. */
+	gboolean atl_titlebar = titlebar_kind() == TITLEBAR_ATL;
+	if (atl_titlebar) {
+		GtkWidget *header_bar = gtk_header_bar_new();
+		GtkWidget *back_button = back_button_new();
 
-	gtk_header_bar_pack_start(GTK_HEADER_BAR(header_bar), back_button);
-	gtk_window_set_titlebar(GTK_WINDOW(window), header_bar);
+		gtk_header_bar_pack_start(GTK_HEADER_BAR(header_bar), back_button);
+		gtk_window_set_titlebar(GTK_WINDOW(window), header_bar);
+	}
 	GtkDropTarget *drop_target = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_COPY);
 	g_signal_connect(drop_target, "drop", G_CALLBACK(on_drop), NULL);
 	gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(drop_target));
-	gtk_window_present(GTK_WINDOW(window));
+	if (!atl_process_name)
+		gtk_window_present(GTK_WINDOW(window));
 
 	// set package name as application id for window icon on Wayland. Needs a {package_name}.desktop file defining the icon
 	const char *app_id = g_application_get_application_id(G_APPLICATION(app));
@@ -696,7 +1244,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		gdk_wayland_toplevel_set_application_id(GDK_WAYLAND_TOPLEVEL(toplevel), package_name);
 	}
 
-	update_config_for_window(GTK_WINDOW(window));
+	if (!atl_process_name) // in another process, once its window shows (Activity.nativeShowWindowFor())
+		update_config_for_window(GTK_WINDOW(window));
 
 	if (!d->apk_instrumentation_class && app_icon_path) {
 		char *app_icon_path_full = malloc(strlen(app_data_dir) + 1 + strlen(app_icon_path) + 1); // +1 for /, +1 for NULL
@@ -705,17 +1254,33 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		extract_from_apk(app_icon_path, app_icon_path);
 
 		GError *error = NULL;
-		GList *icon_list = g_list_append(NULL, gdk_texture_new_from_filename(app_icon_path_full, &error));
+		GdkTexture *icon_texture = gdk_texture_new_from_filename(app_icon_path_full, &error);
 		if (error) {
 			fprintf(stderr, "gdk_texture_new_from_filename: %s\n", error->message);
 			g_clear_error(&error);
 		}
-		icon_override(window, icon_list);
-		/* if Gtk sets the icon list to NULL, override it again */
-		g_signal_connect_after(window, "realize", G_CALLBACK(icon_override), icon_list);
+		/* an icon that cannot be loaded leaves the window without one (a list with NULL in it is no icon list) */
+		if (icon_texture) {
+			GList *icon_list = g_list_append(NULL, icon_texture);
+			icon_override(window, icon_list);
+			if (atl_titlebar && !getenv("ATL_APP_ICON"))
+				set_window_icon_name(GTK_WINDOW(window), icon_texture, package_name);
+			/* if Gtk sets the icon list to NULL, override it again */
+			g_signal_connect_after(window, "realize", G_CALLBACK(icon_override), icon_list);
+		}
+	}
+	/* ATL_APP_ICON: a picture of the app's icon from the launcher, for an APK whose icon ATL cannot load itself
+	 * (e.g. an adaptive icon) */
+	const char *app_icon_file = getenv("ATL_APP_ICON");
+	if (atl_titlebar && !d->apk_instrumentation_class && app_icon_file && *app_icon_file) {
+		GdkTexture *texture = gdk_texture_new_from_filename(app_icon_file, NULL);
+		if (texture) {
+			set_window_icon_name(GTK_WINDOW(window), texture, package_name);
+			g_object_unref(texture);
+		}
 	}
 
-	if (!d->apk_instrumentation_class) {
+	if (!d->apk_instrumentation_class && !atl_process_name) {
 		activity_start(env, activity_object);
 
 		g_timeout_add(10, G_SOURCE_FUNC(hacky_on_window_focus_changed_callback), env);
@@ -726,8 +1291,19 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		jobject input_queue = g_object_get_data(G_OBJECT(window), "input_queue");
 
 		J__InputQueue__Callback__onInputQueueCreated(env, input_queue_callback, input_queue);
-		if ((*env)->ExceptionCheck(env))
+		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionDescribe(env);
+			(*env)->ExceptionClear(env);
+		}
+	}
+
+	if (atl_process_name) {
+		J__ATLProcess__attachToMainProcess(env);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionDescribe(env);
+			_exit(10);
+		}
+		return; // the window stays hidden and keeps the application running
 	}
 
 	if (strcmp(app_id, "com.example.demo_application")) {
@@ -761,7 +1337,8 @@ static gboolean option_uri_cb(const gchar *option_name, const gchar *value, gpoi
 	return TRUE;
 }
 
-void init_cmd_parameters(GApplication *app, struct jni_callback_data *d)
+/* the command line options, for GApplication and for the zygote (zygote_main()) */
+static GOptionEntry *cmd_entries(struct jni_callback_data *d)
 {
 	const GOptionEntry cmd_params[] = {
 		/* clang-format off */
@@ -774,6 +1351,7 @@ void init_cmd_parameters(GApplication *app, struct jni_callback_data *d)
 		{ "install-internal",  0 , 0, G_OPTION_ARG_NONE,         &d->install_internal,          "copy an apk to _installed_apks_ but don't create a desktop entry",                             NULL            },
 		{ "extra-jvm-option", 'X', 0, G_OPTION_ARG_STRING_ARRAY, &d->extra_jvm_options,         "pass an additional option directly to art (e.g -X \"-verbose:jni\")",                          "\"OPTION\""    },
 		{ "extra-string-key", 'e', 0, G_OPTION_ARG_STRING_ARRAY, &d->extra_string_keys,         "pass a string extra (-e key=value)",                                                           "\"KEY=VALUE\"" },
+		{ "attach-agent",      0 , 0, G_OPTION_ARG_STRING,       &d->attach_agent,              "attach a JVMTI agent before any app code runs, like \"am start --attach-agent\" (the runtime stays fast)", "\"LIBRARY[=OPTIONS]\"" },
 		{ "sdk-int",           0 , 0, G_OPTION_ARG_STRING,       &d->sdk_int,                   "shorthand for -X \"-DBuild.VERSION.SDK_INT=<version>\"",                                                           "SDK_INT" },
 		/* long_name | short_name | flags                     | arg                  | arg_data     | description                                                                              | arg_desc */
 		{ "uri",              'u', G_OPTION_FLAG_OPTIONAL_ARG, G_OPTION_ARG_CALLBACK, option_uri_cb, "open the given URI inside the application",                                               "URI"           },
@@ -781,11 +1359,51 @@ void init_cmd_parameters(GApplication *app, struct jni_callback_data *d)
 		/* clang-format on */
 	};
 
-	g_application_add_main_option_entries(G_APPLICATION(app), cmd_params);
+	return g_memdup2(cmd_params, sizeof(cmd_params));
+}
+
+void init_cmd_parameters(GApplication *app, struct jni_callback_data *d)
+{
+	GOptionEntry *entries = cmd_entries(d);
+	g_application_add_main_option_entries(G_APPLICATION(app), entries);
+	g_free(entries);
+}
+
+/* ATL_ZYGOTE_FD: this process is the app's zygote (zygote.c), which the main process started with its own command
+ * line. It starts the runtime like open() does, but nothing of GTK, and then forks the app's other processes; it
+ * returns only in such a process, which then goes on like a process started anew (open() keeps the runtime). */
+static void zygote_main(int argc, char **argv, struct jni_callback_data *d)
+{
+	/* GApplication's own option, which the command line may carry (an installed app's .desktop file) */
+	char *app_id = NULL;
+	const GOptionEntry gapplication_entries[] = {
+		{"gapplication-app-id", 0, 0, G_OPTION_ARG_STRING, &app_id, NULL, NULL},
+		{NULL}
+	};
+	GOptionEntry *entries = cmd_entries(d);
+	GOptionContext *context = g_option_context_new(NULL);
+	g_option_context_add_main_entries(context, entries, NULL);
+	g_option_context_add_main_entries(context, gapplication_entries, NULL);
+	/* parse a copy: main() hands argv to GApplication in the forked processes */
+	char **args = g_memdup2(argv, (argc + 1) * sizeof(char *));
+	GError *error = NULL;
+	if (!g_option_context_parse(context, &argc, &args, &error) || argc < 2) {
+		fprintf(stderr, "ATL zygote: %s\n", error ? error->message : "no apk given");
+		_exit(1);
+	}
+	/* the apks, as open() gets them from GApplication (g_file_get_path() of the command line arguments) */
+	char **apk_classpaths = g_new0(char *, argc);
+	for (int i = 1; i < argc; i++)
+		apk_classpaths[i - 1] = g_canonicalize_filename(args[i], NULL);
+	char *apk_classpath = g_strjoinv(":", apk_classpaths);
+	char *apk_name = g_path_get_basename(apk_classpaths[0]);
+
+	JNIEnv *env = start_runtime(apk_classpath, apk_name, d, TRUE);
+	zygote_run(env, atoi(getenv("ATL_ZYGOTE_FD")));
 }
 
 void init__r_debug();
-void remove_ongoing_notifications();
+void remove_app_notifications(void);
 
 typedef bool(apply_path_overrides_func_type)(char **);
 void libc_bio_set_apply_path_overrides_func(apply_path_overrides_func_type *func);
@@ -817,19 +1435,72 @@ static void pregrow_stack()
 #pragma GCC diagnostic pop
 }
 
+/* a process the main process started (ATL_PROCESS_NAME): like Android's Process.setArgV0() from the zygote, the
+ * command line (/proc/self/cmdline) becomes the process name, which apps check (Gecko: its :media process), and
+ * the main thread's name its last 15 characters. The arguments move to the heap, the area they were in takes the
+ * name. */
+static void set_argv0_to_process_name(int argc, char **argv, const char *name)
+{
+	char *area = argv[0];
+	char *end = argv[0];
+	for (int i = 0; i < argc; i++) {
+		if (argv[i] != end) // not the kernel's contiguous block: leave it
+			return;
+		end = argv[i] + strlen(argv[i]) + 1;
+	}
+	for (int i = 0; i < argc; i++)
+		argv[i] = g_strdup(argv[i]);
+	size_t size = end - area;
+	memset(area, '\0', size);
+	strncpy(area, name, size - 1);
+	size_t len = strlen(name);
+	pthread_setname_np(pthread_self(), len < 15 ? name : name + len - 15);
+}
+
+#ifdef ATL_THREADCHECK_LIB
+/* ATL_THREADCHECK: start again with the threading checker preloaded (doc/threading.md); only a preloaded library
+ * comes before libgtk-4 in the symbol lookup */
+static void preload_threadcheck(char **argv)
+{
+	const char *preload = getenv("LD_PRELOAD");
+	if (!getenv("ATL_THREADCHECK") || (preload && strstr(preload, ATL_THREADCHECK_LIB)))
+		return;
+	char *value = preload && *preload ? g_strconcat(ATL_THREADCHECK_LIB, ":", preload, NULL) : g_strdup(ATL_THREADCHECK_LIB);
+	setenv("LD_PRELOAD", value, 1);
+	execv("/proc/self/exe", argv);
+	fprintf(stderr, "ATL_THREADCHECK: execv failed: %s\n", strerror(errno));
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	GtkApplication *app;
 	int status;
 
+#ifdef ATL_THREADCHECK_LIB
+	preload_threadcheck(argv);
+#endif
 	pregrow_stack();
+
+	/* like Runtime::BlockSignals() in Android's zygote, before any thread exists: the runtime is only started later
+	 * (in open()), when GLib's threads are already running, and a SIGQUIT delivered to one of them would end the
+	 * process instead of reaching ART's signal catcher (thread dump, "kill -3"); SIGUSR1 (GC) likewise */
+	sigset_t runtime_signals;
+	sigemptyset(&runtime_signals);
+	sigaddset(&runtime_signals, SIGQUIT);
+	sigaddset(&runtime_signals, SIGUSR1);
+	pthread_sigmask(SIG_BLOCK, &runtime_signals, NULL);
 
 	/* this has to be done in the main executable, so might as well do it here */
 	init__r_debug();
 
+	// the Java locale should follow the user's locale, even though the C locale is overridden below
+	init_locale_options();
+	atl_remember_user_locale();
 	// locale on android is always either C or C.UTF-8, and some apps might unbeknownst to them depend on that
 	// for correct functionality
 	setenv("LC_ALL", "C.UTF-8", 1);
+	atl_use_user_messages_locale();
 
 	libc_bio_set_apply_path_overrides_func(apply_path_overrides);
 
@@ -844,6 +1515,14 @@ int main(int argc, char **argv)
 	callback_data->extra_jvm_options = NULL;
 	callback_data->extra_string_keys = NULL;
 	callback_data->sdk_int = NULL;
+	callback_data->attach_agent = NULL;
+
+	if (getenv("ATL_ZYGOTE_FD"))
+		zygote_main(argc, argv, callback_data);
+	if (getenv("ATL_PROCESS_NAME")) {
+		set_argv0_to_process_name(argc, argv, getenv("ATL_PROCESS_NAME"));
+		callback_data->prgname = argv[0];
+	}
 
 	app = gtk_application_new("com.example.demo_application", G_APPLICATION_NON_UNIQUE | G_APPLICATION_HANDLES_OPEN | G_APPLICATION_CAN_OVERRIDE_APP_ID);
 
@@ -855,7 +1534,8 @@ int main(int argc, char **argv)
 	g_signal_connect(app, "open", G_CALLBACK(open), callback_data);
 	g_action_map_add_action_entries(G_ACTION_MAP(app), action_entries, action_entries_count, NULL);
 	status = g_application_run(G_APPLICATION(app), argc, argv);
-	remove_ongoing_notifications();
+	start_exit_watchdog();
+	remove_app_notifications();
 	g_object_unref(app);
 
 	if (jvm) {

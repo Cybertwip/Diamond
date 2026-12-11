@@ -7,6 +7,28 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_text_Layout_ATTR_SIZE
+#define android_text_Layout_ATTR_SIZE 0L
+#undef android_text_Layout_ATTR_SCALE
+#define android_text_Layout_ATTR_SCALE 1L
+#undef android_text_Layout_ATTR_FOREGROUND
+#define android_text_Layout_ATTR_FOREGROUND 2L
+#undef android_text_Layout_ATTR_BACKGROUND
+#define android_text_Layout_ATTR_BACKGROUND 3L
+#undef android_text_Layout_ATTR_BOLD
+#define android_text_Layout_ATTR_BOLD 4L
+#undef android_text_Layout_ATTR_ITALIC
+#define android_text_Layout_ATTR_ITALIC 5L
+#undef android_text_Layout_ATTR_UNDERLINE
+#define android_text_Layout_ATTR_UNDERLINE 6L
+#undef android_text_Layout_ATTR_STRIKETHROUGH
+#define android_text_Layout_ATTR_STRIKETHROUGH 7L
+#undef android_text_Layout_ATTR_HYPHENS
+#define android_text_Layout_ATTR_HYPHENS 8L
+#undef android_text_Layout_DIR_LEFT_TO_RIGHT
+#define android_text_Layout_DIR_LEFT_TO_RIGHT 1L
+#undef android_text_Layout_DIR_RIGHT_TO_LEFT
+#define android_text_Layout_DIR_RIGHT_TO_LEFT -1L
 /*
  * Class:     android_text_Layout
  * Method:    native_constructor
@@ -17,11 +39,67 @@ JNIEXPORT jlong JNICALL Java_android_text_Layout_native_1constructor
 
 /*
  * Class:     android_text_Layout
+ * Method:    native_add_attribute
+ * Signature: (JIIIIF)V
+ */
+JNIEXPORT void JNICALL Java_android_text_Layout_native_1add_1attribute
+  (JNIEnv *, jclass, jlong, jint, jint, jint, jint, jfloat);
+
+/*
+ * Class:     android_text_Layout
+ * Method:    native_add_placeholder
+ * Signature: (JIIII)V
+ */
+JNIEXPORT void JNICALL Java_android_text_Layout_native_1add_1placeholder
+  (JNIEnv *, jclass, jlong, jint, jint, jint, jint);
+
+/*
+ * Class:     android_text_Layout
+ * Method:    native_get_placeholder
+ * Signature: (JI[F)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_text_Layout_native_1get_1placeholder
+  (JNIEnv *, jclass, jlong, jint, jfloatArray);
+
+/*
+ * Class:     android_text_Layout
+ * Method:    native_get_line_metrics
+ * Signature: (JI[I)V
+ */
+JNIEXPORT void JNICALL Java_android_text_Layout_native_1get_1line_1metrics
+  (JNIEnv *, jclass, jlong, jint, jintArray);
+
+/*
+ * Class:     android_text_Layout
  * Method:    native_set_width
  * Signature: (JI)V
  */
 JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1width
   (JNIEnv *, jobject, jlong, jint);
+
+/*
+ * Class:     android_text_Layout
+ * Method:    native_set_alignment
+ * Signature: (JI)V
+ */
+JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1alignment
+  (JNIEnv *, jclass, jlong, jint);
+
+/*
+ * Class:     android_text_Layout
+ * Method:    native_set_paragraph_style
+ * Signature: (JFFZII)V
+ */
+JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1paragraph_1style
+  (JNIEnv *, jclass, jlong, jfloat, jfloat, jboolean, jint, jint);
+
+/*
+ * Class:     android_text_Layout
+ * Method:    native_set_max_lines
+ * Signature: (JII)V
+ */
+JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1max_1lines
+  (JNIEnv *, jclass, jlong, jint, jint);
 
 /*
  * Class:     android_text_Layout
@@ -82,25 +160,25 @@ JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1bottom
 /*
  * Class:     android_text_Layout
  * Method:    native_get_line_left
- * Signature: (JI)I
+ * Signature: (JI)F
  */
-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1left
+JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1line_1left
   (JNIEnv *, jobject, jlong, jint);
 
 /*
  * Class:     android_text_Layout
  * Method:    native_get_line_right
- * Signature: (JI)I
+ * Signature: (JI)F
  */
-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1right
+JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1line_1right
   (JNIEnv *, jobject, jlong, jint);
 
 /*
  * Class:     android_text_Layout
  * Method:    native_get_line_width
- * Signature: (JI)I
+ * Signature: (JI)F
  */
-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1width
+JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1line_1width
   (JNIEnv *, jobject, jlong, jint);
 
 /*

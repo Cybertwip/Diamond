@@ -14,7 +14,9 @@ extern "C" {
 #undef android_view_View_FOCUSABLE
 #define android_view_View_FOCUSABLE 1L
 #undef android_view_View_FOCUSABLE_MASK
-#define android_view_View_FOCUSABLE_MASK 1L
+#define android_view_View_FOCUSABLE_MASK 17L
+#undef android_view_View_FOCUSABLE_AUTO
+#define android_view_View_FOCUSABLE_AUTO 16L
 #undef android_view_View_FITS_SYSTEM_WINDOWS
 #define android_view_View_FITS_SYSTEM_WINDOWS 2L
 #undef android_view_View_VISIBLE
@@ -127,10 +129,30 @@ extern "C" {
 #define android_view_View_MEASURED_HEIGHT_STATE_SHIFT 16L
 #undef android_view_View_MEASURED_STATE_TOO_SMALL
 #define android_view_View_MEASURED_STATE_TOO_SMALL 16777216L
+#undef android_view_View_PFLAG2_TEXT_ALIGNMENT_MASK_SHIFT
+#define android_view_View_PFLAG2_TEXT_ALIGNMENT_MASK_SHIFT 13L
+#undef android_view_View_PFLAG2_TEXT_ALIGNMENT_MASK
+#define android_view_View_PFLAG2_TEXT_ALIGNMENT_MASK 57344L
+#undef android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED
+#define android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED 65536L
+#undef android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK_SHIFT
+#define android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK_SHIFT 17L
+#undef android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK
+#define android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED_MASK 917504L
+#undef android_view_View_TEXT_ALIGNMENT_DEFAULT
+#define android_view_View_TEXT_ALIGNMENT_DEFAULT 1L
+#undef android_view_View_TEXT_ALIGNMENT_RESOLVED_DEFAULT
+#define android_view_View_TEXT_ALIGNMENT_RESOLVED_DEFAULT 1L
+#undef android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED_DEFAULT
+#define android_view_View_PFLAG2_TEXT_ALIGNMENT_RESOLVED_DEFAULT 131072L
 #undef android_view_View_PFLAG2_DRAG_CAN_ACCEPT
 #define android_view_View_PFLAG2_DRAG_CAN_ACCEPT 1L
 #undef android_view_View_PFLAG2_DRAG_HOVERED
 #define android_view_View_PFLAG2_DRAG_HOVERED 2L
+#undef android_view_View_DRAG_MASK
+#define android_view_View_DRAG_MASK 3L
+#undef android_view_View_LAYOUT_DIRECTION_UNDEFINED
+#define android_view_View_LAYOUT_DIRECTION_UNDEFINED -1L
 #undef android_view_View_LAYOUT_DIRECTION_LTR
 #define android_view_View_LAYOUT_DIRECTION_LTR 0L
 #undef android_view_View_LAYOUT_DIRECTION_RTL
@@ -211,16 +233,152 @@ extern "C" {
 #define android_view_View_TEXT_DIRECTION_LTR 3L
 #undef android_view_View_TEXT_DIRECTION_RTL
 #define android_view_View_TEXT_DIRECTION_RTL 4L
+#undef android_view_View_PFLAG_FORCE_LAYOUT
+#define android_view_View_PFLAG_FORCE_LAYOUT 4096L
+#undef android_view_View_PFLAG_LAYOUT_REQUIRED
+#define android_view_View_PFLAG_LAYOUT_REQUIRED 8192L
 #undef android_view_View_PFLAG_SELECTED
 #define android_view_View_PFLAG_SELECTED 4L
 #undef android_view_View_PFLAG_DRAWABLE_STATE_DIRTY
 #define android_view_View_PFLAG_DRAWABLE_STATE_DIRTY 1024L
 #undef android_view_View_PFLAG_PRESSED
 #define android_view_View_PFLAG_PRESSED 16384L
-#undef android_view_View_PFLAG_HOVERED
-#define android_view_View_PFLAG_HOVERED 268435456L
 #undef android_view_View_PFLAG_ACTIVATED
 #define android_view_View_PFLAG_ACTIVATED 1073741824L
+#undef android_view_View_PFLAG_HOVERED
+#define android_view_View_PFLAG_HOVERED 268435456L
+#undef android_view_View_PFLAG3_IS_LAID_OUT
+#define android_view_View_PFLAG3_IS_LAID_OUT 4L
+#undef android_view_View_PFLAG3_APPLYING_INSETS
+#define android_view_View_PFLAG3_APPLYING_INSETS 32L
+#undef android_view_View_PFLAG3_FITTING_SYSTEM_WINDOWS
+#define android_view_View_PFLAG3_FITTING_SYSTEM_WINDOWS 64L
+#undef android_view_View_PFLAG3_CLUSTER
+#define android_view_View_PFLAG3_CLUSTER 32768L
+#undef android_view_View_UNDEFINED_PADDING
+#define android_view_View_UNDEFINED_PADDING -2147483648L
+#undef android_view_View_PFLAG_PREPRESSED
+#define android_view_View_PFLAG_PREPRESSED 33554432L
+#undef android_view_View_PUBLIC_STATUS_BAR_VISIBILITY_MASK
+#define android_view_View_PUBLIC_STATUS_BAR_VISIBILITY_MASK 16375L
+#undef android_view_View_SYSTEM_UI_CLEARABLE_FLAGS
+#define android_view_View_SYSTEM_UI_CLEARABLE_FLAGS 7L
+#undef android_view_View_PFLAG_SAVE_STATE_CALLED
+#define android_view_View_PFLAG_SAVE_STATE_CALLED 131072L
+#undef android_view_View_SCROLL_CAPTURE_HINT_AUTO
+#define android_view_View_SCROLL_CAPTURE_HINT_AUTO 0L
+#undef android_view_View_SCROLL_CAPTURE_HINT_EXCLUDE
+#define android_view_View_SCROLL_CAPTURE_HINT_EXCLUDE 1L
+#undef android_view_View_SCROLL_CAPTURE_HINT_INCLUDE
+#define android_view_View_SCROLL_CAPTURE_HINT_INCLUDE 2L
+#undef android_view_View_SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS
+#define android_view_View_SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS 4L
+#undef android_view_View_LAYER_TYPE_NONE
+#define android_view_View_LAYER_TYPE_NONE 0L
+#undef android_view_View_LAYER_TYPE_SOFTWARE
+#define android_view_View_LAYER_TYPE_SOFTWARE 1L
+#undef android_view_View_LAYER_TYPE_HARDWARE
+#define android_view_View_LAYER_TYPE_HARDWARE 2L
+#undef android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_UNDEFINED
+#define android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_UNDEFINED 0L
+#undef android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_SCROLL_ONLY
+#define android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_SCROLL_ONLY 1L
+#undef android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_TEXT_CURSOR
+#define android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_TEXT_CURSOR 2L
+#undef android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_INPUT_FOCUS
+#define android_view_View_RECTANGLE_ON_SCREEN_REQUEST_SOURCE_INPUT_FOCUS 3L
+#undef android_view_View_POINTER_CAPTURE_MODE_UNCAPTURED
+#define android_view_View_POINTER_CAPTURE_MODE_UNCAPTURED 0L
+#undef android_view_View_POINTER_CAPTURE_MODE_ABSOLUTE
+#define android_view_View_POINTER_CAPTURE_MODE_ABSOLUTE 1L
+#undef android_view_View_POINTER_CAPTURE_MODE_RELATIVE
+#define android_view_View_POINTER_CAPTURE_MODE_RELATIVE 2L
+#undef android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_AUTO
+#define android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_AUTO 0L
+#undef android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_YES
+#define android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_YES 1L
+#undef android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_NO
+#define android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_NO 2L
+#undef android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_YES_EXCLUDE_DESCENDANTS
+#define android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_YES_EXCLUDE_DESCENDANTS 4L
+#undef android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+#define android_view_View_IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS 8L
+#undef android_view_View_IMPORTANT_FOR_ACCESSIBILITY_AUTO
+#define android_view_View_IMPORTANT_FOR_ACCESSIBILITY_AUTO 0L
+#undef android_view_View_IMPORTANT_FOR_ACCESSIBILITY_YES
+#define android_view_View_IMPORTANT_FOR_ACCESSIBILITY_YES 1L
+#undef android_view_View_IMPORTANT_FOR_ACCESSIBILITY_NO
+#define android_view_View_IMPORTANT_FOR_ACCESSIBILITY_NO 2L
+#undef android_view_View_IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+#define android_view_View_IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS 4L
+#undef android_view_View_ACCESSIBILITY_LIVE_REGION_NONE
+#define android_view_View_ACCESSIBILITY_LIVE_REGION_NONE 0L
+#undef android_view_View_ACCESSIBILITY_LIVE_REGION_POLITE
+#define android_view_View_ACCESSIBILITY_LIVE_REGION_POLITE 1L
+#undef android_view_View_ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+#define android_view_View_ACCESSIBILITY_LIVE_REGION_ASSERTIVE 2L
+#undef android_view_View_ACCESSIBILITY_DATA_SENSITIVE_AUTO
+#define android_view_View_ACCESSIBILITY_DATA_SENSITIVE_AUTO 0L
+#undef android_view_View_ACCESSIBILITY_DATA_SENSITIVE_YES
+#define android_view_View_ACCESSIBILITY_DATA_SENSITIVE_YES 1L
+#undef android_view_View_ACCESSIBILITY_DATA_SENSITIVE_NO
+#define android_view_View_ACCESSIBILITY_DATA_SENSITIVE_NO 2L
+#undef android_view_View_POPULATING_ACCESSIBILITY_EVENT_TYPES
+#define android_view_View_POPULATING_ACCESSIBILITY_EVENT_TYPES 8511935L
+#undef android_view_View_FIND_VIEWS_WITH_TEXT
+#define android_view_View_FIND_VIEWS_WITH_TEXT 1L
+#undef android_view_View_FIND_VIEWS_WITH_CONTENT_DESCRIPTION
+#define android_view_View_FIND_VIEWS_WITH_CONTENT_DESCRIPTION 2L
+#undef android_view_View_SCROLL_INDICATOR_TOP
+#define android_view_View_SCROLL_INDICATOR_TOP 1L
+#undef android_view_View_SCROLL_INDICATOR_BOTTOM
+#define android_view_View_SCROLL_INDICATOR_BOTTOM 2L
+#undef android_view_View_SCROLL_INDICATOR_LEFT
+#define android_view_View_SCROLL_INDICATOR_LEFT 4L
+#undef android_view_View_SCROLL_INDICATOR_RIGHT
+#define android_view_View_SCROLL_INDICATOR_RIGHT 8L
+#undef android_view_View_SCROLL_INDICATOR_START
+#define android_view_View_SCROLL_INDICATOR_START 16L
+#undef android_view_View_SCROLL_INDICATOR_END
+#define android_view_View_SCROLL_INDICATOR_END 32L
+#undef android_view_View_CONTENT_SENSITIVITY_AUTO
+#define android_view_View_CONTENT_SENSITIVITY_AUTO 0L
+#undef android_view_View_CONTENT_SENSITIVITY_SENSITIVE
+#define android_view_View_CONTENT_SENSITIVITY_SENSITIVE 1L
+#undef android_view_View_CONTENT_SENSITIVITY_NOT_SENSITIVE
+#define android_view_View_CONTENT_SENSITIVITY_NOT_SENSITIVE 2L
+#undef android_view_View_REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+#define android_view_View_REQUESTED_FRAME_RATE_CATEGORY_DEFAULT NaNf
+#undef android_view_View_REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
+#define android_view_View_REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE -1.0f
+#undef android_view_View_REQUESTED_FRAME_RATE_CATEGORY_LOW
+#define android_view_View_REQUESTED_FRAME_RATE_CATEGORY_LOW -2.0f
+#undef android_view_View_REQUESTED_FRAME_RATE_CATEGORY_NORMAL
+#define android_view_View_REQUESTED_FRAME_RATE_CATEGORY_NORMAL -3.0f
+#undef android_view_View_REQUESTED_FRAME_RATE_CATEGORY_HIGH
+#define android_view_View_REQUESTED_FRAME_RATE_CATEGORY_HIGH -4.0f
+#undef android_view_View_AUTOFILL_TYPE_NONE
+#define android_view_View_AUTOFILL_TYPE_NONE 0L
+#undef android_view_View_AUTOFILL_TYPE_TEXT
+#define android_view_View_AUTOFILL_TYPE_TEXT 1L
+#undef android_view_View_AUTOFILL_TYPE_TOGGLE
+#define android_view_View_AUTOFILL_TYPE_TOGGLE 2L
+#undef android_view_View_AUTOFILL_TYPE_LIST
+#define android_view_View_AUTOFILL_TYPE_LIST 3L
+#undef android_view_View_AUTOFILL_TYPE_DATE
+#define android_view_View_AUTOFILL_TYPE_DATE 4L
+#undef android_view_View_IMPORTANT_FOR_AUTOFILL_AUTO
+#define android_view_View_IMPORTANT_FOR_AUTOFILL_AUTO 0L
+#undef android_view_View_IMPORTANT_FOR_AUTOFILL_YES
+#define android_view_View_IMPORTANT_FOR_AUTOFILL_YES 1L
+#undef android_view_View_IMPORTANT_FOR_AUTOFILL_NO
+#define android_view_View_IMPORTANT_FOR_AUTOFILL_NO 2L
+#undef android_view_View_IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS
+#define android_view_View_IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS 4L
+#undef android_view_View_IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+#define android_view_View_IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS 8L
+#undef android_view_View_AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+#define android_view_View_AUTOFILL_FLAG_INCLUDE_NOT_IMPORTANT_VIEWS 1L
 /*
  * Class:     android_view_View
  * Method:    nativeSetOnTouchListener
@@ -244,6 +402,22 @@ JNIEXPORT void JNICALL Java_android_view_View_nativeSetOnClickListener
  */
 JNIEXPORT jlong JNICALL Java_android_view_View_native_1constructor
   (JNIEnv *, jobject, jobject, jobject);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_hasAndroidLayout
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_view_View_native_1hasAndroidLayout
+  (JNIEnv *, jclass, jlong);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_drawThroughJava
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1drawThroughJava
+  (JNIEnv *, jobject, jlong);
 
 /*
  * Class:     android_view_View
@@ -359,6 +533,14 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_native_1gtkEventPropagation
 
 /*
  * Class:     android_view_View
+ * Method:    native_gtkScrollTarget
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_view_View_native_1gtkScrollTarget
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_view_View
  * Method:    native_registerTouchEventPropagation
  * Signature: (J)V
  */
@@ -367,10 +549,18 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1registerTouchEventPropagat
 
 /*
  * Class:     android_view_View
- * Method:    nativeRequestFocus
- * Signature: (JI)V
+ * Method:    nativeSetOnKeyListener
+ * Signature: (J)V
  */
-JNIEXPORT void JNICALL Java_android_view_View_nativeRequestFocus
+JNIEXPORT void JNICALL Java_android_view_View_nativeSetOnKeyListener
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_view_View
+ * Method:    nativeRequestFocus
+ * Signature: (JI)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_view_View_nativeRequestFocus
   (JNIEnv *, jobject, jlong, jint);
 
 /*
@@ -423,10 +613,34 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setPadding
 
 /*
  * Class:     android_view_View
+ * Method:    native_setKeyboardFocusable
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setKeyboardFocusable
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_setNativeFocusable
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setNativeFocusable
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_view_View
  * Method:    nativeSetOnLongClickListener
  * Signature: (J)V
  */
 JNIEXPORT void JNICALL Java_android_view_View_nativeSetOnLongClickListener
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_view_View
+ * Method:    nativeSetOnHoverListener
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_nativeSetOnHoverListener
   (JNIEnv *, jobject, jlong);
 
 /*
@@ -455,11 +669,35 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_native_1getMatrix
 
 /*
  * Class:     android_view_View
+ * Method:    nativeClearFocus
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_nativeClearFocus
+  (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_setAnimating
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setAnimating
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_view_View
  * Method:    nativeIsAttachedToWindow
  * Signature: (J)Z
  */
 JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow
   (JNIEnv *, jobject, jlong);
+
+/*
+ * Class:     android_view_View
+ * Method:    nativeIsInTouchMode
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsInTouchMode
+  (JNIEnv *, jclass, jlong);
 
 /*
  * Class:     android_view_View
@@ -471,6 +709,22 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1keep_1screen_1on
 
 /*
  * Class:     android_view_View
+ * Method:    native_setShadow
+ * Signature: (JIIIIFFFFFFFF)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setShadow
+  (JNIEnv *, jobject, jlong, jint, jint, jint, jint, jfloat, jfloat, jfloat, jfloat, jfloat, jfloat, jfloat, jfloat);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_setOutlineClip
+ * Signature: (JZIIIIFJ)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setOutlineClip
+  (JNIEnv *, jobject, jlong, jboolean, jint, jint, jint, jint, jfloat, jlong);
+
+/*
+ * Class:     android_view_View
  * Method:    native_getGlobalVisibleRect
  * Signature: (JLandroid/graphics/Rect;)Z
  */
@@ -479,11 +733,27 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_native_1getGlobalVisibleRect
 
 /*
  * Class:     android_view_View
- * Method:    getWindowVisibleDisplayFrame
+ * Method:    native_getWindowVisibleDisplayFrame
  * Signature: (Landroid/graphics/Rect;)V
  */
-JNIEXPORT void JNICALL Java_android_view_View_getWindowVisibleDisplayFrame
+JNIEXPORT void JNICALL Java_android_view_View_native_1getWindowVisibleDisplayFrame
   (JNIEnv *, jobject, jobject);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_setTooltipText
+ * Signature: (JLjava/lang/String;)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setTooltipText
+  (JNIEnv *, jobject, jlong, jstring);
+
+/*
+ * Class:     android_view_View
+ * Method:    native_setClipBounds
+ * Signature: (JZIIII)V
+ */
+JNIEXPORT void JNICALL Java_android_view_View_native_1setClipBounds
+  (JNIEnv *, jobject, jlong, jboolean, jint, jint, jint, jint);
 
 #ifdef __cplusplus
 }

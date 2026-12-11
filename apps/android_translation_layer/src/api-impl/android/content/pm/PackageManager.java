@@ -17,6 +17,7 @@
 package android.content.pm;
 
 import android.annotation.NonNull;
+import android.annotation.SystemApi;
 import android.annotation.SdkConstant;
 import android.annotation.SdkConstant.SdkConstantType;
 import android.atl.ATLLoadedApp;
@@ -56,6 +57,225 @@ class IPackageMoveObserver {}
  * You can find this class through {@link Context#getPackageManager}.
  */
 public class PackageManager {
+
+	/* AOSP PackageManager.Property (android-16.0.0_r4) */
+	public static final class Property implements android.os.Parcelable {
+		private static final int TYPE_BOOLEAN = 1;
+		private static final int TYPE_FLOAT = 2;
+		private static final int TYPE_INTEGER = 3;
+		private static final int TYPE_RESOURCE = 4;
+		private static final int TYPE_STRING = 5;
+		private final String mName;
+		private final int mType;
+		private final String mClassName;
+		private final String mPackageName;
+		private boolean mBooleanValue;
+		private float mFloatValue;
+		private int mIntegerValue;
+		private String mStringValue;
+
+		public Property(String name, int type, String packageName, String className) {
+			if (type < TYPE_BOOLEAN || type > TYPE_STRING) {
+				throw new IllegalArgumentException("Invalid type");
+			}
+			this.mName = Objects.requireNonNull(name);
+			this.mType = type;
+			this.mPackageName = Objects.requireNonNull(packageName);
+			this.mClassName = className;
+		}
+
+		public Property(String name, boolean value, String packageName, String className) {
+			this(name, TYPE_BOOLEAN, packageName, className);
+			mBooleanValue = value;
+		}
+
+		public Property(String name, float value, String packageName, String className) {
+			this(name, TYPE_FLOAT, packageName, className);
+			mFloatValue = value;
+		}
+
+		public Property(String name, int value, boolean isResource, String packageName, String className) {
+			this(name, isResource ? TYPE_RESOURCE : TYPE_INTEGER, packageName, className);
+			mIntegerValue = value;
+		}
+
+		public Property(String name, String value, String packageName, String className) {
+			this(name, TYPE_STRING, packageName, className);
+			mStringValue = value;
+		}
+
+		public int getType() {
+			return mType;
+		}
+
+		public String getName() {
+			return mName;
+		}
+
+		public String getPackageName() {
+			return mPackageName;
+		}
+
+		public String getClassName() {
+			return mClassName;
+		}
+
+		public boolean getBoolean() {
+			return mBooleanValue;
+		}
+
+		public boolean isBoolean() {
+			return mType == TYPE_BOOLEAN;
+		}
+
+		public float getFloat() {
+			return mFloatValue;
+		}
+
+		public boolean isFloat() {
+			return mType == TYPE_FLOAT;
+		}
+
+		public int getInteger() {
+			return mType == TYPE_INTEGER ? mIntegerValue : 0;
+		}
+
+		public boolean isInteger() {
+			return mType == TYPE_INTEGER;
+		}
+
+		public int getResourceId() {
+			return mType == TYPE_RESOURCE ? mIntegerValue : 0;
+		}
+
+		public boolean isResourceId() {
+			return mType == TYPE_RESOURCE;
+		}
+
+		public String getString() {
+			return mStringValue;
+		}
+
+		public boolean isString() {
+			return mType == TYPE_STRING;
+		}
+
+		public android.os.Bundle toBundle(android.os.Bundle outBundle) {
+			final android.os.Bundle b = outBundle == null || outBundle == android.os.Bundle.EMPTY ? new android.os.Bundle() : outBundle;
+			if (mType == TYPE_BOOLEAN) {
+				b.putBoolean(mName, mBooleanValue);
+			} else if (mType == TYPE_FLOAT) {
+				b.putFloat(mName, mFloatValue);
+			} else if (mType == TYPE_INTEGER) {
+				b.putInt(mName, mIntegerValue);
+			} else if (mType == TYPE_RESOURCE) {
+				b.putInt(mName, mIntegerValue);
+			} else if (mType == TYPE_STRING) {
+				b.putString(mName, mStringValue);
+			}
+			return b;
+		}
+
+		@Override
+		public int describeContents() {
+			return 0;
+		}
+
+		@Override
+		public void writeToParcel(android.os.Parcel dest, int flags) {
+			dest.writeString(mName);
+			dest.writeInt(mType);
+			dest.writeString(mPackageName);
+			dest.writeString(mClassName);
+			if (mType == TYPE_BOOLEAN) {
+				dest.writeBoolean(mBooleanValue);
+			} else if (mType == TYPE_FLOAT) {
+				dest.writeFloat(mFloatValue);
+			} else if (mType == TYPE_INTEGER) {
+				dest.writeInt(mIntegerValue);
+			} else if (mType == TYPE_RESOURCE) {
+				dest.writeInt(mIntegerValue);
+			} else if (mType == TYPE_STRING) {
+				dest.writeString(mStringValue);
+			}
+		}
+
+		public static final android.os.Parcelable.Creator<Property> CREATOR = new android.os.Parcelable.Creator<Property>() {
+			@Override
+			public Property createFromParcel(android.os.Parcel source) {
+				final String name = source.readString();
+				final int type = source.readInt();
+				final String packageName = source.readString();
+				final String className = source.readString();
+				if (type == TYPE_BOOLEAN) {
+					return new Property(name, source.readBoolean(), packageName, className);
+				} else if (type == TYPE_FLOAT) {
+					return new Property(name, source.readFloat(), packageName, className);
+				} else if (type == TYPE_INTEGER) {
+					return new Property(name, source.readInt(), false, packageName, className);
+				} else if (type == TYPE_RESOURCE) {
+					return new Property(name, source.readInt(), true, packageName, className);
+				} else if (type == TYPE_STRING) {
+					return new Property(name, source.readString(), packageName, className);
+				}
+				return null;
+			}
+
+			@Override
+			public Property[] newArray(int size) {
+				return new Property[size];
+			}
+		};
+
+		@Override
+		public boolean equals(Object obj) {
+			if (!(obj instanceof Property)) {
+				return false;
+			}
+			final Property property = (Property)obj;
+			return mType == property.mType &&
+			    Objects.equals(mName, property.mName) &&
+			    Objects.equals(mClassName, property.mClassName) &&
+			    Objects.equals(mPackageName, property.mPackageName) &&
+			    (mType == TYPE_BOOLEAN ? mBooleanValue == property.mBooleanValue :
+			     mType == TYPE_FLOAT ? Float.compare(mFloatValue, property.mFloatValue) == 0 :
+			     mType == TYPE_INTEGER ? mIntegerValue == property.mIntegerValue :
+			     mType == TYPE_RESOURCE ? mIntegerValue == property.mIntegerValue :
+			     mStringValue.equals(property.mStringValue));
+		}
+
+		@Override
+		public int hashCode() {
+			int result = Objects.hash(mName, mType, mClassName, mPackageName);
+			if (mType == TYPE_BOOLEAN) {
+				result = 31 * result + (mBooleanValue ? 1 : 0);
+			} else if (mType == TYPE_FLOAT) {
+				result = 31 * result + Float.floatToIntBits(mFloatValue);
+			} else if (mType == TYPE_INTEGER) {
+				result = 31 * result + mIntegerValue;
+			} else if (mType == TYPE_RESOURCE) {
+				result = 31 * result + mIntegerValue;
+			} else if (mType == TYPE_STRING) {
+				result = 31 * result + mStringValue.hashCode();
+			}
+			return result;
+		}
+	}
+
+	/* AOSP ApplicationPackageManager.getProperty(String, String) -> PackageManagerService.getPropertyAsUser(): the
+	 * <property> of the package's <application> with that name, else NameNotFoundException */
+	public Property getProperty(String propertyName, String packageName) throws NameNotFoundException {
+		Objects.requireNonNull(packageName);
+		Objects.requireNonNull(propertyName);
+		PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
+		if (pkg == null && package_info.packageName.equals(packageName))
+			pkg = ATLLoadedApp.getPrimaryApplication().pkg;
+		Property property = pkg != null ? pkg.mProperties.get(propertyName) : null;
+		if (property == null)
+			throw new NameNotFoundException();
+		return property;
+	}
+
 
 	private final static String TAG = "PackageManager";
 
@@ -130,6 +350,12 @@ public class PackageManager {
 	 * This applies for any API returning a ComponentInfo subclass.
 	 */
 	public static final int GET_META_DATA = 0x00000080;
+	/* AOSP PackageManager.INSTALL_REASON_* */
+	public static final int INSTALL_REASON_UNKNOWN = 0;
+	public static final int INSTALL_REASON_POLICY = 1;
+	public static final int INSTALL_REASON_DEVICE_RESTORE = 2;
+	public static final int INSTALL_REASON_DEVICE_SETUP = 3;
+	public static final int INSTALL_REASON_USER = 4;
 
 	/**
 	 * {@link PackageInfo} flag: return the
@@ -205,6 +431,14 @@ public class PackageManager {
 	 * supplied Intent.
 	 */
 	public static final int MATCH_DEFAULT_ONLY = 0x00010000;
+
+	/**
+	 * {@link PackageInfo} flag: return the signing certificates associated with
+	 * this package.  Each entry is a signing certificate that the package
+	 * has proven it is authorized to use, usually a past signing certificate from
+	 * which it has rotated.
+	 */
+	public static final int GET_SIGNING_CERTIFICATES = 0x08000000;
 
 	/**
 	 * Permission check result: this is returned by {@link #checkPermission}
@@ -878,6 +1112,14 @@ public class PackageManager {
 
 	/**
 	 * Feature for {@link #getSystemAvailableFeatures} and
+	 * {@link #hasSystemFeature}: The device includes at least one form of audio
+	 * output, as defined in the Android Compatibility Definition Document (CDD)
+	 */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_AUDIO_OUTPUT = "android.hardware.audio.output";
+
+	/**
+	 * Feature for {@link #getSystemAvailableFeatures} and
 	 * {@link #hasSystemFeature}: The device is capable of communicating with
 	 * other devices via Bluetooth.
 	 */
@@ -921,6 +1163,14 @@ public class PackageManager {
 	 */
 	@SdkConstant(SdkConstantType.FEATURE)
 	public static final String FEATURE_CAMERA_FLASH = "android.hardware.camera.flash";
+
+	/**
+	 * Feature for {@link #getSystemAvailableFeatures} and
+	 * {@link #hasSystemFeature}: The device can support having an external camera connected to it.
+	 * The external camera may not always be connected or available to applications to use.
+	 */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_CAMERA_EXTERNAL = "android.hardware.camera.external";
 
 	/**
 	 * Feature for {@link #getSystemAvailableFeatures} and
@@ -976,6 +1226,12 @@ public class PackageManager {
 	 */
 	@SdkConstant(SdkConstantType.FEATURE)
 	public static final String FEATURE_NFC = "android.hardware.nfc";
+
+	public static final String FEATURE_FINGERPRINT = "android.hardware.fingerprint";
+
+	public static final String FEATURE_FACE = "android.hardware.biometrics.face";
+
+	public static final String FEATURE_IRIS = "android.hardware.biometrics.iris";
 
 	/**
 	 * Feature for {@link #getSystemAvailableFeatures} and
@@ -1068,6 +1324,22 @@ public class PackageManager {
 	 */
 	@SdkConstant(SdkConstantType.FEATURE)
 	public static final String FEATURE_TELEPHONY_CDMA = "android.hardware.telephony.cdma";
+
+	/** AOSP: the device supports circuit-switched calls (TelephonyManager/Telecom) */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_TELEPHONY_CALLING = "android.hardware.telephony.calling";
+
+	/** AOSP: the device supports cellular data */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_TELEPHONY_DATA = "android.hardware.telephony.data";
+
+	/** AOSP: the device supports SMS/MMS */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_TELEPHONY_MESSAGING = "android.hardware.telephony.messaging";
+
+	/** AOSP: the device supports subscriptions (SubscriptionManager) */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_TELEPHONY_SUBSCRIPTION = "android.hardware.telephony.subscription";
 
 	/**
 	 * Feature for {@link #getSystemAvailableFeatures} and
@@ -1273,6 +1545,22 @@ public class PackageManager {
 	public static final String FEATURE_WATCH = "android.hardware.type.watch";
 
 	/**
+	 * Feature for {@link #getSystemAvailableFeatures} and
+	 * {@link #hasSystemFeature}: The device supports picture-in-picture multi-window mode.
+	 */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_PICTURE_IN_PICTURE = "android.software.picture_in_picture";
+
+	/**
+	 * Feature for {@link #getSystemAvailableFeatures} and
+	 * {@link #hasSystemFeature}: The device supports expanded picture-in-picture multi-window mode.
+	 *
+	 * @see android.app.PictureInPictureParams.Builder#setExpandedAspectRatio
+	 */
+	@SdkConstant(SdkConstantType.FEATURE)
+	public static final String FEATURE_EXPANDED_PICTURE_IN_PICTURE = "android.software.expanded_picture_in_picture";
+
+	/**
 	 * Action to external storage service to clean out removed apps.
 	 * @hide
 	 */
@@ -1400,7 +1688,11 @@ public class PackageManager {
 		if (packageName.equals("atl") || packageName.equals("android")) {
 			PackageInfo info = new PackageInfo();
 			info.packageName = packageName;
-			info.signatures = new Signature[] {new Signature(new byte[0])};
+			/* signed with ATL's platform certificate, like "android" with a device's platform key */
+			if ((flags & GET_SIGNATURES) != 0)
+				info.signatures = android.atl.ATLSigHelper.getPlatformSignatures();
+			if ((flags & GET_SIGNING_CERTIFICATES) != 0)
+				info.signingInfo = new SigningInfo(android.atl.ATLSigHelper.getPlatformSignatures());
 			return info;
 		}
 		PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
@@ -1449,6 +1741,86 @@ public class PackageManager {
 	 * launch the main activity in the package, or null if the package does
 	 * not contain such an activity.
 	 */
+	/* AOSP ApplicationPackageManager.getLeanbackLaunchIntentForPackage / getLaunchIntentForPackageAndCategory */
+	public Intent getLeanbackLaunchIntentForPackage(String packageName) {
+		// Try to find a main launcher activity for the given categories.
+		Intent intentToResolve = new Intent(Intent.ACTION_MAIN);
+		intentToResolve.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+		intentToResolve.setPackage(packageName);
+		List<ResolveInfo> ris = queryIntentActivities(intentToResolve, 0);
+
+		if (ris == null || ris.size() <= 0) {
+			return null;
+		}
+		Intent intent = new Intent(intentToResolve);
+		intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+		intent.setClassName(ris.get(0).activityInfo.packageName, ris.get(0).activityInfo.name);
+		return intent;
+	}
+
+	/* AOSP ApplicationPackageManager.getProperty(String, ComponentName) -> getPropertyAsUser(name, package, className):
+	 * ATL parses only the <property> elements of <application> (PackageParser.parseProperty), so a component's
+	 * property is never found and the lookup ends in NameNotFoundException, as for an undeclared one. */
+	public Property getProperty(String propertyName, ComponentName component) throws NameNotFoundException {
+		Objects.requireNonNull(component);
+		Objects.requireNonNull(propertyName);
+		throw new NameNotFoundException();
+	}
+
+	/* AOSP ApplicationPackageManager.getPackageInfo(VersionedPackage, int) -> getPackageInfoVersioned(): the package's
+	 * info if its version code is the requested one (VERSION_CODE_HIGHEST: any), else NameNotFoundException */
+	public PackageInfo getPackageInfo(VersionedPackage versionedPackage, int flags) throws NameNotFoundException {
+		PackageInfo info = getPackageInfo(versionedPackage.getPackageName(), flags);
+		long wanted = versionedPackage.getLongVersionCode();
+		if (wanted != VERSION_CODE_HIGHEST && info.getLongVersionCode() != wanted)
+			throw new NameNotFoundException(versionedPackage.getPackageName() + " version " + wanted);
+		return info;
+	}
+
+	public PackageInfo getPackageInfo(VersionedPackage versionedPackage, PackageInfoFlags flags) throws NameNotFoundException {
+		return getPackageInfo(versionedPackage, (int)flags.getValue());
+	}
+
+	/* AOSP PackageManager.getArchivedPackage: archived package info of an installed package, else null.
+	 * PackageManagerService builds it from the installed package: signing info and its launcher activities. */
+	public ArchivedPackageInfo getArchivedPackage(String packageName) {
+		Objects.requireNonNull(packageName);
+		PackageInfo info;
+		try {
+			info = getPackageInfo(packageName, GET_SIGNING_CERTIFICATES);
+		} catch (NameNotFoundException e) {
+			return null;
+		}
+		java.util.List<ArchivedActivityInfo> activities = new java.util.ArrayList<>();
+		Intent launch = getLaunchIntentForPackage(packageName);
+		if (launch != null && launch.getComponent() != null) {
+			CharSequence label = info.applicationInfo != null ? info.applicationInfo.loadLabel(this) : packageName;
+			activities.add(new ArchivedActivityInfo(label, launch.getComponent()));
+		}
+		return new ArchivedPackageInfo(packageName, info.signingInfo, activities);
+	}
+
+	/* AOSP ApplicationPackageManager.getLaunchIntentSenderForPackage: PackageManagerService resolves the launcher
+	 * activity and returns an IntentSender (activity PendingIntent) for it; no launcher activity -> IllegalArgumentException */
+	public IntentSender getLaunchIntentSenderForPackage(String packageName) {
+		Intent launch = getLaunchIntentForPackage(packageName);
+		if (launch == null)
+			throw new IllegalArgumentException("No launcher activity found for " + packageName);
+		launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+		return android.app.PendingIntent.getActivity(null, 0, launch, android.app.PendingIntent.FLAG_IMMUTABLE).getIntentSender();
+	}
+
+	/* AOSP PackageManager.isAutoRevokeWhitelisted(String) returns false */
+	public boolean isAutoRevokeWhitelisted(String packageName) {
+		return false;
+	}
+
+	/* AOSP ApplicationPackageManager.isAutoRevokeWhitelisted asks the permission manager whether the
+	 * user or installer exempted the app from permission auto-revoke; no exemption is the default. */
+	public boolean isAutoRevokeWhitelisted() {
+		return false;
+	}
+
 	public Intent getLaunchIntentForPackage(String packageName) {
 		PackageParser.Package pkg = ATLLoadedApp.getPrimaryApplication().pkg;
 		if (!pkg.packageName.equals(packageName)) {
@@ -1520,7 +1892,25 @@ public class PackageManager {
 	 */
 	public PermissionInfo getPermissionInfo(String name, int flags)
 	    throws NameNotFoundException {
-		return null;
+		// AOSP asks the permission registry of all packages; ATL knows the app, the framework
+		// (framework-res's manifest) and Play Services, which it always makes visible
+		ArrayList<PackageParser.Package> pkgs = new ArrayList<>();
+		pkgs.add(ATLLoadedApp.getPrimaryApplication().pkg);
+		pkgs.add(ATLLoadedApp.getSystemApplication().pkg);
+		for (String packageName : ATLLoadedApp.play_services) {
+			PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
+			if (pkg != null) {
+				pkgs.add(pkg);
+			}
+		}
+		for (PackageParser.Package pkg : pkgs) {
+			for (PackageParser.Permission permission : pkg.permissions) {
+				if (name.equals(permission.info.name)) {
+					return PackageParser.generatePermissionInfo(permission, flags);
+				}
+			}
+		}
+		throw new NameNotFoundException(name);
 	}
 
 	/**
@@ -1641,10 +2031,6 @@ public class PackageManager {
 		PackageInfo packageInfo = getPackageInfo(component.getPackageName(), PackageManager.GET_ACTIVITIES);
 		for (ActivityInfo info : packageInfo.activities) {
 			if (info.name.equals(component.getClassName())) {
-				/* Breeze Weather tries to override the night mode setting, but we don't implement configuration overriding yet.
-				 * AppCompatDelegateImpl.updateAppConfiguration() checks if the setting is correctly overridden and otherwise recreates the activity.
-				 * To prevent infinite recreation, we set the CONFIG_UI_MODE flag, indicating that the activity can handle night mode change without recreation. */
-				info.configChanges = ActivityInfo.CONFIG_UI_MODE;
 				return info;
 			}
 		}
@@ -1769,9 +2155,24 @@ public class PackageManager {
 	 * @see #GET_SIGNATURES
 	 * @see #GET_UNINSTALLED_PACKAGES
 	 */
+	/* AOSP ApplicationPackageManager: the mainline modules of the system; ATL has none */
+	public List<ModuleInfo> getInstalledModules(int flags) {
+		return new java.util.ArrayList<ModuleInfo>();
+	}
+
+	public ModuleInfo getModuleInfo(String packageName, int flags) throws NameNotFoundException {
+		throw new NameNotFoundException("No module info for package: " + packageName);
+	}
+
 	public List<PackageInfo> getInstalledPackages(int flags) {
 		List<PackageInfo> ret = new ArrayList<PackageInfo>();
-		ret.add(package_info);
+		for (String packageName : ATLLoadedAppManager.getInstalledPackageNames()) {
+			try {
+				ret.add(getPackageInfo(packageName, flags));
+			} catch (NameNotFoundException e) {
+				Slog.w(TAG, "getInstalledPackages: cannot parse " + packageName);
+			}
+		}
 		return ret;
 	}
 
@@ -1848,7 +2249,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public List<PackageInfo> getInstalledPackages(int flags, int userId) {
-		return null;
+		return getInstalledPackages(flags);
 	}
 
 	/**
@@ -1865,7 +2266,48 @@ public class PackageManager {
 	 * @see #PERMISSION_GRANTED
 	 * @see #PERMISSION_DENIED
 	 */
+	/* AOSP takes it from the permission controller: its label of the background location option (in ATL, framework-res has it) */
+	public CharSequence getBackgroundPermissionOptionLabel() {
+		return Resources.getSystem().getText(com.android.internal.R.string.app_permission_button_allow_always);
+	}
+
+	/* AOSP PermissionManagerServiceImpl.shouldShowRequestPermissionRationale(): false for a granted or unknown
+	 * permission, else whether the user set its state (FLAG_PERMISSION_USER_SET). ATL has no grant dialog the user
+	 * could have answered; the one user decision is switching a permission off (ATL_DENIED_PERMISSIONS), which
+	 * the permission controller's settings also record as USER_SET. A permission denied because the device lacks
+	 * it (no camera, no location portal) is fixed by the system, so no rationale either. @hide */
+	public boolean shouldShowRequestPermissionRationale(String permName) {
+		if (checkPermission(permName, android.atl.ATLLoadedApp.getPrimaryApplication().pkg.packageName) == PERMISSION_GRANTED)
+			return false;
+		if (!deniedByUser(permName))
+			return false;
+		try {
+			getPermissionInfo(permName, 0);
+		} catch (NameNotFoundException e) {
+			return false;
+		}
+		return true;
+	}
+
+	private static java.util.Set<String> deniedByUser;
+
+	/* a permission the user switched off for this app (the launcher passes them in ATL_DENIED_PERMISSIONS, comma
+	 * separated): like a permission revoked in Android's settings, ATL answers «denied» and the API refuses */
+	public static synchronized boolean deniedByUser(String permName) {
+		if (deniedByUser == null) {
+			deniedByUser = new java.util.HashSet<>();
+			String list = System.getenv("ATL_DENIED_PERMISSIONS");
+			if (list != null)
+				for (String p : list.split(","))
+					if (!p.trim().isEmpty())
+						deniedByUser.add(p.trim());
+		}
+		return permName != null && deniedByUser.contains(permName);
+	}
+
 	public int checkPermission(String permName, String pkgName) {
+		if (deniedByUser(permName))
+			return PERMISSION_DENIED;
 		if (permName != null && permName.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"))
 			return PERMISSION_GRANTED;
 
@@ -1874,26 +2316,97 @@ public class PackageManager {
 			// for now, the app can access anything it wants, so no point telling it otherwise
 			case "android.permission.WRITE_EXTERNAL_STORAGE":
 			case "android.permission.READ_EXTERNAL_STORAGE":
+			// Android 13 split these off READ_EXTERNAL_STORAGE (platform.xml split-permission, targetSdk 33):
+			// the same access, so the same answer
+			case "android.permission.READ_MEDIA_AUDIO":
+			case "android.permission.READ_MEDIA_IMAGES":
+			case "android.permission.READ_MEDIA_VIDEO":
 			case "com.google.android.c2dm.permission.SEND":
 				return PERMISSION_GRANTED;
 			case "android.permission.ACCESS_NETWORK_STATE":
 				return PERMISSION_GRANTED;
-			// only tell the app that it can access location if it *actually* can
-			// (until we find apps that refuse to launch without being lied to anyway)
+			// ATL serves these APIs without asking the user, so denying them only misleads the app
+			case "android.permission.GET_ACCOUNTS":
+			case "android.permission.READ_PHONE_STATE":
+			case "android.permission.POST_NOTIFICATIONS":
+				return PERMISSION_GRANTED;
+			// runtime permissions: AOSP grants only what the manifest requests; ATL has no dialog of its own, the
+			// desktop asks (location portal in a Flatpak, GeoClue's agent outside). After a «no» there, or without
+			// a location service, the app has no location permission.
 			case "android.permission.ACCESS_FINE_LOCATION":
 			case "android.permission.ACCESS_COARSE_LOCATION":
-				if (System.getenv("ATL_UGLY_ENABLE_LOCATION") != null)
+			// the desktop gives the position whether the window is shown or not
+			case "android.permission.ACCESS_BACKGROUND_LOCATION":
+				if (requestedPermissions(pkgName).contains(permName)
+				    && android.location.LocationManager.available())
+					return PERMISSION_GRANTED;
+				else
+					return PERMISSION_DENIED;
+			/* runtime permissions of Android 12 (group NEARBY_DEVICES): granted when the manifest requests them, or,
+			 * for apps targeting below S, the BLUETOOTH or BLUETOOTH_ADMIN permission they split from (platform.xml
+			 * split-permission targetSdk 31); ATL has no dialog, BlueZ and the desktop decide what an app reaches */
+			case "android.permission.BLUETOOTH_SCAN":
+			case "android.permission.BLUETOOTH_CONNECT":
+			case "android.permission.BLUETOOTH_ADVERTISE": {
+				ATLLoadedApp app = ATLLoadedApp.getPrimaryApplication();
+				if (app.pkg.requestedPermissions.contains(permName))
+					return PERMISSION_GRANTED;
+				if (app.pkg.applicationInfo.targetSdkVersion < 31
+				    && (app.pkg.requestedPermissions.contains("android.permission.BLUETOOTH")
+				        || app.pkg.requestedPermissions.contains("android.permission.BLUETOOTH_ADMIN")))
+					return PERMISSION_GRANTED;
+				return PERMISSION_DENIED;
+			}
+			/* SMS (runtime permissions in AOSP): granted to the app that requests them when the modem can send SMS, like
+			 * the location permissions when the desktop has a location service */
+			case "android.permission.SEND_SMS":
+			case "android.permission.RECEIVE_SMS":
+			case "android.permission.READ_SMS":
+			case "android.permission.RECEIVE_MMS":
+			case "android.permission.RECEIVE_WAP_PUSH":
+				return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.contains(permName) && hasSystemFeature(FEATURE_TELEPHONY_MESSAGING)
+				    ? PERMISSION_GRANTED : PERMISSION_DENIED;
+			case "android.permission.READ_PHONE_NUMBERS":
+				return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.contains(permName) && hasSystemFeature(FEATURE_TELEPHONY)
+				    ? PERMISSION_GRANTED : PERMISSION_DENIED;
+			/* calls go to the desktop's dialer (tel: link), which asks the user itself */
+			case "android.permission.CALL_PHONE":
+				return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+			// the camera of PipeWire; in a Flatpak the camera portal asks the user
+			case "android.permission.CAMERA":
+				if (android.hardware.camera2.impl.ExternalCameraDevice.available())
 					return PERMISSION_GRANTED;
 				else
 					return PERMISSION_DENIED;
 			case "android.permission.RECORD_AUDIO":
-				if (System.getenv("ATL_UGLY_ENABLE_MICROPHONE") != null)
+				if (android.media.AudioRecord.microphoneAvailable())
 					return PERMISSION_GRANTED;
 				else
 					return PERMISSION_DENIED;
 			default:
-				System.out.println("PackageManager.checkPermission: >" + permName + "< not handled\n");
-				return PERMISSION_DENIED;
+				return isNormalPermissionRequested(permName, pkgName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+		}
+	}
+
+	/* AOSP checks the permissions of the package asked about (its own uid): a package loaded into this process, such
+	 * as microG's Play Services, has those of its own manifest; any other name (also the framework's) those of the app */
+	private static java.util.List<String> requestedPermissions(String pkgName) {
+		ATLLoadedApp app = pkgName != null ? android.atl.ATLLoadedAppManager.peekAppFromPackageName(pkgName) : null;
+		if (app == null || app == ATLLoadedApp.getSystemApplication())
+			app = ATLLoadedApp.getPrimaryApplication();
+		return app.pkg.requestedPermissions;
+	}
+
+	/* AOSP: the system grants a permission of protection level normal at install time to the app that requests it
+	 * in its manifest; any other name is denied. The level comes from the manifest that declares the permission
+	 * (the app's own, framework-res' or Play Services'). */
+	private boolean isNormalPermissionRequested(String permName, String pkgName) {
+		if (!requestedPermissions(pkgName).contains(permName))
+			return false;
+		try {
+			return getPermissionInfo(permName, 0).getProtection() == PermissionInfo.PROTECTION_NORMAL;
+		} catch (NameNotFoundException e) {
+			return false;
 		}
 	}
 
@@ -2075,7 +2588,18 @@ public class PackageManager {
 	 * id, or null if there are no known packages with the given id.
 	 */
 	public String[] getPackagesForUid(int uid) {
-		return null;
+		// ATL runs the app and Play Services in one process under one uid (Binder.getCallingUid());
+		// like packages sharing a uid on AOSP, all of them belong to it
+		PackageParser.Package primary = ATLLoadedApp.getPrimaryApplication().pkg;
+		if (uid != primary.applicationInfo.uid)
+			return null;
+		ArrayList<String> packages = new ArrayList<>();
+		packages.add(primary.packageName);
+		for (String packageName : ATLLoadedApp.play_services) {
+			if (!packageName.equals(primary.packageName) && ATLLoadedAppManager.getPackageFromPackageName(packageName) != null)
+				packages.add(packageName);
+		}
+		return packages.toArray(new String[0]);
 	}
 
 	/**
@@ -2090,7 +2614,14 @@ public class PackageManager {
 	 * user id is not currently assigned.
 	 */
 	public String getNameForUid(int uid) {
-		return "example user";
+		// as PackageManagerService: "<sharedUserId>:<uid>" for a uid shared by packages, the package name for
+		// a uid of one package, null for a uid not assigned
+		PackageParser.Package primary = ATLLoadedApp.getPrimaryApplication().pkg;
+		if (uid != primary.applicationInfo.uid)
+			return null;
+		if (primary.mSharedUserId != null)
+			return primary.mSharedUserId + ":" + uid;
+		return primary.packageName;
 	}
 
 	/**
@@ -2107,7 +2638,10 @@ public class PackageManager {
 	 */
 	public int getUidForSharedUser(String sharedUserName)
 	    throws NameNotFoundException {
-		return 1000;
+		PackageParser.Package primary = ATLLoadedApp.getPrimaryApplication().pkg;
+		if (sharedUserName != null && sharedUserName.equals(primary.mSharedUserId))
+			return primary.applicationInfo.uid;
+		throw new NameNotFoundException("No shared userid for user:" + sharedUserName);
 	}
 
 	/**
@@ -2132,7 +2666,15 @@ public class PackageManager {
 	 * @see #GET_UNINSTALLED_PACKAGES
 	 */
 	public List<ApplicationInfo> getInstalledApplications(int flags) {
-		return null;
+		List<ApplicationInfo> ret = new ArrayList<ApplicationInfo>();
+		for (String packageName : ATLLoadedAppManager.getInstalledPackageNames()) {
+			try {
+				ret.add(getApplicationInfo(packageName, flags));
+			} catch (NameNotFoundException e) {
+				Slog.w(TAG, "getInstalledApplications: cannot parse " + packageName);
+			}
+		}
+		return ret;
 	}
 
 	/**
@@ -2141,6 +2683,11 @@ public class PackageManager {
 	 * @return Whether caller is an instant app.
 	 */
 	public boolean isInstantApp() {
+		return false;
+	}
+
+	/* AOSP PackageManager.isDeviceUpgrading() */
+	public boolean isDeviceUpgrading() {
 		return false;
 	}
 
@@ -2174,7 +2721,24 @@ public class PackageManager {
 	 * that are available on the system, or null if there are none(!!).
 	 */
 	public FeatureInfo[] getSystemAvailableFeatures() {
-		return new FeatureInfo[0];
+		/* the features hasSystemFeature() reports (AOSP: SystemConfig); app stores send them to Google Play, which
+		 * offers no app to a device without them (android.hardware.touchscreen is implied by most apps) */
+		String[] names = {FEATURE_TOUCHSCREEN, "android.hardware.touchscreen.multitouch.distinct", FEATURE_FAKETOUCH, FEATURE_SCREEN_PORTRAIT,
+		                  FEATURE_SCREEN_LANDSCAPE, FEATURE_AUDIO_OUTPUT, FEATURE_MICROPHONE, FEATURE_LOCATION,
+		                  FEATURE_LOCATION_NETWORK, FEATURE_WIFI, FEATURE_AUTOMOTIVE,
+		                  FEATURE_LEANBACK, FEATURE_TELEVISION, FEATURE_WATCH, FEATURE_PICTURE_IN_PICTURE,
+		                  FEATURE_BLUETOOTH, FEATURE_BLUETOOTH_LE,
+		                  FEATURE_TELEPHONY, FEATURE_TELEPHONY_RADIO_ACCESS, FEATURE_TELEPHONY_SUBSCRIPTION, FEATURE_TELEPHONY_GSM,
+		                  FEATURE_TELEPHONY_CDMA, FEATURE_TELEPHONY_DATA, FEATURE_TELEPHONY_MESSAGING, FEATURE_TELEPHONY_CALLING};
+		List<FeatureInfo> features = new ArrayList<>();
+		for (String name : names) {
+			if (hasSystemFeature(name)) {
+				FeatureInfo info = new FeatureInfo();
+				info.name = name;
+				features.add(info);
+			}
+		}
+		return features.toArray(new FeatureInfo[0]);
 	}
 
 	/**
@@ -2186,8 +2750,49 @@ public class PackageManager {
 	 */
 	public boolean hasSystemFeature(String name) {
 		switch (name) {
-			case "android.hardware.touchscreen.multitouch.distinct":
+			case FEATURE_TOUCHSCREEN:
+			// a touch screen with distinct tracking also lists the basic and the jazzhand level on an AOSP device
+			case FEATURE_TOUCHSCREEN_MULTITOUCH:
+			case FEATURE_TOUCHSCREEN_MULTITOUCH_DISTINCT:
+			case FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHAND:
+			/* AOSP lists it on every device with a touchscreen; Google Play implies it for apps that do not
+			 * require android.hardware.touchscreen */
+			case FEATURE_FAKETOUCH:
+			/* the window takes either orientation (AOSP: every device that can rotate or is square lists both);
+			 * Google Play implies android.hardware.screen.portrait from screenOrientation="portrait" */
+			case FEATURE_SCREEN_PORTRAIT:
+			case FEATURE_SCREEN_LANDSCAPE:
+			/* AudioTrack and AudioRecord (PulseAudio); Google Play implies android.hardware.microphone from
+			 * RECORD_AUDIO */
+			case FEATURE_AUDIO_OUTPUT:
+			case FEATURE_MICROPHONE:
 				return true;
+			/* LocationManager (the desktop's position as network provider, no GNSS hardware); Google Play implies
+			 * android.hardware.location from ACCESS_COARSE_LOCATION */
+			case FEATURE_LOCATION:
+			case FEATURE_LOCATION_NETWORK:
+				return true;
+			/* WifiManager over the desktop's NetworkManager. Without a Wi-Fi device (or without NetworkManager, in a
+			 * Flatpak without --system-talk-name=org.freedesktop.NetworkManager) ATL is a device whose Wi-Fi is
+			 * switched off, not one without Wi-Fi: apps written for phones take Wi-Fi for granted */
+			case FEATURE_WIFI:
+				return true;
+			/* telephony: ModemManager's modem (ModemManagerPhone), none without one like a device without a radio;
+			 * the sub-features after what the modem offers (Messaging, Voice, 3GPP/CDMA capabilities) */
+			case FEATURE_TELEPHONY:
+			case FEATURE_TELEPHONY_RADIO_ACCESS:
+			case FEATURE_TELEPHONY_SUBSCRIPTION:
+				return com.android.internal.telephony.ModemManagerPhone.get() != null;
+			case FEATURE_TELEPHONY_GSM:
+				return com.android.internal.telephony.ModemManagerPhone.get() != null && com.android.internal.telephony.ModemManagerPhone.get().isGsm();
+			case FEATURE_TELEPHONY_CDMA:
+				return com.android.internal.telephony.ModemManagerPhone.get() != null && com.android.internal.telephony.ModemManagerPhone.get().isCdma();
+			case FEATURE_TELEPHONY_DATA:
+				return com.android.internal.telephony.ModemManagerPhone.get() != null && com.android.internal.telephony.ModemManagerPhone.get().isDataCapable();
+			case FEATURE_TELEPHONY_MESSAGING:
+				return com.android.internal.telephony.ModemManagerPhone.get() != null && com.android.internal.telephony.ModemManagerPhone.get().hasMessaging();
+			case FEATURE_TELEPHONY_CALLING:
+				return com.android.internal.telephony.ModemManagerPhone.get() != null && com.android.internal.telephony.ModemManagerPhone.get().hasVoice();
 			case FEATURE_AUTOMOTIVE:
 				return System.getenv("ATL_IS_AUTOMOTIVE") != null;
 			case FEATURE_LEANBACK:
@@ -2195,8 +2800,30 @@ public class PackageManager {
 				return System.getenv("ATL_IS_TELEVISION") != null;
 			case FEATURE_WATCH:
 				return System.getenv("ATL_IS_WATCH") != null;
+			/* the activity's own window on the desktop, see Activity.enterPictureInPictureMode() */
+			case FEATURE_PICTURE_IN_PICTURE:
+				return true;
+			/* the desktop's Bluetooth adapter through BlueZ (com.android.bluetooth.btservice.AdapterService);
+			 * BlueZ adapters do BR/EDR and LE */
+			case FEATURE_BLUETOOTH:
+			case FEATURE_BLUETOOTH_LE:
+				return com.android.bluetooth.btservice.AdapterService.isAvailable();
+			/* the neard NFC adapter (com.android.server.nfc.NeardAdapter) */
+			case FEATURE_NFC:
+				return com.android.server.nfc.NeardAdapter.isPresent();
+			/* the fprintd fingerprint sensor (com.android.server.biometrics.FprintdSensor) */
+			case FEATURE_FINGERPRINT:
+				return com.android.server.biometrics.FprintdSensor.isPresent();
+			/* a PipeWire camera is an external camera (AOSP external camera HAL: LENS_FACING_EXTERNAL); AOSP
+			 * devices with one declare android.hardware.camera.external, and camera.any for any camera */
+			case FEATURE_CAMERA_ANY:
+			case FEATURE_CAMERA_EXTERNAL:
+				return android.hardware.camera2.impl.ExternalCameraDevice.available();
+			/* WebView is WebKitGTK (apps such as Jellyfin refuse to start without the feature) */
+			case "android.software.webview":
+				return true;
 			default:
-				Slog.e(TAG, "!!!!!!! hasSystemFeature: case >" + name + "< is not implemented yet");
+				// AOSP: a feature the device does not declare is not available
 				return false;
 		}
 	}
@@ -2321,18 +2948,23 @@ public class PackageManager {
 			ri.activityInfo.exported = true;
 			ri.activityInfo.name = "atl.browser";
 			ri.activityInfo.packageName = "atl";
+			/* as every ActivityInfo of AOSP's PackageManager, it has its ApplicationInfo */
+			ri.activityInfo.applicationInfo = new ApplicationInfo();
+			ri.activityInfo.applicationInfo.packageName = "atl";
 			ri.filter.addAction("android.intent.action.VIEW");
 			ri.filter.addCategory("android.intent.category.BROWSABLE");
 			ri.filter.addDataScheme("http");
 			ri.filter.addDataScheme("https");
-			return Arrays.asList(ri);
+			return new ArrayList<ResolveInfo>(Arrays.asList(ri));
 		}
+		/* AOSP ApplicationPackageManager.queryIntentActivities() returns ParceledListSlice.getList(), which the app
+		 * process unparcels into a new ArrayList (BaseParceledListSlice); apps cast to ArrayList and modify it */
 		/* FIXME - we may need to return more than one */
 		ResolveInfo info = resolveActivity(intent, flags);
+		List<ResolveInfo> list = new ArrayList<ResolveInfo>(1);
 		if (info != null)
-			return Arrays.asList(info);
-		else
-			return Collections.emptyList();
+			list.add(info);
+		return list;
 	}
 
 	/**
@@ -2390,7 +3022,32 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryIntentActivityOptions(
 	    ComponentName caller, Intent[] specifics, Intent intent, int flags) {
-		return null;
+		/* AOSP ComputerEngine.queryIntentActivitiesInternal() for the options: the activities of the specific intents come
+		 * first, each in the order of its own query, then those of the intent; one activity is listed once, and the
+		 * caller's own never */
+		List<ResolveInfo> result = new ArrayList<>();
+		java.util.HashSet<String> seen = new java.util.HashSet<>();
+		if (caller != null)
+			seen.add(caller.getPackageName() + "/" + caller.getClassName());
+		List<Intent> queries = new ArrayList<>();
+		if (specifics != null) {
+			for (Intent specific : specifics) {
+				if (specific != null)
+					queries.add(specific);
+			}
+		}
+		queries.add(intent);
+		for (Intent query : queries) {
+			for (ResolveInfo info : queryIntentActivities(query, flags)) {
+				if (info.activityInfo == null || seen.add(info.activityInfo.packageName + "/" + info.activityInfo.name))
+					result.add(info);
+			}
+		}
+		return result;
+	}
+
+	public List<ResolveInfo> queryIntentActivityOptions(ComponentName caller, List<Intent> specifics, Intent intent, ResolveInfoFlags flags) {
+		return queryIntentActivityOptions(caller, specifics != null ? specifics.toArray(new Intent[0]) : null, intent, (int)flags.getValue());
 	}
 
 	/**
@@ -2412,9 +3069,33 @@ public class PackageManager {
 		if ("org.unifiedpush.android.distributor.REGISTER".equals(intent.getAction())) {
 			ResolveInfo ri = new ResolveInfo();
 			ri.activityInfo.exported = true;
-			return Arrays.asList(ri);
+			/* a modifiable ArrayList as AOSP's ParceledListSlice.getList(), like queryIntentActivities() */
+			return new ArrayList<ResolveInfo>(Arrays.asList(ri));
 		}
-		return new ArrayList<ResolveInfo>();
+		/* like queryIntentServices(): the receivers of the component's, the intent's or every visible package */
+		List<ResolveInfo> list = new ArrayList<ResolveInfo>();
+		String packageName = intent.getComponent() != null ? intent.getComponent().getPackageName() : intent.getPackage();
+		List<String> packageNames = packageName != null ? Collections.singletonList(packageName)
+		                                                : ATLLoadedAppManager.getInstalledPackageNames();
+		for (String name : packageNames) {
+			PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(name);
+			if (pkg == null)
+				continue;
+			for (PackageParser.Activity r : pkg.receivers) {
+				boolean match = r.getComponentName().equals(intent.getComponent());
+				for (PackageParser.ActivityIntentInfo intentinfo : r.intents) {
+					if (match)
+						break;
+					match = intent.getComponent() == null && intentinfo.matchAction(intent.getAction());
+				}
+				if (match) {
+					ResolveInfo ri = new ResolveInfo();
+					ri.activityInfo = r.info;
+					list.add(ri);
+				}
+			}
+		}
+		return list;
 	}
 
 	/**
@@ -2436,7 +3117,7 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryBroadcastReceivers(Intent intent,
 	                                                 int flags, int userId) {
-		return null;
+		return queryBroadcastReceivers(intent, flags);
 	}
 
 	/**
@@ -2454,7 +3135,8 @@ public class PackageManager {
 	 * @see #GET_RESOLVED_FILTER
 	 */
 	public ResolveInfo resolveService(Intent intent, int flags) {
-		return null;
+		List<ResolveInfo> list = queryIntentServices(intent, flags);
+		return list.isEmpty() ? null : list.get(0);
 	}
 
 	/**
@@ -2475,17 +3157,22 @@ public class PackageManager {
 	public List<ResolveInfo> queryIntentServices(Intent intent,
 	                                             int flags) {
 		List<ResolveInfo> list = new ArrayList<ResolveInfo>(1);
-		String packageName;
-		PackageParser.Package pkg = null;
-		if ((packageName = intent.getPackage()) != null) {
-			pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
-		}
-		if (pkg == null) {
-			pkg = ATLLoadedApp.getPrimaryApplication().pkg;
-		}
-		for (Service s : pkg.services) {
-			for (ServiceIntentInfo intentinfo : s.intents) {
-				if (s.getComponentName().equals(intent.getComponent()) || intentinfo.matchAction(intent.getAction())) {
+		/* like AOSP: the component's or the intent's package, otherwise all packages the app sees */
+		String packageName = intent.getComponent() != null ? intent.getComponent().getPackageName() : intent.getPackage();
+		List<String> packageNames = packageName != null ? Collections.singletonList(packageName)
+		                                                : ATLLoadedAppManager.getInstalledPackageNames();
+		for (String name : packageNames) {
+			PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(name);
+			if (pkg == null)
+				continue;
+			for (Service s : pkg.services) {
+				boolean match = s.getComponentName().equals(intent.getComponent());
+				for (ServiceIntentInfo intentinfo : s.intents) {
+					if (match)
+						break;
+					match = intent.getComponent() == null && intentinfo.matchAction(intent.getAction());
+				}
+				if (match) {
 					ResolveInfo ri = new ResolveInfo();
 					ri.serviceInfo = s.info;
 					list.add(ri);
@@ -2515,7 +3202,7 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryIntentServicesAsUser(Intent intent,
 	                                                   int flags, int userId) {
-		return null;
+		return queryIntentServices(intent, flags);
 	}
 
 	/**
@@ -2523,7 +3210,17 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryIntentContentProvidersAsUser(
 	    Intent intent, int flags, int userId) {
-		return null;
+		/* AOSP: ParceledListSlice.getList(), unparceled into an ArrayList. The system's documents provider that ATL
+		 * has (DownloadProvider's, ATLRawDocumentsProvider) declares DocumentsContract.PROVIDER_INTERFACE; the intent
+		 * filters of an app's providers are not parsed here */
+		ArrayList<ResolveInfo> list = new ArrayList<ResolveInfo>();
+		if (android.provider.DocumentsContract.PROVIDER_INTERFACE.equals(intent.getAction())
+		    && (intent.getPackage() == null || "com.android.providers.downloads".equals(intent.getPackage()))) {
+			ResolveInfo ri = new ResolveInfo();
+			ri.providerInfo = android.atl.ATLRawDocumentsProvider.providerInfo();
+			list.add(ri);
+		}
+		return list;
 	}
 
 	/**
@@ -2539,7 +3236,7 @@ public class PackageManager {
 	 * @see #GET_RESOLVED_FILTER
 	 */
 	public List<ResolveInfo> queryIntentContentProviders(Intent intent, int flags) {
-		return null;
+		return queryIntentContentProvidersAsUser(intent, flags, UserHandle.myUserId());
 	}
 
 	/**
@@ -2556,6 +3253,11 @@ public class PackageManager {
 		for (PackageParser.Provider p : ATLLoadedApp.getPrimaryApplication().pkg.providers) {
 			if (p.info.authority.equals(authority))
 				return p.info;
+		}
+
+		PackageParser.Provider provider = ATLLoadedAppManager.findForeignProvider(authority);
+		if (provider != null) {
+			return provider.info;
 		}
 
 		Slog.w(TAG, "Provider not found: " + authority);
@@ -2582,7 +3284,24 @@ public class PackageManager {
 	 */
 	public List<ProviderInfo> queryContentProviders(
 	    String processName, int uid, int flags) {
-		return null;
+		/* AOSP ApplicationPackageManager.queryContentProviders() never returns null since API 33 (empty list instead);
+		 * like ComputerEngine.queryContentProviders(): the providers of the known packages, with a process name
+		 * only those running in that process under that uid, as a modifiable ArrayList (ParceledListSlice.getList()) */
+		List<ProviderInfo> list = new ArrayList<ProviderInfo>();
+		for (String name : ATLLoadedAppManager.getInstalledPackageNames()) {
+			PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(name);
+			if (pkg == null)
+				continue;
+			for (PackageParser.Provider p : pkg.providers) {
+				if (processName != null && (!processName.equals(p.info.processName)
+				                            || p.info.applicationInfo == null || p.info.applicationInfo.uid != uid))
+					continue;
+				if (!atlIsComponentEnabled(p.info, flags))
+					continue;
+				list.add(p.info);
+			}
+		}
+		return list;
 	}
 
 	/**
@@ -2621,7 +3340,9 @@ public class PackageManager {
 	 */
 	public List<InstrumentationInfo> queryInstrumentation(
 	    String targetPackage, int flags) {
-		return null;
+		/* AOSP ApplicationPackageManager.queryInstrumentation(): ParceledListSlice.getList(), an empty ArrayList when
+		 * no package declares an instrumentation (ATL installs none) */
+		return new ArrayList<InstrumentationInfo>();
 	}
 
 	/**
@@ -2664,7 +3385,7 @@ public class PackageManager {
 	 * @see #getActivityIcon(Intent)
 	 */
 	public Drawable getActivityIcon(ComponentName activityName) throws NameNotFoundException {
-		return null;
+		return getActivityInfo(activityName, 0).loadIcon(this); // AOSP ApplicationPackageManager.getActivityIcon()
 	}
 
 	/**
@@ -2685,7 +3406,15 @@ public class PackageManager {
 	 * @see #getActivityIcon(ComponentName)
 	 */
 	public Drawable getActivityIcon(Intent intent) throws NameNotFoundException {
-		return null;
+		// AOSP ApplicationPackageManager.getActivityIcon(Intent)
+		if (intent.getComponent() != null) {
+			return getActivityIcon(intent.getComponent());
+		}
+		ResolveInfo info = resolveActivity(intent, MATCH_DEFAULT_ONLY);
+		if (info != null) {
+			return info.activityInfo.loadIcon(this);
+		}
+		throw new NameNotFoundException(intent.toUri(0));
 	}
 
 	/**
@@ -2695,7 +3424,8 @@ public class PackageManager {
 	 * @return Drawable Image of the icon.
 	 */
 	public Drawable getDefaultActivityIcon() {
-		return null;
+		// AOSP ApplicationPackageManager.getDefaultActivityIcon(): sym_def_app_icon of the framework resources
+		return android.content.res.Resources.getSystem().getDrawable(com.android.internal.R.drawable.sym_def_app_icon);
 	}
 
 	/**
@@ -2923,6 +3653,20 @@ public class PackageManager {
 	 *
 	 * @see #getResourcesForApplication(ApplicationInfo)
 	 */
+	/* AOSP getResourcesForApplication(ApplicationInfo, Configuration): the app's resources with the override
+	 * configuration (null: the app's own) */
+	public Resources getResourcesForApplication(ApplicationInfo app, android.content.res.Configuration configuration) throws NameNotFoundException {
+		Resources res = getResourcesForApplication(app);
+		if (configuration == null)
+			return res;
+		return new Resources(res.getAssets(), res.getDisplayMetrics(), new android.content.res.Configuration(configuration));
+	}
+
+	/* AOSP getPackageGids(String, int) -> getPackageGids(String, PackageInfoFlags.of(flags)) */
+	public int[] getPackageGids(String packageName, int flags) throws NameNotFoundException {
+		return getPackageGids(packageName, PackageInfoFlags.of(flags));
+	}
+
 	public Resources getResourcesForApplication(String appPackageName) throws NameNotFoundException {
 		ATLLoadedApp app = ATLLoadedAppManager.getAppFromPackageName(appPackageName);
 		if (app == null)
@@ -3187,7 +3931,20 @@ public class PackageManager {
 	 * @param packageName The name of the package to query
 	 */
 	public String getInstallerPackageName(String packageName) {
-		return "com.example.installer";
+		/* the store that installed the app (as on Android, e.g. com.aurora.store, or com.android.vending when
+		 * microG Companion installed it for Aurora); apps the starter installed itself keep ATL's placeholder */
+		String installer = android.atl.ATLLoadedAppManager.recordedInstaller(packageName);
+		return installer != null ? installer : "com.example.installer";
+	}
+
+	/**
+	 * Retrieves information about how a package was installed or updated.
+	 *
+	 * @param packageName The name of the package to query
+	 */
+	public InstallSourceInfo getInstallSourceInfo(String packageName) throws NameNotFoundException {
+		String installer = getInstallerPackageName(packageName);
+		return new InstallSourceInfo(installer, null, null, installer);
 	}
 
 	/**
@@ -3487,7 +4244,129 @@ public class PackageManager {
 	 * @param flags Optional behavior flags: {@link #DONT_KILL_APP} or 0.
 	 */
 	public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags) {
-		return;
+		setEnabledState(componentName.flattenToString(), newState);
+	}
+
+	/**
+	 * AOSP PackageManager.ComponentEnabledSetting (the codegen parts as written out): a component or package
+	 * with the new enabled state and flags.
+	 */
+	public static final class ComponentEnabledSetting implements android.os.Parcelable {
+		private final String mPackageName;
+		private final ComponentName mComponentName;
+		private final int mEnabledState;
+		private final int mEnabledFlags;
+
+		public ComponentEnabledSetting(ComponentName componentName, int newState, int flags) {
+			mPackageName = null;
+			mComponentName = java.util.Objects.requireNonNull(componentName);
+			mEnabledState = newState;
+			mEnabledFlags = flags;
+		}
+
+		public ComponentEnabledSetting(String packageName, int newState, int flags) {
+			mPackageName = java.util.Objects.requireNonNull(packageName);
+			mComponentName = null;
+			mEnabledState = newState;
+			mEnabledFlags = flags;
+		}
+
+		public String getPackageName() {
+			if (isComponent())
+				return mComponentName.getPackageName();
+			return mPackageName;
+		}
+
+		public String getClassName() {
+			if (isComponent())
+				return mComponentName.getClassName();
+			return null;
+		}
+
+		public boolean isComponent() {
+			return mComponentName != null;
+		}
+
+		public ComponentName getComponentName() {
+			return mComponentName;
+		}
+
+		public int getEnabledState() {
+			return mEnabledState;
+		}
+
+		public int getEnabledFlags() {
+			return mEnabledFlags;
+		}
+
+		@Override
+		public void writeToParcel(android.os.Parcel dest, int flags) {
+			byte flg = 0;
+			if (mPackageName != null)
+				flg |= 0x1;
+			if (mComponentName != null)
+				flg |= 0x2;
+			dest.writeByte(flg);
+			if (mPackageName != null)
+				dest.writeString(mPackageName);
+			if (mComponentName != null)
+				dest.writeTypedObject(mComponentName, flags);
+			dest.writeInt(mEnabledState);
+			dest.writeInt(mEnabledFlags);
+		}
+
+		@Override
+		public int describeContents() {
+			return 0;
+		}
+
+		ComponentEnabledSetting(android.os.Parcel in) {
+			byte flg = in.readByte();
+			mPackageName = (flg & 0x1) == 0 ? null : in.readString();
+			mComponentName = (flg & 0x2) == 0 ? null : (ComponentName)in.readTypedObject(ComponentName.CREATOR);
+			mEnabledState = in.readInt();
+			mEnabledFlags = in.readInt();
+		}
+
+		public static final android.os.Parcelable.Creator<ComponentEnabledSetting> CREATOR =
+		    new android.os.Parcelable.Creator<ComponentEnabledSetting>() {
+			    @Override
+			    public ComponentEnabledSetting[] newArray(int size) {
+				    return new ComponentEnabledSetting[size];
+			    }
+
+			    @Override
+			    public ComponentEnabledSetting createFromParcel(android.os.Parcel in) {
+				    return new ComponentEnabledSetting(in);
+			    }
+		    };
+	}
+
+	/**
+	 * AOSP setComponentEnabledSettings(): applies the list; an IllegalArgumentException is thrown if the same
+	 * component is in the list twice (the service's atomic apply has nothing to roll back here, the states are
+	 * only recorded).
+	 */
+	public void setComponentEnabledSettings(List<ComponentEnabledSetting> settings) {
+		java.util.HashSet<String> seen = new java.util.HashSet<>();
+		for (ComponentEnabledSetting setting : settings) {
+			if (!seen.add(setting.isComponent() ? setting.getComponentName().flattenToString() : "package:" + setting.getPackageName()))
+				throw new IllegalArgumentException("Duplicated component name in the list");
+		}
+		for (ComponentEnabledSetting setting : settings) {
+			if (setting.isComponent())
+				setComponentEnabledSetting(setting.getComponentName(), setting.getEnabledState(), setting.getEnabledFlags());
+			else
+				setApplicationEnabledSetting(setting.getPackageName(), setting.getEnabledState(), setting.getEnabledFlags());
+		}
+	}
+
+	/**
+	 * AOSP hasSystemFeature(String, int): the feature is available and its version is at least the one asked for.
+	 * ATL's features carry no version (FeatureInfo.version is 0).
+	 */
+	public boolean hasSystemFeature(String name, int version) {
+		return hasSystemFeature(name) && 0 >= version;
 	}
 
 	/**
@@ -3506,7 +4385,7 @@ public class PackageManager {
 	 * the manifest as found in {@link ComponentInfo}.
 	 */
 	public int getComponentEnabledSetting(ComponentName componentName) {
-		return COMPONENT_ENABLED_STATE_DEFAULT;
+		return getEnabledState(componentName.flattenToString());
 	}
 
 	/**
@@ -3528,7 +4407,7 @@ public class PackageManager {
 	 * @param flags Optional behavior flags: {@link #DONT_KILL_APP} or 0.
 	 */
 	public void setApplicationEnabledSetting(String packageName, int newState, int flags) {
-		return;
+		setEnabledState("package:" + packageName, newState);
 	}
 
 	/**
@@ -3548,7 +4427,96 @@ public class PackageManager {
 	 * @throws IllegalArgumentException if the named package does not exist.
 	 */
 	public int getApplicationEnabledSetting(String packageName) {
-		return -1;
+		try {
+			getPackageInfo(packageName, 0);
+		} catch (NameNotFoundException e) {
+			throw new IllegalArgumentException("Unknown package: " + packageName);
+		}
+		return getEnabledState("package:" + packageName);
+	}
+
+	/* AOSP's package manager keeps the enabled state an app gives its components (package-restrictions.xml, in
+	 * /data/system), also across restarts; ATL keeps it in a file beside the app's data directory, which the app
+	 * does not see (0.8.7 put it into the app's storage, where Material Files listed it). It does not change which
+	 * component an intent resolves to. */
+	private static java.util.Properties enabledStates;
+
+	private static java.io.File enabledStatesFile() {
+		/* next to the app's data directory (ATLLoadedAppManager.getDataDir()), not in it: ATL's data directory is
+		 * also the app's shared storage (Environment.getExternalStorageDirectory()), which file managers list */
+		String pkg = android.atl.ATLLoadedApp.getPrimaryApplication().pkg.packageName;
+		return new java.io.File(android.atl.ATLPaths.app_data_dir_base, pkg + ".enabled_states");
+	}
+
+	/* where 0.8.7 kept it: moved on first use */
+	private static java.io.File oldEnabledStatesFile() {
+		return new java.io.File(android.os.Environment.getExternalStorageDirectory(), "atl-enabled-states");
+	}
+
+	private static synchronized java.util.Properties enabledStates() {
+		if (enabledStates == null) {
+			enabledStates = new java.util.Properties();
+			java.io.File file = enabledStatesFile(), old = oldEnabledStatesFile();
+			if (!file.exists() && old.isFile() && !old.renameTo(file))
+				file = old;
+			try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+				enabledStates.load(in);
+			} catch (java.io.IOException e) {
+				// nothing set yet
+			}
+		}
+		return enabledStates;
+	}
+
+	private static synchronized void setEnabledState(String key, int newState) {
+		if (newState < COMPONENT_ENABLED_STATE_DEFAULT || newState > COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
+			throw new IllegalArgumentException("Invalid new component state: " + newState);
+		java.util.Properties states = enabledStates();
+		if (newState == COMPONENT_ENABLED_STATE_DEFAULT)
+			states.remove(key);
+		else
+			states.setProperty(key, String.valueOf(newState));
+		try (java.io.FileOutputStream out = new java.io.FileOutputStream(enabledStatesFile())) {
+			states.store(out, null);
+		} catch (java.io.IOException e) {
+			android.util.Log.w("PackageManager", "cannot keep the enabled states: " + e);
+		}
+	}
+
+	private static synchronized int getEnabledState(String key) {
+		return Integer.parseInt(enabledStates().getProperty(key, String.valueOf(COMPONENT_ENABLED_STATE_DEFAULT)));
+	}
+
+	/**
+	 * AOSP PackageUserStateUtils.isEnabled(state, componentInfo, flags): the state set for the package, then the one
+	 * set for the component, else the manifest (android:enabled of the application and of the component).
+	 * @hide
+	 */
+	public static boolean atlIsComponentEnabled(ComponentInfo info, int flags) {
+		if ((flags & GET_DISABLED_COMPONENTS) != 0)
+			return true;
+		switch (getEnabledState("package:" + info.packageName)) {
+			case COMPONENT_ENABLED_STATE_DISABLED:
+			case COMPONENT_ENABLED_STATE_DISABLED_USER:
+				return false;
+			case COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED:
+				if ((flags & GET_DISABLED_UNTIL_USED_COMPONENTS) == 0)
+					return false;
+				// fallthrough
+			case COMPONENT_ENABLED_STATE_DEFAULT:
+				if (info.applicationInfo != null && !info.applicationInfo.enabled)
+					return false;
+				// fallthrough
+			case COMPONENT_ENABLED_STATE_ENABLED:
+				break;
+		}
+		switch (getEnabledState(new ComponentName(info.packageName, info.name).flattenToString())) {
+			case COMPONENT_ENABLED_STATE_ENABLED:
+				return true;
+			case COMPONENT_ENABLED_STATE_DISABLED:
+				return false;
+		}
+		return info.enabled;
 	}
 
 	/**
@@ -3568,6 +4536,40 @@ public class PackageManager {
 	 */
 	public boolean getApplicationBlockedSettingAsUser(String packageName, UserHandle userHandle) {
 		return false;
+	}
+
+	/* AOSP ApplicationPackageManager.isPackageSuspended(String): PackageManagerService answers false for an installed
+	 * package nobody suspended (ATL has no suspend API); an unknown package is a NameNotFoundException */
+	public boolean isPackageSuspended(String packageName) throws NameNotFoundException {
+		getPackageInfo(packageName, 0);
+		return false;
+	}
+
+	/* AOSP ApplicationPackageManager.isPackageSuspended(): the calling package, never suspended here */
+	public boolean isPackageSuspended() {
+		return false;
+	}
+
+	/* AOSP ApplicationPackageManager.getUserBadgedIcon(): hasUserBadge() is false for the only (owner) user, so the
+	 * icon comes back as it is; getUserBadgedLabel() = UserManager.getBadgedLabelForUser(): no managed profile, no label change */
+	public Drawable getUserBadgedIcon(Drawable icon, UserHandle user) {
+		return icon;
+	}
+
+	public CharSequence getUserBadgedLabel(CharSequence label, UserHandle user) {
+		return label;
+	}
+
+	/* AOSP ApplicationPackageManager.isPermissionRevokedByPolicy(): no device policy, no permission revoked by it */
+	public boolean isPermissionRevokedByPolicy(String permName, String pkgName) {
+		return false;
+	}
+
+	/* AOSP PackageManager.isDefaultApplicationIcon(): the icon is the AdaptiveIconDrawable made from sym_def_app_icon */
+	public boolean isDefaultApplicationIcon(Drawable drawable) {
+		int resId = drawable instanceof android.graphics.drawable.AdaptiveIconDrawable
+		    ? ((android.graphics.drawable.AdaptiveIconDrawable)drawable).getSourceDrawableResId() : Resources.ID_NULL;
+		return resId == com.android.internal.R.drawable.sym_def_app_icon;
 	}
 
 	/**
@@ -3624,7 +4626,261 @@ public class PackageManager {
 		return new PackageInstaller();
 	}
 
+	/* AOSP: true when the app holds REQUEST_INSTALL_PACKAGES and the user allowed it to install. ATL installs
+	 * through PackageInstaller (which asks the user at each commit), so a requesting app may */
+	/* AOSP PackageManager.getSharedLibraries(): the shared library packages; ATL has none */
+	public List<SharedLibraryInfo> getSharedLibraries(int flags) {
+		return new ArrayList<SharedLibraryInfo>();
+	}
+
+	public List<SharedLibraryInfo> getSharedLibraries(PackageInfoFlags flags) {
+		return new ArrayList<SharedLibraryInfo>();
+	}
+
 	public boolean canRequestPackageInstalls() {
+		String[] requested = ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.toArray(new String[0]);
+		return java.util.Arrays.asList(requested).contains("android.permission.REQUEST_INSTALL_PACKAGES");
+	}
+
+	/* API 33: the flags as a long, wrapped per kind */
+	public static final class PackageInfoFlags {
+		private final long value;
+		private PackageInfoFlags(long value) { this.value = value; }
+		public static PackageInfoFlags of(long value) { return new PackageInfoFlags(value); }
+		public long getValue() { return value; }
+	}
+
+	public static final class ApplicationInfoFlags {
+		private final long value;
+		private ApplicationInfoFlags(long value) { this.value = value; }
+		public static ApplicationInfoFlags of(long value) { return new ApplicationInfoFlags(value); }
+		public long getValue() { return value; }
+	}
+
+	public static final class ResolveInfoFlags {
+		private final long value;
+		private ResolveInfoFlags(long value) { this.value = value; }
+		public static ResolveInfoFlags of(long value) { return new ResolveInfoFlags(value); }
+		public long getValue() { return value; }
+	}
+
+	public PackageInfo getPackageInfo(String packageName, PackageInfoFlags flags) throws NameNotFoundException {
+		return getPackageInfo(packageName, (int)flags.getValue());
+	}
+
+	public ApplicationInfo getApplicationInfo(String packageName, ApplicationInfoFlags flags) throws NameNotFoundException {
+		return getApplicationInfo(packageName, (int)flags.getValue());
+	}
+
+	public List<PackageInfo> getInstalledPackages(PackageInfoFlags flags) {
+		return getInstalledPackages((int)flags.getValue());
+	}
+
+	public List<ApplicationInfo> getInstalledApplications(ApplicationInfoFlags flags) {
+		return getInstalledApplications((int)flags.getValue());
+	}
+
+	public ResolveInfo resolveActivity(Intent intent, ResolveInfoFlags flags) {
+		return resolveActivity(intent, (int)flags.getValue());
+	}
+
+	public List<ResolveInfo> queryIntentActivities(Intent intent, ResolveInfoFlags flags) {
+		return queryIntentActivities(intent, (int)flags.getValue());
+	}
+
+	public ResolveInfo resolveService(Intent intent, ResolveInfoFlags flags) {
+		return resolveService(intent, (int)flags.getValue());
+	}
+
+	public List<ResolveInfo> queryIntentServices(Intent intent, ResolveInfoFlags flags) {
+		return queryIntentServices(intent, (int)flags.getValue());
+	}
+
+	public List<ResolveInfo> queryIntentContentProviders(Intent intent, ResolveInfoFlags flags) {
+		return queryIntentContentProviders(intent, (int)flags.getValue());
+	}
+
+	public static final class ComponentInfoFlags {
+		private final long value;
+		private ComponentInfoFlags(long value) { this.value = value; }
+		public static ComponentInfoFlags of(long value) { return new ComponentInfoFlags(value); }
+		public long getValue() { return value; }
+	}
+
+	/* AOSP 13 (API 33): the overloads that take the flags wrapped (PackageInfoFlags, ComponentInfoFlags,
+	 * ResolveInfoFlags); they hand the flags on to the overloads with an int */
+	public PackageInfo getPackageArchiveInfo(String archiveFilePath, PackageInfoFlags flags) {
+		return getPackageArchiveInfo(archiveFilePath, (int)flags.getValue());
+	}
+
+	public ActivityInfo getActivityInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
+		return getActivityInfo(component, (int)flags.getValue());
+	}
+
+	public ActivityInfo getReceiverInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
+		return getReceiverInfo(component, (int)flags.getValue());
+	}
+
+	public ServiceInfo getServiceInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
+		return getServiceInfo(component, (int)flags.getValue());
+	}
+
+	public ProviderInfo getProviderInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
+		try {
+			return getProviderInfo(component, (int)flags.getValue());
+		} catch (NameNotFoundException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new NameNotFoundException(component.toString());
+		}
+	}
+
+	public ProviderInfo resolveContentProvider(String authority, ComponentInfoFlags flags) {
+		return resolveContentProvider(authority, (int)flags.getValue());
+	}
+
+	public List<ProviderInfo> queryContentProviders(String processName, int uid, ComponentInfoFlags flags) {
+		return queryContentProviders(processName, uid, (int)flags.getValue());
+	}
+
+	public List<ResolveInfo> queryBroadcastReceivers(Intent intent, ResolveInfoFlags flags) {
+		return queryBroadcastReceivers(intent, (int)flags.getValue());
+	}
+
+	public List<PackageInfo> getPackagesHoldingPermissions(String[] permissions, PackageInfoFlags flags) {
+		return getPackagesHoldingPermissions(permissions, (int)flags.getValue());
+	}
+
+	public int[] getPackageGids(String packageName, PackageInfoFlags flags) throws NameNotFoundException {
+		return getPackageGids(packageName);
+	}
+
+	public int getPackageUid(String packageName, PackageInfoFlags flags) throws NameNotFoundException {
+		return getPackageUid(packageName, (int)flags.getValue());
+	}
+
+	/** The certificate input is an encoded X.509 certificate (as from {@link Signature#toByteArray}). */
+	public static final int CERT_INPUT_RAW_X509 = 0;
+	/** The certificate input is the SHA-256 hash of the encoded X.509 certificate. */
+	public static final int CERT_INPUT_SHA256 = 1;
+
+	public boolean hasSigningCertificate(String packageName, byte[] certificate, int type) {
+		try {
+			SigningInfo signingInfo = getPackageInfo(packageName, GET_SIGNING_CERTIFICATES).signingInfo;
+			return signingInfo != null && hasSigningCertificate(signingInfo.getApkContentsSigners(), certificate, type);
+		} catch (NameNotFoundException e) {
+			return false;
+		}
+	}
+
+	public boolean hasSigningCertificate(int uid, byte[] certificate, int type) {
+		String[] packageNames = getPackagesForUid(uid);
+		if (packageNames == null) {
+			return false;
+		}
+		for (String packageName : packageNames) {
+			if (hasSigningCertificate(packageName, certificate, type)) {
+				return true;
+			}
+		}
 		return false;
 	}
+
+	/* Like AOSP's SigningDetails.hasCertificate: a match only for a package signed by exactly the one
+	 * certificate; rotation is not supported for multiple signers, so a multi-signer package never matches. */
+	private static boolean hasSigningCertificate(Signature[] signers, byte[] certificate, int type) {
+		if (signers == null || signers.length != 1) {
+			return false;
+		}
+		byte[] signature = signers[0].toByteArray();
+		if (type == CERT_INPUT_SHA256) {
+			try {
+				signature = java.security.MessageDigest.getInstance("SHA-256").digest(signature);
+			} catch (java.security.NoSuchAlgorithmException e) {
+				return false;
+			}
+		}
+		return java.util.Arrays.equals(signature, certificate);
+	}
+
+	/* AOSP PackageManager.VERSION_CODE_HIGHEST, FEATURE_TELEPHONY_RADIO_ACCESS */
+	public static final int VERSION_CODE_HIGHEST = -1;
+	public static final String FEATURE_TELEPHONY_RADIO_ACCESS = "android.hardware.telephony.radio.access";
+
+    /**
+     * Feature for {@link #getSystemAvailableFeatures} and {@link #hasSystemFeature}: The device
+     * supports embedded subscriptions on eUICCs.
+     *
+     * This feature should only be defined if {@link #FEATURE_TELEPHONY_SUBSCRIPTION}
+     * has been defined.
+     */
+    @SdkConstant(SdkConstantType.FEATURE)
+    public static final String FEATURE_TELEPHONY_EUICC = "android.hardware.telephony.euicc";
+
+    /**
+     * Feature for {@link #getSystemAvailableFeatures} and {@link #hasSystemFeature}: The device
+     * supports attaching to IMS implementations using the ImsService API in telephony.
+     *
+     * <p>This feature should only be defined if {@link #FEATURE_TELEPHONY_DATA} has been defined.
+     */
+    @SdkConstant(SdkConstantType.FEATURE)
+    public static final String FEATURE_TELEPHONY_IMS = "android.hardware.telephony.ims";
+
+    /**
+     * Feature for {@link #getSystemAvailableFeatures} and {@link #hasSystemFeature}: The device
+     * supports a single IMS registration as defined by carrier networks in the IMS service
+     * implementation using the {@link ImsService} API, {@link GbaService} API, and IRadio 1.6 HAL.
+     * <p>
+     * When set, the device must fully support the following APIs for an application to implement
+     * IMS single registration:
+     * <ul>
+     * <li> Updating RCS provisioning status using the {@link ProvisioningManager} API to supply an
+     * RCC.14 defined XML and notify IMS applications of Auto Configuration Server (ACS) or
+     * proprietary server provisioning updates.</li>
+     * <li>Opening a delegate in the device IMS service to forward SIP traffic to the carrier's
+     * network using the {@link SipDelegateManager} API</li>
+     * <li>Listening to EPS dedicated bearer establishment via the
+     * {@link ConnectivityManager#registerQosCallback}
+     * API to indicate to the application when to start/stop media traffic.</li>
+     * <li>Implementing Generic Bootstrapping Architecture (GBA) and providing the associated
+     * authentication keys to applications
+     * requesting this information via the {@link TelephonyManager#bootstrapAuthenticationRequest}
+     * API</li>
+     * <li>Implementing RCS User Capability Exchange using the {@link RcsUceAdapter} API</li>
+     * </ul>
+     * <p>
+     * This feature should only be defined if {@link #FEATURE_TELEPHONY_IMS} is also defined.
+     * @hide
+     */
+    @SystemApi
+    @SdkConstant(SdkConstantType.FEATURE)
+    public static final String FEATURE_TELEPHONY_IMS_SINGLE_REGISTRATION =
+            "android.hardware.telephony.ims.singlereg";
+
+    /**
+     * Feature for {@link #getSystemAvailableFeatures} and {@link #hasSystemFeature}:
+     * The device supports Telephony APIs for Satellite communication.
+     *
+     * <p>This feature should only be defined if {@link #FEATURE_TELEPHONY_MESSAGING}
+     * has been defined.
+     *
+     * @hide
+     */
+    @SdkConstant(SdkConstantType.FEATURE)
+    public static final String FEATURE_TELEPHONY_SATELLITE = "android.hardware.telephony.satellite";
+
+    /**
+     * Querying flag: if set and if the platform is doing any filtering of the
+     * results, then the filtering will not happen. This is a synonym for saying
+     * that all results should be returned.
+     * <p>
+     * <em>This flag should be used with extreme care.</em>
+     */
+    public static final int MATCH_ALL = 0x00020000;
+
+    /**
+     * Querying flag: include only components from applications that are marked
+     * with {@link ApplicationInfo#FLAG_SYSTEM}.
+     */
+    public static final int MATCH_SYSTEM_ONLY = 0x00100000;
 }

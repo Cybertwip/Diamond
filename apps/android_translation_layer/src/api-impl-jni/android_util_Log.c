@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdio.h>
 
 #include "defines.h"
@@ -39,6 +40,11 @@ JNIEXPORT jint JNICALL Java_android_util_Log_println_1native(JNIEnv *env, jobjec
 		fprintf(stderr, "Log.println_native: bad bufID\n");
 		return -1;
 	}
+
+	/* dropped by liblog anyway (util.c): skip the conversions, return what __android_log_buf_write returns for a
+	 * line it drops (-EPERM, AOSP liblog logger_write.cpp) */
+	if (priority < ANDROID_LOG_INFO && !atl_log_below_info_wanted())
+		return -EPERM;
 
 	if (tagObj != NULL)
 		tag = (*env)->GetStringUTFChars(env, tagObj, NULL);

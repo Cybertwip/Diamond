@@ -19,7 +19,27 @@ The following environment variables are recognized by the main executable:
 
 ---
 
-`ATL_UGLY_ENABLE_LOCATION=` - if set, apps will be able to get location data using the relevant android APIs. (TODO: use bubblewrap)  
+`ATL_TITLEBAR=` - the title bar of the window: `atl` (default) ATL draws it with a back button in the desktop's GTK
+                 theme (with the window buttons of the KWin decoration where KDE provides them in
+                 ~/.config/gtk-3.0/assets); `system` the desktop's title bar where the compositor draws one (e.g. KWin),
+                 back is Escape or the back button of the mouse; `system-navigation` the desktop's title bar and
+                 Android's navigation bar (back, first page, open pages) under the window
+
+---
+
+`ATL_NAVIGATION_TOOLTIPS=` - the tooltips of the navigation bar's ◁ ○ □ as three lines (e.g. in the desktop's
+                            language); missing or empty lines stay English
+
+---
+
+`ATL_APP_ICON=FILE` - a picture of the app's icon (e.g. PNG from the launcher) for the icon in ATL's title bar, for
+                     APKs whose icon ATL cannot load itself (adaptive icons)
+
+---
+
+`ATL_SYSTEM_TITLEBAR=1` - same as `ATL_TITLEBAR=system`; if set, the window gets the desktop's title bar where the compositor draws one (e.g. KWin),
+                          without ATL's back button (back is Escape or the back button of the mouse);
+                          by default ATL draws the title bar with a back button in the desktop's GTK theme
 
 ---
 
@@ -71,3 +91,11 @@ The following environment variables are recognized by the main executable:
 ---
 
 `ATL_VALIDATE_CERTS` - if set, the signing certificate of the APK file will be validated on startup. This adds a few extra seconds to the startup time for large APKs.
+
+---
+
+`ATL_STUB_HITS=FILE` - count the calls of ATL's stub methods (found by their bytecode at build time) and append them to FILE once a second (diagnosis, e.g. atl-doctor; see src/api-impl/android/atl/ATLStubHits.java). Off: one static check per stub call.
+
+`ATL_INSTALLED_APKS_DIR=DIR` - the directory with the installed APKs (`PACKAGE.apk`) instead of `_installed_apks_` in the app data directory; PackageManager finds other installed packages there (e.g. for an app store), `--install` copies there. For a launcher that keeps the installed APKs itself.
+
+`ATL_INSTALL_COMMAND=PROGRAM [ARGS]` - the program that installs the APKs of a committed PackageInstaller session after the app started the confirmation (ACTION_CONFIRM_INSTALL). ATL runs it with the base and split APKs as further arguments and ATL_INSTALLER_PACKAGE / ATL_INSTALLER_LABEL (the installing app) in the environment; it asks the user and installs. Its exit status is the PackageInstaller status (0 installed, 3 aborted by the user, 7 incompatible, others failed), its last line on stderr the status message. Unset: a single APK goes to `android-translation-layer --install`, split APKs fail.

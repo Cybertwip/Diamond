@@ -42,6 +42,12 @@ SLresult CAudioPlayer_Realize(void *self, SLboolean async)
     if (SL_RESULT_SUCCESS == result) {
         result = SDL_open(this);
     }
+    // AOSP checkAndSetPerformanceModePost() for a PCM buffer queue player: the SDL device is a normal output,
+    // without the fast, raw or deep buffer path of AUDIO_OUTPUT_FLAG_FAST/RAW/DEEP_BUFFER, so every requested
+    // mode ends as SL_ANDROID_PERFORMANCE_NONE
+    if (SL_RESULT_SUCCESS == result && SL_DATALOCATOR_URI != this->mDataSource.mLocator.mLocatorType) {
+        this->mPerformanceMode = SL_ANDROID_PERFORMANCE_NONE;
+    }
 #endif
 
     return result;

@@ -18,6 +18,73 @@ public class BaseBundle {
 		mMap = new ArrayMap<String, Object>();
 	}
 
+	BaseBundle(int capacity) {
+		mMap = new ArrayMap<String, Object>(capacity);
+	}
+
+	/** Copy constructor, as in AOSP: the map is copied, values by reference. */
+	BaseBundle(BaseBundle b) {
+		this(b, false);
+	}
+
+	/** As in AOSP: with deep, nested bundles and lists are copied too. */
+	BaseBundle(BaseBundle from, boolean deep) {
+		ArrayMap<String, Object> fromMap = from.mMap;
+		if (!deep) {
+			mMap = new ArrayMap<String, Object>(fromMap);
+		} else {
+			final int n = fromMap.size();
+			mMap = new ArrayMap<String, Object>(n);
+			for (int i = 0; i < n; i++) {
+				mMap.append(fromMap.keyAt(i), deepCopyValue(fromMap.valueAt(i)));
+			}
+		}
+	}
+
+	private static Object deepCopyValue(Object value) {
+		if (value == null) {
+			return null;
+		}
+		if (value instanceof Bundle) {
+			return ((Bundle)value).deepCopy(); // AOSP BaseBundle.deepCopyValue()
+		}
+		if (value instanceof PersistableBundle) {
+			return ((PersistableBundle)value).deepCopy();
+		}
+		if (value instanceof java.util.ArrayList) {
+			java.util.ArrayList<?> from = (java.util.ArrayList<?>)value;
+			java.util.ArrayList<Object> out = new java.util.ArrayList<>(from.size());
+			for (int i = 0; i < from.size(); i++) {
+				out.add(deepCopyValue(from.get(i)));
+			}
+			return out;
+		}
+		return value;
+	}
+
+	/** As in AOSP: the entries of a Bundle, with nested Bundles left as they are. */
+	ArrayMap<String, Object> getItemwiseMap() {
+		return mMap;
+	}
+
+	/**
+	 * Removes all elements from the mapping of this Bundle.
+	 */
+	public void clear() {
+		mMap.clear();
+	}
+
+	/**
+	 * Inserts all mappings from the given PersistableBundle into this BaseBundle.
+	 */
+	public void putAll(PersistableBundle bundle) {
+		mMap.putAll(bundle.mMap);
+	}
+
+	void putAll(ArrayMap<String, Object> map) {
+		mMap.putAll(map);
+	}
+
 	// Log a message if the value was non-null but not of the expected type
 	void typeWarning(String key, Object value, String className,
 	                 Object defaultValue, ClassCastException e) {
@@ -237,7 +304,7 @@ public class BaseBundle {
 	 */
 	public boolean getBoolean(String key, boolean defaultValue) {
 		Object o = mMap.get(key);
-		System.out.println("bundle.getBoolean(" + key + ", " + defaultValue + ") called");
+		Log.d(TAG, "bundle.getBoolean(" + key + ", " + defaultValue + ") called");
 		/* the default for this is very scummy */
 		if (key.equals("com.facebook.sdk.AutoLogAppEventsEnabled")) {
 			return false;
@@ -368,6 +435,113 @@ public class BaseBundle {
 			return (int[])o;
 		} catch (ClassCastException e) {
 			typeWarning(key, o, "int[]", e);
+			return null;
+		}
+	}
+
+	/**
+	 * Inserts a double value into the mapping of this Bundle, replacing
+	 * any existing value for the given key.
+	 *
+	 * @param key a String, or null
+	 * @param value a double
+	 */
+	public void putDouble(String key, double value) {
+		mMap.put(key, value);
+	}
+
+	/**
+	 * Inserts a boolean array value into the mapping of this Bundle, replacing
+	 * any existing value for the given key.  Either key or value may be null.
+	 *
+	 * @param key a String, or null
+	 * @param value a boolean array object, or null
+	 */
+	public void putBooleanArray(String key, boolean[] value) {
+		mMap.put(key, value);
+	}
+
+	/**
+	 * Inserts a double array value into the mapping of this Bundle, replacing
+	 * any existing value for the given key.  Either key or value may be null.
+	 *
+	 * @param key a String, or null
+	 * @param value a double array object, or null
+	 */
+	public void putDoubleArray(String key, double[] value) {
+		mMap.put(key, value);
+	}
+
+	/**
+	 * Returns the value associated with the given key, or 0.0 if
+	 * no mapping of the desired type exists for the given key.
+	 *
+	 * @param key a String
+	 * @return a double value
+	 */
+	public double getDouble(String key) {
+		return getDouble(key, 0.0);
+	}
+
+	/**
+	 * Returns the value associated with the given key, or defaultValue if
+	 * no mapping of the desired type exists for the given key.
+	 *
+	 * @param key a String
+	 * @param defaultValue Value to return if key does not exist
+	 * @return a double value
+	 */
+	public double getDouble(String key, double defaultValue) {
+		Object o = mMap.get(key);
+		if (o == null) {
+			return defaultValue;
+		}
+		try {
+			return (Double)o;
+		} catch (ClassCastException e) {
+			typeWarning(key, o, "Double", defaultValue, e);
+			return defaultValue;
+		}
+	}
+
+	/**
+	 * Returns the value associated with the given key, or null if
+	 * no mapping of the desired type exists for the given key or a null
+	 * value is explicitly associated with the key.
+	 *
+	 * @param key a String, or null
+	 * @return a boolean[] value, or null
+	 */
+	public boolean[] getBooleanArray(String key) {
+		Object o = mMap.get(key);
+		if (o == null) {
+			return null;
+		}
+		try {
+			return (boolean[])o;
+		} catch (ClassCastException e) {
+			typeWarning(key, o, "byte[]", e);
+			return null;
+		}
+	}
+
+	/**
+	 * Returns the value associated with the given key, or null if
+	 * no mapping of the desired type exists for the given key or a null
+	 * value is explicitly associated with the key.
+	 *
+	 * @param key a String, or null
+	 * @return a double[] value, or null
+	 */
+	public double[] getDoubleArray(String key) {
+		Object o = mMap.get(key);
+		if (o == null) {
+			return null;
+		}
+		try {
+			return (double[])o;
+		} catch (ClassCastException e) {
+			typeWarning(key, o, "double[]", e);
 			return null;
 		}
 	}

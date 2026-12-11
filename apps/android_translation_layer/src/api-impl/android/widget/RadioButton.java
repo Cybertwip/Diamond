@@ -6,27 +6,32 @@ import android.util.AttributeSet;
 public class RadioButton extends CompoundButton {
 
 	public RadioButton(Context context) {
-		super(context);
+		this(context, null);
 	}
 
-	public RadioButton(Context context, AttributeSet attributeSet) {
-		super(context, attributeSet);
+	public RadioButton(Context context, AttributeSet attrs) {
+		this(context, attrs, com.android.internal.R.attr.radioButtonStyle);
+	}
+
+	public RadioButton(Context context, AttributeSet attrs, int defStyleAttr) {
+		this(context, attrs, defStyleAttr, 0);
+	}
+
+	public RadioButton(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+		super(context, attrs, defStyleAttr, defStyleRes);
 	}
 
 	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
 
 	@Override
-	public native void setOnCheckedChangeListener(OnCheckedChangeListener listener);
+	protected native void native_setChecked(boolean checked);
 
 	@Override
-	public native void setChecked(boolean checked);
+	protected native boolean native_isChecked();
 
 	@Override
-	public native boolean isChecked();
-
-	@Override
-	public native void setText(CharSequence text);
+	public native void native_setText(long widget, String text);
 
 	// following methods are overridden to prevent calling incompatible methods from superclasses
 	@Override
@@ -34,5 +39,5 @@ public class RadioButton extends CompoundButton {
 	@Override
 	public void setTextColor(int color) {}
 	@Override
-	public void setTextSize(float size) {}
+	protected void applyNativeTextSize(float size) {}
 }

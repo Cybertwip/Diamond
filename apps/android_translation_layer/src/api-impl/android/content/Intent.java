@@ -1,12 +1,14 @@
 package android.content;
 
 import android.atl.annotation.Export;
+import android.content.pm.ResolveInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.AttributeSet;
 import com.android.internal.R;
@@ -18,8 +20,26 @@ import java.util.Set;
 import org.xmlpull.v1.XmlPullParser;
 
 public class Intent implements Parcelable {
+	public static final int FLAG_GRANT_READ_URI_PERMISSION = 0x00000001;
+	public static final int FLAG_GRANT_WRITE_URI_PERMISSION = 0x00000002;
+	public static final int FLAG_GRANT_PERSISTABLE_URI_PERMISSION = 0x00000040;
+	public static final int FLAG_GRANT_PREFIX_URI_PERMISSION = 0x00000080;
+	public static final int FLAG_ACTIVITY_CLEAR_TASK = 0x00008000;
+	public static final int FLAG_ACTIVITY_TASK_ON_HOME = 0x00004000;
 	public static final int FLAG_ACTIVITY_CLEAR_TOP = 1 << 26;
 	public static final int FLAG_ACTIVITY_NEW_TASK = 1 << 28;
+	public static final int FLAG_ACTIVITY_SINGLE_TOP = 0x20000000;
+	/* AOSP Intent: FLAG_ACTIVITY_MULTIPLE_TASK, FLAG_ACTIVITY_CLEAR_WHEN_TASK_RESET and its alias FLAG_ACTIVITY_NEW_DOCUMENT */
+	public static final int FLAG_ACTIVITY_MULTIPLE_TASK = 0x08000000;
+	public static final int FLAG_ACTIVITY_CLEAR_WHEN_TASK_RESET = 0x00080000;
+	public static final int FLAG_ACTIVITY_NEW_DOCUMENT = FLAG_ACTIVITY_CLEAR_WHEN_TASK_RESET;
+	public static final int FLAG_ACTIVITY_RESET_TASK_IF_NEEDED = 0x00200000;
+	public static final int FLAG_RECEIVER_REGISTERED_ONLY = 0x40000000;
+	public static final int FLAG_RECEIVER_REPLACE_PENDING = 0x20000000;
+	/* ATL: AOSP @hide flag, needed by the telephony provider */
+	public static final int FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000;
+	public static final int FLAG_RECEIVER_FOREGROUND = 0x10000000;
+	public static final int FLAG_RECEIVER_NO_ABORT = 0x08000000;
 
 	public static final String ACTION_ACTIVITY_RECOGNIZER = "android.intent.action.ACTIVITY_RECOGNIZER";
 	public static final String ACTION_ADVANCED_SETTINGS_CHANGED = "android.intent.action.ADVANCED_SETTINGS";
@@ -492,15 +512,542 @@ public class Intent implements Parcelable {
 	private String type;
 	private String packageName;
 	private Intent selector;
+	private String mIdentifier;
+	private Rect mSourceBounds;
 
 	@Export
 	public Intent() {}
+	private android.util.ArraySet<String> mCategories;
+
+	/* AOSP Intent.URI_* flags */
+	public static final int URI_INTENT_SCHEME = 1 << 0;
+	public static final int URI_ANDROID_APP_SCHEME = 1 << 1;
+	public static final int URI_ALLOW_UNSAFE = 1 << 2;
+
+	private static final int IMMUTABLE_FLAGS = FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_WRITE_URI_PERMISSION
+	                                           | FLAG_GRANT_PERSISTABLE_URI_PERMISSION | FLAG_GRANT_PREFIX_URI_PERMISSION;
+
+	/* AOSP Intent.parseUri()/parseUriInternal(): the intent of a URI made by toUri() ("...#Intent;...;end",
+	 * "intent:", "android-app:"), any other URI as ACTION_VIEW of it. ATL keeps no identifier or source bounds,
+	 * so those parts are skipped. */
+	public static Intent parseUri(String uri, int flags) throws java.net.URISyntaxException {
+		int i = 0;
+		try {
+			final boolean androidApp = uri.startsWith("android-app:");
+
+			if ((flags & (URI_INTENT_SCHEME | URI_ANDROID_APP_SCHEME)) != 0) {
+				if (!uri.startsWith("intent:") && !androidApp) {
+					Intent intent = new Intent(ACTION_VIEW);
+					try {
+						intent.setData(Uri.parse(uri));
+					} catch (IllegalArgumentException e) {
+						throw new java.net.URISyntaxException(uri, e.getMessage());
+					}
+					return intent;
+				}
+			}
+
+			i = uri.lastIndexOf("#");
+			if (i == -1) {
+				if (!androidApp)
+					return new Intent(ACTION_VIEW, Uri.parse(uri));
+			} else if (!uri.startsWith("#Intent;", i)) {
+				if (!androidApp)
+					return getIntentOld(uri, flags);
+				else
+					i = -1;
+			}
+
+			Intent intent = new Intent(ACTION_VIEW);
+			Intent baseIntent = intent;
+			boolean explicitAction = false;
+			boolean inSelector = false;
+
+			String scheme = null;
+			String data;
+			if (i >= 0) {
+				data = uri.substring(0, i);
+				i += 8; // length of "#Intent;"
+			} else {
+				data = uri;
+			}
+
+			while (i >= 0 && !uri.startsWith("end", i)) {
+				int eq = uri.indexOf('=', i);
+				if (eq < 0)
+					eq = i - 1;
+				int semi = uri.indexOf(';', i);
+				String value = eq < semi ? Uri.decode(uri.substring(eq + 1, semi)) : "";
+
+				if (uri.startsWith("action=", i)) {
+					intent.setAction(value);
+					if (!inSelector)
+						explicitAction = true;
+				} else if (uri.startsWith("category=", i)) {
+					intent.addCategory(value);
+				} else if (uri.startsWith("type=", i)) {
+					intent.type = value;
+				} else if (uri.startsWith("identifier=", i)) {
+					/* not kept */
+				} else if (uri.startsWith("launchFlags=", i)) {
+					intent.flags = Integer.decode(value).intValue();
+					if ((flags & URI_ALLOW_UNSAFE) == 0)
+						intent.flags &= ~IMMUTABLE_FLAGS;
+				} else if (uri.startsWith("package=", i)) {
+					intent.packageName = value;
+				} else if (uri.startsWith("component=", i)) {
+					intent.component = ComponentName.unflattenFromString(value);
+				} else if (uri.startsWith("scheme=", i)) {
+					if (inSelector)
+						intent.data = Uri.parse(value + ":");
+					else
+						scheme = value;
+				} else if (uri.startsWith("sourceBounds=", i)) {
+					/* not kept */
+				} else if (semi == (i + 3) && uri.startsWith("SEL", i)) {
+					intent = new Intent();
+					inSelector = true;
+				} else {
+					String key = Uri.decode(uri.substring(i + 2, eq));
+					if (intent.extras == null)
+						intent.extras = new Bundle();
+					Bundle b = intent.extras;
+					if (uri.startsWith("S.", i))
+						b.putString(key, value);
+					else if (uri.startsWith("B.", i))
+						b.putBoolean(key, Boolean.parseBoolean(value));
+					else if (uri.startsWith("b.", i))
+						b.putByte(key, Byte.parseByte(value));
+					else if (uri.startsWith("c.", i))
+						b.putChar(key, value.charAt(0));
+					else if (uri.startsWith("d.", i))
+						b.putDouble(key, Double.parseDouble(value));
+					else if (uri.startsWith("f.", i))
+						b.putFloat(key, Float.parseFloat(value));
+					else if (uri.startsWith("i.", i))
+						b.putInt(key, Integer.parseInt(value));
+					else if (uri.startsWith("l.", i))
+						b.putLong(key, Long.parseLong(value));
+					else if (uri.startsWith("s.", i))
+						b.putShort(key, Short.parseShort(value));
+					else
+						throw new java.net.URISyntaxException(uri, "unknown EXTRA type", i);
+				}
+
+				i = semi + 1;
+			}
+
+			if (inSelector) {
+				if (baseIntent.packageName == null)
+					baseIntent.setSelector(intent);
+				intent = baseIntent;
+			}
+
+			if (data != null) {
+				if (data.startsWith("intent:")) {
+					data = data.substring(7);
+					if (scheme != null)
+						data = scheme + ':' + data;
+				} else if (data.startsWith("android-app:")) {
+					if (data.charAt(12) == '/' && data.charAt(13) == '/') {
+						int end = data.indexOf('/', 14);
+						if (end < 0) {
+							intent.packageName = data.substring(14);
+							if (!explicitAction)
+								intent.setAction(ACTION_MAIN);
+							data = "";
+						} else {
+							String authority = null;
+							intent.packageName = data.substring(14, end);
+							int newEnd;
+							if ((end + 1) < data.length()) {
+								if ((newEnd = data.indexOf('/', end + 1)) >= 0) {
+									scheme = data.substring(end + 1, newEnd);
+									end = newEnd;
+									if (end < data.length() && (newEnd = data.indexOf('/', end + 1)) >= 0) {
+										authority = data.substring(end + 1, newEnd);
+										end = newEnd;
+									}
+								} else {
+									scheme = data.substring(end + 1);
+								}
+							}
+							if (scheme == null) {
+								if (!explicitAction)
+									intent.setAction(ACTION_MAIN);
+								data = "";
+							} else if (authority == null) {
+								data = scheme + ":";
+							} else {
+								data = scheme + "://" + authority + data.substring(end);
+							}
+						}
+					} else {
+						data = "";
+					}
+				}
+
+				if (data.length() > 0) {
+					try {
+						intent.data = Uri.parse(data);
+					} catch (IllegalArgumentException e) {
+						throw new java.net.URISyntaxException(uri, e.getMessage());
+					}
+				}
+			}
+
+			return intent;
+		} catch (IndexOutOfBoundsException e) {
+			throw new java.net.URISyntaxException(uri, "illegal Intent URI format", i);
+		}
+	}
+
+	/* AOSP Intent.getIntent(String), deprecated: parseUri(uri, 0) */
+	public static Intent getIntent(String uri) throws java.net.URISyntaxException {
+		return parseUri(uri, 0);
+	}
+
+	public static Intent getIntentOld(String uri) throws java.net.URISyntaxException {
+		return getIntentOld(uri, 0);
+	}
+
+	/* AOSP Intent.getIntentOld(): the "#action(...)categories(...)..." form of old toURI() */
+	private static Intent getIntentOld(String uri, int flags) throws java.net.URISyntaxException {
+		Intent intent;
+		int i = uri.lastIndexOf('#');
+		if (i >= 0) {
+			String action = null;
+			final int intentFragmentStart = i;
+			boolean isIntentFragment = false;
+
+			i++;
+
+			if (uri.regionMatches(i, "action(", 0, 7)) {
+				isIntentFragment = true;
+				i += 7;
+				int j = uri.indexOf(')', i);
+				action = uri.substring(i, j);
+				i = j + 1;
+			}
+
+			intent = new Intent(action);
+
+			if (uri.regionMatches(i, "categories(", 0, 11)) {
+				isIntentFragment = true;
+				i += 11;
+				int j = uri.indexOf(')', i);
+				while (i < j) {
+					int sep = uri.indexOf('!', i);
+					if (sep < 0 || sep > j)
+						sep = j;
+					if (i < sep)
+						intent.addCategory(uri.substring(i, sep));
+					i = sep + 1;
+				}
+				i = j + 1;
+			}
+
+			if (uri.regionMatches(i, "type(", 0, 5)) {
+				isIntentFragment = true;
+				i += 5;
+				int j = uri.indexOf(')', i);
+				intent.type = uri.substring(i, j);
+				i = j + 1;
+			}
+
+			if (uri.regionMatches(i, "launchFlags(", 0, 12)) {
+				isIntentFragment = true;
+				i += 12;
+				int j = uri.indexOf(')', i);
+				intent.flags = Integer.decode(uri.substring(i, j)).intValue();
+				if ((flags & URI_ALLOW_UNSAFE) == 0)
+					intent.flags &= ~IMMUTABLE_FLAGS;
+				i = j + 1;
+			}
+
+			if (uri.regionMatches(i, "component(", 0, 10)) {
+				isIntentFragment = true;
+				i += 10;
+				int j = uri.indexOf(')', i);
+				int sep = uri.indexOf('!', i);
+				if (sep >= 0 && sep < j)
+					intent.component = new ComponentName(uri.substring(i, sep), uri.substring(sep + 1, j));
+				i = j + 1;
+			}
+
+			if (uri.regionMatches(i, "extras(", 0, 7)) {
+				isIntentFragment = true;
+				i += 7;
+
+				final int closeParen = uri.indexOf(')', i);
+				if (closeParen == -1)
+					throw new java.net.URISyntaxException(uri, "EXTRA missing trailing ')'", i);
+
+				while (i < closeParen) {
+					int j = uri.indexOf('=', i);
+					if (j <= i + 1 || i >= closeParen)
+						throw new java.net.URISyntaxException(uri, "EXTRA missing '='", i);
+					char type = uri.charAt(i);
+					i++;
+					String key = uri.substring(i, j);
+					i = j + 1;
+
+					j = uri.indexOf('!', i);
+					if (j == -1 || j >= closeParen)
+						j = closeParen;
+					if (i >= j)
+						throw new java.net.URISyntaxException(uri, "EXTRA missing '!'", i);
+					String value = uri.substring(i, j);
+					i = j;
+
+					if (intent.extras == null)
+						intent.extras = new Bundle();
+
+					try {
+						switch (type) {
+							case 'S':
+								intent.extras.putString(key, Uri.decode(value));
+								break;
+							case 'B':
+								intent.extras.putBoolean(key, Boolean.parseBoolean(value));
+								break;
+							case 'b':
+								intent.extras.putByte(key, Byte.parseByte(value));
+								break;
+							case 'c':
+								intent.extras.putChar(key, Uri.decode(value).charAt(0));
+								break;
+							case 'd':
+								intent.extras.putDouble(key, Double.parseDouble(value));
+								break;
+							case 'f':
+								intent.extras.putFloat(key, Float.parseFloat(value));
+								break;
+							case 'i':
+								intent.extras.putInt(key, Integer.parseInt(value));
+								break;
+							case 'l':
+								intent.extras.putLong(key, Long.parseLong(value));
+								break;
+							case 's':
+								intent.extras.putShort(key, Short.parseShort(value));
+								break;
+							default:
+								throw new java.net.URISyntaxException(uri, "EXTRA has unknown type", i);
+						}
+					} catch (NumberFormatException e) {
+						throw new java.net.URISyntaxException(uri, "EXTRA value can't be parsed", i);
+					}
+
+					char ch = uri.charAt(i);
+					if (ch == ')')
+						break;
+					if (ch != '!')
+						throw new java.net.URISyntaxException(uri, "EXTRA missing '!'", i);
+					i++;
+				}
+			}
+
+			if (isIntentFragment)
+				intent.data = Uri.parse(uri.substring(0, intentFragmentStart));
+			else
+				intent.data = Uri.parse(uri);
+
+			if (intent.action == null)
+				intent.action = ACTION_VIEW;
+		} else {
+			intent = new Intent(ACTION_VIEW, Uri.parse(uri));
+		}
+		return intent;
+	}
+
+	/** @deprecated AOSP Intent.toURI() */
+	public String toURI() {
+		return toUri(0);
+	}
+
+	/* AOSP Intent.toUri()/toUriInner(): the intent as a URI string, "intent:...#Intent;...;end" or, when
+	 * only the data is set and the flags allow it, the data itself */
+	public String toUri(int flags) {
+		StringBuilder uri = new StringBuilder(128);
+		String scheme = null;
+		if (data != null) {
+			String data = this.data.toString();
+			if ((flags & URI_INTENT_SCHEME) != 0) {
+				final int N = data.length();
+				for (int i = 0; i < N; i++) {
+					char c = data.charAt(i);
+					if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '+') {
+						continue;
+					}
+					if (c == ':' && i > 0) {
+						scheme = data.substring(0, i);
+						uri.append("intent:");
+						data = data.substring(i + 1);
+						break;
+					}
+					break;
+				}
+			}
+			uri.append(data);
+		} else if ((flags & URI_INTENT_SCHEME) != 0) {
+			uri.append("intent:");
+		}
+		uri.append("#Intent;");
+		if (scheme != null)
+			uri.append("scheme=").append(scheme).append(';');
+		if (action != null)
+			uri.append("action=").append(Uri.encode(action)).append(';');
+		if (mCategories != null)
+			for (String category : mCategories)
+				uri.append("category=").append(Uri.encode(category)).append(';');
+		if (type != null)
+			uri.append("type=").append(Uri.encode(type, "/")).append(';');
+		if (this.flags != 0)
+			uri.append("launchFlags=0x").append(Integer.toHexString(this.flags)).append(';');
+		if (packageName != null)
+			uri.append("package=").append(Uri.encode(packageName)).append(';');
+		if (component != null)
+			uri.append("component=").append(Uri.encode(component.flattenToShortString(), "/")).append(';');
+		if (selector != null)
+			uri.append("SEL;").append(selector.toUri(flags).substring(selector.toUri(flags).indexOf("#Intent;") + 8));
+		else if (extras != null) {
+			for (String key : extras.keySet()) {
+				Object value = extras.get(key);
+				char prefix = value instanceof String ? 'S' : value instanceof Boolean ? 'B' : value instanceof Byte ? 'b' : value instanceof Character ? 'c'
+				            : value instanceof Double ? 'd' : value instanceof Float ? 'f' : value instanceof Integer ? 'i' : value instanceof Long ? 'l' : value instanceof Short ? 's' : '\0';
+				if (prefix != '\0')
+					uri.append(prefix).append('.').append(Uri.encode(key)).append('=').append(Uri.encode(value.toString())).append(';');
+			}
+		}
+		uri.append("end");
+		return uri.toString();
+	}
+
 	public Intent(Intent o) {
 		this.action = o.action;
 		this.data = o.data;
-		this.extras = o.extras;
+		/* AOSP: the copy has its own extras */
+		this.extras = o.extras != null ? new Bundle(o.extras) : new Bundle();
 		this.component = o.component;
+		this.clipData = o.clipData;
+		if (o.mCategories != null)
+			this.mCategories = new android.util.ArraySet<String>(o.mCategories);
+		/* AOSP Intent(Intent, COPY_MODE_ALL) also copies these */
+		this.type = o.type;
+		this.mIdentifier = o.mIdentifier;
+		this.packageName = o.packageName;
+		this.flags = o.flags;
+		if (o.selector != null)
+			this.selector = new Intent(o.selector);
+		if (o.mSourceBounds != null)
+			this.mSourceBounds = new Rect(o.mSourceBounds);
 	}
+	/* AOSP Intent(Parcel) / readFromParcel() / writeToParcel() / CREATOR, wire format of android-14.
+	 * ATL keeps no identifier, extended flags, source bounds, content user hint or original intent: they
+	 * are written as AOSP's defaults (null, 0, null, USER_CURRENT = -2, null) and skipped when read. */
+	protected Intent(Parcel in) {
+		readFromParcel(in);
+	}
+
+	public void readFromParcel(Parcel in) {
+		setAction(in.readString8());
+		data = Uri.CREATOR.createFromParcel(in);
+		type = in.readString8();
+		mIdentifier = in.readString8();
+		flags = in.readInt();
+		in.readInt(); /* extended flags */
+		packageName = in.readString8();
+		component = ComponentName.readFromParcel(in);
+
+		if (in.readInt() != 0) {
+			mSourceBounds = Rect.CREATOR.createFromParcel(in);
+		} else {
+			mSourceBounds = null;
+		}
+
+		int n = in.readInt();
+		if (n > 0) {
+			mCategories = new android.util.ArraySet<String>();
+			for (int i = 0; i < n; i++) {
+				mCategories.add(in.readString8().intern());
+			}
+		} else {
+			mCategories = null;
+		}
+
+		if (in.readInt() != 0) {
+			selector = new Intent(in);
+		}
+
+		if (in.readInt() != 0) {
+			clipData = ClipData.CREATOR.createFromParcel(in);
+		}
+		in.readInt(); /* content user hint */
+		extras = in.readBundle();
+		if (extras == null) {
+			extras = new Bundle();
+		}
+		if (in.readInt() != 0) {
+			new Intent(in); /* original intent */
+		}
+	}
+
+	@Override
+	public void writeToParcel(Parcel out, int parcelFlags) {
+		out.writeString8(action);
+		Uri.writeToParcel(out, data);
+		out.writeString8(type);
+		out.writeString8(mIdentifier);
+		out.writeInt(flags);
+		out.writeInt(0); /* extended flags */
+		out.writeString8(packageName);
+		ComponentName.writeToParcel(component, out);
+		if (mSourceBounds != null) {
+			out.writeInt(1);
+			mSourceBounds.writeToParcel(out, parcelFlags);
+		} else {
+			out.writeInt(0);
+		}
+
+		if (mCategories != null) {
+			int n = mCategories.size();
+			out.writeInt(n);
+			for (int i = 0; i < n; i++) {
+				out.writeString8(mCategories.valueAt(i));
+			}
+		} else {
+			out.writeInt(0);
+		}
+
+		if (selector != null) {
+			out.writeInt(1);
+			selector.writeToParcel(out, parcelFlags);
+		} else {
+			out.writeInt(0);
+		}
+
+		if (clipData != null) {
+			out.writeInt(1);
+			clipData.writeToParcel(out, parcelFlags);
+		} else {
+			out.writeInt(0);
+		}
+		out.writeInt(-2); /* content user hint: UserHandle.USER_CURRENT */
+		out.writeBundle(extras);
+		out.writeInt(0); /* original intent */
+	}
+
+	public static final Parcelable.Creator<Intent> CREATOR = new Parcelable.Creator<Intent>() {
+		public Intent createFromParcel(Parcel in) {
+			return new Intent(in);
+		}
+
+		public Intent[] newArray(int size) {
+			return new Intent[size];
+		}
+	};
+
 	public Intent(String action) {
 		this.action = action;
 	}
@@ -665,15 +1212,24 @@ public class Intent implements Parcelable {
 		return this;
 	}
 
+	/* AOSP Intent.putExtras(Intent): copies the extras of src into this intent's, keeping the others */
 	public Intent putExtras(Intent src) {
-		// FIXME HACK
-		this.extras = src.getExtras();
+		if (src.extras != null)
+			putExtras(src.extras);
 		return this;
 	}
 
+	/* AOSP Intent.putExtras(Bundle): adds the given extras to this intent's */
 	public Intent putExtras(Bundle extras) {
-		// FIXME HACK
-		this.extras = extras;
+		if (this.extras == null)
+			this.extras = new Bundle(extras);
+		else
+			this.extras.putAll(extras);
+		return this;
+	}
+
+	public Intent replaceExtras(Intent src) {
+		extras = src.extras != null ? new Bundle(src.extras) : new Bundle();
 		return this;
 	}
 
@@ -746,6 +1302,23 @@ public class Intent implements Parcelable {
 		return extras.getParcelable(name);
 	}
 
+	/* AOSP: <T extends Serializable>, so apps link against the variant returning Serializable */
+	public <T extends Serializable> T getSerializableExtra(String name, Class<T> clazz) {
+		return extras == null ? null : extras.getSerializable(name, clazz);
+	}
+
+	public <T> T getParcelableExtra(String name, Class<T> clazz) {
+		return extras.getParcelable(name, clazz);
+	}
+
+	public <T> T[] getParcelableArrayExtra(String name, Class<T> clazz) {
+		return extras.getParcelableArray(name, clazz);
+	}
+
+	public <T> ArrayList<T> getParcelableArrayListExtra(String name, Class<? extends T> clazz) {
+		return extras.getParcelableArrayList(name, clazz);
+	}
+
 	public String[] getStringArrayExtra(String name) {
 		return extras.getStringArray(name);
 	}
@@ -758,8 +1331,57 @@ public class Intent implements Parcelable {
 		return extras;
 	}
 
-	public Intent addCategory(String action) {
+	/* AOSP Intent.addCategory() */
+	public Intent addCategory(String category) {
+		if (mCategories == null)
+			mCategories = new android.util.ArraySet<String>();
+		mCategories.add(category.intern());
 		return this;
+	}
+
+	/* AOSP Intent.removeCategory() */
+	public void removeCategory(String category) {
+		if (mCategories != null) {
+			mCategories.remove(category);
+			if (mCategories.size() == 0) {
+				mCategories = null;
+			}
+		}
+	}
+
+	/* AOSP Intent.removeFlags() */
+	public void removeFlags(int flags) {
+		this.flags &= ~flags;
+	}
+
+	/* AOSP Intent.setDataAndNormalize() */
+	public Intent setDataAndNormalize(Uri data) {
+		return setData(data.normalizeScheme());
+	}
+
+	/* AOSP Intent.cloneFilter() = Intent(this, COPY_MODE_FILTER): only what Intent.filterEquals() compares,
+	 * no flags, extras, clip data, selector or source bounds */
+	public Intent cloneFilter() {
+		Intent o = new Intent();
+		o.action = action;
+		o.data = data;
+		o.type = type;
+		o.mIdentifier = mIdentifier;
+		o.packageName = packageName;
+		o.component = component;
+		if (mCategories != null)
+			o.mCategories = new android.util.ArraySet<String>(mCategories);
+		return o;
+	}
+
+	/* AOSP Intent.getCharArrayExtra() */
+	public char[] getCharArrayExtra(String name) {
+		return extras == null ? null : extras.getCharArray(name);
+	}
+
+	/* AOSP Intent.getDoubleArrayExtra() */
+	public double[] getDoubleArrayExtra(String name) {
+		return extras == null ? null : extras.getDoubleArray(name);
 	}
 
 	@Override
@@ -787,6 +1409,18 @@ public class Intent implements Parcelable {
 
 	public char getCharExtra(String name, char def) {
 		return extras.getChar(name, def);
+	}
+
+	public byte getByteExtra(String name, byte def) {
+		return extras.getByte(name, def);
+	}
+
+	public short getShortExtra(String name, short def) {
+		return extras.getShort(name, def);
+	}
+
+	public double getDoubleExtra(String name, double def) {
+		return extras.getDouble(name, def);
 	}
 
 	public Parcelable[] getParcelableArrayExtra(String name) {
@@ -823,18 +1457,93 @@ public class Intent implements Parcelable {
 		return extras.getStringArrayList(name);
 	}
 
-	public ClipData getClipData() {
-		return null;
+	public boolean[] getBooleanArrayExtra(String name) {
+		return extras == null ? null : extras.getBooleanArray(name);
 	}
 
-	public static class ShortcutIconResource {
+	public short[] getShortArrayExtra(String name) {
+		return extras == null ? null : extras.getShortArray(name);
+	}
 
-		public static ShortcutIconResource fromContext(Context context, int id) {
-			return new ShortcutIconResource();
+	public float[] getFloatArrayExtra(String name) {
+		return extras == null ? null : extras.getFloatArray(name);
+	}
+
+	public CharSequence[] getCharSequenceArrayExtra(String name) {
+		return extras == null ? null : extras.getCharSequenceArray(name);
+	}
+
+	public Intent putCharSequenceArrayListExtra(String name, ArrayList<CharSequence> value) {
+		extras.putCharSequenceArrayList(name, value);
+		return this;
+	}
+
+	/* AOSP Intent.clone() = new Intent(this) */
+	@Override
+	public Object clone() {
+		return new Intent(this);
+	}
+
+	/* AOSP Intent.hasFileDescriptors(): whether the extras hold a file descriptor */
+	public boolean hasFileDescriptors() {
+		return extras != null && extras.hasFileDescriptors();
+	}
+
+	/* AOSP Intent.getCharSequenceArrayListExtra() */
+	public ArrayList<CharSequence> getCharSequenceArrayListExtra(String name) {
+		return extras == null ? null : extras.getCharSequenceArrayList(name);
+	}
+
+	public ClipData getClipData() {
+		return clipData;
+	}
+
+	/* AOSP Intent.ShortcutIconResource: package and resource name of the icon, Parcelable */
+	public static class ShortcutIconResource implements Parcelable {
+		public String packageName;
+		public String resourceName;
+
+		public static ShortcutIconResource fromContext(Context context, int resourceId) {
+			ShortcutIconResource icon = new ShortcutIconResource();
+			icon.packageName = context.getPackageName();
+			icon.resourceName = context.getResources().getResourceName(resourceId);
+			return icon;
+		}
+
+		public static final Parcelable.Creator<ShortcutIconResource> CREATOR = new Parcelable.Creator<ShortcutIconResource>() {
+			public ShortcutIconResource createFromParcel(Parcel source) {
+				ShortcutIconResource icon = new ShortcutIconResource();
+				icon.packageName = source.readString8();
+				icon.resourceName = source.readString8();
+				return icon;
+			}
+
+			public ShortcutIconResource[] newArray(int size) {
+				return new ShortcutIconResource[size];
+			}
+		};
+
+		public int describeContents() {
+			return 0;
+		}
+
+		public void writeToParcel(Parcel dest, int flags) {
+			dest.writeString8(packageName);
+			dest.writeString8(resourceName);
+		}
+
+		@Override
+		public String toString() {
+			return resourceName;
 		}
 	}
 
-	public void setExtrasClassLoader(ClassLoader loader) {}
+	/* AOSP Intent.setExtrasClassLoader */
+	public void setExtrasClassLoader(ClassLoader loader) {
+		if (extras != null) {
+			extras.setClassLoader(loader);
+		}
+	}
 
 	@Export
 	public Intent setClassName(Context packageContext, String className) {
@@ -847,7 +1556,7 @@ public class Intent implements Parcelable {
 	}
 
 	public Set<String> getCategories() {
-		return Collections.emptySet();
+		return mCategories != null ? mCategories : Collections.emptySet();
 	}
 
 	public byte[] getByteArrayExtra(String name) {
@@ -863,8 +1572,158 @@ public class Intent implements Parcelable {
 		return this;
 	}
 
+	/* AOSP Intent.filterHashCode */
 	public int filterHashCode() {
-		return 0;
+		int code = 0;
+		if (action != null) {
+			code += action.hashCode();
+		}
+		if (data != null) {
+			code += data.hashCode();
+		}
+		if (type != null) {
+			code += type.hashCode();
+		}
+		if (mIdentifier != null) {
+			code += mIdentifier.hashCode();
+		}
+		if (packageName != null) {
+			code += packageName.hashCode();
+		}
+		if (component != null) {
+			code += component.hashCode();
+		}
+		if (mCategories != null) {
+			code += mCategories.hashCode();
+		}
+		return code;
+	}
+
+	/* AOSP Intent.getIdentifier / setIdentifier */
+	public String getIdentifier() {
+		return mIdentifier;
+	}
+
+	public Intent setIdentifier(String identifier) {
+		mIdentifier = identifier;
+		return this;
+	}
+
+	/* AOSP Intent.FILL_IN_* */
+	public static final int FILL_IN_ACTION = 1 << 0;
+	public static final int FILL_IN_DATA = 1 << 1;
+	public static final int FILL_IN_CATEGORIES = 1 << 2;
+	public static final int FILL_IN_COMPONENT = 1 << 3;
+	public static final int FILL_IN_PACKAGE = 1 << 4;
+	public static final int FILL_IN_SOURCE_BOUNDS = 1 << 5;
+	public static final int FILL_IN_SELECTOR = 1 << 6;
+	public static final int FILL_IN_CLIP_DATA = 1 << 7;
+	public static final int FILL_IN_IDENTIFIER = 1 << 8;
+
+	/* AOSP Intent.fillIn (ATL keeps no content user hint) */
+	public int fillIn(Intent other, int flags) {
+		int changes = 0;
+		if (other.action != null && (action == null || (flags & FILL_IN_ACTION) != 0)) {
+			action = other.action;
+			changes |= FILL_IN_ACTION;
+		}
+		if ((other.data != null || other.type != null) && ((data == null && type == null) || (flags & FILL_IN_DATA) != 0)) {
+			data = other.data;
+			type = other.type;
+			changes |= FILL_IN_DATA;
+		}
+		if (other.mIdentifier != null && (mIdentifier == null || (flags & FILL_IN_IDENTIFIER) != 0)) {
+			mIdentifier = other.mIdentifier;
+			changes |= FILL_IN_IDENTIFIER;
+		}
+		if (other.mCategories != null && (mCategories == null || (flags & FILL_IN_CATEGORIES) != 0)) {
+			mCategories = new android.util.ArraySet<String>(other.mCategories);
+			changes |= FILL_IN_CATEGORIES;
+		}
+		if (other.packageName != null && (packageName == null || (flags & FILL_IN_PACKAGE) != 0)) {
+			if (selector == null) {
+				packageName = other.packageName;
+				changes |= FILL_IN_PACKAGE;
+			}
+		}
+		if (other.selector != null && (flags & FILL_IN_SELECTOR) != 0) {
+			if (packageName == null) {
+				selector = new Intent(other.selector);
+				packageName = null;
+				changes |= FILL_IN_SELECTOR;
+			}
+		}
+		if (other.clipData != null && (clipData == null || (flags & FILL_IN_CLIP_DATA) != 0)) {
+			clipData = other.clipData;
+			changes |= FILL_IN_CLIP_DATA;
+		}
+		if (other.component != null && (flags & FILL_IN_COMPONENT) != 0) {
+			component = other.component;
+			changes |= FILL_IN_COMPONENT;
+		}
+		this.flags |= other.flags;
+		if (other.mSourceBounds != null && (mSourceBounds == null || (flags & FILL_IN_SOURCE_BOUNDS) != 0)) {
+			mSourceBounds = new Rect(other.mSourceBounds);
+			changes |= FILL_IN_SOURCE_BOUNDS;
+		}
+		if (extras == null) {
+			if (other.extras != null) {
+				extras = new Bundle(other.extras);
+			}
+		} else if (other.extras != null) {
+			try {
+				Bundle newb = new Bundle(other.extras);
+				newb.putAll(extras);
+				extras = newb;
+			} catch (RuntimeException e) {
+				android.util.Log.w("Intent", "Failure filling in extras", e);
+			}
+		}
+		return changes;
+	}
+
+	/* AOSP Intent.makeRestartActivityTask */
+	public static Intent makeRestartActivityTask(ComponentName mainActivity) {
+		Intent intent = makeMainActivity(mainActivity);
+		intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+		return intent;
+	}
+
+	/* AOSP Intent.makeMainSelectorActivity */
+	public static Intent makeMainSelectorActivity(String selectorAction, String selectorCategory) {
+		Intent intent = new Intent(ACTION_MAIN);
+		intent.addCategory(CATEGORY_LAUNCHER);
+		Intent selector = new Intent();
+		selector.setAction(selectorAction);
+		selector.addCategory(selectorCategory);
+		intent.setSelector(selector);
+		return intent;
+	}
+
+	/* AOSP Intent.resolveActivityInfo */
+	public android.content.pm.ActivityInfo resolveActivityInfo(PackageManager pm, int flags) {
+		android.content.pm.ActivityInfo ai = null;
+		if (component != null) {
+			try {
+				ai = pm.getActivityInfo(component, flags);
+			} catch (PackageManager.NameNotFoundException e) {
+			}
+		} else {
+			ResolveInfo info = pm.resolveActivity(this, PackageManager.MATCH_DEFAULT_ONLY | flags);
+			if (info != null) {
+				ai = info.activityInfo;
+			}
+		}
+		return ai;
+	}
+
+	/* AOSP Intent.setTypeAndNormalize / setDataAndTypeAndNormalize */
+	public Intent setTypeAndNormalize(String type) {
+		return setType(normalizeMimeType(type));
+	}
+
+	public Intent setDataAndTypeAndNormalize(Uri data, String type) {
+		return setDataAndType(data.normalizeScheme(), normalizeMimeType(type));
 	}
 
 	public static Intent parseIntent(Resources res, XmlPullParser parser, AttributeSet attrs) {
@@ -887,24 +1746,64 @@ public class Intent implements Parcelable {
 		return intent;
 	}
 
-	public ComponentName resolveActivity(PackageManager pm) {
-		return component;
+	/* AOSP Intent.makeMainActivity() */
+	public static Intent makeMainActivity(ComponentName mainActivity) {
+		Intent intent = new Intent(ACTION_MAIN);
+		intent.setComponent(mainActivity);
+		intent.addCategory(CATEGORY_LAUNCHER);
+		return intent;
 	}
 
-	public void setSourceBounds(Rect sourceBounds) {}
+	/* AOSP Intent.resolveActivity() */
+	public ComponentName resolveActivity(PackageManager pm) {
+		if (component != null) {
+			return component;
+		}
+
+		ResolveInfo info = pm.resolveActivity(
+		    this, PackageManager.MATCH_DEFAULT_ONLY);
+		if (info != null) {
+			return new ComponentName(
+			    info.activityInfo.applicationInfo.packageName,
+			    info.activityInfo.name);
+		}
+
+		return null;
+	}
+
+	/* AOSP Intent.setSourceBounds / getSourceBounds */
+	public void setSourceBounds(Rect sourceBounds) {
+		if (sourceBounds != null) {
+			mSourceBounds = new Rect(sourceBounds);
+		} else {
+			mSourceBounds = null;
+		}
+	}
 
 	public Rect getSourceBounds() {
-		return null;
+		return mSourceBounds;
 	}
 
 	public void setSelector(Intent selector) {
 		this.selector = selector;
 	}
 
-	public void setClipData(ClipData clip) {}
+	private ClipData clipData;
+
+	public void setClipData(ClipData clip) {
+		clipData = clip;
+	}
 
 	public String resolveType(Context context) {
-		return type;
+		return resolveType(context.getContentResolver());
+	}
+
+	public String resolveType(ContentResolver resolver) {
+		if (type != null)
+			return type;
+		if (data != null && "content".equals(data.getScheme()))
+			return resolver.getType(data);
+		return null;
 	}
 
 	public Intent getSelector() {
@@ -915,11 +1814,19 @@ public class Intent implements Parcelable {
 		return Objects.equals(this.action, other.action)
 		    && Objects.equals(this.component, other.component)
 		    && Objects.equals(this.data, other.data)
-		    && Objects.equals(this.type, other.type);
+		    && Objects.equals(this.type, other.type)
+		    && Objects.equals(this.mIdentifier, other.mIdentifier)
+		    && Objects.equals(this.packageName, other.packageName)
+		    && Objects.equals(this.mCategories, other.mCategories);
 	}
 
 	public long[] getLongArrayExtra(String name) {
 		return extras.getLongArray(name);
+	}
+
+	public Intent putIntegerArrayListExtra(String name, ArrayList<Integer> value) {
+		extras.putIntegerArrayList(name, value);
+		return this;
 	}
 
 	public ArrayList<Integer> getIntegerArrayListExtra(String name) {
@@ -938,8 +1845,19 @@ public class Intent implements Parcelable {
 		return getCategories().contains(category);
 	}
 
-	public static String normalizeMimeType(String mimeType) {
-		return mimeType;
+	/* AOSP Intent.normalizeMimeType */
+	public static String normalizeMimeType(String type) {
+		if (type == null) {
+			return null;
+		}
+
+		type = type.trim().toLowerCase(java.util.Locale.ROOT);
+
+		final int semicolonIndex = type.indexOf(';');
+		if (semicolonIndex != -1) {
+			type = type.substring(0, semicolonIndex);
+		}
+		return type;
 	}
 
 	public CharSequence getCharSequenceExtra(String name) {

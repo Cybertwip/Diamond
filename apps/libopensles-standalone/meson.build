@@ -49,3 +49,12 @@ libopensles = shared_library(
 	],
 	install: true,
 )
+
+# OpenMAX AL: the interface IDs and an engine that does not exist (libopenmaxal/xa.c)
+libopenmaxal = shared_library(
+	'OpenMAXAL',
+	[ 'libopenmaxal/xa.c' ],
+	gnu_symbol_visibility: 'hidden',
+	version: '1.0.1',
+	install: true,
+)

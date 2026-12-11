@@ -46,6 +46,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fnmatch.h>
+#include <link.h>
+#include <stddef.h>
 
 #include <pthread.h>
 
@@ -151,6 +153,11 @@ static inline int apkenv_validate_soinfo(soinfo *si)
 
 static char apkenv_ldpaths_buf[LDPATH_BUFSIZE];
 static const char *apkenv_ldpaths[LDPATH_MAX + 1];
+
+/* set by bionic_android_dlopen_ext for the next library it loads, under apkenv_dl_lock */
+void *apkenv_dlext_reserved_addr;
+size_t apkenv_dlext_reserved_size;
+bool apkenv_dlext_reserved_hint;
 
 static const char *apkenv_ldpreload_names[LDPRELOAD_MAX + 1];
 
@@ -1440,6 +1447,24 @@ apkenv_load_library(const char *name, const bool try_glibc, int glibc_flag, void
 	req_base = apkenv_get_lib_extents(fd, name, bytes, &ext_sz);
 	if (req_base == (intptr_t)-1)
 		goto fail;
+
+	/* android_dlopen_ext(ANDROID_DLEXT_RESERVED_ADDRESS[_HINT]): like the bionic linker
+	 * (ElfReader::ReserveAddressSpace), load the requested library into the caller's reserved
+	 * region if it fits; without _HINT a region that is too small is an error. It applies to
+	 * this library only, not to its DT_NEEDED libraries. */
+	if (apkenv_dlext_reserved_addr) {
+		void *reserved_addr = apkenv_dlext_reserved_addr;
+		size_t reserved_size = apkenv_dlext_reserved_size;
+		bool hint = apkenv_dlext_reserved_hint;
+		apkenv_dlext_reserved_addr = NULL;
+		if (ext_sz <= reserved_size) {
+			req_base = (intptr_t)reserved_addr;
+		} else if (!hint) {
+			DL_ERR("reserved address space %zd smaller than %zd bytes needed for \"%s\"",
+			       reserved_size, ext_sz, name);
+			goto fail;
+		}
+	}
 	TRACE("[ %5d - '%s' (%s) wants base=0x%016lx sz=0x%016lx ]\n", apkenv_pid, name,
 	      (req_base ? "prelinked" : "not pre-linked"), req_base, ext_sz);
 
@@ -1549,7 +1574,10 @@ soinfo *apkenv_find_library(const char *name, const bool try_glibc, int glibc_fl
 	bname = bname ? bname + 1 : name;
 
 	for (si = apkenv_solist; si != 0; si = si->next) {
-		if (!strcmp(bname, si->name)) {
+		/* as bionic's linker: a loaded library also answers to its DT_SONAME (MJ PDF loads libmodpdfium.so,
+		 * whose soname libpdfium.so is what libjniPdfium.so needs) */
+		if (!strcmp(bname, si->name) || (si->soname_off && si->strtab && (si->flags & FLAG_LINKED) &&
+		                                  !strcmp(bname, si->strtab + si->soname_off))) {
 			if (si->flags & FLAG_ERROR) {
 				DL_ERR("%5d '%s' failed to load previously", apkenv_pid, bname);
 				return NULL;
@@ -1792,6 +1820,105 @@ static inline ElfW(Addr) get_addend(REL_TYPE *rel) {
 #endif
 }
 
+/* dlsym(RTLD_DEFAULT) walks glibc's global scope, every host library, and for a name none of them has (most
+ * bionic_ names) it looks into each one: ~2.3 us per lookup, 1 800 lookups for VLC's libvlc.so alone. Libraries
+ * ask for the same names (malloc, memcpy, bionic_malloc...), so the answer is kept per name, for as long as the
+ * set of host libraries is the same: glibc counts loads and unloads (dlpi_adds, dlpi_subs), any change drops
+ * every kept answer. Not seen by the counters: a library loaded RTLD_LOCAL and later made global again with
+ * RTLD_NOLOAD | RTLD_GLOBAL; with ANDROID_LOG_TAGS set (debug) each kept answer is checked against a live
+ * lookup and a difference is logged. */
+#define GLOBAL_SYM_BUCKETS 8192
+struct global_sym {
+	struct global_sym *next;
+	void *addr;
+	char name[];
+};
+static struct global_sym **global_syms;
+static unsigned long long global_syms_adds, global_syms_subs;
+static pthread_mutex_t global_syms_lock = PTHREAD_MUTEX_INITIALIZER;
+
+struct load_counts {
+	unsigned long long adds, subs;
+	bool known;
+};
+
+static int load_counts_cb(struct dl_phdr_info *info, size_t size, void *data)
+{
+	struct load_counts *c = data;
+	c->known = size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof(info->dlpi_subs);
+	if (c->known) {
+		c->adds = info->dlpi_adds;
+		c->subs = info->dlpi_subs;
+	}
+	return 1;
+}
+
+static void global_syms_drop(void)
+{
+	for (size_t i = 0; i < GLOBAL_SYM_BUCKETS; i++) {
+		struct global_sym *e = global_syms[i];
+		while (e) {
+			struct global_sym *next = e->next;
+			free(e);
+			e = next;
+		}
+		global_syms[i] = NULL;
+	}
+}
+
+void *apkenv_global_dlsym(const char *name)
+{
+	struct load_counts c = {0};
+	dl_iterate_phdr(load_counts_cb, &c);
+	if (!c.known)
+		return dlsym(RTLD_DEFAULT, name);
+	uint32_t h = 5381;
+	for (const char *p = name; *p; p++)
+		h = h * 33 + (unsigned char)*p;
+	h %= GLOBAL_SYM_BUCKETS;
+
+	pthread_mutex_lock(&global_syms_lock);
+	if (!global_syms)
+		global_syms = calloc(GLOBAL_SYM_BUCKETS, sizeof(*global_syms));
+	if (global_syms && (c.adds != global_syms_adds || c.subs != global_syms_subs)) {
+		global_syms_drop();
+		global_syms_adds = c.adds;
+		global_syms_subs = c.subs;
+	}
+	struct global_sym *e = global_syms ? global_syms[h] : NULL;
+	while (e && strcmp(e->name, name))
+		e = e->next;
+	pthread_mutex_unlock(&global_syms_lock);
+	if (e) {
+		if (android_log_below_info_wanted()) {
+			void *live = dlsym(RTLD_DEFAULT, name);
+			if (live != e->addr) {
+				WARN("kept dlsym(RTLD_DEFAULT, %s) %p differs from the live lookup %p\n", name, e->addr, live);
+				return live;
+			}
+		}
+		return e->addr;
+	}
+
+	void *addr = dlsym(RTLD_DEFAULT, name);
+	size_t len = strlen(name) + 1;
+	e = malloc(sizeof(*e) + len);
+	if (!e)
+		return addr;
+	e->addr = addr;
+	memcpy(e->name, name, len);
+	pthread_mutex_lock(&global_syms_lock);
+	/* the host libraries may have changed meanwhile: keep the answer only for the set it was asked in */
+	if (global_syms && c.adds == global_syms_adds && c.subs == global_syms_subs) {
+		e->next = global_syms[h];
+		global_syms[h] = e;
+		e = NULL;
+	}
+	pthread_mutex_unlock(&global_syms_lock);
+	free(e);
+	return addr;
+}
+
 static bool die_because_of_missing_symbols = false;
 
 static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
@@ -1820,12 +1947,21 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 
 			memcpy(wrap_sym_name + 7, sym_name, MIN(sizeof(wrap_sym_name) - 7, strlen(sym_name)));
 			sym_addr = 0;
+			struct symbol_name own_name = { .name = sym_name };
 
-			if ((sym_addr = (uintptr_t)dlsym(RTLD_DEFAULT, wrap_sym_name))) {
+			/* The library's own definition comes first, as with the bionic linker, where the
+			 * library heads its local group and libc (which the bionic_ wrappers stand in for)
+			 * only follows as one of its DT_NEEDED libraries. It is also the cheap lookup: the
+			 * dlsym(RTLD_DEFAULT) for the wrapper walks every object in the process, which for a
+			 * library resolving tens of thousands of its own symbols took several 100 ms. */
+			if ((s = apkenv__elf_lookup(si, &own_name))) {
+				base = si->base;
+				apkenv_last_library_used = si->name;
+			} else if ((sym_addr = (uintptr_t)apkenv_global_dlsym(wrap_sym_name))) {
 				LINKER_DEBUG_PRINTF("%s hooked symbol %s to %p\n", si->name, wrap_sym_name, (void *)sym_addr);
 			} else if ((s = apkenv__do_lookup(si, sym_name, &base))) {
 				// normal symbol
-			} else if ((sym_addr = (uintptr_t)dlsym(RTLD_DEFAULT, sym_name))) {
+			} else if ((sym_addr = (uintptr_t)apkenv_global_dlsym(sym_name))) {
 				if (strstr(sym_name, "pthread_"))
 					fprintf(stderr, "symbol may need to be wrapped: %s\n", sym_name);
 				LINKER_DEBUG_PRINTF("%s hooked symbol %s to %p\n", si->name, sym_name, (void *)sym_addr);
@@ -2633,6 +2769,9 @@ static int apkenv_link_image(soinfo *si, /*unused...?*/ unsigned wr_offset)
 		case DT_STRTAB:
 			si->strtab = (const char *)(si->base + d->d_un.d_ptr);
 			break;
+		case DT_SONAME:
+			si->soname_off = d->d_un.d_val;
+			break;
 		case DT_SYMTAB:
 			si->symtab = (ElfW(Sym) *)(si->base + d->d_un.d_ptr);
 			break;
@@ -2886,16 +3025,17 @@ static int apkenv_link_image(soinfo *si, /*unused...?*/ unsigned wr_offset)
 	mprotect((void*) si->base, wr_offset, PROT_READ | PROT_EXEC);
 }
 #else
-	/* TODO: Verify that this does the right thing in all cases, as it
-	 * presently probably does not. It is possible that an ELF image will
-	 * come with multiple read-only segments. What we ought to do is scan
-	 * the program headers again and mprotect all the read-only segments.
-	 * To prevent re-scanning the program header, we would have to build a
-	 * list of loadable segments in si, and then scan that instead. */
-	if (si->wrprotect_start != 0xffffffff && si->wrprotect_end != 0) {
-		mprotect((void *)(intptr_t)si->wrprotect_start,
-			 si->wrprotect_end - si->wrprotect_start,
-			 PROT_READ | PROT_EXEC);
+	/* like bionic's phdr_table_protect_segments(): each read-only loadable segment gets its own protection back
+	 * (apkenv_load_segments() made them writable for the relocations). The wrprotect_ range is kept in uint32_t
+	 * (soinfo layout) and never held a 64-bit address, so the code of every library stayed writable
+	 * (rwxp in /proc/self/maps). */
+	for (size_t i = 0; i < si->phnum; i++) {
+		ElfW(Phdr) *phdr = &si->phdr[i];
+		if (phdr->p_type != PT_LOAD || (phdr->p_flags & PF_W))
+			continue;
+		ElfW(Addr) seg_start = (si->base + phdr->p_vaddr) & (~PAGE_MASK);
+		ElfW(Addr) seg_end = (si->base + phdr->p_vaddr + phdr->p_memsz + PAGE_SIZE - 1) & (~PAGE_MASK);
+		mprotect((void *)seg_start, seg_end - seg_start, PFLAGS_TO_PROT(phdr->p_flags));
 	}
 #endif
 
@@ -2926,7 +3066,7 @@ static int apkenv_link_image(soinfo *si, /*unused...?*/ unsigned wr_offset)
 	return 0;
 
 fail:
-	ERROR("failed to link %s\n", si->name);
+	ERROR("failed to link %s: %s\n", si->name, apkenv_linker_get_error());
 	si->flags |= FLAG_ERROR;
 	return -1;
 }

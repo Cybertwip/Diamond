@@ -26,6 +26,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 
 #ifdef HAVE_PTHREADS
 #include <pthread.h>
@@ -355,7 +356,8 @@ static bool should_colorize() {
     if (cached)
         return should_colorize;
 
-    if (char *liblog_color = getenv("LIBLOG_COLOR")) {
+    char *liblog_color = getenv("LIBLOG_COLOR");
+    if (liblog_color) {
         if (!strcmp(liblog_color, "always")) {
             should_colorize = true;
         } else if (!strcmp(liblog_color, "never")) {
@@ -376,6 +378,24 @@ static bool should_colorize() {
  *
  * Log format parsing taken from the long-dead utils/Log.cpp.
  */
+/*
+ * The log goes to the stderr the process started with. On Android it goes to logd, so apps may
+ * redirect their own stderr into the log (the "VLC-std" thread of VLC reads fd 2 through a pipe
+ * and logs each line): written to fd 2, every line would come back to that thread, which then
+ * waits on its own full pipe while holding the log lock.
+ */
+static int startup_stderr = -1;
+
+__attribute__((constructor)) static void keep_startup_stderr(void)
+{
+    startup_stderr = fcntl(fileno(stderr), F_DUPFD_CLOEXEC, 3);
+}
+
+static int log_fd(void)
+{
+    return startup_stderr >= 0 ? startup_stderr : fileno(stderr);
+}
+
 static void showLog(LogState *state,
         int logPrio, const char* tag, const char* msg)
 {
@@ -574,7 +594,7 @@ static void showLog(LogState *state,
      */
 
     for(;;) {
-        int cc = writev(fileno(stderr), vec, v-vec);
+        int cc = writev(log_fd(), vec, v-vec);
 
         if (cc == totalLen) break;
         
@@ -749,25 +769,39 @@ ssize_t fakeLogWritev(int fd, const struct iovec* vector, int count)
     return redirectWritev(fd, vector, count);
 }
 
-int __android_log_is_loggable(int prio, const char* tag, int default_prio)
+int __android_log_is_loggable_len(int prio, const char* tag, size_t len, int default_prio)
 {
     lock();
     LogState* state = openLogTable[0];
     unlock();
 
-    if (state == NULL) // fake log device not yet initialized
-        return prio >= default_prio;
+    /* the configured level (ANDROID_LOG_TAGS) stands for AOSP's log.tag properties; as in AOSP
+     * (properties.cpp), __android_log_set_minimum_priority() lowers it or replaces the default */
+    int minimum_log_priority = __android_log_get_minimum_priority();
+    int configured = -1;
+    if (state != NULL) { // fake log device initialized
+        configured = state->globalMinPriority;
+        for (int i = 0; i < kTagSetSize; i++) {
+            if (state->tagSet[i].minPriority == ANDROID_LOG_UNKNOWN)
+                break;      /* reached end of configured values */
 
-    int minPrio = state->globalMinPriority;
-    for (int i = 0; i < kTagSetSize; i++) {
-        if (state->tagSet[i].minPriority == ANDROID_LOG_UNKNOWN)
-            break;      /* reached end of configured values */
-
-        if (strcmp(state->tagSet[i].tag, tag) == 0) {
-            minPrio = state->tagSet[i].minPriority;
-            break;
+            if (tag && strlen(state->tagSet[i].tag) == len && strncmp(state->tagSet[i].tag, tag, len) == 0) {
+                configured = state->tagSet[i].minPriority;
+                break;
+            }
         }
     }
 
-    return prio >= minPrio;
+    if (configured >= 0 && minimum_log_priority != ANDROID_LOG_DEFAULT)
+        return prio >= (configured < minimum_log_priority ? configured : minimum_log_priority);
+    if (configured >= 0)
+        return prio >= configured;
+    if (minimum_log_priority != ANDROID_LOG_DEFAULT)
+        return prio >= minimum_log_priority;
+    return prio >= default_prio;
+}
+
+int __android_log_is_loggable(int prio, const char* tag, int default_prio)
+{
+    return __android_log_is_loggable_len(prio, tag, tag ? strlen(tag) : 0, default_prio);
 }

@@ -33,6 +33,22 @@ extern "C" {
 #define android_graphics_Paint_AUTO_HINTING_TEXT_FLAG 2048L
 #undef android_graphics_Paint_VERTICAL_TEXT_FLAG
 #define android_graphics_Paint_VERTICAL_TEXT_FLAG 4096L
+#undef android_graphics_Paint_HIDDEN_DEFAULT_PAINT_FLAGS
+#define android_graphics_Paint_HIDDEN_DEFAULT_PAINT_FLAGS 1282L
+#undef android_graphics_Paint_HINTING_OFF
+#define android_graphics_Paint_HINTING_OFF 0L
+#undef android_graphics_Paint_HINTING_ON
+#define android_graphics_Paint_HINTING_ON 1L
+#undef android_graphics_Paint_CURSOR_AFTER
+#define android_graphics_Paint_CURSOR_AFTER 0L
+#undef android_graphics_Paint_CURSOR_AT_OR_AFTER
+#define android_graphics_Paint_CURSOR_AT_OR_AFTER 1L
+#undef android_graphics_Paint_CURSOR_BEFORE
+#define android_graphics_Paint_CURSOR_BEFORE 2L
+#undef android_graphics_Paint_CURSOR_AT_OR_BEFORE
+#define android_graphics_Paint_CURSOR_AT_OR_BEFORE 3L
+#undef android_graphics_Paint_CURSOR_AT
+#define android_graphics_Paint_CURSOR_AT 4L
 /*
  * Class:     android_graphics_Paint
  * Method:    native_create
@@ -115,11 +131,19 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1stroke_1width
 
 /*
  * Class:     android_graphics_Paint
- * Method:    native_get_stroke_width
- * Signature: (J)F
+ * Method:    native_get_fill_path
+ * Signature: (JJJFF)V
  */
-JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1stroke_1width
-  (JNIEnv *, jclass, jlong);
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1get_1fill_1path
+  (JNIEnv *, jclass, jlong, jlong, jlong, jfloat, jfloat);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_set_dash
+ * Signature: (J[FF)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1dash
+  (JNIEnv *, jclass, jlong, jfloatArray, jfloat);
 
 /*
  * Class:     android_graphics_Paint
@@ -163,10 +187,34 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1size
 
 /*
  * Class:     android_graphics_Paint
+ * Method:    native_set_typeface
+ * Signature: (JLjava/lang/String;IZ)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1typeface
+  (JNIEnv *, jclass, jlong, jstring, jint, jboolean);
+
+/*
+ * Class:     android_graphics_Paint
  * Method:    native_get_text_size
  * Signature: (J)F
  */
 JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1size
+  (JNIEnv *, jclass, jlong);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_set_letter_spacing
+ * Signature: (JF)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1letter_1spacing
+  (JNIEnv *, jclass, jlong, jfloat);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_get_letter_spacing
+ * Signature: (J)F
+ */
+JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1letter_1spacing
   (JNIEnv *, jclass, jlong);
 
 /*
@@ -184,6 +232,14 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color_1filter
  */
 JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1get_1text_1bounds
   (JNIEnv *, jclass, jlong, jstring, jobject);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_has_glyph
+ * Signature: (JLjava/lang/String;)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_graphics_Paint_native_1has_1glyph
+  (JNIEnv *, jclass, jlong, jstring);
 
 /*
  * Class:     android_graphics_Paint
@@ -208,6 +264,54 @@ JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1font_1metrics
  */
 JNIEXPORT jint JNICALL Java_android_graphics_Paint_native_1get_1font_1metrics_1int
   (JNIEnv *, jclass, jlong, jobject);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_set_text_flags
+ * Signature: (JI)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1flags
+  (JNIEnv *, jclass, jlong, jint);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_set_hinting
+ * Signature: (JI)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1hinting
+  (JNIEnv *, jclass, jlong, jint);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_set_text_skew_x
+ * Signature: (JF)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1skew_1x
+  (JNIEnv *, jclass, jlong, jfloat);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_set_shadow_layer
+ * Signature: (JFFFI)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1shadow_1layer
+  (JNIEnv *, jclass, jlong, jfloat, jfloat, jfloat, jint);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_get_text_advances
+ * Signature: (J[CIIIIZ[FI)F
+ */
+JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1advances
+  (JNIEnv *, jclass, jlong, jcharArray, jint, jint, jint, jint, jboolean, jfloatArray, jint);
+
+/*
+ * Class:     android_graphics_Paint
+ * Method:    native_get_text_path
+ * Signature: (J[CIIFFJ)V
+ */
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1get_1text_1path
+  (JNIEnv *, jclass, jlong, jcharArray, jint, jint, jfloat, jfloat, jlong);
 
 #ifdef __cplusplus
 }

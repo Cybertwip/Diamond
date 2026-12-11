@@ -124,6 +124,7 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/lang/Class.java \
     ojluni/src/main/java/java/lang/ClassLoader.java \
     ojluni/src/main/java/java/lang/ClassNotFoundException.java \
+    ojluni/src/main/java/java/lang/ClassValue.java \
     ojluni/src/main/java/java/lang/Cloneable.java \
     ojluni/src/main/java/java/lang/CloneNotSupportedException.java \
     ojluni/src/main/java/java/lang/Comparable.java \
@@ -202,6 +203,7 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/lang/reflect/WildcardType.java \
     ojluni/src/main/java/java/lang/reflect/package-info.java \
     ojluni/src/main/java/java/lang/ref/PhantomReference.java \
+    ojluni/src/main/java/java/lang/ref/Cleaner.java \
     ojluni/src/main/java/java/lang/ref/Reference.java \
     ojluni/src/main/java/java/lang/ref/ReferenceQueue.java \
     ojluni/src/main/java/java/lang/ref/SoftReference.java \
@@ -615,11 +617,17 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/security/interfaces/ECKey.java \
     ojluni/src/main/java/java/security/interfaces/ECPrivateKey.java \
     ojluni/src/main/java/java/security/interfaces/ECPublicKey.java \
+    ojluni/src/main/java/java/security/interfaces/EdECKey.java \
+    ojluni/src/main/java/java/security/interfaces/EdECPrivateKey.java \
+    ojluni/src/main/java/java/security/interfaces/EdECPublicKey.java \
     ojluni/src/main/java/java/security/interfaces/RSAKey.java \
     ojluni/src/main/java/java/security/interfaces/RSAMultiPrimePrivateCrtKey.java \
     ojluni/src/main/java/java/security/interfaces/RSAPrivateCrtKey.java \
     ojluni/src/main/java/java/security/interfaces/RSAPrivateKey.java \
     ojluni/src/main/java/java/security/interfaces/RSAPublicKey.java \
+    ojluni/src/main/java/java/security/interfaces/XECKey.java \
+    ojluni/src/main/java/java/security/interfaces/XECPrivateKey.java \
+    ojluni/src/main/java/java/security/interfaces/XECPublicKey.java \
     ojluni/src/main/java/java/security/interfaces/package-info.java \
     ojluni/src/main/java/java/security/InvalidAlgorithmParameterException.java \
     ojluni/src/main/java/java/security/InvalidKeyException.java \
@@ -677,12 +685,16 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/security/spec/ECPoint.java \
     ojluni/src/main/java/java/security/spec/ECPrivateKeySpec.java \
     ojluni/src/main/java/java/security/spec/ECPublicKeySpec.java \
+    ojluni/src/main/java/java/security/spec/EdECPoint.java \
+    ojluni/src/main/java/java/security/spec/EdECPrivateKeySpec.java \
+    ojluni/src/main/java/java/security/spec/EdECPublicKeySpec.java \
     ojluni/src/main/java/java/security/spec/EllipticCurve.java \
     ojluni/src/main/java/java/security/spec/EncodedKeySpec.java \
     ojluni/src/main/java/java/security/spec/InvalidKeySpecException.java \
     ojluni/src/main/java/java/security/spec/InvalidParameterSpecException.java \
     ojluni/src/main/java/java/security/spec/KeySpec.java \
     ojluni/src/main/java/java/security/spec/MGF1ParameterSpec.java \
+    ojluni/src/main/java/java/security/spec/NamedParameterSpec.java \
     ojluni/src/main/java/java/security/spec/PKCS8EncodedKeySpec.java \
     ojluni/src/main/java/java/security/spec/PSSParameterSpec.java \
     ojluni/src/main/java/java/security/spec/RSAKeyGenParameterSpec.java \
@@ -692,6 +704,8 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/security/spec/RSAPrivateKeySpec.java \
     ojluni/src/main/java/java/security/spec/RSAPublicKeySpec.java \
     ojluni/src/main/java/java/security/spec/X509EncodedKeySpec.java \
+    ojluni/src/main/java/java/security/spec/XECPrivateKeySpec.java \
+    ojluni/src/main/java/java/security/spec/XECPublicKeySpec.java \
     ojluni/src/main/java/java/security/spec/package-info.java \
     ojluni/src/main/java/java/security/Timestamp.java \
     ojluni/src/main/java/java/security/UnrecoverableEntryException.java \
@@ -904,7 +918,6 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/util/HashMap.java \
     ojluni/src/main/java/java/util/HashSet.java \
     ojluni/src/main/java/java/util/Hashtable.java \
-    ojluni/src/main/java/java/util/IcuTimeZone.java \
     ojluni/src/main/java/java/util/IdentityHashMap.java \
     ojluni/src/main/java/java/util/IllegalFormatCodePointException.java \
     ojluni/src/main/java/java/util/IllegalFormatConversionException.java \
@@ -913,6 +926,8 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/util/IllegalFormatPrecisionException.java \
     ojluni/src/main/java/java/util/IllegalFormatWidthException.java \
     ojluni/src/main/java/java/util/IllformedLocaleException.java \
+    ojluni/src/main/java/java/util/ImmutableCollections.java \
+    ojluni/src/main/java/java/util/KeyValueHolder.java \
     ojluni/src/main/java/java/util/InputMismatchException.java \
     ojluni/src/main/java/java/util/InvalidPropertiesFormatException.java \
     ojluni/src/main/java/java/util/Iterator.java \
@@ -957,6 +972,7 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/util/concurrent/ExecutorCompletionService.java \
     ojluni/src/main/java/java/util/concurrent/ExecutorService.java \
     ojluni/src/main/java/java/util/concurrent/Executors.java \
+    ojluni/src/main/java/java/util/concurrent/Flow.java \
     ojluni/src/main/java/java/util/concurrent/ForkJoinPool.java \
     ojluni/src/main/java/java/util/concurrent/ForkJoinTask.java \
     ojluni/src/main/java/java/util/concurrent/ForkJoinWorkerThread.java \
@@ -1103,6 +1119,7 @@ openjdk_javadoc_files := \
     ojluni/src/main/java/java/util/stream/TerminalOp.java \
     ojluni/src/main/java/java/util/stream/TerminalSink.java \
     ojluni/src/main/java/java/util/stream/Tripwire.java \
+    ojluni/src/main/java/java/util/stream/WhileOps.java \
     ojluni/src/main/java/java/util/stream/package-info.java \
     ojluni/src/main/java/java/util/JumboEnumSet.java \
     ojluni/src/main/java/java/util/LinkedHashMap.java \
@@ -1388,6 +1405,9 @@ openjdk_java_files := \
     ojluni/src/main/java/sun/misc/FDBigInteger.java \
     ojluni/src/main/java/sun/misc/FloatingDecimal.java \
     ojluni/src/main/java/jdk/net/ExtendedSocketOptions.java \
+    ojluni/src/main/java/jdk/internal/misc/InnocuousThread.java \
+    ojluni/src/main/java/jdk/internal/ref/CleanerImpl.java \
+    ojluni/src/main/java/jdk/internal/ref/PhantomCleanable.java \
     ojluni/src/main/java/jdk/net/NetworkPermission.java \
     ojluni/src/main/java/jdk/net/SocketFlow.java \
     ojluni/src/main/java/jdk/net/Sockets.java \

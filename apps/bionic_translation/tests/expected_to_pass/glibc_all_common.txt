@@ -376,6 +376,9 @@ string.strerrorname_np
 string.strlcat
 string.strlcat_align
 string.strlcat_overread
+string.strlcpy
+string.strlcpy_align
+string.strlcpy_overread
 string.strncat
 string.strncat2
 string.strncat3

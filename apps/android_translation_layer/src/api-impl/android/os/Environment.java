@@ -60,6 +60,13 @@ public class Environment {
 
 	private static final File DIR_ANDROID_ROOT = getDirectory(ENV_ANDROID_ROOT, "/system");
 	private static final File DIR_MEDIA_STORAGE = getDirectory(ENV_MEDIA_STORAGE, "/data/media");
+	private static final String ENV_ANDROID_STORAGE = "ANDROID_STORAGE";
+	private static final File DIR_ANDROID_STORAGE = getDirectory(ENV_ANDROID_STORAGE, "/storage");
+
+	/* AOSP Environment.getStorageDirectory(): where all the storage volumes are mounted */
+	public static File getStorageDirectory() {
+		return DIR_ANDROID_STORAGE;
+	}
 
 	private static final String CANONCIAL_EMULATED_STORAGE_TARGET = getCanonicalPathOrNull(
 	    ENV_EMULATED_STORAGE_TARGET);
@@ -93,8 +100,15 @@ public class Environment {
 		}
 	}
 
-	public static boolean isExternalStorageRemovable(File file) {
-		return true;
+	/* AOSP Environment.isExternalStorageRemovable(File): the volume's isRemovable, an exception when no
+	 * volume holds the path */
+	public static boolean isExternalStorageRemovable(File path) {
+		final android.os.storage.StorageVolume volume = new android.os.storage.StorageManager().getStorageVolume(path);
+		if (volume != null) {
+			return volume.isRemovable();
+		} else {
+			throw new IllegalArgumentException("Failed to find storage device at " + path);
+		}
 	}
 
 	/**
@@ -336,6 +350,17 @@ public class Environment {
 	private static native String native_get_app_data_dir();
 
 	/**
+	 * ATL: the path a file of an Android system path is at on this system (fonts of /system/fonts
+	 * are where fontconfig has them), as for the native code of the app.
+	 * {@hide}
+	 */
+	public static String atlApplyPathOverrides(String path) {
+		return native_apply_path_overrides(path);
+	}
+
+	private static native String native_apply_path_overrides(String path);
+
+	/**
 	 * {@hide}
 	 */
 	public static File getLegacyExternalStorageDirectory() {
@@ -462,6 +487,11 @@ public class Environment {
 	 * the user.
 	 */
 	public static String DIRECTORY_DOCUMENTS = "Documents";
+
+	/** Standard directory in which to place audio books (API 29), screenshots (API 29) and recordings (API 31). */
+	public static String DIRECTORY_AUDIOBOOKS = "Audiobooks";
+	public static String DIRECTORY_SCREENSHOTS = "Screenshots";
+	public static String DIRECTORY_RECORDINGS = "Recordings";
 
 	/**
 	 * Get a top-level public external storage directory for placing files of
@@ -678,8 +708,9 @@ public class Environment {
 	 *
 	 * <p>See {@link #getExternalStorageDirectory()} for more information.
 	 */
+	/* AOSP: the primary external directory's volume */
 	public static boolean isExternalStorageRemovable() {
-		return false;
+		return isExternalStorageRemovable(getExternalStorageDirectory());
 	}
 
 	/**
@@ -800,8 +831,23 @@ public class Environment {
 		return true;
 	}
 
+	/* AOSP isExternalStorageLegacy(File): same answer as the no-argument form, there is one volume */
+	public static boolean isExternalStorageLegacy(File path) {
+		return isExternalStorageLegacy();
+	}
+
+	/* AOSP: the state of the storage volume that holds path (StorageManager.getStorageVolume()),
+	 * MEDIA_UNKNOWN if none does; the only volume here is the external storage directory */
 	public static String getExternalStorageState(File path) {
-		return Environment.MEDIA_MOUNTED;
+		try {
+			final String volume = getExternalStorageDirectory().getCanonicalPath();
+			final String file = path.getCanonicalPath();
+			if (file.equals(volume) || file.startsWith(volume + "/"))
+				return getExternalStorageState();
+		} catch (IOException e) {
+			Log.w(TAG, "Failed to resolve target path: " + e);
+		}
+		return Environment.MEDIA_UNKNOWN;
 	}
 
 	/*

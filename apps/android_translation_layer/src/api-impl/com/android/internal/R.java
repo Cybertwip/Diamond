@@ -21902,97 +21902,97 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int use_lock_pattern_drawable = 0x0111000f;
 	}
 	public static final class color {
-		public static final int GM2_grey_800 = 0x010600cc;
+		public static final int GM2_grey_800 = 0x01060140;
 		/**  Material Cyan 300
          */
-		public static final int SIM_color_blue = 0x010600ba;
+		public static final int SIM_color_blue = 0x0106012e;
 		/**  Grey
  Multi-sim sim colors
          */
-		public static final int SIM_color_cyan = 0x010600b8;
+		public static final int SIM_color_cyan = 0x0106012c;
 		/**  Material Blue 300
          */
-		public static final int SIM_color_green = 0x010600bc;
+		public static final int SIM_color_green = 0x01060130;
 		/**  Material Pink 300
          */
-		public static final int SIM_color_orange = 0x010600c2;
+		public static final int SIM_color_orange = 0x01060136;
 		/**  Material Purple 300
          */
-		public static final int SIM_color_pink = 0x010600c0;
+		public static final int SIM_color_pink = 0x01060134;
 		/**  Material Green 300
          */
-		public static final int SIM_color_purple = 0x010600be;
+		public static final int SIM_color_purple = 0x01060132;
 		/**  Material Blue 800
          */
-		public static final int SIM_dark_mode_color_blue = 0x010600bb;
+		public static final int SIM_dark_mode_color_blue = 0x0106012f;
 		/**  Material Custom Cyan
          */
-		public static final int SIM_dark_mode_color_cyan = 0x010600b9;
+		public static final int SIM_dark_mode_color_cyan = 0x0106012d;
 		/**  Material Green 800
          */
-		public static final int SIM_dark_mode_color_green = 0x010600bd;
+		public static final int SIM_dark_mode_color_green = 0x01060131;
 		/**  Material Custom Orange
          */
-		public static final int SIM_dark_mode_color_orange = 0x010600c3;
+		public static final int SIM_dark_mode_color_orange = 0x01060137;
 		/**  Material Pink 800
          */
-		public static final int SIM_dark_mode_color_pink = 0x010600c1;
+		public static final int SIM_dark_mode_color_pink = 0x01060135;
 		/**  Material Purple 800
          */
-		public static final int SIM_dark_mode_color_purple = 0x010600bf;
-		public static final int accent_device_default = 0x01060253;
+		public static final int SIM_dark_mode_color_purple = 0x01060133;
+		public static final int accent_device_default = 0x0106030e;
 		/**
        accent_device_default_dark
          > from values/system_accent1_100
          ! replaced with color/system_accent1_400
 
          */
-		public static final int accent_device_default_dark = 0x01060252;
+		public static final int accent_device_default_dark = 0x0106030d;
 		/**   Accent colors
          */
-		public static final int accent_device_default_light = 0x01060251;
-		public static final int accent_material_dark = 0x010602cb;
-		public static final int accent_material_light = 0x010602ca;
-		public static final int accent_primary_device_default = 0x01060254;
-		public static final int accent_primary_variant_dark_device_default = 0x0106025a;
+		public static final int accent_device_default_light = 0x0106030c;
+		public static final int accent_material_dark = 0x010603e0;
+		public static final int accent_material_light = 0x010603df;
+		public static final int accent_primary_device_default = 0x0106030f;
+		public static final int accent_primary_variant_dark_device_default = 0x01060315;
 		/**  Accent variants
          */
-		public static final int accent_primary_variant_light_device_default = 0x01060257;
-		public static final int accent_secondary_device_default = 0x01060255;
-		public static final int accent_secondary_variant_dark_device_default = 0x0106025b;
-		public static final int accent_secondary_variant_light_device_default = 0x01060258;
-		public static final int accent_tertiary_device_default = 0x01060256;
-		public static final int accent_tertiary_variant_dark_device_default = 0x0106025c;
-		public static final int accent_tertiary_variant_light_device_default = 0x01060259;
-		public static final int accessibility_color_inversion_background = 0x0106016e;
-		public static final int accessibility_daltonizer_background = 0x0106016d;
+		public static final int accent_primary_variant_light_device_default = 0x01060312;
+		public static final int accent_secondary_device_default = 0x01060310;
+		public static final int accent_secondary_variant_dark_device_default = 0x01060316;
+		public static final int accent_secondary_variant_light_device_default = 0x01060313;
+		public static final int accent_tertiary_device_default = 0x01060311;
+		public static final int accent_tertiary_variant_dark_device_default = 0x01060317;
+		public static final int accent_tertiary_variant_light_device_default = 0x01060314;
+		public static final int accessibility_color_inversion_background = 0x01060229;
+		public static final int accessibility_daltonizer_background = 0x01060228;
 		/**  Accessibility shortcut icon background color
          */
-		public static final int accessibility_feature_background = 0x0106016b;
-		public static final int accessibility_focus_highlight_color = 0x010600a5;
+		public static final int accessibility_feature_background = 0x01060226;
+		public static final int accessibility_focus_highlight_color = 0x01060119;
 		/**  Google grey 700
          */
-		public static final int accessibility_magnification_background = 0x0106016c;
-		public static final int accessibility_magnification_thumbnail_background_color = 0x01060170;
-		public static final int accessibility_magnification_thumbnail_container_background_color = 0x01060171;
-		public static final int accessibility_magnification_thumbnail_container_stroke_color = 0x01060172;
+		public static final int accessibility_magnification_background = 0x01060227;
+		public static final int accessibility_magnification_thumbnail_background_color = 0x0106022b;
+		public static final int accessibility_magnification_thumbnail_container_background_color = 0x0106022c;
+		public static final int accessibility_magnification_thumbnail_container_stroke_color = 0x0106022d;
 		/**  Fullscreen magnification thumbnail color
          */
-		public static final int accessibility_magnification_thumbnail_stroke_color = 0x0106016f;
+		public static final int accessibility_magnification_thumbnail_stroke_color = 0x0106022a;
 		/**  Activity Embedding divider
          */
-		public static final int activity_embedding_divider_color = 0x01060173;
-		public static final int activity_embedding_divider_color_pressed = 0x01060174;
+		public static final int activity_embedding_divider_color = 0x0106022e;
+		public static final int activity_embedding_divider_color_pressed = 0x0106022f;
 		/**  Autofill colors
          */
-		public static final int autofill_background_material_dark = 0x01060301;
-		public static final int autofill_background_material_light = 0x01060302;
-		public static final int autofilled_highlight = 0x010600a6;
-		public static final int background_cache_hint_selector_device_default = 0x01060306;
-		public static final int background_cache_hint_selector_holo_dark = 0x01060307;
-		public static final int background_cache_hint_selector_holo_light = 0x01060308;
-		public static final int background_cache_hint_selector_material_dark = 0x01060309;
-		public static final int background_cache_hint_selector_material_light = 0x0106030a;
+		public static final int autofill_background_material_dark = 0x01060416;
+		public static final int autofill_background_material_light = 0x01060417;
+		public static final int autofilled_highlight = 0x0106011a;
+		public static final int background_cache_hint_selector_device_default = 0x0106041b;
+		public static final int background_cache_hint_selector_holo_dark = 0x0106041c;
+		public static final int background_cache_hint_selector_holo_light = 0x0106041d;
+		public static final int background_cache_hint_selector_material_dark = 0x0106041e;
+		public static final int background_cache_hint_selector_material_light = 0x0106041f;
 		/**  Equivalent to 0xff000000
  Equivalent to 0xff000000
          */
@@ -22004,52 +22004,52 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          ! replaced with custom color #000000
 
          */
-		public static final int background_device_default_dark = 0x0106025d;
-		public static final int background_device_default_light = 0x0106025e;
+		public static final int background_device_default_dark = 0x01060318;
+		public static final int background_device_default_light = 0x01060319;
 		/**  Derived from accent color at 20% luminance
          */
-		public static final int background_floating_device_default_dark = 0x0106025f;
-		public static final int background_floating_device_default_light = 0x01060260;
-		public static final int background_floating_material_dark = 0x010602bb;
-		public static final int background_floating_material_light = 0x010602bc;
-		public static final int background_holo_dark = 0x01060276;
-		public static final int background_holo_light = 0x01060277;
-		public static final int background_leanback_dark = 0x0106029e;
+		public static final int background_floating_device_default_dark = 0x0106031a;
+		public static final int background_floating_device_default_light = 0x0106031b;
+		public static final int background_floating_material_dark = 0x010603d0;
+		public static final int background_floating_material_light = 0x010603d1;
+		public static final int background_holo_dark = 0x0106038b;
+		public static final int background_holo_light = 0x0106038c;
+		public static final int background_leanback_dark = 0x010603b3;
 		/**  Equivalent to 0xffffffff
  Equivalent to 0xffffffff
          */
 		public static final int background_light = 0x0106000f;
-		public static final int background_material_dark = 0x010602b9;
-		public static final int background_material_light = 0x010602ba;
+		public static final int background_material_dark = 0x010603ce;
+		public static final int background_material_light = 0x010603cf;
 		/**  The color black, equivalent to 0xff000000
          */
 		public static final int black = 0x0106000c;
-		public static final int bright_foreground_dark = 0x01060060;
-		public static final int bright_foreground_dark_disabled = 0x01060062;
-		public static final int bright_foreground_dark_inverse = 0x01060064;
-		public static final int bright_foreground_disabled_holo_dark = 0x0106027a;
-		public static final int bright_foreground_disabled_holo_light = 0x0106027b;
-		public static final int bright_foreground_holo_dark = 0x01060278;
-		public static final int bright_foreground_holo_light = 0x01060279;
-		public static final int bright_foreground_inverse_holo_dark = 0x0106027c;
-		public static final int bright_foreground_inverse_holo_light = 0x0106027d;
-		public static final int bright_foreground_light = 0x01060061;
-		public static final int bright_foreground_light_disabled = 0x01060063;
-		public static final int bright_foreground_light_inverse = 0x01060065;
-		public static final int btn_colored_background_material = 0x0106030b;
-		public static final int btn_colored_borderless_text_material = 0x0106030c;
-		public static final int btn_colored_text_material = 0x0106030d;
-		public static final int btn_default_material_dark = 0x0106030e;
-		public static final int btn_default_material_light = 0x0106030f;
-		public static final int btn_leanback_color = 0x01060310;
-		public static final int btn_leanback_focused = 0x010602a2;
-		public static final int btn_leanback_text_color = 0x01060311;
-		public static final int btn_leanback_unfocused = 0x010602a3;
-		public static final int btn_text_leanback_focused = 0x010602a4;
-		public static final int btn_text_leanback_unfocused = 0x010602a5;
-		public static final int btn_watch_default_dark = 0x01060312;
-		public static final int button_material_dark = 0x010602cc;
-		public static final int button_material_light = 0x010602cd;
+		public static final int bright_foreground_dark = 0x010600d4;
+		public static final int bright_foreground_dark_disabled = 0x010600d6;
+		public static final int bright_foreground_dark_inverse = 0x010600d8;
+		public static final int bright_foreground_disabled_holo_dark = 0x0106038f;
+		public static final int bright_foreground_disabled_holo_light = 0x01060390;
+		public static final int bright_foreground_holo_dark = 0x0106038d;
+		public static final int bright_foreground_holo_light = 0x0106038e;
+		public static final int bright_foreground_inverse_holo_dark = 0x01060391;
+		public static final int bright_foreground_inverse_holo_light = 0x01060392;
+		public static final int bright_foreground_light = 0x010600d5;
+		public static final int bright_foreground_light_disabled = 0x010600d7;
+		public static final int bright_foreground_light_inverse = 0x010600d9;
+		public static final int btn_colored_background_material = 0x01060420;
+		public static final int btn_colored_borderless_text_material = 0x01060421;
+		public static final int btn_colored_text_material = 0x01060422;
+		public static final int btn_default_material_dark = 0x01060423;
+		public static final int btn_default_material_light = 0x01060424;
+		public static final int btn_leanback_color = 0x01060425;
+		public static final int btn_leanback_focused = 0x010603b7;
+		public static final int btn_leanback_text_color = 0x01060426;
+		public static final int btn_leanback_unfocused = 0x010603b8;
+		public static final int btn_text_leanback_focused = 0x010603b9;
+		public static final int btn_text_leanback_unfocused = 0x010603ba;
+		public static final int btn_watch_default_dark = 0x01060427;
+		public static final int button_material_dark = 0x010603e1;
+		public static final int button_material_light = 0x010603e2;
 		/**
        button_normal_device_default_dark
          - uses ?attr/disabledAlpha and ?attr/colorSurface to draw state list
@@ -22057,267 +22057,267 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          - see color-watch/btn_watch_default_dark.xml
 
          */
-		public static final int button_normal_device_default_dark = 0x01060275;
+		public static final int button_normal_device_default_dark = 0x01060330;
 		/**  The color of the Answer action on a CallStyle notification
          */
-		public static final int call_notification_answer_color = 0x010600a0;
+		public static final int call_notification_answer_color = 0x01060114;
 		/**  The color of the Decline and Hang Up actions on a CallStyle notification
          */
-		public static final int call_notification_decline_color = 0x0106009f;
-		public static final int car_accent = 0x010601c2;
-		public static final int car_accent_dark = 0x010601c1;
-		public static final int car_accent_light = 0x010601c0;
-		public static final int car_action1 = 0x010601a5;
-		public static final int car_action1_dark = 0x010601a4;
-		public static final int car_action1_light = 0x010601a3;
-		public static final int car_background = 0x01060181;
-		public static final int car_blue_100 = 0x010601de;
-		public static final int car_blue_200 = 0x010601dd;
-		public static final int car_blue_300 = 0x010601dc;
-		public static final int car_blue_400 = 0x010601db;
-		public static final int car_blue_50 = 0x010601df;
-		public static final int car_blue_500 = 0x010601da;
-		public static final int car_blue_600 = 0x010601d9;
-		public static final int car_blue_700 = 0x010601d8;
-		public static final int car_blue_800 = 0x010601d7;
-		public static final int car_blue_900 = 0x010601d6;
-		public static final int car_blue_grey_800 = 0x01060232;
-		public static final int car_blue_grey_900 = 0x01060233;
-		public static final int car_body1 = 0x01060199;
-		public static final int car_body1_dark = 0x01060198;
-		public static final int car_body1_light = 0x01060197;
-		public static final int car_body2 = 0x0106019c;
-		public static final int car_body2_dark = 0x0106019b;
-		public static final int car_body2_light = 0x0106019a;
-		public static final int car_body3 = 0x0106019f;
-		public static final int car_body3_dark = 0x0106019e;
-		public static final int car_body3_light = 0x0106019d;
-		public static final int car_body4 = 0x010601a2;
-		public static final int car_body4_dark = 0x010601a1;
-		public static final int car_body4_light = 0x010601a0;
-		public static final int car_borderless_button_text_color = 0x01060313;
-		public static final int car_button_text_color = 0x01060314;
+		public static final int call_notification_decline_color = 0x01060113;
+		public static final int car_accent = 0x0106027d;
+		public static final int car_accent_dark = 0x0106027c;
+		public static final int car_accent_light = 0x0106027b;
+		public static final int car_action1 = 0x01060260;
+		public static final int car_action1_dark = 0x0106025f;
+		public static final int car_action1_light = 0x0106025e;
+		public static final int car_background = 0x0106023c;
+		public static final int car_blue_100 = 0x01060299;
+		public static final int car_blue_200 = 0x01060298;
+		public static final int car_blue_300 = 0x01060297;
+		public static final int car_blue_400 = 0x01060296;
+		public static final int car_blue_50 = 0x0106029a;
+		public static final int car_blue_500 = 0x01060295;
+		public static final int car_blue_600 = 0x01060294;
+		public static final int car_blue_700 = 0x01060293;
+		public static final int car_blue_800 = 0x01060292;
+		public static final int car_blue_900 = 0x01060291;
+		public static final int car_blue_grey_800 = 0x010602ed;
+		public static final int car_blue_grey_900 = 0x010602ee;
+		public static final int car_body1 = 0x01060254;
+		public static final int car_body1_dark = 0x01060253;
+		public static final int car_body1_light = 0x01060252;
+		public static final int car_body2 = 0x01060257;
+		public static final int car_body2_dark = 0x01060256;
+		public static final int car_body2_light = 0x01060255;
+		public static final int car_body3 = 0x0106025a;
+		public static final int car_body3_dark = 0x01060259;
+		public static final int car_body3_light = 0x01060258;
+		public static final int car_body4 = 0x0106025d;
+		public static final int car_body4_dark = 0x0106025c;
+		public static final int car_body4_light = 0x0106025b;
+		public static final int car_borderless_button_text_color = 0x01060428;
+		public static final int car_button_text_color = 0x01060429;
 		/**  The default color of a card in car UI.
          */
-		public static final int car_card = 0x010601af;
-		public static final int car_card_dark = 0x010601ae;
+		public static final int car_card = 0x0106026a;
+		public static final int car_card_dark = 0x01060269;
 		/**  A light and dark colored card.
          */
-		public static final int car_card_light = 0x010601ad;
+		public static final int car_card_light = 0x01060268;
 		/**  The ripple color for a light colored card.
          */
-		public static final int car_card_ripple_background = 0x010601b2;
+		public static final int car_card_ripple_background = 0x0106026d;
 		/**  The ripple colors. The "dark" and "light" designation here refers to the color of the
          ripple  itself.
          */
-		public static final int car_card_ripple_background_dark = 0x010601b0;
+		public static final int car_card_ripple_background_dark = 0x0106026b;
 		/**  The ripple color for a dark-colored card. This color is the opposite of
          car_card_ripple_background.
          */
-		public static final int car_card_ripple_background_inverse = 0x010601b3;
-		public static final int car_card_ripple_background_light = 0x010601b1;
-		public static final int car_colorPrimary = 0x01060182;
-		public static final int car_colorPrimaryDark = 0x01060184;
-		public static final int car_colorSecondary = 0x01060183;
-		public static final int car_cyan_100 = 0x0106022e;
-		public static final int car_cyan_200 = 0x0106022d;
-		public static final int car_cyan_300 = 0x0106022c;
-		public static final int car_cyan_400 = 0x0106022b;
-		public static final int car_cyan_50 = 0x0106022f;
-		public static final int car_cyan_500 = 0x0106022a;
-		public static final int car_cyan_600 = 0x01060229;
-		public static final int car_cyan_700 = 0x01060228;
-		public static final int car_cyan_800 = 0x01060227;
-		public static final int car_cyan_900 = 0x01060226;
-		public static final int car_dark_blue_grey_1000 = 0x01060238;
-		public static final int car_dark_blue_grey_600 = 0x01060234;
-		public static final int car_dark_blue_grey_700 = 0x01060235;
-		public static final int car_dark_blue_grey_800 = 0x01060236;
-		public static final int car_dark_blue_grey_900 = 0x01060237;
-		public static final int car_green_100 = 0x010601e8;
-		public static final int car_green_200 = 0x010601e7;
-		public static final int car_green_300 = 0x010601e6;
-		public static final int car_green_400 = 0x010601e5;
-		public static final int car_green_50 = 0x010601e9;
-		public static final int car_green_500 = 0x010601e4;
-		public static final int car_green_600 = 0x010601e3;
-		public static final int car_green_700 = 0x010601e2;
-		public static final int car_green_800 = 0x010601e1;
-		public static final int car_green_900 = 0x010601e0;
-		public static final int car_grey_100 = 0x010601d4;
-		public static final int car_grey_1000 = 0x01060230;
-		public static final int car_grey_200 = 0x010601d3;
-		public static final int car_grey_300 = 0x010601d2;
-		public static final int car_grey_400 = 0x010601d1;
-		public static final int car_grey_50 = 0x010601d5;
-		public static final int car_grey_500 = 0x010601d0;
-		public static final int car_grey_600 = 0x010601cf;
-		public static final int car_grey_700 = 0x010601ce;
-		public static final int car_grey_746 = 0x010601cd;
-		public static final int car_grey_772 = 0x010601cc;
-		public static final int car_grey_800 = 0x010601cb;
-		public static final int car_grey_846 = 0x010601ca;
-		public static final int car_grey_868 = 0x010601c9;
-		public static final int car_grey_900 = 0x010601c8;
-		public static final int car_grey_928 = 0x010601c7;
-		public static final int car_grey_958 = 0x010601c6;
+		public static final int car_card_ripple_background_inverse = 0x0106026e;
+		public static final int car_card_ripple_background_light = 0x0106026c;
+		public static final int car_colorPrimary = 0x0106023d;
+		public static final int car_colorPrimaryDark = 0x0106023f;
+		public static final int car_colorSecondary = 0x0106023e;
+		public static final int car_cyan_100 = 0x010602e9;
+		public static final int car_cyan_200 = 0x010602e8;
+		public static final int car_cyan_300 = 0x010602e7;
+		public static final int car_cyan_400 = 0x010602e6;
+		public static final int car_cyan_50 = 0x010602ea;
+		public static final int car_cyan_500 = 0x010602e5;
+		public static final int car_cyan_600 = 0x010602e4;
+		public static final int car_cyan_700 = 0x010602e3;
+		public static final int car_cyan_800 = 0x010602e2;
+		public static final int car_cyan_900 = 0x010602e1;
+		public static final int car_dark_blue_grey_1000 = 0x010602f3;
+		public static final int car_dark_blue_grey_600 = 0x010602ef;
+		public static final int car_dark_blue_grey_700 = 0x010602f0;
+		public static final int car_dark_blue_grey_800 = 0x010602f1;
+		public static final int car_dark_blue_grey_900 = 0x010602f2;
+		public static final int car_green_100 = 0x010602a3;
+		public static final int car_green_200 = 0x010602a2;
+		public static final int car_green_300 = 0x010602a1;
+		public static final int car_green_400 = 0x010602a0;
+		public static final int car_green_50 = 0x010602a4;
+		public static final int car_green_500 = 0x0106029f;
+		public static final int car_green_600 = 0x0106029e;
+		public static final int car_green_700 = 0x0106029d;
+		public static final int car_green_800 = 0x0106029c;
+		public static final int car_green_900 = 0x0106029b;
+		public static final int car_grey_100 = 0x0106028f;
+		public static final int car_grey_1000 = 0x010602eb;
+		public static final int car_grey_200 = 0x0106028e;
+		public static final int car_grey_300 = 0x0106028d;
+		public static final int car_grey_400 = 0x0106028c;
+		public static final int car_grey_50 = 0x01060290;
+		public static final int car_grey_500 = 0x0106028b;
+		public static final int car_grey_600 = 0x0106028a;
+		public static final int car_grey_700 = 0x01060289;
+		public static final int car_grey_746 = 0x01060288;
+		public static final int car_grey_772 = 0x01060287;
+		public static final int car_grey_800 = 0x01060286;
+		public static final int car_grey_846 = 0x01060285;
+		public static final int car_grey_868 = 0x01060284;
+		public static final int car_grey_900 = 0x01060283;
+		public static final int car_grey_928 = 0x01060282;
+		public static final int car_grey_958 = 0x01060281;
 		/**  Color palette for cars
          */
-		public static final int car_grey_972 = 0x010601c5;
-		public static final int car_headline1 = 0x0106018d;
-		public static final int car_headline1_dark = 0x0106018c;
-		public static final int car_headline1_light = 0x0106018b;
-		public static final int car_headline2 = 0x01060190;
-		public static final int car_headline2_dark = 0x0106018f;
-		public static final int car_headline2_light = 0x0106018e;
-		public static final int car_headline3 = 0x01060193;
-		public static final int car_headline3_dark = 0x01060192;
-		public static final int car_headline3_light = 0x01060191;
-		public static final int car_headline4 = 0x01060196;
-		public static final int car_headline4_dark = 0x01060195;
-		public static final int car_headline4_light = 0x01060194;
-		public static final int car_highlight = 0x010601bf;
-		public static final int car_highlight_dark = 0x010601be;
+		public static final int car_grey_972 = 0x01060280;
+		public static final int car_headline1 = 0x01060248;
+		public static final int car_headline1_dark = 0x01060247;
+		public static final int car_headline1_light = 0x01060246;
+		public static final int car_headline2 = 0x0106024b;
+		public static final int car_headline2_dark = 0x0106024a;
+		public static final int car_headline2_light = 0x01060249;
+		public static final int car_headline3 = 0x0106024e;
+		public static final int car_headline3_dark = 0x0106024d;
+		public static final int car_headline3_light = 0x0106024c;
+		public static final int car_headline4 = 0x01060251;
+		public static final int car_headline4_dark = 0x01060250;
+		public static final int car_headline4_light = 0x0106024f;
+		public static final int car_highlight = 0x0106027a;
+		public static final int car_highlight_dark = 0x01060279;
 		/**  Misc colors
          */
-		public static final int car_highlight_light = 0x010601bd;
-		public static final int car_keyboard_divider_line = 0x01060241;
-		public static final int car_keyboard_text_primary_color = 0x01060242;
-		public static final int car_keyboard_text_secondary_color = 0x01060243;
-		public static final int car_light_blue_300 = 0x01060239;
-		public static final int car_light_blue_500 = 0x0106023a;
-		public static final int car_light_blue_600 = 0x0106023b;
-		public static final int car_light_blue_700 = 0x0106023c;
-		public static final int car_light_blue_800 = 0x0106023d;
-		public static final int car_light_blue_900 = 0x0106023e;
+		public static final int car_highlight_light = 0x01060278;
+		public static final int car_keyboard_divider_line = 0x010602fc;
+		public static final int car_keyboard_text_primary_color = 0x010602fd;
+		public static final int car_keyboard_text_secondary_color = 0x010602fe;
+		public static final int car_light_blue_300 = 0x010602f4;
+		public static final int car_light_blue_500 = 0x010602f5;
+		public static final int car_light_blue_600 = 0x010602f6;
+		public static final int car_light_blue_700 = 0x010602f7;
+		public static final int car_light_blue_800 = 0x010602f8;
+		public static final int car_light_blue_900 = 0x010602f9;
 		/**  The color of the dividers in the list. This color is assumed to be on a light colored
          view.
          */
-		public static final int car_list_divider = 0x010601ac;
+		public static final int car_list_divider = 0x01060267;
 		/**  The color of the divider. The color here is a darker shade.
          */
-		public static final int car_list_divider_dark = 0x010601ab;
+		public static final int car_list_divider_dark = 0x01060266;
 		/**  The color of the divider. The color here is a lighter shade.
          */
-		public static final int car_list_divider_light = 0x010601aa;
-		public static final int car_orange_100 = 0x01060206;
-		public static final int car_orange_200 = 0x01060205;
-		public static final int car_orange_300 = 0x01060204;
-		public static final int car_orange_400 = 0x01060203;
-		public static final int car_orange_50 = 0x01060207;
-		public static final int car_orange_500 = 0x01060202;
-		public static final int car_orange_600 = 0x01060201;
-		public static final int car_orange_700 = 0x01060200;
-		public static final int car_orange_800 = 0x010601ff;
-		public static final int car_orange_900 = 0x010601fe;
-		public static final int car_pink_100 = 0x01060210;
-		public static final int car_pink_200 = 0x0106020f;
-		public static final int car_pink_300 = 0x0106020e;
-		public static final int car_pink_400 = 0x0106020d;
-		public static final int car_pink_50 = 0x01060211;
-		public static final int car_pink_500 = 0x0106020c;
-		public static final int car_pink_600 = 0x0106020b;
-		public static final int car_pink_700 = 0x0106020a;
-		public static final int car_pink_800 = 0x01060209;
-		public static final int car_pink_900 = 0x01060208;
-		public static final int car_purple_100 = 0x01060224;
-		public static final int car_purple_200 = 0x01060223;
-		public static final int car_purple_300 = 0x01060222;
-		public static final int car_purple_400 = 0x01060221;
-		public static final int car_purple_50 = 0x01060225;
-		public static final int car_purple_500 = 0x01060220;
-		public static final int car_purple_600 = 0x0106021f;
-		public static final int car_purple_700 = 0x0106021e;
-		public static final int car_purple_800 = 0x0106021d;
-		public static final int car_purple_900 = 0x0106021c;
-		public static final int car_red_100 = 0x010601f2;
-		public static final int car_red_200 = 0x010601f1;
-		public static final int car_red_300 = 0x010601f0;
-		public static final int car_red_400 = 0x010601ef;
-		public static final int car_red_50 = 0x010601f3;
-		public static final int car_red_500 = 0x010601ee;
-		public static final int car_red_500a = 0x0106023f;
-		public static final int car_red_600 = 0x010601ed;
-		public static final int car_red_700 = 0x010601ec;
-		public static final int car_red_800 = 0x010601eb;
-		public static final int car_red_900 = 0x010601ea;
-		public static final int car_red_a700 = 0x01060240;
+		public static final int car_list_divider_light = 0x01060265;
+		public static final int car_orange_100 = 0x010602c1;
+		public static final int car_orange_200 = 0x010602c0;
+		public static final int car_orange_300 = 0x010602bf;
+		public static final int car_orange_400 = 0x010602be;
+		public static final int car_orange_50 = 0x010602c2;
+		public static final int car_orange_500 = 0x010602bd;
+		public static final int car_orange_600 = 0x010602bc;
+		public static final int car_orange_700 = 0x010602bb;
+		public static final int car_orange_800 = 0x010602ba;
+		public static final int car_orange_900 = 0x010602b9;
+		public static final int car_pink_100 = 0x010602cb;
+		public static final int car_pink_200 = 0x010602ca;
+		public static final int car_pink_300 = 0x010602c9;
+		public static final int car_pink_400 = 0x010602c8;
+		public static final int car_pink_50 = 0x010602cc;
+		public static final int car_pink_500 = 0x010602c7;
+		public static final int car_pink_600 = 0x010602c6;
+		public static final int car_pink_700 = 0x010602c5;
+		public static final int car_pink_800 = 0x010602c4;
+		public static final int car_pink_900 = 0x010602c3;
+		public static final int car_purple_100 = 0x010602df;
+		public static final int car_purple_200 = 0x010602de;
+		public static final int car_purple_300 = 0x010602dd;
+		public static final int car_purple_400 = 0x010602dc;
+		public static final int car_purple_50 = 0x010602e0;
+		public static final int car_purple_500 = 0x010602db;
+		public static final int car_purple_600 = 0x010602da;
+		public static final int car_purple_700 = 0x010602d9;
+		public static final int car_purple_800 = 0x010602d8;
+		public static final int car_purple_900 = 0x010602d7;
+		public static final int car_red_100 = 0x010602ad;
+		public static final int car_red_200 = 0x010602ac;
+		public static final int car_red_300 = 0x010602ab;
+		public static final int car_red_400 = 0x010602aa;
+		public static final int car_red_50 = 0x010602ae;
+		public static final int car_red_500 = 0x010602a9;
+		public static final int car_red_500a = 0x010602fa;
+		public static final int car_red_600 = 0x010602a8;
+		public static final int car_red_700 = 0x010602a7;
+		public static final int car_red_800 = 0x010602a6;
+		public static final int car_red_900 = 0x010602a5;
+		public static final int car_red_a700 = 0x010602fb;
 		/**  The color of the scroll bar indicator in the PagedListView. This color is assumed to be on
          a light-colored background.
          */
-		public static final int car_scrollbar_thumb = 0x010601b6;
-		public static final int car_scrollbar_thumb_dark = 0x010601b5;
+		public static final int car_scrollbar_thumb = 0x01060271;
+		public static final int car_scrollbar_thumb_dark = 0x01060270;
 		/**  The inverted color of the scroll bar indicator. This color is always the opposite of
          car_scrollbar_thumb.
          */
-		public static final int car_scrollbar_thumb_inverse = 0x010601b7;
+		public static final int car_scrollbar_thumb_inverse = 0x01060272;
 		/**  The lighter and darker color for the scrollbar thumb.
          */
-		public static final int car_scrollbar_thumb_light = 0x010601b4;
+		public static final int car_scrollbar_thumb_light = 0x0106026f;
 		/**  The color of the seekbar track background in SeekbarListItem. This color is assumed to be
          on a light-colored background.
          */
-		public static final int car_seekbar_track_background = 0x010601bb;
-		public static final int car_seekbar_track_background_dark = 0x010601ba;
+		public static final int car_seekbar_track_background = 0x01060276;
+		public static final int car_seekbar_track_background_dark = 0x01060275;
 		/**  The lighter and darker color for the seekbar track background.
          */
-		public static final int car_seekbar_track_background_light = 0x010601b9;
+		public static final int car_seekbar_track_background_light = 0x01060274;
 		/**  The color of the seekbar track secondary progress in SeekbarListItem.
          */
-		public static final int car_seekbar_track_secondary_progress = 0x010601b8;
-		public static final int car_switch = 0x01060315;
-		public static final int car_switch_track = 0x01060316;
-		public static final int car_teal_100 = 0x0106021a;
-		public static final int car_teal_200 = 0x01060219;
-		public static final int car_teal_300 = 0x01060218;
-		public static final int car_teal_400 = 0x01060217;
-		public static final int car_teal_50 = 0x0106021b;
-		public static final int car_teal_500 = 0x01060216;
-		public static final int car_teal_600 = 0x01060215;
-		public static final int car_teal_700 = 0x01060214;
-		public static final int car_teal_800 = 0x01060213;
-		public static final int car_teal_900 = 0x01060212;
+		public static final int car_seekbar_track_secondary_progress = 0x01060273;
+		public static final int car_switch = 0x0106042a;
+		public static final int car_switch_track = 0x0106042b;
+		public static final int car_teal_100 = 0x010602d5;
+		public static final int car_teal_200 = 0x010602d4;
+		public static final int car_teal_300 = 0x010602d3;
+		public static final int car_teal_400 = 0x010602d2;
+		public static final int car_teal_50 = 0x010602d6;
+		public static final int car_teal_500 = 0x010602d1;
+		public static final int car_teal_600 = 0x010602d0;
+		public static final int car_teal_700 = 0x010602cf;
+		public static final int car_teal_800 = 0x010602ce;
+		public static final int car_teal_900 = 0x010602cd;
 		/**  The tinting color for an icon. This icon is assumed to be on a light background.
          */
-		public static final int car_tint = 0x010601a8;
-		public static final int car_tint_dark = 0x010601a7;
+		public static final int car_tint = 0x01060263;
+		public static final int car_tint_dark = 0x01060262;
 		/**  An inverted tinting from car_tint.
          */
-		public static final int car_tint_inverse = 0x010601a9;
+		public static final int car_tint_inverse = 0x01060264;
 		/**  The tinting colors to create a light- and dark-colored icon respectively.
          */
-		public static final int car_tint_light = 0x010601a6;
-		public static final int car_title = 0x01060187;
-		public static final int car_title2 = 0x0106018a;
-		public static final int car_title2_dark = 0x01060189;
-		public static final int car_title2_light = 0x01060188;
-		public static final int car_title_dark = 0x01060186;
+		public static final int car_tint_light = 0x01060261;
+		public static final int car_title = 0x01060242;
+		public static final int car_title2 = 0x01060245;
+		public static final int car_title2_dark = 0x01060244;
+		public static final int car_title2_light = 0x01060243;
+		public static final int car_title_dark = 0x01060241;
 		/**  Various colors for text sizes. "Light" and "dark" here refer to the lighter or darker
           shades.
          */
-		public static final int car_title_light = 0x01060185;
+		public static final int car_title_light = 0x01060240;
 		/**  background is car_grey_868 with
          */
-		public static final int car_toast_background = 0x010601bc;
-		public static final int car_user_switcher_user_image_bgcolor = 0x010601c3;
-		public static final int car_user_switcher_user_image_fgcolor = 0x010601c4;
-		public static final int car_white_1000 = 0x01060231;
-		public static final int car_yellow_100 = 0x010601fc;
-		public static final int car_yellow_200 = 0x010601fb;
-		public static final int car_yellow_300 = 0x010601fa;
-		public static final int car_yellow_400 = 0x010601f9;
-		public static final int car_yellow_50 = 0x010601fd;
-		public static final int car_yellow_500 = 0x010601f8;
-		public static final int car_yellow_600 = 0x010601f7;
-		public static final int car_yellow_700 = 0x010601f6;
-		public static final int car_yellow_800 = 0x010601f5;
-		public static final int car_yellow_900 = 0x010601f4;
-		public static final int chooser_gradient_background = 0x010600ca;
-		public static final int chooser_gradient_highlight = 0x010600cb;
-		public static final int chooser_row_divider = 0x010600c9;
+		public static final int car_toast_background = 0x01060277;
+		public static final int car_user_switcher_user_image_bgcolor = 0x0106027e;
+		public static final int car_user_switcher_user_image_fgcolor = 0x0106027f;
+		public static final int car_white_1000 = 0x010602ec;
+		public static final int car_yellow_100 = 0x010602b7;
+		public static final int car_yellow_200 = 0x010602b6;
+		public static final int car_yellow_300 = 0x010602b5;
+		public static final int car_yellow_400 = 0x010602b4;
+		public static final int car_yellow_50 = 0x010602b8;
+		public static final int car_yellow_500 = 0x010602b3;
+		public static final int car_yellow_600 = 0x010602b2;
+		public static final int car_yellow_700 = 0x010602b1;
+		public static final int car_yellow_800 = 0x010602b0;
+		public static final int car_yellow_900 = 0x010602af;
+		public static final int chooser_gradient_background = 0x0106013e;
+		public static final int chooser_gradient_highlight = 0x0106013f;
+		public static final int chooser_row_divider = 0x0106013d;
 		/**  Default color for notification LED.
          */
-		public static final int config_defaultNotificationColor = 0x01060304;
+		public static final int config_defaultNotificationColor = 0x01060419;
 		/**  Color of the letterbox background if one following conditions is true
             - Option 0 is selected for R.integer.config_letterboxBackgroundType.
             - Option 1 is selected for R.integer.config_letterboxBackgroundType and
@@ -22329,73 +22329,95 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
             provided.
 
          */
-		public static final int config_letterboxBackgroundColor = 0x01060305;
-		public static final int config_progress_background_tint = 0x01060317;
-		public static final int control_checkable_material = 0x01060318;
-		public static final int control_default_material = 0x01060319;
-		public static final int control_highlight_material = 0x0106031a;
-		public static final int conversation_important_highlight = 0x010600cf;
+		public static final int config_letterboxBackgroundColor = 0x0106041a;
+		public static final int config_progress_background_tint = 0x0106042c;
+		public static final int control_checkable_material = 0x0106042d;
+		public static final int control_default_material = 0x0106042e;
+		public static final int control_highlight_material = 0x0106042f;
+		public static final int conversation_important_highlight = 0x01060143;
+		public static final int customColorBrandA = 0x01060375;
+		public static final int customColorBrandB = 0x01060376;
+		public static final int customColorBrandC = 0x01060377;
+		public static final int customColorBrandD = 0x01060378;
+		public static final int customColorClockHour = 0x01060379;
+		public static final int customColorClockMinute = 0x0106037a;
+		public static final int customColorClockSecond = 0x0106037b;
+		public static final int customColorOnShadeActive = 0x0106037c;
+		public static final int customColorOnShadeActiveVariant = 0x0106037d;
+		public static final int customColorOnShadeInactive = 0x0106037e;
+		public static final int customColorOnShadeInactiveVariant = 0x0106037f;
+		public static final int customColorOnThemeApp = 0x01060380;
+		public static final int customColorOverviewBackground = 0x01060381;
+		public static final int customColorShadeActive = 0x01060382;
+		public static final int customColorShadeDisabled = 0x01060383;
+		public static final int customColorShadeInactive = 0x01060384;
+		public static final int customColorThemeApp = 0x01060385;
+		public static final int customColorThemeAppRing = 0x01060386;
+		public static final int customColorThemeNotif = 0x01060387;
+		public static final int customColorUnderSurface = 0x01060388;
+		public static final int customColorWeatherTemp = 0x01060389;
+		public static final int customColorWidgetBackground = 0x0106038a;
 		/**  Equivalent to 0xffaaaaaa
  A dark gray, equivalent to 0xffaaaaaa
          */
 		public static final int darker_gray = 0x01060000;
-		public static final int datepicker_default_circle_background_color_material_dark = 0x010602fe;
-		public static final int datepicker_default_circle_background_color_material_light = 0x010602fd;
-		public static final int datepicker_default_disabled_text_color_material_dark = 0x010602f8;
-		public static final int datepicker_default_disabled_text_color_material_light = 0x010602f7;
-		public static final int datepicker_default_header_dayofweek_background_color_material_dark = 0x010602f4;
-		public static final int datepicker_default_header_dayofweek_background_color_material_light = 0x010602f3;
-		public static final int datepicker_default_header_selector_background_material_dark = 0x010602f2;
-		public static final int datepicker_default_header_selector_background_material_light = 0x010602f1;
-		public static final int datepicker_default_normal_text_color_material_dark = 0x010602f6;
-		public static final int datepicker_default_normal_text_color_material_light = 0x010602f5;
-		public static final int datepicker_default_pressed_text_color_material_dark = 0x010602fc;
-		public static final int datepicker_default_pressed_text_color_material_light = 0x010602fb;
-		public static final int datepicker_default_selected_text_color_material_dark = 0x010602fa;
-		public static final int datepicker_default_selected_text_color_material_light = 0x010602f9;
-		public static final int datepicker_default_view_animator_color_material_dark = 0x01060300;
-		public static final int datepicker_default_view_animator_color_material_light = 0x010602ff;
-		public static final int decor_button_dark_color = 0x0106031b;
-		public static final int decor_button_light_color = 0x0106031c;
-		public static final int decor_view_status_guard = 0x01060075;
-		public static final int decor_view_status_guard_light = 0x01060076;
+		public static final int datepicker_default_circle_background_color_material_dark = 0x01060413;
+		public static final int datepicker_default_circle_background_color_material_light = 0x01060412;
+		public static final int datepicker_default_disabled_text_color_material_dark = 0x0106040d;
+		public static final int datepicker_default_disabled_text_color_material_light = 0x0106040c;
+		public static final int datepicker_default_header_dayofweek_background_color_material_dark = 0x01060409;
+		public static final int datepicker_default_header_dayofweek_background_color_material_light = 0x01060408;
+		public static final int datepicker_default_header_selector_background_material_dark = 0x01060407;
+		public static final int datepicker_default_header_selector_background_material_light = 0x01060406;
+		public static final int datepicker_default_normal_text_color_material_dark = 0x0106040b;
+		public static final int datepicker_default_normal_text_color_material_light = 0x0106040a;
+		public static final int datepicker_default_pressed_text_color_material_dark = 0x01060411;
+		public static final int datepicker_default_pressed_text_color_material_light = 0x01060410;
+		public static final int datepicker_default_selected_text_color_material_dark = 0x0106040f;
+		public static final int datepicker_default_selected_text_color_material_light = 0x0106040e;
+		public static final int datepicker_default_view_animator_color_material_dark = 0x01060415;
+		public static final int datepicker_default_view_animator_color_material_light = 0x01060414;
+		public static final int decor_button_dark_color = 0x01060430;
+		public static final int decor_button_light_color = 0x01060431;
+		public static final int decor_view_status_guard = 0x010600e9;
+		public static final int decor_view_status_guard_light = 0x010600ea;
 		/**  Magnifier
          */
-		public static final int default_magnifier_color_overlay = 0x010600c8;
-		public static final int dim_foreground_dark = 0x01060066;
-		public static final int dim_foreground_dark_disabled = 0x01060067;
-		public static final int dim_foreground_dark_inverse = 0x01060068;
-		public static final int dim_foreground_dark_inverse_disabled = 0x01060069;
-		public static final int dim_foreground_disabled_holo_dark = 0x0106027f;
-		public static final int dim_foreground_disabled_holo_light = 0x01060284;
-		public static final int dim_foreground_holo_dark = 0x0106027e;
-		public static final int dim_foreground_holo_light = 0x01060283;
-		public static final int dim_foreground_inverse_disabled_holo_dark = 0x01060281;
-		public static final int dim_foreground_inverse_disabled_holo_light = 0x01060286;
-		public static final int dim_foreground_inverse_holo_dark = 0x01060280;
-		public static final int dim_foreground_inverse_holo_light = 0x01060285;
-		public static final int dim_foreground_light = 0x0106006b;
-		public static final int dim_foreground_light_disabled = 0x0106006c;
-		public static final int dim_foreground_light_inverse = 0x0106006d;
-		public static final int dim_foreground_light_inverse_disabled = 0x0106006e;
-		public static final int edge_effect_device_default_dark = 0x01060274;
-		public static final int edge_effect_device_default_light = 0x01060273;
+		public static final int default_magnifier_color_overlay = 0x0106013c;
+		public static final int dim_foreground_dark = 0x010600da;
+		public static final int dim_foreground_dark_disabled = 0x010600db;
+		public static final int dim_foreground_dark_inverse = 0x010600dc;
+		public static final int dim_foreground_dark_inverse_disabled = 0x010600dd;
+		public static final int dim_foreground_disabled_holo_dark = 0x01060394;
+		public static final int dim_foreground_disabled_holo_light = 0x01060399;
+		public static final int dim_foreground_holo_dark = 0x01060393;
+		public static final int dim_foreground_holo_light = 0x01060398;
+		public static final int dim_foreground_inverse_disabled_holo_dark = 0x01060396;
+		public static final int dim_foreground_inverse_disabled_holo_light = 0x0106039b;
+		public static final int dim_foreground_inverse_holo_dark = 0x01060395;
+		public static final int dim_foreground_inverse_holo_light = 0x0106039a;
+		public static final int dim_foreground_light = 0x010600df;
+		public static final int dim_foreground_light_disabled = 0x010600e0;
+		public static final int dim_foreground_light_inverse = 0x010600e1;
+		public static final int dim_foreground_light_inverse_disabled = 0x010600e2;
+		public static final int edge_effect_device_default_dark = 0x0106032f;
+		public static final int edge_effect_device_default_light = 0x0106032e;
 		/**  Error color
  Matches the Wear Compose error color.
          */
-		public static final int error_color_device_default_dark = 0x01060269;
-		public static final int error_color_device_default_light = 0x0106026a;
-		public static final int error_color_material_dark = 0x010602ce;
+		public static final int error_color_device_default_dark = 0x01060324;
+		public static final int error_color_device_default_light = 0x01060325;
+		public static final int error_color_material_dark = 0x010603e3;
 		/**  deep orange 400
          */
-		public static final int error_color_material_light = 0x010602cf;
+		public static final int error_color_material_light = 0x010603e4;
 		/**  FaceLock
          */
-		public static final int facelock_spotlight_mask = 0x0106008f;
+		public static final int facelock_spotlight_mask = 0x01060103;
 		/**  FloatingToolbar
          */
-		public static final int floating_popup_divider_dark = 0x010600c6;
-		public static final int floating_popup_divider_light = 0x010600c7;
+		public static final int floating_popup_divider_dark = 0x0106013a;
+		public static final int floating_popup_divider_light = 0x0106013b;
 		/**
        foreground_device_default_dark
          - introduced to avoid coupling to foreground_material_dark
@@ -22403,28 +22425,28 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          ! fixed as white for optimal glanceability/contrast
 
          */
-		public static final int foreground_device_default_dark = 0x01060268;
+		public static final int foreground_device_default_dark = 0x01060323;
 		/**  Please refer to text_color_[primary]_device_default_[light].xml for text colors
          */
-		public static final int foreground_device_default_light = 0x01060267;
-		public static final int foreground_material_dark = 0x010602b7;
-		public static final int foreground_material_light = 0x010602b8;
-		public static final int global_actions_container_background = 0x0106031d;
-		public static final int group_button_dialog_focused_holo_dark = 0x0106029b;
-		public static final int group_button_dialog_focused_holo_light = 0x0106029d;
-		public static final int group_button_dialog_pressed_holo_dark = 0x0106029a;
-		public static final int group_button_dialog_pressed_holo_light = 0x0106029c;
-		public static final int highlighted_text_dark = 0x01060070;
-		public static final int highlighted_text_holo_dark = 0x01060288;
-		public static final int highlighted_text_holo_light = 0x01060289;
-		public static final int highlighted_text_light = 0x01060071;
-		public static final int highlighted_text_material = 0x0106031e;
-		public static final int hint_foreground_dark = 0x0106006a;
-		public static final int hint_foreground_holo_dark = 0x01060282;
-		public static final int hint_foreground_holo_light = 0x01060287;
-		public static final int hint_foreground_light = 0x0106006f;
-		public static final int hint_foreground_material_dark = 0x0106031f;
-		public static final int hint_foreground_material_light = 0x01060320;
+		public static final int foreground_device_default_light = 0x01060322;
+		public static final int foreground_material_dark = 0x010603cc;
+		public static final int foreground_material_light = 0x010603cd;
+		public static final int global_actions_container_background = 0x01060432;
+		public static final int group_button_dialog_focused_holo_dark = 0x010603b0;
+		public static final int group_button_dialog_focused_holo_light = 0x010603b2;
+		public static final int group_button_dialog_pressed_holo_dark = 0x010603af;
+		public static final int group_button_dialog_pressed_holo_light = 0x010603b1;
+		public static final int highlighted_text_dark = 0x010600e4;
+		public static final int highlighted_text_holo_dark = 0x0106039d;
+		public static final int highlighted_text_holo_light = 0x0106039e;
+		public static final int highlighted_text_light = 0x010600e5;
+		public static final int highlighted_text_material = 0x01060433;
+		public static final int hint_foreground_dark = 0x010600de;
+		public static final int hint_foreground_holo_dark = 0x01060397;
+		public static final int hint_foreground_holo_light = 0x0106039c;
+		public static final int hint_foreground_light = 0x010600e3;
+		public static final int hint_foreground_material_dark = 0x01060434;
+		public static final int hint_foreground_material_light = 0x01060435;
 		/**  A really bright Holo shade of blue. Equivalent to #ff00ddff.
          */
 		public static final int holo_blue_bright = 0x0106001b;
@@ -22434,36 +22456,36 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  A light Holo shade of blue. Equivalent to #ff33b5e5.
          */
 		public static final int holo_blue_light = 0x01060012;
-		public static final int holo_button_normal = 0x01060293;
-		public static final int holo_button_pressed = 0x01060292;
-		public static final int holo_control_activated = 0x01060290;
-		public static final int holo_control_normal = 0x01060291;
+		public static final int holo_button_normal = 0x010603a8;
+		public static final int holo_button_pressed = 0x010603a7;
+		public static final int holo_control_activated = 0x010603a5;
+		public static final int holo_control_normal = 0x010603a6;
 		/**  A really bright Holo shade of gray. Equivalent to #33cccccc.
          */
-		public static final int holo_gray_bright = 0x0106028d;
+		public static final int holo_gray_bright = 0x010603a2;
 		/**  A light Holo shade of gray. Equivalent to #33999999.
          */
-		public static final int holo_gray_light = 0x0106028c;
+		public static final int holo_gray_light = 0x010603a1;
 		/**  A dark Holo shade of green. Equivalent to #ff669900
          */
 		public static final int holo_green_dark = 0x01060015;
 		/**  A light Holo shade of green. Equivalent to #ff99cc00.
          */
 		public static final int holo_green_light = 0x01060014;
-		public static final int holo_light_button_normal = 0x01060299;
-		public static final int holo_light_button_pressed = 0x01060298;
-		public static final int holo_light_control_activated = 0x01060296;
-		public static final int holo_light_control_normal = 0x01060297;
-		public static final int holo_light_primary = 0x01060295;
-		public static final int holo_light_primary_dark = 0x01060294;
+		public static final int holo_light_button_normal = 0x010603ae;
+		public static final int holo_light_button_pressed = 0x010603ad;
+		public static final int holo_light_control_activated = 0x010603ab;
+		public static final int holo_light_control_normal = 0x010603ac;
+		public static final int holo_light_primary = 0x010603aa;
+		public static final int holo_light_primary_dark = 0x010603a9;
 		/**  A dark Holo shade of orange. Equivalent to ffff8800.
          */
 		public static final int holo_orange_dark = 0x01060019;
 		/**  A light Holo shade of orange. Equivalent to #ffffbb33.
          */
 		public static final int holo_orange_light = 0x01060018;
-		public static final int holo_primary = 0x0106028f;
-		public static final int holo_primary_dark = 0x0106028e;
+		public static final int holo_primary = 0x010603a4;
+		public static final int holo_primary_dark = 0x010603a3;
 		/**  A Holo shade of purple. Equivalent to #ffaa66cc
          */
 		public static final int holo_purple = 0x0106001a;
@@ -22476,248 +22498,316 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Green 300
  Default instant app badge color
          */
-		public static final int instant_app_badge = 0x010600b7;
+		public static final int instant_app_badge = 0x0106012b;
 		/**  Keyguard colors
          */
-		public static final int keyguard_avatar_frame_color = 0x010600a1;
-		public static final int keyguard_avatar_frame_pressed_color = 0x010600a4;
-		public static final int keyguard_avatar_frame_shadow_color = 0x010600a2;
-		public static final int keyguard_avatar_nick_color = 0x010600a3;
-		public static final int keyguard_text_color_decline = 0x01060085;
+		public static final int keyguard_avatar_frame_color = 0x01060115;
+		public static final int keyguard_avatar_frame_pressed_color = 0x01060118;
+		public static final int keyguard_avatar_frame_shadow_color = 0x01060116;
+		public static final int keyguard_avatar_nick_color = 0x01060117;
+		public static final int keyguard_text_color_decline = 0x010600f9;
 		/**  keyguard tab
          */
-		public static final int keyguard_text_color_normal = 0x01060081;
-		public static final int keyguard_text_color_soundoff = 0x01060083;
-		public static final int keyguard_text_color_soundon = 0x01060084;
-		public static final int keyguard_text_color_unlock = 0x01060082;
+		public static final int keyguard_text_color_normal = 0x010600f5;
+		public static final int keyguard_text_color_soundoff = 0x010600f7;
+		public static final int keyguard_text_color_soundon = 0x010600f8;
+		public static final int keyguard_text_color_unlock = 0x010600f6;
 		/**  keyguard overscroll widget pager
          */
-		public static final int kg_multi_user_text_active = 0x0106008a;
-		public static final int kg_multi_user_text_inactive = 0x0106008b;
-		public static final int kg_widget_pager_gradient = 0x0106008c;
-		public static final int language_picker_item_selected_bg = 0x0106017a;
-		public static final int language_picker_item_selected_indicator = 0x01060179;
-		public static final int language_picker_item_selected_stroke = 0x0106017b;
+		public static final int kg_multi_user_text_active = 0x010600fe;
+		public static final int kg_multi_user_text_inactive = 0x010600ff;
+		public static final int kg_widget_pager_gradient = 0x01060100;
+		public static final int language_picker_item_selected_bg = 0x01060235;
+		public static final int language_picker_item_selected_indicator = 0x01060234;
+		public static final int language_picker_item_selected_stroke = 0x01060236;
 		/**  Lily Language Picker language item view colors
          */
-		public static final int language_picker_item_text_color = 0x01060175;
-		public static final int language_picker_item_text_color_secondary = 0x01060176;
-		public static final int language_picker_item_text_color_secondary_selected = 0x01060178;
-		public static final int language_picker_item_text_color_selected = 0x01060177;
-		public static final int legacy_button_normal = 0x010602b0;
-		public static final int legacy_button_pressed = 0x010602af;
-		public static final int legacy_control_activated = 0x010602ad;
-		public static final int legacy_control_normal = 0x010602ae;
+		public static final int language_picker_item_text_color = 0x01060230;
+		public static final int language_picker_item_text_color_secondary = 0x01060231;
+		public static final int language_picker_item_text_color_secondary_selected = 0x01060233;
+		public static final int language_picker_item_text_color_selected = 0x01060232;
+		public static final int legacy_button_normal = 0x010603c5;
+		public static final int legacy_button_pressed = 0x010603c4;
+		public static final int legacy_control_activated = 0x010603c2;
+		public static final int legacy_control_normal = 0x010603c3;
 		/**  A bright Android-y green
          */
-		public static final int legacy_green = 0x010602a6;
-		public static final int legacy_light_button_normal = 0x010602b6;
-		public static final int legacy_light_button_pressed = 0x010602b5;
-		public static final int legacy_light_control_activated = 0x010602b3;
-		public static final int legacy_light_control_normal = 0x010602b4;
-		public static final int legacy_light_primary = 0x010602b2;
-		public static final int legacy_light_primary_dark = 0x010602b1;
-		public static final int legacy_long_pressed_highlight = 0x010602aa;
+		public static final int legacy_green = 0x010603bb;
+		public static final int legacy_light_button_normal = 0x010603cb;
+		public static final int legacy_light_button_pressed = 0x010603ca;
+		public static final int legacy_light_control_activated = 0x010603c8;
+		public static final int legacy_light_control_normal = 0x010603c9;
+		public static final int legacy_light_primary = 0x010603c7;
+		public static final int legacy_light_primary_dark = 0x010603c6;
+		public static final int legacy_long_pressed_highlight = 0x010603bf;
 		/**  A bright orange suitable for use in the early 2000s
          */
-		public static final int legacy_orange = 0x010602a7;
-		public static final int legacy_pressed_highlight = 0x010602a8;
-		public static final int legacy_primary = 0x010602ac;
-		public static final int legacy_primary_dark = 0x010602ab;
-		public static final int legacy_selected_highlight = 0x010602a9;
+		public static final int legacy_orange = 0x010603bc;
+		public static final int legacy_pressed_highlight = 0x010603bd;
+		public static final int legacy_primary = 0x010603c1;
+		public static final int legacy_primary_dark = 0x010603c0;
+		public static final int legacy_selected_highlight = 0x010603be;
 		/**  For settings framework
          */
-		public static final int lighter_gray = 0x01060077;
-		public static final int link_text_dark = 0x01060072;
-		public static final int link_text_holo_dark = 0x0106028a;
-		public static final int link_text_holo_light = 0x0106028b;
-		public static final int link_text_light = 0x01060073;
-		public static final int list_divider_color_dark = 0x0106026c;
-		public static final int list_divider_color_light = 0x0106026b;
-		public static final int list_divider_opacity_device_default_dark = 0x0106026e;
-		public static final int list_divider_opacity_device_default_light = 0x0106026d;
+		public static final int lighter_gray = 0x010600eb;
+		public static final int link_text_dark = 0x010600e6;
+		public static final int link_text_holo_dark = 0x0106039f;
+		public static final int link_text_holo_light = 0x010603a0;
+		public static final int link_text_light = 0x010600e7;
+		public static final int list_divider_color_dark = 0x01060327;
+		public static final int list_divider_color_light = 0x01060326;
+		public static final int list_divider_opacity_device_default_dark = 0x01060329;
+		public static final int list_divider_opacity_device_default_light = 0x01060328;
 		/**  List divider opacity
          */
-		public static final int list_divider_opacity_material = 0x01060303;
-		public static final int list_highlight_material = 0x01060321;
-		public static final int loading_gradient_background_color_dark = 0x0106026f;
-		public static final int loading_gradient_background_color_light = 0x01060270;
-		public static final int loading_gradient_highlight_color_dark = 0x01060271;
-		public static final int loading_gradient_highlight_color_light = 0x01060272;
+		public static final int list_divider_opacity_material = 0x01060418;
+		public static final int list_highlight_material = 0x01060436;
+		public static final int loading_gradient_background_color_dark = 0x0106032a;
+		public static final int loading_gradient_background_color_light = 0x0106032b;
+		public static final int loading_gradient_highlight_color_dark = 0x0106032c;
+		public static final int loading_gradient_highlight_color_light = 0x0106032d;
 		/**  LockPatternView
          */
-		public static final int lock_pattern_view_regular_color = 0x0106008d;
-		public static final int lock_pattern_view_success_color = 0x0106008e;
-		public static final int lockscreen_clock_am_pm = 0x01060088;
+		public static final int lock_pattern_view_regular_color = 0x01060101;
+		public static final int lock_pattern_view_success_color = 0x01060102;
+		public static final int lockscreen_clock_am_pm = 0x010600fc;
 		/**  keyguard clock
          */
-		public static final int lockscreen_clock_background = 0x01060086;
-		public static final int lockscreen_clock_foreground = 0x01060087;
-		public static final int lockscreen_owner_info = 0x01060089;
-		public static final int material_blue_grey_200 = 0x010602e4;
-		public static final int material_blue_grey_700 = 0x010602e5;
-		public static final int material_blue_grey_800 = 0x010602e6;
-		public static final int material_blue_grey_900 = 0x010602e7;
-		public static final int material_blue_grey_950 = 0x010602e8;
-		public static final int material_deep_teal_100 = 0x010602e0;
-		public static final int material_deep_teal_200 = 0x010602e1;
-		public static final int material_deep_teal_300 = 0x010602e2;
-		public static final int material_deep_teal_500 = 0x010602e3;
-		public static final int material_grey_100 = 0x010602de;
-		public static final int material_grey_200 = 0x010602dd;
-		public static final int material_grey_300 = 0x010602dc;
-		public static final int material_grey_50 = 0x010602df;
-		public static final int material_grey_600 = 0x010602db;
-		public static final int material_grey_800 = 0x010602da;
-		public static final int material_grey_850 = 0x010602d9;
-		public static final int material_grey_900 = 0x010602d8;
-		public static final int material_red_A100 = 0x010602e9;
-		public static final int material_red_A700 = 0x010602ea;
-		public static final int micro_text_light = 0x01060090;
+		public static final int lockscreen_clock_background = 0x010600fa;
+		public static final int lockscreen_clock_foreground = 0x010600fb;
+		public static final int lockscreen_owner_info = 0x010600fd;
+		public static final int materialColorBackground = 0x01060331;
+		public static final int materialColorControlActivated = 0x01060332;
+		public static final int materialColorControlHighlight = 0x01060333;
+		public static final int materialColorControlNormal = 0x01060334;
+		public static final int materialColorError = 0x01060335;
+		public static final int materialColorErrorContainer = 0x01060336;
+		public static final int materialColorErrorDim = 0x01060337;
+		public static final int materialColorInverseOnSurface = 0x01060338;
+		public static final int materialColorInversePrimary = 0x01060339;
+		public static final int materialColorInverseSurface = 0x0106033a;
+		public static final int materialColorOnBackground = 0x0106033b;
+		public static final int materialColorOnError = 0x0106033c;
+		public static final int materialColorOnErrorContainer = 0x0106033d;
+		public static final int materialColorOnPrimary = 0x0106033e;
+		public static final int materialColorOnPrimaryContainer = 0x0106033f;
+		public static final int materialColorOnPrimaryFixed = 0x01060369;
+		public static final int materialColorOnPrimaryFixedVariant = 0x0106036a;
+		public static final int materialColorOnSecondary = 0x01060340;
+		public static final int materialColorOnSecondaryContainer = 0x01060341;
+		public static final int materialColorOnSecondaryFixed = 0x0106036b;
+		public static final int materialColorOnSecondaryFixedVariant = 0x0106036c;
+		public static final int materialColorOnSurface = 0x01060342;
+		public static final int materialColorOnSurfaceVariant = 0x01060343;
+		public static final int materialColorOnTertiary = 0x01060344;
+		public static final int materialColorOnTertiaryContainer = 0x01060345;
+		public static final int materialColorOnTertiaryFixed = 0x0106036d;
+		public static final int materialColorOnTertiaryFixedVariant = 0x0106036e;
+		public static final int materialColorOutline = 0x01060346;
+		public static final int materialColorOutlineVariant = 0x01060347;
+		public static final int materialColorPaletteKeyColorError = 0x01060348;
+		public static final int materialColorPaletteKeyColorNeutral = 0x01060349;
+		public static final int materialColorPaletteKeyColorNeutralVariant = 0x0106034a;
+		public static final int materialColorPaletteKeyColorPrimary = 0x0106034b;
+		public static final int materialColorPaletteKeyColorSecondary = 0x0106034c;
+		public static final int materialColorPaletteKeyColorTertiary = 0x0106034d;
+		public static final int materialColorPrimary = 0x0106034e;
+		public static final int materialColorPrimaryContainer = 0x0106034f;
+		public static final int materialColorPrimaryDim = 0x01060350;
+		public static final int materialColorPrimaryFixed = 0x0106036f;
+		public static final int materialColorPrimaryFixedDim = 0x01060370;
+		public static final int materialColorScrim = 0x01060351;
+		public static final int materialColorSecondary = 0x01060352;
+		public static final int materialColorSecondaryContainer = 0x01060353;
+		public static final int materialColorSecondaryDim = 0x01060354;
+		public static final int materialColorSecondaryFixed = 0x01060371;
+		public static final int materialColorSecondaryFixedDim = 0x01060372;
+		public static final int materialColorSemanticRedContainerHigh = 0x01060355;
+		public static final int materialColorShadow = 0x01060356;
+		public static final int materialColorSurface = 0x01060357;
+		public static final int materialColorSurfaceBright = 0x01060358;
+		public static final int materialColorSurfaceContainer = 0x01060359;
+		public static final int materialColorSurfaceContainerHigh = 0x0106035a;
+		public static final int materialColorSurfaceContainerHighest = 0x0106035b;
+		public static final int materialColorSurfaceContainerLow = 0x0106035c;
+		public static final int materialColorSurfaceContainerLowest = 0x0106035d;
+		public static final int materialColorSurfaceDim = 0x0106035e;
+		public static final int materialColorSurfaceTint = 0x0106035f;
+		public static final int materialColorSurfaceVariant = 0x01060360;
+		public static final int materialColorTertiary = 0x01060361;
+		public static final int materialColorTertiaryContainer = 0x01060362;
+		public static final int materialColorTertiaryDim = 0x01060363;
+		public static final int materialColorTertiaryFixed = 0x01060373;
+		public static final int materialColorTertiaryFixedDim = 0x01060374;
+		public static final int materialColorTextHintInverse = 0x01060364;
+		public static final int materialColorTextPrimaryInverse = 0x01060365;
+		public static final int materialColorTextPrimaryInverseDisableOnly = 0x01060366;
+		public static final int materialColorTextSecondaryAndTertiaryInverse = 0x01060367;
+		public static final int materialColorTextSecondaryAndTertiaryInverseDisabled = 0x01060368;
+		public static final int material_blue_grey_200 = 0x010603f9;
+		public static final int material_blue_grey_700 = 0x010603fa;
+		public static final int material_blue_grey_800 = 0x010603fb;
+		public static final int material_blue_grey_900 = 0x010603fc;
+		public static final int material_blue_grey_950 = 0x010603fd;
+		public static final int material_deep_teal_100 = 0x010603f5;
+		public static final int material_deep_teal_200 = 0x010603f6;
+		public static final int material_deep_teal_300 = 0x010603f7;
+		public static final int material_deep_teal_500 = 0x010603f8;
+		public static final int material_grey_100 = 0x010603f3;
+		public static final int material_grey_200 = 0x010603f2;
+		public static final int material_grey_300 = 0x010603f1;
+		public static final int material_grey_50 = 0x010603f4;
+		public static final int material_grey_600 = 0x010603f0;
+		public static final int material_grey_800 = 0x010603ef;
+		public static final int material_grey_850 = 0x010603ee;
+		public static final int material_grey_900 = 0x010603ed;
+		public static final int material_red_A100 = 0x010603fe;
+		public static final int material_red_A700 = 0x010603ff;
+		public static final int micro_text_light = 0x01060104;
 		/**  Color for system bars
          */
-		public static final int navigation_bar_compatible = 0x0106017f;
+		public static final int navigation_bar_compatible = 0x0106023a;
 		/**  This uses non-regular transparent intentionally. It is used to tell if the transparent
          color is set by the framework or not.
          */
-		public static final int navigation_bar_default = 0x01060180;
-		public static final int navigation_bar_divider_device_default_settings = 0x01060250;
+		public static final int navigation_bar_default = 0x0106023b;
+		public static final int navigation_bar_divider_device_default_settings = 0x0106030b;
 		/**  Gray 600
          */
-		public static final int notification_action_button_text_color = 0x0106009b;
-		public static final int notification_action_list = 0x0106009d;
-		public static final int notification_action_list_background_color = 0x0106009e;
-		public static final int notification_default_color = 0x0106009a;
-		public static final int notification_default_color_current = 0x01060099;
-		public static final int notification_default_color_dark = 0x01060095;
-		public static final int notification_default_color_light = 0x01060096;
-		public static final int notification_primary_text_color_current = 0x01060097;
-		public static final int notification_primary_text_color_dark = 0x01060092;
-		public static final int notification_primary_text_color_light = 0x01060091;
-		public static final int notification_progress_background_color = 0x0106009c;
-		public static final int notification_secondary_text_color_current = 0x01060098;
-		public static final int notification_secondary_text_color_dark = 0x01060094;
+		public static final int notification_action_button_text_color = 0x0106010f;
+		public static final int notification_action_list = 0x01060111;
+		public static final int notification_action_list_background_color = 0x01060112;
+		public static final int notification_default_color = 0x0106010e;
+		public static final int notification_default_color_current = 0x0106010d;
+		public static final int notification_default_color_dark = 0x01060109;
+		public static final int notification_default_color_light = 0x0106010a;
+		public static final int notification_primary_text_color_current = 0x0106010b;
+		public static final int notification_primary_text_color_dark = 0x01060106;
+		public static final int notification_primary_text_color_light = 0x01060105;
+		public static final int notification_progress_background_color = 0x01060110;
+		public static final int notification_secondary_text_color_current = 0x0106010c;
+		public static final int notification_secondary_text_color_dark = 0x01060108;
 		/**  Note that the primary and secondary notification text colors are, in fact, the same.
          */
-		public static final int notification_secondary_text_color_light = 0x01060093;
-		public static final int overview_background = 0x01060322;
-		public static final int overview_background_dark = 0x01060323;
+		public static final int notification_secondary_text_color_light = 0x01060107;
+		public static final int overview_background = 0x01060437;
+		public static final int overview_background_dark = 0x01060438;
 		/**  For security permissions
          */
-		public static final int perms_dangerous_grp_color = 0x01060078;
-		public static final int perms_dangerous_perm_color = 0x01060079;
+		public static final int perms_dangerous_grp_color = 0x010600ec;
+		public static final int perms_dangerous_perm_color = 0x010600ed;
 		/**  Color for personal app suspension notification button text and icon tint.
          */
-		public static final int personal_apps_suspension_notification_color = 0x010600ce;
-		public static final int primary_dark_device_default_dark = 0x01060248;
-		public static final int primary_dark_device_default_light = 0x01060249;
-		public static final int primary_dark_device_default_settings = 0x0106024a;
-		public static final int primary_dark_device_default_settings_light = 0x0106024b;
-		public static final int primary_dark_material_dark = 0x010602c1;
-		public static final int primary_dark_material_light = 0x010602c2;
-		public static final int primary_dark_material_light_light_status_bar = 0x010602c3;
-		public static final int primary_dark_material_settings = 0x010602c4;
-		public static final int primary_dark_material_settings_light = 0x010602c5;
+		public static final int personal_apps_suspension_notification_color = 0x01060142;
+		public static final int primary_dark_device_default_dark = 0x01060303;
+		public static final int primary_dark_device_default_light = 0x01060304;
+		public static final int primary_dark_device_default_settings = 0x01060305;
+		public static final int primary_dark_device_default_settings_light = 0x01060306;
+		public static final int primary_dark_material_dark = 0x010603d6;
+		public static final int primary_dark_material_light = 0x010603d7;
+		public static final int primary_dark_material_light_light_status_bar = 0x010603d8;
+		public static final int primary_dark_material_settings = 0x010603d9;
+		public static final int primary_dark_material_settings_light = 0x010603da;
 		/**
         primary_device_default_dark
           > from values/colors/system_neutral1_900
           ! replaced with system_neutral1_500
 
          */
-		public static final int primary_device_default_dark = 0x01060244;
-		public static final int primary_device_default_light = 0x01060245;
-		public static final int primary_device_default_settings = 0x01060246;
-		public static final int primary_device_default_settings_light = 0x01060247;
-		public static final int primary_material_dark = 0x010602bd;
-		public static final int primary_material_light = 0x010602be;
-		public static final int primary_material_settings = 0x010602bf;
-		public static final int primary_material_settings_light = 0x010602c0;
+		public static final int primary_device_default_dark = 0x010602ff;
+		public static final int primary_device_default_light = 0x01060300;
+		public static final int primary_device_default_settings = 0x01060301;
+		public static final int primary_device_default_settings_light = 0x01060302;
+		public static final int primary_material_dark = 0x010603d2;
+		public static final int primary_material_light = 0x010603d3;
+		public static final int primary_material_settings = 0x010603d4;
+		public static final int primary_material_settings_light = 0x010603d5;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
 		public static final int primary_text_dark = 0x01060001;
-		public static final int primary_text_dark_disable_only = 0x01060324;
-		public static final int primary_text_dark_focused = 0x01060325;
+		public static final int primary_text_dark_disable_only = 0x01060439;
+		public static final int primary_text_dark_focused = 0x0106043a;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
 		public static final int primary_text_dark_nodisable = 0x01060002;
 		/**  100% white
          */
-		public static final int primary_text_default_material_dark = 0x010602d6;
+		public static final int primary_text_default_material_dark = 0x010603eb;
 		/**  87% black
          */
-		public static final int primary_text_default_material_light = 0x010602d4;
-		public static final int primary_text_disable_only_holo_dark = 0x01060326;
-		public static final int primary_text_disable_only_holo_light = 0x01060327;
-		public static final int primary_text_disable_only_material_dark = 0x01060328;
-		public static final int primary_text_disable_only_material_light = 0x01060329;
-		public static final int primary_text_focused_holo_dark = 0x0106032a;
-		public static final int primary_text_holo_dark = 0x0106032b;
-		public static final int primary_text_holo_light = 0x0106032c;
-		public static final int primary_text_inverse_when_activated_material = 0x0106032d;
-		public static final int primary_text_leanback_dark = 0x0106029f;
-		public static final int primary_text_leanback_formwizard_dark = 0x0106032e;
-		public static final int primary_text_leanback_formwizard_default_dark = 0x010602a1;
+		public static final int primary_text_default_material_light = 0x010603e9;
+		public static final int primary_text_disable_only_holo_dark = 0x0106043b;
+		public static final int primary_text_disable_only_holo_light = 0x0106043c;
+		public static final int primary_text_disable_only_material_dark = 0x0106043d;
+		public static final int primary_text_disable_only_material_light = 0x0106043e;
+		public static final int primary_text_focused_holo_dark = 0x0106043f;
+		public static final int primary_text_holo_dark = 0x01060440;
+		public static final int primary_text_holo_light = 0x01060441;
+		public static final int primary_text_inverse_when_activated_material = 0x01060442;
+		public static final int primary_text_leanback_dark = 0x010603b4;
+		public static final int primary_text_leanback_formwizard_dark = 0x01060443;
+		public static final int primary_text_leanback_formwizard_default_dark = 0x010603b6;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
 		public static final int primary_text_light = 0x01060003;
-		public static final int primary_text_light_disable_only = 0x0106032f;
+		public static final int primary_text_light_disable_only = 0x01060444;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
 		public static final int primary_text_light_nodisable = 0x01060004;
-		public static final int primary_text_material_dark = 0x01060330;
-		public static final int primary_text_material_light = 0x01060331;
-		public static final int primary_text_nodisable_holo_dark = 0x01060332;
-		public static final int primary_text_nodisable_holo_light = 0x01060333;
-		public static final int primary_text_secondary_when_activated_material = 0x01060334;
-		public static final int primary_text_secondary_when_activated_material_inverse = 0x01060335;
+		public static final int primary_text_material_dark = 0x01060445;
+		public static final int primary_text_material_light = 0x01060446;
+		public static final int primary_text_nodisable_holo_dark = 0x01060447;
+		public static final int primary_text_nodisable_holo_light = 0x01060448;
+		public static final int primary_text_secondary_when_activated_material = 0x01060449;
+		public static final int primary_text_secondary_when_activated_material_inverse = 0x0106044a;
 		/**  white
  Default profile badge colors
          */
-		public static final int profile_badge_1 = 0x010600b1;
+		public static final int profile_badge_1 = 0x01060125;
 		/**  Green
          */
-		public static final int profile_badge_1_dark = 0x010600b4;
+		public static final int profile_badge_1_dark = 0x01060128;
 		/**  Blue
          */
-		public static final int profile_badge_2 = 0x010600b2;
+		public static final int profile_badge_2 = 0x01060126;
 		/**  Blue 300
          */
-		public static final int profile_badge_2_dark = 0x010600b5;
+		public static final int profile_badge_2_dark = 0x01060129;
 		/**  Orange
          */
-		public static final int profile_badge_3 = 0x010600b3;
+		public static final int profile_badge_3 = 0x01060127;
 		/**  Orange 300
          */
-		public static final int profile_badge_3_dark = 0x010600b6;
-		public static final int quaternary_device_default_settings = 0x0106024f;
-		public static final int quaternary_material_settings = 0x010602c9;
-		public static final int ratingbar_background_material = 0x01060336;
-		public static final int red = 0x0106005f;
-		public static final int resolver_accent_ripple = 0x01060337;
+		public static final int profile_badge_3_dark = 0x0106012a;
+		public static final int quaternary_device_default_settings = 0x0106030a;
+		public static final int quaternary_material_settings = 0x010603de;
+		public static final int ratingbar_background_material = 0x0106044b;
+		public static final int red = 0x010600d3;
+		public static final int resolver_accent_ripple = 0x0106044c;
 		/**  Resolver/Chooser
          */
-		public static final int resolver_text_color_secondary_dark = 0x010600cd;
-		public static final int ripple_material_dark = 0x01060338;
-		public static final int ripple_material_light = 0x01060339;
-		public static final int safe_mode_text = 0x0106005e;
-		public static final int search_url_text = 0x0106033a;
-		public static final int search_url_text_holo = 0x0106033b;
-		public static final int search_url_text_material_dark = 0x0106033c;
-		public static final int search_url_text_material_light = 0x0106033d;
+		public static final int resolver_text_color_secondary_dark = 0x01060141;
+		public static final int ripple_material_dark = 0x0106044d;
+		public static final int ripple_material_light = 0x0106044e;
+		public static final int safe_mode_text = 0x010600d2;
+		public static final int search_url_text = 0x0106044f;
+		public static final int search_url_text_holo = 0x01060450;
+		public static final int search_url_text_material_dark = 0x01060451;
+		public static final int search_url_text_material_light = 0x01060452;
 		/**  For search-related UIs
          */
-		public static final int search_url_text_normal = 0x0106007b;
-		public static final int search_url_text_pressed = 0x0106007d;
-		public static final int search_url_text_selected = 0x0106007c;
-		public static final int search_widget_corpus_item_background = 0x0106007e;
-		public static final int secondary_device_default_settings = 0x0106024c;
-		public static final int secondary_device_default_settings_light = 0x0106024d;
-		public static final int secondary_material_settings = 0x010602c6;
-		public static final int secondary_material_settings_light = 0x010602c7;
+		public static final int search_url_text_normal = 0x010600ef;
+		public static final int search_url_text_pressed = 0x010600f1;
+		public static final int search_url_text_selected = 0x010600f0;
+		public static final int search_widget_corpus_item_background = 0x010600f2;
+		public static final int secondary_device_default_settings = 0x01060307;
+		public static final int secondary_device_default_settings_light = 0x01060308;
+		public static final int secondary_material_settings = 0x010603db;
+		public static final int secondary_material_settings_light = 0x010603dc;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
@@ -22728,14 +22818,14 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int secondary_text_dark_nodisable = 0x01060006;
 		/**  70% white
          */
-		public static final int secondary_text_default_material_dark = 0x010602d7;
+		public static final int secondary_text_default_material_dark = 0x010603ec;
 		/**  54% black
          */
-		public static final int secondary_text_default_material_light = 0x010602d5;
-		public static final int secondary_text_holo_dark = 0x0106033e;
-		public static final int secondary_text_holo_light = 0x0106033f;
-		public static final int secondary_text_inverse_when_activated_material = 0x01060340;
-		public static final int secondary_text_leanback_dark = 0x010602a0;
+		public static final int secondary_text_default_material_light = 0x010603ea;
+		public static final int secondary_text_holo_dark = 0x01060453;
+		public static final int secondary_text_holo_light = 0x01060454;
+		public static final int secondary_text_inverse_when_activated_material = 0x01060455;
+		public static final int secondary_text_leanback_dark = 0x010603b5;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
@@ -22744,594 +22834,857 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          */
 		@Deprecated
 		public static final int secondary_text_light_nodisable = 0x01060008;
-		public static final int secondary_text_material_dark = 0x01060341;
-		public static final int secondary_text_material_light = 0x01060342;
-		public static final int secondary_text_nodisable_holo_dark = 0x01060343;
-		public static final int secondary_text_nodisable_holo_light = 0x01060344;
-		public static final int secondary_text_nofocus = 0x01060345;
-		public static final int seekbar_track_progress_material = 0x01060346;
-		public static final int shadow = 0x0106007a;
-		public static final int side_fps_button_color = 0x0106017e;
-		public static final int side_fps_text_color = 0x0106017d;
+		public static final int secondary_text_material_dark = 0x01060456;
+		public static final int secondary_text_material_light = 0x01060457;
+		public static final int secondary_text_nodisable_holo_dark = 0x01060458;
+		public static final int secondary_text_nodisable_holo_light = 0x01060459;
+		public static final int secondary_text_nofocus = 0x0106045a;
+		public static final int seekbar_track_progress_material = 0x0106045b;
+		public static final int shadow = 0x010600ee;
+		public static final int side_fps_button_color = 0x01060239;
+		public static final int side_fps_text_color = 0x01060238;
 		/**  Color for side fps toast light theme
          */
-		public static final int side_fps_toast_background = 0x0106017c;
+		public static final int side_fps_toast_background = 0x01060237;
 		/**  SlidingTab
          */
-		public static final int sliding_tab_text_color_active = 0x0106007f;
-		public static final int sliding_tab_text_color_shadow = 0x01060080;
-		public static final int suggestion_highlight_text = 0x01060074;
+		public static final int sliding_tab_text_color_active = 0x010600f3;
+		public static final int sliding_tab_text_color_shadow = 0x010600f4;
+		public static final int suggestion_highlight_text = 0x010600e8;
 		/**  Currently matches the "surface dark" definition for phones.
          */
-		public static final int surface_dark = 0x01060265;
+		public static final int surface_dark = 0x01060320;
 		/**  Surface colors
          */
-		public static final int surface_header_dark = 0x01060261;
-		public static final int surface_header_light = 0x01060262;
-		public static final int surface_highlight_dark = 0x01060347;
-		public static final int surface_highlight_light = 0x01060266;
-		public static final int surface_light = 0x01060348;
-		public static final int surface_variant_dark = 0x01060263;
-		public static final int surface_variant_light = 0x01060264;
-		public static final int switch_thumb_disabled_material_dark = 0x010602d2;
-		public static final int switch_thumb_disabled_material_light = 0x010602d3;
-		public static final int switch_thumb_material_dark = 0x01060349;
-		public static final int switch_thumb_material_light = 0x0106034a;
+		public static final int surface_header_dark = 0x0106031c;
+		public static final int surface_header_light = 0x0106031d;
+		public static final int surface_highlight_dark = 0x0106045c;
+		public static final int surface_highlight_light = 0x01060321;
+		public static final int surface_light = 0x0106045d;
+		public static final int surface_variant_dark = 0x0106031e;
+		public static final int surface_variant_light = 0x0106031f;
+		public static final int switch_thumb_disabled_material_dark = 0x010603e7;
+		public static final int switch_thumb_disabled_material_light = 0x010603e8;
+		public static final int switch_thumb_material_dark = 0x0106045e;
+		public static final int switch_thumb_material_light = 0x0106045f;
 		/**  deep orange 500
          */
-		public static final int switch_thumb_normal_material_dark = 0x010602d0;
-		public static final int switch_thumb_normal_material_light = 0x010602d1;
-		public static final int switch_thumb_watch_default_dark = 0x0106034b;
-		public static final int switch_track_material = 0x0106034c;
-		public static final int switch_track_watch_default_dark = 0x0106034d;
-		/** Lightest shade of the Primary color used by the system. White.
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
+		public static final int switch_thumb_normal_material_dark = 0x010603e5;
+		public static final int switch_thumb_normal_material_light = 0x010603e6;
+		public static final int switch_thumb_watch_default_dark = 0x01060460;
+		public static final int switch_track_material = 0x01060461;
+		public static final int switch_track_watch_default_dark = 0x01060462;
 		public static final int system_accent1_0 = 0x01060037;
-		/** Shade of the Primary system color at 99% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Lightest shade of the Primary color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_0_dark = 0x01060192;
+		/** Lightest shade of the Primary color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_0_light = 0x01060144;
 		public static final int system_accent1_10 = 0x01060038;
-		/** Shade of the Primary system color at 90% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent1_100 = 0x0106003a;
-		/** Darkest shade of the Primary color used by the system. Black.
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent1_1000 = 0x01060043;
-		/** Shade of the Primary system color at 80% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Darkest shade of the Primary color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_1000_dark = 0x0106019e;
+		/** Darkest shade of the Primary color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_1000_light = 0x01060150;
+		/** Shade of the Primary system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_100_dark = 0x01060195;
+		/** Shade of the Primary system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_100_light = 0x01060147;
+		/** Shade of the Primary system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_10_dark = 0x01060193;
+		/** Shade of the Primary system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_10_light = 0x01060145;
 		public static final int system_accent1_200 = 0x0106003b;
-		/** Shade of the Primary system color at 70% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_200_dark = 0x01060196;
+		/** Shade of the Primary system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_200_light = 0x01060148;
 		public static final int system_accent1_300 = 0x0106003c;
-		/** Shade of the Primary system color at 60% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_300_dark = 0x01060197;
+		/** Shade of the Primary system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_300_light = 0x01060149;
 		public static final int system_accent1_400 = 0x0106003d;
-		/** Shade of the Primary system color at 95% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_400_dark = 0x01060198;
+		/** Shade of the Primary system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_400_light = 0x0106014a;
 		public static final int system_accent1_50 = 0x01060039;
-		/** Shade of the Primary system color at 50% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent1_500 = 0x0106003e;
-		/** Shade of the Primary system color at 40% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_500_dark = 0x01060199;
+		/** Shade of the Primary system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_500_light = 0x0106014b;
+		/** Shade of the Primary system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_50_dark = 0x01060194;
+		/** Shade of the Primary system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_50_light = 0x01060146;
 		public static final int system_accent1_600 = 0x0106003f;
-		/** Shade of the Primary system color at 30% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_600_dark = 0x0106019a;
+		/** Shade of the Primary system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_600_light = 0x0106014c;
 		public static final int system_accent1_700 = 0x01060040;
-		/** Shade of the Primary system color at 20% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_700_dark = 0x0106019b;
+		/** Shade of the Primary system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_700_light = 0x0106014d;
 		public static final int system_accent1_800 = 0x01060041;
-		/** Shade of the Primary system color at 10% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_800_dark = 0x0106019c;
+		/** Shade of the Primary system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_800_light = 0x0106014e;
 		public static final int system_accent1_900 = 0x01060042;
-		/** Lightest shade of the Secondary color used by the system. White.
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Primary system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent1_900_dark = 0x0106019d;
+		/** Shade of the Primary system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent1_900_light = 0x0106014f;
 		public static final int system_accent2_0 = 0x01060044;
-		/** Shade of the Secondary system color at 99% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Lightest shade of the Secondary color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_0_dark = 0x0106019f;
+		/** Lightest shade of the Secondary color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_0_light = 0x01060151;
 		public static final int system_accent2_10 = 0x01060045;
-		/** Shade of the Secondary system color at 90% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent2_100 = 0x01060047;
-		/** Darkest shade of the Secondary color used by the system. Black.
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent2_1000 = 0x01060050;
-		/** Shade of the Secondary system color at 80% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Darkest shade of the Secondary color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_1000_dark = 0x010601ab;
+		/** Darkest shade of the Secondary color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_1000_light = 0x0106015d;
+		/** Shade of the Secondary system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_100_dark = 0x010601a2;
+		/** Shade of the Secondary system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_100_light = 0x01060154;
+		/** Shade of the Secondary system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_10_dark = 0x010601a0;
+		/** Shade of the Secondary system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_10_light = 0x01060152;
 		public static final int system_accent2_200 = 0x01060048;
-		/** Shade of the Secondary system color at 70% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_200_dark = 0x010601a3;
+		/** Shade of the Secondary system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_200_light = 0x01060155;
 		public static final int system_accent2_300 = 0x01060049;
-		/** Shade of the Secondary system color at 60% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_300_dark = 0x010601a4;
+		/** Shade of the Secondary system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_300_light = 0x01060156;
 		public static final int system_accent2_400 = 0x0106004a;
-		/** Shade of the Secondary system color at 95% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_400_dark = 0x010601a5;
+		/** Shade of the Secondary system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_400_light = 0x01060157;
 		public static final int system_accent2_50 = 0x01060046;
-		/** Shade of the Secondary system color at 50% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent2_500 = 0x0106004b;
-		/** Shade of the Secondary system color at 40% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_500_dark = 0x010601a6;
+		/** Shade of the Secondary system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_500_light = 0x01060158;
+		/** Shade of the Secondary system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_50_dark = 0x010601a1;
+		/** Shade of the Secondary system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_50_light = 0x01060153;
 		public static final int system_accent2_600 = 0x0106004c;
-		/** Shade of the Secondary system color at 30% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_600_dark = 0x010601a7;
+		/** Shade of the Secondary system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_600_light = 0x01060159;
 		public static final int system_accent2_700 = 0x0106004d;
-		/** Shade of the Secondary system color at 20% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_700_dark = 0x010601a8;
+		/** Shade of the Secondary system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_700_light = 0x0106015a;
 		public static final int system_accent2_800 = 0x0106004e;
-		/** Shade of the Secondary system color at 10% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_800_dark = 0x010601a9;
+		/** Shade of the Secondary system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_800_light = 0x0106015b;
 		public static final int system_accent2_900 = 0x0106004f;
-		/** Lightest shade of the Tertiary color used by the system. White.
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Secondary system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent2_900_dark = 0x010601aa;
+		/** Shade of the Secondary system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent2_900_light = 0x0106015c;
 		public static final int system_accent3_0 = 0x01060051;
-		/** Shade of the Tertiary system color at 99% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Lightest shade of the Tertiary color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_0_dark = 0x010601ac;
+		/** Lightest shade of the Tertiary color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_0_light = 0x0106015e;
 		public static final int system_accent3_10 = 0x01060052;
-		/** Shade of the Tertiary system color at 90% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent3_100 = 0x01060054;
-		/** Darkest shade of the Tertiary color used by the system. Black.
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent3_1000 = 0x0106005d;
-		/** Shade of the Tertiary system color at 80% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Darkest shade of the Tertiary color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_1000_dark = 0x010601b8;
+		/** Darkest shade of the Tertiary color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_1000_light = 0x0106016a;
+		/** Shade of the Tertiary system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_100_dark = 0x010601af;
+		/** Shade of the Tertiary system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_100_light = 0x01060161;
+		/** Shade of the Tertiary system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_10_dark = 0x010601ad;
+		/** Shade of the Tertiary system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_10_light = 0x0106015f;
 		public static final int system_accent3_200 = 0x01060055;
-		/** Shade of the Tertiary system color at 70% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_200_dark = 0x010601b0;
+		/** Shade of the Tertiary system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_200_light = 0x01060162;
 		public static final int system_accent3_300 = 0x01060056;
-		/** Shade of the Tertiary system color at 60% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_300_dark = 0x010601b1;
+		/** Shade of the Tertiary system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_300_light = 0x01060163;
 		public static final int system_accent3_400 = 0x01060057;
-		/** Shade of the Tertiary system color at 95% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_400_dark = 0x010601b2;
+		/** Shade of the Tertiary system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_400_light = 0x01060164;
 		public static final int system_accent3_50 = 0x01060053;
-		/** Shade of the Tertiary system color at 50% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_accent3_500 = 0x01060058;
-		/** Shade of the Tertiary system color at 40% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_500_dark = 0x010601b3;
+		/** Shade of the Tertiary system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_500_light = 0x01060165;
+		/** Shade of the Tertiary system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_50_dark = 0x010601ae;
+		/** Shade of the Tertiary system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_50_light = 0x01060160;
 		public static final int system_accent3_600 = 0x01060059;
-		/** Shade of the Tertiary system color at 30% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_600_dark = 0x010601b4;
+		/** Shade of the Tertiary system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_600_light = 0x01060166;
 		public static final int system_accent3_700 = 0x0106005a;
-		/** Shade of the Tertiary system color at 20% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_700_dark = 0x010601b5;
+		/** Shade of the Tertiary system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_700_light = 0x01060167;
 		public static final int system_accent3_800 = 0x0106005b;
-		/** Shade of the Tertiary system color at 10% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_accent3_800_dark = 0x010601b6;
+		/** Shade of the Tertiary system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_accent3_800_light = 0x01060168;
 		public static final int system_accent3_900 = 0x0106005c;
-		public static final int system_background_dark = 0x01060115;
-		public static final int system_background_light = 0x010600e9;
-		public static final int system_bar_background_semi_transparent = 0x0106034e;
-		public static final int system_brand_a_dark = 0x0106015e;
-		public static final int system_brand_a_light = 0x01060149;
-		public static final int system_brand_b_dark = 0x0106015f;
-		public static final int system_brand_b_light = 0x0106014a;
-		public static final int system_brand_c_dark = 0x01060160;
-		public static final int system_brand_c_light = 0x0106014b;
-		public static final int system_brand_d_dark = 0x01060161;
-		public static final int system_brand_d_light = 0x0106014c;
-		public static final int system_clock_hour_dark = 0x01060157;
-		public static final int system_clock_hour_light = 0x01060142;
-		public static final int system_clock_minute_dark = 0x01060158;
-		public static final int system_clock_minute_light = 0x01060143;
-		public static final int system_clock_second_dark = 0x01060159;
-		public static final int system_clock_second_light = 0x01060144;
-		public static final int system_control_activated_dark = 0x01060128;
-		public static final int system_control_activated_light = 0x010600fc;
-		public static final int system_control_highlight_dark = 0x0106012a;
-		public static final int system_control_highlight_light = 0x010600fe;
-		public static final int system_control_normal_dark = 0x01060129;
-		public static final int system_control_normal_light = 0x010600fd;
-		/**  Lightest shade of the error color used by the system. White.
- This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Tertiary system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_0 = 0x010600d0;
-		/**  Shade of the error system color at 99% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_accent3_900_dark = 0x010601b7;
+		/** Shade of the Tertiary system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_10 = 0x010600d1;
-		/**  Shade of the error system color at 90% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_accent3_900_light = 0x01060169;
+		public static final int system_background_dark = 0x01060095;
+		public static final int system_background_light = 0x0106006a;
+		public static final int system_bar_background_semi_transparent = 0x01060463;
+		public static final int system_brand_a_dark = 0x0106020e;
+		public static final int system_brand_a_light = 0x010601f8;
+		public static final int system_brand_b_dark = 0x0106020f;
+		public static final int system_brand_b_light = 0x010601f9;
+		public static final int system_brand_c_dark = 0x01060210;
+		public static final int system_brand_c_light = 0x010601fa;
+		public static final int system_brand_d_dark = 0x01060211;
+		public static final int system_brand_d_light = 0x010601fb;
+		public static final int system_clock_hour_dark = 0x01060212;
+		public static final int system_clock_hour_light = 0x010601fc;
+		public static final int system_clock_minute_dark = 0x01060213;
+		public static final int system_clock_minute_light = 0x010601fd;
+		public static final int system_clock_second_dark = 0x01060214;
+		public static final int system_clock_second_light = 0x010601fe;
+		public static final int system_control_activated_dark = 0x010600a7;
+		public static final int system_control_activated_light = 0x0106007c;
+		public static final int system_control_highlight_dark = 0x010600a9;
+		public static final int system_control_highlight_light = 0x0106007e;
+		public static final int system_control_normal_dark = 0x010600a8;
+		public static final int system_control_normal_light = 0x0106007d;
+		public static final int system_error_0 = 0x010600c5;
+		/** Lightest shade of the Error color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_100 = 0x010600d3;
-		/**  Darkest shade of the error color used by the system. Black.
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_0_dark = 0x010601d3;
+		/** Lightest shade of the Error color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_1000 = 0x010600dc;
-		/**  Shade of the error system color at 80% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_0_light = 0x01060185;
+		public static final int system_error_10 = 0x010600c6;
+		public static final int system_error_100 = 0x010600c8;
+		public static final int system_error_1000 = 0x010600d1;
+		/** Darkest shade of the Error color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_200 = 0x010600d4;
-		/**  Shade of the error system color at 70% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_1000_dark = 0x010601df;
+		/** Darkest shade of the Error color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_300 = 0x010600d5;
-		/**  Shade of the error system color at 60% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_1000_light = 0x01060191;
+		/** Shade of the Error system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_400 = 0x010600d6;
-		/**  Shade of the error system color at 95% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_100_dark = 0x010601d6;
+		/** Shade of the Error system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_50 = 0x010600d2;
-		/**  Shade of the error system color at 49% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_100_light = 0x01060188;
+		/** Shade of the Error system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_500 = 0x010600d7;
-		/**  Shade of the error system color at 40% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_10_dark = 0x010601d4;
+		/** Shade of the Error system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_600 = 0x010600d8;
-		/**  Shade of the error system color at 30% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_10_light = 0x01060186;
+		public static final int system_error_200 = 0x010600c9;
+		/** Shade of the Error system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_700 = 0x010600d9;
-		/**  Shade of the error system color at 20% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_200_dark = 0x010601d7;
+		/** Shade of the Error system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_800 = 0x010600da;
-		/**  Shade of the error system color at 10% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_200_light = 0x01060189;
+		public static final int system_error_300 = 0x010600ca;
+		/** Shade of the Error system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
-		public static final int system_error_900 = 0x010600db;
-		public static final int system_error_container_dark = 0x01060126;
-		public static final int system_error_container_light = 0x010600fa;
-		public static final int system_error_dark = 0x01060124;
-		public static final int system_error_light = 0x010600f8;
-		/** Lightest shade of the Neutral color used by the system. White.
-     This value can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_error_300_dark = 0x010601d8;
+		/** Shade of the Error system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_error_300_light = 0x0106018a;
+		public static final int system_error_400 = 0x010600cb;
+		/** Shade of the Error system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_400_dark = 0x010601d9;
+		/** Shade of the Error system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_400_light = 0x0106018b;
+		public static final int system_error_50 = 0x010600c7;
+		public static final int system_error_500 = 0x010600cc;
+		/** Shade of the Error system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_500_dark = 0x010601da;
+		/** Shade of the Error system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_500_light = 0x0106018c;
+		/** Shade of the Error system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_50_dark = 0x010601d5;
+		/** Shade of the Error system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_50_light = 0x01060187;
+		public static final int system_error_600 = 0x010600cd;
+		/** Shade of the Error system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_600_dark = 0x010601db;
+		/** Shade of the Error system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_600_light = 0x0106018d;
+		public static final int system_error_700 = 0x010600ce;
+		/** Shade of the Error system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_700_dark = 0x010601dc;
+		/** Shade of the Error system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_700_light = 0x0106018e;
+		public static final int system_error_800 = 0x010600cf;
+		/** Shade of the Error system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_800_dark = 0x010601dd;
+		/** Shade of the Error system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_800_light = 0x0106018f;
+		public static final int system_error_900 = 0x010600d0;
+		/** Shade of the Error system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_900_dark = 0x010601de;
+		/** Shade of the Error system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_error_900_light = 0x01060190;
+		public static final int system_error_container_dark = 0x010600a5;
+		public static final int system_error_container_light = 0x0106007a;
+		public static final int system_error_dark = 0x010600a3;
+		public static final int system_error_dim_dark = 0x010601ec;
+		public static final int system_error_dim_light = 0x010601e0;
+		public static final int system_error_light = 0x01060078;
+		public static final int system_inverse_on_surface_dark = 0x010601ed;
+		public static final int system_inverse_on_surface_light = 0x010601e1;
+		public static final int system_inverse_primary_dark = 0x010601ee;
+		public static final int system_inverse_primary_light = 0x010601e2;
+		public static final int system_inverse_surface_dark = 0x010601ef;
+		public static final int system_inverse_surface_light = 0x010601e3;
 		public static final int system_neutral1_0 = 0x0106001d;
-		/** Shade of the Neutral system color at 99% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Lightest shade of the Neutral color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_0_dark = 0x010601b9;
+		/** Lightest shade of the Neutral color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_0_light = 0x0106016b;
 		public static final int system_neutral1_10 = 0x0106001e;
-		/** Shade of the Neutral system color at 90% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_neutral1_100 = 0x01060020;
-		/** Darkest shade of the Neutral color used by the system. Black.
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_neutral1_1000 = 0x01060029;
-		/** Shade of the Neutral system color at 80% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Darkest shade of the Neutral color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_1000_dark = 0x010601c5;
+		/** Darkest shade of the Neutral color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_1000_light = 0x01060177;
+		/** Shade of the Neutral system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_100_dark = 0x010601bc;
+		/** Shade of the Neutral system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_100_light = 0x0106016e;
+		/** Shade of the Neutral system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_10_dark = 0x010601ba;
+		/** Shade of the Neutral system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_10_light = 0x0106016c;
 		public static final int system_neutral1_200 = 0x01060021;
-		/** Shade of the Neutral system color at 70% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_200_dark = 0x010601bd;
+		/** Shade of the Neutral system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_200_light = 0x0106016f;
 		public static final int system_neutral1_300 = 0x01060022;
-		/** Shade of the Neutral system color at 60% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_300_dark = 0x010601be;
+		/** Shade of the Neutral system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_300_light = 0x01060170;
 		public static final int system_neutral1_400 = 0x01060023;
-		/** Shade of the Neutral system color at 95% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_400_dark = 0x010601bf;
+		/** Shade of the Neutral system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_400_light = 0x01060171;
 		public static final int system_neutral1_50 = 0x0106001f;
-		/** Shade of the Neutral system color at 50% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_neutral1_500 = 0x01060024;
-		/** Shade of the Neutral system color at 40% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_500_dark = 0x010601c0;
+		/** Shade of the Neutral system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_500_light = 0x01060172;
+		/** Shade of the Neutral system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_50_dark = 0x010601bb;
+		/** Shade of the Neutral system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_50_light = 0x0106016d;
 		public static final int system_neutral1_600 = 0x01060025;
-		/** Shade of the Neutral system color at 30% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_600_dark = 0x010601c1;
+		/** Shade of the Neutral system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_600_light = 0x01060173;
 		public static final int system_neutral1_700 = 0x01060026;
-		/** Shade of the Neutral system color at 20% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_700_dark = 0x010601c2;
+		/** Shade of the Neutral system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_700_light = 0x01060174;
 		public static final int system_neutral1_800 = 0x01060027;
-		/** Shade of the Neutral system color at 10% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_800_dark = 0x010601c3;
+		/** Shade of the Neutral system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_800_light = 0x01060175;
 		public static final int system_neutral1_900 = 0x01060028;
-		/** Lightest shade of the Secondary Neutral color used by the system. White.
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral1_900_dark = 0x010601c4;
+		/** Shade of the Neutral system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral1_900_light = 0x01060176;
 		public static final int system_neutral2_0 = 0x0106002a;
-		/** Shade of the Secondary Neutral system color at 99% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Lightest shade of the Neutral Variant color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_0_dark = 0x010601c6;
+		/** Lightest shade of the Neutral Variant color used by the system. White. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_0_light = 0x01060178;
 		public static final int system_neutral2_10 = 0x0106002b;
-		/** Shade of the Secondary Neutral system color at 90% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_neutral2_100 = 0x0106002d;
-		/** Darkest shade of the Secondary Neutral color used by the system. Black.
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_neutral2_1000 = 0x01060036;
-		/** Shade of the Secondary Neutral system color at 80% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Darkest shade of the Neutral Variant color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_1000_dark = 0x010601d2;
+		/** Darkest shade of the Neutral Variant color used by the system. Black. This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_1000_light = 0x01060184;
+		/** Shade of the Neutral Variant system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_100_dark = 0x010601c9;
+		/** Shade of the Neutral Variant system color at 90% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_100_light = 0x0106017b;
+		/** Shade of the Neutral Variant system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_10_dark = 0x010601c7;
+		/** Shade of the Neutral Variant system color at 99% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_10_light = 0x01060179;
 		public static final int system_neutral2_200 = 0x0106002e;
-		/** Shade of the Secondary Neutral system color at 70% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_200_dark = 0x010601ca;
+		/** Shade of the Neutral Variant system color at 80% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_200_light = 0x0106017c;
 		public static final int system_neutral2_300 = 0x0106002f;
-		/** Shade of the Secondary Neutral system color at 60% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_300_dark = 0x010601cb;
+		/** Shade of the Neutral Variant system color at 70% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_300_light = 0x0106017d;
 		public static final int system_neutral2_400 = 0x01060030;
-		/** Shade of the Secondary Neutral system color at 95% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_400_dark = 0x010601cc;
+		/** Shade of the Neutral Variant system color at 60% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_400_light = 0x0106017e;
 		public static final int system_neutral2_50 = 0x0106002c;
-		/** Shade of the Secondary Neutral system color at 50% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
-         */
 		public static final int system_neutral2_500 = 0x01060031;
-		/** Shade of the Secondary Neutral system color at 40% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_500_dark = 0x010601cd;
+		/** Shade of the Neutral Variant system color at 50% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_500_light = 0x0106017f;
+		/** Shade of the Neutral Variant system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_50_dark = 0x010601c8;
+		/** Shade of the Neutral Variant system color at 95% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_50_light = 0x0106017a;
 		public static final int system_neutral2_600 = 0x01060032;
-		/** Shade of the Secondary Neutral system color at 30% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_600_dark = 0x010601ce;
+		/** Shade of the Neutral Variant system color at 40% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_600_light = 0x01060180;
 		public static final int system_neutral2_700 = 0x01060033;
-		/** Shade of the Secondary Neutral system color at 20% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_700_dark = 0x010601cf;
+		/** Shade of the Neutral Variant system color at 30% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_700_light = 0x01060181;
 		public static final int system_neutral2_800 = 0x01060034;
-		/** Shade of the Secondary Neutral system color at 10% perceptual luminance (L* in L*a*b* color space).
-     This value can be overlaid at runtime by OverlayManager RROs.
+		/** Shade of the Neutral Variant system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
          */
+		public static final int system_neutral2_800_dark = 0x010601d0;
+		/** Shade of the Neutral Variant system color at 20% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_800_light = 0x01060182;
 		public static final int system_neutral2_900 = 0x01060035;
+		/** Shade of the Neutral Variant system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_900_dark = 0x010601d1;
+		/** Shade of the Neutral Variant system color at 10% perceptual luminance (L* in L*a*b* color space). This value can be overlaid at runtime by OverlayManager RROs.
+         */
+		public static final int system_neutral2_900_light = 0x01060183;
 		/**  @hide
          */
 		@android.annotation.SystemApi
 		public static final int system_notification_accent_color = 0x0106001c;
-		public static final int system_on_background_dark = 0x01060116;
-		public static final int system_on_background_light = 0x010600ea;
-		public static final int system_on_error_container_dark = 0x01060127;
-		public static final int system_on_error_container_light = 0x010600fb;
-		public static final int system_on_error_dark = 0x01060125;
-		public static final int system_on_error_light = 0x010600f9;
-		public static final int system_on_primary_container_dark = 0x0106010a;
-		public static final int system_on_primary_container_light = 0x010600de;
-		public static final int system_on_primary_dark = 0x0106010c;
-		public static final int system_on_primary_fixed = 0x01060137;
-		public static final int system_on_primary_fixed_variant = 0x01060138;
-		public static final int system_on_primary_light = 0x010600e0;
-		public static final int system_on_secondary_container_dark = 0x0106010e;
-		public static final int system_on_secondary_container_light = 0x010600e2;
-		public static final int system_on_secondary_dark = 0x01060110;
-		public static final int system_on_secondary_fixed = 0x0106013b;
-		public static final int system_on_secondary_fixed_variant = 0x0106013c;
-		public static final int system_on_secondary_light = 0x010600e4;
-		public static final int system_on_shade_active_dark = 0x01060164;
-		public static final int system_on_shade_active_light = 0x0106014f;
-		public static final int system_on_shade_active_variant_dark = 0x01060165;
-		public static final int system_on_shade_active_variant_light = 0x01060150;
-		public static final int system_on_shade_inactive_dark = 0x01060167;
-		public static final int system_on_shade_inactive_light = 0x01060152;
-		public static final int system_on_shade_inactive_variant_dark = 0x01060168;
-		public static final int system_on_shade_inactive_variant_light = 0x01060153;
-		public static final int system_on_surface_dark = 0x01060118;
-		public static final int system_on_surface_disabled = 0x0106034f;
-		public static final int system_on_surface_light = 0x010600ec;
-		public static final int system_on_surface_variant_dark = 0x01060121;
-		public static final int system_on_surface_variant_light = 0x010600f5;
-		public static final int system_on_tertiary_container_dark = 0x01060112;
-		public static final int system_on_tertiary_container_light = 0x010600e6;
-		public static final int system_on_tertiary_dark = 0x01060114;
-		public static final int system_on_tertiary_fixed = 0x0106013f;
-		public static final int system_on_tertiary_fixed_variant = 0x01060140;
-		public static final int system_on_tertiary_light = 0x010600e8;
-		public static final int system_on_theme_app_dark = 0x0106015b;
-		public static final int system_on_theme_app_light = 0x01060146;
-		public static final int system_on_theme_app_ring_dark = 0x0106015d;
-		public static final int system_on_theme_app_ring_light = 0x01060148;
-		public static final int system_outline_dark = 0x01060122;
-		public static final int system_outline_disabled = 0x01060350;
-		public static final int system_outline_light = 0x010600f6;
-		public static final int system_outline_variant_dark = 0x01060123;
-		public static final int system_outline_variant_light = 0x010600f7;
-		public static final int system_overview_background_dark = 0x0106016a;
-		public static final int system_overview_background_light = 0x01060155;
-		public static final int system_palette_key_color_neutral_dark = 0x01060133;
-		public static final int system_palette_key_color_neutral_light = 0x01060107;
-		public static final int system_palette_key_color_neutral_variant_dark = 0x01060134;
-		public static final int system_palette_key_color_neutral_variant_light = 0x01060108;
-		public static final int system_palette_key_color_primary_dark = 0x01060130;
-		public static final int system_palette_key_color_primary_light = 0x01060104;
-		public static final int system_palette_key_color_secondary_dark = 0x01060131;
-		public static final int system_palette_key_color_secondary_light = 0x01060105;
-		public static final int system_palette_key_color_tertiary_dark = 0x01060132;
-		public static final int system_palette_key_color_tertiary_light = 0x01060106;
-		public static final int system_primary_container_dark = 0x01060109;
-		/**  Colors used in Android system, from design system.
-     These values can be overlaid at runtime by OverlayManager RROs.
+		public static final int system_on_background_dark = 0x01060096;
+		public static final int system_on_background_light = 0x0106006b;
+		public static final int system_on_error_container_dark = 0x010600a6;
+		public static final int system_on_error_container_light = 0x0106007b;
+		public static final int system_on_error_dark = 0x010600a4;
+		public static final int system_on_error_light = 0x01060079;
+		public static final int system_on_primary_container_dark = 0x0106008a;
+		public static final int system_on_primary_container_light = 0x0106005f;
+		public static final int system_on_primary_dark = 0x0106008c;
+		public static final int system_on_primary_fixed = 0x010600b6;
+		public static final int system_on_primary_fixed_variant = 0x010600b7;
+		public static final int system_on_primary_light = 0x01060061;
+		public static final int system_on_secondary_container_dark = 0x0106008e;
+		public static final int system_on_secondary_container_light = 0x01060063;
+		public static final int system_on_secondary_dark = 0x01060090;
+		public static final int system_on_secondary_fixed = 0x010600ba;
+		public static final int system_on_secondary_fixed_variant = 0x010600bb;
+		public static final int system_on_secondary_light = 0x01060065;
+		public static final int system_on_shade_active_dark = 0x01060215;
+		public static final int system_on_shade_active_light = 0x010601ff;
+		public static final int system_on_shade_active_variant_dark = 0x01060216;
+		public static final int system_on_shade_active_variant_light = 0x01060200;
+		public static final int system_on_shade_inactive_dark = 0x01060217;
+		public static final int system_on_shade_inactive_light = 0x01060201;
+		public static final int system_on_shade_inactive_variant_dark = 0x01060218;
+		public static final int system_on_shade_inactive_variant_light = 0x01060202;
+		public static final int system_on_surface_dark = 0x01060098;
+		public static final int system_on_surface_disabled = 0x010600c3;
+		public static final int system_on_surface_light = 0x0106006d;
+		public static final int system_on_surface_variant_dark = 0x010600a1;
+		public static final int system_on_surface_variant_light = 0x01060076;
+		public static final int system_on_tertiary_container_dark = 0x01060092;
+		public static final int system_on_tertiary_container_light = 0x01060067;
+		public static final int system_on_tertiary_dark = 0x01060094;
+		public static final int system_on_tertiary_fixed = 0x010600be;
+		public static final int system_on_tertiary_fixed_variant = 0x010600bf;
+		public static final int system_on_tertiary_light = 0x01060069;
+		public static final int system_on_theme_app_dark = 0x01060219;
+		public static final int system_on_theme_app_light = 0x01060203;
+		public static final int system_on_theme_app_ring_dark = 0x01060225;
+		/**  ATL: removed in android-16.0.0_r4, still used by customColorOnThemeAppRing of ATL's DeviceDefault themes
          */
-		public static final int system_primary_container_light = 0x010600dd;
-		public static final int system_primary_dark = 0x0106010b;
-		public static final int system_primary_fixed = 0x01060135;
-		public static final int system_primary_fixed_dim = 0x01060136;
-		public static final int system_primary_light = 0x010600df;
-		public static final int system_secondary_container_dark = 0x0106010d;
-		public static final int system_secondary_container_light = 0x010600e1;
-		public static final int system_secondary_dark = 0x0106010f;
-		public static final int system_secondary_fixed = 0x01060139;
-		public static final int system_secondary_fixed_dim = 0x0106013a;
-		public static final int system_secondary_light = 0x010600e3;
-		public static final int system_shade_active_dark = 0x01060163;
-		public static final int system_shade_active_light = 0x0106014e;
-		public static final int system_shade_disabled_dark = 0x01060169;
-		public static final int system_shade_disabled_light = 0x01060154;
-		public static final int system_shade_inactive_dark = 0x01060166;
-		public static final int system_shade_inactive_light = 0x01060151;
-		public static final int system_surface_bright_dark = 0x0106011e;
-		public static final int system_surface_bright_light = 0x010600f2;
+		public static final int system_on_theme_app_ring_light = 0x01060224;
+		public static final int system_outline_dark = 0x010600a2;
+		public static final int system_outline_disabled = 0x010600c4;
+		public static final int system_outline_light = 0x01060077;
+		public static final int system_outline_variant_dark = 0x010600c1;
+		public static final int system_outline_variant_light = 0x010600c0;
+		public static final int system_overview_background_dark = 0x0106021a;
+		public static final int system_overview_background_light = 0x01060204;
+		public static final int system_palette_key_color_error_dark = 0x010601f0;
+		public static final int system_palette_key_color_error_light = 0x010601e4;
+		public static final int system_palette_key_color_neutral_dark = 0x010600b2;
+		public static final int system_palette_key_color_neutral_light = 0x01060087;
+		public static final int system_palette_key_color_neutral_variant_dark = 0x010600b3;
+		public static final int system_palette_key_color_neutral_variant_light = 0x01060088;
+		public static final int system_palette_key_color_primary_dark = 0x010600af;
+		public static final int system_palette_key_color_primary_light = 0x01060084;
+		public static final int system_palette_key_color_secondary_dark = 0x010600b0;
+		public static final int system_palette_key_color_secondary_light = 0x01060085;
+		public static final int system_palette_key_color_tertiary_dark = 0x010600b1;
+		public static final int system_palette_key_color_tertiary_light = 0x01060086;
+		public static final int system_primary_container_dark = 0x01060089;
+		/**  ===============================================================
+    Resources added in version U of the platform: only the colors (the dynamic colors of
+    Material You, which framework-res already has), with the ids of android-14
+    ===============================================================
+         */
+		public static final int system_primary_container_light = 0x0106005e;
+		public static final int system_primary_dark = 0x0106008b;
+		public static final int system_primary_dim_dark = 0x010601f1;
+		public static final int system_primary_dim_light = 0x010601e5;
+		public static final int system_primary_fixed = 0x010600b4;
+		public static final int system_primary_fixed_dim = 0x010600b5;
+		public static final int system_primary_light = 0x01060060;
+		public static final int system_scrim_dark = 0x010601f2;
+		public static final int system_scrim_light = 0x010601e6;
+		public static final int system_secondary_container_dark = 0x0106008d;
+		public static final int system_secondary_container_light = 0x01060062;
+		public static final int system_secondary_dark = 0x0106008f;
+		public static final int system_secondary_dim_dark = 0x010601f3;
+		public static final int system_secondary_dim_light = 0x010601e7;
+		public static final int system_secondary_fixed = 0x010600b8;
+		public static final int system_secondary_fixed_dim = 0x010600b9;
+		public static final int system_secondary_light = 0x01060064;
+		public static final int system_semantic_red_container_high_dark = 0x010601f4;
+		public static final int system_semantic_red_container_high_light = 0x010601e8;
+		public static final int system_shade_active_dark = 0x0106021b;
+		public static final int system_shade_active_light = 0x01060205;
+		public static final int system_shade_disabled_dark = 0x0106021c;
+		public static final int system_shade_disabled_light = 0x01060206;
+		public static final int system_shade_inactive_dark = 0x0106021d;
+		public static final int system_shade_inactive_light = 0x01060207;
+		public static final int system_shadow_dark = 0x010601f5;
+		public static final int system_shadow_light = 0x010601e9;
+		public static final int system_surface_bright_dark = 0x0106009e;
+		public static final int system_surface_bright_light = 0x01060073;
 		/**  Wear flattens the typical 5 container layers to 3; container + high & low
          */
-		public static final int system_surface_container_dark = 0x0106011b;
-		public static final int system_surface_container_high_dark = 0x0106011c;
-		public static final int system_surface_container_high_light = 0x010600f0;
-		public static final int system_surface_container_highest_dark = 0x0106011d;
-		public static final int system_surface_container_highest_light = 0x010600f1;
-		public static final int system_surface_container_light = 0x010600ef;
-		public static final int system_surface_container_low_dark = 0x01060119;
-		public static final int system_surface_container_low_light = 0x010600ed;
-		public static final int system_surface_container_lowest_dark = 0x0106011a;
-		public static final int system_surface_container_lowest_light = 0x010600ee;
+		public static final int system_surface_container_dark = 0x0106009b;
+		public static final int system_surface_container_high_dark = 0x0106009c;
+		public static final int system_surface_container_high_light = 0x01060071;
+		public static final int system_surface_container_highest_dark = 0x0106009d;
+		public static final int system_surface_container_highest_light = 0x01060072;
+		public static final int system_surface_container_light = 0x01060070;
+		public static final int system_surface_container_low_dark = 0x01060099;
+		public static final int system_surface_container_low_light = 0x0106006e;
+		public static final int system_surface_container_lowest_dark = 0x0106009a;
+		public static final int system_surface_container_lowest_light = 0x0106006f;
 		/**  With material deprecation of 'background' in favor of 'surface' we flatten these
        on watches to match the black background requirements
          */
-		public static final int system_surface_dark = 0x01060117;
-		public static final int system_surface_dim_dark = 0x0106011f;
-		public static final int system_surface_dim_light = 0x010600f3;
-		public static final int system_surface_disabled = 0x01060351;
-		public static final int system_surface_light = 0x010600eb;
-		public static final int system_surface_variant_dark = 0x01060120;
-		public static final int system_surface_variant_light = 0x010600f4;
-		public static final int system_tertiary_container_dark = 0x01060111;
-		public static final int system_tertiary_container_light = 0x010600e5;
-		public static final int system_tertiary_dark = 0x01060113;
-		public static final int system_tertiary_fixed = 0x0106013d;
-		public static final int system_tertiary_fixed_dim = 0x0106013e;
-		public static final int system_tertiary_light = 0x010600e7;
-		public static final int system_text_hint_inverse_dark = 0x0106012f;
-		public static final int system_text_hint_inverse_light = 0x01060103;
-		public static final int system_text_primary_inverse_dark = 0x0106012b;
-		public static final int system_text_primary_inverse_disable_only_dark = 0x0106012d;
-		public static final int system_text_primary_inverse_disable_only_light = 0x01060101;
-		public static final int system_text_primary_inverse_light = 0x010600ff;
-		public static final int system_text_secondary_and_tertiary_inverse_dark = 0x0106012c;
-		public static final int system_text_secondary_and_tertiary_inverse_disabled_dark = 0x0106012e;
-		public static final int system_text_secondary_and_tertiary_inverse_disabled_light = 0x01060102;
-		public static final int system_text_secondary_and_tertiary_inverse_light = 0x01060100;
-		public static final int system_theme_app_dark = 0x0106015a;
-		public static final int system_theme_app_light = 0x01060145;
-		public static final int system_theme_app_ring_dark = 0x0106015c;
-		public static final int system_theme_app_ring_light = 0x01060147;
-		public static final int system_under_surface_dark = 0x01060162;
-		public static final int system_under_surface_light = 0x0106014d;
-		public static final int system_widget_background_dark = 0x01060156;
-		/** Colors used in Android system, from design system. These values can be overlaid at runtime
-     by OverlayManager RROs.
-         */
-		public static final int system_widget_background_light = 0x01060141;
-		public static final int tab_highlight_material = 0x01060352;
-		public static final int tab_indicator_material = 0x01060353;
+		public static final int system_surface_dark = 0x01060097;
+		public static final int system_surface_dim_dark = 0x0106009f;
+		public static final int system_surface_dim_light = 0x01060074;
+		public static final int system_surface_disabled = 0x010600c2;
+		public static final int system_surface_light = 0x0106006c;
+		public static final int system_surface_tint_dark = 0x010601f6;
+		public static final int system_surface_tint_light = 0x010601ea;
+		public static final int system_surface_variant_dark = 0x010600a0;
+		public static final int system_surface_variant_light = 0x01060075;
+		public static final int system_tertiary_container_dark = 0x01060091;
+		public static final int system_tertiary_container_light = 0x01060066;
+		public static final int system_tertiary_dark = 0x01060093;
+		public static final int system_tertiary_dim_dark = 0x010601f7;
+		public static final int system_tertiary_dim_light = 0x010601eb;
+		public static final int system_tertiary_fixed = 0x010600bc;
+		public static final int system_tertiary_fixed_dim = 0x010600bd;
+		public static final int system_tertiary_light = 0x01060068;
+		public static final int system_text_hint_inverse_dark = 0x010600ae;
+		public static final int system_text_hint_inverse_light = 0x01060083;
+		public static final int system_text_primary_inverse_dark = 0x010600aa;
+		public static final int system_text_primary_inverse_disable_only_dark = 0x010600ac;
+		public static final int system_text_primary_inverse_disable_only_light = 0x01060081;
+		public static final int system_text_primary_inverse_light = 0x0106007f;
+		public static final int system_text_secondary_and_tertiary_inverse_dark = 0x010600ab;
+		public static final int system_text_secondary_and_tertiary_inverse_disabled_dark = 0x010600ad;
+		public static final int system_text_secondary_and_tertiary_inverse_disabled_light = 0x01060082;
+		public static final int system_text_secondary_and_tertiary_inverse_light = 0x01060080;
+		public static final int system_theme_app_dark = 0x0106021e;
+		public static final int system_theme_app_light = 0x01060208;
+		public static final int system_theme_app_ring_dark = 0x0106021f;
+		public static final int system_theme_app_ring_light = 0x01060209;
+		public static final int system_theme_notif_dark = 0x01060220;
+		public static final int system_theme_notif_light = 0x0106020a;
+		public static final int system_under_surface_dark = 0x01060221;
+		public static final int system_under_surface_light = 0x0106020b;
+		public static final int system_weather_temp_dark = 0x01060222;
+		public static final int system_weather_temp_light = 0x0106020c;
+		public static final int system_widget_background_dark = 0x01060223;
+		public static final int system_widget_background_light = 0x0106020d;
+		public static final int tab_highlight_material = 0x01060464;
+		public static final int tab_indicator_material = 0x01060465;
 		/**  Equivalent to 0xff808080
          */
 		public static final int tab_indicator_text = 0x01060009;
-		public static final int tab_indicator_text_material = 0x01060354;
-		public static final int tab_indicator_text_v4 = 0x01060355;
-		public static final int tertiary_device_default_settings = 0x0106024e;
-		public static final int tertiary_material_settings = 0x010602c8;
+		public static final int tab_indicator_text_material = 0x01060466;
+		public static final int tab_indicator_text_v4 = 0x01060467;
+		public static final int tertiary_device_default_settings = 0x01060309;
+		public static final int tertiary_material_settings = 0x010603dd;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
 		public static final int tertiary_text_dark = 0x01060010;
-		public static final int tertiary_text_holo_dark = 0x01060356;
-		public static final int tertiary_text_holo_light = 0x01060357;
+		public static final int tertiary_text_holo_dark = 0x01060468;
+		public static final int tertiary_text_holo_light = 0x01060469;
 		/**  {@deprecated Use a text color from your theme instead.}
          */
 		@Deprecated
 		public static final int tertiary_text_light = 0x01060011;
-		public static final int text_color_on_accent_device_default = 0x01060358;
-		public static final int text_color_primary = 0x01060359;
-		public static final int text_color_primary_device_default_dark = 0x0106035a;
-		public static final int text_color_primary_device_default_light = 0x0106035b;
-		public static final int text_color_secondary = 0x0106035c;
-		public static final int text_color_secondary_device_default_dark = 0x0106035d;
-		public static final int text_color_secondary_device_default_light = 0x0106035e;
-		public static final int text_color_tertiary_device_default_dark = 0x0106035f;
-		public static final int text_color_tertiary_device_default_light = 0x01060360;
-		public static final int timepicker_default_ampm_selected_background_color_material = 0x010602ed;
-		public static final int timepicker_default_ampm_unselected_background_color_material = 0x010602ee;
-		public static final int timepicker_default_background_material = 0x010602eb;
-		public static final int timepicker_default_numbers_background_color_material = 0x010602f0;
-		public static final int timepicker_default_selector_color_material = 0x010602ef;
-		public static final int timepicker_default_text_color_material = 0x010602ec;
+		public static final int text_color_on_accent_device_default = 0x0106046a;
+		public static final int text_color_primary = 0x0106046b;
+		public static final int text_color_primary_device_default_dark = 0x0106046c;
+		public static final int text_color_primary_device_default_light = 0x0106046d;
+		public static final int text_color_secondary = 0x0106046e;
+		public static final int text_color_secondary_device_default_dark = 0x0106046f;
+		public static final int text_color_secondary_device_default_light = 0x01060470;
+		public static final int text_color_tertiary_device_default_dark = 0x01060471;
+		public static final int text_color_tertiary_device_default_light = 0x01060472;
+		public static final int timepicker_default_ampm_selected_background_color_material = 0x01060402;
+		public static final int timepicker_default_ampm_unselected_background_color_material = 0x01060403;
+		public static final int timepicker_default_background_material = 0x01060400;
+		public static final int timepicker_default_numbers_background_color_material = 0x01060405;
+		public static final int timepicker_default_selector_color_material = 0x01060404;
+		public static final int timepicker_default_text_color_material = 0x01060401;
 		/**  Material Orange 300
          */
-		public static final int tooltip_background_dark = 0x010600c4;
-		public static final int tooltip_background_light = 0x010600c5;
+		public static final int tooltip_background_dark = 0x01060138;
+		public static final int tooltip_background_light = 0x01060139;
 		/**  Fully transparent, equivalent to 0x00000000
          */
 		public static final int transparent = 0x0106000d;
 		/**  Default user icon colors
          */
-		public static final int user_icon_1 = 0x010600a7;
+		public static final int user_icon_1 = 0x0106011b;
 		/**  red
          */
-		public static final int user_icon_2 = 0x010600a8;
+		public static final int user_icon_2 = 0x0106011c;
 		/**  purple
          */
-		public static final int user_icon_3 = 0x010600a9;
+		public static final int user_icon_3 = 0x0106011d;
 		/**  blue
          */
-		public static final int user_icon_4 = 0x010600aa;
+		public static final int user_icon_4 = 0x0106011e;
 		/**  pink
          */
-		public static final int user_icon_5 = 0x010600ab;
+		public static final int user_icon_5 = 0x0106011f;
 		/**  green
          */
-		public static final int user_icon_6 = 0x010600ac;
+		public static final int user_icon_6 = 0x01060120;
 		/**  cyan
          */
-		public static final int user_icon_7 = 0x010600ad;
+		public static final int user_icon_7 = 0x01060121;
 		/**  yellow
          */
-		public static final int user_icon_8 = 0x010600ae;
+		public static final int user_icon_8 = 0x01060122;
 		/**  orange
          */
-		public static final int user_icon_default_gray = 0x010600af;
+		public static final int user_icon_default_gray = 0x01060123;
 		/**  gray 500
          */
-		public static final int user_icon_default_white = 0x010600b0;
+		public static final int user_icon_default_white = 0x01060124;
 		/**  The color white, equivalent to 0xffffffff
          */
 		public static final int white = 0x0106000b;
-		public static final int white_disabled_material = 0x01060361;
+		public static final int white_disabled_material = 0x01060473;
 		/**  Equivalent to 0xff000000
          */
 		public static final int widget_edittext_dark = 0x0106000a;
@@ -23366,44 +23719,44 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int accessibility_window_magnifier_min_size = 0x01050125;
 		/**  Space between a button and another button or screen edge
          */
-		public static final int action_bar_button_margin = 0x01050258;
-		public static final int action_bar_button_max_width = 0x01050259;
+		public static final int action_bar_button_margin = 0x01050259;
+		public static final int action_bar_button_max_width = 0x0105025a;
 		/**  Default content inset of an action bar.
          */
-		public static final int action_bar_content_inset_material = 0x01050288;
+		public static final int action_bar_content_inset_material = 0x01050289;
 		/**  Default content inset of an action bar when a navigation button is present.
          */
-		public static final int action_bar_content_inset_with_nav = 0x01050289;
+		public static final int action_bar_content_inset_with_nav = 0x0105028a;
 		/**  Default height of an action bar.
          */
 		public static final int action_bar_default_height = 0x010500e1;
 		/**  Default height of an action bar.
          */
-		public static final int action_bar_default_height_material = 0x01050285;
+		public static final int action_bar_default_height_material = 0x01050286;
 		/**  Default end padding of an action bar.
          */
-		public static final int action_bar_default_padding_end_material = 0x01050287;
+		public static final int action_bar_default_padding_end_material = 0x01050288;
 		/**  Default start padding of an action bar.
          */
-		public static final int action_bar_default_padding_start_material = 0x01050286;
-		public static final int action_bar_elevation_material = 0x01050292;
+		public static final int action_bar_default_padding_start_material = 0x01050287;
+		public static final int action_bar_elevation_material = 0x01050293;
 		/**  Vertical padding around action bar icons.
          */
 		public static final int action_bar_icon_vertical_padding = 0x010500e2;
 		/**  Vertical padding around action bar icons.
          */
-		public static final int action_bar_icon_vertical_padding_material = 0x0105028a;
+		public static final int action_bar_icon_vertical_padding_material = 0x0105028b;
 		/**  Action bar
          */
-		public static final int action_bar_margin = 0x01050255;
-		public static final int action_bar_margin_end = 0x01050257;
-		public static final int action_bar_margin_start = 0x01050256;
+		public static final int action_bar_margin = 0x01050256;
+		public static final int action_bar_margin_end = 0x01050258;
+		public static final int action_bar_margin_start = 0x01050257;
 		/**  Padding to add to the end of the overflow action button.
          */
-		public static final int action_bar_overflow_padding_end_material = 0x01050291;
+		public static final int action_bar_overflow_padding_end_material = 0x01050292;
 		/**  Padding to add to the start of the overflow action button.
          */
-		public static final int action_bar_overflow_padding_start_material = 0x01050290;
+		public static final int action_bar_overflow_padding_start_material = 0x01050291;
 		/**  Maximum height for a stacked tab bar as part of an action bar
          */
 		public static final int action_bar_stacked_max_height = 0x010500f9;
@@ -23417,7 +23770,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int action_bar_subtitle_bottom_margin = 0x010500e6;
 		/**  Bottom margin for action bar subtitles
          */
-		public static final int action_bar_subtitle_bottom_margin_material = 0x0105028c;
+		public static final int action_bar_subtitle_bottom_margin_material = 0x0105028d;
 		/**  Text size for action bar subtitles
          */
 		public static final int action_bar_subtitle_text_size = 0x010500e4;
@@ -23426,17 +23779,17 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int action_bar_subtitle_top_margin = 0x010500e5;
 		/**  Top margin for action bar subtitles
          */
-		public static final int action_bar_subtitle_top_margin_material = 0x0105028b;
+		public static final int action_bar_subtitle_top_margin_material = 0x0105028c;
 		/**  Text size for action bar titles
          */
 		public static final int action_bar_title_text_size = 0x010500e3;
-		public static final int action_bar_toggle_internal_padding = 0x0105025a;
-		public static final int action_button_min_height_material = 0x01050295;
+		public static final int action_bar_toggle_internal_padding = 0x0105025b;
+		public static final int action_button_min_height_material = 0x01050296;
 		/**  Minimum width for an action button in the menu area of an action bar
          */
 		public static final int action_button_min_width = 0x010500f8;
-		public static final int action_button_min_width_material = 0x01050294;
-		public static final int action_button_min_width_overflow_material = 0x01050293;
+		public static final int action_button_min_width_material = 0x01050295;
+		public static final int action_button_min_width_overflow_material = 0x01050294;
 		/**  Minimum popup width for selecting an activity in ActivityChooserDialog/ActivityChooserView.
          */
 		public static final int activity_chooser_popup_min_width = 0x010500ee;
@@ -23452,7 +23805,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int activity_embedding_divider_touch_target_width = 0x010501fb;
 		/**  AppErrorDialog's list item height
          */
-		public static final int aerr_list_item_height = 0x01050203;
+		public static final int aerr_list_item_height = 0x01050204;
 		public static final int aerr_padding_list_bottom = 0x0105015b;
 		public static final int aerr_padding_list_top = 0x0105015a;
 		/**  Dialog button bar height
@@ -23512,49 +23865,49 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
  20.83% of display size
  36.46% of display size
          */
-		public static final int base_error_dialog_bottom_padding = 0x01050209;
+		public static final int base_error_dialog_bottom_padding = 0x0105020a;
 		/**  Padding for contents in a view of BaseErrorDialog such as a title and buttons
          */
-		public static final int base_error_dialog_contents_padding = 0x01050204;
+		public static final int base_error_dialog_contents_padding = 0x01050205;
 		/**  2.8% of display size
  5.2% of display size
  5.2% of display size
          */
-		public static final int base_error_dialog_padding = 0x01050208;
+		public static final int base_error_dialog_padding = 0x01050209;
 		/**  14.4% of display size
  16.7% of display size
  16.7% of display size
          */
-		public static final int base_error_dialog_top_padding = 0x01050207;
+		public static final int base_error_dialog_top_padding = 0x01050208;
 		/**  Dialog end padding for button bar layout
          */
-		public static final int button_bar_layout_end_padding = 0x01050249;
+		public static final int button_bar_layout_end_padding = 0x0105024a;
 		/**  Dialog start padding for button bar layout
          */
-		public static final int button_bar_layout_start_padding = 0x01050248;
+		public static final int button_bar_layout_start_padding = 0x01050249;
 		/**  Dialog top padding for button bar layout
          */
-		public static final int button_bar_layout_top_padding = 0x0105024a;
+		public static final int button_bar_layout_top_padding = 0x0105024b;
 		/**  Elevation when button is pressed
          */
-		public static final int button_elevation_material = 0x010502b0;
+		public static final int button_elevation_material = 0x010502b1;
 		/**  Dialog button end margin
          */
-		public static final int button_end_margin = 0x0105024c;
-		public static final int button_inset_horizontal_material = 0x010502b3;
+		public static final int button_end_margin = 0x0105024d;
+		public static final int button_inset_horizontal_material = 0x010502b4;
 		/**  Default insets (outer padding) around buttons
          */
-		public static final int button_inset_vertical_material = 0x010502b2;
+		public static final int button_inset_vertical_material = 0x010502b3;
 		/**  Dialog button layout height
          */
-		public static final int button_layout_height = 0x0105024b;
-		public static final int button_padding_horizontal_material = 0x010502b5;
+		public static final int button_layout_height = 0x0105024c;
+		public static final int button_padding_horizontal_material = 0x010502b6;
 		/**  Default inner padding within buttons
          */
-		public static final int button_padding_vertical_material = 0x010502b4;
+		public static final int button_padding_vertical_material = 0x010502b5;
 		/**  Z translation to apply when button is pressed
          */
-		public static final int button_pressed_z_material = 0x010502b1;
+		public static final int button_pressed_z_material = 0x010502b2;
 		/**  The start padding to optionally use (e.g. if there's extra space) for CallStyle
          notification actions.
          this = conversation_content_start (80dp) - button inset (4dp) - action padding (12dp)
@@ -23563,112 +23916,112 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  The minimum width of the system actions added to the CallStyle notifications.
          */
 		public static final int call_notification_system_action_min_width = 0x010500ae;
-		public static final int car_action1_size = 0x01050220;
-		public static final int car_action2_size = 0x01050221;
-		public static final int car_activity_resolver_corner_radius = 0x0105025e;
-		public static final int car_activity_resolver_list_item_height = 0x0105025c;
-		public static final int car_activity_resolver_list_max_height = 0x0105025d;
+		public static final int car_action1_size = 0x01050221;
+		public static final int car_action2_size = 0x01050222;
+		public static final int car_activity_resolver_corner_radius = 0x0105025f;
+		public static final int car_activity_resolver_list_item_height = 0x0105025d;
+		public static final int car_activity_resolver_list_max_height = 0x0105025e;
 		/**  Intent Resolver
          */
-		public static final int car_activity_resolver_width = 0x0105025b;
+		public static final int car_activity_resolver_width = 0x0105025c;
 		/**  Application Bar
          */
-		public static final int car_app_bar_height = 0x0105020c;
-		public static final int car_body1_size = 0x01050219;
-		public static final int car_body2_size = 0x0105021a;
-		public static final int car_body3_size = 0x0105021b;
-		public static final int car_body4_size = 0x0105021c;
+		public static final int car_app_bar_height = 0x0105020d;
+		public static final int car_body1_size = 0x0105021a;
+		public static final int car_body2_size = 0x0105021b;
+		public static final int car_body3_size = 0x0105021c;
+		public static final int car_body4_size = 0x0105021d;
 		/**  car_body5_size is deprecated
          */
-		public static final int car_body5_size = 0x0105021d;
-		public static final int car_borderless_button_horizontal_padding = 0x01050239;
+		public static final int car_body5_size = 0x0105021e;
+		public static final int car_borderless_button_horizontal_padding = 0x0105023a;
 		/**  Buttons
          */
-		public static final int car_button_height = 0x01050236;
-		public static final int car_button_horizontal_padding = 0x01050238;
-		public static final int car_button_min_width = 0x01050237;
-		public static final int car_button_radius = 0x0105023a;
-		public static final int car_card_action_bar_height = 0x01050226;
-		public static final int car_card_header_height = 0x01050225;
-		public static final int car_dialog_action_bar_height = 0x01050212;
-		public static final int car_double_line_list_item_height = 0x0105020f;
-		public static final int car_headline1_size = 0x01050215;
-		public static final int car_headline2_size = 0x01050216;
-		public static final int car_headline3_size = 0x01050217;
-		public static final int car_headline4_size = 0x01050218;
+		public static final int car_button_height = 0x01050237;
+		public static final int car_button_horizontal_padding = 0x01050239;
+		public static final int car_button_min_width = 0x01050238;
+		public static final int car_button_radius = 0x0105023b;
+		public static final int car_card_action_bar_height = 0x01050227;
+		public static final int car_card_header_height = 0x01050226;
+		public static final int car_dialog_action_bar_height = 0x01050213;
+		public static final int car_double_line_list_item_height = 0x01050210;
+		public static final int car_headline1_size = 0x01050216;
+		public static final int car_headline2_size = 0x01050217;
+		public static final int car_headline3_size = 0x01050218;
+		public static final int car_headline4_size = 0x01050219;
 		/**  Common icon size for car app
          */
-		public static final int car_icon_size = 0x01050222;
+		public static final int car_icon_size = 0x01050223;
 		/**  Keylines for content.
          */
-		public static final int car_keyline_1 = 0x01050232;
+		public static final int car_keyline_1 = 0x01050233;
 		/**  The diff between keyline 1 and keyline 3.
          */
-		public static final int car_keyline_1_keyline_3_diff = 0x01050211;
-		public static final int car_keyline_2 = 0x01050233;
-		public static final int car_keyline_3 = 0x01050234;
-		public static final int car_keyline_4 = 0x01050235;
-		public static final int car_label1_size = 0x0105021e;
-		public static final int car_label2_size = 0x0105021f;
-		public static final int car_large_avatar_badge_size = 0x0105020b;
-		public static final int car_large_avatar_size = 0x0105020a;
-		public static final int car_list_divider_height = 0x01050210;
+		public static final int car_keyline_1_keyline_3_diff = 0x01050212;
+		public static final int car_keyline_2 = 0x01050234;
+		public static final int car_keyline_3 = 0x01050235;
+		public static final int car_keyline_4 = 0x01050236;
+		public static final int car_label1_size = 0x0105021f;
+		public static final int car_label2_size = 0x01050220;
+		public static final int car_large_avatar_badge_size = 0x0105020c;
+		public static final int car_large_avatar_size = 0x0105020b;
+		public static final int car_list_divider_height = 0x01050211;
 		/**  Margin
          */
-		public static final int car_margin = 0x0105020d;
+		public static final int car_margin = 0x0105020e;
 		/**  Paddings
          */
-		public static final int car_padding_0 = 0x01050227;
-		public static final int car_padding_1 = 0x01050228;
-		public static final int car_padding_2 = 0x01050229;
-		public static final int car_padding_3 = 0x0105022a;
-		public static final int car_padding_4 = 0x0105022b;
-		public static final int car_padding_5 = 0x0105022c;
-		public static final int car_padding_6 = 0x0105022d;
-		public static final int car_pill_button_size = 0x0105023b;
-		public static final int car_preference_category_icon_size = 0x01050253;
-		public static final int car_preference_icon_size = 0x01050252;
-		public static final int car_preference_row_vertical_margin = 0x01050254;
-		public static final int car_primary_icon_size = 0x01050223;
+		public static final int car_padding_0 = 0x01050228;
+		public static final int car_padding_1 = 0x01050229;
+		public static final int car_padding_2 = 0x0105022a;
+		public static final int car_padding_3 = 0x0105022b;
+		public static final int car_padding_4 = 0x0105022c;
+		public static final int car_padding_5 = 0x0105022d;
+		public static final int car_padding_6 = 0x0105022e;
+		public static final int car_pill_button_size = 0x0105023c;
+		public static final int car_preference_category_icon_size = 0x01050254;
+		public static final int car_preference_icon_size = 0x01050253;
+		public static final int car_preference_row_vertical_margin = 0x01050255;
+		public static final int car_primary_icon_size = 0x01050224;
 		/**  Progress Bar
          */
-		public static final int car_progress_bar_height = 0x01050246;
+		public static final int car_progress_bar_height = 0x01050247;
 		/**  Radius
          */
-		public static final int car_radius_1 = 0x0105022e;
-		public static final int car_radius_2 = 0x0105022f;
-		public static final int car_radius_3 = 0x01050230;
-		public static final int car_radius_5 = 0x01050231;
-		public static final int car_secondary_icon_size = 0x01050224;
+		public static final int car_radius_1 = 0x0105022f;
+		public static final int car_radius_2 = 0x01050230;
+		public static final int car_radius_3 = 0x01050231;
+		public static final int car_radius_5 = 0x01050232;
+		public static final int car_secondary_icon_size = 0x01050225;
 		/**  Seekbar
          */
-		public static final int car_seekbar_height = 0x01050241;
-		public static final int car_seekbar_padding = 0x01050242;
+		public static final int car_seekbar_height = 0x01050242;
+		public static final int car_seekbar_padding = 0x01050243;
 		/**  The space between seekbar and text in ListItem. This value is based on car_seekbar_padding.
          It brings seekbar and text closer for visual balance while maintaining touch area.
          */
-		public static final int car_seekbar_text_overlap = 0x01050245;
-		public static final int car_seekbar_thumb_size = 0x01050243;
-		public static final int car_seekbar_thumb_stroke = 0x01050244;
+		public static final int car_seekbar_text_overlap = 0x01050246;
+		public static final int car_seekbar_thumb_size = 0x01050244;
+		public static final int car_seekbar_thumb_stroke = 0x01050245;
 		/**  Lists
          */
-		public static final int car_single_line_list_item_height = 0x0105020e;
-		public static final int car_switch_thumb_margin_size = 0x0105023f;
+		public static final int car_single_line_list_item_height = 0x0105020f;
+		public static final int car_switch_thumb_margin_size = 0x01050240;
 		/**  Switch.
  Thumb size + 2*thumb margin size must equal car_touch_target_size
  2 * Thumb size + 2*track margin size must equal car_touch_target_size
          */
-		public static final int car_switch_thumb_size = 0x0105023e;
-		public static final int car_switch_track_margin_size = 0x01050240;
+		public static final int car_switch_thumb_size = 0x0105023f;
+		public static final int car_switch_track_margin_size = 0x01050241;
 		/**  TextView
          */
-		public static final int car_textview_fading_edge_length = 0x01050247;
-		public static final int car_title2_size = 0x01050214;
+		public static final int car_textview_fading_edge_length = 0x01050248;
+		public static final int car_title2_size = 0x01050215;
 		/**  Text size for car
          */
-		public static final int car_title_size = 0x01050213;
-		public static final int car_touch_target_size = 0x0105023c;
-		public static final int car_touch_target_size_minus_one = 0x0105023d;
+		public static final int car_title_size = 0x01050214;
+		public static final int car_touch_target_size = 0x0105023d;
+		public static final int car_touch_target_size_minus_one = 0x0105023e;
 		/**  Minimum "smallest width" of the display for cascading menus to be enabled.
          */
 		public static final int cascading_menus_min_smallest_width = 0x0105015e;
@@ -24038,13 +24391,13 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int content_rect_bottom_clip_allowance = 0x01050151;
 		/**  Default rounded corner for controls
          */
-		public static final int control_corner_material = 0x010502b8;
+		public static final int control_corner_material = 0x010502b9;
 		/**  Default insets (outer padding) around controls
          */
-		public static final int control_inset_material = 0x010502b6;
+		public static final int control_inset_material = 0x010502b7;
 		/**  Default inner padding within controls
          */
-		public static final int control_padding_material = 0x010502b7;
+		public static final int control_padding_material = 0x010502b8;
 		/**  The maximum height of a thumbnail in a ThumbnailTemplate. The image will be reduced to that height in case they are bigger.
          */
 		public static final int controls_thumbnail_image_max_height = 0x010501e3;
@@ -24112,34 +24465,34 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Size of thumbnail used in the cross profile apps animation
          */
 		public static final int cross_profile_apps_thumbnail_size = 0x010501af;
-		public static final int date_picker_date_label_size = 0x010502e6;
-		public static final int date_picker_day_height = 0x010502ec;
-		public static final int date_picker_day_of_week_height = 0x010502eb;
-		public static final int date_picker_day_of_week_text_size = 0x010502e8;
-		public static final int date_picker_day_selector_radius = 0x010502ee;
-		public static final int date_picker_day_text_size = 0x010502e9;
-		public static final int date_picker_day_width = 0x010502ed;
-		public static final int date_picker_month_height = 0x010502ea;
+		public static final int date_picker_date_label_size = 0x010502e7;
+		public static final int date_picker_day_height = 0x010502ed;
+		public static final int date_picker_day_of_week_height = 0x010502ec;
+		public static final int date_picker_day_of_week_text_size = 0x010502e9;
+		public static final int date_picker_day_selector_radius = 0x010502ef;
+		public static final int date_picker_day_text_size = 0x010502ea;
+		public static final int date_picker_day_width = 0x010502ee;
+		public static final int date_picker_month_height = 0x010502eb;
 		/**  Used by Material-style SimpleMonthView
          */
-		public static final int date_picker_month_text_size = 0x010502e7;
-		public static final int date_picker_year_label_size = 0x010502e5;
-		public static final int datepicker_component_width = 0x010502dc;
-		public static final int datepicker_dialog_width = 0x010502dd;
-		public static final int datepicker_header_height = 0x010502e1;
-		public static final int datepicker_header_text_size = 0x010502e2;
-		public static final int datepicker_list_year_activated_label_size = 0x010502e4;
-		public static final int datepicker_list_year_label_size = 0x010502e3;
-		public static final int datepicker_selected_date_day_size = 0x010502de;
-		public static final int datepicker_selected_date_month_size = 0x010502df;
-		public static final int datepicker_selected_date_year_size = 0x010502e0;
-		public static final int datepicker_view_animator_height = 0x010502f2;
+		public static final int date_picker_month_text_size = 0x010502e8;
+		public static final int date_picker_year_label_size = 0x010502e6;
+		public static final int datepicker_component_width = 0x010502dd;
+		public static final int datepicker_dialog_width = 0x010502de;
+		public static final int datepicker_header_height = 0x010502e2;
+		public static final int datepicker_header_text_size = 0x010502e3;
+		public static final int datepicker_list_year_activated_label_size = 0x010502e5;
+		public static final int datepicker_list_year_label_size = 0x010502e4;
+		public static final int datepicker_selected_date_day_size = 0x010502df;
+		public static final int datepicker_selected_date_month_size = 0x010502e0;
+		public static final int datepicker_selected_date_year_size = 0x010502e1;
+		public static final int datepicker_view_animator_height = 0x010502f3;
 		/**  Material date picker dimensions.
          */
-		public static final int datepicker_year_label_height = 0x010502db;
-		public static final int day_picker_button_margin_top = 0x010502f1;
-		public static final int day_picker_padding_horizontal = 0x010502ef;
-		public static final int day_picker_padding_top = 0x010502f0;
+		public static final int datepicker_year_label_height = 0x010502dc;
+		public static final int day_picker_button_margin_top = 0x010502f2;
+		public static final int day_picker_padding_horizontal = 0x010502f0;
+		public static final int day_picker_padding_top = 0x010502f1;
 		public static final int default_app_widget_padding_bottom = 0x010500f7;
 		/**  Default padding to apply to AppWidgetHostViews containing widgets targeting API level 14 and up.
          */
@@ -24185,8 +24538,8 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          (the screen is in portrait). This may be either a fraction or a dimension.
          */
 		public static final int dialog_fixed_width_minor = 0x0105009c;
-		public static final int dialog_list_padding_bottom_no_buttons = 0x010502c1;
-		public static final int dialog_list_padding_top_no_title = 0x010502c0;
+		public static final int dialog_list_padding_bottom_no_buttons = 0x010502c2;
+		public static final int dialog_list_padding_top_no_title = 0x010502c1;
 		/**  The platform's desired minimum size for a dialog's width when it
          is along the major axis (that is the screen is landscape).  This may
          be either a fraction or a dimension.
@@ -24199,16 +24552,16 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int dialog_min_width_minor = 0x01050004;
 		/**  Dialog top padding when there is no title
          */
-		public static final int dialog_no_title_padding_top = 0x0105024d;
+		public static final int dialog_no_title_padding_top = 0x0105024e;
 		/**  Default padding for dialogs.
          */
 		public static final int dialog_padding = 0x010500a4;
-		public static final int dialog_padding_material = 0x010502bd;
-		public static final int dialog_padding_top_material = 0x010502be;
-		public static final int dialog_title_divider_material = 0x010502bf;
+		public static final int dialog_padding_material = 0x010502be;
+		public static final int dialog_padding_top_material = 0x010502bf;
+		public static final int dialog_title_divider_material = 0x010502c0;
 		/**  Default alpha value for disabled elements.
          */
-		public static final int disabled_alpha_leanback_formwizard = 0x0105025f;
+		public static final int disabled_alpha_leanback_formwizard = 0x01050260;
 		public static final int disabled_alpha_material_dark = 0x0105000f;
 		public static final int disabled_alpha_material_light = 0x0105000e;
 		/**  How much we expand the touchable region of the status bar below the notch to catch touches
@@ -24235,9 +24588,9 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Text padding for dropdown items
          */
 		public static final int dropdownitem_text_padding_right = 0x010500f1;
-		public static final int edit_text_inset_bottom_material = 0x010502bc;
-		public static final int edit_text_inset_horizontal_material = 0x010502ba;
-		public static final int edit_text_inset_top_material = 0x010502bb;
+		public static final int edit_text_inset_bottom_material = 0x010502bd;
+		public static final int edit_text_inset_horizontal_material = 0x010502bb;
+		public static final int edit_text_inset_top_material = 0x010502bc;
 		/**  Size of the stroke with for the emphasized notification button style
          */
 		public static final int emphasized_button_stroke_width = 0x010500b2;
@@ -24267,13 +24620,13 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int floating_toolbar_preferred_width = 0x0105014c;
 		public static final int floating_toolbar_text_size = 0x0105014a;
 		public static final int floating_toolbar_vertical_margin = 0x01050150;
-		public static final int floating_window_margin_bottom = 0x010502af;
-		public static final int floating_window_margin_left = 0x010502ac;
-		public static final int floating_window_margin_right = 0x010502ae;
-		public static final int floating_window_margin_top = 0x010502ad;
+		public static final int floating_window_margin_bottom = 0x010502b0;
+		public static final int floating_window_margin_left = 0x010502ad;
+		public static final int floating_window_margin_right = 0x010502af;
+		public static final int floating_window_margin_top = 0x010502ae;
 		/**  dialog elevation [overrides 18dp]
          */
-		public static final int floating_window_z = 0x010502ab;
+		public static final int floating_window_z = 0x010502ac;
 		public static final int handwriting_bounds_offset_bottom = 0x01050200;
 		/**  Default handwriting bounds offsets for editors.
          */
@@ -24318,10 +24671,10 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int highlight_alpha_material_light = 0x01050014;
 		/**  Dialog image margin start
          */
-		public static final int image_margin_start = 0x01050251;
+		public static final int image_margin_start = 0x01050252;
 		/**  Dialog image size
          */
-		public static final int image_size = 0x01050250;
+		public static final int image_size = 0x01050251;
 		/**  width of ImmersiveModeConfirmation (-1 for match_parent)
          */
 		public static final int immersive_mode_cling_width = 0x01050133;
@@ -24336,7 +24689,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int importance_ring_stroke_width = 0x01050192;
 		/**  Specifies height of the divider in the input method chooser
          */
-		public static final int input_method_divider_height = 0x01050205;
+		public static final int input_method_divider_height = 0x01050206;
 		/**  Copied from SysUI's @dimen/nav_content_padding for the embedded nav bar in the IME.
          */
 		public static final int input_method_nav_content_padding = 0x01050084;
@@ -24466,70 +24819,70 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int kg_widget_view_width = 0x0105010d;
 		/**  Button dimens
          */
-		public static final int leanback_button_height = 0x01050278;
-		public static final int leanback_button_padding_horizontal = 0x0105027a;
-		public static final int leanback_button_padding_vertical = 0x0105027b;
-		public static final int leanback_button_radius = 0x01050279;
-		public static final int leanback_dialog_corner_radius = 0x0105027c;
+		public static final int leanback_button_height = 0x01050279;
+		public static final int leanback_button_padding_horizontal = 0x0105027b;
+		public static final int leanback_button_padding_vertical = 0x0105027c;
+		public static final int leanback_button_radius = 0x0105027a;
+		public static final int leanback_dialog_corner_radius = 0x0105027d;
 		/**  The opacity of the background of the new activity background when the alpha animation ends
          */
-		public static final int leanback_setup_alpha_activity_in_bkg_end = 0x01050265;
+		public static final int leanback_setup_alpha_activity_in_bkg_end = 0x01050266;
 		/**  Opacity animation for activity background
  The opacity of the background of the new activity background when the alpha animation starts
          */
-		public static final int leanback_setup_alpha_activity_in_bkg_start = 0x01050264;
+		public static final int leanback_setup_alpha_activity_in_bkg_start = 0x01050265;
 		/**  The opacity of the background of the new activity background when the alpha animation ends
          */
-		public static final int leanback_setup_alpha_activity_out_bkg_end = 0x01050267;
-		public static final int leanback_setup_alpha_activity_out_bkg_start = 0x01050266;
-		public static final int leanback_setup_alpha_animiation_max_opacity = 0x01050260;
-		public static final int leanback_setup_alpha_animiation_min_opacity = 0x01050261;
-		public static final int leanback_setup_alpha_backward_in_content_end = 0x01050271;
+		public static final int leanback_setup_alpha_activity_out_bkg_end = 0x01050268;
+		public static final int leanback_setup_alpha_activity_out_bkg_start = 0x01050267;
+		public static final int leanback_setup_alpha_animiation_max_opacity = 0x01050261;
+		public static final int leanback_setup_alpha_animiation_min_opacity = 0x01050262;
+		public static final int leanback_setup_alpha_backward_in_content_end = 0x01050272;
 		/**  Content backward animation configuration values
  Alpha animation values for the content that will be displayed after the transition is complete, this is the content coming in.
          */
-		public static final int leanback_setup_alpha_backward_in_content_start = 0x01050270;
-		public static final int leanback_setup_alpha_backward_out_content_end = 0x01050273;
+		public static final int leanback_setup_alpha_backward_in_content_start = 0x01050271;
+		public static final int leanback_setup_alpha_backward_out_content_end = 0x01050274;
 		/**  Alpha animiation values for the content that is displayed when the transition starts, this is the content going away.
          */
-		public static final int leanback_setup_alpha_backward_out_content_start = 0x01050272;
-		public static final int leanback_setup_alpha_forward_in_content_end = 0x01050269;
+		public static final int leanback_setup_alpha_backward_out_content_start = 0x01050273;
+		public static final int leanback_setup_alpha_forward_in_content_end = 0x0105026a;
 		/**  Content forward animation configuration values
  Parameter for alpha animation of new content coming on to the screen when we're moving "forward"
   Initial opacity of the new content that is coming on to the screen
          */
-		public static final int leanback_setup_alpha_forward_in_content_start = 0x01050268;
-		public static final int leanback_setup_alpha_forward_out_content_end = 0x0105026b;
-		public static final int leanback_setup_alpha_forward_out_content_start = 0x0105026a;
-		public static final int leanback_setup_translation_backward_out_content_end = 0x01050276;
-		public static final int leanback_setup_translation_backward_out_content_end_v4 = 0x01050277;
+		public static final int leanback_setup_alpha_forward_in_content_start = 0x01050269;
+		public static final int leanback_setup_alpha_forward_out_content_end = 0x0105026c;
+		public static final int leanback_setup_alpha_forward_out_content_start = 0x0105026b;
+		public static final int leanback_setup_translation_backward_out_content_end = 0x01050277;
+		public static final int leanback_setup_translation_backward_out_content_end_v4 = 0x01050278;
 		/**  Position animation for content that is displayed when the transition starts, this is the content going away.
          */
-		public static final int leanback_setup_translation_backward_out_content_start = 0x01050274;
-		public static final int leanback_setup_translation_backward_out_content_start_v4 = 0x01050275;
+		public static final int leanback_setup_translation_backward_out_content_start = 0x01050275;
+		public static final int leanback_setup_translation_backward_out_content_start_v4 = 0x01050276;
 		/**  The screen position at which content enters/exits. If you're over the edge of the cliff, we can't see you.
          */
-		public static final int leanback_setup_translation_content_cliff = 0x01050263;
+		public static final int leanback_setup_translation_content_cliff = 0x01050264;
 		/**  Where stable, on-screen content rests
          */
-		public static final int leanback_setup_translation_content_resting_point = 0x01050262;
-		public static final int leanback_setup_translation_forward_in_content_end = 0x0105026e;
-		public static final int leanback_setup_translation_forward_in_content_end_v4 = 0x0105026f;
+		public static final int leanback_setup_translation_content_resting_point = 0x01050263;
+		public static final int leanback_setup_translation_forward_in_content_end = 0x0105026f;
+		public static final int leanback_setup_translation_forward_in_content_end_v4 = 0x01050270;
 		/**  Position animation of incoming content during a "forward" transition
          */
-		public static final int leanback_setup_translation_forward_in_content_start = 0x0105026c;
-		public static final int leanback_setup_translation_forward_in_content_start_v4 = 0x0105026d;
+		public static final int leanback_setup_translation_forward_in_content_start = 0x0105026d;
+		public static final int leanback_setup_translation_forward_in_content_start_v4 = 0x0105026e;
 		public static final int light_radius = 0x01050140;
 		/**  Lighting and shadow properties
          */
 		public static final int light_y = 0x0105013e;
 		public static final int light_z = 0x0105013f;
-		public static final int list_item_padding_end_material = 0x0105028f;
+		public static final int list_item_padding_end_material = 0x01050290;
 		/**  Default padding for list items. This should match the action bar
          content inset so that ListActivity items line up correctly.
          */
-		public static final int list_item_padding_horizontal_material = 0x0105028d;
-		public static final int list_item_padding_start_material = 0x0105028e;
+		public static final int list_item_padding_horizontal_material = 0x0105028e;
+		public static final int list_item_padding_start_material = 0x0105028f;
 		/**  How much of the cell space is classified as hit areas [0..1] where 1 means that hit area is
          a circle with diameter equals to cell minimum side min(width, height).
          */
@@ -24555,14 +24908,14 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  The absolute height for the header in a media notification.
          */
 		public static final int media_notification_header_height = 0x010500d3;
-		public static final int message_progress_dialog_bottom_padding = 0x010502fa;
-		public static final int message_progress_dialog_end_padding = 0x010502fd;
-		public static final int message_progress_dialog_letter_spacing = 0x010502fe;
-		public static final int message_progress_dialog_start_padding = 0x010502fc;
+		public static final int message_progress_dialog_bottom_padding = 0x010502fb;
+		public static final int message_progress_dialog_end_padding = 0x010502fe;
+		public static final int message_progress_dialog_letter_spacing = 0x010502ff;
+		public static final int message_progress_dialog_start_padding = 0x010502fd;
 		/**  Progress bar message dimens
          */
-		public static final int message_progress_dialog_text_size = 0x010502f9;
-		public static final int message_progress_dialog_top_padding = 0x010502fb;
+		public static final int message_progress_dialog_text_size = 0x010502fa;
+		public static final int message_progress_dialog_top_padding = 0x010502fc;
 		public static final int messaging_avatar_size = 0x0105017f;
 		public static final int messaging_group_sending_progress_size = 0x0105019a;
 		/**  Padding between text and sender when singleline
@@ -24877,7 +25230,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int notification_verification_icon_size = 0x01050106;
 		/**  keyboardHeight = key_height*4 + key_bottom_gap*3
          */
-		public static final int password_keyboard_height = 0x01050206;
+		public static final int password_keyboard_height = 0x01050207;
 		/**  Default horizontal gap between keys in the password keyboard (used by keyguard)
          */
 		public static final int password_keyboard_horizontalGap = 0x0105008e;
@@ -24896,11 +25249,11 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Default vertical gap between keys in the password keyboard (used by keyguard)
          */
 		public static final int password_keyboard_verticalGap = 0x0105008f;
-		public static final int picker_bottom_margin = 0x010502f4;
+		public static final int picker_bottom_margin = 0x010502f5;
 		/**  Date and time picker legacy dimens
  Date and time picker legacy dimens
          */
-		public static final int picker_top_margin = 0x010502f3;
+		public static final int picker_top_margin = 0x010502f4;
 		/**  The amount to leave on-screen when the PIP is minimized.
          */
 		public static final int pip_minimized_visible_size = 0x01050089;
@@ -24916,10 +25269,10 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int preference_breadcrumb_paddingRight = 0x01050099;
 		/**  Preference breadcrumbs padding, end padding
          */
-		public static final int preference_breadcrumbs_padding_end_material = 0x01050283;
+		public static final int preference_breadcrumbs_padding_end_material = 0x01050284;
 		/**  Preference breadcrumbs padding, start padding
          */
-		public static final int preference_breadcrumbs_padding_start_material = 0x01050282;
+		public static final int preference_breadcrumbs_padding_start_material = 0x01050283;
 		public static final int preference_child_padding_side = 0x010500a3;
 		/**  Preference fragment padding, bottom
          */
@@ -24929,10 +25282,10 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int preference_fragment_padding_side = 0x01050097;
 		/**  Preference fragment padding, sides
          */
-		public static final int preference_fragment_padding_side_material = 0x01050280;
+		public static final int preference_fragment_padding_side_material = 0x01050281;
 		/**  Preference fragment padding, vertical
          */
-		public static final int preference_fragment_padding_vertical_material = 0x01050281;
+		public static final int preference_fragment_padding_vertical_material = 0x01050282;
 		/**  Minimum space to allocate to the left of a preference item for an icon.
         This helps in aligning titles when some items have icons and some don't. When space is
         at a premium, we don't pre-allocate any space.
@@ -24946,25 +25299,25 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          */
 		public static final int preference_screen_bottom_margin = 0x01050094;
 		public static final int preference_screen_header_padding_side = 0x010500a0;
-		public static final int preference_screen_header_padding_side_material = 0x01050284;
+		public static final int preference_screen_header_padding_side_material = 0x01050285;
 		/**  Preference activity, vertical padding for the header list
          */
 		public static final int preference_screen_header_vertical_padding = 0x0105009f;
 		/**  Preference activity, vertical padding for the header list
          */
-		public static final int preference_screen_header_vertical_padding_material = 0x0105027d;
+		public static final int preference_screen_header_vertical_padding_material = 0x0105027e;
 		/**  Preference activity side margins
          */
 		public static final int preference_screen_side_margin = 0x01050091;
 		/**  Preference activity side margins
          */
-		public static final int preference_screen_side_margin_material = 0x0105027e;
+		public static final int preference_screen_side_margin_material = 0x0105027f;
 		/**  Preference activity side margins negative
          */
 		public static final int preference_screen_side_margin_negative = 0x01050092;
 		/**  Preference activity side margins negative
          */
-		public static final int preference_screen_side_margin_negative_material = 0x0105027f;
+		public static final int preference_screen_side_margin_negative_material = 0x01050280;
 		/**  Preference activity top margin
          */
 		public static final int preference_screen_top_margin = 0x01050093;
@@ -24973,15 +25326,15 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int preference_widget_width = 0x01050095;
 		public static final int primary_content_alpha_material_dark = 0x01050010;
 		public static final int primary_content_alpha_material_light = 0x01050011;
-		public static final int progress_bar_corner_material = 0x010502c7;
-		public static final int progress_bar_height = 0x010502f8;
-		public static final int progress_bar_height_material = 0x010502c6;
-		public static final int progress_bar_size_large = 0x010502f7;
-		public static final int progress_bar_size_medium = 0x010502f6;
+		public static final int progress_bar_corner_material = 0x010502c8;
+		public static final int progress_bar_height = 0x010502f9;
+		public static final int progress_bar_height_material = 0x010502c7;
+		public static final int progress_bar_size_large = 0x010502f8;
+		public static final int progress_bar_size_medium = 0x010502f7;
 		/**  Progress bar dimens
  Progress bar dimens
          */
-		public static final int progress_bar_size_small = 0x010502f5;
+		public static final int progress_bar_size_small = 0x010502f6;
 		/**  Height of area above QQS where battery/time go.
          Do not read this dimen directly. Use {@link SystemBarUtils#getQuickQsOffsetHeight} instead.
 
@@ -25008,7 +25361,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int resolver_title_padding_bottom = 0x010501d9;
 		/**  Size of icon shown beside a preference locked by admin
          */
-		public static final int restricted_icon_size_material = 0x010502b9;
+		public static final int restricted_icon_size_material = 0x010502ba;
 		/**  Default paddings for content around the corners.
          */
 		public static final int rounded_corner_content_padding = 0x01050081;
@@ -25045,10 +25398,10 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int rounded_corner_radius_top_adjustment = 0x0105007f;
 		/**  fallback for screen percentage widths
          */
-		public static final int screen_percentage_05 = 0x010502ff;
-		public static final int screen_percentage_10 = 0x01050300;
-		public static final int screen_percentage_12 = 0x01050301;
-		public static final int screen_percentage_15 = 0x01050302;
+		public static final int screen_percentage_05 = 0x01050300;
+		public static final int screen_percentage_10 = 0x01050301;
+		public static final int screen_percentage_12 = 0x01050302;
+		public static final int screen_percentage_15 = 0x01050303;
 		public static final int search_view_preferred_height = 0x010500dc;
 		/**  Preferred width and height of the search view.
          */
@@ -25070,12 +25423,12 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int secondary_waterfall_display_right_edge_size = 0x010501ea;
 		public static final int secondary_waterfall_display_top_edge_size = 0x010501e9;
 		public static final int seekbar_thumb_exclusion_max_size = 0x010501bb;
-		public static final int seekbar_track_background_height_material = 0x010502c4;
-		public static final int seekbar_track_progress_height_material = 0x010502c5;
-		public static final int select_dialog_drawable_padding_start_material = 0x010502c3;
+		public static final int seekbar_track_background_height_material = 0x010502c5;
+		public static final int seekbar_track_progress_height_material = 0x010502c6;
+		public static final int select_dialog_drawable_padding_start_material = 0x010502c4;
 		/**  Dialog padding minus control padding, used to fix alignment.
          */
-		public static final int select_dialog_padding_start_material = 0x010502c2;
+		public static final int select_dialog_padding_start_material = 0x010502c3;
 		/**  Size of action icons in a slice
          */
 		public static final int slice_icon_size = 0x010501ac;
@@ -25167,34 +25520,34 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Height of the bottom taskbar not including decorations like rounded corners.
          */
 		public static final int taskbar_frame_height = 0x0105006a;
-		public static final int text_edit_floating_toolbar_elevation = 0x010502a9;
-		public static final int text_edit_floating_toolbar_margin = 0x010502aa;
+		public static final int text_edit_floating_toolbar_elevation = 0x010502aa;
+		public static final int text_edit_floating_toolbar_margin = 0x010502ab;
 		public static final int text_handle_min_size = 0x0105013d;
-		public static final int text_line_spacing_multiplier_material = 0x010502a8;
-		public static final int text_size_body_1_material = 0x010502a2;
-		public static final int text_size_body_2_material = 0x010502a1;
-		public static final int text_size_button_material = 0x010502a4;
-		public static final int text_size_caption_material = 0x010502a3;
-		public static final int text_size_display_1_material = 0x01050299;
-		public static final int text_size_display_2_material = 0x01050298;
-		public static final int text_size_display_3_material = 0x01050297;
-		public static final int text_size_display_4_material = 0x01050296;
-		public static final int text_size_headline_material = 0x0105029a;
-		public static final int text_size_large_material = 0x010502a5;
-		public static final int text_size_medium_material = 0x010502a6;
-		public static final int text_size_menu_header_material = 0x010502a0;
-		public static final int text_size_menu_material = 0x0105029f;
-		public static final int text_size_small_material = 0x010502a7;
-		public static final int text_size_subhead_material = 0x0105029c;
-		public static final int text_size_subtitle_material_toolbar = 0x0105029e;
-		public static final int text_size_title_material = 0x0105029b;
-		public static final int text_size_title_material_toolbar = 0x0105029d;
+		public static final int text_line_spacing_multiplier_material = 0x010502a9;
+		public static final int text_size_body_1_material = 0x010502a3;
+		public static final int text_size_body_2_material = 0x010502a2;
+		public static final int text_size_button_material = 0x010502a5;
+		public static final int text_size_caption_material = 0x010502a4;
+		public static final int text_size_display_1_material = 0x0105029a;
+		public static final int text_size_display_2_material = 0x01050299;
+		public static final int text_size_display_3_material = 0x01050298;
+		public static final int text_size_display_4_material = 0x01050297;
+		public static final int text_size_headline_material = 0x0105029b;
+		public static final int text_size_large_material = 0x010502a6;
+		public static final int text_size_medium_material = 0x010502a7;
+		public static final int text_size_menu_header_material = 0x010502a1;
+		public static final int text_size_menu_material = 0x010502a0;
+		public static final int text_size_small_material = 0x010502a8;
+		public static final int text_size_subhead_material = 0x0105029d;
+		public static final int text_size_subtitle_material_toolbar = 0x0105029f;
+		public static final int text_size_title_material = 0x0105029c;
+		public static final int text_size_title_material_toolbar = 0x0105029e;
 		/**  Dialog end margin for text view
          */
-		public static final int text_view_end_margin = 0x0105024f;
+		public static final int text_view_end_margin = 0x01050250;
 		/**  Dialog start margin for text view
          */
-		public static final int text_view_start_margin = 0x0105024e;
+		public static final int text_view_start_margin = 0x0105024f;
 		/**  Default width for a textview error popup
          */
 		public static final int textview_error_popup_default_width = 0x010500f3;
@@ -25204,31 +25557,31 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  The width that is used when creating thumbnails of applications.
          */
 		public static final int thumbnail_width = 0x01050002;
-		public static final int timepicker_am_top_padding = 0x010502cb;
-		public static final int timepicker_ampm_horizontal_padding = 0x010502ca;
-		public static final int timepicker_ampm_label_size = 0x010502c9;
-		public static final int timepicker_center_dot_radius = 0x010502d5;
-		public static final int timepicker_edit_text_size = 0x010502d2;
-		public static final int timepicker_header_height = 0x010502ce;
-		public static final int timepicker_pm_top_padding = 0x010502cc;
-		public static final int timepicker_radial_picker_dimen = 0x010502cf;
-		public static final int timepicker_radial_picker_horizontal_margin = 0x010502d1;
-		public static final int timepicker_radial_picker_top_margin = 0x010502d0;
-		public static final int timepicker_selector_dot_radius = 0x010502d6;
+		public static final int timepicker_am_top_padding = 0x010502cc;
+		public static final int timepicker_ampm_horizontal_padding = 0x010502cb;
+		public static final int timepicker_ampm_label_size = 0x010502ca;
+		public static final int timepicker_center_dot_radius = 0x010502d6;
+		public static final int timepicker_edit_text_size = 0x010502d3;
+		public static final int timepicker_header_height = 0x010502cf;
+		public static final int timepicker_pm_top_padding = 0x010502cd;
+		public static final int timepicker_radial_picker_dimen = 0x010502d0;
+		public static final int timepicker_radial_picker_horizontal_margin = 0x010502d2;
+		public static final int timepicker_radial_picker_top_margin = 0x010502d1;
+		public static final int timepicker_selector_dot_radius = 0x010502d7;
 		/**  Used by RadialTimePicker in clock-style TimePicker.
          */
-		public static final int timepicker_selector_radius = 0x010502d3;
-		public static final int timepicker_selector_stroke = 0x010502d4;
-		public static final int timepicker_separator_padding = 0x010502cd;
-		public static final int timepicker_text_inset_inner = 0x010502d8;
-		public static final int timepicker_text_inset_normal = 0x010502d7;
-		public static final int timepicker_text_size_inner = 0x010502da;
-		public static final int timepicker_text_size_normal = 0x010502d9;
+		public static final int timepicker_selector_radius = 0x010502d4;
+		public static final int timepicker_selector_stroke = 0x010502d5;
+		public static final int timepicker_separator_padding = 0x010502ce;
+		public static final int timepicker_text_inset_inner = 0x010502d9;
+		public static final int timepicker_text_inset_normal = 0x010502d8;
+		public static final int timepicker_text_size_inner = 0x010502db;
+		public static final int timepicker_text_size_normal = 0x010502da;
 		/**  Material time picker dimensions.
  Text size for the time picker header HH:MM label. This value is large
          enough that we don't need to use scaled pixels, dp is fine.
          */
-		public static final int timepicker_time_label_size = 0x010502c8;
+		public static final int timepicker_time_label_size = 0x010502c9;
 		/**  Elevation of toast view
          */
 		public static final int toast_elevation = 0x01050061;
@@ -25276,6 +25629,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int waterfall_display_left_edge_size = 0x010501de;
 		public static final int waterfall_display_right_edge_size = 0x010501e0;
 		public static final int waterfall_display_top_edge_size = 0x010501df;
+		public static final int list_menu_item_icon_max_width = 0x01050203;
 	}
 	public static final class drawable {
 		public static final int ab_bottom_solid_dark_holo = 0x0108009e;
@@ -25593,8 +25947,8 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int checkbox_on_background = 0x01080010;
 		/**  Style the scrollbars accoridngly.
          */
-		public static final int config_scrollbarThumbVertical = 0x01080600;
-		public static final int config_scrollbarTrackVertical = 0x01080601;
+		public static final int config_scrollbarThumbVertical = 0x01080605;
+		public static final int config_scrollbarTrackVertical = 0x01080606;
 		public static final int control_background_32dp_material = 0x010801d5;
 		public static final int control_background_40dp_material = 0x010801d6;
 		/**   Drawable to use as a background for separators on a list with a dark background
@@ -25604,7 +25958,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int day_picker_week_view_dayline_holo = 0x010801d8;
 		/**  By default a product has no distinct default lock wallpaper
          */
-		public static final int default_lock_wallpaper = 0x010805fe;
+		public static final int default_lock_wallpaper = 0x01080603;
 		public static final int dialog_background_material = 0x010801d9;
 		public static final int dialog_bottom_holo_dark = 0x010801da;
 		public static final int dialog_bottom_holo_light = 0x010801db;
@@ -25664,67 +26018,67 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int fastscroll_track_material = 0x01080205;
 		public static final int fastscroll_track_pressed_holo_dark = 0x01080206;
 		public static final int fastscroll_track_pressed_holo_light = 0x01080207;
-		public static final int frame_gallery_thumb = 0x01080208;
-		public static final int frame_gallery_thumb_pressed = 0x01080209;
-		public static final int frame_gallery_thumb_selected = 0x0108020a;
-		public static final int gallery_item_background = 0x0108020b;
-		public static final int gallery_selected_default = 0x0108020c;
-		public static final int gallery_selected_focused = 0x0108020d;
-		public static final int gallery_selected_pressed = 0x0108020e;
+		public static final int frame_gallery_thumb = 0x01080209;
+		public static final int frame_gallery_thumb_pressed = 0x0108020a;
+		public static final int frame_gallery_thumb_selected = 0x0108020b;
+		public static final int gallery_item_background = 0x01080210;
+		public static final int gallery_selected_default = 0x01080211;
+		public static final int gallery_selected_focused = 0x01080212;
+		public static final int gallery_selected_pressed = 0x01080213;
 		public static final int gallery_thumb = 0x0108001c;
-		public static final int gallery_unselected_default = 0x0108020f;
-		public static final int gallery_unselected_pressed = 0x01080210;
-		public static final int global_actions_item_grey_background = 0x01080211;
-		public static final int global_actions_item_grey_background_shape = 0x01080212;
-		public static final int grid_selector_background = 0x01080213;
-		public static final int grid_selector_background_focus = 0x01080214;
-		public static final int grid_selector_background_pressed = 0x01080215;
-		public static final int ic_ab_back_holo_dark = 0x01080216;
-		public static final int ic_ab_back_holo_dark_am = 0x01080217;
-		public static final int ic_ab_back_holo_light = 0x01080218;
-		public static final int ic_ab_back_holo_light_am = 0x01080219;
-		public static final int ic_ab_back_material = 0x0108021a;
-		public static final int ic_ab_back_material_dark = 0x0108021b;
-		public static final int ic_ab_back_material_light = 0x0108021c;
-		public static final int ic_ab_back_material_settings = 0x0108021d;
-		public static final int ic_arrow_drop_right_black_24dp = 0x0108021e;
+		public static final int gallery_unselected_default = 0x01080214;
+		public static final int gallery_unselected_pressed = 0x01080215;
+		public static final int global_actions_item_grey_background = 0x01080216;
+		public static final int global_actions_item_grey_background_shape = 0x01080217;
+		public static final int grid_selector_background = 0x01080218;
+		public static final int grid_selector_background_focus = 0x01080219;
+		public static final int grid_selector_background_pressed = 0x0108021a;
+		public static final int ic_ab_back_holo_dark = 0x0108021b;
+		public static final int ic_ab_back_holo_dark_am = 0x0108021c;
+		public static final int ic_ab_back_holo_light = 0x0108021d;
+		public static final int ic_ab_back_holo_light_am = 0x0108021e;
+		public static final int ic_ab_back_material = 0x0108021f;
+		public static final int ic_ab_back_material_dark = 0x01080220;
+		public static final int ic_ab_back_material_light = 0x01080221;
+		public static final int ic_ab_back_material_settings = 0x01080222;
+		public static final int ic_arrow_drop_right_black_24dp = 0x01080223;
 		public static final int ic_btn_speak_now = 0x010800a4;
-		public static final int ic_cab_done_holo_dark = 0x0108021f;
-		public static final int ic_cab_done_holo_light = 0x01080220;
-		public static final int ic_clear_holo_dark = 0x01080221;
-		public static final int ic_clear_holo_light = 0x01080222;
-		public static final int ic_clear_material = 0x01080223;
-		public static final int ic_clear_search_api_disabled_holo_dark = 0x01080224;
-		public static final int ic_clear_search_api_disabled_holo_light = 0x01080225;
-		public static final int ic_clear_search_api_holo_dark = 0x01080226;
-		public static final int ic_clear_search_api_holo_light = 0x01080227;
-		public static final int ic_commit_search_api_holo_dark = 0x01080228;
-		public static final int ic_commit_search_api_holo_light = 0x01080229;
-		public static final int ic_commit_search_api_material = 0x0108022a;
-		public static final int ic_commit_search_api_mtrl_alpha = 0x0108022b;
-		public static final int ic_contact_picture = 0x0108022c;
-		public static final int ic_corp_icon = 0x0108022d;
+		public static final int ic_cab_done_holo_dark = 0x01080224;
+		public static final int ic_cab_done_holo_light = 0x01080225;
+		public static final int ic_clear_holo_dark = 0x01080226;
+		public static final int ic_clear_holo_light = 0x01080227;
+		public static final int ic_clear_material = 0x01080228;
+		public static final int ic_clear_search_api_disabled_holo_dark = 0x01080229;
+		public static final int ic_clear_search_api_disabled_holo_light = 0x0108022a;
+		public static final int ic_clear_search_api_holo_dark = 0x0108022b;
+		public static final int ic_clear_search_api_holo_light = 0x0108022c;
+		public static final int ic_commit_search_api_holo_dark = 0x0108022d;
+		public static final int ic_commit_search_api_holo_light = 0x0108022e;
+		public static final int ic_commit_search_api_material = 0x0108022f;
+		public static final int ic_commit_search_api_mtrl_alpha = 0x01080230;
+		public static final int ic_contact_picture = 0x01080231;
+		public static final int ic_corp_icon = 0x01080232;
 		public static final int ic_delete = 0x0108001d;
 		public static final int ic_dialog_alert = 0x01080027;
-		public static final int ic_dialog_alert_holo_dark = 0x0108022e;
-		public static final int ic_dialog_alert_holo_light = 0x0108022f;
-		public static final int ic_dialog_alert_material = 0x01080230;
+		public static final int ic_dialog_alert_holo_dark = 0x01080233;
+		public static final int ic_dialog_alert_holo_light = 0x01080234;
+		public static final int ic_dialog_alert_material = 0x01080235;
 		public static final int ic_dialog_dialer = 0x01080028;
 		public static final int ic_dialog_email = 0x01080029;
 		public static final int ic_dialog_info = 0x0108009b;
 		public static final int ic_dialog_map = 0x0108002a;
-		public static final int ic_find_next_holo_dark = 0x01080231;
-		public static final int ic_find_next_holo_light = 0x01080232;
-		public static final int ic_find_next_material = 0x01080233;
-		public static final int ic_find_next_mtrl_alpha = 0x01080234;
-		public static final int ic_find_previous_holo_dark = 0x01080235;
-		public static final int ic_find_previous_holo_light = 0x01080236;
-		public static final int ic_find_previous_material = 0x01080237;
-		public static final int ic_find_previous_mtrl_alpha = 0x01080238;
-		public static final int ic_fingerprint = 0x01080239;
-		public static final int ic_go_search_api_holo_dark = 0x0108023a;
-		public static final int ic_go_search_api_holo_light = 0x0108023b;
-		public static final int ic_go_search_api_material = 0x0108023c;
+		public static final int ic_find_next_holo_dark = 0x01080236;
+		public static final int ic_find_next_holo_light = 0x01080237;
+		public static final int ic_find_next_material = 0x01080238;
+		public static final int ic_find_next_mtrl_alpha = 0x01080239;
+		public static final int ic_find_previous_holo_dark = 0x0108023a;
+		public static final int ic_find_previous_holo_light = 0x0108023b;
+		public static final int ic_find_previous_material = 0x0108023c;
+		public static final int ic_find_previous_mtrl_alpha = 0x0108023d;
+		public static final int ic_fingerprint = 0x0108023e;
+		public static final int ic_go_search_api_holo_dark = 0x0108023f;
+		public static final int ic_go_search_api_holo_light = 0x01080240;
+		public static final int ic_go_search_api_material = 0x01080241;
 		/**  @hide
          */
 		@android.annotation.SystemApi
@@ -25732,14 +26086,14 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int ic_input_add = 0x0108002b;
 		public static final int ic_input_delete = 0x0108002c;
 		public static final int ic_input_get = 0x0108002d;
-		public static final int ic_launcher_android = 0x0108023d;
+		public static final int ic_launcher_android = 0x01080242;
 		public static final int ic_lock_idle_alarm = 0x0108002e;
-		public static final int ic_lock_idle_alarm_alpha = 0x0108023e;
+		public static final int ic_lock_idle_alarm_alpha = 0x01080243;
 		public static final int ic_lock_idle_charging = 0x0108001e;
 		public static final int ic_lock_idle_lock = 0x0108001f;
 		public static final int ic_lock_idle_low_battery = 0x01080020;
 		public static final int ic_lock_lock = 0x0108002f;
-		public static final int ic_lock_lock_alpha = 0x0108023f;
+		public static final int ic_lock_lock_alpha = 0x01080244;
 		public static final int ic_lock_power_off = 0x01080030;
 		public static final int ic_lock_silent_mode = 0x01080031;
 		public static final int ic_lock_silent_mode_off = 0x01080032;
@@ -25749,154 +26103,154 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int ic_media_play = 0x01080024;
 		public static final int ic_media_previous = 0x01080025;
 		public static final int ic_media_rew = 0x01080026;
-		public static final int ic_media_route_connected_dark_00_mtrl = 0x01080240;
-		public static final int ic_media_route_connected_dark_01_mtrl = 0x01080241;
-		public static final int ic_media_route_connected_dark_02_mtrl = 0x01080242;
-		public static final int ic_media_route_connected_dark_03_mtrl = 0x01080243;
-		public static final int ic_media_route_connected_dark_04_mtrl = 0x01080244;
-		public static final int ic_media_route_connected_dark_05_mtrl = 0x01080245;
-		public static final int ic_media_route_connected_dark_06_mtrl = 0x01080246;
-		public static final int ic_media_route_connected_dark_07_mtrl = 0x01080247;
-		public static final int ic_media_route_connected_dark_08_mtrl = 0x01080248;
-		public static final int ic_media_route_connected_dark_09_mtrl = 0x01080249;
-		public static final int ic_media_route_connected_dark_10_mtrl = 0x0108024a;
-		public static final int ic_media_route_connected_dark_11_mtrl = 0x0108024b;
-		public static final int ic_media_route_connected_dark_12_mtrl = 0x0108024c;
-		public static final int ic_media_route_connected_dark_13_mtrl = 0x0108024d;
-		public static final int ic_media_route_connected_dark_14_mtrl = 0x0108024e;
-		public static final int ic_media_route_connected_dark_15_mtrl = 0x0108024f;
-		public static final int ic_media_route_connected_dark_16_mtrl = 0x01080250;
-		public static final int ic_media_route_connected_dark_17_mtrl = 0x01080251;
-		public static final int ic_media_route_connected_dark_18_mtrl = 0x01080252;
-		public static final int ic_media_route_connected_dark_19_mtrl = 0x01080253;
-		public static final int ic_media_route_connected_dark_20_mtrl = 0x01080254;
-		public static final int ic_media_route_connected_dark_21_mtrl = 0x01080255;
-		public static final int ic_media_route_connected_dark_22_mtrl = 0x01080256;
-		public static final int ic_media_route_connected_dark_23_mtrl = 0x01080257;
-		public static final int ic_media_route_connected_dark_24_mtrl = 0x01080258;
-		public static final int ic_media_route_connected_dark_25_mtrl = 0x01080259;
-		public static final int ic_media_route_connected_dark_26_mtrl = 0x0108025a;
-		public static final int ic_media_route_connected_dark_27_mtrl = 0x0108025b;
-		public static final int ic_media_route_connected_dark_28_mtrl = 0x0108025c;
-		public static final int ic_media_route_connected_dark_29_mtrl = 0x0108025d;
-		public static final int ic_media_route_connected_dark_30_mtrl = 0x0108025e;
-		public static final int ic_media_route_connected_dark_material = 0x0108025f;
-		public static final int ic_media_route_connected_light_00_mtrl = 0x01080260;
-		public static final int ic_media_route_connected_light_01_mtrl = 0x01080261;
-		public static final int ic_media_route_connected_light_02_mtrl = 0x01080262;
-		public static final int ic_media_route_connected_light_03_mtrl = 0x01080263;
-		public static final int ic_media_route_connected_light_04_mtrl = 0x01080264;
-		public static final int ic_media_route_connected_light_05_mtrl = 0x01080265;
-		public static final int ic_media_route_connected_light_06_mtrl = 0x01080266;
-		public static final int ic_media_route_connected_light_07_mtrl = 0x01080267;
-		public static final int ic_media_route_connected_light_08_mtrl = 0x01080268;
-		public static final int ic_media_route_connected_light_09_mtrl = 0x01080269;
-		public static final int ic_media_route_connected_light_10_mtrl = 0x0108026a;
-		public static final int ic_media_route_connected_light_11_mtrl = 0x0108026b;
-		public static final int ic_media_route_connected_light_12_mtrl = 0x0108026c;
-		public static final int ic_media_route_connected_light_13_mtrl = 0x0108026d;
-		public static final int ic_media_route_connected_light_14_mtrl = 0x0108026e;
-		public static final int ic_media_route_connected_light_15_mtrl = 0x0108026f;
-		public static final int ic_media_route_connected_light_16_mtrl = 0x01080270;
-		public static final int ic_media_route_connected_light_17_mtrl = 0x01080271;
-		public static final int ic_media_route_connected_light_18_mtrl = 0x01080272;
-		public static final int ic_media_route_connected_light_19_mtrl = 0x01080273;
-		public static final int ic_media_route_connected_light_20_mtrl = 0x01080274;
-		public static final int ic_media_route_connected_light_21_mtrl = 0x01080275;
-		public static final int ic_media_route_connected_light_22_mtrl = 0x01080276;
-		public static final int ic_media_route_connected_light_23_mtrl = 0x01080277;
-		public static final int ic_media_route_connected_light_24_mtrl = 0x01080278;
-		public static final int ic_media_route_connected_light_25_mtrl = 0x01080279;
-		public static final int ic_media_route_connected_light_26_mtrl = 0x0108027a;
-		public static final int ic_media_route_connected_light_27_mtrl = 0x0108027b;
-		public static final int ic_media_route_connected_light_28_mtrl = 0x0108027c;
-		public static final int ic_media_route_connected_light_29_mtrl = 0x0108027d;
-		public static final int ic_media_route_connected_light_30_mtrl = 0x0108027e;
-		public static final int ic_media_route_connected_light_material = 0x0108027f;
-		public static final int ic_media_route_connecting_dark_00_mtrl = 0x01080280;
-		public static final int ic_media_route_connecting_dark_01_mtrl = 0x01080281;
-		public static final int ic_media_route_connecting_dark_02_mtrl = 0x01080282;
-		public static final int ic_media_route_connecting_dark_03_mtrl = 0x01080283;
-		public static final int ic_media_route_connecting_dark_04_mtrl = 0x01080284;
-		public static final int ic_media_route_connecting_dark_05_mtrl = 0x01080285;
-		public static final int ic_media_route_connecting_dark_06_mtrl = 0x01080286;
-		public static final int ic_media_route_connecting_dark_07_mtrl = 0x01080287;
-		public static final int ic_media_route_connecting_dark_08_mtrl = 0x01080288;
-		public static final int ic_media_route_connecting_dark_09_mtrl = 0x01080289;
-		public static final int ic_media_route_connecting_dark_10_mtrl = 0x0108028a;
-		public static final int ic_media_route_connecting_dark_11_mtrl = 0x0108028b;
-		public static final int ic_media_route_connecting_dark_12_mtrl = 0x0108028c;
-		public static final int ic_media_route_connecting_dark_13_mtrl = 0x0108028d;
-		public static final int ic_media_route_connecting_dark_14_mtrl = 0x0108028e;
-		public static final int ic_media_route_connecting_dark_15_mtrl = 0x0108028f;
-		public static final int ic_media_route_connecting_dark_16_mtrl = 0x01080290;
-		public static final int ic_media_route_connecting_dark_17_mtrl = 0x01080291;
-		public static final int ic_media_route_connecting_dark_18_mtrl = 0x01080292;
-		public static final int ic_media_route_connecting_dark_19_mtrl = 0x01080293;
-		public static final int ic_media_route_connecting_dark_20_mtrl = 0x01080294;
-		public static final int ic_media_route_connecting_dark_21_mtrl = 0x01080295;
-		public static final int ic_media_route_connecting_dark_22_mtrl = 0x01080296;
-		public static final int ic_media_route_connecting_dark_23_mtrl = 0x01080297;
-		public static final int ic_media_route_connecting_dark_24_mtrl = 0x01080298;
-		public static final int ic_media_route_connecting_dark_25_mtrl = 0x01080299;
-		public static final int ic_media_route_connecting_dark_26_mtrl = 0x0108029a;
-		public static final int ic_media_route_connecting_dark_27_mtrl = 0x0108029b;
-		public static final int ic_media_route_connecting_dark_28_mtrl = 0x0108029c;
-		public static final int ic_media_route_connecting_dark_29_mtrl = 0x0108029d;
-		public static final int ic_media_route_connecting_dark_30_mtrl = 0x0108029e;
-		public static final int ic_media_route_connecting_dark_material = 0x0108029f;
-		public static final int ic_media_route_connecting_holo_dark = 0x010802a0;
-		public static final int ic_media_route_connecting_holo_light = 0x010802a1;
-		public static final int ic_media_route_connecting_light_00_mtrl = 0x010802a2;
-		public static final int ic_media_route_connecting_light_01_mtrl = 0x010802a3;
-		public static final int ic_media_route_connecting_light_02_mtrl = 0x010802a4;
-		public static final int ic_media_route_connecting_light_03_mtrl = 0x010802a5;
-		public static final int ic_media_route_connecting_light_04_mtrl = 0x010802a6;
-		public static final int ic_media_route_connecting_light_05_mtrl = 0x010802a7;
-		public static final int ic_media_route_connecting_light_06_mtrl = 0x010802a8;
-		public static final int ic_media_route_connecting_light_07_mtrl = 0x010802a9;
-		public static final int ic_media_route_connecting_light_08_mtrl = 0x010802aa;
-		public static final int ic_media_route_connecting_light_09_mtrl = 0x010802ab;
-		public static final int ic_media_route_connecting_light_10_mtrl = 0x010802ac;
-		public static final int ic_media_route_connecting_light_11_mtrl = 0x010802ad;
-		public static final int ic_media_route_connecting_light_12_mtrl = 0x010802ae;
-		public static final int ic_media_route_connecting_light_13_mtrl = 0x010802af;
-		public static final int ic_media_route_connecting_light_14_mtrl = 0x010802b0;
-		public static final int ic_media_route_connecting_light_15_mtrl = 0x010802b1;
-		public static final int ic_media_route_connecting_light_16_mtrl = 0x010802b2;
-		public static final int ic_media_route_connecting_light_17_mtrl = 0x010802b3;
-		public static final int ic_media_route_connecting_light_18_mtrl = 0x010802b4;
-		public static final int ic_media_route_connecting_light_19_mtrl = 0x010802b5;
-		public static final int ic_media_route_connecting_light_20_mtrl = 0x010802b6;
-		public static final int ic_media_route_connecting_light_21_mtrl = 0x010802b7;
-		public static final int ic_media_route_connecting_light_22_mtrl = 0x010802b8;
-		public static final int ic_media_route_connecting_light_23_mtrl = 0x010802b9;
-		public static final int ic_media_route_connecting_light_24_mtrl = 0x010802ba;
-		public static final int ic_media_route_connecting_light_25_mtrl = 0x010802bb;
-		public static final int ic_media_route_connecting_light_26_mtrl = 0x010802bc;
-		public static final int ic_media_route_connecting_light_27_mtrl = 0x010802bd;
-		public static final int ic_media_route_connecting_light_28_mtrl = 0x010802be;
-		public static final int ic_media_route_connecting_light_29_mtrl = 0x010802bf;
-		public static final int ic_media_route_connecting_light_30_mtrl = 0x010802c0;
-		public static final int ic_media_route_connecting_light_material = 0x010802c1;
-		public static final int ic_media_route_dark_material = 0x010802c2;
-		public static final int ic_media_route_disabled_holo_dark = 0x010802c3;
-		public static final int ic_media_route_disabled_holo_light = 0x010802c4;
-		public static final int ic_media_route_holo_dark = 0x010802c5;
-		public static final int ic_media_route_holo_light = 0x010802c6;
-		public static final int ic_media_route_light_material = 0x010802c7;
-		public static final int ic_media_route_off_dark_mtrl = 0x010802c8;
-		public static final int ic_media_route_off_holo_dark = 0x010802c9;
-		public static final int ic_media_route_off_holo_light = 0x010802ca;
-		public static final int ic_media_route_off_light_mtrl = 0x010802cb;
-		public static final int ic_media_route_on_0_holo_dark = 0x010802cc;
-		public static final int ic_media_route_on_0_holo_light = 0x010802cd;
-		public static final int ic_media_route_on_1_holo_dark = 0x010802ce;
-		public static final int ic_media_route_on_1_holo_light = 0x010802cf;
-		public static final int ic_media_route_on_2_holo_dark = 0x010802d0;
-		public static final int ic_media_route_on_2_holo_light = 0x010802d1;
-		public static final int ic_media_route_on_holo_dark = 0x010802d2;
-		public static final int ic_media_route_on_holo_light = 0x010802d3;
+		public static final int ic_media_route_connected_dark_00_mtrl = 0x01080245;
+		public static final int ic_media_route_connected_dark_01_mtrl = 0x01080246;
+		public static final int ic_media_route_connected_dark_02_mtrl = 0x01080247;
+		public static final int ic_media_route_connected_dark_03_mtrl = 0x01080248;
+		public static final int ic_media_route_connected_dark_04_mtrl = 0x01080249;
+		public static final int ic_media_route_connected_dark_05_mtrl = 0x0108024a;
+		public static final int ic_media_route_connected_dark_06_mtrl = 0x0108024b;
+		public static final int ic_media_route_connected_dark_07_mtrl = 0x0108024c;
+		public static final int ic_media_route_connected_dark_08_mtrl = 0x0108024d;
+		public static final int ic_media_route_connected_dark_09_mtrl = 0x0108024e;
+		public static final int ic_media_route_connected_dark_10_mtrl = 0x0108024f;
+		public static final int ic_media_route_connected_dark_11_mtrl = 0x01080250;
+		public static final int ic_media_route_connected_dark_12_mtrl = 0x01080251;
+		public static final int ic_media_route_connected_dark_13_mtrl = 0x01080252;
+		public static final int ic_media_route_connected_dark_14_mtrl = 0x01080253;
+		public static final int ic_media_route_connected_dark_15_mtrl = 0x01080254;
+		public static final int ic_media_route_connected_dark_16_mtrl = 0x01080255;
+		public static final int ic_media_route_connected_dark_17_mtrl = 0x01080256;
+		public static final int ic_media_route_connected_dark_18_mtrl = 0x01080257;
+		public static final int ic_media_route_connected_dark_19_mtrl = 0x01080258;
+		public static final int ic_media_route_connected_dark_20_mtrl = 0x01080259;
+		public static final int ic_media_route_connected_dark_21_mtrl = 0x0108025a;
+		public static final int ic_media_route_connected_dark_22_mtrl = 0x0108025b;
+		public static final int ic_media_route_connected_dark_23_mtrl = 0x0108025c;
+		public static final int ic_media_route_connected_dark_24_mtrl = 0x0108025d;
+		public static final int ic_media_route_connected_dark_25_mtrl = 0x0108025e;
+		public static final int ic_media_route_connected_dark_26_mtrl = 0x0108025f;
+		public static final int ic_media_route_connected_dark_27_mtrl = 0x01080260;
+		public static final int ic_media_route_connected_dark_28_mtrl = 0x01080261;
+		public static final int ic_media_route_connected_dark_29_mtrl = 0x01080262;
+		public static final int ic_media_route_connected_dark_30_mtrl = 0x01080263;
+		public static final int ic_media_route_connected_dark_material = 0x01080264;
+		public static final int ic_media_route_connected_light_00_mtrl = 0x01080265;
+		public static final int ic_media_route_connected_light_01_mtrl = 0x01080266;
+		public static final int ic_media_route_connected_light_02_mtrl = 0x01080267;
+		public static final int ic_media_route_connected_light_03_mtrl = 0x01080268;
+		public static final int ic_media_route_connected_light_04_mtrl = 0x01080269;
+		public static final int ic_media_route_connected_light_05_mtrl = 0x0108026a;
+		public static final int ic_media_route_connected_light_06_mtrl = 0x0108026b;
+		public static final int ic_media_route_connected_light_07_mtrl = 0x0108026c;
+		public static final int ic_media_route_connected_light_08_mtrl = 0x0108026d;
+		public static final int ic_media_route_connected_light_09_mtrl = 0x0108026e;
+		public static final int ic_media_route_connected_light_10_mtrl = 0x0108026f;
+		public static final int ic_media_route_connected_light_11_mtrl = 0x01080270;
+		public static final int ic_media_route_connected_light_12_mtrl = 0x01080271;
+		public static final int ic_media_route_connected_light_13_mtrl = 0x01080272;
+		public static final int ic_media_route_connected_light_14_mtrl = 0x01080273;
+		public static final int ic_media_route_connected_light_15_mtrl = 0x01080274;
+		public static final int ic_media_route_connected_light_16_mtrl = 0x01080275;
+		public static final int ic_media_route_connected_light_17_mtrl = 0x01080276;
+		public static final int ic_media_route_connected_light_18_mtrl = 0x01080277;
+		public static final int ic_media_route_connected_light_19_mtrl = 0x01080278;
+		public static final int ic_media_route_connected_light_20_mtrl = 0x01080279;
+		public static final int ic_media_route_connected_light_21_mtrl = 0x0108027a;
+		public static final int ic_media_route_connected_light_22_mtrl = 0x0108027b;
+		public static final int ic_media_route_connected_light_23_mtrl = 0x0108027c;
+		public static final int ic_media_route_connected_light_24_mtrl = 0x0108027d;
+		public static final int ic_media_route_connected_light_25_mtrl = 0x0108027e;
+		public static final int ic_media_route_connected_light_26_mtrl = 0x0108027f;
+		public static final int ic_media_route_connected_light_27_mtrl = 0x01080280;
+		public static final int ic_media_route_connected_light_28_mtrl = 0x01080281;
+		public static final int ic_media_route_connected_light_29_mtrl = 0x01080282;
+		public static final int ic_media_route_connected_light_30_mtrl = 0x01080283;
+		public static final int ic_media_route_connected_light_material = 0x01080284;
+		public static final int ic_media_route_connecting_dark_00_mtrl = 0x01080285;
+		public static final int ic_media_route_connecting_dark_01_mtrl = 0x01080286;
+		public static final int ic_media_route_connecting_dark_02_mtrl = 0x01080287;
+		public static final int ic_media_route_connecting_dark_03_mtrl = 0x01080288;
+		public static final int ic_media_route_connecting_dark_04_mtrl = 0x01080289;
+		public static final int ic_media_route_connecting_dark_05_mtrl = 0x0108028a;
+		public static final int ic_media_route_connecting_dark_06_mtrl = 0x0108028b;
+		public static final int ic_media_route_connecting_dark_07_mtrl = 0x0108028c;
+		public static final int ic_media_route_connecting_dark_08_mtrl = 0x0108028d;
+		public static final int ic_media_route_connecting_dark_09_mtrl = 0x0108028e;
+		public static final int ic_media_route_connecting_dark_10_mtrl = 0x0108028f;
+		public static final int ic_media_route_connecting_dark_11_mtrl = 0x01080290;
+		public static final int ic_media_route_connecting_dark_12_mtrl = 0x01080291;
+		public static final int ic_media_route_connecting_dark_13_mtrl = 0x01080292;
+		public static final int ic_media_route_connecting_dark_14_mtrl = 0x01080293;
+		public static final int ic_media_route_connecting_dark_15_mtrl = 0x01080294;
+		public static final int ic_media_route_connecting_dark_16_mtrl = 0x01080295;
+		public static final int ic_media_route_connecting_dark_17_mtrl = 0x01080296;
+		public static final int ic_media_route_connecting_dark_18_mtrl = 0x01080297;
+		public static final int ic_media_route_connecting_dark_19_mtrl = 0x01080298;
+		public static final int ic_media_route_connecting_dark_20_mtrl = 0x01080299;
+		public static final int ic_media_route_connecting_dark_21_mtrl = 0x0108029a;
+		public static final int ic_media_route_connecting_dark_22_mtrl = 0x0108029b;
+		public static final int ic_media_route_connecting_dark_23_mtrl = 0x0108029c;
+		public static final int ic_media_route_connecting_dark_24_mtrl = 0x0108029d;
+		public static final int ic_media_route_connecting_dark_25_mtrl = 0x0108029e;
+		public static final int ic_media_route_connecting_dark_26_mtrl = 0x0108029f;
+		public static final int ic_media_route_connecting_dark_27_mtrl = 0x010802a0;
+		public static final int ic_media_route_connecting_dark_28_mtrl = 0x010802a1;
+		public static final int ic_media_route_connecting_dark_29_mtrl = 0x010802a2;
+		public static final int ic_media_route_connecting_dark_30_mtrl = 0x010802a3;
+		public static final int ic_media_route_connecting_dark_material = 0x010802a4;
+		public static final int ic_media_route_connecting_holo_dark = 0x010802a5;
+		public static final int ic_media_route_connecting_holo_light = 0x010802a6;
+		public static final int ic_media_route_connecting_light_00_mtrl = 0x010802a7;
+		public static final int ic_media_route_connecting_light_01_mtrl = 0x010802a8;
+		public static final int ic_media_route_connecting_light_02_mtrl = 0x010802a9;
+		public static final int ic_media_route_connecting_light_03_mtrl = 0x010802aa;
+		public static final int ic_media_route_connecting_light_04_mtrl = 0x010802ab;
+		public static final int ic_media_route_connecting_light_05_mtrl = 0x010802ac;
+		public static final int ic_media_route_connecting_light_06_mtrl = 0x010802ad;
+		public static final int ic_media_route_connecting_light_07_mtrl = 0x010802ae;
+		public static final int ic_media_route_connecting_light_08_mtrl = 0x010802af;
+		public static final int ic_media_route_connecting_light_09_mtrl = 0x010802b0;
+		public static final int ic_media_route_connecting_light_10_mtrl = 0x010802b1;
+		public static final int ic_media_route_connecting_light_11_mtrl = 0x010802b2;
+		public static final int ic_media_route_connecting_light_12_mtrl = 0x010802b3;
+		public static final int ic_media_route_connecting_light_13_mtrl = 0x010802b4;
+		public static final int ic_media_route_connecting_light_14_mtrl = 0x010802b5;
+		public static final int ic_media_route_connecting_light_15_mtrl = 0x010802b6;
+		public static final int ic_media_route_connecting_light_16_mtrl = 0x010802b7;
+		public static final int ic_media_route_connecting_light_17_mtrl = 0x010802b8;
+		public static final int ic_media_route_connecting_light_18_mtrl = 0x010802b9;
+		public static final int ic_media_route_connecting_light_19_mtrl = 0x010802ba;
+		public static final int ic_media_route_connecting_light_20_mtrl = 0x010802bb;
+		public static final int ic_media_route_connecting_light_21_mtrl = 0x010802bc;
+		public static final int ic_media_route_connecting_light_22_mtrl = 0x010802bd;
+		public static final int ic_media_route_connecting_light_23_mtrl = 0x010802be;
+		public static final int ic_media_route_connecting_light_24_mtrl = 0x010802bf;
+		public static final int ic_media_route_connecting_light_25_mtrl = 0x010802c0;
+		public static final int ic_media_route_connecting_light_26_mtrl = 0x010802c1;
+		public static final int ic_media_route_connecting_light_27_mtrl = 0x010802c2;
+		public static final int ic_media_route_connecting_light_28_mtrl = 0x010802c3;
+		public static final int ic_media_route_connecting_light_29_mtrl = 0x010802c4;
+		public static final int ic_media_route_connecting_light_30_mtrl = 0x010802c5;
+		public static final int ic_media_route_connecting_light_material = 0x010802c6;
+		public static final int ic_media_route_dark_material = 0x010802c7;
+		public static final int ic_media_route_disabled_holo_dark = 0x010802c8;
+		public static final int ic_media_route_disabled_holo_light = 0x010802c9;
+		public static final int ic_media_route_holo_dark = 0x010802ca;
+		public static final int ic_media_route_holo_light = 0x010802cb;
+		public static final int ic_media_route_light_material = 0x010802cc;
+		public static final int ic_media_route_off_dark_mtrl = 0x010802cd;
+		public static final int ic_media_route_off_holo_dark = 0x010802ce;
+		public static final int ic_media_route_off_holo_light = 0x010802cf;
+		public static final int ic_media_route_off_light_mtrl = 0x010802d0;
+		public static final int ic_media_route_on_0_holo_dark = 0x010802d1;
+		public static final int ic_media_route_on_0_holo_light = 0x010802d2;
+		public static final int ic_media_route_on_1_holo_dark = 0x010802d3;
+		public static final int ic_media_route_on_1_holo_light = 0x010802d4;
+		public static final int ic_media_route_on_2_holo_dark = 0x010802d5;
+		public static final int ic_media_route_on_2_holo_light = 0x010802d6;
+		public static final int ic_media_route_on_holo_dark = 0x010802d7;
+		public static final int ic_media_route_on_holo_light = 0x010802d8;
 		public static final int ic_menu_add = 0x01080033;
 		public static final int ic_menu_agenda = 0x01080034;
 		public static final int ic_menu_always_landscape_portrait = 0x01080035;
@@ -25904,21 +26258,21 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int ic_menu_camera = 0x01080037;
 		public static final int ic_menu_close_clear_cancel = 0x01080038;
 		public static final int ic_menu_compass = 0x01080039;
-		public static final int ic_menu_copy_holo_dark = 0x010802d4;
-		public static final int ic_menu_copy_holo_light = 0x010802d5;
-		public static final int ic_menu_copy_material = 0x010802d6;
+		public static final int ic_menu_copy_holo_dark = 0x010802d9;
+		public static final int ic_menu_copy_holo_light = 0x010802da;
+		public static final int ic_menu_copy_material = 0x010802db;
 		public static final int ic_menu_crop = 0x0108003a;
-		public static final int ic_menu_cut_holo_dark = 0x010802d7;
-		public static final int ic_menu_cut_holo_light = 0x010802d8;
-		public static final int ic_menu_cut_material = 0x010802d9;
+		public static final int ic_menu_cut_holo_dark = 0x010802dc;
+		public static final int ic_menu_cut_holo_light = 0x010802dd;
+		public static final int ic_menu_cut_material = 0x010802de;
 		public static final int ic_menu_day = 0x0108003b;
 		public static final int ic_menu_delete = 0x0108003c;
 		public static final int ic_menu_directions = 0x0108003d;
 		public static final int ic_menu_edit = 0x0108003e;
-		public static final int ic_menu_find_holo_dark = 0x010802da;
-		public static final int ic_menu_find_holo_light = 0x010802db;
-		public static final int ic_menu_find_material = 0x010802dc;
-		public static final int ic_menu_find_mtrl_alpha = 0x010802dd;
+		public static final int ic_menu_find_holo_dark = 0x010802df;
+		public static final int ic_menu_find_holo_light = 0x010802e0;
+		public static final int ic_menu_find_material = 0x010802e1;
+		public static final int ic_menu_find_mtrl_alpha = 0x010802e2;
 		public static final int ic_menu_gallery = 0x0108003f;
 		public static final int ic_menu_help = 0x01080040;
 		public static final int ic_menu_info_details = 0x01080041;
@@ -25926,45 +26280,45 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int ic_menu_mapmode = 0x01080043;
 		public static final int ic_menu_month = 0x01080044;
 		public static final int ic_menu_more = 0x01080045;
-		public static final int ic_menu_moreoverflow_holo_dark = 0x010802de;
-		public static final int ic_menu_moreoverflow_holo_light = 0x010802df;
-		public static final int ic_menu_moreoverflow_material = 0x010802e0;
-		public static final int ic_menu_moreoverflow_material_dark = 0x010802e1;
-		public static final int ic_menu_moreoverflow_material_light = 0x010802e2;
-		public static final int ic_menu_moreoverflow_normal_holo_dark = 0x010802e3;
-		public static final int ic_menu_moreoverflow_normal_holo_light = 0x010802e4;
+		public static final int ic_menu_moreoverflow_holo_dark = 0x010802e3;
+		public static final int ic_menu_moreoverflow_holo_light = 0x010802e4;
+		public static final int ic_menu_moreoverflow_material = 0x010802e5;
+		public static final int ic_menu_moreoverflow_material_dark = 0x010802e6;
+		public static final int ic_menu_moreoverflow_material_light = 0x010802e7;
+		public static final int ic_menu_moreoverflow_normal_holo_dark = 0x010802e8;
+		public static final int ic_menu_moreoverflow_normal_holo_light = 0x010802e9;
 		public static final int ic_menu_my_calendar = 0x01080046;
 		public static final int ic_menu_mylocation = 0x01080047;
 		public static final int ic_menu_myplaces = 0x01080048;
-		public static final int ic_menu_paste_holo_dark = 0x010802e5;
-		public static final int ic_menu_paste_holo_light = 0x010802e6;
-		public static final int ic_menu_paste_material = 0x010802e7;
+		public static final int ic_menu_paste_holo_dark = 0x010802ea;
+		public static final int ic_menu_paste_holo_light = 0x010802eb;
+		public static final int ic_menu_paste_material = 0x010802ec;
 		public static final int ic_menu_preferences = 0x01080049;
 		public static final int ic_menu_recent_history = 0x0108004a;
-		public static final int ic_menu_redo_material = 0x010802e8;
+		public static final int ic_menu_redo_material = 0x010802ed;
 		public static final int ic_menu_report_image = 0x0108004b;
 		public static final int ic_menu_revert = 0x0108004c;
 		public static final int ic_menu_rotate = 0x0108004d;
 		public static final int ic_menu_save = 0x0108004e;
 		public static final int ic_menu_search = 0x0108004f;
-		public static final int ic_menu_search_holo_dark = 0x010802e9;
-		public static final int ic_menu_search_holo_light = 0x010802ea;
-		public static final int ic_menu_search_material = 0x010802eb;
-		public static final int ic_menu_search_mtrl_alpha = 0x010802ec;
-		public static final int ic_menu_selectall_holo_dark = 0x010802ed;
-		public static final int ic_menu_selectall_holo_light = 0x010802ee;
-		public static final int ic_menu_selectall_material = 0x010802ef;
+		public static final int ic_menu_search_holo_dark = 0x010802ee;
+		public static final int ic_menu_search_holo_light = 0x010802ef;
+		public static final int ic_menu_search_material = 0x010802f0;
+		public static final int ic_menu_search_mtrl_alpha = 0x010802f1;
+		public static final int ic_menu_selectall_holo_dark = 0x010802f2;
+		public static final int ic_menu_selectall_holo_light = 0x010802f3;
+		public static final int ic_menu_selectall_material = 0x010802f4;
 		public static final int ic_menu_send = 0x01080050;
 		public static final int ic_menu_set_as = 0x01080051;
 		public static final int ic_menu_share = 0x01080052;
-		public static final int ic_menu_share_holo_dark = 0x010802f0;
-		public static final int ic_menu_share_holo_light = 0x010802f1;
-		public static final int ic_menu_share_material = 0x010802f2;
+		public static final int ic_menu_share_holo_dark = 0x010802f5;
+		public static final int ic_menu_share_holo_light = 0x010802f6;
+		public static final int ic_menu_share_material = 0x010802f7;
 		public static final int ic_menu_slideshow = 0x01080053;
 		public static final int ic_menu_sort_alphabetically = 0x0108009c;
 		public static final int ic_menu_sort_by_size = 0x0108009d;
 		public static final int ic_menu_today = 0x01080054;
-		public static final int ic_menu_undo_material = 0x010802f3;
+		public static final int ic_menu_undo_material = 0x010802f8;
 		public static final int ic_menu_upload = 0x01080055;
 		public static final int ic_menu_upload_you_tube = 0x01080056;
 		public static final int ic_menu_view = 0x01080057;
@@ -25976,474 +26330,474 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int ic_popup_disk_full = 0x0108005d;
 		public static final int ic_popup_reminder = 0x0108005e;
 		public static final int ic_popup_sync = 0x0108005f;
-		public static final int ic_popup_sync_1 = 0x010802f4;
-		public static final int ic_popup_sync_2 = 0x010802f5;
-		public static final int ic_popup_sync_3 = 0x010802f6;
-		public static final int ic_popup_sync_4 = 0x010802f7;
-		public static final int ic_popup_sync_5 = 0x010802f8;
-		public static final int ic_popup_sync_6 = 0x010802f9;
+		public static final int ic_popup_sync_1 = 0x010802f9;
+		public static final int ic_popup_sync_2 = 0x010802fa;
+		public static final int ic_popup_sync_3 = 0x010802fb;
+		public static final int ic_popup_sync_4 = 0x010802fc;
+		public static final int ic_popup_sync_5 = 0x010802fd;
+		public static final int ic_popup_sync_6 = 0x010802fe;
 		/**  Start safety protection resources to be overlaid
  Safety protection icon to be overlaid
          */
-		public static final int ic_safety_protection = 0x010805ff;
-		public static final int ic_search_api_holo_dark = 0x010802fa;
-		public static final int ic_search_api_holo_light = 0x010802fb;
-		public static final int ic_search_api_material = 0x010802fc;
+		public static final int ic_safety_protection = 0x01080604;
+		public static final int ic_search_api_holo_dark = 0x010802ff;
+		public static final int ic_search_api_holo_light = 0x01080300;
+		public static final int ic_search_api_material = 0x01080301;
 		public static final int ic_search_category_default = 0x01080060;
 		public static final int ic_secure = 0x01080061;
-		public static final int ic_spinner_caret = 0x010802fd;
-		public static final int ic_star_black_16dp = 0x010802fe;
-		public static final int ic_star_black_36dp = 0x010802ff;
-		public static final int ic_star_black_48dp = 0x01080300;
-		public static final int ic_star_half_black_16dp = 0x01080301;
-		public static final int ic_star_half_black_36dp = 0x01080302;
-		public static final int ic_star_half_black_48dp = 0x01080303;
-		public static final int ic_voice_search_api_holo_dark = 0x01080304;
-		public static final int ic_voice_search_api_holo_light = 0x01080305;
-		public static final int ic_voice_search_api_material = 0x01080306;
-		public static final int indicator_check_mark_dark = 0x01080307;
-		public static final int indicator_check_mark_light = 0x01080308;
-		public static final int input_method_fullscreen_background = 0x010805f5;
-		public static final int input_method_fullscreen_background_holo = 0x010805fb;
-		public static final int item_background = 0x01080309;
-		public static final int item_background_borderless_material = 0x0108030a;
-		public static final int item_background_borderless_material_dark = 0x0108030b;
-		public static final int item_background_borderless_material_light = 0x0108030c;
-		public static final int item_background_holo_dark = 0x0108030d;
-		public static final int item_background_holo_light = 0x0108030e;
-		public static final int item_background_material = 0x0108030f;
-		public static final int item_background_material_dark = 0x01080310;
-		public static final int item_background_material_light = 0x01080311;
-		public static final int keyboard_background = 0x01080312;
-		public static final int keyboard_key_feedback = 0x01080313;
-		public static final int keyboard_key_feedback_background = 0x01080314;
-		public static final int keyboard_key_feedback_more_background = 0x01080315;
-		public static final int keyboard_popup_panel_background = 0x01080316;
-		public static final int light_header = 0x01080317;
-		public static final int light_header_dither = 0x01080318;
-		public static final int list_activated_holo = 0x01080319;
-		public static final int list_choice_background_material = 0x0108031a;
-		public static final int list_divider_holo_dark = 0x0108031b;
-		public static final int list_divider_holo_light = 0x0108031c;
-		public static final int list_divider_material = 0x0108031d;
-		public static final int list_focused_holo = 0x0108031e;
-		public static final int list_longpressed_holo_dark = 0x0108031f;
-		public static final int list_longpressed_holo_light = 0x01080320;
-		public static final int list_pressed_holo_dark = 0x01080321;
-		public static final int list_pressed_holo_light = 0x01080322;
-		public static final int list_section_divider_holo_dark = 0x01080323;
-		public static final int list_section_divider_holo_light = 0x01080324;
-		public static final int list_section_divider_material = 0x01080325;
-		public static final int list_section_divider_mtrl_alpha = 0x01080326;
+		public static final int ic_spinner_caret = 0x01080302;
+		public static final int ic_star_black_16dp = 0x01080303;
+		public static final int ic_star_black_36dp = 0x01080304;
+		public static final int ic_star_black_48dp = 0x01080305;
+		public static final int ic_star_half_black_16dp = 0x01080306;
+		public static final int ic_star_half_black_36dp = 0x01080307;
+		public static final int ic_star_half_black_48dp = 0x01080308;
+		public static final int ic_voice_search_api_holo_dark = 0x01080309;
+		public static final int ic_voice_search_api_holo_light = 0x0108030a;
+		public static final int ic_voice_search_api_material = 0x0108030b;
+		public static final int indicator_check_mark_dark = 0x0108030c;
+		public static final int indicator_check_mark_light = 0x0108030d;
+		public static final int input_method_fullscreen_background = 0x010805fa;
+		public static final int input_method_fullscreen_background_holo = 0x01080600;
+		public static final int item_background = 0x0108030e;
+		public static final int item_background_borderless_material = 0x0108030f;
+		public static final int item_background_borderless_material_dark = 0x01080310;
+		public static final int item_background_borderless_material_light = 0x01080311;
+		public static final int item_background_holo_dark = 0x01080312;
+		public static final int item_background_holo_light = 0x01080313;
+		public static final int item_background_material = 0x01080314;
+		public static final int item_background_material_dark = 0x01080315;
+		public static final int item_background_material_light = 0x01080316;
+		public static final int keyboard_background = 0x01080317;
+		public static final int keyboard_key_feedback = 0x01080318;
+		public static final int keyboard_key_feedback_background = 0x01080319;
+		public static final int keyboard_key_feedback_more_background = 0x0108031a;
+		public static final int keyboard_popup_panel_background = 0x0108031b;
+		public static final int light_header = 0x0108031c;
+		public static final int light_header_dither = 0x0108031d;
+		public static final int list_activated_holo = 0x0108031e;
+		public static final int list_choice_background_material = 0x0108031f;
+		public static final int list_divider_holo_dark = 0x01080320;
+		public static final int list_divider_holo_light = 0x01080321;
+		public static final int list_divider_material = 0x01080322;
+		public static final int list_focused_holo = 0x01080323;
+		public static final int list_longpressed_holo_dark = 0x01080324;
+		public static final int list_longpressed_holo_light = 0x01080325;
+		public static final int list_pressed_holo_dark = 0x01080326;
+		public static final int list_pressed_holo_light = 0x01080327;
+		public static final int list_section_divider_holo_dark = 0x01080328;
+		public static final int list_section_divider_holo_light = 0x01080329;
+		public static final int list_section_divider_material = 0x0108032a;
+		public static final int list_section_divider_mtrl_alpha = 0x0108032b;
 		public static final int list_selector_background = 0x01080062;
-		public static final int list_selector_background_disabled = 0x01080327;
-		public static final int list_selector_background_focus = 0x01080328;
-		public static final int list_selector_background_focused = 0x01080329;
-		public static final int list_selector_background_longpress = 0x0108032a;
-		public static final int list_selector_background_pressed = 0x0108032b;
-		public static final int list_selector_background_selected = 0x0108032c;
-		public static final int list_selector_background_selected_light = 0x0108032d;
-		public static final int list_selector_background_transition = 0x0108032e;
-		public static final int list_selector_background_transition_holo_dark = 0x0108032f;
-		public static final int list_selector_background_transition_holo_light = 0x01080330;
-		public static final int list_selector_disabled_holo_dark = 0x01080331;
-		public static final int list_selector_disabled_holo_light = 0x01080332;
-		public static final int list_selector_holo_dark = 0x01080333;
-		public static final int list_selector_holo_light = 0x01080334;
-		public static final int menu_background = 0x01080335;
-		public static final int menu_background_fill_parent_width = 0x01080336;
-		public static final int menu_dropdown_panel_holo_dark = 0x01080337;
-		public static final int menu_dropdown_panel_holo_light = 0x01080338;
+		public static final int list_selector_background_disabled = 0x0108032c;
+		public static final int list_selector_background_focus = 0x0108032d;
+		public static final int list_selector_background_focused = 0x0108032e;
+		public static final int list_selector_background_longpress = 0x0108032f;
+		public static final int list_selector_background_pressed = 0x01080330;
+		public static final int list_selector_background_selected = 0x01080331;
+		public static final int list_selector_background_selected_light = 0x01080332;
+		public static final int list_selector_background_transition = 0x01080333;
+		public static final int list_selector_background_transition_holo_dark = 0x01080334;
+		public static final int list_selector_background_transition_holo_light = 0x01080335;
+		public static final int list_selector_disabled_holo_dark = 0x01080336;
+		public static final int list_selector_disabled_holo_light = 0x01080337;
+		public static final int list_selector_holo_dark = 0x01080338;
+		public static final int list_selector_holo_light = 0x01080339;
+		public static final int menu_background = 0x0108033a;
+		public static final int menu_background_fill_parent_width = 0x0108033b;
+		public static final int menu_dropdown_panel_holo_dark = 0x0108033c;
+		public static final int menu_dropdown_panel_holo_light = 0x0108033d;
 		public static final int menu_frame = 0x01080063;
 		public static final int menu_full_frame = 0x01080064;
-		public static final int menu_hardkey_panel_holo_dark = 0x01080339;
-		public static final int menu_hardkey_panel_holo_light = 0x0108033a;
-		public static final int menu_panel_holo_dark = 0x0108033b;
-		public static final int menu_panel_holo_light = 0x0108033c;
-		public static final int menu_popup_panel_holo_dark = 0x0108033d;
-		public static final int menu_popup_panel_holo_light = 0x0108033e;
-		public static final int menu_submenu_background = 0x0108033f;
+		public static final int menu_hardkey_panel_holo_dark = 0x0108033e;
+		public static final int menu_hardkey_panel_holo_light = 0x0108033f;
+		public static final int menu_panel_holo_dark = 0x01080340;
+		public static final int menu_panel_holo_light = 0x01080341;
+		public static final int menu_popup_panel_holo_dark = 0x01080342;
+		public static final int menu_popup_panel_holo_light = 0x01080343;
+		public static final int menu_submenu_background = 0x01080344;
 		public static final int menuitem_background = 0x01080065;
-		public static final int menuitem_background_focus = 0x01080340;
-		public static final int menuitem_background_pressed = 0x01080341;
-		public static final int minitab_lt = 0x01080342;
-		public static final int minitab_lt_press = 0x01080343;
-		public static final int minitab_lt_selected = 0x01080344;
-		public static final int minitab_lt_unselected = 0x01080345;
-		public static final int minitab_lt_unselected_press = 0x01080346;
-		public static final int notification_material_action_background = 0x01080347;
-		public static final int notification_template_divider = 0x010805f9;
-		public static final int notification_template_divider_media = 0x010805fa;
-		public static final int notification_template_icon_bg = 0x010805f7;
-		public static final int notification_template_icon_low_bg = 0x010805f8;
-		public static final int number_picker_divider_material = 0x01080348;
-		public static final int numberpicker_down_btn = 0x01080349;
-		public static final int numberpicker_down_disabled = 0x0108034a;
-		public static final int numberpicker_down_disabled_focused = 0x0108034b;
-		public static final int numberpicker_down_normal = 0x0108034c;
-		public static final int numberpicker_down_pressed = 0x0108034d;
-		public static final int numberpicker_down_selected = 0x0108034e;
-		public static final int numberpicker_input = 0x0108034f;
-		public static final int numberpicker_input_disabled = 0x01080350;
-		public static final int numberpicker_input_normal = 0x01080351;
-		public static final int numberpicker_input_pressed = 0x01080352;
-		public static final int numberpicker_input_selected = 0x01080353;
-		public static final int numberpicker_selection_divider = 0x01080354;
-		public static final int numberpicker_up_btn = 0x01080355;
-		public static final int numberpicker_up_disabled = 0x01080356;
-		public static final int numberpicker_up_disabled_focused = 0x01080357;
-		public static final int numberpicker_up_normal = 0x01080358;
-		public static final int numberpicker_up_pressed = 0x01080359;
-		public static final int numberpicker_up_selected = 0x0108035a;
-		public static final int panel_background = 0x0108035b;
-		public static final int panel_bg_holo_dark = 0x0108035c;
-		public static final int panel_bg_holo_light = 0x0108035d;
-		public static final int panel_picture_frame_background = 0x0108035e;
-		public static final int panel_picture_frame_bg_focus_blue = 0x0108035f;
-		public static final int panel_picture_frame_bg_normal = 0x01080360;
-		public static final int panel_picture_frame_bg_pressed_blue = 0x01080361;
-		public static final int perm_group_calendar = 0x01080362;
-		public static final int perm_group_camera = 0x01080363;
-		public static final int perm_group_contacts = 0x01080364;
-		public static final int perm_group_location = 0x01080365;
-		public static final int perm_group_microphone = 0x01080366;
-		public static final int perm_group_phone_calls = 0x01080367;
-		public static final int perm_group_sensors = 0x01080368;
-		public static final int perm_group_sms = 0x01080369;
-		public static final int perm_group_storage = 0x0108036a;
+		public static final int menuitem_background_focus = 0x01080345;
+		public static final int menuitem_background_pressed = 0x01080346;
+		public static final int minitab_lt = 0x01080347;
+		public static final int minitab_lt_press = 0x01080348;
+		public static final int minitab_lt_selected = 0x01080349;
+		public static final int minitab_lt_unselected = 0x0108034a;
+		public static final int minitab_lt_unselected_press = 0x0108034b;
+		public static final int notification_material_action_background = 0x0108034c;
+		public static final int notification_template_divider = 0x010805fe;
+		public static final int notification_template_divider_media = 0x010805ff;
+		public static final int notification_template_icon_bg = 0x010805fc;
+		public static final int notification_template_icon_low_bg = 0x010805fd;
+		public static final int number_picker_divider_material = 0x0108034d;
+		public static final int numberpicker_down_btn = 0x0108034e;
+		public static final int numberpicker_down_disabled = 0x0108034f;
+		public static final int numberpicker_down_disabled_focused = 0x01080350;
+		public static final int numberpicker_down_normal = 0x01080351;
+		public static final int numberpicker_down_pressed = 0x01080352;
+		public static final int numberpicker_down_selected = 0x01080353;
+		public static final int numberpicker_input = 0x01080354;
+		public static final int numberpicker_input_disabled = 0x01080355;
+		public static final int numberpicker_input_normal = 0x01080356;
+		public static final int numberpicker_input_pressed = 0x01080357;
+		public static final int numberpicker_input_selected = 0x01080358;
+		public static final int numberpicker_selection_divider = 0x01080359;
+		public static final int numberpicker_up_btn = 0x0108035a;
+		public static final int numberpicker_up_disabled = 0x0108035b;
+		public static final int numberpicker_up_disabled_focused = 0x0108035c;
+		public static final int numberpicker_up_normal = 0x0108035d;
+		public static final int numberpicker_up_pressed = 0x0108035e;
+		public static final int numberpicker_up_selected = 0x0108035f;
+		public static final int panel_background = 0x01080360;
+		public static final int panel_bg_holo_dark = 0x01080361;
+		public static final int panel_bg_holo_light = 0x01080362;
+		public static final int panel_picture_frame_background = 0x01080363;
+		public static final int panel_picture_frame_bg_focus_blue = 0x01080364;
+		public static final int panel_picture_frame_bg_normal = 0x01080365;
+		public static final int panel_picture_frame_bg_pressed_blue = 0x01080366;
+		public static final int perm_group_calendar = 0x01080367;
+		public static final int perm_group_camera = 0x01080368;
+		public static final int perm_group_contacts = 0x01080369;
+		public static final int perm_group_location = 0x0108036a;
+		public static final int perm_group_microphone = 0x0108036b;
+		public static final int perm_group_phone_calls = 0x0108036c;
+		public static final int perm_group_sensors = 0x0108036d;
+		public static final int perm_group_sms = 0x0108036e;
+		public static final int perm_group_storage = 0x0108036f;
 		public static final int picture_frame = 0x01080066;
-		public static final int pointer_alias = 0x0108036b;
-		public static final int pointer_alias_icon = 0x0108036c;
-		public static final int pointer_alias_large = 0x0108036d;
-		public static final int pointer_alias_large_icon = 0x0108036e;
-		public static final int pointer_alias_vector = 0x0108036f;
-		public static final int pointer_alias_vector_icon = 0x01080370;
-		public static final int pointer_all_scroll = 0x01080371;
-		public static final int pointer_all_scroll_icon = 0x01080372;
-		public static final int pointer_all_scroll_large = 0x01080373;
-		public static final int pointer_all_scroll_large_icon = 0x01080374;
-		public static final int pointer_all_scroll_vector = 0x01080375;
-		public static final int pointer_all_scroll_vector_icon = 0x01080376;
-		public static final int pointer_arrow = 0x01080377;
-		public static final int pointer_arrow_icon = 0x01080378;
-		public static final int pointer_arrow_large = 0x01080379;
-		public static final int pointer_arrow_large_icon = 0x0108037a;
-		public static final int pointer_arrow_vector = 0x0108037b;
-		public static final int pointer_arrow_vector_icon = 0x0108037c;
-		public static final int pointer_cell = 0x0108037d;
-		public static final int pointer_cell_icon = 0x0108037e;
-		public static final int pointer_cell_large = 0x0108037f;
-		public static final int pointer_cell_large_icon = 0x01080380;
-		public static final int pointer_cell_vector = 0x01080381;
-		public static final int pointer_cell_vector_icon = 0x01080382;
-		public static final int pointer_context_menu = 0x01080383;
-		public static final int pointer_context_menu_icon = 0x01080384;
-		public static final int pointer_context_menu_large = 0x01080385;
-		public static final int pointer_context_menu_large_icon = 0x01080386;
-		public static final int pointer_context_menu_vector = 0x01080387;
-		public static final int pointer_context_menu_vector_icon = 0x01080388;
-		public static final int pointer_copy = 0x01080389;
-		public static final int pointer_copy_icon = 0x0108038a;
-		public static final int pointer_copy_large = 0x0108038b;
-		public static final int pointer_copy_large_icon = 0x0108038c;
-		public static final int pointer_copy_vector = 0x0108038d;
-		public static final int pointer_copy_vector_icon = 0x0108038e;
-		public static final int pointer_crosshair = 0x0108038f;
-		public static final int pointer_crosshair_icon = 0x01080390;
-		public static final int pointer_crosshair_large = 0x01080391;
-		public static final int pointer_crosshair_large_icon = 0x01080392;
-		public static final int pointer_crosshair_vector = 0x01080393;
-		public static final int pointer_crosshair_vector_icon = 0x01080394;
-		public static final int pointer_grab = 0x01080395;
-		public static final int pointer_grab_icon = 0x01080396;
-		public static final int pointer_grab_large = 0x01080397;
-		public static final int pointer_grab_large_icon = 0x01080398;
-		public static final int pointer_grab_vector = 0x01080399;
-		public static final int pointer_grab_vector_icon = 0x0108039a;
-		public static final int pointer_grabbing = 0x0108039b;
-		public static final int pointer_grabbing_icon = 0x0108039c;
-		public static final int pointer_grabbing_large = 0x0108039d;
-		public static final int pointer_grabbing_large_icon = 0x0108039e;
-		public static final int pointer_grabbing_vector = 0x0108039f;
-		public static final int pointer_grabbing_vector_icon = 0x010803a0;
-		public static final int pointer_hand = 0x010803a1;
-		public static final int pointer_hand_icon = 0x010803a2;
-		public static final int pointer_hand_large = 0x010803a3;
-		public static final int pointer_hand_large_icon = 0x010803a4;
-		public static final int pointer_hand_vector = 0x010803a5;
-		public static final int pointer_hand_vector_icon = 0x010803a6;
-		public static final int pointer_handwriting = 0x010803a7;
-		public static final int pointer_handwriting_icon = 0x010803a8;
-		public static final int pointer_handwriting_vector = 0x010803a9;
-		public static final int pointer_handwriting_vector_icon = 0x010803aa;
-		public static final int pointer_help = 0x010803ab;
-		public static final int pointer_help_icon = 0x010803ac;
-		public static final int pointer_help_large = 0x010803ad;
-		public static final int pointer_help_large_icon = 0x010803ae;
-		public static final int pointer_help_vector = 0x010803af;
-		public static final int pointer_help_vector_icon = 0x010803b0;
-		public static final int pointer_horizontal_double_arrow = 0x010803b1;
-		public static final int pointer_horizontal_double_arrow_icon = 0x010803b2;
-		public static final int pointer_horizontal_double_arrow_large = 0x010803b3;
-		public static final int pointer_horizontal_double_arrow_large_icon = 0x010803b4;
-		public static final int pointer_horizontal_double_arrow_vector = 0x010803b5;
-		public static final int pointer_horizontal_double_arrow_vector_icon = 0x010803b6;
-		public static final int pointer_nodrop = 0x010803b7;
-		public static final int pointer_nodrop_icon = 0x010803b8;
-		public static final int pointer_nodrop_large = 0x010803b9;
-		public static final int pointer_nodrop_large_icon = 0x010803ba;
-		public static final int pointer_nodrop_vector = 0x010803bb;
-		public static final int pointer_nodrop_vector_icon = 0x010803bc;
-		public static final int pointer_spot_anchor = 0x010803bd;
-		public static final int pointer_spot_anchor_icon = 0x010803be;
-		public static final int pointer_spot_anchor_vector = 0x010803bf;
-		public static final int pointer_spot_anchor_vector_icon = 0x010803c0;
-		public static final int pointer_spot_hover = 0x010803c1;
-		public static final int pointer_spot_hover_icon = 0x010803c2;
-		public static final int pointer_spot_hover_vector = 0x010803c3;
-		public static final int pointer_spot_hover_vector_icon = 0x010803c4;
-		public static final int pointer_spot_touch = 0x010803c5;
-		public static final int pointer_spot_touch_icon = 0x010803c6;
-		public static final int pointer_spot_touch_vector = 0x010803c7;
-		public static final int pointer_spot_touch_vector_icon = 0x010803c8;
-		public static final int pointer_text = 0x010803c9;
-		public static final int pointer_text_icon = 0x010803ca;
-		public static final int pointer_text_large = 0x010803cb;
-		public static final int pointer_text_large_icon = 0x010803cc;
-		public static final int pointer_text_vector = 0x010803cd;
-		public static final int pointer_text_vector_icon = 0x010803ce;
-		public static final int pointer_top_left_diagonal_double_arrow = 0x010803cf;
-		public static final int pointer_top_left_diagonal_double_arrow_icon = 0x010803d0;
-		public static final int pointer_top_left_diagonal_double_arrow_large = 0x010803d1;
-		public static final int pointer_top_left_diagonal_double_arrow_large_icon = 0x010803d2;
-		public static final int pointer_top_left_diagonal_double_arrow_vector = 0x010803d3;
-		public static final int pointer_top_left_diagonal_double_arrow_vector_icon = 0x010803d4;
-		public static final int pointer_top_right_diagonal_double_arrow = 0x010803d5;
-		public static final int pointer_top_right_diagonal_double_arrow_icon = 0x010803d6;
-		public static final int pointer_top_right_diagonal_double_arrow_large = 0x010803d7;
-		public static final int pointer_top_right_diagonal_double_arrow_large_icon = 0x010803d8;
-		public static final int pointer_top_right_diagonal_double_arrow_vector = 0x010803d9;
-		public static final int pointer_top_right_diagonal_double_arrow_vector_icon = 0x010803da;
-		public static final int pointer_vertical_double_arrow = 0x010803db;
-		public static final int pointer_vertical_double_arrow_icon = 0x010803dc;
-		public static final int pointer_vertical_double_arrow_large = 0x010803dd;
-		public static final int pointer_vertical_double_arrow_large_icon = 0x010803de;
-		public static final int pointer_vertical_double_arrow_vector = 0x010803df;
-		public static final int pointer_vertical_double_arrow_vector_icon = 0x010803e0;
-		public static final int pointer_vertical_text = 0x010803e1;
-		public static final int pointer_vertical_text_icon = 0x010803e2;
-		public static final int pointer_vertical_text_large = 0x010803e3;
-		public static final int pointer_vertical_text_large_icon = 0x010803e4;
-		public static final int pointer_vertical_text_vector = 0x010803e5;
-		public static final int pointer_vertical_text_vector_icon = 0x010803e6;
-		public static final int pointer_wait = 0x010803e7;
-		public static final int pointer_wait_0 = 0x010803e8;
-		public static final int pointer_wait_1 = 0x010803e9;
-		public static final int pointer_wait_10 = 0x010803ea;
-		public static final int pointer_wait_11 = 0x010803eb;
-		public static final int pointer_wait_12 = 0x010803ec;
-		public static final int pointer_wait_13 = 0x010803ed;
-		public static final int pointer_wait_14 = 0x010803ee;
-		public static final int pointer_wait_15 = 0x010803ef;
-		public static final int pointer_wait_16 = 0x010803f0;
-		public static final int pointer_wait_17 = 0x010803f1;
-		public static final int pointer_wait_18 = 0x010803f2;
-		public static final int pointer_wait_19 = 0x010803f3;
-		public static final int pointer_wait_2 = 0x010803f4;
-		public static final int pointer_wait_20 = 0x010803f5;
-		public static final int pointer_wait_21 = 0x010803f6;
-		public static final int pointer_wait_22 = 0x010803f7;
-		public static final int pointer_wait_23 = 0x010803f8;
-		public static final int pointer_wait_24 = 0x010803f9;
-		public static final int pointer_wait_25 = 0x010803fa;
-		public static final int pointer_wait_26 = 0x010803fb;
-		public static final int pointer_wait_27 = 0x010803fc;
-		public static final int pointer_wait_28 = 0x010803fd;
-		public static final int pointer_wait_29 = 0x010803fe;
-		public static final int pointer_wait_3 = 0x010803ff;
-		public static final int pointer_wait_30 = 0x01080400;
-		public static final int pointer_wait_31 = 0x01080401;
-		public static final int pointer_wait_32 = 0x01080402;
-		public static final int pointer_wait_33 = 0x01080403;
-		public static final int pointer_wait_34 = 0x01080404;
-		public static final int pointer_wait_35 = 0x01080405;
-		public static final int pointer_wait_36 = 0x01080406;
-		public static final int pointer_wait_37 = 0x01080407;
-		public static final int pointer_wait_38 = 0x01080408;
-		public static final int pointer_wait_39 = 0x01080409;
-		public static final int pointer_wait_4 = 0x0108040a;
-		public static final int pointer_wait_40 = 0x0108040b;
-		public static final int pointer_wait_41 = 0x0108040c;
-		public static final int pointer_wait_42 = 0x0108040d;
-		public static final int pointer_wait_43 = 0x0108040e;
-		public static final int pointer_wait_44 = 0x0108040f;
-		public static final int pointer_wait_45 = 0x01080410;
-		public static final int pointer_wait_46 = 0x01080411;
-		public static final int pointer_wait_47 = 0x01080412;
-		public static final int pointer_wait_48 = 0x01080413;
-		public static final int pointer_wait_49 = 0x01080414;
-		public static final int pointer_wait_5 = 0x01080415;
-		public static final int pointer_wait_50 = 0x01080416;
-		public static final int pointer_wait_51 = 0x01080417;
-		public static final int pointer_wait_52 = 0x01080418;
-		public static final int pointer_wait_53 = 0x01080419;
-		public static final int pointer_wait_54 = 0x0108041a;
-		public static final int pointer_wait_55 = 0x0108041b;
-		public static final int pointer_wait_56 = 0x0108041c;
-		public static final int pointer_wait_57 = 0x0108041d;
-		public static final int pointer_wait_58 = 0x0108041e;
-		public static final int pointer_wait_59 = 0x0108041f;
-		public static final int pointer_wait_6 = 0x01080420;
-		public static final int pointer_wait_60 = 0x01080421;
-		public static final int pointer_wait_61 = 0x01080422;
-		public static final int pointer_wait_62 = 0x01080423;
-		public static final int pointer_wait_63 = 0x01080424;
-		public static final int pointer_wait_64 = 0x01080425;
-		public static final int pointer_wait_65 = 0x01080426;
-		public static final int pointer_wait_66 = 0x01080427;
-		public static final int pointer_wait_67 = 0x01080428;
-		public static final int pointer_wait_68 = 0x01080429;
-		public static final int pointer_wait_69 = 0x0108042a;
-		public static final int pointer_wait_7 = 0x0108042b;
-		public static final int pointer_wait_70 = 0x0108042c;
-		public static final int pointer_wait_71 = 0x0108042d;
-		public static final int pointer_wait_72 = 0x0108042e;
-		public static final int pointer_wait_73 = 0x0108042f;
-		public static final int pointer_wait_74 = 0x01080430;
-		public static final int pointer_wait_75 = 0x01080431;
-		public static final int pointer_wait_76 = 0x01080432;
-		public static final int pointer_wait_77 = 0x01080433;
-		public static final int pointer_wait_78 = 0x01080434;
-		public static final int pointer_wait_79 = 0x01080435;
-		public static final int pointer_wait_8 = 0x01080436;
-		public static final int pointer_wait_80 = 0x01080437;
-		public static final int pointer_wait_9 = 0x01080438;
-		public static final int pointer_wait_icon = 0x01080439;
-		public static final int pointer_wait_vector = 0x0108043a;
-		public static final int pointer_wait_vector_0 = 0x0108043b;
-		public static final int pointer_wait_vector_1 = 0x0108043c;
-		public static final int pointer_wait_vector_10 = 0x0108043d;
-		public static final int pointer_wait_vector_11 = 0x0108043e;
-		public static final int pointer_wait_vector_12 = 0x0108043f;
-		public static final int pointer_wait_vector_13 = 0x01080440;
-		public static final int pointer_wait_vector_14 = 0x01080441;
-		public static final int pointer_wait_vector_15 = 0x01080442;
-		public static final int pointer_wait_vector_16 = 0x01080443;
-		public static final int pointer_wait_vector_17 = 0x01080444;
-		public static final int pointer_wait_vector_18 = 0x01080445;
-		public static final int pointer_wait_vector_19 = 0x01080446;
-		public static final int pointer_wait_vector_2 = 0x01080447;
-		public static final int pointer_wait_vector_20 = 0x01080448;
-		public static final int pointer_wait_vector_21 = 0x01080449;
-		public static final int pointer_wait_vector_22 = 0x0108044a;
-		public static final int pointer_wait_vector_23 = 0x0108044b;
-		public static final int pointer_wait_vector_24 = 0x0108044c;
-		public static final int pointer_wait_vector_25 = 0x0108044d;
-		public static final int pointer_wait_vector_26 = 0x0108044e;
-		public static final int pointer_wait_vector_27 = 0x0108044f;
-		public static final int pointer_wait_vector_28 = 0x01080450;
-		public static final int pointer_wait_vector_29 = 0x01080451;
-		public static final int pointer_wait_vector_3 = 0x01080452;
-		public static final int pointer_wait_vector_30 = 0x01080453;
-		public static final int pointer_wait_vector_31 = 0x01080454;
-		public static final int pointer_wait_vector_32 = 0x01080455;
-		public static final int pointer_wait_vector_33 = 0x01080456;
-		public static final int pointer_wait_vector_34 = 0x01080457;
-		public static final int pointer_wait_vector_35 = 0x01080458;
-		public static final int pointer_wait_vector_36 = 0x01080459;
-		public static final int pointer_wait_vector_37 = 0x0108045a;
-		public static final int pointer_wait_vector_38 = 0x0108045b;
-		public static final int pointer_wait_vector_39 = 0x0108045c;
-		public static final int pointer_wait_vector_4 = 0x0108045d;
-		public static final int pointer_wait_vector_40 = 0x0108045e;
-		public static final int pointer_wait_vector_41 = 0x0108045f;
-		public static final int pointer_wait_vector_42 = 0x01080460;
-		public static final int pointer_wait_vector_43 = 0x01080461;
-		public static final int pointer_wait_vector_44 = 0x01080462;
-		public static final int pointer_wait_vector_45 = 0x01080463;
-		public static final int pointer_wait_vector_46 = 0x01080464;
-		public static final int pointer_wait_vector_47 = 0x01080465;
-		public static final int pointer_wait_vector_48 = 0x01080466;
-		public static final int pointer_wait_vector_49 = 0x01080467;
-		public static final int pointer_wait_vector_5 = 0x01080468;
-		public static final int pointer_wait_vector_50 = 0x01080469;
-		public static final int pointer_wait_vector_51 = 0x0108046a;
-		public static final int pointer_wait_vector_52 = 0x0108046b;
-		public static final int pointer_wait_vector_53 = 0x0108046c;
-		public static final int pointer_wait_vector_54 = 0x0108046d;
-		public static final int pointer_wait_vector_55 = 0x0108046e;
-		public static final int pointer_wait_vector_56 = 0x0108046f;
-		public static final int pointer_wait_vector_57 = 0x01080470;
-		public static final int pointer_wait_vector_58 = 0x01080471;
-		public static final int pointer_wait_vector_59 = 0x01080472;
-		public static final int pointer_wait_vector_6 = 0x01080473;
-		public static final int pointer_wait_vector_60 = 0x01080474;
-		public static final int pointer_wait_vector_61 = 0x01080475;
-		public static final int pointer_wait_vector_62 = 0x01080476;
-		public static final int pointer_wait_vector_63 = 0x01080477;
-		public static final int pointer_wait_vector_64 = 0x01080478;
-		public static final int pointer_wait_vector_65 = 0x01080479;
-		public static final int pointer_wait_vector_66 = 0x0108047a;
-		public static final int pointer_wait_vector_67 = 0x0108047b;
-		public static final int pointer_wait_vector_68 = 0x0108047c;
-		public static final int pointer_wait_vector_69 = 0x0108047d;
-		public static final int pointer_wait_vector_7 = 0x0108047e;
-		public static final int pointer_wait_vector_70 = 0x0108047f;
-		public static final int pointer_wait_vector_71 = 0x01080480;
-		public static final int pointer_wait_vector_72 = 0x01080481;
-		public static final int pointer_wait_vector_73 = 0x01080482;
-		public static final int pointer_wait_vector_74 = 0x01080483;
-		public static final int pointer_wait_vector_75 = 0x01080484;
-		public static final int pointer_wait_vector_76 = 0x01080485;
-		public static final int pointer_wait_vector_77 = 0x01080486;
-		public static final int pointer_wait_vector_78 = 0x01080487;
-		public static final int pointer_wait_vector_79 = 0x01080488;
-		public static final int pointer_wait_vector_8 = 0x01080489;
-		public static final int pointer_wait_vector_80 = 0x0108048a;
-		public static final int pointer_wait_vector_81 = 0x0108048b;
-		public static final int pointer_wait_vector_82 = 0x0108048c;
-		public static final int pointer_wait_vector_83 = 0x0108048d;
-		public static final int pointer_wait_vector_84 = 0x0108048e;
-		public static final int pointer_wait_vector_85 = 0x0108048f;
-		public static final int pointer_wait_vector_86 = 0x01080490;
-		public static final int pointer_wait_vector_87 = 0x01080491;
-		public static final int pointer_wait_vector_9 = 0x01080492;
-		public static final int pointer_wait_vector_icon = 0x01080493;
-		public static final int pointer_zoom_in = 0x01080494;
-		public static final int pointer_zoom_in_icon = 0x01080495;
-		public static final int pointer_zoom_in_large = 0x01080496;
-		public static final int pointer_zoom_in_large_icon = 0x01080497;
-		public static final int pointer_zoom_in_vector = 0x01080498;
-		public static final int pointer_zoom_in_vector_icon = 0x01080499;
-		public static final int pointer_zoom_out = 0x0108049a;
-		public static final int pointer_zoom_out_icon = 0x0108049b;
-		public static final int pointer_zoom_out_large = 0x0108049c;
-		public static final int pointer_zoom_out_large_icon = 0x0108049d;
-		public static final int pointer_zoom_out_vector = 0x0108049e;
-		public static final int pointer_zoom_out_vector_icon = 0x0108049f;
-		public static final int popup_background_material = 0x010804a0;
-		public static final int popup_bottom_bright = 0x010804a1;
-		public static final int popup_bottom_dark = 0x010804a2;
-		public static final int popup_bottom_medium = 0x010804a3;
-		public static final int popup_center_bright = 0x010804a4;
-		public static final int popup_center_dark = 0x010804a5;
-		public static final int popup_center_medium = 0x010804a6;
-		public static final int popup_full_bright = 0x010804a7;
-		public static final int popup_full_dark = 0x010804a8;
-		public static final int popup_inline_error = 0x010804a9;
-		public static final int popup_inline_error_above = 0x010804aa;
-		public static final int popup_inline_error_above_am = 0x010804ab;
-		public static final int popup_inline_error_above_holo_dark = 0x010804ac;
-		public static final int popup_inline_error_above_holo_dark_am = 0x010804ad;
-		public static final int popup_inline_error_above_holo_light = 0x010804ae;
-		public static final int popup_inline_error_above_holo_light_am = 0x010804af;
-		public static final int popup_inline_error_am = 0x010804b0;
-		public static final int popup_inline_error_holo_dark = 0x010804b1;
-		public static final int popup_inline_error_holo_dark_am = 0x010804b2;
-		public static final int popup_inline_error_holo_light = 0x010804b3;
-		public static final int popup_inline_error_holo_light_am = 0x010804b4;
-		public static final int popup_top_bright = 0x010804b5;
-		public static final int popup_top_dark = 0x010804b6;
+		public static final int pointer_alias = 0x01080370;
+		public static final int pointer_alias_icon = 0x01080371;
+		public static final int pointer_alias_large = 0x01080372;
+		public static final int pointer_alias_large_icon = 0x01080373;
+		public static final int pointer_alias_vector = 0x01080374;
+		public static final int pointer_alias_vector_icon = 0x01080375;
+		public static final int pointer_all_scroll = 0x01080376;
+		public static final int pointer_all_scroll_icon = 0x01080377;
+		public static final int pointer_all_scroll_large = 0x01080378;
+		public static final int pointer_all_scroll_large_icon = 0x01080379;
+		public static final int pointer_all_scroll_vector = 0x0108037a;
+		public static final int pointer_all_scroll_vector_icon = 0x0108037b;
+		public static final int pointer_arrow = 0x0108037c;
+		public static final int pointer_arrow_icon = 0x0108037d;
+		public static final int pointer_arrow_large = 0x0108037e;
+		public static final int pointer_arrow_large_icon = 0x0108037f;
+		public static final int pointer_arrow_vector = 0x01080380;
+		public static final int pointer_arrow_vector_icon = 0x01080381;
+		public static final int pointer_cell = 0x01080382;
+		public static final int pointer_cell_icon = 0x01080383;
+		public static final int pointer_cell_large = 0x01080384;
+		public static final int pointer_cell_large_icon = 0x01080385;
+		public static final int pointer_cell_vector = 0x01080386;
+		public static final int pointer_cell_vector_icon = 0x01080387;
+		public static final int pointer_context_menu = 0x01080388;
+		public static final int pointer_context_menu_icon = 0x01080389;
+		public static final int pointer_context_menu_large = 0x0108038a;
+		public static final int pointer_context_menu_large_icon = 0x0108038b;
+		public static final int pointer_context_menu_vector = 0x0108038c;
+		public static final int pointer_context_menu_vector_icon = 0x0108038d;
+		public static final int pointer_copy = 0x0108038e;
+		public static final int pointer_copy_icon = 0x0108038f;
+		public static final int pointer_copy_large = 0x01080390;
+		public static final int pointer_copy_large_icon = 0x01080391;
+		public static final int pointer_copy_vector = 0x01080392;
+		public static final int pointer_copy_vector_icon = 0x01080393;
+		public static final int pointer_crosshair = 0x01080394;
+		public static final int pointer_crosshair_icon = 0x01080395;
+		public static final int pointer_crosshair_large = 0x01080396;
+		public static final int pointer_crosshair_large_icon = 0x01080397;
+		public static final int pointer_crosshair_vector = 0x01080398;
+		public static final int pointer_crosshair_vector_icon = 0x01080399;
+		public static final int pointer_grab = 0x0108039a;
+		public static final int pointer_grab_icon = 0x0108039b;
+		public static final int pointer_grab_large = 0x0108039c;
+		public static final int pointer_grab_large_icon = 0x0108039d;
+		public static final int pointer_grab_vector = 0x0108039e;
+		public static final int pointer_grab_vector_icon = 0x0108039f;
+		public static final int pointer_grabbing = 0x010803a0;
+		public static final int pointer_grabbing_icon = 0x010803a1;
+		public static final int pointer_grabbing_large = 0x010803a2;
+		public static final int pointer_grabbing_large_icon = 0x010803a3;
+		public static final int pointer_grabbing_vector = 0x010803a4;
+		public static final int pointer_grabbing_vector_icon = 0x010803a5;
+		public static final int pointer_hand = 0x010803a6;
+		public static final int pointer_hand_icon = 0x010803a7;
+		public static final int pointer_hand_large = 0x010803a8;
+		public static final int pointer_hand_large_icon = 0x010803a9;
+		public static final int pointer_hand_vector = 0x010803aa;
+		public static final int pointer_hand_vector_icon = 0x010803ab;
+		public static final int pointer_handwriting = 0x010803ac;
+		public static final int pointer_handwriting_icon = 0x010803ad;
+		public static final int pointer_handwriting_vector = 0x010803ae;
+		public static final int pointer_handwriting_vector_icon = 0x010803af;
+		public static final int pointer_help = 0x010803b0;
+		public static final int pointer_help_icon = 0x010803b1;
+		public static final int pointer_help_large = 0x010803b2;
+		public static final int pointer_help_large_icon = 0x010803b3;
+		public static final int pointer_help_vector = 0x010803b4;
+		public static final int pointer_help_vector_icon = 0x010803b5;
+		public static final int pointer_horizontal_double_arrow = 0x010803b6;
+		public static final int pointer_horizontal_double_arrow_icon = 0x010803b7;
+		public static final int pointer_horizontal_double_arrow_large = 0x010803b8;
+		public static final int pointer_horizontal_double_arrow_large_icon = 0x010803b9;
+		public static final int pointer_horizontal_double_arrow_vector = 0x010803ba;
+		public static final int pointer_horizontal_double_arrow_vector_icon = 0x010803bb;
+		public static final int pointer_nodrop = 0x010803bc;
+		public static final int pointer_nodrop_icon = 0x010803bd;
+		public static final int pointer_nodrop_large = 0x010803be;
+		public static final int pointer_nodrop_large_icon = 0x010803bf;
+		public static final int pointer_nodrop_vector = 0x010803c0;
+		public static final int pointer_nodrop_vector_icon = 0x010803c1;
+		public static final int pointer_spot_anchor = 0x010803c2;
+		public static final int pointer_spot_anchor_icon = 0x010803c3;
+		public static final int pointer_spot_anchor_vector = 0x010803c4;
+		public static final int pointer_spot_anchor_vector_icon = 0x010803c5;
+		public static final int pointer_spot_hover = 0x010803c6;
+		public static final int pointer_spot_hover_icon = 0x010803c7;
+		public static final int pointer_spot_hover_vector = 0x010803c8;
+		public static final int pointer_spot_hover_vector_icon = 0x010803c9;
+		public static final int pointer_spot_touch = 0x010803ca;
+		public static final int pointer_spot_touch_icon = 0x010803cb;
+		public static final int pointer_spot_touch_vector = 0x010803cc;
+		public static final int pointer_spot_touch_vector_icon = 0x010803cd;
+		public static final int pointer_text = 0x010803ce;
+		public static final int pointer_text_icon = 0x010803cf;
+		public static final int pointer_text_large = 0x010803d0;
+		public static final int pointer_text_large_icon = 0x010803d1;
+		public static final int pointer_text_vector = 0x010803d2;
+		public static final int pointer_text_vector_icon = 0x010803d3;
+		public static final int pointer_top_left_diagonal_double_arrow = 0x010803d4;
+		public static final int pointer_top_left_diagonal_double_arrow_icon = 0x010803d5;
+		public static final int pointer_top_left_diagonal_double_arrow_large = 0x010803d6;
+		public static final int pointer_top_left_diagonal_double_arrow_large_icon = 0x010803d7;
+		public static final int pointer_top_left_diagonal_double_arrow_vector = 0x010803d8;
+		public static final int pointer_top_left_diagonal_double_arrow_vector_icon = 0x010803d9;
+		public static final int pointer_top_right_diagonal_double_arrow = 0x010803da;
+		public static final int pointer_top_right_diagonal_double_arrow_icon = 0x010803db;
+		public static final int pointer_top_right_diagonal_double_arrow_large = 0x010803dc;
+		public static final int pointer_top_right_diagonal_double_arrow_large_icon = 0x010803dd;
+		public static final int pointer_top_right_diagonal_double_arrow_vector = 0x010803de;
+		public static final int pointer_top_right_diagonal_double_arrow_vector_icon = 0x010803df;
+		public static final int pointer_vertical_double_arrow = 0x010803e0;
+		public static final int pointer_vertical_double_arrow_icon = 0x010803e1;
+		public static final int pointer_vertical_double_arrow_large = 0x010803e2;
+		public static final int pointer_vertical_double_arrow_large_icon = 0x010803e3;
+		public static final int pointer_vertical_double_arrow_vector = 0x010803e4;
+		public static final int pointer_vertical_double_arrow_vector_icon = 0x010803e5;
+		public static final int pointer_vertical_text = 0x010803e6;
+		public static final int pointer_vertical_text_icon = 0x010803e7;
+		public static final int pointer_vertical_text_large = 0x010803e8;
+		public static final int pointer_vertical_text_large_icon = 0x010803e9;
+		public static final int pointer_vertical_text_vector = 0x010803ea;
+		public static final int pointer_vertical_text_vector_icon = 0x010803eb;
+		public static final int pointer_wait = 0x010803ec;
+		public static final int pointer_wait_0 = 0x010803ed;
+		public static final int pointer_wait_1 = 0x010803ee;
+		public static final int pointer_wait_10 = 0x010803ef;
+		public static final int pointer_wait_11 = 0x010803f0;
+		public static final int pointer_wait_12 = 0x010803f1;
+		public static final int pointer_wait_13 = 0x010803f2;
+		public static final int pointer_wait_14 = 0x010803f3;
+		public static final int pointer_wait_15 = 0x010803f4;
+		public static final int pointer_wait_16 = 0x010803f5;
+		public static final int pointer_wait_17 = 0x010803f6;
+		public static final int pointer_wait_18 = 0x010803f7;
+		public static final int pointer_wait_19 = 0x010803f8;
+		public static final int pointer_wait_2 = 0x010803f9;
+		public static final int pointer_wait_20 = 0x010803fa;
+		public static final int pointer_wait_21 = 0x010803fb;
+		public static final int pointer_wait_22 = 0x010803fc;
+		public static final int pointer_wait_23 = 0x010803fd;
+		public static final int pointer_wait_24 = 0x010803fe;
+		public static final int pointer_wait_25 = 0x010803ff;
+		public static final int pointer_wait_26 = 0x01080400;
+		public static final int pointer_wait_27 = 0x01080401;
+		public static final int pointer_wait_28 = 0x01080402;
+		public static final int pointer_wait_29 = 0x01080403;
+		public static final int pointer_wait_3 = 0x01080404;
+		public static final int pointer_wait_30 = 0x01080405;
+		public static final int pointer_wait_31 = 0x01080406;
+		public static final int pointer_wait_32 = 0x01080407;
+		public static final int pointer_wait_33 = 0x01080408;
+		public static final int pointer_wait_34 = 0x01080409;
+		public static final int pointer_wait_35 = 0x0108040a;
+		public static final int pointer_wait_36 = 0x0108040b;
+		public static final int pointer_wait_37 = 0x0108040c;
+		public static final int pointer_wait_38 = 0x0108040d;
+		public static final int pointer_wait_39 = 0x0108040e;
+		public static final int pointer_wait_4 = 0x0108040f;
+		public static final int pointer_wait_40 = 0x01080410;
+		public static final int pointer_wait_41 = 0x01080411;
+		public static final int pointer_wait_42 = 0x01080412;
+		public static final int pointer_wait_43 = 0x01080413;
+		public static final int pointer_wait_44 = 0x01080414;
+		public static final int pointer_wait_45 = 0x01080415;
+		public static final int pointer_wait_46 = 0x01080416;
+		public static final int pointer_wait_47 = 0x01080417;
+		public static final int pointer_wait_48 = 0x01080418;
+		public static final int pointer_wait_49 = 0x01080419;
+		public static final int pointer_wait_5 = 0x0108041a;
+		public static final int pointer_wait_50 = 0x0108041b;
+		public static final int pointer_wait_51 = 0x0108041c;
+		public static final int pointer_wait_52 = 0x0108041d;
+		public static final int pointer_wait_53 = 0x0108041e;
+		public static final int pointer_wait_54 = 0x0108041f;
+		public static final int pointer_wait_55 = 0x01080420;
+		public static final int pointer_wait_56 = 0x01080421;
+		public static final int pointer_wait_57 = 0x01080422;
+		public static final int pointer_wait_58 = 0x01080423;
+		public static final int pointer_wait_59 = 0x01080424;
+		public static final int pointer_wait_6 = 0x01080425;
+		public static final int pointer_wait_60 = 0x01080426;
+		public static final int pointer_wait_61 = 0x01080427;
+		public static final int pointer_wait_62 = 0x01080428;
+		public static final int pointer_wait_63 = 0x01080429;
+		public static final int pointer_wait_64 = 0x0108042a;
+		public static final int pointer_wait_65 = 0x0108042b;
+		public static final int pointer_wait_66 = 0x0108042c;
+		public static final int pointer_wait_67 = 0x0108042d;
+		public static final int pointer_wait_68 = 0x0108042e;
+		public static final int pointer_wait_69 = 0x0108042f;
+		public static final int pointer_wait_7 = 0x01080430;
+		public static final int pointer_wait_70 = 0x01080431;
+		public static final int pointer_wait_71 = 0x01080432;
+		public static final int pointer_wait_72 = 0x01080433;
+		public static final int pointer_wait_73 = 0x01080434;
+		public static final int pointer_wait_74 = 0x01080435;
+		public static final int pointer_wait_75 = 0x01080436;
+		public static final int pointer_wait_76 = 0x01080437;
+		public static final int pointer_wait_77 = 0x01080438;
+		public static final int pointer_wait_78 = 0x01080439;
+		public static final int pointer_wait_79 = 0x0108043a;
+		public static final int pointer_wait_8 = 0x0108043b;
+		public static final int pointer_wait_80 = 0x0108043c;
+		public static final int pointer_wait_9 = 0x0108043d;
+		public static final int pointer_wait_icon = 0x0108043e;
+		public static final int pointer_wait_vector = 0x0108043f;
+		public static final int pointer_wait_vector_0 = 0x01080440;
+		public static final int pointer_wait_vector_1 = 0x01080441;
+		public static final int pointer_wait_vector_10 = 0x01080442;
+		public static final int pointer_wait_vector_11 = 0x01080443;
+		public static final int pointer_wait_vector_12 = 0x01080444;
+		public static final int pointer_wait_vector_13 = 0x01080445;
+		public static final int pointer_wait_vector_14 = 0x01080446;
+		public static final int pointer_wait_vector_15 = 0x01080447;
+		public static final int pointer_wait_vector_16 = 0x01080448;
+		public static final int pointer_wait_vector_17 = 0x01080449;
+		public static final int pointer_wait_vector_18 = 0x0108044a;
+		public static final int pointer_wait_vector_19 = 0x0108044b;
+		public static final int pointer_wait_vector_2 = 0x0108044c;
+		public static final int pointer_wait_vector_20 = 0x0108044d;
+		public static final int pointer_wait_vector_21 = 0x0108044e;
+		public static final int pointer_wait_vector_22 = 0x0108044f;
+		public static final int pointer_wait_vector_23 = 0x01080450;
+		public static final int pointer_wait_vector_24 = 0x01080451;
+		public static final int pointer_wait_vector_25 = 0x01080452;
+		public static final int pointer_wait_vector_26 = 0x01080453;
+		public static final int pointer_wait_vector_27 = 0x01080454;
+		public static final int pointer_wait_vector_28 = 0x01080455;
+		public static final int pointer_wait_vector_29 = 0x01080456;
+		public static final int pointer_wait_vector_3 = 0x01080457;
+		public static final int pointer_wait_vector_30 = 0x01080458;
+		public static final int pointer_wait_vector_31 = 0x01080459;
+		public static final int pointer_wait_vector_32 = 0x0108045a;
+		public static final int pointer_wait_vector_33 = 0x0108045b;
+		public static final int pointer_wait_vector_34 = 0x0108045c;
+		public static final int pointer_wait_vector_35 = 0x0108045d;
+		public static final int pointer_wait_vector_36 = 0x0108045e;
+		public static final int pointer_wait_vector_37 = 0x0108045f;
+		public static final int pointer_wait_vector_38 = 0x01080460;
+		public static final int pointer_wait_vector_39 = 0x01080461;
+		public static final int pointer_wait_vector_4 = 0x01080462;
+		public static final int pointer_wait_vector_40 = 0x01080463;
+		public static final int pointer_wait_vector_41 = 0x01080464;
+		public static final int pointer_wait_vector_42 = 0x01080465;
+		public static final int pointer_wait_vector_43 = 0x01080466;
+		public static final int pointer_wait_vector_44 = 0x01080467;
+		public static final int pointer_wait_vector_45 = 0x01080468;
+		public static final int pointer_wait_vector_46 = 0x01080469;
+		public static final int pointer_wait_vector_47 = 0x0108046a;
+		public static final int pointer_wait_vector_48 = 0x0108046b;
+		public static final int pointer_wait_vector_49 = 0x0108046c;
+		public static final int pointer_wait_vector_5 = 0x0108046d;
+		public static final int pointer_wait_vector_50 = 0x0108046e;
+		public static final int pointer_wait_vector_51 = 0x0108046f;
+		public static final int pointer_wait_vector_52 = 0x01080470;
+		public static final int pointer_wait_vector_53 = 0x01080471;
+		public static final int pointer_wait_vector_54 = 0x01080472;
+		public static final int pointer_wait_vector_55 = 0x01080473;
+		public static final int pointer_wait_vector_56 = 0x01080474;
+		public static final int pointer_wait_vector_57 = 0x01080475;
+		public static final int pointer_wait_vector_58 = 0x01080476;
+		public static final int pointer_wait_vector_59 = 0x01080477;
+		public static final int pointer_wait_vector_6 = 0x01080478;
+		public static final int pointer_wait_vector_60 = 0x01080479;
+		public static final int pointer_wait_vector_61 = 0x0108047a;
+		public static final int pointer_wait_vector_62 = 0x0108047b;
+		public static final int pointer_wait_vector_63 = 0x0108047c;
+		public static final int pointer_wait_vector_64 = 0x0108047d;
+		public static final int pointer_wait_vector_65 = 0x0108047e;
+		public static final int pointer_wait_vector_66 = 0x0108047f;
+		public static final int pointer_wait_vector_67 = 0x01080480;
+		public static final int pointer_wait_vector_68 = 0x01080481;
+		public static final int pointer_wait_vector_69 = 0x01080482;
+		public static final int pointer_wait_vector_7 = 0x01080483;
+		public static final int pointer_wait_vector_70 = 0x01080484;
+		public static final int pointer_wait_vector_71 = 0x01080485;
+		public static final int pointer_wait_vector_72 = 0x01080486;
+		public static final int pointer_wait_vector_73 = 0x01080487;
+		public static final int pointer_wait_vector_74 = 0x01080488;
+		public static final int pointer_wait_vector_75 = 0x01080489;
+		public static final int pointer_wait_vector_76 = 0x0108048a;
+		public static final int pointer_wait_vector_77 = 0x0108048b;
+		public static final int pointer_wait_vector_78 = 0x0108048c;
+		public static final int pointer_wait_vector_79 = 0x0108048d;
+		public static final int pointer_wait_vector_8 = 0x0108048e;
+		public static final int pointer_wait_vector_80 = 0x0108048f;
+		public static final int pointer_wait_vector_81 = 0x01080490;
+		public static final int pointer_wait_vector_82 = 0x01080491;
+		public static final int pointer_wait_vector_83 = 0x01080492;
+		public static final int pointer_wait_vector_84 = 0x01080493;
+		public static final int pointer_wait_vector_85 = 0x01080494;
+		public static final int pointer_wait_vector_86 = 0x01080495;
+		public static final int pointer_wait_vector_87 = 0x01080496;
+		public static final int pointer_wait_vector_9 = 0x01080497;
+		public static final int pointer_wait_vector_icon = 0x01080498;
+		public static final int pointer_zoom_in = 0x01080499;
+		public static final int pointer_zoom_in_icon = 0x0108049a;
+		public static final int pointer_zoom_in_large = 0x0108049b;
+		public static final int pointer_zoom_in_large_icon = 0x0108049c;
+		public static final int pointer_zoom_in_vector = 0x0108049d;
+		public static final int pointer_zoom_in_vector_icon = 0x0108049e;
+		public static final int pointer_zoom_out = 0x0108049f;
+		public static final int pointer_zoom_out_icon = 0x010804a0;
+		public static final int pointer_zoom_out_large = 0x010804a1;
+		public static final int pointer_zoom_out_large_icon = 0x010804a2;
+		public static final int pointer_zoom_out_vector = 0x010804a3;
+		public static final int pointer_zoom_out_vector_icon = 0x010804a4;
+		public static final int popup_background_material = 0x010804a5;
+		public static final int popup_bottom_bright = 0x010804a6;
+		public static final int popup_bottom_dark = 0x010804a7;
+		public static final int popup_bottom_medium = 0x010804a8;
+		public static final int popup_center_bright = 0x010804a9;
+		public static final int popup_center_dark = 0x010804aa;
+		public static final int popup_center_medium = 0x010804ab;
+		public static final int popup_full_bright = 0x010804ac;
+		public static final int popup_full_dark = 0x010804ad;
+		public static final int popup_inline_error = 0x010804ae;
+		public static final int popup_inline_error_above = 0x010804af;
+		public static final int popup_inline_error_above_am = 0x010804b0;
+		public static final int popup_inline_error_above_holo_dark = 0x010804b1;
+		public static final int popup_inline_error_above_holo_dark_am = 0x010804b2;
+		public static final int popup_inline_error_above_holo_light = 0x010804b3;
+		public static final int popup_inline_error_above_holo_light_am = 0x010804b4;
+		public static final int popup_inline_error_am = 0x010804b5;
+		public static final int popup_inline_error_holo_dark = 0x010804b6;
+		public static final int popup_inline_error_holo_dark_am = 0x010804b7;
+		public static final int popup_inline_error_holo_light = 0x010804b8;
+		public static final int popup_inline_error_holo_light_am = 0x010804b9;
+		public static final int popup_top_bright = 0x010804ba;
+		public static final int popup_top_dark = 0x010804bb;
 		public static final int presence_audio_away = 0x010800af;
 		public static final int presence_audio_busy = 0x010800b0;
 		public static final int presence_audio_online = 0x010800b1;
@@ -26457,99 +26811,99 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int presence_video_away = 0x010800ac;
 		public static final int presence_video_busy = 0x010800ad;
 		public static final int presence_video_online = 0x010800ae;
-		public static final int progress_bg_holo_dark = 0x010804b7;
-		public static final int progress_bg_holo_light = 0x010804b8;
+		public static final int progress_bg_holo_dark = 0x010804bc;
+		public static final int progress_bg_holo_light = 0x010804bd;
 		public static final int progress_horizontal = 0x0108006c;
-		public static final int progress_horizontal_holo_dark = 0x010804b9;
-		public static final int progress_horizontal_holo_light = 0x010804ba;
-		public static final int progress_horizontal_material = 0x010804bb;
-		public static final int progress_indeterminate_anim_large_material = 0x010804bc;
-		public static final int progress_indeterminate_anim_medium_material = 0x010804bd;
+		public static final int progress_horizontal_holo_dark = 0x010804be;
+		public static final int progress_horizontal_holo_light = 0x010804bf;
+		public static final int progress_horizontal_material = 0x010804c0;
+		public static final int progress_indeterminate_anim_large_material = 0x010804c1;
+		public static final int progress_indeterminate_anim_medium_material = 0x010804c2;
 		public static final int progress_indeterminate_horizontal = 0x0108006d;
-		public static final int progress_indeterminate_horizontal_holo = 0x010804be;
-		public static final int progress_indeterminate_horizontal_material = 0x010804bf;
-		public static final int progress_large = 0x010804c0;
-		public static final int progress_large_holo = 0x010804c1;
-		public static final int progress_large_material = 0x010804c2;
-		public static final int progress_large_white = 0x010804c3;
-		public static final int progress_medium = 0x010804c4;
-		public static final int progress_medium_holo = 0x010804c5;
-		public static final int progress_medium_material = 0x010804c6;
-		public static final int progress_medium_white = 0x010804c7;
-		public static final int progress_primary_holo_dark = 0x010804c8;
-		public static final int progress_primary_holo_light = 0x010804c9;
-		public static final int progress_secondary_holo_dark = 0x010804ca;
-		public static final int progress_secondary_holo_light = 0x010804cb;
-		public static final int progress_small = 0x010804cc;
-		public static final int progress_small_holo = 0x010804cd;
-		public static final int progress_small_material = 0x010804ce;
-		public static final int progress_small_titlebar = 0x010804cf;
-		public static final int progress_small_white = 0x010804d0;
-		public static final int progress_static_material = 0x010804d1;
-		public static final int progressbar_indeterminate1 = 0x010804d2;
-		public static final int progressbar_indeterminate2 = 0x010804d3;
-		public static final int progressbar_indeterminate3 = 0x010804d4;
-		public static final int progressbar_indeterminate_holo1 = 0x010804d5;
-		public static final int progressbar_indeterminate_holo2 = 0x010804d6;
-		public static final int progressbar_indeterminate_holo3 = 0x010804d7;
-		public static final int progressbar_indeterminate_holo4 = 0x010804d8;
-		public static final int progressbar_indeterminate_holo5 = 0x010804d9;
-		public static final int progressbar_indeterminate_holo6 = 0x010804da;
-		public static final int progressbar_indeterminate_holo7 = 0x010804db;
-		public static final int progressbar_indeterminate_holo8 = 0x010804dc;
-		public static final int quickcontact_badge_overlay_dark = 0x010804dd;
-		public static final int quickcontact_badge_overlay_focused_dark = 0x010804de;
-		public static final int quickcontact_badge_overlay_focused_dark_am = 0x010804df;
-		public static final int quickcontact_badge_overlay_focused_light = 0x010804e0;
-		public static final int quickcontact_badge_overlay_focused_light_am = 0x010804e1;
-		public static final int quickcontact_badge_overlay_light = 0x010804e2;
-		public static final int quickcontact_badge_overlay_normal_dark = 0x010804e3;
-		public static final int quickcontact_badge_overlay_normal_dark_am = 0x010804e4;
-		public static final int quickcontact_badge_overlay_normal_light = 0x010804e5;
-		public static final int quickcontact_badge_overlay_normal_light_am = 0x010804e6;
-		public static final int quickcontact_badge_overlay_pressed_dark = 0x010804e7;
-		public static final int quickcontact_badge_overlay_pressed_dark_am = 0x010804e8;
-		public static final int quickcontact_badge_overlay_pressed_light = 0x010804e9;
-		public static final int quickcontact_badge_overlay_pressed_light_am = 0x010804ea;
+		public static final int progress_indeterminate_horizontal_holo = 0x010804c3;
+		public static final int progress_indeterminate_horizontal_material = 0x010804c4;
+		public static final int progress_large = 0x010804c5;
+		public static final int progress_large_holo = 0x010804c6;
+		public static final int progress_large_material = 0x010804c7;
+		public static final int progress_large_white = 0x010804c8;
+		public static final int progress_medium = 0x010804c9;
+		public static final int progress_medium_holo = 0x010804ca;
+		public static final int progress_medium_material = 0x010804cb;
+		public static final int progress_medium_white = 0x010804cc;
+		public static final int progress_primary_holo_dark = 0x010804cd;
+		public static final int progress_primary_holo_light = 0x010804ce;
+		public static final int progress_secondary_holo_dark = 0x010804cf;
+		public static final int progress_secondary_holo_light = 0x010804d0;
+		public static final int progress_small = 0x010804d1;
+		public static final int progress_small_holo = 0x010804d2;
+		public static final int progress_small_material = 0x010804d3;
+		public static final int progress_small_titlebar = 0x010804d4;
+		public static final int progress_small_white = 0x010804d5;
+		public static final int progress_static_material = 0x010804d6;
+		public static final int progressbar_indeterminate1 = 0x010804d7;
+		public static final int progressbar_indeterminate2 = 0x010804d8;
+		public static final int progressbar_indeterminate3 = 0x010804d9;
+		public static final int progressbar_indeterminate_holo1 = 0x010804da;
+		public static final int progressbar_indeterminate_holo2 = 0x010804db;
+		public static final int progressbar_indeterminate_holo3 = 0x010804dc;
+		public static final int progressbar_indeterminate_holo4 = 0x010804dd;
+		public static final int progressbar_indeterminate_holo5 = 0x010804de;
+		public static final int progressbar_indeterminate_holo6 = 0x010804df;
+		public static final int progressbar_indeterminate_holo7 = 0x010804e0;
+		public static final int progressbar_indeterminate_holo8 = 0x010804e1;
+		public static final int quickcontact_badge_overlay_dark = 0x010804e2;
+		public static final int quickcontact_badge_overlay_focused_dark = 0x010804e3;
+		public static final int quickcontact_badge_overlay_focused_dark_am = 0x010804e4;
+		public static final int quickcontact_badge_overlay_focused_light = 0x010804e5;
+		public static final int quickcontact_badge_overlay_focused_light_am = 0x010804e6;
+		public static final int quickcontact_badge_overlay_light = 0x010804e7;
+		public static final int quickcontact_badge_overlay_normal_dark = 0x010804e8;
+		public static final int quickcontact_badge_overlay_normal_dark_am = 0x010804e9;
+		public static final int quickcontact_badge_overlay_normal_light = 0x010804ea;
+		public static final int quickcontact_badge_overlay_normal_light_am = 0x010804eb;
+		public static final int quickcontact_badge_overlay_pressed_dark = 0x010804ec;
+		public static final int quickcontact_badge_overlay_pressed_dark_am = 0x010804ed;
+		public static final int quickcontact_badge_overlay_pressed_light = 0x010804ee;
+		public static final int quickcontact_badge_overlay_pressed_light_am = 0x010804ef;
 		public static final int radiobutton_off_background = 0x0108006e;
 		public static final int radiobutton_on_background = 0x0108006f;
-		public static final int rate_star_big_half = 0x010804eb;
-		public static final int rate_star_big_half_holo_dark = 0x010804ec;
-		public static final int rate_star_big_half_holo_light = 0x010804ed;
-		public static final int rate_star_big_off = 0x010804ee;
-		public static final int rate_star_big_off_holo_dark = 0x010804ef;
-		public static final int rate_star_big_off_holo_light = 0x010804f0;
-		public static final int rate_star_big_on = 0x010804f1;
-		public static final int rate_star_big_on_holo_dark = 0x010804f2;
-		public static final int rate_star_big_on_holo_light = 0x010804f3;
-		public static final int rate_star_small_half = 0x010804f4;
-		public static final int rate_star_small_half_holo_dark = 0x010804f5;
-		public static final int rate_star_small_half_holo_light = 0x010804f6;
-		public static final int rate_star_small_off = 0x010804f7;
-		public static final int rate_star_small_off_holo_dark = 0x010804f8;
-		public static final int rate_star_small_off_holo_light = 0x010804f9;
-		public static final int rate_star_small_on = 0x010804fa;
-		public static final int rate_star_small_on_holo_dark = 0x010804fb;
-		public static final int rate_star_small_on_holo_light = 0x010804fc;
-		public static final int ratingbar = 0x010804fd;
-		public static final int ratingbar_full = 0x010804fe;
-		public static final int ratingbar_full_empty = 0x010804ff;
-		public static final int ratingbar_full_empty_holo_dark = 0x01080500;
-		public static final int ratingbar_full_empty_holo_light = 0x01080501;
-		public static final int ratingbar_full_filled = 0x01080502;
-		public static final int ratingbar_full_filled_holo_dark = 0x01080503;
-		public static final int ratingbar_full_filled_holo_light = 0x01080504;
-		public static final int ratingbar_full_holo_dark = 0x01080505;
-		public static final int ratingbar_full_holo_light = 0x01080506;
-		public static final int ratingbar_holo_dark = 0x01080507;
-		public static final int ratingbar_holo_light = 0x01080508;
-		public static final int ratingbar_indicator_material = 0x01080509;
-		public static final int ratingbar_material = 0x0108050a;
-		public static final int ratingbar_small = 0x0108050b;
-		public static final int ratingbar_small_holo_dark = 0x0108050c;
-		public static final int ratingbar_small_holo_light = 0x0108050d;
-		public static final int ratingbar_small_material = 0x0108050e;
-		public static final int safe_mode_background = 0x010805f4;
+		public static final int rate_star_big_half = 0x010804f0;
+		public static final int rate_star_big_half_holo_dark = 0x010804f1;
+		public static final int rate_star_big_half_holo_light = 0x010804f2;
+		public static final int rate_star_big_off = 0x010804f3;
+		public static final int rate_star_big_off_holo_dark = 0x010804f4;
+		public static final int rate_star_big_off_holo_light = 0x010804f5;
+		public static final int rate_star_big_on = 0x010804f6;
+		public static final int rate_star_big_on_holo_dark = 0x010804f7;
+		public static final int rate_star_big_on_holo_light = 0x010804f8;
+		public static final int rate_star_small_half = 0x010804f9;
+		public static final int rate_star_small_half_holo_dark = 0x010804fa;
+		public static final int rate_star_small_half_holo_light = 0x010804fb;
+		public static final int rate_star_small_off = 0x010804fc;
+		public static final int rate_star_small_off_holo_dark = 0x010804fd;
+		public static final int rate_star_small_off_holo_light = 0x010804fe;
+		public static final int rate_star_small_on = 0x010804ff;
+		public static final int rate_star_small_on_holo_dark = 0x01080500;
+		public static final int rate_star_small_on_holo_light = 0x01080501;
+		public static final int ratingbar = 0x01080502;
+		public static final int ratingbar_full = 0x01080503;
+		public static final int ratingbar_full_empty = 0x01080504;
+		public static final int ratingbar_full_empty_holo_dark = 0x01080505;
+		public static final int ratingbar_full_empty_holo_light = 0x01080506;
+		public static final int ratingbar_full_filled = 0x01080507;
+		public static final int ratingbar_full_filled_holo_dark = 0x01080508;
+		public static final int ratingbar_full_filled_holo_light = 0x01080509;
+		public static final int ratingbar_full_holo_dark = 0x0108050a;
+		public static final int ratingbar_full_holo_light = 0x0108050b;
+		public static final int ratingbar_holo_dark = 0x0108050c;
+		public static final int ratingbar_holo_light = 0x0108050d;
+		public static final int ratingbar_indicator_material = 0x0108050e;
+		public static final int ratingbar_material = 0x0108050f;
+		public static final int ratingbar_small = 0x01080510;
+		public static final int ratingbar_small_holo_dark = 0x01080511;
+		public static final int ratingbar_small_holo_light = 0x01080512;
+		public static final int ratingbar_small_material = 0x01080513;
+		public static final int safe_mode_background = 0x010805f9;
 		public static final int screen_background_dark = 0x01080098;
 		/**  Semi-transparent background that can be used when placing a dark
        themed UI on top of some arbitrary background (such as the
@@ -26560,105 +26914,105 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          a dark (default theme) UI more visible.
          */
 		public static final int screen_background_dark_transparent = 0x010800a9;
-		public static final int screen_background_holo_dark = 0x010805fd;
-		public static final int screen_background_holo_light = 0x010805fc;
+		public static final int screen_background_holo_dark = 0x01080602;
+		public static final int screen_background_holo_light = 0x01080601;
 		public static final int screen_background_light = 0x01080099;
 		/**  Background drawable that can be used for a transparent activity to
          be able to display a light UI: this lightens its background to make
          a light UI more visible.
          */
 		public static final int screen_background_light_transparent = 0x010800aa;
-		public static final int screen_background_selector_dark = 0x0108050f;
-		public static final int screen_background_selector_light = 0x01080510;
-		public static final int scrollbar_handle_accelerated_anim2 = 0x01080511;
-		public static final int scrollbar_handle_holo_dark = 0x01080512;
-		public static final int scrollbar_handle_holo_light = 0x01080513;
-		public static final int scrollbar_handle_horizontal = 0x01080514;
-		public static final int scrollbar_handle_material = 0x01080515;
-		public static final int scrollbar_handle_vertical = 0x01080516;
-		public static final int scrubber_control_disabled_holo = 0x01080517;
-		public static final int scrubber_control_focused_holo = 0x01080518;
-		public static final int scrubber_control_normal_holo = 0x01080519;
-		public static final int scrubber_control_pressed_holo = 0x0108051a;
-		public static final int scrubber_control_selector_holo = 0x0108051b;
-		public static final int scrubber_primary_holo = 0x0108051c;
-		public static final int scrubber_progress_horizontal_holo_dark = 0x0108051d;
-		public static final int scrubber_progress_horizontal_holo_light = 0x0108051e;
-		public static final int scrubber_secondary_holo = 0x0108051f;
-		public static final int scrubber_track_holo_dark = 0x01080520;
-		public static final int scrubber_track_holo_light = 0x01080521;
-		public static final int search_bar_default_color = 0x010805f3;
-		public static final int seek_thumb = 0x01080522;
-		public static final int seek_thumb_normal = 0x01080523;
-		public static final int seek_thumb_pressed = 0x01080524;
-		public static final int seek_thumb_selected = 0x01080525;
-		public static final int seekbar_thumb_material_anim = 0x01080526;
-		public static final int seekbar_thumb_pressed_to_unpressed = 0x01080527;
-		public static final int seekbar_thumb_pressed_to_unpressed_animation = 0x01080528;
-		public static final int seekbar_thumb_unpressed_to_pressed = 0x01080529;
-		public static final int seekbar_thumb_unpressed_to_pressed_animation = 0x0108052a;
-		public static final int seekbar_tick_mark_material = 0x0108052b;
-		public static final int seekbar_track_material = 0x0108052c;
+		public static final int screen_background_selector_dark = 0x01080514;
+		public static final int screen_background_selector_light = 0x01080515;
+		public static final int scrollbar_handle_accelerated_anim2 = 0x01080516;
+		public static final int scrollbar_handle_holo_dark = 0x01080517;
+		public static final int scrollbar_handle_holo_light = 0x01080518;
+		public static final int scrollbar_handle_horizontal = 0x01080519;
+		public static final int scrollbar_handle_material = 0x0108051a;
+		public static final int scrollbar_handle_vertical = 0x0108051b;
+		public static final int scrubber_control_disabled_holo = 0x0108051c;
+		public static final int scrubber_control_focused_holo = 0x0108051d;
+		public static final int scrubber_control_normal_holo = 0x0108051e;
+		public static final int scrubber_control_pressed_holo = 0x0108051f;
+		public static final int scrubber_control_selector_holo = 0x01080520;
+		public static final int scrubber_primary_holo = 0x01080521;
+		public static final int scrubber_progress_horizontal_holo_dark = 0x01080522;
+		public static final int scrubber_progress_horizontal_holo_light = 0x01080523;
+		public static final int scrubber_secondary_holo = 0x01080524;
+		public static final int scrubber_track_holo_dark = 0x01080525;
+		public static final int scrubber_track_holo_light = 0x01080526;
+		public static final int search_bar_default_color = 0x010805f8;
+		public static final int seek_thumb = 0x01080527;
+		public static final int seek_thumb_normal = 0x01080528;
+		public static final int seek_thumb_pressed = 0x01080529;
+		public static final int seek_thumb_selected = 0x0108052a;
+		public static final int seekbar_thumb_material_anim = 0x0108052b;
+		public static final int seekbar_thumb_pressed_to_unpressed = 0x0108052c;
+		public static final int seekbar_thumb_pressed_to_unpressed_animation = 0x0108052d;
+		public static final int seekbar_thumb_unpressed_to_pressed = 0x0108052e;
+		public static final int seekbar_thumb_unpressed_to_pressed_animation = 0x0108052f;
+		public static final int seekbar_tick_mark_material = 0x01080530;
+		public static final int seekbar_track_material = 0x01080531;
 		/**  For date picker widget
          */
-		public static final int selected_day_background = 0x010805f6;
-		public static final int spinner_16_inner_holo = 0x0108052d;
-		public static final int spinner_16_outer_holo = 0x0108052e;
-		public static final int spinner_48_inner_holo = 0x0108052f;
-		public static final int spinner_48_outer_holo = 0x01080530;
-		public static final int spinner_76_inner_holo = 0x01080531;
-		public static final int spinner_76_outer_holo = 0x01080532;
-		public static final int spinner_ab_default_holo_dark = 0x01080533;
-		public static final int spinner_ab_default_holo_dark_am = 0x01080534;
-		public static final int spinner_ab_default_holo_light = 0x01080535;
-		public static final int spinner_ab_default_holo_light_am = 0x01080536;
-		public static final int spinner_ab_disabled_holo_dark = 0x01080537;
-		public static final int spinner_ab_disabled_holo_dark_am = 0x01080538;
-		public static final int spinner_ab_disabled_holo_light = 0x01080539;
-		public static final int spinner_ab_disabled_holo_light_am = 0x0108053a;
-		public static final int spinner_ab_focused_holo_dark = 0x0108053b;
-		public static final int spinner_ab_focused_holo_dark_am = 0x0108053c;
-		public static final int spinner_ab_focused_holo_light = 0x0108053d;
-		public static final int spinner_ab_focused_holo_light_am = 0x0108053e;
-		public static final int spinner_ab_holo_dark = 0x0108053f;
-		public static final int spinner_ab_holo_light = 0x01080540;
-		public static final int spinner_ab_pressed_holo_dark = 0x01080541;
-		public static final int spinner_ab_pressed_holo_dark_am = 0x01080542;
-		public static final int spinner_ab_pressed_holo_light = 0x01080543;
-		public static final int spinner_ab_pressed_holo_light_am = 0x01080544;
+		public static final int selected_day_background = 0x010805fb;
+		public static final int spinner_16_inner_holo = 0x01080532;
+		public static final int spinner_16_outer_holo = 0x01080533;
+		public static final int spinner_48_inner_holo = 0x01080534;
+		public static final int spinner_48_outer_holo = 0x01080535;
+		public static final int spinner_76_inner_holo = 0x01080536;
+		public static final int spinner_76_outer_holo = 0x01080537;
+		public static final int spinner_ab_default_holo_dark = 0x01080538;
+		public static final int spinner_ab_default_holo_dark_am = 0x01080539;
+		public static final int spinner_ab_default_holo_light = 0x0108053a;
+		public static final int spinner_ab_default_holo_light_am = 0x0108053b;
+		public static final int spinner_ab_disabled_holo_dark = 0x0108053c;
+		public static final int spinner_ab_disabled_holo_dark_am = 0x0108053d;
+		public static final int spinner_ab_disabled_holo_light = 0x0108053e;
+		public static final int spinner_ab_disabled_holo_light_am = 0x0108053f;
+		public static final int spinner_ab_focused_holo_dark = 0x01080540;
+		public static final int spinner_ab_focused_holo_dark_am = 0x01080541;
+		public static final int spinner_ab_focused_holo_light = 0x01080542;
+		public static final int spinner_ab_focused_holo_light_am = 0x01080543;
+		public static final int spinner_ab_holo_dark = 0x01080544;
+		public static final int spinner_ab_holo_light = 0x01080545;
+		public static final int spinner_ab_pressed_holo_dark = 0x01080546;
+		public static final int spinner_ab_pressed_holo_dark_am = 0x01080547;
+		public static final int spinner_ab_pressed_holo_light = 0x01080548;
+		public static final int spinner_ab_pressed_holo_light_am = 0x01080549;
 		public static final int spinner_background = 0x01080070;
-		public static final int spinner_background_holo_dark = 0x01080545;
-		public static final int spinner_background_holo_light = 0x01080546;
-		public static final int spinner_background_material = 0x01080547;
-		public static final int spinner_black_16 = 0x01080548;
-		public static final int spinner_black_48 = 0x01080549;
-		public static final int spinner_black_76 = 0x0108054a;
-		public static final int spinner_default_holo_dark = 0x0108054b;
-		public static final int spinner_default_holo_dark_am = 0x0108054c;
-		public static final int spinner_default_holo_light = 0x0108054d;
-		public static final int spinner_default_holo_light_am = 0x0108054e;
-		public static final int spinner_disabled_holo_dark = 0x0108054f;
-		public static final int spinner_disabled_holo_dark_am = 0x01080550;
-		public static final int spinner_disabled_holo_light = 0x01080551;
-		public static final int spinner_disabled_holo_light_am = 0x01080552;
+		public static final int spinner_background_holo_dark = 0x0108054a;
+		public static final int spinner_background_holo_light = 0x0108054b;
+		public static final int spinner_background_material = 0x0108054c;
+		public static final int spinner_black_16 = 0x0108054d;
+		public static final int spinner_black_48 = 0x0108054e;
+		public static final int spinner_black_76 = 0x0108054f;
+		public static final int spinner_default_holo_dark = 0x01080550;
+		public static final int spinner_default_holo_dark_am = 0x01080551;
+		public static final int spinner_default_holo_light = 0x01080552;
+		public static final int spinner_default_holo_light_am = 0x01080553;
+		public static final int spinner_disabled_holo_dark = 0x01080554;
+		public static final int spinner_disabled_holo_dark_am = 0x01080555;
+		public static final int spinner_disabled_holo_light = 0x01080556;
+		public static final int spinner_disabled_holo_light_am = 0x01080557;
 		public static final int spinner_dropdown_background = 0x01080071;
-		public static final int spinner_dropdown_background_down = 0x01080553;
-		public static final int spinner_dropdown_background_up = 0x01080554;
-		public static final int spinner_focused_holo_dark = 0x01080555;
-		public static final int spinner_focused_holo_dark_am = 0x01080556;
-		public static final int spinner_focused_holo_light = 0x01080557;
-		public static final int spinner_focused_holo_light_am = 0x01080558;
-		public static final int spinner_normal = 0x01080559;
-		public static final int spinner_press = 0x0108055a;
-		public static final int spinner_pressed_holo_dark = 0x0108055b;
-		public static final int spinner_pressed_holo_dark_am = 0x0108055c;
-		public static final int spinner_pressed_holo_light = 0x0108055d;
-		public static final int spinner_pressed_holo_light_am = 0x0108055e;
-		public static final int spinner_select = 0x0108055f;
-		public static final int spinner_textfield_background_material = 0x01080560;
-		public static final int spinner_white_16 = 0x01080561;
-		public static final int spinner_white_48 = 0x01080562;
-		public static final int spinner_white_76 = 0x01080563;
+		public static final int spinner_dropdown_background_down = 0x01080558;
+		public static final int spinner_dropdown_background_up = 0x01080559;
+		public static final int spinner_focused_holo_dark = 0x0108055a;
+		public static final int spinner_focused_holo_dark_am = 0x0108055b;
+		public static final int spinner_focused_holo_light = 0x0108055c;
+		public static final int spinner_focused_holo_light_am = 0x0108055d;
+		public static final int spinner_normal = 0x0108055e;
+		public static final int spinner_press = 0x0108055f;
+		public static final int spinner_pressed_holo_dark = 0x01080560;
+		public static final int spinner_pressed_holo_dark_am = 0x01080561;
+		public static final int spinner_pressed_holo_light = 0x01080562;
+		public static final int spinner_pressed_holo_light_am = 0x01080563;
+		public static final int spinner_select = 0x01080564;
+		public static final int spinner_textfield_background_material = 0x01080565;
+		public static final int spinner_white_16 = 0x01080566;
+		public static final int spinner_white_48 = 0x01080567;
+		public static final int spinner_white_76 = 0x01080568;
 		public static final int star_big_off = 0x01080073;
 		public static final int star_big_on = 0x01080072;
 		public static final int star_off = 0x01080075;
@@ -26672,19 +27026,19 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int stat_notify_sdcard_prepare = 0x010800ab;
 		public static final int stat_notify_sdcard_usb = 0x0108007b;
 		public static final int stat_notify_sync = 0x0108007c;
-		public static final int stat_notify_sync_anim0 = 0x01080564;
+		public static final int stat_notify_sync_anim0 = 0x01080569;
 		public static final int stat_notify_sync_noanim = 0x0108007d;
 		public static final int stat_notify_voicemail = 0x0108007e;
 		public static final int stat_sys_data_bluetooth = 0x01080080;
 		public static final int stat_sys_download = 0x01080081;
-		public static final int stat_sys_download_anim0 = 0x01080565;
-		public static final int stat_sys_download_anim1 = 0x01080566;
-		public static final int stat_sys_download_anim2 = 0x01080567;
-		public static final int stat_sys_download_anim3 = 0x01080568;
-		public static final int stat_sys_download_anim4 = 0x01080569;
-		public static final int stat_sys_download_anim5 = 0x0108056a;
+		public static final int stat_sys_download_anim0 = 0x0108056a;
+		public static final int stat_sys_download_anim1 = 0x0108056b;
+		public static final int stat_sys_download_anim2 = 0x0108056c;
+		public static final int stat_sys_download_anim3 = 0x0108056d;
+		public static final int stat_sys_download_anim4 = 0x0108056e;
+		public static final int stat_sys_download_anim5 = 0x0108056f;
 		public static final int stat_sys_download_done = 0x01080082;
-		public static final int stat_sys_download_done_static = 0x0108056b;
+		public static final int stat_sys_download_done_static = 0x01080570;
 		public static final int stat_sys_headset = 0x01080083;
 		/**  @deprecated Replaced by a private asset in the phone app.
          */
@@ -26700,12 +27054,12 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int stat_sys_phone_call_on_hold = 0x01080086;
 		public static final int stat_sys_speakerphone = 0x01080087;
 		public static final int stat_sys_upload = 0x01080088;
-		public static final int stat_sys_upload_anim0 = 0x0108056c;
-		public static final int stat_sys_upload_anim1 = 0x0108056d;
-		public static final int stat_sys_upload_anim2 = 0x0108056e;
-		public static final int stat_sys_upload_anim3 = 0x0108056f;
-		public static final int stat_sys_upload_anim4 = 0x01080570;
-		public static final int stat_sys_upload_anim5 = 0x01080571;
+		public static final int stat_sys_upload_anim0 = 0x01080571;
+		public static final int stat_sys_upload_anim1 = 0x01080572;
+		public static final int stat_sys_upload_anim2 = 0x01080573;
+		public static final int stat_sys_upload_anim3 = 0x01080574;
+		public static final int stat_sys_upload_anim4 = 0x01080575;
+		public static final int stat_sys_upload_anim5 = 0x01080576;
 		public static final int stat_sys_upload_done = 0x01080089;
 		/**  @deprecated Replaced by a private asset in the phone app.
          */
@@ -26716,32 +27070,32 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		@Deprecated
 		public static final int stat_sys_vp_phone_call_on_hold = 0x010800a8;
 		public static final int stat_sys_warning = 0x0108008a;
-		public static final int status_bar_closed_default_background = 0x010805f1;
+		public static final int status_bar_closed_default_background = 0x010805f6;
 		public static final int status_bar_item_app_background = 0x0108008b;
-		public static final int status_bar_item_app_background_normal = 0x01080572;
+		public static final int status_bar_item_app_background_normal = 0x01080577;
 		public static final int status_bar_item_background = 0x0108008c;
-		public static final int status_bar_item_background_focus = 0x01080573;
-		public static final int status_bar_item_background_normal = 0x01080574;
-		public static final int status_bar_item_background_pressed = 0x01080575;
-		public static final int status_bar_opened_default_background = 0x010805f2;
-		public static final int switch_bg_focused_holo_dark = 0x01080576;
-		public static final int switch_bg_focused_holo_light = 0x01080577;
-		public static final int switch_bg_holo_dark = 0x01080578;
-		public static final int switch_bg_holo_light = 0x01080579;
-		public static final int switch_inner_holo_dark = 0x0108057a;
-		public static final int switch_inner_holo_light = 0x0108057b;
-		public static final int switch_thumb_activated_holo_dark = 0x0108057c;
-		public static final int switch_thumb_activated_holo_light = 0x0108057d;
-		public static final int switch_thumb_disabled_holo_dark = 0x0108057e;
-		public static final int switch_thumb_disabled_holo_light = 0x0108057f;
-		public static final int switch_thumb_holo_dark = 0x01080580;
-		public static final int switch_thumb_holo_light = 0x01080581;
-		public static final int switch_thumb_material_anim = 0x01080582;
-		public static final int switch_thumb_pressed_holo_dark = 0x01080583;
-		public static final int switch_thumb_pressed_holo_light = 0x01080584;
-		public static final int switch_track_holo_dark = 0x01080585;
-		public static final int switch_track_holo_light = 0x01080586;
-		public static final int switch_track_material = 0x01080587;
+		public static final int status_bar_item_background_focus = 0x01080578;
+		public static final int status_bar_item_background_normal = 0x01080579;
+		public static final int status_bar_item_background_pressed = 0x0108057a;
+		public static final int status_bar_opened_default_background = 0x010805f7;
+		public static final int switch_bg_focused_holo_dark = 0x0108057b;
+		public static final int switch_bg_focused_holo_light = 0x0108057c;
+		public static final int switch_bg_holo_dark = 0x0108057d;
+		public static final int switch_bg_holo_light = 0x0108057e;
+		public static final int switch_inner_holo_dark = 0x0108057f;
+		public static final int switch_inner_holo_light = 0x01080580;
+		public static final int switch_thumb_activated_holo_dark = 0x01080581;
+		public static final int switch_thumb_activated_holo_light = 0x01080582;
+		public static final int switch_thumb_disabled_holo_dark = 0x01080583;
+		public static final int switch_thumb_disabled_holo_light = 0x01080584;
+		public static final int switch_thumb_holo_dark = 0x01080585;
+		public static final int switch_thumb_holo_light = 0x01080586;
+		public static final int switch_thumb_material_anim = 0x01080587;
+		public static final int switch_thumb_pressed_holo_dark = 0x01080588;
+		public static final int switch_thumb_pressed_holo_light = 0x01080589;
+		public static final int switch_track_holo_dark = 0x0108058a;
+		public static final int switch_track_holo_light = 0x0108058b;
+		public static final int switch_track_material = 0x0108058c;
 		public static final int sym_action_call = 0x0108008d;
 		public static final int sym_action_chat = 0x0108008e;
 		public static final int sym_action_email = 0x0108008f;
@@ -26750,117 +27104,122 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int sym_call_outgoing = 0x01080092;
 		public static final int sym_contact_card = 0x01080094;
 		public static final int sym_def_app_icon = 0x01080093;
-		public static final int sym_def_app_icon_background = 0x01080588;
-		public static final int sym_keyboard_delete = 0x01080589;
-		public static final int sym_keyboard_delete_holo = 0x0108058a;
-		public static final int sym_keyboard_enter = 0x0108058b;
-		public static final int sym_keyboard_feedback_delete = 0x0108058c;
-		public static final int sym_keyboard_feedback_ok = 0x0108058d;
-		public static final int sym_keyboard_feedback_shift = 0x0108058e;
-		public static final int sym_keyboard_feedback_space = 0x0108058f;
-		public static final int sym_keyboard_num0_no_plus = 0x01080590;
-		public static final int sym_keyboard_num1 = 0x01080591;
-		public static final int sym_keyboard_num2 = 0x01080592;
-		public static final int sym_keyboard_num3 = 0x01080593;
-		public static final int sym_keyboard_num4 = 0x01080594;
-		public static final int sym_keyboard_num5 = 0x01080595;
-		public static final int sym_keyboard_num6 = 0x01080596;
-		public static final int sym_keyboard_num7 = 0x01080597;
-		public static final int sym_keyboard_num8 = 0x01080598;
-		public static final int sym_keyboard_num9 = 0x01080599;
-		public static final int sym_keyboard_ok = 0x0108059a;
-		public static final int sym_keyboard_shift = 0x0108059b;
-		public static final int sym_keyboard_space = 0x0108059c;
-		public static final int tab_bottom_left = 0x0108059d;
-		public static final int tab_bottom_right = 0x0108059e;
-		public static final int tab_focus = 0x0108059f;
-		public static final int tab_focus_bar_left = 0x010805a0;
-		public static final int tab_focus_bar_right = 0x010805a1;
-		public static final int tab_indicator = 0x010805a2;
-		public static final int tab_indicator_ab_holo = 0x010805a3;
-		public static final int tab_indicator_holo = 0x010805a4;
-		public static final int tab_indicator_material = 0x010805a5;
-		public static final int tab_indicator_resolver = 0x010805a6;
-		public static final int tab_press = 0x010805a7;
-		public static final int tab_press_bar_left = 0x010805a8;
-		public static final int tab_press_bar_right = 0x010805a9;
-		public static final int tab_selected = 0x010805aa;
-		public static final int tab_selected_bar_left = 0x010805ab;
-		public static final int tab_selected_bar_right = 0x010805ac;
-		public static final int tab_selected_focused_holo = 0x010805ad;
-		public static final int tab_selected_holo = 0x010805ae;
-		public static final int tab_selected_pressed_holo = 0x010805af;
-		public static final int tab_unselected = 0x010805b0;
-		public static final int tab_unselected_focused_holo = 0x010805b1;
-		public static final int tab_unselected_holo = 0x010805b2;
-		public static final int tab_unselected_pressed_holo = 0x010805b3;
-		public static final int text_cursor_holo_dark = 0x010805b4;
-		public static final int text_cursor_holo_light = 0x010805b5;
-		public static final int text_cursor_material = 0x010805b6;
-		public static final int text_edit_paste_window = 0x010805b7;
-		public static final int text_edit_side_paste_window = 0x010805b8;
-		public static final int text_edit_suggestions_window = 0x010805b9;
-		public static final int text_select_handle_left_material = 0x010805ba;
-		public static final int text_select_handle_left_mtrl_alpha = 0x010805bb;
-		public static final int text_select_handle_middle_material = 0x010805bc;
-		public static final int text_select_handle_middle_mtrl_alpha = 0x010805bd;
-		public static final int text_select_handle_right_material = 0x010805be;
-		public static final int text_select_handle_right_mtrl_alpha = 0x010805bf;
-		public static final int textfield_activated_holo_dark = 0x010805c0;
-		public static final int textfield_activated_holo_light = 0x010805c1;
-		public static final int textfield_activated_mtrl_alpha = 0x010805c2;
-		public static final int textfield_default = 0x010805c3;
-		public static final int textfield_default_holo_dark = 0x010805c4;
-		public static final int textfield_default_holo_light = 0x010805c5;
-		public static final int textfield_default_mtrl_alpha = 0x010805c6;
-		public static final int textfield_disabled = 0x010805c7;
-		public static final int textfield_disabled_focused_holo_dark = 0x010805c8;
-		public static final int textfield_disabled_focused_holo_light = 0x010805c9;
-		public static final int textfield_disabled_holo_dark = 0x010805ca;
-		public static final int textfield_disabled_holo_light = 0x010805cb;
-		public static final int textfield_disabled_selected = 0x010805cc;
-		public static final int textfield_focused_holo_dark = 0x010805cd;
-		public static final int textfield_focused_holo_light = 0x010805ce;
-		public static final int textfield_multiline_activated_holo_dark = 0x010805cf;
-		public static final int textfield_multiline_activated_holo_light = 0x010805d0;
-		public static final int textfield_multiline_default_holo_dark = 0x010805d1;
-		public static final int textfield_multiline_default_holo_light = 0x010805d2;
-		public static final int textfield_multiline_disabled_focused_holo_dark = 0x010805d3;
-		public static final int textfield_multiline_disabled_focused_holo_light = 0x010805d4;
-		public static final int textfield_multiline_disabled_holo_dark = 0x010805d5;
-		public static final int textfield_multiline_disabled_holo_light = 0x010805d6;
-		public static final int textfield_multiline_focused_holo_dark = 0x010805d7;
-		public static final int textfield_multiline_focused_holo_light = 0x010805d8;
-		public static final int textfield_search_activated_mtrl_alpha = 0x010805d9;
-		public static final int textfield_search_default_holo_dark = 0x010805da;
-		public static final int textfield_search_default_holo_light = 0x010805db;
-		public static final int textfield_search_default_mtrl_alpha = 0x010805dc;
-		public static final int textfield_search_material = 0x010805dd;
-		public static final int textfield_search_right_default_holo_dark = 0x010805de;
-		public static final int textfield_search_right_default_holo_light = 0x010805df;
-		public static final int textfield_search_right_selected_holo_dark = 0x010805e0;
-		public static final int textfield_search_right_selected_holo_light = 0x010805e1;
-		public static final int textfield_search_selected_holo_dark = 0x010805e2;
-		public static final int textfield_search_selected_holo_light = 0x010805e3;
-		public static final int textfield_searchview_holo_dark = 0x010805e4;
-		public static final int textfield_searchview_holo_light = 0x010805e5;
-		public static final int textfield_searchview_right_holo_dark = 0x010805e6;
-		public static final int textfield_searchview_right_holo_light = 0x010805e7;
-		public static final int textfield_selected = 0x010805e8;
-		public static final int time_picker_editable_background = 0x010805e9;
+		public static final int sym_def_app_icon_background = 0x0108058d;
+		public static final int sym_keyboard_delete = 0x0108058e;
+		public static final int sym_keyboard_delete_holo = 0x0108058f;
+		public static final int sym_keyboard_enter = 0x01080590;
+		public static final int sym_keyboard_feedback_delete = 0x01080591;
+		public static final int sym_keyboard_feedback_ok = 0x01080592;
+		public static final int sym_keyboard_feedback_shift = 0x01080593;
+		public static final int sym_keyboard_feedback_space = 0x01080594;
+		public static final int sym_keyboard_num0_no_plus = 0x01080595;
+		public static final int sym_keyboard_num1 = 0x01080596;
+		public static final int sym_keyboard_num2 = 0x01080597;
+		public static final int sym_keyboard_num3 = 0x01080598;
+		public static final int sym_keyboard_num4 = 0x01080599;
+		public static final int sym_keyboard_num5 = 0x0108059a;
+		public static final int sym_keyboard_num6 = 0x0108059b;
+		public static final int sym_keyboard_num7 = 0x0108059c;
+		public static final int sym_keyboard_num8 = 0x0108059d;
+		public static final int sym_keyboard_num9 = 0x0108059e;
+		public static final int sym_keyboard_ok = 0x0108059f;
+		public static final int sym_keyboard_shift = 0x010805a0;
+		public static final int sym_keyboard_space = 0x010805a1;
+		public static final int tab_bottom_left = 0x010805a2;
+		public static final int tab_bottom_right = 0x010805a3;
+		public static final int tab_focus = 0x010805a4;
+		public static final int tab_focus_bar_left = 0x010805a5;
+		public static final int tab_focus_bar_right = 0x010805a6;
+		public static final int tab_indicator = 0x010805a7;
+		public static final int tab_indicator_ab_holo = 0x010805a8;
+		public static final int tab_indicator_holo = 0x010805a9;
+		public static final int tab_indicator_material = 0x010805aa;
+		public static final int tab_indicator_resolver = 0x010805ab;
+		public static final int tab_press = 0x010805ac;
+		public static final int tab_press_bar_left = 0x010805ad;
+		public static final int tab_press_bar_right = 0x010805ae;
+		public static final int tab_selected = 0x010805af;
+		public static final int tab_selected_bar_left = 0x010805b0;
+		public static final int tab_selected_bar_right = 0x010805b1;
+		public static final int tab_selected_focused_holo = 0x010805b2;
+		public static final int tab_selected_holo = 0x010805b3;
+		public static final int tab_selected_pressed_holo = 0x010805b4;
+		public static final int tab_unselected = 0x010805b5;
+		public static final int tab_unselected_focused_holo = 0x010805b6;
+		public static final int tab_unselected_holo = 0x010805b7;
+		public static final int tab_unselected_pressed_holo = 0x010805b8;
+		public static final int text_cursor_holo_dark = 0x010805b9;
+		public static final int text_cursor_holo_light = 0x010805ba;
+		public static final int text_cursor_material = 0x010805bb;
+		public static final int text_edit_paste_window = 0x010805bc;
+		public static final int text_edit_side_paste_window = 0x010805bd;
+		public static final int text_edit_suggestions_window = 0x010805be;
+		public static final int text_select_handle_left_material = 0x010805bf;
+		public static final int text_select_handle_left_mtrl_alpha = 0x010805c0;
+		public static final int text_select_handle_middle_material = 0x010805c1;
+		public static final int text_select_handle_middle_mtrl_alpha = 0x010805c2;
+		public static final int text_select_handle_right_material = 0x010805c3;
+		public static final int text_select_handle_right_mtrl_alpha = 0x010805c4;
+		public static final int textfield_activated_holo_dark = 0x010805c5;
+		public static final int textfield_activated_holo_light = 0x010805c6;
+		public static final int textfield_activated_mtrl_alpha = 0x010805c7;
+		public static final int textfield_default = 0x010805c8;
+		public static final int textfield_default_holo_dark = 0x010805c9;
+		public static final int textfield_default_holo_light = 0x010805ca;
+		public static final int textfield_default_mtrl_alpha = 0x010805cb;
+		public static final int textfield_disabled = 0x010805cc;
+		public static final int textfield_disabled_focused_holo_dark = 0x010805cd;
+		public static final int textfield_disabled_focused_holo_light = 0x010805ce;
+		public static final int textfield_disabled_holo_dark = 0x010805cf;
+		public static final int textfield_disabled_holo_light = 0x010805d0;
+		public static final int textfield_disabled_selected = 0x010805d1;
+		public static final int textfield_focused_holo_dark = 0x010805d2;
+		public static final int textfield_focused_holo_light = 0x010805d3;
+		public static final int textfield_multiline_activated_holo_dark = 0x010805d4;
+		public static final int textfield_multiline_activated_holo_light = 0x010805d5;
+		public static final int textfield_multiline_default_holo_dark = 0x010805d6;
+		public static final int textfield_multiline_default_holo_light = 0x010805d7;
+		public static final int textfield_multiline_disabled_focused_holo_dark = 0x010805d8;
+		public static final int textfield_multiline_disabled_focused_holo_light = 0x010805d9;
+		public static final int textfield_multiline_disabled_holo_dark = 0x010805da;
+		public static final int textfield_multiline_disabled_holo_light = 0x010805db;
+		public static final int textfield_multiline_focused_holo_dark = 0x010805dc;
+		public static final int textfield_multiline_focused_holo_light = 0x010805dd;
+		public static final int textfield_search_activated_mtrl_alpha = 0x010805de;
+		public static final int textfield_search_default_holo_dark = 0x010805df;
+		public static final int textfield_search_default_holo_light = 0x010805e0;
+		public static final int textfield_search_default_mtrl_alpha = 0x010805e1;
+		public static final int textfield_search_material = 0x010805e2;
+		public static final int textfield_search_right_default_holo_dark = 0x010805e3;
+		public static final int textfield_search_right_default_holo_light = 0x010805e4;
+		public static final int textfield_search_right_selected_holo_dark = 0x010805e5;
+		public static final int textfield_search_right_selected_holo_light = 0x010805e6;
+		public static final int textfield_search_selected_holo_dark = 0x010805e7;
+		public static final int textfield_search_selected_holo_light = 0x010805e8;
+		public static final int textfield_searchview_holo_dark = 0x010805e9;
+		public static final int textfield_searchview_holo_light = 0x010805ea;
+		public static final int textfield_searchview_right_holo_dark = 0x010805eb;
+		public static final int textfield_searchview_right_holo_light = 0x010805ec;
+		public static final int textfield_selected = 0x010805ed;
+		public static final int time_picker_editable_background = 0x010805ee;
 		public static final int title_bar = 0x01080095;
 		/**   Drawable to use as a background for a taller version of the titlebar
          */
 		public static final int title_bar_tall = 0x010800a6;
 		public static final int toast_frame = 0x01080096;
-		public static final int tooltip_frame = 0x010805ea;
-		public static final int vector_drawable_progress_bar_large = 0x010805eb;
-		public static final int vector_drawable_progress_bar_medium = 0x010805ec;
-		public static final int vector_drawable_progress_bar_small = 0x010805ed;
-		public static final int vector_drawable_progress_indeterminate_horizontal = 0x010805ee;
-		public static final int view_accessibility_focused = 0x010805ef;
-		public static final int work_mode_emergency_button_background = 0x010805f0;
+		public static final int tooltip_frame = 0x010805ef;
+		public static final int vector_drawable_progress_bar_large = 0x010805f0;
+		public static final int vector_drawable_progress_bar_medium = 0x010805f1;
+		public static final int vector_drawable_progress_bar_small = 0x010805f2;
+		public static final int vector_drawable_progress_indeterminate_horizontal = 0x010805f3;
+		public static final int view_accessibility_focused = 0x010805f4;
+		public static final int work_mode_emergency_button_background = 0x010805f5;
 		public static final int zoom_plate = 0x01080097;
+		public static final int floating_popup_background = 0x01080208;
+		public static final int ft_avd_toarrow = 0x0108020c;
+		public static final int ft_avd_toarrow_animation = 0x0108020d;
+		public static final int ft_avd_tooverflow = 0x0108020e;
+		public static final int ft_avd_tooverflow_animation = 0x0108020f;
 	}
 	public static final class fraction {
 		/**  The maximum range of gamma adjustment possible using the screen
@@ -26920,319 +27279,319 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int thumbnail_fullscreen_scale = 0x01130008;
 	}
 	public static final class id {
-		public static final int ALT = 0x01020306;
-		public static final int CTRL = 0x01020307;
-		public static final int FUNCTION = 0x01020308;
-		public static final int KEYCODE_0 = 0x010200f5;
-		public static final int KEYCODE_1 = 0x010200f6;
-		public static final int KEYCODE_11 = 0x010200f7;
-		public static final int KEYCODE_12 = 0x010200f8;
-		public static final int KEYCODE_2 = 0x010200f9;
-		public static final int KEYCODE_3 = 0x010200fa;
-		public static final int KEYCODE_3D_MODE = 0x010200fb;
-		public static final int KEYCODE_4 = 0x010200fc;
-		public static final int KEYCODE_5 = 0x010200fd;
-		public static final int KEYCODE_6 = 0x010200fe;
-		public static final int KEYCODE_7 = 0x010200ff;
-		public static final int KEYCODE_8 = 0x01020100;
-		public static final int KEYCODE_9 = 0x01020101;
-		public static final int KEYCODE_A = 0x01020102;
-		public static final int KEYCODE_ALL_APPS = 0x01020103;
-		public static final int KEYCODE_ALT_LEFT = 0x01020104;
-		public static final int KEYCODE_ALT_RIGHT = 0x01020105;
-		public static final int KEYCODE_APOSTROPHE = 0x01020106;
-		public static final int KEYCODE_APP_SWITCH = 0x01020107;
-		public static final int KEYCODE_ASSIST = 0x01020108;
-		public static final int KEYCODE_AT = 0x01020109;
-		public static final int KEYCODE_AVR_INPUT = 0x0102010a;
-		public static final int KEYCODE_AVR_POWER = 0x0102010b;
-		public static final int KEYCODE_B = 0x0102010c;
-		public static final int KEYCODE_BACK = 0x0102010d;
-		public static final int KEYCODE_BACKSLASH = 0x0102010e;
-		public static final int KEYCODE_BOOKMARK = 0x0102010f;
-		public static final int KEYCODE_BREAK = 0x01020110;
-		public static final int KEYCODE_BRIGHTNESS_DOWN = 0x01020111;
-		public static final int KEYCODE_BRIGHTNESS_UP = 0x01020112;
-		public static final int KEYCODE_BUTTON_1 = 0x01020113;
-		public static final int KEYCODE_BUTTON_10 = 0x01020114;
-		public static final int KEYCODE_BUTTON_11 = 0x01020115;
-		public static final int KEYCODE_BUTTON_12 = 0x01020116;
-		public static final int KEYCODE_BUTTON_13 = 0x01020117;
-		public static final int KEYCODE_BUTTON_14 = 0x01020118;
-		public static final int KEYCODE_BUTTON_15 = 0x01020119;
-		public static final int KEYCODE_BUTTON_16 = 0x0102011a;
-		public static final int KEYCODE_BUTTON_2 = 0x0102011b;
-		public static final int KEYCODE_BUTTON_3 = 0x0102011c;
-		public static final int KEYCODE_BUTTON_4 = 0x0102011d;
-		public static final int KEYCODE_BUTTON_5 = 0x0102011e;
-		public static final int KEYCODE_BUTTON_6 = 0x0102011f;
-		public static final int KEYCODE_BUTTON_7 = 0x01020120;
-		public static final int KEYCODE_BUTTON_8 = 0x01020121;
-		public static final int KEYCODE_BUTTON_9 = 0x01020122;
-		public static final int KEYCODE_BUTTON_A = 0x01020123;
-		public static final int KEYCODE_BUTTON_B = 0x01020124;
-		public static final int KEYCODE_BUTTON_C = 0x01020125;
-		public static final int KEYCODE_BUTTON_L1 = 0x01020126;
-		public static final int KEYCODE_BUTTON_L2 = 0x01020127;
-		public static final int KEYCODE_BUTTON_MODE = 0x01020128;
-		public static final int KEYCODE_BUTTON_R1 = 0x01020129;
-		public static final int KEYCODE_BUTTON_R2 = 0x0102012a;
-		public static final int KEYCODE_BUTTON_SELECT = 0x0102012b;
-		public static final int KEYCODE_BUTTON_START = 0x0102012c;
-		public static final int KEYCODE_BUTTON_THUMBL = 0x0102012d;
-		public static final int KEYCODE_BUTTON_THUMBR = 0x0102012e;
-		public static final int KEYCODE_BUTTON_X = 0x0102012f;
-		public static final int KEYCODE_BUTTON_Y = 0x01020130;
-		public static final int KEYCODE_BUTTON_Z = 0x01020131;
-		public static final int KEYCODE_C = 0x01020132;
-		public static final int KEYCODE_CALCULATOR = 0x01020133;
-		public static final int KEYCODE_CALENDAR = 0x01020134;
-		public static final int KEYCODE_CALL = 0x01020135;
-		public static final int KEYCODE_CAMERA = 0x01020136;
-		public static final int KEYCODE_CAPS_LOCK = 0x01020137;
-		public static final int KEYCODE_CAPTIONS = 0x01020138;
-		public static final int KEYCODE_CHANNEL_DOWN = 0x01020139;
-		public static final int KEYCODE_CHANNEL_UP = 0x0102013a;
-		public static final int KEYCODE_CLEAR = 0x0102013b;
-		public static final int KEYCODE_COMMA = 0x0102013c;
-		public static final int KEYCODE_CONTACTS = 0x0102013d;
-		public static final int KEYCODE_COPY = 0x0102013e;
-		public static final int KEYCODE_CTRL_LEFT = 0x0102013f;
-		public static final int KEYCODE_CTRL_RIGHT = 0x01020140;
-		public static final int KEYCODE_CUT = 0x01020141;
-		public static final int KEYCODE_D = 0x01020142;
-		public static final int KEYCODE_DEL = 0x01020143;
-		public static final int KEYCODE_DEMO_APP_1 = 0x01020144;
-		public static final int KEYCODE_DEMO_APP_2 = 0x01020145;
-		public static final int KEYCODE_DEMO_APP_3 = 0x01020146;
-		public static final int KEYCODE_DEMO_APP_4 = 0x01020147;
-		public static final int KEYCODE_DPAD_CENTER = 0x01020148;
-		public static final int KEYCODE_DPAD_DOWN = 0x01020149;
-		public static final int KEYCODE_DPAD_DOWN_LEFT = 0x0102014a;
-		public static final int KEYCODE_DPAD_DOWN_RIGHT = 0x0102014b;
-		public static final int KEYCODE_DPAD_LEFT = 0x0102014c;
-		public static final int KEYCODE_DPAD_RIGHT = 0x0102014d;
-		public static final int KEYCODE_DPAD_UP = 0x0102014e;
-		public static final int KEYCODE_DPAD_UP_LEFT = 0x0102014f;
-		public static final int KEYCODE_DPAD_UP_RIGHT = 0x01020150;
-		public static final int KEYCODE_DVR = 0x01020151;
-		public static final int KEYCODE_E = 0x01020152;
-		public static final int KEYCODE_EISU = 0x01020153;
-		public static final int KEYCODE_ENDCALL = 0x01020154;
-		public static final int KEYCODE_ENTER = 0x01020155;
-		public static final int KEYCODE_ENVELOPE = 0x01020156;
-		public static final int KEYCODE_EQUALS = 0x01020157;
-		public static final int KEYCODE_ESCAPE = 0x01020158;
-		public static final int KEYCODE_EXPLORER = 0x01020159;
-		public static final int KEYCODE_F = 0x0102015a;
-		public static final int KEYCODE_F1 = 0x0102015b;
-		public static final int KEYCODE_F10 = 0x0102015c;
-		public static final int KEYCODE_F11 = 0x0102015d;
-		public static final int KEYCODE_F12 = 0x0102015e;
-		public static final int KEYCODE_F2 = 0x0102015f;
-		public static final int KEYCODE_F3 = 0x01020160;
-		public static final int KEYCODE_F4 = 0x01020161;
-		public static final int KEYCODE_F5 = 0x01020162;
-		public static final int KEYCODE_F6 = 0x01020163;
-		public static final int KEYCODE_F7 = 0x01020164;
-		public static final int KEYCODE_F8 = 0x01020165;
-		public static final int KEYCODE_F9 = 0x01020166;
-		public static final int KEYCODE_FEATURED_APP_1 = 0x01020167;
-		public static final int KEYCODE_FEATURED_APP_2 = 0x01020168;
-		public static final int KEYCODE_FEATURED_APP_3 = 0x01020169;
-		public static final int KEYCODE_FEATURED_APP_4 = 0x0102016a;
-		public static final int KEYCODE_FOCUS = 0x0102016b;
-		public static final int KEYCODE_FORWARD = 0x0102016c;
-		public static final int KEYCODE_FORWARD_DEL = 0x0102016d;
-		public static final int KEYCODE_FUNCTION = 0x0102016e;
-		public static final int KEYCODE_G = 0x0102016f;
-		public static final int KEYCODE_GRAVE = 0x01020170;
-		public static final int KEYCODE_GUIDE = 0x01020171;
-		public static final int KEYCODE_H = 0x01020172;
-		public static final int KEYCODE_HEADSETHOOK = 0x01020173;
-		public static final int KEYCODE_HELP = 0x01020174;
-		public static final int KEYCODE_HENKAN = 0x01020175;
-		public static final int KEYCODE_HOME = 0x01020176;
-		public static final int KEYCODE_I = 0x01020177;
-		public static final int KEYCODE_INFO = 0x01020178;
-		public static final int KEYCODE_INSERT = 0x01020179;
-		public static final int KEYCODE_J = 0x0102017a;
-		public static final int KEYCODE_K = 0x0102017b;
-		public static final int KEYCODE_KANA = 0x0102017c;
-		public static final int KEYCODE_KATAKANA_HIRAGANA = 0x0102017d;
-		public static final int KEYCODE_L = 0x0102017e;
-		public static final int KEYCODE_LANGUAGE_SWITCH = 0x0102017f;
-		public static final int KEYCODE_LAST_CHANNEL = 0x01020180;
-		public static final int KEYCODE_LEFT_BRACKET = 0x01020181;
-		public static final int KEYCODE_M = 0x01020182;
-		public static final int KEYCODE_MANNER_MODE = 0x01020183;
-		public static final int KEYCODE_MEDIA_AUDIO_TRACK = 0x01020184;
-		public static final int KEYCODE_MEDIA_CLOSE = 0x01020185;
-		public static final int KEYCODE_MEDIA_EJECT = 0x01020186;
-		public static final int KEYCODE_MEDIA_FAST_FORWARD = 0x01020187;
-		public static final int KEYCODE_MEDIA_NEXT = 0x01020188;
-		public static final int KEYCODE_MEDIA_PAUSE = 0x01020189;
-		public static final int KEYCODE_MEDIA_PLAY = 0x0102018a;
-		public static final int KEYCODE_MEDIA_PLAY_PAUSE = 0x0102018b;
-		public static final int KEYCODE_MEDIA_PREVIOUS = 0x0102018c;
-		public static final int KEYCODE_MEDIA_RECORD = 0x0102018d;
-		public static final int KEYCODE_MEDIA_REWIND = 0x0102018e;
-		public static final int KEYCODE_MEDIA_SKIP_BACKWARD = 0x0102018f;
-		public static final int KEYCODE_MEDIA_SKIP_FORWARD = 0x01020190;
-		public static final int KEYCODE_MEDIA_SLEEP = 0x01020191;
-		public static final int KEYCODE_MEDIA_STEP_BACKWARD = 0x01020192;
-		public static final int KEYCODE_MEDIA_STEP_FORWARD = 0x01020193;
-		public static final int KEYCODE_MEDIA_STOP = 0x01020194;
-		public static final int KEYCODE_MEDIA_TOP_MENU = 0x01020195;
-		public static final int KEYCODE_MEDIA_WAKEUP = 0x01020196;
-		public static final int KEYCODE_MENU = 0x01020197;
-		public static final int KEYCODE_META_LEFT = 0x01020198;
-		public static final int KEYCODE_META_RIGHT = 0x01020199;
-		public static final int KEYCODE_MINUS = 0x0102019a;
-		public static final int KEYCODE_MOVE_END = 0x0102019b;
-		public static final int KEYCODE_MOVE_HOME = 0x0102019c;
-		public static final int KEYCODE_MUHENKAN = 0x0102019d;
-		public static final int KEYCODE_MUSIC = 0x0102019e;
-		public static final int KEYCODE_MUTE = 0x0102019f;
-		public static final int KEYCODE_N = 0x010201a0;
-		public static final int KEYCODE_NAVIGATE_IN = 0x010201a1;
-		public static final int KEYCODE_NAVIGATE_NEXT = 0x010201a2;
-		public static final int KEYCODE_NAVIGATE_OUT = 0x010201a3;
-		public static final int KEYCODE_NAVIGATE_PREVIOUS = 0x010201a4;
-		public static final int KEYCODE_NOTIFICATION = 0x010201a5;
-		public static final int KEYCODE_NUM = 0x010201a6;
-		public static final int KEYCODE_NUMPAD_0 = 0x010201a7;
-		public static final int KEYCODE_NUMPAD_1 = 0x010201a8;
-		public static final int KEYCODE_NUMPAD_2 = 0x010201a9;
-		public static final int KEYCODE_NUMPAD_3 = 0x010201aa;
-		public static final int KEYCODE_NUMPAD_4 = 0x010201ab;
-		public static final int KEYCODE_NUMPAD_5 = 0x010201ac;
-		public static final int KEYCODE_NUMPAD_6 = 0x010201ad;
-		public static final int KEYCODE_NUMPAD_7 = 0x010201ae;
-		public static final int KEYCODE_NUMPAD_8 = 0x010201af;
-		public static final int KEYCODE_NUMPAD_9 = 0x010201b0;
-		public static final int KEYCODE_NUMPAD_ADD = 0x010201b1;
-		public static final int KEYCODE_NUMPAD_COMMA = 0x010201b2;
-		public static final int KEYCODE_NUMPAD_DIVIDE = 0x010201b3;
-		public static final int KEYCODE_NUMPAD_DOT = 0x010201b4;
-		public static final int KEYCODE_NUMPAD_ENTER = 0x010201b5;
-		public static final int KEYCODE_NUMPAD_EQUALS = 0x010201b6;
-		public static final int KEYCODE_NUMPAD_LEFT_PAREN = 0x010201b7;
-		public static final int KEYCODE_NUMPAD_MULTIPLY = 0x010201b8;
-		public static final int KEYCODE_NUMPAD_RIGHT_PAREN = 0x010201b9;
-		public static final int KEYCODE_NUMPAD_SUBTRACT = 0x010201ba;
-		public static final int KEYCODE_NUM_LOCK = 0x010201bb;
-		public static final int KEYCODE_O = 0x010201bc;
-		public static final int KEYCODE_P = 0x010201bd;
-		public static final int KEYCODE_PAGE_DOWN = 0x010201be;
-		public static final int KEYCODE_PAGE_UP = 0x010201bf;
-		public static final int KEYCODE_PAIRING = 0x010201c0;
-		public static final int KEYCODE_PASTE = 0x010201c1;
-		public static final int KEYCODE_PERIOD = 0x010201c2;
-		public static final int KEYCODE_PICTSYMBOLS = 0x010201c3;
-		public static final int KEYCODE_PLUS = 0x010201c4;
-		public static final int KEYCODE_POUND = 0x010201c5;
-		public static final int KEYCODE_POWER = 0x010201c6;
-		public static final int KEYCODE_PROFILE_SWITCH = 0x010201c7;
-		public static final int KEYCODE_PROG_BLUE = 0x010201c8;
-		public static final int KEYCODE_PROG_GRED = 0x010201c9;
-		public static final int KEYCODE_PROG_GREEN = 0x010201ca;
-		public static final int KEYCODE_PROG_YELLOW = 0x010201cb;
-		public static final int KEYCODE_Q = 0x010201cc;
-		public static final int KEYCODE_R = 0x010201cd;
-		public static final int KEYCODE_REFRESH = 0x010201ce;
-		public static final int KEYCODE_RIGHT_BRACKET = 0x010201cf;
-		public static final int KEYCODE_RO = 0x010201d0;
-		public static final int KEYCODE_S = 0x010201d1;
-		public static final int KEYCODE_SCROLL_LOCK = 0x010201d2;
-		public static final int KEYCODE_SEARCH = 0x010201d3;
-		public static final int KEYCODE_SEMICOLON = 0x010201d4;
-		public static final int KEYCODE_SETTINGS = 0x010201d5;
-		public static final int KEYCODE_SHIFT_LEFT = 0x010201d6;
-		public static final int KEYCODE_SHIFT_RIGHT = 0x010201d7;
-		public static final int KEYCODE_SLASH = 0x010201d8;
-		public static final int KEYCODE_SOFT_LEFT = 0x010201d9;
-		public static final int KEYCODE_SOFT_RIGHT = 0x010201da;
-		public static final int KEYCODE_SOFT_SLEEP = 0x010201db;
-		public static final int KEYCODE_SPACE = 0x010201dc;
-		public static final int KEYCODE_STAR = 0x010201dd;
-		public static final int KEYCODE_STB_INPUT = 0x010201de;
-		public static final int KEYCODE_STB_POWER = 0x010201df;
-		public static final int KEYCODE_STEM_1 = 0x010201e0;
-		public static final int KEYCODE_STEM_2 = 0x010201e1;
-		public static final int KEYCODE_STEM_3 = 0x010201e2;
-		public static final int KEYCODE_STEM_PRIMARY = 0x010201e3;
-		public static final int KEYCODE_SWITCH_CHARSET = 0x010201e4;
-		public static final int KEYCODE_SYM = 0x010201e5;
-		public static final int KEYCODE_SYSRQ = 0x010201e6;
-		public static final int KEYCODE_SYSTEM_NAVIGATION_DOWN = 0x010201e7;
-		public static final int KEYCODE_SYSTEM_NAVIGATION_LEFT = 0x010201e8;
-		public static final int KEYCODE_SYSTEM_NAVIGATION_RIGHT = 0x010201e9;
-		public static final int KEYCODE_SYSTEM_NAVIGATION_UP = 0x010201ea;
-		public static final int KEYCODE_T = 0x010201eb;
-		public static final int KEYCODE_TAB = 0x010201ec;
-		public static final int KEYCODE_THUMBS_DOWN = 0x010201ed;
-		public static final int KEYCODE_THUMBS_UP = 0x010201ee;
-		public static final int KEYCODE_TV = 0x010201ef;
-		public static final int KEYCODE_TV_ANTENNA_CABLE = 0x010201f0;
-		public static final int KEYCODE_TV_AUDIO_DESCRIPTION = 0x010201f1;
-		public static final int KEYCODE_TV_AUDIO_DESCRIPTION_MIX_DOWN = 0x010201f2;
-		public static final int KEYCODE_TV_AUDIO_DESCRIPTION_MIX_UP = 0x010201f3;
-		public static final int KEYCODE_TV_CONTENTS_MENU = 0x010201f4;
-		public static final int KEYCODE_TV_DATA_SERVICE = 0x010201f5;
-		public static final int KEYCODE_TV_INPUT = 0x010201f6;
-		public static final int KEYCODE_TV_INPUT_COMPONENT_1 = 0x010201f7;
-		public static final int KEYCODE_TV_INPUT_COMPONENT_2 = 0x010201f8;
-		public static final int KEYCODE_TV_INPUT_COMPOSITE_1 = 0x010201f9;
-		public static final int KEYCODE_TV_INPUT_COMPOSITE_2 = 0x010201fa;
-		public static final int KEYCODE_TV_INPUT_HDMI_1 = 0x010201fb;
-		public static final int KEYCODE_TV_INPUT_HDMI_2 = 0x010201fc;
-		public static final int KEYCODE_TV_INPUT_HDMI_3 = 0x010201fd;
-		public static final int KEYCODE_TV_INPUT_HDMI_4 = 0x010201fe;
-		public static final int KEYCODE_TV_INPUT_VGA_1 = 0x010201ff;
-		public static final int KEYCODE_TV_MEDIA_CONTEXT_MENU = 0x01020200;
-		public static final int KEYCODE_TV_NETWORK = 0x01020201;
-		public static final int KEYCODE_TV_NUMBER_ENTRY = 0x01020202;
-		public static final int KEYCODE_TV_POWER = 0x01020203;
-		public static final int KEYCODE_TV_RADIO_SERVICE = 0x01020204;
-		public static final int KEYCODE_TV_SATELLITE = 0x01020205;
-		public static final int KEYCODE_TV_SATELLITE_BS = 0x01020206;
-		public static final int KEYCODE_TV_SATELLITE_CS = 0x01020207;
-		public static final int KEYCODE_TV_SATELLITE_SERVICE = 0x01020208;
-		public static final int KEYCODE_TV_TELETEXT = 0x01020209;
-		public static final int KEYCODE_TV_TERRESTRIAL_ANALOG = 0x0102020a;
-		public static final int KEYCODE_TV_TERRESTRIAL_DIGITAL = 0x0102020b;
-		public static final int KEYCODE_TV_TIMER_PROGRAMMING = 0x0102020c;
-		public static final int KEYCODE_TV_ZOOM_MODE = 0x0102020d;
-		public static final int KEYCODE_U = 0x0102020e;
-		public static final int KEYCODE_UNKNOWN = 0x0102020f;
-		public static final int KEYCODE_V = 0x01020210;
-		public static final int KEYCODE_VIDEO_APP_1 = 0x01020211;
-		public static final int KEYCODE_VIDEO_APP_2 = 0x01020212;
-		public static final int KEYCODE_VIDEO_APP_3 = 0x01020213;
-		public static final int KEYCODE_VIDEO_APP_4 = 0x01020214;
-		public static final int KEYCODE_VIDEO_APP_5 = 0x01020215;
-		public static final int KEYCODE_VIDEO_APP_6 = 0x01020216;
-		public static final int KEYCODE_VIDEO_APP_7 = 0x01020217;
-		public static final int KEYCODE_VIDEO_APP_8 = 0x01020218;
-		public static final int KEYCODE_VOICE_ASSIST = 0x01020219;
-		public static final int KEYCODE_VOLUME_DOWN = 0x0102021a;
-		public static final int KEYCODE_VOLUME_MUTE = 0x0102021b;
-		public static final int KEYCODE_VOLUME_UP = 0x0102021c;
-		public static final int KEYCODE_W = 0x0102021d;
-		public static final int KEYCODE_WINDOW = 0x0102021e;
-		public static final int KEYCODE_X = 0x0102021f;
-		public static final int KEYCODE_Y = 0x01020220;
-		public static final int KEYCODE_YEN = 0x01020221;
-		public static final int KEYCODE_Z = 0x01020222;
-		public static final int KEYCODE_ZENKAKU_HANKAKU = 0x01020223;
-		public static final int KEYCODE_ZOOM_IN = 0x01020224;
-		public static final int KEYCODE_ZOOM_OUT = 0x01020225;
-		public static final int META = 0x01020309;
-		public static final int SHIFT = 0x0102030a;
-		public static final int SYM = 0x0102030b;
-		public static final int aboveThumb = 0x010200a4;
-		public static final int accessibility = 0x0102039a;
+		public static final int ALT = 0x01020308;
+		public static final int CTRL = 0x01020309;
+		public static final int FUNCTION = 0x0102030a;
+		public static final int KEYCODE_0 = 0x010200f7;
+		public static final int KEYCODE_1 = 0x010200f8;
+		public static final int KEYCODE_11 = 0x010200f9;
+		public static final int KEYCODE_12 = 0x010200fa;
+		public static final int KEYCODE_2 = 0x010200fb;
+		public static final int KEYCODE_3 = 0x010200fc;
+		public static final int KEYCODE_3D_MODE = 0x010200fd;
+		public static final int KEYCODE_4 = 0x010200fe;
+		public static final int KEYCODE_5 = 0x010200ff;
+		public static final int KEYCODE_6 = 0x01020100;
+		public static final int KEYCODE_7 = 0x01020101;
+		public static final int KEYCODE_8 = 0x01020102;
+		public static final int KEYCODE_9 = 0x01020103;
+		public static final int KEYCODE_A = 0x01020104;
+		public static final int KEYCODE_ALL_APPS = 0x01020105;
+		public static final int KEYCODE_ALT_LEFT = 0x01020106;
+		public static final int KEYCODE_ALT_RIGHT = 0x01020107;
+		public static final int KEYCODE_APOSTROPHE = 0x01020108;
+		public static final int KEYCODE_APP_SWITCH = 0x01020109;
+		public static final int KEYCODE_ASSIST = 0x0102010a;
+		public static final int KEYCODE_AT = 0x0102010b;
+		public static final int KEYCODE_AVR_INPUT = 0x0102010c;
+		public static final int KEYCODE_AVR_POWER = 0x0102010d;
+		public static final int KEYCODE_B = 0x0102010e;
+		public static final int KEYCODE_BACK = 0x0102010f;
+		public static final int KEYCODE_BACKSLASH = 0x01020110;
+		public static final int KEYCODE_BOOKMARK = 0x01020111;
+		public static final int KEYCODE_BREAK = 0x01020112;
+		public static final int KEYCODE_BRIGHTNESS_DOWN = 0x01020113;
+		public static final int KEYCODE_BRIGHTNESS_UP = 0x01020114;
+		public static final int KEYCODE_BUTTON_1 = 0x01020115;
+		public static final int KEYCODE_BUTTON_10 = 0x01020116;
+		public static final int KEYCODE_BUTTON_11 = 0x01020117;
+		public static final int KEYCODE_BUTTON_12 = 0x01020118;
+		public static final int KEYCODE_BUTTON_13 = 0x01020119;
+		public static final int KEYCODE_BUTTON_14 = 0x0102011a;
+		public static final int KEYCODE_BUTTON_15 = 0x0102011b;
+		public static final int KEYCODE_BUTTON_16 = 0x0102011c;
+		public static final int KEYCODE_BUTTON_2 = 0x0102011d;
+		public static final int KEYCODE_BUTTON_3 = 0x0102011e;
+		public static final int KEYCODE_BUTTON_4 = 0x0102011f;
+		public static final int KEYCODE_BUTTON_5 = 0x01020120;
+		public static final int KEYCODE_BUTTON_6 = 0x01020121;
+		public static final int KEYCODE_BUTTON_7 = 0x01020122;
+		public static final int KEYCODE_BUTTON_8 = 0x01020123;
+		public static final int KEYCODE_BUTTON_9 = 0x01020124;
+		public static final int KEYCODE_BUTTON_A = 0x01020125;
+		public static final int KEYCODE_BUTTON_B = 0x01020126;
+		public static final int KEYCODE_BUTTON_C = 0x01020127;
+		public static final int KEYCODE_BUTTON_L1 = 0x01020128;
+		public static final int KEYCODE_BUTTON_L2 = 0x01020129;
+		public static final int KEYCODE_BUTTON_MODE = 0x0102012a;
+		public static final int KEYCODE_BUTTON_R1 = 0x0102012b;
+		public static final int KEYCODE_BUTTON_R2 = 0x0102012c;
+		public static final int KEYCODE_BUTTON_SELECT = 0x0102012d;
+		public static final int KEYCODE_BUTTON_START = 0x0102012e;
+		public static final int KEYCODE_BUTTON_THUMBL = 0x0102012f;
+		public static final int KEYCODE_BUTTON_THUMBR = 0x01020130;
+		public static final int KEYCODE_BUTTON_X = 0x01020131;
+		public static final int KEYCODE_BUTTON_Y = 0x01020132;
+		public static final int KEYCODE_BUTTON_Z = 0x01020133;
+		public static final int KEYCODE_C = 0x01020134;
+		public static final int KEYCODE_CALCULATOR = 0x01020135;
+		public static final int KEYCODE_CALENDAR = 0x01020136;
+		public static final int KEYCODE_CALL = 0x01020137;
+		public static final int KEYCODE_CAMERA = 0x01020138;
+		public static final int KEYCODE_CAPS_LOCK = 0x01020139;
+		public static final int KEYCODE_CAPTIONS = 0x0102013a;
+		public static final int KEYCODE_CHANNEL_DOWN = 0x0102013b;
+		public static final int KEYCODE_CHANNEL_UP = 0x0102013c;
+		public static final int KEYCODE_CLEAR = 0x0102013d;
+		public static final int KEYCODE_COMMA = 0x0102013e;
+		public static final int KEYCODE_CONTACTS = 0x0102013f;
+		public static final int KEYCODE_COPY = 0x01020140;
+		public static final int KEYCODE_CTRL_LEFT = 0x01020141;
+		public static final int KEYCODE_CTRL_RIGHT = 0x01020142;
+		public static final int KEYCODE_CUT = 0x01020143;
+		public static final int KEYCODE_D = 0x01020144;
+		public static final int KEYCODE_DEL = 0x01020145;
+		public static final int KEYCODE_DEMO_APP_1 = 0x01020146;
+		public static final int KEYCODE_DEMO_APP_2 = 0x01020147;
+		public static final int KEYCODE_DEMO_APP_3 = 0x01020148;
+		public static final int KEYCODE_DEMO_APP_4 = 0x01020149;
+		public static final int KEYCODE_DPAD_CENTER = 0x0102014a;
+		public static final int KEYCODE_DPAD_DOWN = 0x0102014b;
+		public static final int KEYCODE_DPAD_DOWN_LEFT = 0x0102014c;
+		public static final int KEYCODE_DPAD_DOWN_RIGHT = 0x0102014d;
+		public static final int KEYCODE_DPAD_LEFT = 0x0102014e;
+		public static final int KEYCODE_DPAD_RIGHT = 0x0102014f;
+		public static final int KEYCODE_DPAD_UP = 0x01020150;
+		public static final int KEYCODE_DPAD_UP_LEFT = 0x01020151;
+		public static final int KEYCODE_DPAD_UP_RIGHT = 0x01020152;
+		public static final int KEYCODE_DVR = 0x01020153;
+		public static final int KEYCODE_E = 0x01020154;
+		public static final int KEYCODE_EISU = 0x01020155;
+		public static final int KEYCODE_ENDCALL = 0x01020156;
+		public static final int KEYCODE_ENTER = 0x01020157;
+		public static final int KEYCODE_ENVELOPE = 0x01020158;
+		public static final int KEYCODE_EQUALS = 0x01020159;
+		public static final int KEYCODE_ESCAPE = 0x0102015a;
+		public static final int KEYCODE_EXPLORER = 0x0102015b;
+		public static final int KEYCODE_F = 0x0102015c;
+		public static final int KEYCODE_F1 = 0x0102015d;
+		public static final int KEYCODE_F10 = 0x0102015e;
+		public static final int KEYCODE_F11 = 0x0102015f;
+		public static final int KEYCODE_F12 = 0x01020160;
+		public static final int KEYCODE_F2 = 0x01020161;
+		public static final int KEYCODE_F3 = 0x01020162;
+		public static final int KEYCODE_F4 = 0x01020163;
+		public static final int KEYCODE_F5 = 0x01020164;
+		public static final int KEYCODE_F6 = 0x01020165;
+		public static final int KEYCODE_F7 = 0x01020166;
+		public static final int KEYCODE_F8 = 0x01020167;
+		public static final int KEYCODE_F9 = 0x01020168;
+		public static final int KEYCODE_FEATURED_APP_1 = 0x01020169;
+		public static final int KEYCODE_FEATURED_APP_2 = 0x0102016a;
+		public static final int KEYCODE_FEATURED_APP_3 = 0x0102016b;
+		public static final int KEYCODE_FEATURED_APP_4 = 0x0102016c;
+		public static final int KEYCODE_FOCUS = 0x0102016d;
+		public static final int KEYCODE_FORWARD = 0x0102016e;
+		public static final int KEYCODE_FORWARD_DEL = 0x0102016f;
+		public static final int KEYCODE_FUNCTION = 0x01020170;
+		public static final int KEYCODE_G = 0x01020171;
+		public static final int KEYCODE_GRAVE = 0x01020172;
+		public static final int KEYCODE_GUIDE = 0x01020173;
+		public static final int KEYCODE_H = 0x01020174;
+		public static final int KEYCODE_HEADSETHOOK = 0x01020175;
+		public static final int KEYCODE_HELP = 0x01020176;
+		public static final int KEYCODE_HENKAN = 0x01020177;
+		public static final int KEYCODE_HOME = 0x01020178;
+		public static final int KEYCODE_I = 0x01020179;
+		public static final int KEYCODE_INFO = 0x0102017a;
+		public static final int KEYCODE_INSERT = 0x0102017b;
+		public static final int KEYCODE_J = 0x0102017c;
+		public static final int KEYCODE_K = 0x0102017d;
+		public static final int KEYCODE_KANA = 0x0102017e;
+		public static final int KEYCODE_KATAKANA_HIRAGANA = 0x0102017f;
+		public static final int KEYCODE_L = 0x01020180;
+		public static final int KEYCODE_LANGUAGE_SWITCH = 0x01020181;
+		public static final int KEYCODE_LAST_CHANNEL = 0x01020182;
+		public static final int KEYCODE_LEFT_BRACKET = 0x01020183;
+		public static final int KEYCODE_M = 0x01020184;
+		public static final int KEYCODE_MANNER_MODE = 0x01020185;
+		public static final int KEYCODE_MEDIA_AUDIO_TRACK = 0x01020186;
+		public static final int KEYCODE_MEDIA_CLOSE = 0x01020187;
+		public static final int KEYCODE_MEDIA_EJECT = 0x01020188;
+		public static final int KEYCODE_MEDIA_FAST_FORWARD = 0x01020189;
+		public static final int KEYCODE_MEDIA_NEXT = 0x0102018a;
+		public static final int KEYCODE_MEDIA_PAUSE = 0x0102018b;
+		public static final int KEYCODE_MEDIA_PLAY = 0x0102018c;
+		public static final int KEYCODE_MEDIA_PLAY_PAUSE = 0x0102018d;
+		public static final int KEYCODE_MEDIA_PREVIOUS = 0x0102018e;
+		public static final int KEYCODE_MEDIA_RECORD = 0x0102018f;
+		public static final int KEYCODE_MEDIA_REWIND = 0x01020190;
+		public static final int KEYCODE_MEDIA_SKIP_BACKWARD = 0x01020191;
+		public static final int KEYCODE_MEDIA_SKIP_FORWARD = 0x01020192;
+		public static final int KEYCODE_MEDIA_SLEEP = 0x01020193;
+		public static final int KEYCODE_MEDIA_STEP_BACKWARD = 0x01020194;
+		public static final int KEYCODE_MEDIA_STEP_FORWARD = 0x01020195;
+		public static final int KEYCODE_MEDIA_STOP = 0x01020196;
+		public static final int KEYCODE_MEDIA_TOP_MENU = 0x01020197;
+		public static final int KEYCODE_MEDIA_WAKEUP = 0x01020198;
+		public static final int KEYCODE_MENU = 0x01020199;
+		public static final int KEYCODE_META_LEFT = 0x0102019a;
+		public static final int KEYCODE_META_RIGHT = 0x0102019b;
+		public static final int KEYCODE_MINUS = 0x0102019c;
+		public static final int KEYCODE_MOVE_END = 0x0102019d;
+		public static final int KEYCODE_MOVE_HOME = 0x0102019e;
+		public static final int KEYCODE_MUHENKAN = 0x0102019f;
+		public static final int KEYCODE_MUSIC = 0x010201a0;
+		public static final int KEYCODE_MUTE = 0x010201a1;
+		public static final int KEYCODE_N = 0x010201a2;
+		public static final int KEYCODE_NAVIGATE_IN = 0x010201a3;
+		public static final int KEYCODE_NAVIGATE_NEXT = 0x010201a4;
+		public static final int KEYCODE_NAVIGATE_OUT = 0x010201a5;
+		public static final int KEYCODE_NAVIGATE_PREVIOUS = 0x010201a6;
+		public static final int KEYCODE_NOTIFICATION = 0x010201a7;
+		public static final int KEYCODE_NUM = 0x010201a8;
+		public static final int KEYCODE_NUMPAD_0 = 0x010201a9;
+		public static final int KEYCODE_NUMPAD_1 = 0x010201aa;
+		public static final int KEYCODE_NUMPAD_2 = 0x010201ab;
+		public static final int KEYCODE_NUMPAD_3 = 0x010201ac;
+		public static final int KEYCODE_NUMPAD_4 = 0x010201ad;
+		public static final int KEYCODE_NUMPAD_5 = 0x010201ae;
+		public static final int KEYCODE_NUMPAD_6 = 0x010201af;
+		public static final int KEYCODE_NUMPAD_7 = 0x010201b0;
+		public static final int KEYCODE_NUMPAD_8 = 0x010201b1;
+		public static final int KEYCODE_NUMPAD_9 = 0x010201b2;
+		public static final int KEYCODE_NUMPAD_ADD = 0x010201b3;
+		public static final int KEYCODE_NUMPAD_COMMA = 0x010201b4;
+		public static final int KEYCODE_NUMPAD_DIVIDE = 0x010201b5;
+		public static final int KEYCODE_NUMPAD_DOT = 0x010201b6;
+		public static final int KEYCODE_NUMPAD_ENTER = 0x010201b7;
+		public static final int KEYCODE_NUMPAD_EQUALS = 0x010201b8;
+		public static final int KEYCODE_NUMPAD_LEFT_PAREN = 0x010201b9;
+		public static final int KEYCODE_NUMPAD_MULTIPLY = 0x010201ba;
+		public static final int KEYCODE_NUMPAD_RIGHT_PAREN = 0x010201bb;
+		public static final int KEYCODE_NUMPAD_SUBTRACT = 0x010201bc;
+		public static final int KEYCODE_NUM_LOCK = 0x010201bd;
+		public static final int KEYCODE_O = 0x010201be;
+		public static final int KEYCODE_P = 0x010201bf;
+		public static final int KEYCODE_PAGE_DOWN = 0x010201c0;
+		public static final int KEYCODE_PAGE_UP = 0x010201c1;
+		public static final int KEYCODE_PAIRING = 0x010201c2;
+		public static final int KEYCODE_PASTE = 0x010201c3;
+		public static final int KEYCODE_PERIOD = 0x010201c4;
+		public static final int KEYCODE_PICTSYMBOLS = 0x010201c5;
+		public static final int KEYCODE_PLUS = 0x010201c6;
+		public static final int KEYCODE_POUND = 0x010201c7;
+		public static final int KEYCODE_POWER = 0x010201c8;
+		public static final int KEYCODE_PROFILE_SWITCH = 0x010201c9;
+		public static final int KEYCODE_PROG_BLUE = 0x010201ca;
+		public static final int KEYCODE_PROG_GRED = 0x010201cb;
+		public static final int KEYCODE_PROG_GREEN = 0x010201cc;
+		public static final int KEYCODE_PROG_YELLOW = 0x010201cd;
+		public static final int KEYCODE_Q = 0x010201ce;
+		public static final int KEYCODE_R = 0x010201cf;
+		public static final int KEYCODE_REFRESH = 0x010201d0;
+		public static final int KEYCODE_RIGHT_BRACKET = 0x010201d1;
+		public static final int KEYCODE_RO = 0x010201d2;
+		public static final int KEYCODE_S = 0x010201d3;
+		public static final int KEYCODE_SCROLL_LOCK = 0x010201d4;
+		public static final int KEYCODE_SEARCH = 0x010201d5;
+		public static final int KEYCODE_SEMICOLON = 0x010201d6;
+		public static final int KEYCODE_SETTINGS = 0x010201d7;
+		public static final int KEYCODE_SHIFT_LEFT = 0x010201d8;
+		public static final int KEYCODE_SHIFT_RIGHT = 0x010201d9;
+		public static final int KEYCODE_SLASH = 0x010201da;
+		public static final int KEYCODE_SOFT_LEFT = 0x010201db;
+		public static final int KEYCODE_SOFT_RIGHT = 0x010201dc;
+		public static final int KEYCODE_SOFT_SLEEP = 0x010201dd;
+		public static final int KEYCODE_SPACE = 0x010201de;
+		public static final int KEYCODE_STAR = 0x010201df;
+		public static final int KEYCODE_STB_INPUT = 0x010201e0;
+		public static final int KEYCODE_STB_POWER = 0x010201e1;
+		public static final int KEYCODE_STEM_1 = 0x010201e2;
+		public static final int KEYCODE_STEM_2 = 0x010201e3;
+		public static final int KEYCODE_STEM_3 = 0x010201e4;
+		public static final int KEYCODE_STEM_PRIMARY = 0x010201e5;
+		public static final int KEYCODE_SWITCH_CHARSET = 0x010201e6;
+		public static final int KEYCODE_SYM = 0x010201e7;
+		public static final int KEYCODE_SYSRQ = 0x010201e8;
+		public static final int KEYCODE_SYSTEM_NAVIGATION_DOWN = 0x010201e9;
+		public static final int KEYCODE_SYSTEM_NAVIGATION_LEFT = 0x010201ea;
+		public static final int KEYCODE_SYSTEM_NAVIGATION_RIGHT = 0x010201eb;
+		public static final int KEYCODE_SYSTEM_NAVIGATION_UP = 0x010201ec;
+		public static final int KEYCODE_T = 0x010201ed;
+		public static final int KEYCODE_TAB = 0x010201ee;
+		public static final int KEYCODE_THUMBS_DOWN = 0x010201ef;
+		public static final int KEYCODE_THUMBS_UP = 0x010201f0;
+		public static final int KEYCODE_TV = 0x010201f1;
+		public static final int KEYCODE_TV_ANTENNA_CABLE = 0x010201f2;
+		public static final int KEYCODE_TV_AUDIO_DESCRIPTION = 0x010201f3;
+		public static final int KEYCODE_TV_AUDIO_DESCRIPTION_MIX_DOWN = 0x010201f4;
+		public static final int KEYCODE_TV_AUDIO_DESCRIPTION_MIX_UP = 0x010201f5;
+		public static final int KEYCODE_TV_CONTENTS_MENU = 0x010201f6;
+		public static final int KEYCODE_TV_DATA_SERVICE = 0x010201f7;
+		public static final int KEYCODE_TV_INPUT = 0x010201f8;
+		public static final int KEYCODE_TV_INPUT_COMPONENT_1 = 0x010201f9;
+		public static final int KEYCODE_TV_INPUT_COMPONENT_2 = 0x010201fa;
+		public static final int KEYCODE_TV_INPUT_COMPOSITE_1 = 0x010201fb;
+		public static final int KEYCODE_TV_INPUT_COMPOSITE_2 = 0x010201fc;
+		public static final int KEYCODE_TV_INPUT_HDMI_1 = 0x010201fd;
+		public static final int KEYCODE_TV_INPUT_HDMI_2 = 0x010201fe;
+		public static final int KEYCODE_TV_INPUT_HDMI_3 = 0x010201ff;
+		public static final int KEYCODE_TV_INPUT_HDMI_4 = 0x01020200;
+		public static final int KEYCODE_TV_INPUT_VGA_1 = 0x01020201;
+		public static final int KEYCODE_TV_MEDIA_CONTEXT_MENU = 0x01020202;
+		public static final int KEYCODE_TV_NETWORK = 0x01020203;
+		public static final int KEYCODE_TV_NUMBER_ENTRY = 0x01020204;
+		public static final int KEYCODE_TV_POWER = 0x01020205;
+		public static final int KEYCODE_TV_RADIO_SERVICE = 0x01020206;
+		public static final int KEYCODE_TV_SATELLITE = 0x01020207;
+		public static final int KEYCODE_TV_SATELLITE_BS = 0x01020208;
+		public static final int KEYCODE_TV_SATELLITE_CS = 0x01020209;
+		public static final int KEYCODE_TV_SATELLITE_SERVICE = 0x0102020a;
+		public static final int KEYCODE_TV_TELETEXT = 0x0102020b;
+		public static final int KEYCODE_TV_TERRESTRIAL_ANALOG = 0x0102020c;
+		public static final int KEYCODE_TV_TERRESTRIAL_DIGITAL = 0x0102020d;
+		public static final int KEYCODE_TV_TIMER_PROGRAMMING = 0x0102020e;
+		public static final int KEYCODE_TV_ZOOM_MODE = 0x0102020f;
+		public static final int KEYCODE_U = 0x01020210;
+		public static final int KEYCODE_UNKNOWN = 0x01020211;
+		public static final int KEYCODE_V = 0x01020212;
+		public static final int KEYCODE_VIDEO_APP_1 = 0x01020213;
+		public static final int KEYCODE_VIDEO_APP_2 = 0x01020214;
+		public static final int KEYCODE_VIDEO_APP_3 = 0x01020215;
+		public static final int KEYCODE_VIDEO_APP_4 = 0x01020216;
+		public static final int KEYCODE_VIDEO_APP_5 = 0x01020217;
+		public static final int KEYCODE_VIDEO_APP_6 = 0x01020218;
+		public static final int KEYCODE_VIDEO_APP_7 = 0x01020219;
+		public static final int KEYCODE_VIDEO_APP_8 = 0x0102021a;
+		public static final int KEYCODE_VOICE_ASSIST = 0x0102021b;
+		public static final int KEYCODE_VOLUME_DOWN = 0x0102021c;
+		public static final int KEYCODE_VOLUME_MUTE = 0x0102021d;
+		public static final int KEYCODE_VOLUME_UP = 0x0102021e;
+		public static final int KEYCODE_W = 0x0102021f;
+		public static final int KEYCODE_WINDOW = 0x01020220;
+		public static final int KEYCODE_X = 0x01020221;
+		public static final int KEYCODE_Y = 0x01020222;
+		public static final int KEYCODE_YEN = 0x01020223;
+		public static final int KEYCODE_Z = 0x01020224;
+		public static final int KEYCODE_ZENKAKU_HANKAKU = 0x01020225;
+		public static final int KEYCODE_ZOOM_IN = 0x01020226;
+		public static final int KEYCODE_ZOOM_OUT = 0x01020227;
+		public static final int META = 0x0102030b;
+		public static final int SHIFT = 0x0102030c;
+		public static final int SYM = 0x0102030d;
+		public static final int aboveThumb = 0x010200a6;
+		public static final int accessibility = 0x0102039c;
 		public static final int accessibilityActionClickOnClickableSpan = 0x0102007e;
 		/**  Accessibility action identifier for {@link android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction#ACTION_CONTEXT_CLICK}.
          */
@@ -27328,106 +27687,106 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
          */
 		public static final int accessibilitySystemActionToggleSplitScreen = 0x01020051;
 		public static final int accountPreferences = 0x01020061;
-		public static final int actionDone = 0x010200d1;
-		public static final int actionGo = 0x010200d2;
-		public static final int actionNext = 0x010200d3;
-		public static final int actionNone = 0x010200d4;
-		public static final int actionPrevious = 0x010200d5;
-		public static final int actionSearch = 0x010200d6;
-		public static final int actionSend = 0x010200d7;
-		public static final int actionUnspecified = 0x010200d8;
-		public static final int action_bar = 0x0102040f;
-		public static final int action_bar_container = 0x0102040e;
+		public static final int actionDone = 0x010200d3;
+		public static final int actionGo = 0x010200d4;
+		public static final int actionNext = 0x010200d5;
+		public static final int actionNone = 0x010200d6;
+		public static final int actionPrevious = 0x010200d7;
+		public static final int actionSearch = 0x010200d8;
+		public static final int actionSend = 0x010200d9;
+		public static final int actionUnspecified = 0x010200da;
+		public static final int action_bar = 0x01020420;
+		public static final int action_bar_container = 0x0102041f;
 		public static final int action_bar_spinner = 0x0102006c;
-		public static final int action_context_bar = 0x01020410;
+		public static final int action_context_bar = 0x01020421;
 		public static final int action_menu_divider = 0x01020066;
 		public static final int action_menu_presenter = 0x01020069;
-		public static final int action_mode_close_button = 0x010203db;
-		public static final int add = 0x0102024b;
+		public static final int action_mode_close_button = 0x010203df;
+		public static final int add = 0x0102024d;
 		/**  Menu ID to perform a "add to dictionary" operation.
          */
 		public static final int addToDictionary = 0x0102002a;
-		public static final int addToDictionaryButton = 0x01020421;
-		public static final int adjustNothing = 0x0102009a;
-		public static final int adjustPan = 0x0102009b;
-		public static final int adjustResize = 0x0102009c;
-		public static final int adjustUnspecified = 0x0102009d;
-		public static final int afterDescendants = 0x01020269;
-		public static final int alarm = 0x0102030f;
-		public static final int alertTitle = 0x010203e2;
-		public static final int alias = 0x01020253;
-		public static final int alignBounds = 0x010200f3;
-		public static final int alignMargins = 0x010200f4;
-		public static final int all = 0x010200ed;
-		public static final int all_scroll = 0x01020254;
-		public static final int allowed = 0x010203a3;
-		public static final int alternative = 0x01020302;
-		public static final int always = 0x01020226;
-		public static final int alwaysScroll = 0x0102029f;
-		public static final int amPm = 0x0102042d;
-		public static final int am_label = 0x01020427;
-		public static final int ampm_layout = 0x01020428;
-		public static final int animation = 0x01020267;
-		public static final int animator = 0x010203f8;
-		public static final int anyRtl = 0x0102023f;
-		public static final int appPredictor = 0x0102032d;
+		public static final int addToDictionaryButton = 0x01020432;
+		public static final int adjustNothing = 0x0102009c;
+		public static final int adjustPan = 0x0102009d;
+		public static final int adjustResize = 0x0102009e;
+		public static final int adjustUnspecified = 0x0102009f;
+		public static final int afterDescendants = 0x0102026b;
+		public static final int alarm = 0x01020311;
+		public static final int alertTitle = 0x010203e3;
+		public static final int alias = 0x01020255;
+		public static final int alignBounds = 0x010200f5;
+		public static final int alignMargins = 0x010200f6;
+		public static final int all = 0x010200ef;
+		public static final int all_scroll = 0x01020256;
+		public static final int allowed = 0x010203a5;
+		public static final int alternative = 0x01020304;
+		public static final int always = 0x01020228;
+		public static final int alwaysScroll = 0x010202a1;
+		public static final int amPm = 0x0102043e;
+		public static final int am_label = 0x01020438;
+		public static final int ampm_layout = 0x01020439;
+		public static final int animation = 0x01020269;
+		public static final int animator = 0x01020404;
+		public static final int anyRtl = 0x01020241;
+		public static final int appPredictor = 0x0102032f;
 		public static final int app_ops = 0x01020079;
-		public static final int appop = 0x0102032e;
-		public static final int arrow = 0x01020255;
-		public static final int assertive = 0x01020249;
-		public static final int async = 0x01020397;
-		public static final int atThumb = 0x010200a5;
-		public static final int audio = 0x0102039b;
-		public static final int auto = 0x01020229;
-		public static final int auto_fit = 0x010202a9;
+		public static final int appop = 0x01020330;
+		public static final int arrow = 0x01020257;
+		public static final int assertive = 0x0102024b;
+		public static final int async = 0x01020399;
+		public static final int atThumb = 0x010200a7;
+		public static final int audio = 0x0102039d;
+		public static final int auto = 0x0102022b;
+		public static final int auto_fit = 0x010202ab;
 		/**  Action used to manually trigger an autofill request
          */
 		public static final int autofill = 0x01020043;
-		public static final int azerty = 0x010203c6;
-		public static final int back_button = 0x01020409;
+		public static final int azerty = 0x010203c8;
+		public static final int back_button = 0x0102041a;
 		public static final int background = 0x01020000;
-		public static final int balanced = 0x010202bd;
-		public static final int beforeDescendants = 0x0102026a;
-		public static final int beginning = 0x010202b1;
-		public static final int behind = 0x01020357;
-		public static final int bevel = 0x010202e1;
-		public static final int blocksDescendants = 0x0102026b;
-		public static final int body = 0x0102040c;
+		public static final int balanced = 0x010202bf;
+		public static final int beforeDescendants = 0x0102026c;
+		public static final int beginning = 0x010202b3;
+		public static final int behind = 0x01020359;
+		public static final int bevel = 0x010202e3;
+		public static final int blocksDescendants = 0x0102026d;
+		public static final int body = 0x0102041d;
 		/**  Editor action that makes selected text bold.
          */
 		public static final int bold = 0x0102005e;
-		public static final int bool = 0x01020326;
-		public static final int bottom = 0x010200e1;
-		public static final int bottom_to_top = 0x010202e9;
-		public static final int bounds = 0x01020251;
-		public static final int breadcrumb_section = 0x010203ee;
-		public static final int bundle = 0x01020327;
-		public static final int bundle_array = 0x01020328;
-		public static final int butt = 0x010202de;
+		public static final int bool = 0x01020328;
+		public static final int bottom = 0x010200e3;
+		public static final int bottom_to_top = 0x010202eb;
+		public static final int bounds = 0x01020253;
+		public static final int breadcrumb_section = 0x010203f5;
+		public static final int bundle = 0x01020329;
+		public static final int bundle_array = 0x0102032a;
+		public static final int butt = 0x010202e0;
 		public static final int button1 = 0x01020019;
 		public static final int button2 = 0x0102001a;
 		public static final int button3 = 0x0102001b;
-		public static final int buttonPanel = 0x010203dc;
-		public static final int button_bar = 0x01020408;
-		public static final int calendar = 0x010202c8;
-		public static final int calendar_view = 0x010203f7;
+		public static final int buttonPanel = 0x010203e8;
+		public static final int button_bar = 0x01020419;
+		public static final int calendar = 0x010202ca;
+		public static final int calendar_view = 0x01020403;
 		public static final int camera = 0x01020076;
 		/**  The part of the UI shown by an
        {@link android.inputmethodservice.InputMethodService} that contains the
        views for displaying candidates for what the user has entered.
          */
 		public static final int candidatesArea = 0x0102001d;
-		public static final int cell = 0x01020256;
-		public static final int center = 0x010200e2;
-		public static final int centerCrop = 0x010202aa;
-		public static final int centerInside = 0x010202ab;
-		public static final int center_horizontal = 0x010200e3;
-		public static final int center_vertical = 0x010200e4;
-		public static final int challenge = 0x010203ce;
-		public static final int characters = 0x010202b9;
+		public static final int cell = 0x01020258;
+		public static final int center = 0x010200e4;
+		public static final int centerCrop = 0x010202ac;
+		public static final int centerInside = 0x010202ad;
+		public static final int center_horizontal = 0x010200e5;
+		public static final int center_vertical = 0x010200e6;
+		public static final int challenge = 0x010203d0;
+		public static final int characters = 0x010202bb;
 		public static final int checkbox = 0x01020001;
-		public static final int checked = 0x01020435;
-		public static final int choice = 0x01020329;
+		public static final int checked = 0x01020446;
+		public static final int choice = 0x0102032b;
 		/**  Marks the "copy to clipboard" button in the ChooserActivity
          */
 		public static final int chooser_copy_button = 0x0102008f;
@@ -27437,38 +27796,38 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Marks the "nearby" button in the ChooserActivity
          */
 		public static final int chooser_nearby_button = 0x01020090;
-		public static final int clamp = 0x010202dc;
-		public static final int clipBounds = 0x0102026c;
+		public static final int clamp = 0x010202de;
+		public static final int clipBounds = 0x0102026e;
 		/**  A tag used to save the set of deactivated children that clip
          */
 		public static final int clip_children_set_tag = 0x01020086;
 		/**  A tag used to save the clip children in a tag
          */
 		public static final int clip_children_tag = 0x01020085;
-		public static final int clip_horizontal = 0x010200e5;
+		public static final int clip_horizontal = 0x010200e7;
 		/**  A tag used to save the clip to padding in a tag
          */
 		public static final int clip_to_padding_tag = 0x01020087;
-		public static final int clip_vertical = 0x010200e6;
-		public static final int clock = 0x010202cf;
+		public static final int clip_vertical = 0x010200e8;
+		public static final int clock = 0x010202d1;
 		/**  View ID of a {@link android.view.View} to close a popup keyboard
          */
 		public static final int closeButton = 0x01020027;
-		public static final int colemak = 0x010203c7;
-		public static final int collapseActionView = 0x0102030c;
-		public static final int collapsing = 0x010202ca;
-		public static final int colorMode = 0x01020368;
-		public static final int colorType = 0x010202f6;
-		public static final int column = 0x010202ed;
-		public static final int columnWidth = 0x010202a6;
-		public static final int companion = 0x0102032f;
-		public static final int configuration_optional = 0x01020317;
-		public static final int configurator = 0x01020330;
-		public static final int connectedDevice = 0x0102038a;
-		public static final int container = 0x01020303;
+		public static final int colemak = 0x010203c9;
+		public static final int collapseActionView = 0x0102030e;
+		public static final int collapsing = 0x010202cc;
+		public static final int colorMode = 0x0102036a;
+		public static final int colorType = 0x010202f8;
+		public static final int column = 0x010202ef;
+		public static final int columnWidth = 0x010202a8;
+		public static final int companion = 0x01020331;
+		public static final int configuration_optional = 0x01020319;
+		public static final int configurator = 0x01020332;
+		public static final int connectedDevice = 0x0102038c;
+		public static final int container = 0x01020305;
 		public static final int content = 0x01020002;
-		public static final int contentPanel = 0x010203e4;
-		public static final int context_menu = 0x01020257;
+		public static final int contentPanel = 0x010203e5;
+		public static final int context_menu = 0x01020259;
 		/**  Context menu ID for the "Copy" menu item to copy the currently
        selected (or all) text in a text view to the clipboard.
          */
@@ -27477,164 +27836,164 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
        selected URL from the text view to the clipboard.
          */
 		public static final int copyUrl = 0x01020023;
-		public static final int costsMoney = 0x01020348;
+		public static final int costsMoney = 0x0102034a;
 		public static final int cross_task_transition = 0x0102007d;
-		public static final int crossfade = 0x0102034e;
-		public static final int crosshair = 0x01020258;
+		public static final int crossfade = 0x01020350;
+		public static final int crosshair = 0x0102025a;
 		public static final int current_scene = 0x0102006d;
 		public static final int custom = 0x0102002b;
-		public static final int customPanel = 0x010203e6;
+		public static final int customPanel = 0x010203e7;
 		/**  Context menu ID for the "Cut" menu item to copy and delete the currently
        selected (or all) text in a text view to the clipboard.
          */
 		public static final int cut = 0x01020020;
-		public static final int cycle = 0x010202b2;
-		public static final int dangerous = 0x01020331;
-		public static final int dataSync = 0x0102038b;
-		public static final int date = 0x010200b1;
-		public static final int date_picker_day_picker = 0x010203f9;
-		public static final int date_picker_header = 0x010203ef;
-		public static final int date_picker_header_date = 0x010203f2;
-		public static final int date_picker_header_year = 0x010203f0;
-		public static final int date_picker_year_picker = 0x010203fa;
-		public static final int datetime = 0x010200b2;
-		public static final int day = 0x010203f5;
-		public static final int decimal = 0x010202b6;
-		public static final int decor_content_parent = 0x0102040d;
-		public static final int decrement = 0x01020400;
-		public static final int defaultPosition = 0x01020238;
-		public static final int deleteButton = 0x01020422;
-		public static final int density = 0x01020369;
-		public static final int development = 0x01020332;
-		public static final int dialog = 0x010202c6;
-		public static final int disableHome = 0x0102031e;
-		public static final int disabled = 0x010202a0;
-		public static final int disallowed = 0x010203a4;
-		public static final int discouraged = 0x010203a5;
-		public static final int divider = 0x0102042e;
-		public static final int dpad = 0x0102037e;
-		public static final int dropdown = 0x010202c7;
-		public static final int dvorak = 0x010203c8;
+		public static final int cycle = 0x010202b4;
+		public static final int dangerous = 0x01020333;
+		public static final int dataSync = 0x0102038d;
+		public static final int date = 0x010200b3;
+		public static final int date_picker_day_picker = 0x01020405;
+		public static final int date_picker_header = 0x010203fb;
+		public static final int date_picker_header_date = 0x010203fe;
+		public static final int date_picker_header_year = 0x010203fc;
+		public static final int date_picker_year_picker = 0x01020406;
+		public static final int datetime = 0x010200b4;
+		public static final int day = 0x01020401;
+		public static final int decimal = 0x010202b8;
+		public static final int decor_content_parent = 0x0102041e;
+		public static final int decrement = 0x01020411;
+		public static final int defaultPosition = 0x0102023a;
+		public static final int deleteButton = 0x01020433;
+		public static final int density = 0x0102036b;
+		public static final int development = 0x01020334;
+		public static final int dialog = 0x010202c8;
+		public static final int disableHome = 0x01020320;
+		public static final int disabled = 0x010202a2;
+		public static final int disallowed = 0x010203a6;
+		public static final int discouraged = 0x010203a7;
+		public static final int divider = 0x0102043f;
+		public static final int dpad = 0x01020380;
+		public static final int dropdown = 0x010202c9;
+		public static final int dvorak = 0x010203ca;
 		public static final int edit = 0x01020003;
-		public static final int edit_query = 0x01020412;
-		public static final int editable = 0x010202b4;
-		public static final int edittext_container = 0x01020401;
-		public static final int email = 0x010200ee;
+		public static final int edit_query = 0x01020423;
+		public static final int editable = 0x010202b6;
+		public static final int edittext_container = 0x01020412;
+		public static final int email = 0x010200f0;
 		public static final int empty = 0x01020004;
-		public static final int end = 0x010200ac;
-		public static final int evenOdd = 0x010202e3;
-		public static final int exclude = 0x010203b7;
-		public static final int excludeDescendants = 0x010203b8;
-		public static final int expandChallengeHandle = 0x010203cf;
-		public static final int extended = 0x010203c9;
+		public static final int end = 0x010200ae;
+		public static final int evenOdd = 0x010202e5;
+		public static final int exclude = 0x010203b9;
+		public static final int excludeDescendants = 0x010203ba;
+		public static final int expandChallengeHandle = 0x010203d1;
+		public static final int extended = 0x010203cb;
 		/**  The part of the UI shown by an
        {@link android.inputmethodservice.InputMethodService} that contains the
        views for interacting with the user in extraction mode.
          */
 		public static final int extractArea = 0x0102001c;
-		public static final int fade_in = 0x010202ef;
-		public static final int fade_in_out = 0x010202f0;
-		public static final int fade_out = 0x010202f1;
-		public static final int feedbackAllMask = 0x0102028a;
-		public static final int feedbackAudible = 0x0102028b;
-		public static final int feedbackGeneric = 0x0102028c;
-		public static final int feedbackHaptic = 0x0102028d;
-		public static final int feedbackSpoken = 0x0102028e;
-		public static final int feedbackVisual = 0x0102028f;
-		public static final int fill = 0x010200e7;
+		public static final int fade_in = 0x010202f1;
+		public static final int fade_in_out = 0x010202f2;
+		public static final int fade_out = 0x010202f3;
+		public static final int feedbackAllMask = 0x0102028c;
+		public static final int feedbackAudible = 0x0102028d;
+		public static final int feedbackGeneric = 0x0102028e;
+		public static final int feedbackHaptic = 0x0102028f;
+		public static final int feedbackSpoken = 0x01020290;
+		public static final int feedbackVisual = 0x01020291;
+		public static final int fill = 0x010200e9;
 		public static final int fillInIntent = 0x01020063;
-		public static final int fill_horizontal = 0x010200e8;
-		public static final int fill_parent = 0x0102026e;
-		public static final int fill_vertical = 0x010200e9;
-		public static final int find = 0x0102043c;
-		public static final int find_next = 0x0102043f;
-		public static final int find_prev = 0x0102043e;
-		public static final int finger = 0x01020377;
-		public static final int firstStrong = 0x01020240;
-		public static final int firstStrongLtr = 0x01020241;
-		public static final int firstStrongRtl = 0x01020242;
-		public static final int fitCenter = 0x010202ac;
-		public static final int fitEnd = 0x010202ad;
-		public static final int fitStart = 0x010202ae;
-		public static final int fitXY = 0x010202af;
-		public static final int flagDefault = 0x01020290;
-		public static final int flagEnableAccessibilityVolume = 0x01020291;
-		public static final int flagForceAscii = 0x010200d9;
-		public static final int flagIncludeNotImportantViews = 0x01020292;
-		public static final int flagInputMethodEditor = 0x01020293;
-		public static final int flagNavigateNext = 0x010200da;
-		public static final int flagNavigatePrevious = 0x010200db;
-		public static final int flagNoAccessoryAction = 0x010200dc;
-		public static final int flagNoEnterAction = 0x010200dd;
-		public static final int flagNoExtractUi = 0x010200de;
-		public static final int flagNoFullscreen = 0x010200df;
-		public static final int flagNoPersonalizedLearning = 0x010200e0;
-		public static final int flagReportViewIds = 0x01020294;
-		public static final int flagRequestAccessibilityButton = 0x01020295;
-		public static final int flagRequestEnhancedWebAccessibility = 0x01020296;
-		public static final int flagRequestFilterKeyEvents = 0x01020297;
-		public static final int flagRequestFingerprintGestures = 0x01020298;
-		public static final int flagRequestMultiFingerGestures = 0x01020299;
-		public static final int flagRequestShortcutWarningDialogSpokenFeedback = 0x0102029a;
-		public static final int flagRequestTouchExplorationMode = 0x0102029b;
-		public static final int flagRetrieveInteractiveWindows = 0x0102029c;
-		public static final int flagSendMotionEvents = 0x0102029d;
-		public static final int flagServiceHandlesDoubleTap = 0x0102029e;
-		public static final int floatType = 0x010202f7;
-		public static final int floating = 0x010200a6;
+		public static final int fill_horizontal = 0x010200ea;
+		public static final int fill_parent = 0x01020270;
+		public static final int fill_vertical = 0x010200eb;
+		public static final int find = 0x0102044d;
+		public static final int find_next = 0x01020450;
+		public static final int find_prev = 0x0102044f;
+		public static final int finger = 0x01020379;
+		public static final int firstStrong = 0x01020242;
+		public static final int firstStrongLtr = 0x01020243;
+		public static final int firstStrongRtl = 0x01020244;
+		public static final int fitCenter = 0x010202ae;
+		public static final int fitEnd = 0x010202af;
+		public static final int fitStart = 0x010202b0;
+		public static final int fitXY = 0x010202b1;
+		public static final int flagDefault = 0x01020292;
+		public static final int flagEnableAccessibilityVolume = 0x01020293;
+		public static final int flagForceAscii = 0x010200db;
+		public static final int flagIncludeNotImportantViews = 0x01020294;
+		public static final int flagInputMethodEditor = 0x01020295;
+		public static final int flagNavigateNext = 0x010200dc;
+		public static final int flagNavigatePrevious = 0x010200dd;
+		public static final int flagNoAccessoryAction = 0x010200de;
+		public static final int flagNoEnterAction = 0x010200df;
+		public static final int flagNoExtractUi = 0x010200e0;
+		public static final int flagNoFullscreen = 0x010200e1;
+		public static final int flagNoPersonalizedLearning = 0x010200e2;
+		public static final int flagReportViewIds = 0x01020296;
+		public static final int flagRequestAccessibilityButton = 0x01020297;
+		public static final int flagRequestEnhancedWebAccessibility = 0x01020298;
+		public static final int flagRequestFilterKeyEvents = 0x01020299;
+		public static final int flagRequestFingerprintGestures = 0x0102029a;
+		public static final int flagRequestMultiFingerGestures = 0x0102029b;
+		public static final int flagRequestShortcutWarningDialogSpokenFeedback = 0x0102029c;
+		public static final int flagRequestTouchExplorationMode = 0x0102029d;
+		public static final int flagRetrieveInteractiveWindows = 0x0102029e;
+		public static final int flagSendMotionEvents = 0x0102029f;
+		public static final int flagServiceHandlesDoubleTap = 0x010202a0;
+		public static final int floatType = 0x010202f9;
+		public static final int floating = 0x010200a8;
 		public static final int floating_toolbar_menu_item_image_button = 0x01020075;
-		public static final int fontScale = 0x0102036a;
-		public static final int fontWeightAdjustment = 0x0102036b;
-		public static final int full = 0x010202c0;
-		public static final int fullFast = 0x010202c1;
-		public static final int fullSensor = 0x01020358;
-		public static final int fullUser = 0x01020359;
-		public static final int game = 0x0102039c;
-		public static final int gone = 0x0102022e;
-		public static final int grab = 0x01020259;
-		public static final int grabbing = 0x0102025a;
-		public static final int grammaticalGender = 0x0102036c;
-		public static final int gravity = 0x01020243;
-		public static final int hand = 0x0102025b;
-		public static final int handwriting = 0x0102025c;
-		public static final int hardRestricted = 0x01020349;
-		public static final int hardware = 0x01020239;
-		public static final int hdpi = 0x010203af;
-		public static final int hdr = 0x010203aa;
-		public static final int headers = 0x01020404;
-		public static final int health = 0x0102038c;
-		public static final int help = 0x0102025d;
-		public static final int hidden = 0x0102032a;
-		public static final int hide_from_picker = 0x01020318;
-		public static final int high = 0x01020235;
-		public static final int high_quality = 0x010202be;
+		public static final int fontScale = 0x0102036c;
+		public static final int fontWeightAdjustment = 0x0102036d;
+		public static final int full = 0x010202c2;
+		public static final int fullFast = 0x010202c3;
+		public static final int fullSensor = 0x0102035a;
+		public static final int fullUser = 0x0102035b;
+		public static final int game = 0x0102039e;
+		public static final int gone = 0x01020230;
+		public static final int grab = 0x0102025b;
+		public static final int grabbing = 0x0102025c;
+		public static final int grammaticalGender = 0x0102036e;
+		public static final int gravity = 0x01020245;
+		public static final int hand = 0x0102025d;
+		public static final int handwriting = 0x0102025e;
+		public static final int hardRestricted = 0x0102034b;
+		public static final int hardware = 0x0102023b;
+		public static final int hdpi = 0x010203b1;
+		public static final int hdr = 0x010203ac;
+		public static final int headers = 0x01020415;
+		public static final int health = 0x0102038e;
+		public static final int help = 0x0102025f;
+		public static final int hidden = 0x0102032c;
+		public static final int hide_from_picker = 0x0102031a;
+		public static final int high = 0x01020237;
+		public static final int high_quality = 0x010202c0;
 		public static final int hint = 0x01020005;
-		public static final int holo = 0x010203c2;
+		public static final int holo = 0x010203c4;
 		public static final int home = 0x0102002c;
-		public static final int homeAsUp = 0x0102031f;
-		public static final int home_panel = 0x010203c4;
-		public static final int home_screen = 0x01020314;
-		public static final int horizontal = 0x010200f1;
-		public static final int horizontal_double_arrow = 0x0102025e;
-		public static final int hour = 0x0102042b;
-		public static final int hours = 0x01020424;
+		public static final int homeAsUp = 0x01020321;
+		public static final int home_panel = 0x010203c6;
+		public static final int home_screen = 0x01020316;
+		public static final int horizontal = 0x010200f3;
+		public static final int horizontal_double_arrow = 0x01020260;
+		public static final int hour = 0x0102043c;
+		public static final int hours = 0x01020435;
 		public static final int icon = 0x01020006;
 		public static final int icon1 = 0x01020007;
 		public static final int icon2 = 0x01020008;
 		public static final int icon_badge = 0x01020055;
 		public static final int icon_frame = 0x0102003e;
 		public static final int icon_menu_presenter = 0x01020067;
-		public static final int icon_preferred = 0x010203b5;
-		public static final int ifContentScrolls = 0x01020237;
-		public static final int ifRoom = 0x0102030d;
-		public static final int if_whitelisted = 0x01020389;
-		public static final int image = 0x0102039d;
-		public static final int immutablyRestricted = 0x0102034a;
-		public static final int incidentReportApprover = 0x01020333;
-		public static final int include = 0x010203b9;
-		public static final int increment = 0x010203fe;
-		public static final int infinite = 0x010202e5;
-		public static final int inherit = 0x0102023b;
+		public static final int icon_preferred = 0x010203b7;
+		public static final int ifContentScrolls = 0x01020239;
+		public static final int ifRoom = 0x0102030f;
+		public static final int if_whitelisted = 0x0102038b;
+		public static final int image = 0x0102039f;
+		public static final int immutablyRestricted = 0x0102034c;
+		public static final int incidentReportApprover = 0x01020335;
+		public static final int include = 0x010203bb;
+		public static final int increment = 0x0102040f;
+		public static final int infinite = 0x010202e7;
+		public static final int inherit = 0x0102023d;
 		public static final int input = 0x01020009;
 		/**  The part of the UI shown by an
        {@link android.inputmethodservice.InputMethodService} that contains the
@@ -27653,207 +28012,207 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  View ID of the text editor inside of an extracted text layout.
          */
 		public static final int inputExtractEditText = 0x01020025;
-		public static final int input_header = 0x01020430;
-		public static final int input_mode = 0x01020431;
+		public static final int input_header = 0x01020441;
+		public static final int input_mode = 0x01020442;
 		public static final int insertion_handle = 0x01020074;
-		public static final int inside = 0x010202a4;
-		public static final int insideInset = 0x01020231;
-		public static final int insideOverlay = 0x01020232;
-		public static final int installer = 0x01020334;
-		public static final int installerExemptIgnored = 0x0102034b;
-		public static final int instant = 0x01020335;
-		public static final int intType = 0x010202f8;
-		public static final int integer = 0x010202b7;
-		public static final int inter_character = 0x010202c4;
-		public static final int inter_word = 0x010202c5;
-		public static final int internal = 0x01020336;
-		public static final int internalEmpty = 0x010203fd;
-		public static final int internalOnly = 0x01020382;
-		public static final int intoExisting = 0x01020388;
-		public static final int invisible = 0x0102022f;
+		public static final int inside = 0x010202a6;
+		public static final int insideInset = 0x01020233;
+		public static final int insideOverlay = 0x01020234;
+		public static final int installer = 0x01020336;
+		public static final int installerExemptIgnored = 0x0102034d;
+		public static final int instant = 0x01020337;
+		public static final int intType = 0x010202fa;
+		public static final int integer = 0x010202b9;
+		public static final int inter_character = 0x010202c6;
+		public static final int inter_word = 0x010202c7;
+		public static final int internal = 0x01020338;
+		public static final int internalEmpty = 0x0102040d;
+		public static final int internalOnly = 0x01020384;
+		public static final int intoExisting = 0x0102038a;
+		public static final int invisible = 0x01020231;
 		/**  Editor action that makes selected text italic.
          */
 		public static final int italic = 0x0102005f;
 		/**  ItemTouchHelper uses this id to save a View's original elevation.
          */
 		public static final int item_touch_helper_previous_elevation = 0x0102007f;
-		public static final int jumpcut = 0x0102034f;
-		public static final int keyboard = 0x0102036d;
-		public static final int keyboardHidden = 0x0102036e;
+		public static final int jumpcut = 0x01020351;
+		public static final int keyboard = 0x0102036f;
+		public static final int keyboardHidden = 0x01020370;
 		/**  View ID of the {@link android.inputmethodservice.KeyboardView} within
        an input method's input area.
        {@deprecated Use Copy this definition into your own application project.}
          */
 		@Deprecated
 		public static final int keyboardView = 0x01020026;
-		public static final int keyguard = 0x01020315;
-		public static final int knownSigner = 0x01020337;
-		public static final int landscape = 0x0102035a;
-		public static final int large = 0x010203ac;
-		public static final int launchRecognizer = 0x010202ff;
-		public static final int launchWebSearch = 0x01020300;
-		public static final int layoutDirection = 0x0102036f;
-		public static final int ldpi = 0x010203b0;
-		public static final int left = 0x010200ea;
-		public static final int leftPanel = 0x010203e9;
+		public static final int keyguard = 0x01020317;
+		public static final int knownSigner = 0x01020339;
+		public static final int landscape = 0x0102035c;
+		public static final int large = 0x010203ae;
+		public static final int launchRecognizer = 0x01020301;
+		public static final int launchWebSearch = 0x01020302;
+		public static final int layoutDirection = 0x01020371;
+		public static final int ldpi = 0x010203b2;
+		public static final int left = 0x010200ec;
+		public static final int leftPanel = 0x010203ef;
 		public static final int left_icon = 0x01020056;
-		public static final int left_to_right = 0x010202ea;
-		public static final int line = 0x010202d0;
+		public static final int left_to_right = 0x010202ec;
+		public static final int line = 0x010202d2;
 		public static final int line1 = 0x01020057;
-		public static final int linear = 0x010202d4;
+		public static final int linear = 0x010202d6;
 		public static final int list = 0x0102000a;
-		public static final int listContainer = 0x010203fc;
-		public static final int listMode = 0x0102031c;
+		public static final int listContainer = 0x0102040c;
+		public static final int listMode = 0x0102031e;
 		public static final int list_container = 0x0102003f;
-		public static final int list_footer = 0x01020405;
+		public static final int list_footer = 0x01020416;
 		public static final int list_menu_presenter = 0x01020068;
-		public static final int liveAudio = 0x01020324;
-		public static final int locale = 0x0102023c;
-		public static final int location = 0x0102038d;
+		public static final int liveAudio = 0x01020326;
+		public static final int locale = 0x0102023e;
+		public static final int location = 0x0102038f;
 		public static final int lock_screen = 0x0102005b;
-		public static final int locked = 0x0102035b;
-		public static final int loose = 0x010203bc;
-		public static final int low = 0x01020236;
-		public static final int low_light = 0x010203c5;
-		public static final int ltr = 0x0102023d;
-		public static final int map = 0x010200ef;
-		public static final int maps = 0x0102039e;
-		public static final int marquee = 0x010200ad;
-		public static final int marquee_forever = 0x010202bc;
+		public static final int locked = 0x0102035d;
+		public static final int loose = 0x010203be;
+		public static final int low = 0x01020238;
+		public static final int low_light = 0x010203c7;
+		public static final int ltr = 0x0102023f;
+		public static final int map = 0x010200f1;
+		public static final int maps = 0x010203a0;
+		public static final int marquee = 0x010200af;
+		public static final int marquee_forever = 0x010202be;
 		public static final int mask = 0x0102002e;
-		public static final int match_parent = 0x0102026f;
-		public static final int material = 0x010203c3;
-		public static final int matrix = 0x010202b0;
-		public static final int mcc = 0x01020366;
-		public static final int mdpi = 0x010203b1;
-		public static final int mediaPlayback = 0x0102038e;
-		public static final int mediaProcessing = 0x0102038f;
-		public static final int mediaProjection = 0x01020390;
+		public static final int match_parent = 0x01020271;
+		public static final int material = 0x010203c5;
+		public static final int matrix = 0x010202b2;
+		public static final int mcc = 0x01020368;
+		public static final int mdpi = 0x010203b3;
+		public static final int mediaPlayback = 0x01020390;
+		public static final int mediaProcessing = 0x01020391;
+		public static final int mediaProjection = 0x01020392;
 		public static final int menu = 0x01020058;
 		public static final int message = 0x0102000b;
 		public static final int mic = 0x01020077;
-		public static final int micro = 0x010203b6;
-		public static final int microphone = 0x01020391;
-		public static final int middle = 0x010200ae;
-		public static final int midpoint = 0x010202a5;
-		public static final int minute = 0x0102042c;
-		public static final int minutes = 0x01020426;
-		public static final int mirror = 0x010202dd;
-		public static final int miter = 0x010202e2;
-		public static final int mnc = 0x01020367;
-		public static final int modeLarge = 0x010203bf;
-		public static final int modeMedium = 0x010203c0;
-		public static final int modeSmall = 0x010203c1;
-		public static final int mode_in = 0x010202f2;
-		public static final int mode_normal = 0x01020434;
-		public static final int mode_out = 0x010202f3;
-		public static final int module = 0x01020338;
-		public static final int monospace = 0x010200a8;
-		public static final int month = 0x010203f4;
-		public static final int multi_select = 0x0102032b;
-		public static final int multiple = 0x010202cd;
-		public static final int multipleChoice = 0x010202a1;
-		public static final int multipleChoiceModal = 0x010202a2;
-		public static final int multiply = 0x0102024c;
-		public static final int music = 0x01020312;
-		public static final int navigation = 0x01020370;
+		public static final int micro = 0x010203b8;
+		public static final int microphone = 0x01020393;
+		public static final int middle = 0x010200b0;
+		public static final int midpoint = 0x010202a7;
+		public static final int minute = 0x0102043d;
+		public static final int minutes = 0x01020437;
+		public static final int mirror = 0x010202df;
+		public static final int miter = 0x010202e4;
+		public static final int mnc = 0x01020369;
+		public static final int modeLarge = 0x010203c1;
+		public static final int modeMedium = 0x010203c2;
+		public static final int modeSmall = 0x010203c3;
+		public static final int mode_in = 0x010202f4;
+		public static final int mode_normal = 0x01020445;
+		public static final int mode_out = 0x010202f5;
+		public static final int module = 0x0102033a;
+		public static final int monospace = 0x010200aa;
+		public static final int month = 0x01020400;
+		public static final int multi_select = 0x0102032d;
+		public static final int multiple = 0x010202cf;
+		public static final int multipleChoice = 0x010202a3;
+		public static final int multipleChoiceModal = 0x010202a4;
+		public static final int multiply = 0x0102024e;
+		public static final int music = 0x01020314;
+		public static final int navigation = 0x01020372;
 		public static final int navigationBarBackground = 0x01020030;
-		public static final int nest = 0x010202da;
-		public static final int never = 0x01020227;
-		public static final int neverForLocation = 0x010203a9;
-		public static final int news = 0x0102039f;
-		public static final int next_button = 0x0102040b;
-		public static final int no = 0x0102022a;
-		public static final int noExcludeDescendants = 0x0102022b;
-		public static final int noHideDescendants = 0x01020248;
-		public static final int no_drop = 0x0102025f;
-		public static final int nokeys = 0x0102037b;
-		public static final int nonZero = 0x010202e4;
-		public static final int nonav = 0x0102037f;
-		public static final int none = 0x010200af;
-		public static final int normal = 0x010200a9;
-		public static final int normalFast = 0x010202c2;
-		public static final int nosensor = 0x0102035c;
-		public static final int notSensitive = 0x010203ba;
-		public static final int notification = 0x01020310;
+		public static final int nest = 0x010202dc;
+		public static final int never = 0x01020229;
+		public static final int neverForLocation = 0x010203ab;
+		public static final int news = 0x010203a1;
+		public static final int next_button = 0x0102041c;
+		public static final int no = 0x0102022c;
+		public static final int noExcludeDescendants = 0x0102022d;
+		public static final int noHideDescendants = 0x0102024a;
+		public static final int no_drop = 0x01020261;
+		public static final int nokeys = 0x0102037d;
+		public static final int nonZero = 0x010202e6;
+		public static final int nonav = 0x01020381;
+		public static final int none = 0x010200b1;
+		public static final int normal = 0x010200ab;
+		public static final int normalFast = 0x010202c4;
+		public static final int nosensor = 0x0102035e;
+		public static final int notSensitive = 0x010203bc;
+		public static final int notification = 0x01020312;
 		/**  A tag used to save the notification action object
          */
 		public static final int notification_action_index_tag = 0x01020089;
 		/**  A tag used to save the index where the custom view is stored
          */
 		public static final int notification_custom_view_index_tag = 0x0102008a;
-		public static final int notouch = 0x01020378;
-		public static final int number = 0x010200b3;
-		public static final int numberDecimal = 0x010200b4;
-		public static final int numberPassword = 0x010200b5;
-		public static final int numberSigned = 0x010200b6;
-		public static final int numberpicker_input = 0x010203ff;
-		public static final int oem = 0x01020339;
-		public static final int off = 0x01020398;
-		public static final int on = 0x01020437;
-		public static final int oneLine = 0x010202cb;
-		public static final int opaque = 0x010202d7;
-		public static final int opticalBounds = 0x0102026d;
-		public static final int orientation = 0x01020371;
-		public static final int outsideInset = 0x01020233;
-		public static final int outsideOverlay = 0x01020234;
-		public static final int oval = 0x010202d1;
+		public static final int notouch = 0x0102037a;
+		public static final int number = 0x010200b5;
+		public static final int numberDecimal = 0x010200b6;
+		public static final int numberPassword = 0x010200b7;
+		public static final int numberSigned = 0x010200b8;
+		public static final int numberpicker_input = 0x01020410;
+		public static final int oem = 0x0102033b;
+		public static final int off = 0x0102039a;
+		public static final int on = 0x01020448;
+		public static final int oneLine = 0x010202cd;
+		public static final int opaque = 0x010202d9;
+		public static final int opticalBounds = 0x0102026f;
+		public static final int orientation = 0x01020373;
+		public static final int outsideInset = 0x01020235;
+		public static final int outsideOverlay = 0x01020236;
+		public static final int oval = 0x010202d3;
 		public static final int overflow_menu_presenter = 0x0102006a;
 		public static final int overlay = 0x01020078;
-		public static final int paddedBounds = 0x01020252;
-		public static final int pageDeleteDropTarget = 0x010203d0;
+		public static final int paddedBounds = 0x01020254;
+		public static final int pageDeleteDropTarget = 0x010203d2;
 		public static final int parentMatrix = 0x01020071;
-		public static final int parentPanel = 0x010203de;
+		public static final int parentPanel = 0x010203e0;
 		/**  Context menu ID for the "Paste" menu item to copy the current contents
        of the clipboard into the text view.
          */
 		public static final int paste = 0x01020022;
 		public static final int pasteAsPlainText = 0x01020031;
-		public static final int pathType = 0x010202f9;
+		public static final int pathType = 0x010202fb;
 		public static final int pending_intent_tag = 0x0102007b;
-		public static final int persistAcrossReboots = 0x01020385;
-		public static final int persistNever = 0x01020386;
-		public static final int persistRootOnly = 0x01020387;
-		public static final int personalInfo = 0x01020347;
-		public static final int phone = 0x010200b7;
-		public static final int phoneCall = 0x01020392;
-		public static final int phrase = 0x010203be;
-		public static final int pickers = 0x010203f3;
-		public static final int pm_label = 0x01020429;
-		public static final int polite = 0x0102024a;
+		public static final int persistAcrossReboots = 0x01020387;
+		public static final int persistNever = 0x01020388;
+		public static final int persistRootOnly = 0x01020389;
+		public static final int personalInfo = 0x01020349;
+		public static final int phone = 0x010200b9;
+		public static final int phoneCall = 0x01020394;
+		public static final int phrase = 0x010203c0;
+		public static final int pickers = 0x010203ff;
+		public static final int pm_label = 0x0102043a;
+		public static final int polite = 0x0102024c;
 		public static final int popup_submenu_presenter = 0x0102006b;
-		public static final int portrait = 0x0102035d;
-		public static final int pre23 = 0x0102033a;
-		public static final int preferExternal = 0x01020383;
-		public static final int prefs = 0x01020407;
-		public static final int prefs_container = 0x01020403;
-		public static final int prefs_frame = 0x01020406;
-		public static final int preinstalled = 0x0102033b;
-		public static final int pressed = 0x01020438;
-		public static final int prev = 0x010203f1;
+		public static final int portrait = 0x0102035f;
+		public static final int pre23 = 0x0102033c;
+		public static final int preferExternal = 0x01020385;
+		public static final int prefs = 0x01020418;
+		public static final int prefs_container = 0x01020414;
+		public static final int prefs_frame = 0x01020417;
+		public static final int preinstalled = 0x0102033d;
+		public static final int pressed = 0x01020449;
+		public static final int prev = 0x010203fd;
 		public static final int primary = 0x0102000c;
-		public static final int privileged = 0x0102033c;
-		public static final int productivity = 0x010203a0;
+		public static final int privileged = 0x0102033e;
+		public static final int productivity = 0x010203a2;
 		public static final int progress = 0x0102000d;
-		public static final int progressContainer = 0x010203fb;
-		public static final int progress_dialog_message = 0x010203ec;
-		public static final int progress_number = 0x010203eb;
-		public static final int progress_percent = 0x010203ea;
-		public static final int queryRewriteFromData = 0x010202fb;
-		public static final int queryRewriteFromText = 0x010202fc;
-		public static final int qwerty = 0x0102037c;
-		public static final int qwertz = 0x010203ca;
-		public static final int radial = 0x010202d5;
-		public static final int radial_picker = 0x0102042f;
-		public static final int random = 0x010202e8;
-		public static final int read = 0x010203d7;
-		public static final int readAndWrite = 0x010203d8;
-		public static final int readOrWrite = 0x010203d9;
-		public static final int recents = 0x0102033d;
-		public static final int reconfigurable = 0x01020319;
-		public static final int rectangle = 0x010202d2;
+		public static final int progressContainer = 0x0102040b;
+		public static final int progress_dialog_message = 0x010203f2;
+		public static final int progress_number = 0x010203f1;
+		public static final int progress_percent = 0x010203f0;
+		public static final int queryRewriteFromData = 0x010202fd;
+		public static final int queryRewriteFromText = 0x010202fe;
+		public static final int qwerty = 0x0102037e;
+		public static final int qwertz = 0x010203cc;
+		public static final int radial = 0x010202d7;
+		public static final int radial_picker = 0x01020440;
+		public static final int random = 0x010202ea;
+		public static final int read = 0x010203d9;
+		public static final int readAndWrite = 0x010203da;
+		public static final int readOrWrite = 0x010203db;
+		public static final int recents = 0x0102033f;
+		public static final int reconfigurable = 0x0102031b;
+		public static final int rectangle = 0x010202d4;
 		public static final int redo = 0x01020033;
-		public static final int remoteMessaging = 0x01020393;
+		public static final int remoteMessaging = 0x01020395;
 		public static final int remote_checked_change_listener_tag = 0x0102007c;
 		public static final int remote_input_tag = 0x0102007a;
 		/**  View tag for remote views to store the index of the next child when adding nested remote views dynamically.
@@ -27865,51 +28224,51 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  View tag associating a view with its stable id for potential recycling.
          */
 		public static final int remote_views_stable_id = 0x01020098;
-		public static final int removed = 0x0102034c;
-		public static final int repeat = 0x010202b3;
+		public static final int removed = 0x0102034e;
+		public static final int repeat = 0x010202b5;
 		public static final int replaceText = 0x01020034;
-		public static final int restart = 0x010202e6;
-		public static final int restore = 0x010203a6;
-		public static final int retailDemo = 0x0102033e;
-		public static final int retain = 0x010203a7;
-		public static final int reverse = 0x010202e7;
-		public static final int reverseLandscape = 0x0102035e;
-		public static final int reversePortrait = 0x0102035f;
-		public static final int right = 0x010200eb;
+		public static final int restart = 0x010202e8;
+		public static final int restore = 0x010203a8;
+		public static final int retailDemo = 0x01020340;
+		public static final int retain = 0x010203a9;
+		public static final int reverse = 0x010202e9;
+		public static final int reverseLandscape = 0x01020360;
+		public static final int reversePortrait = 0x01020361;
+		public static final int right = 0x010200ed;
 		public static final int right_icon = 0x01020059;
-		public static final int right_to_left = 0x010202eb;
-		public static final int ring = 0x010202d3;
-		public static final int ringtone = 0x01020311;
-		public static final int role = 0x0102033f;
-		public static final int rotate = 0x01020350;
-		public static final int round = 0x010202df;
-		public static final int row = 0x010202ee;
+		public static final int right_to_left = 0x010202ed;
+		public static final int ring = 0x010202d5;
+		public static final int ringtone = 0x01020313;
+		public static final int role = 0x01020341;
+		public static final int rotate = 0x01020352;
+		public static final int round = 0x010202e1;
+		public static final int row = 0x010202f0;
 		public static final int rowTypeId = 0x01020064;
-		public static final int rtl = 0x0102023e;
-		public static final int runtime = 0x01020340;
-		public static final int sans = 0x010200aa;
+		public static final int rtl = 0x01020240;
+		public static final int runtime = 0x01020342;
+		public static final int sans = 0x010200ac;
 		public static final int scene_layoutid_cache = 0x0102006e;
-		public static final int screen = 0x0102024d;
-		public static final int screenLayout = 0x01020372;
-		public static final int screenSize = 0x01020373;
-		public static final int scrim = 0x010203d1;
-		public static final int scrollView = 0x010203e5;
-		public static final int scrolling = 0x01020268;
-		public static final int seamless = 0x01020351;
-		public static final int search_badge = 0x01020414;
-		public static final int search_bar = 0x01020413;
-		public static final int search_button = 0x01020415;
-		public static final int search_close_btn = 0x0102041a;
-		public static final int search_edit_frame = 0x01020416;
-		public static final int search_go_btn = 0x0102041c;
-		public static final int search_mag_icon = 0x01020417;
-		public static final int search_plate = 0x01020418;
-		public static final int search_src_text = 0x01020419;
-		public static final int search_voice_btn = 0x0102041d;
-		public static final int searchbox = 0x01020316;
-		public static final int secondary = 0x01020304;
+		public static final int screen = 0x0102024f;
+		public static final int screenLayout = 0x01020374;
+		public static final int screenSize = 0x01020375;
+		public static final int scrim = 0x010203d3;
+		public static final int scrollView = 0x010203e6;
+		public static final int scrolling = 0x0102026a;
+		public static final int seamless = 0x01020353;
+		public static final int search_badge = 0x01020425;
+		public static final int search_bar = 0x01020424;
+		public static final int search_button = 0x01020426;
+		public static final int search_close_btn = 0x0102042b;
+		public static final int search_edit_frame = 0x01020427;
+		public static final int search_go_btn = 0x0102042d;
+		public static final int search_mag_icon = 0x01020428;
+		public static final int search_plate = 0x01020429;
+		public static final int search_src_text = 0x0102042a;
+		public static final int search_voice_btn = 0x0102042e;
+		public static final int searchbox = 0x01020318;
+		public static final int secondary = 0x01020306;
 		public static final int secondaryProgress = 0x0102000f;
-		public static final int seekbar = 0x01020402;
+		public static final int seekbar = 0x01020413;
 		/**  Context menu ID for the "Select All" menu item to select all text
        in a text view.
          */
@@ -27918,95 +28277,95 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
        selection context mode in text views.
          */
 		public static final int selectTextMode = 0x0102002d;
-		public static final int select_all = 0x0102043a;
-		public static final int select_dialog_listview = 0x0102041e;
+		public static final int select_all = 0x0102044b;
+		public static final int select_dialog_listview = 0x0102042f;
 		public static final int selectedIcon = 0x0102000e;
 		public static final int selection_end_handle = 0x01020073;
 		public static final int selection_start_handle = 0x01020072;
-		public static final int sensitive = 0x010203bb;
-		public static final int sensor = 0x01020360;
-		public static final int sensorLandscape = 0x01020361;
-		public static final int sensorPortrait = 0x01020362;
-		public static final int sentences = 0x010202ba;
-		public static final int separator = 0x01020425;
-		public static final int sequential = 0x010202f4;
-		public static final int sequentially = 0x010202fa;
-		public static final int serif = 0x010200ab;
-		public static final int setup = 0x01020341;
-		public static final int share = 0x0102043b;
+		public static final int sensitive = 0x010203bd;
+		public static final int sensor = 0x01020362;
+		public static final int sensorLandscape = 0x01020363;
+		public static final int sensorPortrait = 0x01020364;
+		public static final int sentences = 0x010202bc;
+		public static final int separator = 0x01020436;
+		public static final int sequential = 0x010202f6;
+		public static final int sequentially = 0x010202fc;
+		public static final int serif = 0x010200ad;
+		public static final int setup = 0x01020343;
+		public static final int share = 0x0102044c;
 		public static final int shareText = 0x01020035;
-		public static final int shortEdges = 0x01020228;
-		public static final int shortService = 0x01020394;
-		public static final int showCustom = 0x01020320;
-		public static final int showHome = 0x01020321;
-		public static final int showSearchIconAsBadge = 0x010202fd;
-		public static final int showSearchLabelAsBadge = 0x010202fe;
-		public static final int showTitle = 0x01020322;
-		public static final int showVoiceSearchButton = 0x01020301;
-		public static final int signature = 0x01020342;
-		public static final int signatureOrSystem = 0x01020343;
-		public static final int signed = 0x010202b8;
-		public static final int simple = 0x010202bf;
-		public static final int single = 0x010202ce;
-		public static final int singleChoice = 0x010202a3;
-		public static final int singleInstance = 0x01020352;
-		public static final int singleInstancePerTask = 0x01020353;
-		public static final int singleTask = 0x01020354;
-		public static final int singleTop = 0x01020355;
-		public static final int skip_button = 0x0102040a;
-		public static final int small = 0x010203ad;
+		public static final int shortEdges = 0x0102022a;
+		public static final int shortService = 0x01020396;
+		public static final int showCustom = 0x01020322;
+		public static final int showHome = 0x01020323;
+		public static final int showSearchIconAsBadge = 0x010202ff;
+		public static final int showSearchLabelAsBadge = 0x01020300;
+		public static final int showTitle = 0x01020324;
+		public static final int showVoiceSearchButton = 0x01020303;
+		public static final int signature = 0x01020344;
+		public static final int signatureOrSystem = 0x01020345;
+		public static final int signed = 0x010202ba;
+		public static final int simple = 0x010202c1;
+		public static final int single = 0x010202d0;
+		public static final int singleChoice = 0x010202a5;
+		public static final int singleInstance = 0x01020354;
+		public static final int singleInstancePerTask = 0x01020355;
+		public static final int singleTask = 0x01020356;
+		public static final int singleTop = 0x01020357;
+		public static final int skip_button = 0x0102041b;
+		public static final int small = 0x010203af;
 		public static final int smallIcon = 0x01020062;
-		public static final int smallestScreenSize = 0x01020374;
-		public static final int social = 0x010203a1;
-		public static final int softRestricted = 0x0102034d;
-		public static final int software = 0x0102023a;
-		public static final int spacer = 0x010203dd;
-		public static final int spacingWidth = 0x010202a7;
-		public static final int spacingWidthUniform = 0x010202a8;
-		public static final int spannable = 0x010202b5;
-		public static final int specialUse = 0x01020395;
-		public static final int spinner = 0x010202c9;
-		public static final int splitActionBarWhenNarrow = 0x01020384;
-		public static final int split_action_bar = 0x01020411;
-		public static final int square = 0x010202e0;
-		public static final int src_atop = 0x0102024e;
-		public static final int src_in = 0x0102024f;
-		public static final int src_over = 0x01020250;
-		public static final int stack = 0x010202db;
-		public static final int standard = 0x01020356;
-		public static final int start = 0x010200b0;
+		public static final int smallestScreenSize = 0x01020376;
+		public static final int social = 0x010203a3;
+		public static final int softRestricted = 0x0102034f;
+		public static final int software = 0x0102023c;
+		public static final int spacer = 0x010203eb;
+		public static final int spacingWidth = 0x010202a9;
+		public static final int spacingWidthUniform = 0x010202aa;
+		public static final int spannable = 0x010202b7;
+		public static final int specialUse = 0x01020397;
+		public static final int spinner = 0x010202cb;
+		public static final int splitActionBarWhenNarrow = 0x01020386;
+		public static final int split_action_bar = 0x01020422;
+		public static final int square = 0x010202e2;
+		public static final int src_atop = 0x01020250;
+		public static final int src_in = 0x01020251;
+		public static final int src_over = 0x01020252;
+		public static final int stack = 0x010202dd;
+		public static final int standard = 0x01020358;
+		public static final int start = 0x010200b2;
 		/**  Menu ID to perform a "start selecting text" operation.
          */
 		public static final int startSelectingText = 0x01020028;
-		public static final int stateAlwaysHidden = 0x0102009e;
-		public static final int stateAlwaysVisible = 0x0102009f;
-		public static final int stateHidden = 0x010200a0;
-		public static final int stateUnchanged = 0x010200a1;
-		public static final int stateUnspecified = 0x010200a2;
-		public static final int stateVisible = 0x010200a3;
+		public static final int stateAlwaysHidden = 0x010200a0;
+		public static final int stateAlwaysVisible = 0x010200a1;
+		public static final int stateHidden = 0x010200a2;
+		public static final int stateUnchanged = 0x010200a3;
+		public static final int stateUnspecified = 0x010200a4;
+		public static final int stateVisible = 0x010200a5;
 		public static final int statusBarBackground = 0x0102002f;
 		/**  Menu ID to perform a "stop selecting text" operation.
          */
 		public static final int stopSelectingText = 0x01020029;
-		public static final int strict = 0x010203bd;
-		public static final int string = 0x0102032c;
-		public static final int stylus = 0x01020379;
-		public static final int submit_area = 0x0102041b;
-		public static final int suggestionContainer = 0x01020420;
-		public static final int suggestionWindowContainer = 0x0102041f;
+		public static final int strict = 0x010203bf;
+		public static final int string = 0x0102032e;
+		public static final int stylus = 0x0102037b;
+		public static final int submit_area = 0x0102042c;
+		public static final int suggestionContainer = 0x01020431;
+		public static final int suggestionWindowContainer = 0x01020430;
 		public static final int summary = 0x01020010;
-		public static final int surfaceView = 0x010203d5;
-		public static final int sweep = 0x010202d6;
+		public static final int surfaceView = 0x010203d7;
+		public static final int sweep = 0x010202d8;
 		/**  Context menu ID for the "Input Method" menu item to being up the
        input method picker dialog, allowing the user to switch to another
        input method.
          */
 		public static final int switchInputMethod = 0x01020024;
 		public static final int switch_widget = 0x01020040;
-		public static final int sync = 0x01020399;
-		public static final int system = 0x01020305;
-		public static final int systemExempted = 0x01020396;
-		public static final int tabMode = 0x0102031d;
+		public static final int sync = 0x0102039b;
+		public static final int system = 0x01020307;
+		public static final int systemExempted = 0x01020398;
+		public static final int tabMode = 0x0102031f;
 		public static final int tabcontent = 0x01020011;
 		public static final int tabhost = 0x01020012;
 		public static final int tabs = 0x01020013;
@@ -28037,147 +28396,164 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  A tag used on the notification @id/left_icon to indicate that this view should be pupulated with the drawable from @id/right_icon when visible.
          */
 		public static final int tag_uses_right_icon_drawable = 0x0102008d;
-		public static final int text = 0x010200b8;
+		public static final int text = 0x010200ba;
 		public static final int text1 = 0x01020014;
 		public static final int text2 = 0x01020015;
 		public static final int textAssist = 0x01020041;
-		public static final int textAutoComplete = 0x010200b9;
-		public static final int textAutoCorrect = 0x010200ba;
-		public static final int textCapCharacters = 0x010200bb;
-		public static final int textCapSentences = 0x010200bc;
-		public static final int textCapWords = 0x010200bd;
-		public static final int textClassifier = 0x01020344;
-		public static final int textEmailAddress = 0x010200be;
-		public static final int textEmailSubject = 0x010200bf;
-		public static final int textEnableTextConversionSuggestions = 0x010200c0;
-		public static final int textEnd = 0x01020244;
-		public static final int textFilter = 0x010200c1;
-		public static final int textImeMultiLine = 0x010200c2;
-		public static final int textLongMessage = 0x010200c3;
-		public static final int textMultiLine = 0x010200c4;
-		public static final int textNoSuggestions = 0x010200c5;
-		public static final int textPassword = 0x010200c6;
-		public static final int textPersonName = 0x010200c7;
-		public static final int textPhonetic = 0x010200c8;
-		public static final int textPostalAddress = 0x010200c9;
-		public static final int textShortMessage = 0x010200ca;
-		public static final int textSpacerNoButtons = 0x010203e8;
-		public static final int textSpacerNoTitle = 0x010203e7;
-		public static final int textStart = 0x01020245;
-		public static final int textUri = 0x010200cb;
-		public static final int textVisiblePassword = 0x010200cc;
-		public static final int textWebEditText = 0x010200cd;
-		public static final int textWebEmailAddress = 0x010200ce;
-		public static final int textWebPassword = 0x010200cf;
-		public static final int textureView = 0x010203d6;
-		public static final int time = 0x010200d0;
-		public static final int timePickerLayout = 0x0102042a;
-		public static final int time_header = 0x01020423;
-		public static final int time_layout = 0x01020433;
+		public static final int textAutoComplete = 0x010200bb;
+		public static final int textAutoCorrect = 0x010200bc;
+		public static final int textCapCharacters = 0x010200bd;
+		public static final int textCapSentences = 0x010200be;
+		public static final int textCapWords = 0x010200bf;
+		public static final int textClassifier = 0x01020346;
+		public static final int textEmailAddress = 0x010200c0;
+		public static final int textEmailSubject = 0x010200c1;
+		public static final int textEnableTextConversionSuggestions = 0x010200c2;
+		public static final int textEnd = 0x01020246;
+		public static final int textFilter = 0x010200c3;
+		public static final int textImeMultiLine = 0x010200c4;
+		public static final int textLongMessage = 0x010200c5;
+		public static final int textMultiLine = 0x010200c6;
+		public static final int textNoSuggestions = 0x010200c7;
+		public static final int textPassword = 0x010200c8;
+		public static final int textPersonName = 0x010200c9;
+		public static final int textPhonetic = 0x010200ca;
+		public static final int textPostalAddress = 0x010200cb;
+		public static final int textShortMessage = 0x010200cc;
+		public static final int textSpacerNoButtons = 0x010203ee;
+		public static final int textSpacerNoTitle = 0x010203ed;
+		public static final int textStart = 0x01020247;
+		public static final int textUri = 0x010200cd;
+		public static final int textVisiblePassword = 0x010200ce;
+		public static final int textWebEditText = 0x010200cf;
+		public static final int textWebEmailAddress = 0x010200d0;
+		public static final int textWebPassword = 0x010200d1;
+		public static final int textureView = 0x010203d8;
+		public static final int time = 0x010200d2;
+		public static final int timePickerLayout = 0x0102043b;
+		public static final int time_header = 0x01020434;
+		public static final int time_layout = 0x01020444;
 		public static final int title = 0x01020016;
-		public static final int titleDivider = 0x010203e3;
-		public static final int titleDividerNoCustom = 0x010203ed;
-		public static final int titleDividerTop = 0x010203e0;
+		public static final int titleDivider = 0x010203e4;
+		public static final int titleDividerNoCustom = 0x010203f3;
+		public static final int titleDividerTop = 0x010203ec;
 		public static final int title_container = 0x0102005a;
-		public static final int title_template = 0x010203e1;
-		public static final int together = 0x010202f5;
+		public static final int title_template = 0x010203e2;
+		public static final int together = 0x010202f7;
 		public static final int toggle = 0x01020017;
-		public static final int toggle_mode = 0x01020432;
-		public static final int top = 0x010200ec;
-		public static final int topPanel = 0x010203df;
-		public static final int top_left_diagonal_double_arrow = 0x01020260;
-		public static final int top_right_diagonal_double_arrow = 0x01020261;
-		public static final int top_to_bottom = 0x010202ec;
-		public static final int touchscreen = 0x01020375;
-		public static final int trackball = 0x01020380;
+		public static final int toggle_mode = 0x01020443;
+		public static final int top = 0x010200ee;
+		public static final int topPanel = 0x010203e1;
+		public static final int top_left_diagonal_double_arrow = 0x01020262;
+		public static final int top_right_diagonal_double_arrow = 0x01020263;
+		public static final int top_to_bottom = 0x010202ee;
+		public static final int touchscreen = 0x01020377;
+		public static final int trackball = 0x01020382;
 		public static final int transitionPosition = 0x0102006f;
 		public static final int transitionTransform = 0x01020070;
 		/**  A tag used to save the view added to a transition overlay
          */
 		public static final int transition_overlay_view_tag = 0x01020088;
-		public static final int translucent = 0x010202d8;
-		public static final int transparent = 0x010202d9;
-		public static final int turkish_f = 0x010203cb;
-		public static final int turkish_q = 0x010203cc;
-		public static final int twelvekey = 0x0102037d;
-		public static final int twoLine = 0x010202cc;
-		public static final int typeAllMask = 0x01020270;
-		public static final int typeAnnouncement = 0x01020271;
-		public static final int typeAssistReadingContext = 0x01020272;
-		public static final int typeContextClicked = 0x01020273;
-		public static final int typeGestureDetectionEnd = 0x01020274;
-		public static final int typeGestureDetectionStart = 0x01020275;
-		public static final int typeNotificationStateChanged = 0x01020276;
-		public static final int typeTouchExplorationGestureEnd = 0x01020277;
-		public static final int typeTouchExplorationGestureStart = 0x01020278;
-		public static final int typeTouchInteractionEnd = 0x01020279;
-		public static final int typeTouchInteractionStart = 0x0102027a;
-		public static final int typeViewAccessibilityFocusCleared = 0x0102027b;
-		public static final int typeViewAccessibilityFocused = 0x0102027c;
-		public static final int typeViewClicked = 0x0102027d;
-		public static final int typeViewFocused = 0x0102027e;
-		public static final int typeViewHoverEnter = 0x0102027f;
-		public static final int typeViewHoverExit = 0x01020280;
-		public static final int typeViewLongClicked = 0x01020281;
-		public static final int typeViewScrolled = 0x01020282;
-		public static final int typeViewSelected = 0x01020283;
-		public static final int typeViewTextChanged = 0x01020284;
-		public static final int typeViewTextSelectionChanged = 0x01020285;
-		public static final int typeViewTextTraversedAtMovementGranularity = 0x01020286;
-		public static final int typeWindowContentChanged = 0x01020287;
-		public static final int typeWindowStateChanged = 0x01020288;
-		public static final int typeWindowsChanged = 0x01020289;
-		public static final int uiMode = 0x01020376;
-		public static final int unchecked = 0x01020436;
-		public static final int undefined = 0x0102037a;
+		public static final int translucent = 0x010202da;
+		public static final int transparent = 0x010202db;
+		public static final int turkish_f = 0x010203cd;
+		public static final int turkish_q = 0x010203ce;
+		public static final int twelvekey = 0x0102037f;
+		public static final int twoLine = 0x010202ce;
+		public static final int typeAllMask = 0x01020272;
+		public static final int typeAnnouncement = 0x01020273;
+		public static final int typeAssistReadingContext = 0x01020274;
+		public static final int typeContextClicked = 0x01020275;
+		public static final int typeGestureDetectionEnd = 0x01020276;
+		public static final int typeGestureDetectionStart = 0x01020277;
+		public static final int typeNotificationStateChanged = 0x01020278;
+		public static final int typeTouchExplorationGestureEnd = 0x01020279;
+		public static final int typeTouchExplorationGestureStart = 0x0102027a;
+		public static final int typeTouchInteractionEnd = 0x0102027b;
+		public static final int typeTouchInteractionStart = 0x0102027c;
+		public static final int typeViewAccessibilityFocusCleared = 0x0102027d;
+		public static final int typeViewAccessibilityFocused = 0x0102027e;
+		public static final int typeViewClicked = 0x0102027f;
+		public static final int typeViewFocused = 0x01020280;
+		public static final int typeViewHoverEnter = 0x01020281;
+		public static final int typeViewHoverExit = 0x01020282;
+		public static final int typeViewLongClicked = 0x01020283;
+		public static final int typeViewScrolled = 0x01020284;
+		public static final int typeViewSelected = 0x01020285;
+		public static final int typeViewTextChanged = 0x01020286;
+		public static final int typeViewTextSelectionChanged = 0x01020287;
+		public static final int typeViewTextTraversedAtMovementGranularity = 0x01020288;
+		public static final int typeWindowContentChanged = 0x01020289;
+		public static final int typeWindowStateChanged = 0x0102028a;
+		public static final int typeWindowsChanged = 0x0102028b;
+		public static final int uiMode = 0x01020378;
+		public static final int unchecked = 0x01020447;
+		public static final int undefined = 0x0102037c;
 		/**  Editor action that makes selected text underline.
          */
 		public static final int underline = 0x01020060;
 		public static final int undo = 0x01020032;
-		public static final int uniform = 0x010202c3;
-		public static final int unpressed = 0x01020439;
-		public static final int unspecified = 0x01020363;
+		public static final int uniform = 0x010202c5;
+		public static final int unpressed = 0x0102044a;
+		public static final int unspecified = 0x01020365;
 		public static final int up = 0x01020065;
-		public static final int useLogo = 0x01020323;
-		public static final int user = 0x01020325;
-		public static final int userIdentification = 0x0102031a;
-		public static final int userLandscape = 0x01020364;
-		public static final int userPortrait = 0x01020365;
-		public static final int userSwitcher = 0x010203d2;
-		public static final int vendorPrivileged = 0x01020345;
-		public static final int verifier = 0x01020346;
-		public static final int vertical = 0x010200f2;
-		public static final int vertical_double_arrow = 0x01020262;
-		public static final int vertical_text = 0x01020263;
-		public static final int video = 0x010203a2;
-		public static final int viewEnd = 0x01020246;
-		public static final int viewStart = 0x01020247;
-		public static final int visible = 0x01020230;
-		public static final int voice = 0x01020313;
-		public static final int voiceTrigger = 0x0102031b;
-		public static final int wait = 0x01020264;
-		public static final int web = 0x010200f0;
-		public static final int websearch = 0x0102043d;
-		public static final int wheel = 0x01020381;
-		public static final int wideColorGamut = 0x010203ab;
-		public static final int widget = 0x010203d3;
+		public static final int useLogo = 0x01020325;
+		public static final int user = 0x01020327;
+		public static final int userIdentification = 0x0102031c;
+		public static final int userLandscape = 0x01020366;
+		public static final int userPortrait = 0x01020367;
+		public static final int userSwitcher = 0x010203d4;
+		public static final int vendorPrivileged = 0x01020347;
+		public static final int verifier = 0x01020348;
+		public static final int vertical = 0x010200f4;
+		public static final int vertical_double_arrow = 0x01020264;
+		public static final int vertical_text = 0x01020265;
+		public static final int video = 0x010203a4;
+		public static final int viewEnd = 0x01020248;
+		public static final int viewStart = 0x01020249;
+		public static final int visible = 0x01020232;
+		public static final int voice = 0x01020315;
+		public static final int voiceTrigger = 0x0102031d;
+		public static final int wait = 0x01020266;
+		public static final int web = 0x010200f2;
+		public static final int websearch = 0x0102044e;
+		public static final int wheel = 0x01020383;
+		public static final int wideColorGamut = 0x010203ad;
+		public static final int widget = 0x010203d5;
 		public static final int widget_frame = 0x01020018;
-		public static final int widgets = 0x010203d4;
-		public static final int wipe = 0x010203a8;
-		public static final int withText = 0x0102030e;
-		public static final int words = 0x010202bb;
-		public static final int workman = 0x010203cd;
-		public static final int wrap_content = 0x010200a7;
-		public static final int write = 0x010203da;
-		public static final int xhdpi = 0x010203b2;
-		public static final int xlarge = 0x010203ae;
-		public static final int xxhdpi = 0x010203b3;
-		public static final int xxxhdpi = 0x010203b4;
-		public static final int year = 0x010203f6;
-		public static final int yes = 0x0102022c;
-		public static final int yesExcludeDescendants = 0x0102022d;
-		public static final int zoom_in = 0x01020265;
-		public static final int zoom_out = 0x01020266;
+		public static final int widgets = 0x010203d6;
+		public static final int wipe = 0x010203aa;
+		public static final int withText = 0x01020310;
+		public static final int words = 0x010202bd;
+		public static final int workman = 0x010203cf;
+		public static final int wrap_content = 0x010200a9;
+		public static final int write = 0x010203dc;
+		public static final int xhdpi = 0x010203b4;
+		public static final int xlarge = 0x010203b0;
+		public static final int xxhdpi = 0x010203b5;
+		public static final int xxxhdpi = 0x010203b6;
+		public static final int year = 0x01020402;
+		public static final int yes = 0x0102022e;
+		public static final int yesExcludeDescendants = 0x0102022f;
+		public static final int zoom_in = 0x01020267;
+		public static final int zoom_out = 0x01020268;
+		public static final int action_bar_subtitle = 0x010203de;
+		public static final int action_bar_title = 0x010203dd;
+		public static final int group_divider = 0x010203f6;
+		public static final int progress_circular = 0x0102009a;
+		public static final int progress_horizontal = 0x0102009b;
+		public static final int radio = 0x0102040e;
+		public static final int shortcut = 0x010203f7;
+		public static final int submenuarrow = 0x010203f8;
+		public static final int account_row_icon = 0x010203f9;
+		public static final int account_row_text = 0x010203fa;
+		public static final int description = 0x010203f4;
+		public static final int floating_popup_container = 0x01020407;
+		public static final int floating_toolbar_menu_item_image = 0x01020408;
+		public static final int floating_toolbar_menu_item_text = 0x01020409;
+		public static final int leftSpacer = 0x010203e9;
+		public static final int overflow = 0x0102040a;
+		public static final int rightSpacer = 0x010203ea;
 	}
 	public static final class integer {
 		/**  Define the bar of considering the availability of a subscription is stable in milliseconds,
@@ -29998,40 +30374,40 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 	public static final class layout {
 		public static final int action_bar_home = 0x01090018;
 		public static final int action_bar_home_material = 0x01090019;
-		public static final int action_mode_close_item_material = 0x0109001a;
+		public static final int action_mode_close_item_material = 0x0109001f;
 		public static final int activity_list_item = 0x01090000;
-		public static final int alert_dialog_button_bar_leanback = 0x0109001b;
-		public static final int alert_dialog_button_bar_material = 0x0109001c;
-		public static final int alert_dialog_holo = 0x0109001d;
-		public static final int alert_dialog_leanback = 0x0109001e;
-		public static final int alert_dialog_leanback_button_panel_side = 0x0109001f;
-		public static final int alert_dialog_material = 0x01090020;
-		public static final int alert_dialog_progress = 0x01090021;
-		public static final int alert_dialog_progress_holo = 0x01090022;
-		public static final int alert_dialog_progress_material = 0x01090023;
-		public static final int alert_dialog_title_material = 0x01090024;
-		public static final int breadcrumbs_in_fragment = 0x01090025;
-		public static final int breadcrumbs_in_fragment_material = 0x01090026;
+		public static final int alert_dialog_button_bar_leanback = 0x01090021;
+		public static final int alert_dialog_button_bar_material = 0x01090022;
+		public static final int alert_dialog_holo = 0x01090023;
+		public static final int alert_dialog_leanback = 0x01090024;
+		public static final int alert_dialog_leanback_button_panel_side = 0x01090025;
+		public static final int alert_dialog_material = 0x01090026;
+		public static final int alert_dialog_progress = 0x01090027;
+		public static final int alert_dialog_progress_holo = 0x01090028;
+		public static final int alert_dialog_progress_material = 0x01090029;
+		public static final int alert_dialog_title_material = 0x0109002a;
+		public static final int breadcrumbs_in_fragment = 0x0109002c;
+		public static final int breadcrumbs_in_fragment_material = 0x0109002d;
 		public static final int browser_link_context_header = 0x0109000e;
-		public static final int date_picker_header_material = 0x01090027;
-		public static final int date_picker_legacy = 0x01090028;
-		public static final int date_picker_legacy_holo = 0x01090029;
-		public static final int date_picker_material = 0x0109002a;
-		public static final int date_picker_view_animator_material = 0x0109002b;
-		public static final int dialog_custom_title = 0x0109002c;
-		public static final int dialog_custom_title_holo = 0x0109002d;
-		public static final int dialog_custom_title_material = 0x0109002e;
-		public static final int dialog_title = 0x0109002f;
-		public static final int dialog_title_holo = 0x01090030;
-		public static final int dialog_title_icons = 0x01090031;
-		public static final int dialog_title_icons_holo = 0x01090032;
-		public static final int dialog_title_icons_material = 0x01090033;
-		public static final int dialog_title_material = 0x01090034;
+		public static final int date_picker_header_material = 0x01090032;
+		public static final int date_picker_legacy = 0x01090033;
+		public static final int date_picker_legacy_holo = 0x01090034;
+		public static final int date_picker_material = 0x01090035;
+		public static final int date_picker_view_animator_material = 0x01090036;
+		public static final int dialog_custom_title = 0x01090037;
+		public static final int dialog_custom_title_holo = 0x01090038;
+		public static final int dialog_custom_title_material = 0x01090039;
+		public static final int dialog_title = 0x0109003a;
+		public static final int dialog_title_holo = 0x0109003b;
+		public static final int dialog_title_icons = 0x0109003c;
+		public static final int dialog_title_icons_holo = 0x0109003d;
+		public static final int dialog_title_icons_material = 0x0109003e;
+		public static final int dialog_title_material = 0x0109003f;
 		public static final int expandable_list_content = 0x01090001;
-		public static final int fragment_bread_crumb_item = 0x01090035;
-		public static final int fragment_bread_crumb_item_material = 0x01090036;
-		public static final int keyboard_key_preview = 0x01090037;
-		public static final int keyboard_popup_keyboard = 0x01090038;
+		public static final int fragment_bread_crumb_item = 0x01090043;
+		public static final int fragment_bread_crumb_item_material = 0x01090044;
+		public static final int keyboard_key_preview = 0x01090045;
+		public static final int keyboard_popup_keyboard = 0x01090046;
 		/**  Standard content view for a {@link android.app.ListFragment}.
        If you are implementing a subclass of ListFragment with your
        own customized content, you can include this layout in that
@@ -30039,55 +30415,55 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
        the base class.
          */
 		public static final int list_content = 0x01090014;
-		public static final int list_content_simple = 0x01090039;
-		public static final int number_picker = 0x0109003a;
-		public static final int number_picker_material = 0x0109003b;
-		public static final int number_picker_with_selector_wheel = 0x0109003c;
-		public static final int preference = 0x0109003d;
+		public static final int list_content_simple = 0x01090047;
+		public static final int number_picker = 0x0109004c;
+		public static final int number_picker_material = 0x0109004d;
+		public static final int number_picker_with_selector_wheel = 0x0109004e;
+		public static final int preference = 0x01090052;
 		public static final int preference_category = 0x01090002;
-		public static final int preference_category_holo = 0x0109003e;
-		public static final int preference_category_material = 0x0109003f;
-		public static final int preference_child = 0x01090040;
-		public static final int preference_child_holo = 0x01090041;
-		public static final int preference_child_material = 0x01090042;
-		public static final int preference_dialog_edittext = 0x01090043;
-		public static final int preference_dialog_edittext_material = 0x01090044;
-		public static final int preference_dialog_seekbar = 0x01090045;
-		public static final int preference_dialog_seekbar_material = 0x01090046;
-		public static final int preference_header_item = 0x01090047;
-		public static final int preference_header_item_material = 0x01090048;
-		public static final int preference_holo = 0x01090049;
-		public static final int preference_information = 0x0109004a;
-		public static final int preference_information_holo = 0x0109004b;
-		public static final int preference_information_material = 0x0109004c;
-		public static final int preference_list_content = 0x0109004d;
-		public static final int preference_list_content_material = 0x0109004e;
-		public static final int preference_list_fragment = 0x0109004f;
-		public static final int preference_list_fragment_material = 0x01090050;
-		public static final int preference_material = 0x01090051;
-		public static final int preference_widget_checkbox = 0x01090052;
-		public static final int preference_widget_seekbar = 0x01090053;
-		public static final int preference_widget_seekbar_material = 0x01090054;
-		public static final int preference_widget_switch = 0x01090055;
-		public static final int progress_dialog = 0x01090056;
-		public static final int progress_dialog_holo = 0x01090057;
-		public static final int progress_dialog_material = 0x01090058;
-		public static final int screen_action_bar = 0x01090059;
-		public static final int screen_toolbar = 0x0109005a;
-		public static final int search_dropdown_item_icons_2line = 0x0109005b;
-		public static final int search_view = 0x0109005c;
-		public static final int select_dialog_holo = 0x0109005d;
+		public static final int preference_category_holo = 0x01090053;
+		public static final int preference_category_material = 0x01090054;
+		public static final int preference_child = 0x01090055;
+		public static final int preference_child_holo = 0x01090056;
+		public static final int preference_child_material = 0x01090057;
+		public static final int preference_dialog_edittext = 0x01090058;
+		public static final int preference_dialog_edittext_material = 0x01090059;
+		public static final int preference_dialog_seekbar = 0x0109005a;
+		public static final int preference_dialog_seekbar_material = 0x0109005b;
+		public static final int preference_header_item = 0x0109005c;
+		public static final int preference_header_item_material = 0x0109005d;
+		public static final int preference_holo = 0x0109005e;
+		public static final int preference_information = 0x0109005f;
+		public static final int preference_information_holo = 0x01090060;
+		public static final int preference_information_material = 0x01090061;
+		public static final int preference_list_content = 0x01090062;
+		public static final int preference_list_content_material = 0x01090063;
+		public static final int preference_list_fragment = 0x01090064;
+		public static final int preference_list_fragment_material = 0x01090065;
+		public static final int preference_material = 0x01090066;
+		public static final int preference_widget_checkbox = 0x01090067;
+		public static final int preference_widget_seekbar = 0x01090068;
+		public static final int preference_widget_seekbar_material = 0x01090069;
+		public static final int preference_widget_switch = 0x0109006a;
+		public static final int progress_dialog = 0x0109006b;
+		public static final int progress_dialog_holo = 0x0109006c;
+		public static final int progress_dialog_material = 0x0109006d;
+		public static final int screen_action_bar = 0x0109006e;
+		public static final int screen_toolbar = 0x0109006f;
+		public static final int search_dropdown_item_icons_2line = 0x01090070;
+		public static final int search_view = 0x01090071;
+		public static final int select_dialog_holo = 0x01090073;
 		public static final int select_dialog_item = 0x01090011;
-		public static final int select_dialog_item_holo = 0x0109005e;
-		public static final int select_dialog_item_material = 0x0109005f;
-		public static final int select_dialog_material = 0x01090060;
+		public static final int select_dialog_item_holo = 0x01090074;
+		public static final int select_dialog_item_material = 0x01090075;
+		public static final int select_dialog_material = 0x01090076;
 		public static final int select_dialog_multichoice = 0x01090013;
-		public static final int select_dialog_multichoice_holo = 0x01090061;
-		public static final int select_dialog_multichoice_material = 0x01090062;
+		public static final int select_dialog_multichoice_holo = 0x01090077;
+		public static final int select_dialog_multichoice_material = 0x01090078;
 		public static final int select_dialog_singlechoice = 0x01090012;
-		public static final int select_dialog_singlechoice_holo = 0x01090063;
-		public static final int select_dialog_singlechoice_material = 0x01090064;
-		public static final int simple_dropdown_hint = 0x01090065;
+		public static final int select_dialog_singlechoice_holo = 0x01090079;
+		public static final int select_dialog_singlechoice_material = 0x0109007a;
+		public static final int simple_dropdown_hint = 0x0109007b;
 		public static final int simple_dropdown_item_1line = 0x0109000a;
 		public static final int simple_expandable_list_item_1 = 0x01090006;
 		public static final int simple_expandable_list_item_2 = 0x01090007;
@@ -30112,26 +30488,48 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		public static final int simple_selectable_list_item = 0x01090015;
 		public static final int simple_spinner_dropdown_item = 0x01090009;
 		public static final int simple_spinner_item = 0x01090008;
-		public static final int tab_indicator = 0x01090066;
-		public static final int tab_indicator_holo = 0x01090067;
-		public static final int tab_indicator_material = 0x01090068;
-		public static final int tab_indicator_resolver = 0x01090069;
+		public static final int tab_indicator = 0x0109007c;
+		public static final int tab_indicator_holo = 0x0109007d;
+		public static final int tab_indicator_material = 0x0109007e;
+		public static final int tab_indicator_resolver = 0x0109007f;
 		public static final int test_list_item = 0x0109000c;
-		public static final int text_edit_no_paste_window = 0x0109006a;
-		public static final int text_edit_paste_window = 0x0109006b;
-		public static final int text_edit_side_no_paste_window = 0x0109006c;
-		public static final int text_edit_side_paste_window = 0x0109006d;
-		public static final int text_edit_suggestion_container = 0x0109006e;
-		public static final int text_edit_suggestion_item = 0x0109006f;
-		public static final int text_edit_suggestion_item_material = 0x01090070;
-		public static final int text_edit_suggestions_window = 0x01090071;
-		public static final int time_picker_header_material = 0x01090072;
-		public static final int time_picker_legacy = 0x01090073;
-		public static final int time_picker_legacy_material = 0x01090074;
-		public static final int time_picker_material = 0x01090075;
+		public static final int text_edit_no_paste_window = 0x01090080;
+		public static final int text_edit_paste_window = 0x01090081;
+		public static final int text_edit_side_no_paste_window = 0x01090082;
+		public static final int text_edit_side_paste_window = 0x01090083;
+		public static final int text_edit_suggestion_container = 0x01090084;
+		public static final int text_edit_suggestion_item = 0x01090085;
+		public static final int text_edit_suggestion_item_material = 0x01090086;
+		public static final int text_edit_suggestions_window = 0x01090087;
+		public static final int time_picker_header_material = 0x01090088;
+		public static final int time_picker_legacy = 0x01090089;
+		public static final int time_picker_legacy_material = 0x0109008a;
+		public static final int time_picker_material = 0x0109008b;
 		public static final int two_line_list_item = 0x0109000d;
-		public static final int watch_base_error_dialog = 0x01090076;
-		public static final int watch_base_error_dialog_title = 0x01090077;
+		public static final int watch_base_error_dialog = 0x0109008c;
+		public static final int watch_base_error_dialog_title = 0x0109008d;
+		public static final int action_bar_title_item = 0x0109001a;
+		public static final int action_bar_up_container = 0x0109001b;
+		public static final int action_menu_item_layout = 0x0109001c;
+		public static final int action_menu_layout = 0x0109001d;
+		public static final int action_mode_close_item = 0x0109001e;
+		public static final int cascading_menu_item_layout_material = 0x0109002e;
+		public static final int list_menu_item_checkbox = 0x01090048;
+		public static final int list_menu_item_icon = 0x01090049;
+		public static final int list_menu_item_layout = 0x0109004a;
+		public static final int list_menu_item_radio = 0x0109004b;
+		public static final int popup_menu_header_item_layout = 0x0109004f;
+		public static final int popup_menu_item_layout = 0x01090050;
+		public static final int popup_menu_item_layout_material = 0x01090051;
+		public static final int alert_dialog = 0x01090020;
+		public static final int app_not_authorized = 0x0109002b;
+		public static final int choose_account_row = 0x0109002f;
+		public static final int choose_account_type = 0x01090030;
+		public static final int choose_type_and_account = 0x01090031;
+		public static final int floating_popup_container = 0x01090040;
+		public static final int floating_popup_menu_button = 0x01090041;
+		public static final int floating_popup_overflow_button = 0x01090042;
+		public static final int select_dialog = 0x01090072;
 	}
 	public static final class menu {
 		public static final int webview_copy = 0x01150000;
@@ -31015,6 +31413,9 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Message informing user that the requested activity could not be found [CHAR LIMIT=none]
          */
 		public static final int app_not_found = 0x010407a6;
+		/**  PermissionController (packages/modules/Permission): the label of the background location option
+         */
+		public static final int app_permission_button_allow_always = 0x01040a32;
 		/**  [CHAR LIMIT=NONE] Stub notification text for an app running a service that has provided
          a bad bad notification for itself.
          */
@@ -31074,6 +31475,9 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
 		/**  Text to tell the user that a package has been forced by themselves in the RESTRICTED bucket. [CHAR LIMIT=NONE]
          */
 		public static final int as_app_forced_to_restricted_bucket = 0x0104094e;
+		/**  ATL's share sheet: the target that mails the text or file (the Email portal)
+         */
+		public static final int atl_share_email = 0x01040a33;
 		/**  Notification content to tell the user that auto data switch can be disabled at settings. [CHAR LIMIT=NOTIF_BODY]
          */
 		public static final int auto_data_switch_content = 0x010401b8;
@@ -38193,7 +38597,7 @@ Support decoding the user data payload as pack GSM 8-bit (a GSM alphabet
       https://developer.android.com/training/articles/security-key-attestation#certificate_status
 
          */
-		public static final int vendor_required_attestation_revocation_list_url = 0x01040a32;
+		public static final int vendor_required_attestation_revocation_list_url = 0x01040a34;
 		/**  Notification content to prompt the user that some accessibility service has view and control access. [CHAR LIMIT=none]
          */
 		public static final int view_and_control_notification_content = 0x010409ea;

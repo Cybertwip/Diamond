@@ -1,5 +1,6 @@
 #include <androidfw/AssetManager2.h>
 #include <androidfw/AttributeResolution.h>
+#include <androidfw/ObbFile.h>
 #include <androidfw/ResourceTypes.h>
 #include <androidfw/androidfw_c_api.h>
 #include "include/androidfw/ResourceTypes.h"
@@ -35,6 +36,13 @@ extern "C" struct AssetManager *AssetManager_new(void)
   return reinterpret_cast<struct AssetManager *>(assetManager);
 }
 
+/* like AOSP's android_util_AssetManager.cpp NativeDestroy(): the ApkAssets are reference counted and stay
+ * alive as long as another reference (ApkAssets_load()'s, or another AssetManager's) holds them */
+extern "C" void AssetManager_delete(struct AssetManager *asset_manager)
+{
+  delete reinterpret_cast<GuardedAssetManager2 *>(asset_manager);
+}
+
 extern "C" void AssetManager_lock(struct AssetManager *asset_manager)
 {
   GuardedAssetManager2 *assetManager = reinterpret_cast<GuardedAssetManager2 *>(asset_manager);
@@ -51,6 +59,68 @@ extern "C" void AssetManager_setConfiguration(struct AssetManager *asset_manager
 {
   GuardedAssetManager2 *assetManager = reinterpret_cast<GuardedAssetManager2 *>(asset_manager);
   assetManager->SetConfigurations({*reinterpret_cast<const android::ResTable_config *>(config)});
+}
+
+extern "C" void ResTable_config_setBcp47Locale(struct ResTable_config *config, const char *in)
+{
+  reinterpret_cast<android::ResTable_config *>(config)->setBcp47Locale(in);
+}
+
+extern "C" void AssetManager_getConfiguration(struct AssetManager *asset_manager, ResTable_config *out_config)
+{
+  GuardedAssetManager2 *assetManager = reinterpret_cast<GuardedAssetManager2 *>(asset_manager);
+  *reinterpret_cast<android::ResTable_config *>(out_config) = assetManager->GetConfigurations()[0];
+}
+
+/* AOSP frameworks/base/native/android/obb.cpp: a subclass, whose destructor is public */
+struct ObbInfo : public android::ObbFile {};
+
+extern "C" struct ObbFile *ObbFile_readFrom(const char *filename)
+{
+  ObbInfo *obb = new ObbInfo();
+  if (!obb->readFrom(filename)) {
+    delete obb;
+    return NULL;
+  }
+  obb->incStrong((void *)ObbFile_readFrom);
+  return reinterpret_cast<struct ObbFile *>(obb);
+}
+
+extern "C" void ObbFile_delete(struct ObbFile *obb)
+{
+  if (obb)
+    reinterpret_cast<android::ObbFile *>(obb)->decStrong((void *)ObbFile_readFrom);
+}
+
+extern "C" const char *ObbFile_getPackageName(struct ObbFile *obb)
+{
+  return reinterpret_cast<android::ObbFile *>(obb)->getPackageName().c_str();
+}
+
+extern "C" int32_t ObbFile_getVersion(struct ObbFile *obb)
+{
+  return reinterpret_cast<android::ObbFile *>(obb)->getVersion();
+}
+
+extern "C" int32_t ObbFile_getFlags(struct ObbFile *obb)
+{
+  return reinterpret_cast<android::ObbFile *>(obb)->getFlags();
+}
+
+extern "C" int ResTable_config_diff(const ResTable_config *config, const ResTable_config *other)
+{
+  return reinterpret_cast<const android::ResTable_config *>(config)->diff(*reinterpret_cast<const android::ResTable_config *>(other));
+}
+
+extern "C" bool ResTable_config_match(const ResTable_config *config, const ResTable_config *settings)
+{
+  return reinterpret_cast<const android::ResTable_config *>(config)->match(*reinterpret_cast<const android::ResTable_config *>(settings));
+}
+
+extern "C" bool ResTable_config_isBetterThan(const ResTable_config *config, const ResTable_config *other, const ResTable_config *requested)
+{
+  return reinterpret_cast<const android::ResTable_config *>(config)->isBetterThan(*reinterpret_cast<const android::ResTable_config *>(other),
+                                                                                 reinterpret_cast<const android::ResTable_config *>(requested));
 }
 
 // FIXME filter_incompatible_configs
@@ -234,6 +304,26 @@ extern "C" char **AssetManager_getLocales(struct AssetManager *asset_manager, bo
   return array;
 }
 
+extern "C" size_t AssetManager_getSizeConfigurations(struct AssetManager *asset_manager, uint16_t **out_sizes)
+{
+  GuardedAssetManager2 *assetManager = reinterpret_cast<GuardedAssetManager2 *>(asset_manager);
+  auto configs = assetManager->GetResourceConfigurations(true /* exclude_system */, true /* exclude_mipmap */);
+  *out_sizes = NULL;
+  if (!configs.has_value())
+    return 0;
+  uint16_t *sizes = (uint16_t *)malloc(configs->size() * 3 * sizeof(uint16_t));
+  if (!sizes)
+    return 0;
+  size_t i = 0;
+  for (const android::ResTable_config &config : *configs) {
+    sizes[i++] = config.screenWidthDp;
+    sizes[i++] = config.screenHeightDp;
+    sizes[i++] = config.smallestScreenWidthDp;
+  }
+  *out_sizes = sizes;
+  return configs->size();
+}
+
 extern "C" int Asset_openFileDescriptor(struct Asset *asset, off64_t* outStart, off64_t* outLength)
 {
   android::Asset *assetPtr = reinterpret_cast<android::Asset *>(asset);
@@ -370,6 +460,12 @@ extern "C" size_t ResXMLParser_getAttributeCount(const struct ResXMLParser *pars
   return parserPtr->getAttributeCount();
 }
 
+extern "C" int32_t ResXMLParser_getTextID(const struct ResXMLParser *parser)
+{
+  const android::ResXMLParser *parserPtr = reinterpret_cast<const android::ResXMLParser *>(parser);
+  return parserPtr->getTextID();
+}
+
 extern "C" uint32_t ResXMLParser_getAttributeNameID(const struct ResXMLParser *parser, size_t idx)
 {
   const android::ResXMLParser *parserPtr = reinterpret_cast<const android::ResXMLParser *>(parser);
@@ -485,6 +581,16 @@ extern "C" const char16_t* ResStringPool_stringAt(const struct ResStringPool *re
 
   *outLen = string.length();
   return string.data();
+}
+
+extern "C" const struct ResStringPool_span *ResStringPool_styleAt(const struct ResStringPool *res_string_pool, size_t idx)
+{
+  const android::ResStringPool *stringPool = reinterpret_cast<const android::ResStringPool *>(res_string_pool);
+  auto ret = stringPool->styleAt(idx);
+  if(!ret.has_value() || !ret.value())
+    return NULL;
+
+  return reinterpret_cast<const struct ResStringPool_span *>(ret.value().unsafe_ptr());
 }
 
 extern "C" android::status_t ResStringPool_getErrors(const struct ResStringPool *res_string_pool){

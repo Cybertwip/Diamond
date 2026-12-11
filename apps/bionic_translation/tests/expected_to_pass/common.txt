@@ -1003,9 +1003,6 @@ string.strcpy3
 string.strcpy4
 string.strcpy_align
 string.strcpy_overread
-string.strlcpy
-string.strlcpy_align
-string.strlcpy_overread
 string.strlen_align
 string.strlen_overread
 string.strncmp

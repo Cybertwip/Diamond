@@ -37,16 +37,20 @@ import android.view.ViewGroup;
 @Deprecated
 public class AbsoluteLayout extends ViewGroup {
 	public AbsoluteLayout(Context context) {
-		super(context);
+		this(context, null);
 	}
 
 	public AbsoluteLayout(Context context, AttributeSet attrs) {
-		super(context, attrs);
+		this(context, attrs, 0);
 	}
 
 	public AbsoluteLayout(Context context, AttributeSet attrs,
 	                      int defStyle) {
-		super(context, attrs, defStyle);
+		this(context, attrs, defStyle, 0);
+	}
+
+	public AbsoluteLayout(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+		super(context, attrs, defStyleAttr, defStyleRes);
 	}
 
 	@Override
@@ -137,7 +141,7 @@ public class AbsoluteLayout extends ViewGroup {
 		return p;
 	}
 
-	//@Override
+	@Override
 	public boolean shouldDelayChildPressedState() {
 		return false;
 	}
@@ -205,9 +209,9 @@ public class AbsoluteLayout extends ViewGroup {
 		/**
 		 * {@inheritDoc}
 		 */
-		/*public LayoutParams(ViewGroup.LayoutParams source) {
+		public LayoutParams(ViewGroup.LayoutParams source) {
 			super(source);
-		}*/
+		}
 
 		/*@Override
 		public String debug(String output) {

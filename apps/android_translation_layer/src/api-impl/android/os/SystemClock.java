@@ -140,6 +140,9 @@ public final class SystemClock {
 	 */
 	native public static long uptimeMillis();
 
+	/* AOSP SystemClock.uptimeNanos(): nanoseconds since boot, not counting deep sleep */
+	public static native long uptimeNanos();
+
 	/**
 	 * Returns milliseconds since boot, including time spent in sleep.
 	 *
@@ -178,4 +181,35 @@ public final class SystemClock {
 	 * @hide
 	 */
 	public static native long currentTimeMicro();
+
+	/* AOSP SystemClock.currentNetworkTimeMillis(): the latest network time the time detector put into
+	 * ApplicationSharedMemory plus elapsedRealtime(); without one (INVALID_NETWORK_TIME) DateTimeException. ATL has
+	 * no time detector service, so no network time was ever suggested. */
+	public static long currentNetworkTimeMillis() {
+		throw new java.time.DateTimeException("No network time available");
+	}
+
+	/* AOSP SystemClock.currentNetworkTimeClock(): a UTC clock of currentNetworkTimeMillis() */
+	public static java.time.Clock currentNetworkTimeClock() {
+		return new SimpleClock(java.time.ZoneOffset.UTC) {
+			@Override
+			public long millis() {
+				return SystemClock.currentNetworkTimeMillis();
+			}
+		};
+	}
+
+	/**
+	 * AOSP SystemClock.currentGnssTimeClock(): the time of the GNSS receiver through the LocationManager's
+	 * getGnssTimeMillis(). ATL has no GNSS receiver, which is the answer of a device without one: no time, so
+	 * the clock throws DateTimeException (the same as AOSP when getGnssTimeMillis() returns null).
+	 */
+	public static java.time.Clock currentGnssTimeClock() {
+		return new SimpleClock(java.time.ZoneOffset.UTC) {
+			@Override
+			public long millis() {
+				throw new java.time.DateTimeException("Gnss based time is not available.");
+			}
+		};
+	}
 }

@@ -34,6 +34,7 @@ import android.util.SparseBooleanArray;
 import android.util.StateSet;
 import android.view.ActionMode;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -70,6 +71,16 @@ import java.util.List;
 public abstract class AbsListView extends AdapterView<ListAdapter> implements TextWatcher,
 									      ViewTreeObserver.OnGlobalLayoutListener, Filter.FilterListener,
 									      ViewTreeObserver.OnTouchModeChangeListener {
+
+	/* AOSP AbsListView.setSelectedChildViewEnabled(): whether the selected item's view is enabled (a list that is not
+	 * focused shows its selection disabled by default in AOSP); the flag is kept and returned */
+	public void setSelectedChildViewEnabled(boolean selectedChildViewEnabled) {
+		mIsChildViewEnabled = selectedChildViewEnabled;
+	}
+
+	public boolean isSelectedChildViewEnabled() {
+		return mIsChildViewEnabled;
+	}
 
 	@SuppressWarnings("UnusedDeclaration")
 	private static final String TAG = "AbsListView";
@@ -822,6 +833,36 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 *
 	 * @see #setChoiceMode(int)
 	 */
+	/* AOSP AbsListView.onInitializeAccessibilityNodeInfoForItem() (@hide): select/clear selection, click and long
+	 * click actions of an item, when the list and the item are enabled */
+	public void onInitializeAccessibilityNodeInfoForItem(View view, int position, android.view.accessibility.AccessibilityNodeInfo info) {
+		if (position == INVALID_POSITION) {
+			return;
+		}
+		boolean isItemActionable = isEnabled();
+		final ViewGroup.LayoutParams lp = view.getLayoutParams();
+		if (lp instanceof AbsListView.LayoutParams) {
+			isItemActionable &= ((AbsListView.LayoutParams)lp).isEnabled;
+		}
+		if (position == getSelectedItemPosition()) {
+			info.setSelected(true);
+			if (isItemActionable)
+				info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_SELECTION);
+		} else if (isItemActionable) {
+			info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT);
+		}
+		if (!view.hasExplicitFocusable()) { // isItemClickable()
+			if (isItemActionable)
+				info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+			info.setClickable(isItemActionable);
+		}
+		if (isLongClickable()) {
+			if (isItemActionable)
+				info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+			info.setLongClickable(isItemActionable);
+		}
+	}
+
 	public boolean isItemChecked(int position) {
 		if (mChoiceMode != CHOICE_MODE_NONE && mCheckStates != null) {
 			return mCheckStates.get(position);
@@ -921,7 +962,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 				                                + "for CHOICE_MODE_MULTIPLE_MODAL but no choice mode callback was "
 				                                + "supplied. Call setMultiChoiceModeListener to set a callback.");
 			}
-			mChoiceActionMode = null; // startActionMode(mMultiChoiceModeCallback);
+			mChoiceActionMode = startActionMode(mMultiChoiceModeCallback);
 		}
 
 		if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
@@ -2075,7 +2116,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 			final View v = getChildAt(mSelectedPosition - mFirstPosition);
 
 			if (v != null) {
-				if (v.hasFocusable())
+				if (v.hasExplicitFocusable())
 					return;
 				v.setPressed(true);
 			}
@@ -2336,10 +2377,11 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	                         final int longPressPosition, final long longPressId) {
 		// CHOICE_MODE_MULTIPLE_MODAL takes over long press.
 		if (mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
-			// if (mChoiceActionMode == null
-			//     && (mChoiceActionMode = startActionMode(mMultiChoiceModeCallback)) != null) {
-			setItemChecked(longPressPosition, true);
-			// }
+			if (mChoiceActionMode == null
+			    && (mChoiceActionMode = startActionMode(mMultiChoiceModeCallback)) != null) {
+				setItemChecked(longPressPosition, true);
+				performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+			}
 			return true;
 		}
 
@@ -2440,7 +2482,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 			if (mTouchMode == TOUCH_MODE_DOWN) {
 				mTouchMode = TOUCH_MODE_TAP;
 				final View child = getChildAt(mMotionPosition - mFirstPosition);
-				if (child != null && !child.hasFocusable()) {
+				if (child != null && !child.hasExplicitFocusable()) {
 					mLayoutMode = LAYOUT_NORMAL;
 
 					if (!mDataChanged) {
@@ -2975,7 +3017,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
 					final float x = ev.getX();
 					final boolean inList = x > mListPadding.left && x < getWidth() - mListPadding.right;
-					if (inList && !child.hasFocusable()) {
+					if (inList && !child.hasExplicitFocusable()) {
 						if (mPerformClick == null) {
 							mPerformClick = new PerformClick();
 						}

@@ -270,6 +270,7 @@ public class GestureDetector {
 	 * Determines speed during touch scrolling
 	*/
 	private VelocityTracker mVelocityTracker;
+	private final int mVelocityTrackerStrategy;
 
 	private class GestureHandler extends Handler {
 		GestureHandler() {
@@ -380,6 +381,11 @@ public class GestureDetector {
 	* @throws NullPointerException if {@code listener} is null.
 	*/
 	public GestureDetector(Context context, OnGestureListener listener, Handler handler) {
+		this(context, listener, handler, VelocityTracker.VELOCITY_TRACKER_STRATEGY_DEFAULT);
+	}
+
+	/** @hide AOSP: the strategy the velocity tracker of fling detection uses */
+	public GestureDetector(Context context, OnGestureListener listener, Handler handler, int velocityTrackerStrategy) {
 		if (handler != null) {
 			mHandler = new GestureHandler(handler);
 		} else {
@@ -392,6 +398,7 @@ public class GestureDetector {
 		if (listener instanceof OnContextClickListener) {
 			setContextClickListener((OnContextClickListener)listener);
 		}
+		mVelocityTrackerStrategy = velocityTrackerStrategy;
 		init(context);
 	}
 
@@ -421,7 +428,7 @@ public class GestureDetector {
 
 		// Fallback to support pre-donuts releases
 		int touchSlop, doubleTapSlop, doubleTapTouchSlop;
-		/*if (context == null) {
+		if (context == null) {
 			//noinspection deprecation
 			touchSlop = ViewConfiguration.getTouchSlop();
 			doubleTapTouchSlop = touchSlop; // Hack rather than adding a hidden method for this
@@ -430,15 +437,14 @@ public class GestureDetector {
 			mMinimumFlingVelocity = ViewConfiguration.getMinimumFlingVelocity();
 			mMaximumFlingVelocity = ViewConfiguration.getMaximumFlingVelocity();
 			mAmbiguousGestureMultiplier = ViewConfiguration.getAmbiguousGestureMultiplier();
-		} else*/
-		{
+		} else {
 			final ViewConfiguration configuration = ViewConfiguration.get(context);
 			touchSlop = configuration.getScaledTouchSlop();
-			doubleTapTouchSlop = configuration.getScaledTouchSlop(); // configuration.getScaledDoubleTapTouchSlop();
+			doubleTapTouchSlop = configuration.getScaledDoubleTapTouchSlop();
 			doubleTapSlop = configuration.getScaledDoubleTapSlop();
 			mMinimumFlingVelocity = configuration.getScaledMinimumFlingVelocity();
 			mMaximumFlingVelocity = configuration.getScaledMaximumFlingVelocity();
-			mAmbiguousGestureMultiplier = 0; // configuration.getScaledAmbiguousGestureMultiplier();
+			mAmbiguousGestureMultiplier = configuration.getScaledAmbiguousGestureMultiplier();
 		}
 		mTouchSlopSquare = touchSlop * touchSlop;
 		mDoubleTapTouchSlopSquare = doubleTapTouchSlop * doubleTapTouchSlop;
@@ -503,7 +509,7 @@ public class GestureDetector {
 		mCurrentMotionEvent = MotionEvent.obtain(ev);
 
 		if (mVelocityTracker == null) {
-			mVelocityTracker = VelocityTracker.obtain();
+			mVelocityTracker = VelocityTracker.obtain(mVelocityTrackerStrategy);
 		}
 		mVelocityTracker.addMovement(ev);
 

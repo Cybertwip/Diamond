@@ -7,6 +7,7 @@
 
 
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 
 #include <assert.h>
@@ -17,15 +18,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <limits.h>
-
-#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
-#if !__GLIBC_PREREQ(2, 38)
-#define NEED_BIONIC_STRLCPY_CHK 1
-#include <bsd/string.h>
-#endif
-#else
-#define NEED_BIONIC_STRLCPY_CHK 1
-#endif
 
 /* musl needs these, glibc implements them (and probably did even before bionic) */
 #ifndef __GLIBC__
@@ -86,6 +78,12 @@ ssize_t bionic___read_chk(int fd, void *buf, size_t count, size_t buf_size)
 	return read(fd, buf, count);
 }
 
+/* bionic fortify (LP64: off_t is 64 bits), unchecked like bionic___read_chk; glibc has its own __pread_chk */
+ssize_t bionic___pread_chk(int fd, void *buf, size_t count, off_t offset, size_t buf_size)
+{
+	return pread(fd, buf, count, offset);
+}
+
 int bionic___open_2(const char *pathname, int flags)
 {
 	flags |= O_LARGEFILE;
@@ -109,18 +107,6 @@ char * bionic___stpncpy_chk(char* __restrict dest, const char* __restrict src, s
 	return stpncpy(dest, src, len);
 }
 
-#endif
-
-/* glibc >= 2.38 provides a compatible __strlcpy_chk */
-#ifdef NEED_BIONIC_STRLCPY_CHK
-size_t bionic___strlcpy_chk(char *dst, const char *src, size_t size, size_t dst_len)
-{
-	if (__builtin_expect(size > dst_len, 0)) {
-		fprintf(stderr, "strlcpy: prevented write past end of buffer\n");
-		abort();
-	}
-	return strlcpy(dst, src, size);
-}
 #endif
 
 /* these exist in glibc, but have incompatible ABI */
@@ -181,6 +167,25 @@ size_t bionic___strlen_chk(const char *s, size_t s_len)
 	return ret;
 }
 
+/* bionic fortify.cpp __memchr_chk() and __memrchr_chk() with __check_buffer_access() */
+void *bionic___memchr_chk(const void *s, int c, size_t n, size_t actual_size)
+{
+	if (__builtin_expect(n > actual_size, 0)) {
+		fprintf(stderr, "memchr: prevented %zu-byte read from %zu-byte buffer\n", n, actual_size);
+		abort();
+	}
+	return memchr(s, c, n);
+}
+
+void *bionic___memrchr_chk(const void *s, int c, size_t n, size_t actual_size)
+{
+	if (__builtin_expect(n > actual_size, 0)) {
+		fprintf(stderr, "memrchr: prevented %zu-byte read from %zu-byte buffer\n", n, actual_size);
+		abort();
+	}
+	return memrchr(s, c, n);
+}
+
 char *bionic___strchr_chk(const char *p, int ch, size_t s_len)
 {
 	for (;; ++p, s_len--) {
@@ -221,6 +226,28 @@ mode_t bionic___umask_chk(mode_t mode) {
 	return umask(mode);
 }
 
+/* glibc has no __pwrite_chk: checked like bionic___write_chk (bionic: count must fit the buffer) */
+ssize_t bionic___pwrite_chk(int fd, const void *buf, size_t count, off_t offset, size_t buf_size)
+{
+	if (__builtin_expect(count > buf_size, 0)) {
+		fprintf(stderr, "pwrite: prevented read past end of buffer");
+		abort();
+	}
+
+	return pwrite(fd, buf, count, offset);
+}
+
+/* bionic fortify.cpp: __pwrite64_chk is __pwrite_chk with off64_t (LP64: off_t is 64 bits, like bionic___pread_chk) */
+ssize_t bionic___pwrite64_chk(int fd, const void *buf, size_t count, off_t offset, size_t buf_size)
+{
+	if (__builtin_expect(count > buf_size, 0)) {
+		fprintf(stderr, "pwrite64: prevented read past end of buffer");
+		abort();
+	}
+
+	return pwrite(fd, buf, count, offset);
+}
+
 ssize_t bionic___write_chk(int fd, const void* buf, size_t count, size_t buf_size) {
 	if (__builtin_expect(count > buf_size, 0)) {
 		fprintf(stderr, "write: prevented read past end of buffer");
@@ -235,13 +262,15 @@ ssize_t bionic___write_chk(int fd, const void* buf, size_t count, size_t buf_siz
 	return write(fd, buf, count);
 }
 
-void *bionic___memchr_chk(const void *s, int c, size_t n, size_t actual_size)
+/* bionic fortify.cpp __sendto_chk() with __check_buffer_access(); glibc has no __sendto_chk */
+ssize_t bionic___sendto_chk(int socket, const void *buf, size_t len, size_t buflen,
+                            int flags, const struct sockaddr *dest_addr, socklen_t addrlen)
 {
-	if (__builtin_expect(n > actual_size, 0)) {
-		fprintf(stderr, "memchr: prevented read past end of buffer\n");
+	if (__builtin_expect(len > buflen, 0)) {
+		fprintf(stderr, "sendto: prevented %zu-byte read from %zu-byte buffer\n", len, buflen);
 		abort();
 	}
-	return (void *)memchr(s, c, n);
+	return sendto(socket, buf, len, flags, dest_addr, addrlen);
 }
 
 /* NOTE: fortify level 2 is not meant for production, so arguably if some app uses it we should

@@ -17,6 +17,7 @@
 package com.android.internal.util;
 
 import dalvik.system.VMRuntime;
+import java.io.File;
 import java.lang.reflect.Array;
 
 // XXX these should be changed to reflect the actual memory allocator we use.
@@ -29,10 +30,36 @@ import java.lang.reflect.Array;
  */
 public class ArrayUtils {
 	private static Object[] EMPTY = new Object[0];
+	public static final File[] EMPTY_FILE = new File[0];
 	private static final int CACHE_SIZE = 73;
 	private static Object[] sCache = new Object[CACHE_SIZE];
 
 	private ArrayUtils() { /* cannot be instantiated */
+	}
+
+	/** Checks if all elements of {@code check} are in {@code array} (AOSP: containsAll(char[], char[])) */
+	public static boolean containsAll(char[] array, char[] check) {
+		if (check == null) {
+			return true;
+		}
+		for (char checkItem : check) {
+			if (!contains(array, checkItem)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Checks if {@code value} is in {@code array} */
+	public static boolean contains(char[] array, char value) {
+		if (array == null)
+			return false;
+		for (char element : array) {
+			if (element == value) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static byte[] newUnpaddedByteArray(int minLen) {
@@ -290,4 +317,13 @@ public class ArrayUtils {
 		}
 		return cur;
 	}
+
+	public static File[] defeatNullable(File[] val) {
+		return (val != null) ? val : EMPTY_FILE;
+	}
+
+    /* AOSP ArrayUtils.isEmpty(Collection) */
+    public static boolean isEmpty(java.util.Collection<?> array) {
+        return array == null || array.isEmpty();
+    }
 }

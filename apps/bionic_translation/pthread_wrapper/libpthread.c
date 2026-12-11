@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <unistd.h>
@@ -8,7 +9,6 @@
 #include <limits.h>
 #include <errno.h>
 #include <sys/mman.h>
-#include <setjmp.h>
 
 // when __GLIBC__ (or some glibc specific symbol) is not defined, we're assuming musl; can't check to be sure because 🤡
 
@@ -45,7 +45,6 @@ typedef struct {
 			char __reserved[16];
 #endif
 		} bionic;
-		pthread_attr_t *glibc;
 	};
 } bionic_attr_t;
 
@@ -117,15 +116,9 @@ _Static_assert(sizeof(bionic_pthread_t) == sizeof(pthread_t), "bionic_pthread_t 
 typedef uint64_t bionic_rwlockattr_t;
 _Static_assert(sizeof(bionic_rwlockattr_t) == sizeof(pthread_rwlockattr_t), "bionic_rwlockattr_t and pthread_rwlockattr_t size mismatch");
 
+// bionic's __pthread_cleanup_t: the caller keeps it on its own stack
 struct bionic_pthread_cleanup_t {
-	union {
-		struct bionic_pthread_cleanup_t *prev;
-#ifdef __GLIBC__
-		__pthread_unwind_buf_t *glibc;
-#else
-		struct __ptcb *musl;
-#endif
-	};
+	struct bionic_pthread_cleanup_t *prev;
 	void (*routine)(void*);
 	void *arg;
 };
@@ -139,51 +132,130 @@ struct bionic_pthread_cleanup_t {
 // For handling static initialization.
 #define INIT_IF_NOT_MAPPED(x, init) do { if (!IS_MAPPED(x)) init(x); } while(0)
 
+// The glibc objects all come from mmap(), so they are page aligned and lie above mmap_min_addr.
+// What else can be in the pointer slot is small: a bionic static initializer (0, or the type bits
+// << 14 for mutexes) or DESTROYED. This check runs on every lock, unlock, wait and signal, so it
+// must not cost a syscall: with mincore() here, JW Library's V8/ICU start-up spent 323 208
+// syscalls (~240 ms on a Ryzen 9 7900X) in one thread. AOSP bionic keeps the state inline and
+// takes a lock without entering the kernel (android-14 bionic/libc/bionic/pthread_mutex.cpp,
+// NormalMutexTryLock()).
+#define MAPPED_MIN_ADDR 0x10000
+#define MAPPED_ALIGN 0x1000
 static bool is_mapped(void *mem, const size_t sz)
 {
-	const size_t ps = sysconf(_SC_PAGESIZE);
-	assert(ps > 0);
-	unsigned char vec[(sz + ps - 1) / ps];
-	return !mincore(mem, sz, vec);
+	(void)sz;
+	const uintptr_t addr = (uintptr_t)mem;
+	return addr >= MAPPED_MIN_ADDR && !(addr & (MAPPED_ALIGN - 1));
 }
+
+// After munmap() the slot must no longer look mapped. 0xffff is what AOSP stores in a destroyed
+// mutex (pthread_mutex_destroy()); it matches no static initializer, so using a destroyed mutex
+// still fails the assertion in default_pthread_mutex_init() as it did with mincore().
+#define DESTROYED ((void *)0xffff)
+#define UNMAP(x) do { munmap(x->glibc, sizeof(*x->glibc)); x->glibc = DESTROYED; } while(0)
+
+/* Like bionic (pthread_internal_t::cleanup_stack), the handlers are a per-thread list of the callers'
+ * structs; pthread_exit() runs what is left. They must not go through glibc's cancellation buffers
+ * (__pthread_register_cancel() with a sigsetjmp() in this function): pthread_exit() would
+ * longjmp back into the frame of __pthread_cleanup_push(), long gone by then, and call a
+ * `routine` read from an overwritten stack slot (seen as a jump to a heap address in libvlc's
+ * pthread_exit() when it ends a cancelled thread). bionic has no pthread_cancel(). */
+static __thread struct bionic_pthread_cleanup_t *cleanup_stack;
 
 void bionic___pthread_cleanup_push(struct bionic_pthread_cleanup_t *c, void (*routine)(void*), void *arg)
 {
 	assert(c && routine);
-#ifdef __GLIBC__
-	c->glibc = mmap(NULL, sizeof(*c->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
 	c->routine = routine;
 	c->arg = arg;
-
-	int not_first_call;
-	if ((not_first_call = sigsetjmp((struct __jmp_buf_tag*)(void*)c->glibc->__cancel_jmp_buf, 0))) {
-		routine(arg);
-		__pthread_unwind_next(c->glibc);
-	}
-
-	__pthread_register_cancel(c->glibc);
-#else
-	c->musl = mmap(NULL, sizeof(struct __ptcb), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-	c->routine = routine;
-	c->arg = arg;
-	_pthread_cleanup_push(c->musl, routine, arg);
-#endif
+	c->prev = cleanup_stack;
+	cleanup_stack = c;
 }
 
 void bionic___pthread_cleanup_pop(struct bionic_pthread_cleanup_t *c, int execute)
 {
-#ifdef __GLIBC__
-	assert(c && IS_MAPPED(c)); // TODO - analogically for musl?
-	__pthread_unregister_cancel(c->glibc);
-
+	assert(c);
+	cleanup_stack = c->prev;
 	if (execute)
 		c->routine(c->arg);
+}
 
-	munmap(c->glibc, sizeof(*c->glibc));
-#else
-	_pthread_cleanup_pop(c->musl, execute);
-	munmap(c->musl, sizeof(struct __ptcb));
-#endif
+/* Go's cgo runtime for Android (runtime/cgo/gcc_android.c, inittls()) does not find
+ * android_get_device_api_level() here, so it creates a key, stores a magic value in it and looks
+ * for that value in the first 384 words of the thread control block. glibc keeps only keys
+ * 0-31 there (specific_1stblock); a higher key lives in a block of its own and Go aborts with
+ * "runtime/cgo: inittls: could not find pthread key" (Feeder, signal 6). Whether a low key is
+ * still free when the app's library loads depends on what the process did before. So the free
+ * keys below 32 are reserved before main() and handed to bionic callers first.
+ * glibc fixes a key's destructor at creation, so each reserved key gets a trampoline that calls
+ * the destructor its bionic caller asks for later. pthread_key_delete() needs no wrapper: a
+ * deleted key goes back to glibc and is not handed out from here again. */
+#define LOW_KEYS 32 // glibc's PTHREAD_KEY_2NDLEVEL_SIZE
+static pthread_key_t low_keys[LOW_KEYS];
+static void (*low_key_destructors[LOW_KEYS])(void *);
+static uint8_t low_keys_reserved;
+static uint8_t low_keys_given;
+static pthread_mutex_t low_keys_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define LOW_KEY_DTOR(i) \
+	static void low_key_dtor_##i(void *value) \
+	{ \
+		void (*destructor)(void *) = __atomic_load_n(&low_key_destructors[i], __ATOMIC_ACQUIRE); \
+		if (destructor) \
+			destructor(value); \
+	}
+#define LOW_KEY_DTOR8(a, b, c, d, e, f, g, h) \
+	LOW_KEY_DTOR(a) LOW_KEY_DTOR(b) LOW_KEY_DTOR(c) LOW_KEY_DTOR(d) \
+	LOW_KEY_DTOR(e) LOW_KEY_DTOR(f) LOW_KEY_DTOR(g) LOW_KEY_DTOR(h)
+LOW_KEY_DTOR8(0, 1, 2, 3, 4, 5, 6, 7)
+LOW_KEY_DTOR8(8, 9, 10, 11, 12, 13, 14, 15)
+LOW_KEY_DTOR8(16, 17, 18, 19, 20, 21, 22, 23)
+LOW_KEY_DTOR8(24, 25, 26, 27, 28, 29, 30, 31)
+#define LOW_KEY_REF8(a, b, c, d, e, f, g, h) \
+	low_key_dtor_##a, low_key_dtor_##b, low_key_dtor_##c, low_key_dtor_##d, \
+	low_key_dtor_##e, low_key_dtor_##f, low_key_dtor_##g, low_key_dtor_##h
+static void (*const low_key_trampolines[LOW_KEYS])(void *) = {
+	LOW_KEY_REF8(0, 1, 2, 3, 4, 5, 6, 7),
+	LOW_KEY_REF8(8, 9, 10, 11, 12, 13, 14, 15),
+	LOW_KEY_REF8(16, 17, 18, 19, 20, 21, 22, 23),
+	LOW_KEY_REF8(24, 25, 26, 27, 28, 29, 30, 31),
+};
+
+__attribute__((constructor)) static void reserve_low_keys(void)
+{
+	while (low_keys_reserved < LOW_KEYS) {
+		pthread_key_t key;
+		if (pthread_key_create(&key, low_key_trampolines[low_keys_reserved]) != 0)
+			break;
+		if (key >= LOW_KEYS) {
+			pthread_key_delete(key);
+			break;
+		}
+		low_keys[low_keys_reserved++] = key;
+	}
+}
+
+int bionic_pthread_key_create(bionic_key_t *key, void (*destructor)(void *))
+{
+	pthread_mutex_lock(&low_keys_lock);
+	if (low_keys_given < low_keys_reserved) {
+		const uint8_t i = low_keys_given++;
+		__atomic_store_n(&low_key_destructors[i], destructor, __ATOMIC_RELEASE);
+		*key = (bionic_key_t)low_keys[i];
+		pthread_mutex_unlock(&low_keys_lock);
+		return 0;
+	}
+	pthread_mutex_unlock(&low_keys_lock);
+	return pthread_key_create((pthread_key_t *)key, destructor);
+}
+
+void bionic_pthread_exit(void *retval)
+{
+	while (cleanup_stack) {
+		struct bionic_pthread_cleanup_t *c = cleanup_stack;
+		cleanup_stack = c->prev;
+		c->routine(c->arg);
+	}
+	pthread_exit(retval);
 }
 
 /* ---------------------------------------------------------------------------------------------- *
@@ -198,7 +270,7 @@ int bionic_sem_destroy(bionic_sem_t *sem)
 	int ret = 0;
 	if (IS_MAPPED(sem)) {
 		ret = sem_destroy(sem->glibc);
-		munmap(sem->glibc, sizeof(*sem->glibc));
+		UNMAP(sem);
 	}
 	return ret;
 }
@@ -261,7 +333,7 @@ int bionic_pthread_rwlock_destroy(bionic_rwlock_t *rwlock)
 	int ret = 0;
 	if (IS_MAPPED(rwlock)) {
 		ret = pthread_rwlock_destroy(rwlock->glibc);
-		munmap(rwlock->glibc, sizeof(*rwlock->glibc));
+		UNMAP(rwlock);
 	}
 	return ret;
 
@@ -309,112 +381,268 @@ int bionic_pthread_rwlock_wrlock(bionic_rwlock_t *rwlock)
 
 /* attr */
 
-int bionic_pthread_attr_destroy(bionic_attr_t *attr)
-{
-	assert(attr);
-	int ret = 0;
-	if (IS_MAPPED(attr)) {
-		ret = pthread_attr_destroy(attr->glibc);
-		munmap(attr->glibc, sizeof(*attr->glibc));
-	}
-	return ret;
-}
+/* pthread_attr_t is a public struct in bionic (<pthread.h>): its fields are part of the ABI, and bionic code
+ * reads and writes them directly (e.g. Berberis' pthread_create for a guest thread). So the attributes live in
+ * bionic's layout, handled as bionic/libc/bionic/pthread_attr.cpp does; pthread_create() and
+ * pthread_getattr_np() translate to and from glibc's attributes. */
+#define BIONIC_PTHREAD_ATTR_FLAG_DETACHED 0x00000001
+#define BIONIC_PTHREAD_ATTR_FLAG_INHERIT  0x00000004
+#define BIONIC_PTHREAD_ATTR_FLAG_EXPLICIT 0x00000008
+#define BIONIC_PTHREAD_CREATE_JOINABLE 0
+#define BIONIC_PTHREAD_CREATE_DETACHED 1
+#define BIONIC_PTHREAD_INHERIT_SCHED  0
+#define BIONIC_PTHREAD_EXPLICIT_SCHED 1
+#define BIONIC_PTHREAD_SCOPE_SYSTEM  0
+#define BIONIC_PTHREAD_SCOPE_PROCESS 1
+#if defined(__LP64__)
+#define BIONIC_PTHREAD_STACK_MIN 16384
+#define BIONIC_SIGNAL_STACK_SIZE_WITHOUT_GUARD (32 * 1024)
+#else
+#define BIONIC_PTHREAD_STACK_MIN 8192
+#define BIONIC_SIGNAL_STACK_SIZE_WITHOUT_GUARD (16 * 1024)
+#endif
+#define BIONIC_PTHREAD_STACK_SIZE_DEFAULT ((1 * 1024 * 1024) - BIONIC_SIGNAL_STACK_SIZE_WITHOUT_GUARD)
 
 int bionic_pthread_attr_init(bionic_attr_t *attr)
 {
-	assert(attr);
-	// From PTHREAD_ATTR_INIT(3)
-	// Calling `pthread_attr_init` on a thread attributes object that has already been initialized results in ud.
-	*attr = (bionic_attr_t){0};
-	attr->glibc = mmap(NULL, sizeof(*attr->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-	return pthread_attr_init(attr->glibc);
+	attr->bionic.flags = 0;
+	attr->bionic.stack_base = NULL;
+	attr->bionic.stack_size = BIONIC_PTHREAD_STACK_SIZE_DEFAULT;
+	attr->bionic.guard_size = sysconf(_SC_PAGESIZE);
+	attr->bionic.sched_policy = SCHED_OTHER; /* SCHED_NORMAL */
+	attr->bionic.sched_priority = 0;
+	return 0;
 }
 
-int bionic_pthread_getattr_np(bionic_pthread_t thread, bionic_attr_t *attr)
+int bionic_pthread_attr_destroy(bionic_attr_t *attr)
 {
-	assert(thread && attr);
-	*attr = (bionic_attr_t){0};
-	attr->glibc = mmap(NULL, sizeof(*attr->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-	return pthread_getattr_np((pthread_t)thread, attr->glibc);
+	memset(attr, 0x42, sizeof(*attr));
+	return 0;
 }
 
-int bionic_pthread_attr_settstack(bionic_attr_t *attr, void *stackaddr, size_t stacksize)
+int bionic_pthread_attr_setinheritsched(bionic_attr_t *attr, int flag)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_setstack(attr->glibc, stackaddr, stacksize);
-}
-
-int bionic_pthread_attr_getstack(const bionic_attr_t *attr, void *stackaddr, size_t *stacksize)
-{
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_getstack(attr->glibc, stackaddr, stacksize);
-}
-
-#if defined(__LP64__)
-#define BIONIC_PTHREAD_STACK_MIN 16384
-#else
-#define BIONIC_PTHREAD_STACK_MIN 8192
-#endif
-
-int bionic_pthread_attr_setstacksize(bionic_attr_t *attr, size_t stacksize)
-{
-	assert(attr && IS_MAPPED(attr));
-	
-	if (stacksize < BIONIC_PTHREAD_STACK_MIN)
+	if (flag == BIONIC_PTHREAD_EXPLICIT_SCHED) {
+		attr->bionic.flags &= ~BIONIC_PTHREAD_ATTR_FLAG_INHERIT;
+		attr->bionic.flags |= BIONIC_PTHREAD_ATTR_FLAG_EXPLICIT;
+	} else if (flag == BIONIC_PTHREAD_INHERIT_SCHED) {
+		attr->bionic.flags |= BIONIC_PTHREAD_ATTR_FLAG_INHERIT;
+		attr->bionic.flags &= ~BIONIC_PTHREAD_ATTR_FLAG_EXPLICIT;
+	} else {
 		return EINVAL;
-
-	if (stacksize < PTHREAD_STACK_MIN)
-		stacksize = PTHREAD_STACK_MIN;
-
-	return pthread_attr_setstacksize(attr->glibc, stacksize);
+	}
+	return 0;
 }
 
-int bionic_pthread_attr_getstacksize(const bionic_attr_t *attr, size_t *stacksize)
+int bionic_pthread_attr_getinheritsched(const bionic_attr_t *attr, int *flag)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_getstacksize(attr->glibc, stacksize);
+	if (attr->bionic.flags & BIONIC_PTHREAD_ATTR_FLAG_INHERIT)
+		*flag = BIONIC_PTHREAD_INHERIT_SCHED;
+	else if (attr->bionic.flags & BIONIC_PTHREAD_ATTR_FLAG_EXPLICIT)
+		*flag = BIONIC_PTHREAD_EXPLICIT_SCHED;
+	else /* the behaviour before setinheritsched existed */
+		*flag = (attr->bionic.sched_policy != SCHED_OTHER) ? BIONIC_PTHREAD_EXPLICIT_SCHED : BIONIC_PTHREAD_INHERIT_SCHED;
+	return 0;
+}
+
+int bionic_pthread_attr_setdetachstate(bionic_attr_t *attr, int state)
+{
+	if (state == BIONIC_PTHREAD_CREATE_DETACHED)
+		attr->bionic.flags |= BIONIC_PTHREAD_ATTR_FLAG_DETACHED;
+	else if (state == BIONIC_PTHREAD_CREATE_JOINABLE)
+		attr->bionic.flags &= ~BIONIC_PTHREAD_ATTR_FLAG_DETACHED;
+	else
+		return EINVAL;
+	return 0;
+}
+
+int bionic_pthread_attr_getdetachstate(const bionic_attr_t *attr, int *state)
+{
+	*state = (attr->bionic.flags & BIONIC_PTHREAD_ATTR_FLAG_DETACHED) ? BIONIC_PTHREAD_CREATE_DETACHED : BIONIC_PTHREAD_CREATE_JOINABLE;
+	return 0;
 }
 
 int bionic_pthread_attr_setschedpolicy(bionic_attr_t *attr, int policy)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_setschedpolicy(attr->glibc, policy);
+	attr->bionic.sched_policy = policy;
+	return 0;
 }
 
-int bionic_pthread_attr_getschedpolicy(bionic_attr_t *attr, int *policy)
+int bionic_pthread_attr_getschedpolicy(const bionic_attr_t *attr, int *policy)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_getschedpolicy(attr->glibc, policy);
+	*policy = attr->bionic.sched_policy;
+	return 0;
 }
 
 int bionic_pthread_attr_setschedparam(bionic_attr_t *attr, const struct sched_param *param)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_setschedparam(attr->glibc, param);
+	attr->bionic.sched_priority = param->sched_priority;
+	return 0;
 }
 
-int bionic_pthread_attr_getschedparam(bionic_attr_t *attr, struct sched_param *param)
+int bionic_pthread_attr_getschedparam(const bionic_attr_t *attr, struct sched_param *param)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_getschedparam(attr->glibc, param);
+	param->sched_priority = attr->bionic.sched_priority;
+	return 0;
 }
 
-int bionic_pthread_attr_setdetachstate(bionic_attr_t *attr, int detachstate)
+int bionic_pthread_attr_setstacksize(bionic_attr_t *attr, size_t stack_size)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_setdetachstate(attr->glibc, detachstate);
+	if (stack_size < BIONIC_PTHREAD_STACK_MIN)
+		return EINVAL;
+	attr->bionic.stack_size = stack_size;
+	return 0;
 }
 
-int bionic_pthread_attr_getdetachstate(bionic_attr_t *attr, int *detachstate)
+int bionic_pthread_attr_getstack(const bionic_attr_t *attr, void **stack_base, size_t *stack_size)
 {
-	assert(attr && IS_MAPPED(attr));
-	return pthread_attr_getdetachstate(attr->glibc, detachstate);
+	*stack_base = attr->bionic.stack_base;
+	*stack_size = attr->bionic.stack_size;
+	return 0;
+}
+
+int bionic_pthread_attr_getstacksize(const bionic_attr_t *attr, size_t *stack_size)
+{
+	void *unused;
+	return bionic_pthread_attr_getstack(attr, &unused, stack_size);
+}
+
+int bionic_pthread_attr_setstack(bionic_attr_t *attr, void *stack_base, size_t stack_size)
+{
+	size_t page_size = sysconf(_SC_PAGESIZE);
+	if ((stack_size & (page_size - 1)) || stack_size < BIONIC_PTHREAD_STACK_MIN)
+		return EINVAL;
+	if ((uintptr_t)stack_base & (page_size - 1))
+		return EINVAL;
+	attr->bionic.stack_base = stack_base;
+	attr->bionic.stack_size = stack_size;
+	return 0;
+}
+
+int bionic_pthread_attr_setguardsize(bionic_attr_t *attr, size_t guard_size)
+{
+	attr->bionic.guard_size = guard_size;
+	return 0;
+}
+
+int bionic_pthread_attr_getguardsize(const bionic_attr_t *attr, size_t *guard_size)
+{
+	*guard_size = attr->bionic.guard_size;
+	return 0;
+}
+
+int bionic_pthread_attr_setscope(bionic_attr_t *attr, int scope)
+{
+	(void)attr;
+	if (scope == BIONIC_PTHREAD_SCOPE_SYSTEM)
+		return 0;
+	if (scope == BIONIC_PTHREAD_SCOPE_PROCESS)
+		return ENOTSUP;
+	return EINVAL;
+}
+
+int bionic_pthread_attr_getscope(const bionic_attr_t *attr, int *scope)
+{
+	(void)attr;
+	*scope = BIONIC_PTHREAD_SCOPE_SYSTEM;
+	return 0;
+}
+
+int bionic_pthread_getattr_np(bionic_pthread_t thread, bionic_attr_t *attr)
+{
+	pthread_attr_t glibc_attr;
+	int ret = pthread_getattr_np((pthread_t)thread, &glibc_attr);
+	if (ret)
+		return ret;
+	int detach_state, policy;
+	struct sched_param param;
+	bionic_pthread_attr_init(attr);
+	pthread_attr_getstack(&glibc_attr, &attr->bionic.stack_base, &attr->bionic.stack_size);
+	pthread_attr_getguardsize(&glibc_attr, &attr->bionic.guard_size);
+	if (!pthread_attr_getdetachstate(&glibc_attr, &detach_state) && detach_state == PTHREAD_CREATE_DETACHED)
+		attr->bionic.flags |= BIONIC_PTHREAD_ATTR_FLAG_DETACHED;
+	if (!pthread_attr_getschedpolicy(&glibc_attr, &policy))
+		attr->bionic.sched_policy = policy;
+	if (!pthread_attr_getschedparam(&glibc_attr, &param))
+		attr->bionic.sched_priority = param.sched_priority;
+	pthread_attr_destroy(&glibc_attr);
+	return 0;
+}
+
+/* glibc attributes for a thread with these bionic ones (bionic's pthread_create: user stack, guard,
+ * detach state, and the scheduling it sets on the new thread) */
+static int to_glibc_attr(const bionic_attr_t *attr, pthread_attr_t *glibc_attr)
+{
+	int ret = pthread_attr_init(glibc_attr);
+	if (ret)
+		return ret;
+	pthread_attr_setdetachstate(glibc_attr, (attr->bionic.flags & BIONIC_PTHREAD_ATTR_FLAG_DETACHED) ? PTHREAD_CREATE_DETACHED : PTHREAD_CREATE_JOINABLE);
+	if (attr->bionic.stack_base) {
+		ret = pthread_attr_setstack(glibc_attr, attr->bionic.stack_base, attr->bionic.stack_size);
+	} else {
+		ret = pthread_attr_setstacksize(glibc_attr, attr->bionic.stack_size < PTHREAD_STACK_MIN ? PTHREAD_STACK_MIN : attr->bionic.stack_size);
+		if (!ret)
+			ret = pthread_attr_setguardsize(glibc_attr, attr->bionic.guard_size);
+	}
+	bool explicit_sched = (attr->bionic.flags & BIONIC_PTHREAD_ATTR_FLAG_EXPLICIT) ||
+	                      (!(attr->bionic.flags & BIONIC_PTHREAD_ATTR_FLAG_INHERIT) && attr->bionic.sched_policy != SCHED_OTHER);
+	if (!ret && explicit_sched) {
+		struct sched_param param = { .sched_priority = attr->bionic.sched_priority };
+		pthread_attr_setinheritsched(glibc_attr, PTHREAD_EXPLICIT_SCHED);
+		pthread_attr_setschedpolicy(glibc_attr, attr->bionic.sched_policy);
+		pthread_attr_setschedparam(glibc_attr, &param);
+	}
+	if (ret)
+		pthread_attr_destroy(glibc_attr);
+	return ret;
 }
 
 int bionic_pthread_create(bionic_pthread_t *thread, const bionic_attr_t *attr, void* (*start)(void*), void *arg)
 {
-	assert(thread && (!attr || IS_MAPPED(attr)));
-	return pthread_create((pthread_t*)thread, (attr ? attr->glibc : NULL), start, arg);
+	if (!attr)
+		return pthread_create((pthread_t *)thread, NULL, start, arg);
+	pthread_attr_t glibc_attr;
+	int ret = to_glibc_attr(attr, &glibc_attr);
+	if (ret)
+		return ret;
+	ret = pthread_create((pthread_t *)thread, &glibc_attr, start, arg);
+	pthread_attr_destroy(&glibc_attr);
+	return ret;
+}
+
+/* bionic pthread_gettid_np(): the kernel thread id of a thread. glibc has it from 2.42 on; before, the
+ * id is read from glibc's struct pthread (pthread_t points to it), at the offset where the calling
+ * thread keeps its own id. */
+static pid_t (*glibc_gettid_np)(pthread_t);
+static ssize_t tid_offset = -1;
+
+static void find_tid(void)
+{
+	glibc_gettid_np = dlsym(RTLD_DEFAULT, "pthread_gettid_np");
+	if (glibc_gettid_np)
+		return;
+	const pid_t *self = (const pid_t *)pthread_self();
+	pid_t tid = gettid();
+	for (size_t i = 0; i < 1024 / sizeof(pid_t); i++) {
+		if (self[i] == tid) {
+			tid_offset = i * sizeof(pid_t);
+			break;
+		}
+	}
+}
+
+pid_t bionic_pthread_gettid_np(bionic_pthread_t thread)
+{
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	pthread_once(&once, find_tid);
+
+	if (glibc_gettid_np)
+		return glibc_gettid_np((pthread_t)thread);
+	if ((pthread_t)thread == pthread_self())
+		return gettid();
+	if (tid_offset < 0)
+		return -1;
+	return *(const pid_t *)((const char *)thread + tid_offset);
 }
 
 /* ---------------------------------------------------------------------------------------------- *
@@ -435,7 +663,7 @@ int bionic_pthread_mutexattr_destroy(bionic_mutexattr_t *attr)
 	int ret = 0;
 	if (IS_MAPPED(attr)) {
 		ret = pthread_mutexattr_destroy(attr->glibc);
-		munmap(attr->glibc, sizeof(*attr->glibc));
+		UNMAP(attr);
 	}
 	return ret;
 }
@@ -479,7 +707,7 @@ int bionic_pthread_mutex_destroy(bionic_mutex_t *mutex)
 	int ret = 0;
 	if (IS_MAPPED(mutex)) {
 		ret = pthread_mutex_destroy(mutex->glibc);
-		munmap(mutex->glibc, sizeof(*mutex->glibc));
+		UNMAP(mutex);
 	}
 	return ret;
 }
@@ -528,7 +756,7 @@ int bionic_pthread_condattr_destroy(bionic_condattr_t *attr)
 	int ret = 0;
 	if (IS_MAPPED(attr)) {
 		ret = pthread_condattr_destroy(attr->glibc);
-		munmap(attr->glibc, sizeof(*attr->glibc));
+		UNMAP(attr);
 	}
 	return ret;
 }
@@ -565,7 +793,7 @@ int bionic_pthread_cond_destroy(bionic_cond_t *cond)
 	int ret = 0;
 	if (IS_MAPPED(cond)) {
 		ret = pthread_cond_destroy(cond->glibc);
-		munmap(cond->glibc, sizeof(*cond->glibc));
+		UNMAP(cond);
 	}
 	return ret;
 }

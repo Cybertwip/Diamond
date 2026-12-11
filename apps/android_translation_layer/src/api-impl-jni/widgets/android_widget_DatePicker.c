@@ -9,7 +9,7 @@
 
 JNIEXPORT jlong JNICALL Java_android_widget_DatePicker_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
 {
-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
+	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
 	GtkWidget *calendar = gtk_calendar_new();
 
 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), calendar);
@@ -25,8 +25,10 @@ static void day_selected_cb(GtkWidget *calendar, gpointer user_data)
 
 	J__DatePicker__onDateChange(env, wrapper->jobj);
 
-	if ((*env)->ExceptionCheck(env))
+	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
 }
 
 JNIEXPORT void JNICALL Java_android_widget_DatePicker_nativeSetOnDateChangedListener(JNIEnv *env, jobject this, jlong widget_ptr)

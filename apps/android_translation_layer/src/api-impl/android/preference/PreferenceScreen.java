@@ -21,7 +21,10 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.res.TypedArray;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
@@ -74,7 +77,7 @@ import android.widget.TextView;
  * and "WiFi settings". The "WiFi settings" is the "second_preferencescreen" and when
  * clicked will show another screen of preferences such as "Prefer WiFi" (and
  * the other preferences that are children of the "second_preferencescreen" tag).
- *
+ * 
  * <div class="special reference">
  * <h3>Developer Guides</h3>
  * <p>For information about building a settings UI with Preferences,
@@ -92,171 +95,251 @@ import android.widget.TextView;
  */
 @Deprecated
 public final class PreferenceScreen extends PreferenceGroup implements AdapterView.OnItemClickListener,
-								       DialogInterface.OnDismissListener {
+        DialogInterface.OnDismissListener {
 
-	private ListAdapter mRootAdapter;
+    private ListAdapter mRootAdapter;
+    
+    private Dialog mDialog;
 
-	private Dialog mDialog;
+    private ListView mListView;
 
-	private ListView mListView;
+    private int mLayoutResId = com.android.internal.R.layout.preference_list_fragment;
+    private Drawable mDividerDrawable;
+    private boolean mDividerSpecified;
+    private boolean mDialogFitsSystemWindows = false;
 
-	private int mLayoutResId = com.android.internal.R.layout.preference_list_fragment;
-	private Drawable mDividerDrawable;
-	private boolean mDividerSpecified;
-
-	/**
+    /**
      * Do NOT use this constructor, use {@link PreferenceManager#createPreferenceScreen(Context)}.
      * @hide-
      */
-	public PreferenceScreen(Context context, AttributeSet attrs) {
-		super(context, attrs, com.android.internal.R.attr.preferenceScreenStyle);
+    public PreferenceScreen(Context context, AttributeSet attrs) {
+        super(context, attrs, com.android.internal.R.attr.preferenceScreenStyle);
 
-		TypedArray a = context.obtainStyledAttributes(null,
-		                                              com.android.internal.R.styleable.PreferenceScreen,
-		                                              com.android.internal.R.attr.preferenceScreenStyle,
-		                                              0);
+        TypedArray a = context.obtainStyledAttributes(null,
+                com.android.internal.R.styleable.PreferenceScreen,
+                com.android.internal.R.attr.preferenceScreenStyle,
+                0);
 
-		mLayoutResId = a.getResourceId(
-		    com.android.internal.R.styleable.PreferenceScreen_screenLayout,
-		    mLayoutResId);
-		if (a.hasValueOrEmpty(com.android.internal.R.styleable.PreferenceScreen_divider)) {
-			mDividerDrawable =
-			    a.getDrawable(com.android.internal.R.styleable.PreferenceScreen_divider);
-			mDividerSpecified = true;
-		}
+        mLayoutResId = a.getResourceId(
+                com.android.internal.R.styleable.PreferenceScreen_screenLayout,
+                mLayoutResId);
+        if (a.hasValueOrEmpty(com.android.internal.R.styleable.PreferenceScreen_divider)) {
+            mDividerDrawable =
+                    a.getDrawable(com.android.internal.R.styleable.PreferenceScreen_divider);
+            mDividerSpecified = true;
+        }
 
-		a.recycle();
-	}
+        a.recycle();
+    }
 
-	/**
-	 * Returns an adapter that can be attached to a {@link PreferenceActivity}
-	 * or {@link PreferenceFragment} to show the preferences contained in this
-	 * {@link PreferenceScreen}.
-	 * <p>
-	 * This {@link PreferenceScreen} will NOT appear in the returned adapter, instead
-	 * it appears in the hierarchy above this {@link PreferenceScreen}.
-	 * <p>
-	 * This adapter's {@link Adapter#getItem(int)} should always return a
-	 * subclass of {@link Preference}.
-	 *
-	 * @return An adapter that provides the {@link Preference} contained in this
-	 *         {@link PreferenceScreen}.
-	 */
-	public ListAdapter getRootAdapter() {
-		if (mRootAdapter == null) {
-			mRootAdapter = onCreateRootAdapter();
-		}
+    /**
+     * Used in {@link #onClick()} to override the {@link View#setFitsSystemWindows(boolean)} for
+     * the dialog that shows.  This is set separately to limit the scope of this change to just
+     * the {@link PreferenceScreen} instances which have demonstrated an issue with edge to edge.
+     *
+     * @param dialogFitsSystemWindows value passed to {@link View#setFitsSystemWindows(boolean)}.
+     * @hide
+     */
+    public void setDialogFitsSystemWindows(boolean dialogFitsSystemWindows) {
+        mDialogFitsSystemWindows = dialogFitsSystemWindows;
+    }
 
-		return mRootAdapter;
-	}
+    /**
+     * Returns an adapter that can be attached to a {@link PreferenceActivity}
+     * or {@link PreferenceFragment} to show the preferences contained in this
+     * {@link PreferenceScreen}.
+     * <p>
+     * This {@link PreferenceScreen} will NOT appear in the returned adapter, instead
+     * it appears in the hierarchy above this {@link PreferenceScreen}.
+     * <p>
+     * This adapter's {@link Adapter#getItem(int)} should always return a
+     * subclass of {@link Preference}.
+     * 
+     * @return An adapter that provides the {@link Preference} contained in this
+     *         {@link PreferenceScreen}.
+     */
+    public ListAdapter getRootAdapter() {
+        if (mRootAdapter == null) {
+            mRootAdapter = onCreateRootAdapter();
+        }
+        
+        return mRootAdapter;
+    }
+    
+    /**
+     * Creates the root adapter.
+     * 
+     * @return An adapter that contains the preferences contained in this {@link PreferenceScreen}.
+     * @see #getRootAdapter()
+     */
+    protected ListAdapter onCreateRootAdapter() {
+        return new PreferenceGroupAdapter(this);
+    }
 
-	/**
-	 * Creates the root adapter.
-	 *
-	 * @return An adapter that contains the preferences contained in this {@link PreferenceScreen}.
-	 * @see #getRootAdapter()
-	 */
-	protected ListAdapter onCreateRootAdapter() {
-		return new PreferenceGroupAdapter(this);
-	}
+    /**
+     * Binds a {@link ListView} to the preferences contained in this {@link PreferenceScreen} via
+     * {@link #getRootAdapter()}. It also handles passing list item clicks to the corresponding
+     * {@link Preference} contained by this {@link PreferenceScreen}.
+     * 
+     * @param listView The list view to attach to.
+     */
+    public void bind(ListView listView) {
+        listView.setOnItemClickListener(this);
+        listView.setAdapter(getRootAdapter());
+        
+        onAttachedToActivity();
+    }
+    
+    @Override
+    protected void onClick() {
+        if (getIntent() != null || getFragment() != null || getPreferenceCount() == 0) {
+            return;
+        }
+        
+        showDialog(null);
+    }
+    
+    private void showDialog(Bundle state) {
+        Context context = getContext();
+        if (mListView != null) {
+            mListView.setAdapter(null);
+        }
 
-	/**
-	 * Binds a {@link ListView} to the preferences contained in this {@link PreferenceScreen} via
-	 * {@link #getRootAdapter()}. It also handles passing list item clicks to the corresponding
-	 * {@link Preference} contained by this {@link PreferenceScreen}.
-	 *
-	 * @param listView The list view to attach to.
-	 */
-	public void bind(ListView listView) {
-		listView.setOnItemClickListener(this);
-		listView.setAdapter(getRootAdapter());
+        LayoutInflater inflater = (LayoutInflater)
+                context.getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+        View childPrefScreen = inflater.inflate(mLayoutResId, null);
+        View titleView = childPrefScreen.findViewById(android.R.id.title);
+        mListView = (ListView) childPrefScreen.findViewById(android.R.id.list);
+        // Don't override any potential state that may exist on mListView.  If it was already marked
+        // as "setFitsSystemWindows(true)" somewhere else don't change to "false" here.
+        if (mDialogFitsSystemWindows) {
+            mListView.setFitsSystemWindows(true);
+        }
+        if (mDividerSpecified) {
+            mListView.setDivider(mDividerDrawable);
+        }
 
-		onAttachedToActivity();
-	}
+        bind(mListView);
 
-	@Override
-	protected void onClick() {
-		if (getIntent() != null || getFragment() != null || getPreferenceCount() == 0) {
-			return;
-		}
+        // Set the title bar if title is available, else no title bar
+        final CharSequence title = getTitle();
+        Dialog dialog = mDialog = new Dialog(context, context.getThemeResId());
+        if (TextUtils.isEmpty(title)) {
+            if (titleView != null) {
+                titleView.setVisibility(View.GONE);
+            }
+            dialog.getWindow().requestFeature(Window.FEATURE_NO_TITLE);
+        } else {
+            if (titleView instanceof TextView) {
+                ((TextView) titleView).setText(title);
+                titleView.setVisibility(View.VISIBLE);
+            } else {
+                dialog.setTitle(title);
+            }
+        }
+        dialog.setContentView(childPrefScreen);
+        dialog.setOnDismissListener(this);
+        if (state != null) {
+            dialog.onRestoreInstanceState(state);
+        }
 
-		showDialog(null);
-	}
+        // Add the screen to the list of preferences screens opened as dialogs
+        getPreferenceManager().addPreferencesScreen(dialog);
+        
+        dialog.show();
+    }
+    
+    public void onDismiss(DialogInterface dialog) {
+        mDialog = null;
+        getPreferenceManager().removePreferencesScreen(dialog);
+    }
+    
+    /**
+     * Used to get a handle to the dialog. 
+     * This is useful for cases where we want to manipulate the dialog
+     * as we would with any other activity or view.
+     */
+    public Dialog getDialog() {
+        return mDialog;
+    }
 
-	private void showDialog(Bundle state) {
-		Context context = getContext();
-		if (mListView != null) {
-			mListView.setAdapter(null);
-		}
+    public void onItemClick(AdapterView parent, View view, int position, long id) {
+        // If the list has headers, subtract them from the index.
+        if (parent instanceof ListView) {
+            position -= ((ListView) parent).getHeaderViewsCount();
+        }
+        Object item = getRootAdapter().getItem(position);
+        if (!(item instanceof Preference)) return;
 
-		LayoutInflater inflater = (LayoutInflater)
-		                              context.getSystemService("layout_inflater");
-		View childPrefScreen = inflater.inflate(mLayoutResId, null);
-		View titleView = childPrefScreen.findViewById(android.R.id.title);
-		mListView = (ListView)childPrefScreen.findViewById(android.R.id.list);
-		if (mDividerSpecified) {
-			mListView.setDivider(mDividerDrawable);
-		}
+        final Preference preference = (Preference) item; 
+        preference.performClick(this);
+    }
 
-		bind(mListView);
+    @Override
+    protected boolean isOnSameScreenAsChildren() {
+        return false;
+    }
+    
+    @Override
+    protected Parcelable onSaveInstanceState() {
+        final Parcelable superState = super.onSaveInstanceState();
+        final Dialog dialog = mDialog;
+        if (dialog == null || !dialog.isShowing()) {
+            return superState;
+        }
+        
+        final SavedState myState = new SavedState(superState);
+        myState.isDialogShowing = true;
+        myState.dialogBundle = dialog.onSaveInstanceState();
+        return myState;
+    }
 
-		// Set the title bar if title is available, else no title bar
-		final CharSequence title = getTitle();
-		Dialog dialog = mDialog = new Dialog(context, context.getThemeResId());
-		if (TextUtils.isEmpty(title)) {
-			if (titleView != null) {
-				titleView.setVisibility(View.GONE);
-			}
-			dialog.getWindow().requestFeature(Window.FEATURE_NO_TITLE);
-		} else {
-			if (titleView instanceof TextView) {
-				((TextView)titleView).setText(title);
-				titleView.setVisibility(View.VISIBLE);
-			} else {
-				dialog.setTitle(title);
-			}
-		}
-		dialog.setContentView(childPrefScreen);
-		dialog.setOnDismissListener(this);
-		// if (state != null) {
-		//     dialog.onRestoreInstanceState(state);
-		// }
+    @Override
+    protected void onRestoreInstanceState(Parcelable state) {
+        if (state == null || !state.getClass().equals(SavedState.class)) {
+            // Didn't save state for us in onSaveInstanceState
+            super.onRestoreInstanceState(state);
+            return;
+        }
+         
+        SavedState myState = (SavedState) state;
+        super.onRestoreInstanceState(myState.getSuperState());
+        if (myState.isDialogShowing) {
+            showDialog(myState.dialogBundle);
+        }
+    }
+    
+    private static class SavedState extends BaseSavedState {
+        boolean isDialogShowing;
+        Bundle dialogBundle;
+        
+        public SavedState(Parcel source) {
+            super(source);
+            isDialogShowing = source.readInt() == 1;
+            dialogBundle = source.readBundle();
+        }
 
-		// Add the screen to the list of preferences screens opened as dialogs
-		// getPreferenceManager().addPreferencesScreen(dialog);
+        @Override
+        public void writeToParcel(Parcel dest, int flags) {
+            super.writeToParcel(dest, flags);
+            dest.writeInt(isDialogShowing ? 1 : 0);
+            dest.writeBundle(dialogBundle);
+        }
 
-		dialog.show();
-	}
+        public SavedState(Parcelable superState) {
+            super(superState);
+        }
 
-	public void onDismiss(DialogInterface dialog) {
-		mDialog = null;
-		// getPreferenceManager().removePreferencesScreen(dialog);
-	}
+        public static final @android.annotation.NonNull Parcelable.Creator<SavedState> CREATOR =
+                new Parcelable.Creator<SavedState>() {
+            public SavedState createFromParcel(Parcel in) {
+                return new SavedState(in);
+            }
 
-	/**
-	 * Used to get a handle to the dialog.
-	 * This is useful for cases where we want to manipulate the dialog
-	 * as we would with any other activity or view.
-	 */
-	public Dialog getDialog() {
-		return mDialog;
-	}
-
-	public void onItemClick(AdapterView parent, View view, int position, long id) {
-		// If the list has headers, subtract them from the index.
-		if (parent instanceof ListView) {
-			position -= ((ListView)parent).getHeaderViewsCount();
-		}
-		Object item = getRootAdapter().getItem(position);
-		if (!(item instanceof Preference))
-			return;
-
-		final Preference preference = (Preference)item;
-		preference.performClick(this);
-	}
-
-	@Override
-	protected boolean isOnSameScreenAsChildren() {
-		return false;
-	}
+            public SavedState[] newArray(int size) {
+                return new SavedState[size];
+            }
+        };
+    }
+    
 }

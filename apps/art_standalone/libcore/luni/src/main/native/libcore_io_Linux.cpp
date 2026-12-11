@@ -1821,6 +1821,15 @@ static void Linux_munmap(JNIEnv* env, jobject, jlong address, jlong byteCount) {
     throwIfMinusOne(env, "munmap", TEMP_FAILURE_RETRY(munmap(ptr, byteCount)));
 }
 
+static jobject Linux_memfd_create(JNIEnv* env, jobject, jstring javaName, jint flags) {
+    ScopedUtfChars name(env, javaName);
+    if (name.c_str() == NULL) {
+        return NULL;
+    }
+    int fd = throwIfMinusOne(env, "memfd_create", memfd_create(name.c_str(), flags));
+    return fd != -1 ? jniCreateFileDescriptor(env, fd) : NULL;
+}
+
 static jobject Linux_open(JNIEnv* env, jobject, jstring javaPath, jint flags, jint mode) {
     ScopedUtfChars path(env, javaPath);
     if (path.c_str() == NULL) {
@@ -2073,10 +2082,9 @@ static void Linux_rename(JNIEnv* env, jobject, jstring javaOldPath, jstring java
     throwIfMinusOne(env, "rename", TEMP_FAILURE_RETRY(rename(oldPath.c_str(), newPath.c_str())));
 }
 
-static jlong Linux_sendfile(JNIEnv* env, jobject, jobject javaOutFd, jobject javaInFd, jobject javaOffset, jlong byteCount) {
+static jlong doSendfile(JNIEnv* env, jobject javaOutFd, jobject javaInFd, jobject javaOffset, jfieldID valueFid, jlong byteCount) {
     int outFd = jniGetFDFromFileDescriptor(env, javaOutFd);
     int inFd = jniGetFDFromFileDescriptor(env, javaInFd);
-    static jfieldID valueFid = env->GetFieldID(JniConstants::mutableLongClass, "value", "J");
     off_t offset = 0;
     off_t* offsetPtr = NULL;
     if (javaOffset != NULL) {
@@ -2092,6 +2100,16 @@ static jlong Linux_sendfile(JNIEnv* env, jobject, jobject javaOutFd, jobject jav
         env->SetLongField(javaOffset, valueFid, offset);
     }
     return result;
+}
+
+static jlong Linux_sendfile(JNIEnv* env, jobject, jobject javaOutFd, jobject javaInFd, jobject javaOffset, jlong byteCount) {
+    static jfieldID valueFid = env->GetFieldID(JniConstants::mutableLongClass, "value", "J");
+    return doSendfile(env, javaOutFd, javaInFd, javaOffset, valueFid, byteCount);
+}
+
+static jlong Linux_sendfileInt64Ref(JNIEnv* env, jobject, jobject javaOutFd, jobject javaInFd, jobject javaOffset, jlong byteCount) {
+    static jfieldID valueFid = env->GetFieldID(JniConstants::int64RefClass, "value", "J");
+    return doSendfile(env, javaOutFd, javaInFd, javaOffset, valueFid, byteCount);
 }
 
 static jint Linux_sendtoBytes(JNIEnv* env, jobject, jobject javaFd, jobject javaBytes, jint byteOffset, jint byteCount, jint flags, jobject javaInetAddress, jint port) {
@@ -2534,6 +2552,7 @@ static JNINativeMethod gMethods[] = {
     NATIVE_METHOD(Linux, msync, "(JJI)V"),
     NATIVE_METHOD(Linux, munlock, "(JJ)V"),
     NATIVE_METHOD(Linux, munmap, "(JJ)V"),
+    NATIVE_METHOD(Linux, memfd_create, "(Ljava/lang/String;I)Ljava/io/FileDescriptor;"),
     NATIVE_METHOD(Linux, open, "(Ljava/lang/String;II)Ljava/io/FileDescriptor;"),
     NATIVE_METHOD(Linux, pipe2, "(I)[Ljava/io/FileDescriptor;"),
     NATIVE_METHOD(Linux, poll, "([Landroid/system/StructPollfd;I)I"),
@@ -2550,6 +2569,7 @@ static JNINativeMethod gMethods[] = {
     NATIVE_METHOD(Linux, removexattr, "(Ljava/lang/String;Ljava/lang/String;)V"),
     NATIVE_METHOD(Linux, rename, "(Ljava/lang/String;Ljava/lang/String;)V"),
     NATIVE_METHOD(Linux, sendfile, "(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;Landroid/util/MutableLong;J)J"),
+    NATIVE_METHOD_OVERLOAD(Linux, sendfile, "(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;Landroid/system/Int64Ref;J)J", Int64Ref),
     NATIVE_METHOD(Linux, sendtoBytes, "(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/InetAddress;I)I"),
     NATIVE_METHOD_OVERLOAD(Linux, sendtoBytes, "(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/SocketAddress;)I", SocketAddress),
     NATIVE_METHOD(Linux, setegid, "(I)V"),

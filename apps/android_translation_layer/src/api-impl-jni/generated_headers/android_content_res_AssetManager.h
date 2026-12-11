@@ -37,14 +37,6 @@ extern "C" {
 #define android_content_res_AssetManager_STYLE_SOURCE_RESOURCE_ID 6L
 /*
  * Class:     android_content_res_AssetManager
- * Method:    getPooledString
- * Signature: (II)Ljava/lang/CharSequence;
- */
-JNIEXPORT jobject JNICALL Java_android_content_res_AssetManager_getPooledString
-  (JNIEnv *, jobject, jint, jint);
-
-/*
- * Class:     android_content_res_AssetManager
  * Method:    list
  * Signature: (Ljava/lang/String;)[Ljava/lang/String;
  */
@@ -81,6 +73,30 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setLocale
  * Signature: ()[Ljava/lang/String;
  */
 JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_getLocales
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     android_content_res_AssetManager
+ * Method:    setOverlayColors
+ * Signature: ([I[I)V
+ */
+JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setOverlayColors
+  (JNIEnv *, jclass, jintArray, jintArray);
+
+/*
+ * Class:     android_content_res_AssetManager
+ * Method:    setLoaderColors
+ * Signature: ([I[I)V
+ */
+JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setLoaderColors
+  (JNIEnv *, jclass, jintArray, jintArray);
+
+/*
+ * Class:     android_content_res_AssetManager
+ * Method:    getSizeConfigurationsNative
+ * Signature: ()[I
+ */
+JNIEXPORT jintArray JNICALL Java_android_content_res_AssetManager_getSizeConfigurationsNative
   (JNIEnv *, jobject);
 
 /*
@@ -262,9 +278,9 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getStringBlockCount
 /*
  * Class:     android_content_res_AssetManager
  * Method:    getNativeStringBlock
- * Signature: (I)I
+ * Signature: (I)J
  */
-JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getNativeStringBlock
+JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_getNativeStringBlock
   (JNIEnv *, jobject, jint);
 
 /*
@@ -326,10 +342,10 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyThemeStyle
 /*
  * Class:     android_content_res_AssetManager
  * Method:    copyTheme
- * Signature: (JJ)V
+ * Signature: (JLandroid/content/res/AssetManager;J)V
  */
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_copyTheme
-  (JNIEnv *, jobject, jlong, jlong);
+  (JNIEnv *, jobject, jlong, jobject, jlong);
 
 /*
  * Class:     android_content_res_AssetManager
@@ -378,6 +394,14 @@ JNIEXPORT jintArray JNICALL Java_android_content_res_AssetManager_getArrayString
  */
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_init
   (JNIEnv *, jobject, jint);
+
+/*
+ * Class:     android_content_res_AssetManager
+ * Method:    destroy
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_android_content_res_AssetManager_destroy
+  (JNIEnv *, jobject);
 
 /*
  * Class:     android_content_res_AssetManager

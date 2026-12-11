@@ -6,7 +6,6 @@ public final class ATLPaths {
 	public static final File app_data_dir_base;
 	public static final File installed_apks_dir;
 	public static final File api_impl_jar;
-	public static final File gstub_jar;
 	public static final File ghax_jar;
 
 	static {
@@ -15,7 +14,6 @@ public final class ATLPaths {
 		api_impl_jar = new File(cp.substring(0, cp.indexOf(':'))).getAbsoluteFile();
 		// additional .jar files are always next to api-impl.jar both when installed and when running from builddir
 		File extraJarsDirectory = ATLPaths.api_impl_jar.getParentFile();
-		gstub_jar = new File(extraJarsDirectory, "gstub.jar");
 		ghax_jar = new File(extraJarsDirectory, "ghax.jar");
 		// Mirror how main.c calculates app_data_dir_base
 		String ANDROID_APP_DATA_DIR = System.getenv("ANDROID_APP_DATA_DIR");
@@ -29,6 +27,11 @@ public final class ATLPaths {
 			}
 			app_data_dir_base = new File(user_data_dir + "/android_translation_layer").getAbsoluteFile();
 		}
-		installed_apks_dir = new File(app_data_dir_base, "_installed_apks_");
+		/* a launcher that keeps the installed APKs itself (as PACKAGE.apk) points ATL to them */
+		String ATL_INSTALLED_APKS_DIR = System.getenv("ATL_INSTALLED_APKS_DIR");
+		if (ATL_INSTALLED_APKS_DIR != null && !ATL_INSTALLED_APKS_DIR.isEmpty())
+			installed_apks_dir = new File(ATL_INSTALLED_APKS_DIR).getAbsoluteFile();
+		else
+			installed_apks_dir = new File(app_data_dir_base, "_installed_apks_");
 	}
 }

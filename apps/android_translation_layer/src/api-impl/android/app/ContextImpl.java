@@ -7,8 +7,10 @@ import android.app.SearchManager;
 import android.app.job.JobScheduler;
 import android.atl.ATLLoadedApp;
 import android.atl.ATLLoadedAppManager;
+import android.atl.ATLProcess;
 import android.bluetooth.BluetoothManager;
 import android.content.*;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageParser;
 import android.content.res.Configuration;
@@ -37,6 +39,7 @@ import android.view.WindowManagerImpl;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 import android.view.inputmethod.InputMethodManager;
+import com.android.internal.policy.PhoneLayoutInflater;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -48,6 +51,8 @@ public final class ContextImpl extends Context {
 	private final static String TAG = "ContextImpl";
 	private final Resources resources;
 	private final ATLLoadedApp atl_loaded_app;
+	/* LoadedApk.mServices: the service connections bound with this context, and the app of their service */
+	private final java.util.HashMap<ServiceConnection, ATLLoadedApp> bound_services = new java.util.HashMap<>();
 	/**
 	 * While not being part of the official Android API, some applications use it to reset/reload the theme in the context.
 	 */
@@ -59,10 +64,21 @@ public final class ContextImpl extends Context {
 	@UnsupportedAppUsage
 	private int mThemeResource;
 
-	private final LayoutInflater layout_inflater = new LayoutInflater(this);
-	private final JobScheduler job_scheduler = new JobScheduler(this);
+	/* like AOSP: the services of this context that SystemServiceRegistry's CachedServiceFetcher keeps */
+	static final int STATE_UNINITIALIZED = 0;
+	static final int STATE_INITIALIZING = 1;
+	static final int STATE_READY = 2;
+	static final int STATE_NOT_FOUND = 3;
+	final Object[] mServiceCache = SystemServiceRegistry.createServiceCache();
+	final int[] mServiceInitializationStateArray = new int[mServiceCache.length];
 
 	private final int atl_flags;
+	/* AOSP ContextImpl.mClassLoader: set for a split's context (createContextForSplit()) and kept by the contexts
+	 * created from this one; apps replace it by reflection (Chromium's BundleUtils.replaceClassLoader()) */
+	@UnsupportedAppUsage
+	private ClassLoader mClassLoader;
+	/* like AOSP's mContextType: activity contexts (and their configuration contexts) are UI contexts */
+	private boolean mIsUiContext;
 
 	public ContextImpl(Resources resources, ATLLoadedApp loadedApp, Resources.Theme theme) {
 		this(resources, loadedApp, 0, 0);
@@ -85,6 +101,14 @@ public final class ContextImpl extends Context {
 		this.atl_flags = flags;
 	}
 
+	/* like AOSP's ContextImpl.createActivityContext(): the base context of an activity, a UI context */
+	public static ContextImpl createActivityContext(Resources resources, ATLLoadedApp loadedApp, int themeResource, ClassLoader classLoader) {
+		ContextImpl context = new ContextImpl(resources, loadedApp, themeResource);
+		context.mIsUiContext = true;
+		context.mClassLoader = classLoader;
+		return context;
+	}
+
 	@Nullable
 	private ATLLoadedApp atl_get_intent_target(Intent intent) {
 		ATLLoadedApp targetApp;
@@ -99,6 +123,13 @@ public final class ContextImpl extends Context {
 			targetApp = this.atl_loaded_app;
 		}
 		return targetApp;
+	}
+
+	/* Cloud Messaging goes to Play Services (microG) when it is installed, it keeps its own
+	 * connection; otherwise to the gcm_service over DBus */
+	private static boolean atl_use_gcm_service(Intent intent) {
+		return intent.getAction() != null && intent.getAction().startsWith("com.google.android.c2dm") &&
+		    !ATLLoadedAppManager.isInstalled("com.google.android.gms");
 	}
 
 	@Override
@@ -125,7 +156,35 @@ public final class ContextImpl extends Context {
 		if (targetApp == null) {
 			return false;
 		}
+		String processName = otherServiceProcess(targetApp, intent);
+		if (processName != null)
+			return ATLProcess.stopService(intent, processName);
 		return targetApp.stopService(intent);
+	}
+
+	/* the process of the app a service with its own android:process runs in, null if it runs in this one; an
+	 * isolated service always runs in a process of its own */
+	private static String otherServiceProcess(ATLLoadedApp targetApp, Intent intent) {
+		if (targetApp != ATLLoadedApp.getPrimaryApplication() || intent.getComponent() == null)
+			return null;
+		String className = intent.getComponent().getClassName();
+		String processName = targetApp.serviceProcessName(className);
+		if (targetApp.isIsolatedService(className))
+			return processName != null ? processName : ATLProcess.mainProcessName();
+		return processName != null && !processName.equals(ATLProcess.myProcessName()) ? processName : null;
+	}
+
+	/* ContextImpl.bindIsolatedService(): the instance of an isolated service runs in a process of its own */
+	@Override
+	public boolean atl_bindService(Intent intent, ServiceConnection serviceConnection, int flags, String instanceName) {
+		if (instanceName == null)
+			return bindService(intent, serviceConnection, flags);
+		ATLLoadedApp targetApp = this.atl_get_intent_target(intent);
+		if (targetApp == null || intent.getComponent() == null)
+			return false;
+		if (!targetApp.isIsolatedService(intent.getComponent().getClassName()))
+			throw new IllegalArgumentException("Can't use instance name '" + instanceName + "' with non-isolated service '" + intent.getComponent().getClassName() + "'");
+		return ATLProcess.bindService(intent, serviceConnection, otherServiceProcess(targetApp, intent), instanceName);
 	}
 
 	@Override
@@ -141,92 +200,12 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public Object getSystemService(String name) {
-		switch (name) {
-			case "window":
-				return new WindowManagerImpl();
-			case "clipboard":
-				return new ClipboardManager();
-			case "sensor":
-				return new SensorManager();
-			case "connectivity":
-				return new ConnectivityManager();
-			case "keyguard":
-				return new KeyguardManager();
-			case "phone":
-				return new TelephonyManager();
-			case "audio":
-				return new AudioManager();
-			case "activity":
-				return new ActivityManager();
-			case "account":
-				return AccountManager.get(this);
-			case "usb":
-				return new UsbManager();
-			case "vibrator":
-				return (vibrator != null) ? vibrator : (vibrator = new Vibrator());
-			case "power":
-				return new PowerManager();
-			case "display":
-				return new DisplayManager();
-			case "media_router":
-				return new MediaRouter();
-			case "notification":
-				return new NotificationManager();
-			case "alarm":
-				return new AlarmManager();
-			case "input":
-				return new InputManager();
-			case "location":
-				return new LocationManager();
-			case "uimode":
-				return new UiModeManager();
-			case "input_method":
-				return new InputMethodManager();
-			case "accessibility":
-				return new AccessibilityManager();
-			case "layout_inflater":
-				return layout_inflater;
-			case "wifi":
-				return new WifiManager();
-			case "bluetooth":
-				return new BluetoothManager();
-			case "jobscheduler":
-				return job_scheduler;
-			case "appops":
-				return new AppOpsManager();
-			case "user":
-				return new UserManager();
-			case "captioning":
-				return new CaptioningManager();
-			case "statusbar":
-				return new StatusBarManager();
-			case "camera":
-				return new CameraManager();
-			case "color_display":
-				return new ColorDisplayManager();
-			case "search":
-				return new SearchManager();
-			case "storage":
-				return new StorageManager();
-			case "batterymanager":
-				return new BatteryManager();
-			case "download":
-				return new DownloadManager();
-			default:
-				Slog.e(TAG, "!!!!!!! getSystemService: case >" + name + "< is not implemented yet");
-				return null;
-		}
+		return SystemServiceRegistry.getSystemService(this, name);
 	}
 
 	@Override
-	public Object getSystemService(Class<?> serviceClass) throws InstantiationException, IllegalAccessException, InvocationTargetException {
-		if (serviceClass == LayoutInflater.class)
-			return layout_inflater;
-		if (serviceClass == JobScheduler.class)
-			return job_scheduler;
-		if (serviceClass == WindowManager.class)
-			return new WindowManagerImpl();
-		return serviceClass.getConstructors()[0].newInstance();
+	public String getSystemServiceName(Class<?> serviceClass) {
+		return SystemServiceRegistry.getSystemServiceName(serviceClass);
 	}
 
 	@Override
@@ -236,16 +215,33 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public ClassLoader getClassLoader() {
+		if (mClassLoader != null) {
+			return mClassLoader;
+		}
 		if ((this.atl_flags & ATL_FLAG_NO_CODE) != 0) {
 			return null;
 		}
 		return this.atl_loaded_app.class_loader;
 	}
 
+	/* AOSP ContextImpl.createContextForSplit(): a context with the split's class loader; ATL's resources already
+	 * hold every split of the app, so the split's context keeps them */
+	@Override
+	public Context createContextForSplit(String splitName) throws android.content.pm.PackageManager.NameNotFoundException {
+		if (!this.atl_loaded_app.pkg.applicationInfo.requestsIsolatedSplitLoading()) {
+			// All Splits are always loaded.
+			return this;
+		}
+		final ClassLoader classLoader = this.atl_loaded_app.getSplitClassLoader(splitName);
+		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
+		context.mClassLoader = classLoader;
+		return context;
+	}
+
 	public ComponentName startService(Intent intent) {
 		// One way Messenger interface for GCM. Request per intent and response per Messenger.
 		// Wrap the response part in a BroadcastReceiver for compatibility with our gcm_service
-		if ("com.google.android.c2dm.intent.REGISTER".equals(intent.getAction()) && intent.getParcelableExtra("google.messenger") instanceof Messenger) {
+		if (atl_use_gcm_service(intent) && "com.google.android.c2dm.intent.REGISTER".equals(intent.getAction()) && intent.getParcelableExtra("google.messenger") instanceof Messenger) {
 			final Messenger messenger = (Messenger)intent.getParcelableExtra("google.messenger");
 			this.registerReceiver(new BroadcastReceiver() {
 				@Override
@@ -259,21 +255,35 @@ public final class ContextImpl extends Context {
 			}, new IntentFilter("com.google.android.c2dm.intent.REGISTRATION"));
 		}
 		ATLLoadedApp targetApp = this.atl_get_intent_target(intent);
-		// Cloud Messaging (c2dm) intents should always be started using DBus. Delivering them to the in process gstub is pointless
-		if (targetApp == null || (intent.getAction() != null && intent.getAction().startsWith("com.google.android.c2dm"))) {
+		// Without Play Services, Cloud Messaging (c2dm) intents are started using DBus
+		if (targetApp == null || atl_use_gcm_service(intent)) {
 			// External package. Try to start using DBus Action
 			if (intent.getPackage() != null)
 				nativeStartExternalService(intent);
 			return null;
 		}
+		String processName = otherServiceProcess(targetApp, intent);
+		if (processName != null)
+			return ATLProcess.startService(intent, processName);
 		return targetApp.startOrBindService(intent, null);
+	}
+
+	/* AOSP: each context has its ApplicationPackageManager, whose getPackageInstaller() passes the context's package
+	 * as installer. ATL shares one package manager; a context of another loaded package (Play Services, e.g.
+	 * microG Companion installing for a store) gets its own, so that its sessions have that package as installer */
+	@Override
+	public android.content.pm.PackageManager getPackageManager() {
+		if (atl_loaded_app == null || atl_loaded_app == ATLLoadedApp.getPrimaryApplication()
+		    || atl_loaded_app == ATLLoadedApp.getSystemApplication())
+			return super.getPackageManager();
+		return atl_loaded_app.getPackageManager();
 	}
 
 	@Override
 	public boolean bindService(Intent intent, ServiceConnection serviceConnection, int flags) {
 		// Two way Messenger interface for GCM. Request and response are send over Messenger.
 		// Wrap it on top of the old intent interface for compatibility with our gcm_service
-		if ("com.google.android.c2dm.intent.REGISTER".equals(intent.getAction())) {
+		if (atl_use_gcm_service(intent) && "com.google.android.c2dm.intent.REGISTER".equals(intent.getAction())) {
 			Messenger requestMessenger = new Messenger(new Handler(Looper.getMainLooper()) {
 				@Override
 				public void handleMessage(Message requestMessage) {
@@ -308,51 +318,214 @@ public final class ContextImpl extends Context {
 		if (targetApp == null) {
 			return false;
 		}
-		return targetApp.startOrBindService(intent, serviceConnection) != null;
+		String processName = otherServiceProcess(targetApp, intent);
+		if (processName != null)
+			return ATLProcess.bindService(intent, serviceConnection, processName, null);
+		if (targetApp.startOrBindService(intent, serviceConnection, flags, atl_loaded_app) == null)
+			return false;
+		synchronized (bound_services) {
+			bound_services.put(serviceConnection, targetApp);
+		}
+		return true;
+	}
+
+	/* LoadedApk.forgetServiceDispatcher(): a connection this context did not bind (or a Cloud Messaging one,
+	 * which has no service behind it) is ignored instead of AOSP's IllegalArgumentException */
+	@Override
+	public void unbindService(ServiceConnection serviceConnection) {
+		ServiceConnection dispatcher = Context.atl_takeExecutorDispatcher(serviceConnection);
+		if (dispatcher != null)
+			serviceConnection = dispatcher;
+		if (ATLProcess.unbindService(serviceConnection))
+			return;
+		ATLLoadedApp targetApp;
+		synchronized (bound_services) {
+			targetApp = bound_services.remove(serviceConnection);
+		}
+		if (targetApp != null)
+			targetApp.unbindService(serviceConnection);
+	}
+
+	/* AOSP resolves an implicit intent with data against all packages with MATCH_DEFAULT_ONLY: the app's own
+	 * activity takes it if one of its filters in CATEGORY_DEFAULT matches. A web link only if the filter is
+	 * verified (android:autoVerify, Android 12) or the intent names the package (a link the desktop hands to
+	 * this app); otherwise the desktop opens it. Files (content:, file:) stay with the desktop, where Android would
+	 * offer a chooser. */
+	private String ownActivityForData(Intent intent) {
+		Uri data = intent.getData();
+		String scheme = data.getScheme();
+		if (scheme == null || "content".equals(scheme) || "file".equals(scheme))
+			return null;
+		boolean web = "http".equals(scheme) || "https".equals(scheme);
+		boolean forUs = this.atl_loaded_app.pkg.packageName.equals(intent.getPackage());
+		String className = null;
+		int best = 0;
+		for (PackageParser.Activity activity : this.atl_loaded_app.pkg.activities) {
+			if (!activity.info.enabled)
+				continue;
+			for (PackageParser.IntentInfo filter : activity.intents) {
+				if (!filter.hasCategory(Intent.CATEGORY_DEFAULT) || (web && !forUs && !filter.getAutoVerify()))
+					continue;
+				int score = filter.match(intent.getAction(), intent.getType(), scheme, data, intent.getCategories(), TAG);
+				if (score > best) {
+					className = activity.info.targetActivity != null ? activity.info.targetActivity : activity.className;
+					best = score;
+				}
+			}
+		}
+		return className;
+	}
+
+	/* ACTION_SEND / SEND_MULTIPLE without a target (AOSP: the chooser). A link goes to the desktop's own choice of
+	 * applications (OpenURI portal, «ask»); a file or text, or without the portal, gets ATL's share sheet (open
+	 * with, copy, mail, save). SEND_MULTIPLE hands over its first file. */
+	private void share(Intent intent, CharSequence chooser_title) {
+		Slog.i(TAG, "share: " + intent);
+		final String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+		Uri stream = null;
+		Object extra = intent.getExtras() != null ? intent.getExtras().get(Intent.EXTRA_STREAM) : null;
+		if (extra instanceof Uri)
+			stream = (Uri)extra;
+		else if (extra instanceof java.util.List && !((java.util.List<?>)extra).isEmpty() && ((java.util.List<?>)extra).get(0) instanceof Uri)
+			stream = (Uri)((java.util.List<?>)extra).get(0);
+		ParcelFileDescriptor fd = null;
+		if (stream != null) {
+			try {
+				fd = getContentResolver().openFileDescriptor(stream, "r");
+			} catch (FileNotFoundException | SecurityException e) {
+				e.printStackTrace();
+			}
+		}
+		final String link = fd == null && text != null && isLink(text.trim()) ? text.trim() : null;
+		final ParcelFileDescriptor fd_final = fd;
+		final String[] labels = {chooser_title != null ? chooser_title.toString() : getString(com.android.internal.R.string.share),
+		                         getString(com.android.internal.R.string.copy),
+		                         getString(com.android.internal.R.string.autofill_save_yes),
+		                         getString(com.android.internal.R.string.whichViewApplication),
+		                         getString(com.android.internal.R.string.atl_share_email)}; // the Email portal's target in a Flatpak
+		/* the other installed apps that take this (the starter writes the types each one takes shared next to
+		 * its APK); a pick starts the app with the text as a data: URI or the file as a file: URI (--uri) */
+		final Uri stream_final = stream;
+		final String type = intent.getType() != null ? intent.getType() : stream != null ? "application/octet-stream" : "text/plain";
+		final java.util.List<String[]> apps = (stream != null && fd != null) || (stream == null && text != null)
+		    ? ATLLoadedAppManager.shareTargets(type, getPackageName()) : new java.util.ArrayList<String[]>();
+		final String[] appLabels = new String[apps.size()];
+		final String[] appIcons = new String[apps.size()];
+		Runnable[] appTargets = new Runnable[apps.size()];
+		for (int i = 0; i < apps.size(); i++) {
+			final String pkg = apps.get(i)[0];
+			appLabels[i] = apps.get(i)[1];
+			appIcons[i] = apps.get(i)[2];
+			appTargets[i] = new Runnable() {
+				@Override
+				public void run() {
+					String uri = stream_final != null ? sharedFileUri(stream_final) : "data:text/plain;charset=utf-8," + Uri.encode(text);
+					if (uri != null)
+						ATLLoadedAppManager.startInstalledApp(getPackageName(), pkg, uri);
+				}
+			};
+		}
+		Context.shareAppTargets = appTargets;
+		Runnable runnable = new Runnable() {
+			@Override
+			public void run() {
+				/* a link: the desktop's choice of applications; a file: the sheet, with «Open with» (the desktop's
+				 * choice) and «Save» (the file chooser portal writes where the user chooses, e.g. an export) */
+				boolean asked = link != null && nativeOpenWith(-1, link);
+				if (!asked)
+					nativeShareFile(text, fd_final != null ? fd_final.getFd() : -1, labels, appLabels, appIcons);
+				if (fd_final != null) {
+					try {
+						fd_final.close();
+					} catch (IOException e) {
+						e.printStackTrace();
+					}
+				}
+			}
+		};
+		if (Looper.myLooper() == Looper.getMainLooper())
+			runnable.run();
+		else
+			new Handler(Looper.getMainLooper()).post(runnable);
+	}
+
+	/* a file: URI another app can open: the file itself when the URI names one (file:, ATL's raw: documents), else
+	 * a copy in the cache, which every app of the starter reads (one data folder); null if it cannot be read */
+	private String sharedFileUri(Uri stream) {
+		if ("file".equals(stream.getScheme()))
+			return stream.toString();
+		java.util.List<String> segments = stream.getPathSegments();
+		if (segments.size() == 2 && segments.get(1).startsWith("raw:/"))
+			return Uri.fromFile(new java.io.File(segments.get(1).substring(4))).toString();
+		String name = stream.getLastPathSegment();
+		try (android.database.Cursor c = getContentResolver().query(stream, new String[] {"_display_name"}, null, null, null)) {
+			if (c != null && c.moveToFirst() && c.getString(0) != null)
+				name = c.getString(0);
+		} catch (RuntimeException e) {
+			Slog.w(TAG, "share: no name for " + stream + ": " + e);
+		}
+		name = new java.io.File(name != null && !name.isEmpty() ? name : "shared").getName();
+		java.io.File dir = new java.io.File(getCacheDir(), "shared");
+		dir.mkdirs();
+		java.io.File copy = new java.io.File(dir, name);
+		try (java.io.InputStream in = getContentResolver().openInputStream(stream);
+		     java.io.OutputStream out = new java.io.FileOutputStream(copy)) {
+			byte[] buf = new byte[65536];
+			for (int n; (n = in.read(buf)) > 0;)
+				out.write(buf, 0, n);
+		} catch (IOException | RuntimeException e) {
+			Slog.w(TAG, "share: cannot copy " + stream + ": " + e);
+			return null;
+		}
+		return Uri.fromFile(copy).toString();
+	}
+
+	/* one URI with a scheme and nothing else (what NewPipe or a browser shares), not prose with a link in it */
+	private static boolean isLink(String text) {
+		if (text.isEmpty() || text.length() > 8192 || text.matches("(?s).*\\s.*"))
+			return false;
+		Uri uri = Uri.parse(text);
+		return uri.getScheme() != null && uri.getScheme().matches("[a-zA-Z][a-zA-Z0-9+.-]*")
+		    && !"file".equalsIgnoreCase(uri.getScheme()) && !"content".equalsIgnoreCase(uri.getScheme());
 	}
 
 	@Override
 	public void startActivity(Intent intent) {
 		Slog.i(TAG, "startActivity(" + intent + ") called");
+		/* AOSP: the system's PackageInstallerActivity confirms a PackageInstaller session */
+		if (android.content.pm.PackageInstaller.handleConfirmIntent(intent))
+			return;
+		CharSequence chooser_title = null;
 		if (intent.getAction() != null && intent.getAction().equals("android.intent.action.CHOOSER")) {
+			chooser_title = intent.getCharSequenceExtra(Intent.EXTRA_TITLE);
 			intent = (Intent)intent.getExtras().get("android.intent.extra.INTENT");
 		}
+		if (android.content.pm.PackageInstaller.handlePackageIntent(this, intent, null))
+			return;
 
+		/* AOSP ActivityStarter/ActivityTaskManagerService: ACTION_CALL is for apps with CALL_PHONE (Telecom's
+		 * UserCallActivity then places the call; ATL hands the tel: link to the desktop's dialer below) */
+		if (Intent.ACTION_CALL.equals(intent.getAction()) && checkSelfPermission(android.Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+			throw new SecurityException("Permission Denial: starting " + intent + " from " + getPackageName()
+			                            + " requires android.permission.CALL_PHONE");
 		String className = null;
 		if (intent.getComponent() != null) {
+			if (ATLLoadedAppManager.startInstalledApp(this.atl_loaded_app.pkg.packageName, intent.getComponent().getPackageName()))
+				return;
 			className = intent.getComponent().getClassName();
 		} else {
-			if (intent.getAction() != null && intent.getAction().equals("android.intent.action.SEND")) {
-				Slog.i(TAG, "sharing intent via composeMail: " + intent);
-				String text = intent.getStringExtra("android.intent.extra.TEXT");
-				ParcelFileDescriptor fd = null;
-				if (intent.hasExtra(Intent.EXTRA_STREAM)) {
-					try {
-						fd = getContentResolver().openFileDescriptor((Uri)intent.getParcelableExtra(Intent.EXTRA_STREAM), "r");
-					} catch (FileNotFoundException e) {
-						e.printStackTrace();
-					}
-				}
-				final ParcelFileDescriptor fd_final = fd;
-				Runnable runnable = new Runnable() {
-					@Override
-					public void run() {
-						nativeShareFile(text, fd_final != null ? fd_final.getFd() : -1);
-						if (fd_final != null) {
-							try {
-								fd_final.close();
-							} catch (IOException e) {
-								e.printStackTrace();
-							}
-						}
-					}
-				};
-				if (Looper.myLooper() == Looper.getMainLooper()) {
-					runnable.run();
-				} else {
-					new Handler(Looper.getMainLooper()).post(runnable);
-				}
+			if (Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+				share(intent, chooser_title);
 				return;
+			} else if (intent.getData() != null && ("file".equals(intent.getData().getScheme()) || "data".equals(intent.getData().getScheme()))
+			           && this.atl_loaded_app.pkg.packageName.equals(intent.getPackage())
+			           && Activity.desktopFileIntent(intent.getData()) != null) {
+				/* a file the desktop hands to the running app (main.c: --uri while it runs) */
+				intent = Activity.desktopFileIntent(intent.getData());
+				className = intent.getComponent().getClassName();
+				Slog.i(TAG, "startActivity: " + className + " takes the file from the desktop: " + intent);
+			} else if (intent.getData() != null && (className = ownActivityForData(intent)) != null) {
+				Slog.i(TAG, "startActivity: " + className + " of the app takes " + intent.getData());
 			} else if (intent.getData() != null) {
 				Slog.i(TAG, "starting extern activity with intent: " + intent);
 				if (intent.getData().getScheme().equals("content")) {
@@ -365,10 +538,12 @@ public final class ContextImpl extends Context {
 						e.printStackTrace();
 					}
 				}
-				Activity.nativeOpenURI(String.valueOf(intent.getData()));
+				Activity.nativeOpenURI(desktopUri(intent.getData()));
 				return;
 			}
 			for (PackageParser.Activity activity : this.atl_loaded_app.pkg.activities) {
+				if (className != null)
+					break;
 				for (PackageParser.IntentInfo intentInfo : activity.intents) {
 					if (intentInfo.matchAction(intent.getAction())) {
 						className = activity.className;
@@ -381,25 +556,66 @@ public final class ContextImpl extends Context {
 			Slog.w(TAG, "startActivity: intent could not be handled.");
 			return;
 		}
+		String process = this.atl_loaded_app == ATLLoadedApp.getPrimaryApplication() ? ATLProcess.activityProcess(className) : null;
+		if (process != null) {
+			Activity.startInOtherProcess(null, new Intent(intent).setComponent(new ComponentName(this.atl_loaded_app.pkg.packageName, className)), -1, process);
+			return;
+		}
 		final String className_ = className;
 		final Intent intent_ = intent;
+		/* like AOSP (ActivityStarter), the launch modes singleTask and singleInstance reuse the activity's instance
+		 * in the back stack as FLAG_ACTIVITY_CLEAR_TOP does: the ones above it finish and it gets onNewIntent() */
+		int launchMode = ActivityInfo.LAUNCH_MULTIPLE;
+		String activityClass = className; // an <activity-alias> runs its target activity (ActivityInfo.targetActivity)
+		ActivityInfo activityInfo = null;
+		for (PackageParser.Activity activity : this.atl_loaded_app.pkg.activities) {
+			if (activity.className.equals(className)) {
+				activityInfo = activity.info;
+				launchMode = activity.info.launchMode;
+				if (activity.info.targetActivity != null)
+					activityClass = activity.info.targetActivity;
+			}
+		}
+		final String activityClass_ = activityClass;
+		final ClassLoader activityClassLoader = this.atl_loaded_app.getActivityClassLoader(activityInfo);
+		/* FLAG_ACTIVITY_NEW_TASK with FLAG_ACTIVITY_CLEAR_TASK: the app's one task is cleared, the activity starts
+		 * anew as its root; the ones that were there finish after the start and what it started itself
+		 * (Activity.nativeClearTaskMark()) */
+		final boolean clear_task = (intent.getFlags() & (Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK))
+		    == (Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+		final boolean reuse = !clear_task && ((intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0
+		    || launchMode == ActivityInfo.LAUNCH_SINGLE_TASK || launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE);
 		new Handler(Looper.getMainLooper()).post(new Runnable() {
 			@Override
 			public void run() {
 				try {
-					if ((intent_.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0 && intent_.getComponent() != null) {
+					if (clear_task)
+						Activity.nativeClearTaskMark();
+					if (reuse) {
 						boolean found = Activity.nativeResumeActivity(
-						    ContextImpl.this.atl_loaded_app.loadClass(intent_.getComponent().getClassName())
-							.asSubclass(Activity.class),
+						    Class.forName(activityClass_, false, activityClassLoader).asSubclass(Activity.class),
 						    intent_);
 						if (found)
 							return;
 					}
+					/* like AOSP, the activity that is left is paused before the new one is created */
+					Activity.nativePauseCurrentActivity(intent_);
 					Activity activity = Activity.internalCreateActivity(
 					    className_, ContextImpl.this.atl_loaded_app.getNativeWindow(), intent_);
 					Activity.nativeStartActivity(activity);
+					if (clear_task) {
+						new Handler(Looper.getMainLooper()).post(new Runnable() {
+							@Override
+							public void run() {
+								Activity.nativeClearTaskFinish(true);
+							}
+						});
+					}
 				} catch (Exception e) {
 					e.printStackTrace();
+					if (clear_task)
+						Activity.nativeClearTaskFinish(false); // nothing started: the task stays
+					Activity.nativeResumeCurrentActivity();
 				}
 			}
 		});
@@ -439,17 +655,47 @@ public final class ContextImpl extends Context {
 	}
 
 	@Override
-	public Context createConfigurationContext(Configuration config_override) {
-		Configuration config = new Configuration();
-		config.setTo(getResources().getConfiguration());
-		if (config_override != null)
-			config.updateFrom(config_override);
-		return this.atl_loaded_app.createContext(null, config, getTheme());
+	public Context createConfigurationContext(Configuration overrideConfiguration) {
+		if (overrideConfiguration == null) {
+			throw new IllegalArgumentException("overrideConfiguration must not be null");
+		}
+		ContextImpl context = this.atl_loaded_app.createContext(null, overrideConfiguration, getTheme());
+		context.mIsUiContext = mIsUiContext;
+		context.mClassLoader = mClassLoader;
+		return context;
+	}
+
+	/* AOSP ContextImpl.getDisplay() throws for a context without a display (application or service);
+	 * ATL does not tell the contexts apart and has the one display, which every context is on */
+	@Override
+	public Display getDisplay() {
+		return getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
 	}
 
 	@Override
 	public Context createDisplayContext(Display display) {
-		return new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
+		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
+		context.mClassLoader = mClassLoader;
+		return context;
+	}
+
+	/* AOSP: a WindowContext, a UI context for windows of the given type (toasts, overlays); ATL has one display */
+	@Override
+	public Context createWindowContext(int type, Bundle options) {
+		return createWindowContext(null, type, options);
+	}
+
+	@Override
+	public Context createWindowContext(Display display, int type, Bundle options) {
+		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
+		context.mIsUiContext = true;
+		context.mClassLoader = mClassLoader;
+		return context;
+	}
+
+	@Override
+	public boolean isUiContext() {
+		return mIsUiContext;
 	}
 
 	@Override
@@ -459,8 +705,19 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public Context createDeviceProtectedStorageContext() {
-		return new ContextImpl(getResources(), this.atl_loaded_app, getTheme(),
-		                       this.atl_flags | ATL_FLAG_PROTECTED_STORAGE);
+		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(),
+		                                      this.atl_flags | ATL_FLAG_PROTECTED_STORAGE);
+		context.mClassLoader = mClassLoader;
+		return context;
+	}
+
+	/* AOSP ContextImpl.createCredentialProtectedStorageContext(): the device-protected flag is cleared */
+	@Override
+	public Context createCredentialProtectedStorageContext() {
+		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(),
+		                                      this.atl_flags & ~ATL_FLAG_PROTECTED_STORAGE);
+		context.mClassLoader = mClassLoader;
+		return context;
 	}
 
 	@Override
@@ -471,5 +728,13 @@ public final class ContextImpl extends Context {
 	@Override
 	public ATLLoadedApp get_atl_loaded_app() {
 		return atl_loaded_app;
+	}
+
+	/** @hide a link for the desktop: a tel: number as the dialer reads it (RFC 3966, Android apps percent-encode the
+	 * «+» as Uri.fromParts() does; Telecom decodes it with PhoneNumberUtils.getNumberFromIntent()) */
+	public static String desktopUri(Uri uri) {
+		if (uri != null && "tel".equalsIgnoreCase(uri.getScheme()) && uri.getSchemeSpecificPart() != null)
+			return "tel:" + uri.getSchemeSpecificPart();
+		return String.valueOf(uri);
 	}
 }

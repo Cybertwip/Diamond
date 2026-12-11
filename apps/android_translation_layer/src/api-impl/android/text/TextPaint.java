@@ -46,11 +46,11 @@ public class TextPaint extends Paint {
 	}
 
 	public TextPaint(int flags) {
-		super(/*flags*/);
+		super(flags);
 	}
 
 	public TextPaint(Paint p) {
-		super(/*p*/);
+		super(p);
 	}
 
 	/**
@@ -58,7 +58,7 @@ public class TextPaint extends Paint {
 	 * fields inherited from Paint.
 	 */
 	public void set(TextPaint tp) {
-		//super.set(tp);
+		super.set(tp);
 
 		bgColor = tp.bgColor;
 		baselineShift = tp.baselineShift;
@@ -68,8 +68,6 @@ public class TextPaint extends Paint {
 		underlineColor = tp.underlineColor;
 		underlineThickness = tp.underlineThickness;
 	}
-
-	public void reset() {}
 
 	/**
 	 * Defines a custom underline for this Paint.
@@ -82,7 +80,13 @@ public class TextPaint extends Paint {
 		underlineThickness = thickness;
 	}
 
-	public float getLetterSpacing() {
-		return 1.0f;
+	/* AOSP TextPaint.getUnderlineThickness() (@hide override): the custom thickness only when a color is set */
+	@Override
+	public float getUnderlineThickness() {
+		if (underlineColor != 0) {
+			return underlineThickness;
+		} else {
+			return super.getUnderlineThickness();
+		}
 	}
 }

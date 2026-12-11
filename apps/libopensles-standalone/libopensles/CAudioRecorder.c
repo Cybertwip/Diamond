@@ -34,6 +34,15 @@ SLresult CAudioRecorder_Realize(void *self, SLboolean async)
     if (SL_RESULT_SUCCESS == result) {
         result = SDL_openRecorder((CAudioRecorder *) self);
     }
+    // AOSP checkAndSetPerformanceModePost(): the SDL capture device has no AUDIO_INPUT_FLAG_FAST/RAW path, so
+    // SL_ANDROID_PERFORMANCE_LATENCY and _LATENCY_EFFECTS end as SL_ANDROID_PERFORMANCE_NONE
+    if (SL_RESULT_SUCCESS == result) {
+        CAudioRecorder *ar = (CAudioRecorder *) self;
+        if (SL_ANDROID_PERFORMANCE_LATENCY == ar->mPerformanceMode
+                || SL_ANDROID_PERFORMANCE_LATENCY_EFFECTS == ar->mPerformanceMode) {
+            ar->mPerformanceMode = SL_ANDROID_PERFORMANCE_NONE;
+        }
+    }
 #endif
 
     return result;

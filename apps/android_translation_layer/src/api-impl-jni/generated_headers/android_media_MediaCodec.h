@@ -7,15 +7,67 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_media_MediaCodec_BUFFER_FLAG_SYNC_FRAME
+#define android_media_MediaCodec_BUFFER_FLAG_SYNC_FRAME 1L
+#undef android_media_MediaCodec_BUFFER_FLAG_KEY_FRAME
+#define android_media_MediaCodec_BUFFER_FLAG_KEY_FRAME 1L
+#undef android_media_MediaCodec_BUFFER_FLAG_CODEC_CONFIG
+#define android_media_MediaCodec_BUFFER_FLAG_CODEC_CONFIG 2L
+#undef android_media_MediaCodec_BUFFER_FLAG_PARTIAL_FRAME
+#define android_media_MediaCodec_BUFFER_FLAG_PARTIAL_FRAME 8L
+#undef android_media_MediaCodec_BUFFER_FLAG_DECODE_ONLY
+#define android_media_MediaCodec_BUFFER_FLAG_DECODE_ONLY 32L
+#undef android_media_MediaCodec_CONFIGURE_FLAG_ENCODE
+#define android_media_MediaCodec_CONFIGURE_FLAG_ENCODE 1L
+#undef android_media_MediaCodec_CONFIGURE_FLAG_USE_BLOCK_MODEL
+#define android_media_MediaCodec_CONFIGURE_FLAG_USE_BLOCK_MODEL 2L
+#undef android_media_MediaCodec_CONFIGURE_FLAG_USE_CRYPTO_ASYNC
+#define android_media_MediaCodec_CONFIGURE_FLAG_USE_CRYPTO_ASYNC 4L
+#undef android_media_MediaCodec_CRYPTO_MODE_UNENCRYPTED
+#define android_media_MediaCodec_CRYPTO_MODE_UNENCRYPTED 0L
+#undef android_media_MediaCodec_CRYPTO_MODE_AES_CTR
+#define android_media_MediaCodec_CRYPTO_MODE_AES_CTR 1L
+#undef android_media_MediaCodec_CRYPTO_MODE_AES_CBC
+#define android_media_MediaCodec_CRYPTO_MODE_AES_CBC 2L
+#undef android_media_MediaCodec_INFO_TRY_AGAIN_LATER
+#define android_media_MediaCodec_INFO_TRY_AGAIN_LATER -1L
+#undef android_media_MediaCodec_INFO_OUTPUT_FORMAT_CHANGED
+#define android_media_MediaCodec_INFO_OUTPUT_FORMAT_CHANGED -2L
+#undef android_media_MediaCodec_INFO_OUTPUT_BUFFERS_CHANGED
+#define android_media_MediaCodec_INFO_OUTPUT_BUFFERS_CHANGED -3L
+#undef android_media_MediaCodec_VIDEO_SCALING_MODE_SCALE_TO_FIT
+#define android_media_MediaCodec_VIDEO_SCALING_MODE_SCALE_TO_FIT 1L
+#undef android_media_MediaCodec_VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+#define android_media_MediaCodec_VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING 2L
 #undef android_media_MediaCodec_BUFFER_FLAG_END_OF_STREAM
 #define android_media_MediaCodec_BUFFER_FLAG_END_OF_STREAM 4L
+#undef android_media_MediaCodec_AVERROR_EAGAIN
+#define android_media_MediaCodec_AVERROR_EAGAIN -11L
+#undef android_media_MediaCodec_CONFIGURE_FLAG_DETACHED_SURFACE
+#define android_media_MediaCodec_CONFIGURE_FLAG_DETACHED_SURFACE 8L
 /*
  * Class:     android_media_MediaCodec
  * Method:    native_constructor
- * Signature: (Ljava/lang/String;)J
+ * Signature: (Ljava/lang/String;Z)J
  */
 JNIEXPORT jlong JNICALL Java_android_media_MediaCodec_native_1constructor
-  (JNIEnv *, jobject, jstring);
+  (JNIEnv *, jobject, jstring, jboolean);
+
+/*
+ * Class:     android_media_MediaCodec
+ * Method:    native_hardwareProfiles
+ * Signature: ()[I
+ */
+JNIEXPORT jintArray JNICALL Java_android_media_MediaCodec_native_1hardwareProfiles
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     android_media_MediaCodec
+ * Method:    native_setOutputSurface
+ * Signature: (JLandroid/view/Surface;)V
+ */
+JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1setOutputSurface
+  (JNIEnv *, jobject, jlong, jobject);
 
 /*
  * Class:     android_media_MediaCodec
@@ -28,10 +80,18 @@ JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1configure_1audio
 /*
  * Class:     android_media_MediaCodec
  * Method:    native_configure_video
- * Signature: (JLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;Landroid/view/Surface;)V
+ * Signature: (JLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;Landroid/view/Surface;II)V
  */
 JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1configure_1video
-  (JNIEnv *, jobject, jlong, jobject, jobject, jobject);
+  (JNIEnv *, jobject, jlong, jobject, jobject, jobject, jint, jint);
+
+/*
+ * Class:     android_media_MediaCodec
+ * Method:    native_setVideoScalingMode
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1setVideoScalingMode
+  (JNIEnv *, jobject, jlong, jboolean);
 
 /*
  * Class:     android_media_MediaCodec

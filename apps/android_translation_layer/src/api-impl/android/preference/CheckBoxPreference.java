@@ -41,40 +41,40 @@ import android.widget.Checkable;
 @Deprecated
 public class CheckBoxPreference extends TwoStatePreference {
 
-	public CheckBoxPreference(Context context, AttributeSet attrs, int defStyleAttr) {
-		this(context, attrs, defStyleAttr, 0);
-	}
+    public CheckBoxPreference(Context context, AttributeSet attrs, int defStyleAttr) {
+        this(context, attrs, defStyleAttr, 0);
+    }
 
-	public CheckBoxPreference(
-	    Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
-		super(context, attrs, defStyleAttr, defStyleRes);
+    public CheckBoxPreference(
+            Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
 
-		final TypedArray a = context.obtainStyledAttributes(attrs,
-		                                                    com.android.internal.R.styleable.CheckBoxPreference, defStyleAttr, defStyleRes);
-		setSummaryOn(a.getString(com.android.internal.R.styleable.CheckBoxPreference_summaryOn));
-		setSummaryOff(a.getString(com.android.internal.R.styleable.CheckBoxPreference_summaryOff));
-		setDisableDependentsState(a.getBoolean(
-		    com.android.internal.R.styleable.CheckBoxPreference_disableDependentsState, false));
-		a.recycle();
-	}
+        final TypedArray a = context.obtainStyledAttributes(attrs,
+                com.android.internal.R.styleable.CheckBoxPreference, defStyleAttr, defStyleRes);
+        setSummaryOn(a.getString(com.android.internal.R.styleable.CheckBoxPreference_summaryOn));
+        setSummaryOff(a.getString(com.android.internal.R.styleable.CheckBoxPreference_summaryOff));
+        setDisableDependentsState(a.getBoolean(
+                com.android.internal.R.styleable.CheckBoxPreference_disableDependentsState, false));
+        a.recycle();
+    }
 
-	public CheckBoxPreference(Context context, AttributeSet attrs) {
-		this(context, attrs, com.android.internal.R.attr.checkBoxPreferenceStyle);
-	}
+    public CheckBoxPreference(Context context, AttributeSet attrs) {
+        this(context, attrs, com.android.internal.R.attr.checkBoxPreferenceStyle);
+    }
 
-	public CheckBoxPreference(Context context) {
-		this(context, null);
-	}
+    public CheckBoxPreference(Context context) {
+        this(context, null);
+    }
 
-	@Override
-	protected void onBindView(View view) {
-		super.onBindView(view);
+    @Override
+    protected void onBindView(View view) {
+        super.onBindView(view);
 
-		View checkboxView = view.findViewById(com.android.internal.R.id.checkbox);
-		if (checkboxView != null && checkboxView instanceof Checkable) {
-			((Checkable)checkboxView).setChecked(mChecked);
-		}
+        View checkboxView = view.findViewById(com.android.internal.R.id.checkbox);
+        if (checkboxView != null && checkboxView instanceof Checkable) {
+            ((Checkable) checkboxView).setChecked(mChecked);
+        }
 
-		syncSummaryView(view);
-	}
+        syncSummaryView(view);
+    }
 }

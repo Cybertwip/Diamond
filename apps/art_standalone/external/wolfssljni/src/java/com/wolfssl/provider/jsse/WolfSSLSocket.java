@@ -1028,6 +1028,15 @@ public class WolfSSLSocket extends SSLSocket {
     }
 
     /**
+     * Returns the ALPN protocol negotiated on this socket, or null if the
+     * handshake has not finished (SSLSocket.getApplicationProtocol(), Java 9).
+     */
+    @Override
+    public synchronized String getApplicationProtocol() {
+        return EngineHelper.getAlpnSelectedProtocolString();
+    }
+
+    /**
      * Returns the SSLSession in use by this SSLSocket.
      *
      * @return SSLSession object, otherwise null if not handshaking or
@@ -1331,6 +1340,21 @@ public class WolfSSLSocket extends SSLSocket {
             "entered getEnableSessionCreation()");
 
         return EngineHelper.getEnableSessionCreation();
+    }
+
+    /**
+     * Sets the peer hostname used for SNI and session resumption, like
+     * Conscrypt's SSLSocket extension method of the same name, which
+     * frameworks such as okhttp call through reflection on Android.
+     *
+     * @param hostname peer hostname
+     */
+    synchronized public void setHostname(String hostname) {
+
+        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+            "entered setHostname(" + hostname + ")");
+
+        EngineHelper.setHostname(hostname);
     }
 
     /**
@@ -1850,7 +1874,8 @@ public class WolfSSLSocket extends SSLSocket {
                     }
 
                 } catch (IllegalStateException e) {
-                    throw new IOException(e);
+                    /* session freed by close() on another thread */
+                    throw new SocketException("Socket closed");
                 }
 
                 if (off != 0) {
@@ -1972,8 +1997,9 @@ public class WolfSSLSocket extends SSLSocket {
                 } catch (IllegalStateException e) {
                     WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
                                      "got IllegalStateException: " + e +
-                                     ", throwing IOException");
-                    throw new IOException(e);
+                                     ", throwing SocketException");
+                    /* session freed by close() on another thread */
+                    throw new SocketException("Socket closed");
                 }
 
                 WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
