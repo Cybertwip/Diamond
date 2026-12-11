@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// The Alice artwork is texture-mapped onto a shallow, bevelled 3D relief.
-// A small fixed mesh retains detail without generating a quad per texel.
-use super::{blend, unit, Point, Screen};
+// The original Alice illustration sits behind glass in a sculpted 3D comms badge.
+use super::{blend, Point, Screen};
 
 pub const SIDE: usize = 128;
 pub const RGBA: &[u8; SIDE * SIDE * 4] = include_bytes!("../../assets/ui/alice-icon.rgba");
-const GRID: usize = 24;
-const EXTENT: f32 = 26.;
 
 #[derive(Clone, Copy)]
 struct Vertex { position: Point, normal: Point, uv: [f32; 2] }
@@ -28,56 +25,55 @@ fn sample(u: f32, v: f32) -> [f32; 4] {
         +(p[2][i] as f32*(1.-fx)+p[3][i] as f32*fx)*fy)/255.)
 }
 
-fn point(uv: [f32; 2]) -> Vertex {
-    let (px,py)=(uv[0]*2.-1.,uv[1]*2.-1.);
-    Vertex {position:[px*EXTENT/2.,py*EXTENT/2.,1.1+1.1*(1.-0.48*(px*px+py*py))],
-        normal:unit([px*0.082,py*0.082,1.]),uv}
-}
-
 impl Relief {
     pub fn new() -> Self {
-        let mut mesh=Self{vertices:Vec::new(),faces:Vec::new()};
-        for y in 0..=GRID {for x in 0..=GRID {mesh.vertices.push(point([x as f32/GRID as f32,y as f32/GRID as f32]));}}
-        let occupied=|x:usize,y:usize| {
-            let (x0,x1)=(x*SIDE/GRID,((x+1)*SIDE/GRID).min(SIDE-1));
-            let (y0,y1)=(y*SIDE/GRID,((y+1)*SIDE/GRID).min(SIDE-1));
-            (y0..=y1).any(|yy|(x0..=x1).any(|xx|texel(xx,yy)[3]>20))
-        };
-        for y in 0..GRID {for x in 0..GRID {
-            if !occupied(x,y) {continue;}
-            let a=y*(GRID+1)+x;
-            let indices=[a,a+1,a+GRID+2,a+GRID+1];
-            mesh.faces.push(Face{indices,color:0xffffff,textured:true});
-        }}
-        // Follow the actual alpha contour, not the coarse front mesh cells.
-        // Otherwise gold grid bars protrude into the transparent background.
-        const OUTLINE: usize = 64;
-        for y in 0..OUTLINE {for x in 0..OUTLINE {
-            let uv=[(x,y),(x+1,y),(x+1,y+1),(x,y+1)]
-                .map(|(x,y)|[x as f32/OUTLINE as f32,y as f32/OUTLINE as f32]);
-            let alpha=uv.map(|p|sample(p[0],p[1])[3]);
-            let mut crossings=Vec::with_capacity(4);
-            for (a,b) in [(0,1),(1,2),(2,3),(3,0)] {
-                if (alpha[a]>=0.6)==(alpha[b]>=0.6) {continue;}
-                let t=(0.6-alpha[a])/(alpha[b]-alpha[a]);
-                crossings.push(std::array::from_fn(|i|uv[a][i]+t*(uv[b][i]-uv[a][i])));
+        use std::f32::consts::TAU;
+
+        let mut mesh = Self { vertices: Vec::new(), faces: Vec::new() };
+        let sectors = if cfg!(feature = "alcatel-9006w") { 40 } else { 56 };
+        // Six-band housing: collect clear silhouette highlights rather than
+        // tessellating the alpha outline into thousands of little ledges.
+        let profile = [
+            (0., -2.7, -1., 0x161920), (12.65, -2.7, -0.86, 0x252b33),
+            (13.7, -1.55, -0.52, 0x424857), (14.35, 0.3, 0., 0x646c7a),
+            (14.35, 1.2, 0.26, 0xbabdc9), (13.8, 2.55, 0.72, 0xe1e1e8),
+            (12.55, 3.0, 0.98, 0x9e8cb9), (11.85, 2.6, 0.77, 0x595477),
+            (11.42, 1.9, 0.82, 0x23223a), (0., 1.9, 1., 0x181927),
+        ];
+        for (radius, z, nz, _) in profile {
+            for i in 0..sectors {
+                let (sin, cos) = (TAU * i as f32 / sectors as f32).sin_cos();
+                let radial = (1.0f32 - nz * nz).sqrt();
+                mesh.vertices.push(Vertex { position: [radius * cos, radius * sin, z],
+                    normal: [radial * cos, radial * sin, nz], uv: [0.; 2] });
             }
-            for edge in crossings.chunks_exact(2) {
-                let edge: &[[f32;2]] = edge;
-                let midpoint=[(edge[0][0]+edge[1][0])*0.5,(edge[0][1]+edge[1][1])*0.5];
-                let gradient=[sample(midpoint[0]-0.005,midpoint[1])[3]-sample(midpoint[0]+0.005,midpoint[1])[3],
-                    sample(midpoint[0],midpoint[1]-0.005)[3]-sample(midpoint[0],midpoint[1]+0.005)[3],0.04];
-                let first=mesh.vertices.len();
-                for (index,back) in [(0,true),(1,true),(1,false),(0,false)] {
-                    let mut vertex=point(edge[index]);
-                    vertex.position[0]*=0.995;vertex.position[1]*=0.995;
-                    vertex.position[2]=if back {0.45}else{vertex.position[2]-0.12};
-                    vertex.normal=unit(gradient);
-                    mesh.vertices.push(vertex);
-                }
-                mesh.faces.push(Face{indices:[first,first+1,first+2,first+3],color:0x6d5127,textured:false});
+        }
+        for r in 0..profile.len() - 1 {
+            for i in 0..sectors {
+                let a = r * sectors + i;
+                let b = r * sectors + (i + 1) % sectors;
+                // Green index marks are material on the bevel, not a second
+                // piece of mesh on an identical plane.
+                let accent = r == 5 && (i == 0 || i == sectors / 2 || i == (3 * sectors) / 4);
+                mesh.faces.push(Face { indices: [a, b, b + sectors, a + sectors],
+                    color: if accent { 0x79cb79 } else { profile[r + 1].3 }, textured: false });
             }
-        }}
+        }
+
+        // A single UV-mapped circular face. It is inset under the metal lip
+        // but separated from the opaque well so that alpha reveals the well.
+        let center = mesh.vertices.len();
+        mesh.vertices.push(Vertex { position: [0., 0., 2.12], normal: [0., 0., 1.], uv: [0.5, 0.5] });
+        for i in 0..sectors {
+            let (sin, cos) = (TAU * i as f32 / sectors as f32).sin_cos();
+            mesh.vertices.push(Vertex { position: [11.4 * cos, 11.4 * sin, 2.12],
+                normal: [0., 0., 1.], uv: [0.5 + 0.58 * cos, 0.5 + 0.58 * sin] });
+        }
+        for i in 0..sectors {
+            let a = center + 1 + i;
+            let b = center + 1 + (i + 1) % sectors;
+            mesh.faces.push(Face { indices: [center, a, b, center], color: 0xffffff, textured: true });
+        }
         mesh
     }
 
@@ -156,8 +152,8 @@ mod tests {
         assert!(opaque>SIDE*SIDE/3 && transparent>SIDE*SIDE/10);
         assert!(RGBA.chunks_exact(4).any(|p|p[0] as u16>p[1] as u16+p[1].min(30) as u16 && p[2]>120));
         let mesh=Relief::new();
-        assert!(mesh.faces.len()>200 && mesh.faces.len()<2000);
-        assert!(mesh.vertices.len()<6500);
+        assert!((350..600).contains(&mesh.faces.len()));
+        assert!(mesh.vertices.len()<650);
         assert!(mesh.faces.iter().any(|f|!f.textured));
         assert!(mesh.vertices.iter().all(|v|v.position.iter().all(|x|x.is_finite())));
     }

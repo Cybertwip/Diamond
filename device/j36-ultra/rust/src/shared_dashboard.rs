@@ -123,6 +123,10 @@ fn settings_card(width: i32, y: i32, height: i32, index: usize, count: usize) ->
     Rect { x, y, w, h: height }
 }
 pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera];
+pub const HOME_MESHES: [home_scene::HomeMesh; HOME_COUNT] = {
+    use home_scene::HomeMesh::*;
+    [Games, Media, Storage, Settings, Xbox, Alice, Phone, AndroidApps, Box86Apps, Camera]
+};
 pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "ANDROID APPS", "BOX86 APPS", "CAMERA"];
 
 pub fn background(screen: &mut Screen, phase: f32) {

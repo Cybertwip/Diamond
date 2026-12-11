@@ -317,7 +317,7 @@ impl Status {
 struct Background {width:usize,height:usize,stride:usize,light:bool,pixels:Vec<u8>}
 struct Assets { models: [home_scene::Model; TILE_COUNT],background:RefCell<Option<Background>> }
 impl Assets {
-    fn new() -> Self { Self { models: ICONS.map(home_scene::Model::new),background:RefCell::new(None) } }
+    fn new() -> Self { Self { models: view::HOME_MESHES.map(home_scene::Model::for_home),background:RefCell::new(None) } }
     fn paint_background(&self,screen:&mut Screen) {
         if let Some(gpu)=&mut screen.gpu {
             gpu.begin_alcatel_frame();

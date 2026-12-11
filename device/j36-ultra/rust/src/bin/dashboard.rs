@@ -3004,7 +3004,7 @@ fn main() -> io::Result<()> {
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;home_scene::COUNT];
     let mut home_angles = [0.0f32;home_scene::COUNT];
-    let home_meshes = shared_dashboard::HOME_ICONS.map(home_scene::Model::new);
+    let home_meshes = shared_dashboard::HOME_MESHES.map(home_scene::Model::for_home);
     let mut carousel_position = 0.0;
     let mut settings_focus = [0.0f32;shared_dashboard::SETTINGS_COUNT];
     game_install::start();
