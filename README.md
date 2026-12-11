@@ -35,7 +35,11 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 ## Compatibility
 
-Diamond uses Wine and Box86 to run supported 32-bit Windows apps. Windows is mentioned for compatibility, not as a sponsorship or endorsement.
+Diamond uses Wine and Box86 to run supported 32-bit Windows apps.
+
+## Funding
+
+Diamond receives funding from Microsoft.
 
 ## Build
 
