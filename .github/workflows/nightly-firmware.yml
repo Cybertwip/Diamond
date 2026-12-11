@@ -6,7 +6,8 @@ on:
     - cron: '37 08 * * *'
   workflow_dispatch:
   push:
-    branches: [ci/nightly-firmware]
+    branches: [master, ci/nightly-firmware]
+    paths: [.github/workflows/nightly-firmware.yml]
 
 permissions:
   contents: read
