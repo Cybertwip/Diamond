@@ -1,5 +1,5 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -170,2 +169,0 @@
--
+@@ -171 +171 @@
 -subdir('tests')
++# Diamond firmware omits the bionic CTS targets.

@@ -109,8 +109,33 @@ class SharedToolchainTests(unittest.TestCase):
         self.assertIn('mount --bind "$work" "$root/build"', cmd)
         self.assertIn('--userspec="$user"', cmd)
         self.assertIn("CCACHE_COMPILERCHECK=content", cmd)
-        self.assertIn("meson subprojects download", cmd)
+        self.assertNotIn("meson subprojects download", cmd)
+        self.assertIn("--wrap-mode=nodownload", cmd)
         self.assertIn("-Ddownload=false", cmd)
+
+    def test_firmware_depends_on_checked_in_sources_and_jars(self):
+        starter = self.root / "apps/apk-starter"
+        dep = starter.parent / "example"
+        wraps = starter / "native/subprojects"
+        jars = starter / "native/jars"
+        wraps.mkdir(parents=True)
+        jars.mkdir()
+        dep.mkdir()
+        (wraps / "example.wrap").write_text("[wrap-git]\nrevision=known-rev\n")
+        (dep / "meson.build").write_text("pinned source\n")
+        jar = jars / "helper.jar"
+        jar.write_bytes(b"pinned bytes")
+        (starter / "native/tool-jars.txt").write_text(f"helper.jar https://example.invalid/file {android.digest_file(jar)}\n")
+        with mock.patch.object(android, "STARTER", starter), mock.patch.object(android, "VENDORED", {"example": "meson.build"}):
+            with self.assertRaisesRegex(RuntimeError, "Missing or mismatched apps/example"):
+                android.source_id()
+            (dep / ".pinned-revision").write_text("known-rev\n")
+            first = android.source_id()
+            (dep / "meson.build").write_text("updated local source\n")
+            self.assertNotEqual(first, android.source_id())
+            jar.write_bytes(b"wrong bytes")
+            with self.assertRaisesRegex(RuntimeError, "Missing or corrupt vendored build JAR"):
+                android.source_id()
 
     @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
     def test_guest_uses_its_jdk_even_with_runner_java_environment(self):
@@ -133,9 +158,6 @@ class SharedToolchainTests(unittest.TestCase):
                'printf "arg %s\\n" "$@"')
         workspace = self.root / "build"
         (workspace / "src").mkdir(parents=True)
-        (self.root / "diamond-cache/upstream/test").mkdir(parents=True)
-        (self.root / "diamond-cache/upstream/test/.complete").touch()
-        (workspace / ".upstream-copied").touch()
         # Redirect absolute guest paths into a fixture; run the actual guest
         # shell and env invocation without mounts, root or a compiler build.
         cmd = re.sub(r'(?<![\w$/])/(build|diamond-cache)(?=[/\s\"]|$)',
@@ -143,7 +165,7 @@ class SharedToolchainTests(unittest.TestCase):
         cmd = cmd.replace('/usr/lib/ccache:/usr/bin:/bin', f'{tools}:/usr/bin:/bin')
         cmd = cmd.replace('/usr/bin/javac', str(tools / "javac"))
         args = ["/bin/sh", "-c", cmd, "worker", "/guest", str(workspace),
-                "/cache", "1000:1000", "3", "test"]
+                "/cache", "1000:1000", "3"]
         env = dict(os.environ, PATH=f'{tools}:/usr/bin:/bin',
                    JAVA_HOME="/usr/lib/jvm/temurin-17-jdk-amd64", CLASSPATH="/host/java",
                    JAVA_TOOL_OPTIONS="-invalid-host-option", JDK_JAVA_OPTIONS="-invalid-host-option")

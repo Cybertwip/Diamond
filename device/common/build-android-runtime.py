@@ -7,6 +7,7 @@ JDK, source checkouts and build cache are not included in the firmware.
 """
 from __future__ import annotations
 import argparse
+import configparser
 import fcntl
 import importlib.util
 import json
@@ -25,13 +26,21 @@ from build_cache import digest_file, fingerprint_tree, identity, lock, write_mar
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 STARTER = REPO / "apps/apk-starter"
+VENDORED = {
+    "wolfssl": "configure.ac",
+    "bionic_translation": "meson.build",
+    "libopensles-standalone": "meson.build",
+    "art_standalone": "Makefile",
+    "android_translation_layer": "meson.build",
+    "atl-doctor": "tools/build-jvmti-plugin.sh",
+}
 PREFIX = "/opt/diamond-apk"
 MIRRORS = ["deb https://deb.debian.org/debian trixie main",
            "deb https://deb.debian.org/debian-security trixie-security main"]
 
 BUILD_COMMAND = r'''
 set -eu
-root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"; wrap_id="$6"
+root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"
 mount --make-rprivate /
 mount --bind "$root" "$root"
 mount -o remount,bind,ro "$root"
@@ -56,26 +65,12 @@ chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build PATH=/usr/lib/ccac
         if [ ! -f /build/native/build.ninja ]; then
             # A failed configure is not a resumable Ninja build.
             rm -rf -- /build/native
-            target="/diamond-cache/upstream/$1"
-            if [ ! -f "$target/.complete" ]; then
-                temp=$(mktemp -d /diamond-cache/upstream/.fetch-XXXXXX)
-                trap "rm -rf -- \"$temp\"" EXIT
-                cp -a native/. "$temp/"
-                meson subprojects download --sourcedir "$temp"
-                touch "$temp/.complete"
-                mv "$temp" "$target"
-                trap - EXIT
-            fi
-            if [ ! -f /build/.upstream-copied ]; then
-                cp -a "$target/subprojects/." native/subprojects/
-                touch /build/.upstream-copied
-            fi
             meson setup /build/native native --prefix=/opt/diamond-apk --buildtype=release \
-                -Djdk="$JAVA_HOME" -Ddiamond_arm32=true -Ddigitalis=false -Ddownload=false
+                --wrap-mode=nodownload -Djdk="$JAVA_HOME" -Ddiamond_arm32=true -Ddigitalis=false -Ddownload=false
         fi
         meson compile -C /build/native -j "$DIAMOND_JOBS"
         DESTDIR=/build/output meson install -C /build/native --no-rebuild
-    ' diamond-guest "$wrap_id"
+    ' diamond-guest
 '''
 
 
@@ -110,12 +105,39 @@ def include_source(relative):
 
 
 def source_id():
+    sources = vendored_sources()
+    check_tool_jars()
     return identity({"source": fingerprint_tree(STARTER, include_source),
+                     "vendored": {p.name: fingerprint_tree(p, include_vendored) for p in sources},
                      "builder": digest_file(__file__), "helpers": digest_file(HERE / "build_cache.py")})
 
 
-def wrap_id():
-    return fingerprint_tree(STARTER, lambda rel: rel.parts[:2] == ("native", "subprojects") and include_source(rel))
+def include_vendored(relative):
+    return not any(part in {".git", "__pycache__", ".pytest_cache"} for part in relative.parts)
+
+
+def vendored_sources():
+    sources = []
+    for name, sentinel in VENDORED.items():
+        src = STARTER.parent / name
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(STARTER / "native/subprojects" / f"{name}.wrap", encoding="utf-8")
+        pin = cp["wrap-git"]["revision"]
+        marker = src / ".pinned-revision"
+        if not (src / sentinel).is_file() or not marker.is_file() or marker.read_text().strip() != pin:
+            raise RuntimeError(f"Missing or mismatched apps/{name} snapshot ({pin}); use the complete Diamond source distribution")
+        sources.append(src)
+    return sources
+
+
+def check_tool_jars():
+    native = STARTER / "native"
+    for line in (native / "tool-jars.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            name, _, expected = line.split()
+            path = native / "jars" / name
+            if not path.is_file() or digest_file(path) != expected:
+                raise RuntimeError(f"Missing or corrupt vendored build JAR: {path}")
 
 
 def bootstrap_spec(packages, keyring, refresh):
@@ -220,7 +242,7 @@ def compile_runtime(work, jobs):
     source = workspace / "src"
     workspace.mkdir(parents=True, exist_ok=True)
     cache = work / "cache"
-    for directory in (workspace, workspace / "tmp", cache, cache / "ccache", cache / "upstream"):
+    for directory in (workspace, workspace / "tmp", cache, cache / "ccache"):
         run([*sudo, "install", "-d", "-m", "0755", "-o", str(uid), "-g", str(gid), directory])
     if not source.is_dir():
         with tempfile.TemporaryDirectory(prefix=".source-", dir=workspace) as tmp:
@@ -230,13 +252,18 @@ def compile_runtime(work, jobs):
                  "--exclude=packagecache", "--exclude=build",
                  "--include=/native/subprojects/*.wrap", "--include=/native/subprojects/packagefiles/***",
                  "--exclude=/native/subprojects/*", str(STARTER) + "/", str(temp) + "/"])
+            for src in vendored_sources():
+                dest = temp / "native/subprojects" / src.name
+                dest.mkdir()
+                run(["rsync", "-a", "--exclude=.git", "--exclude=__pycache__", "--exclude=.pytest_cache",
+                     str(src) + "/", str(dest) + "/"])
             if os.getuid() == 0:
                 run(["chown", "-R", f"{uid}:{gid}", temp])
             temp.rename(source)
     # The compiler runs unprivileged, with a reusable read-only guest and
     # source-specific writable /build. A private mount namespace dies on exit.
     run([*sudo, "unshare", "--mount", "--propagation", "private", "/bin/sh", "-c",
-         BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs), wrap_id()])
+         BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs)])
     validate_prefix(prefix)
     write_marker(marker, source_key + "\n")
     return prefix

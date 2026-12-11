@@ -677,7 +677,8 @@ def source_archive(path, args):
                    REPO / "device/alcatel-9006w", REPO / "apps/openxcloud",
                    REPO / "apps/box86", REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
-                   REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone"])
+                   REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
+                   REPO / "apps/wolfssl", REPO / "apps/atl-doctor"])
     with tarfile.open(path, "w:gz") as archive:
         for selection in selections:
             candidates = sorted(selection.rglob("*")) if selection.is_dir() else [selection]

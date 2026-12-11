@@ -8,3 +8,9 @@
  .section .text
  // These functions are used to check for the CPU's support for the sdiv and
  // ARMv8-A instructions at runtime. They will either return the value 1 or will
+--- a/art/runtime/arch/arm/asm_support_arm.S
++++ b/art/runtime/arch/arm/asm_support_arm.S
+@@ -37,0 +38,3 @@
++// Selecting the architecture can reset GNU as's FPU selection. ART's ARM
++// quick entrypoints save and restore VFP registers on the hard-float guest.
++.fpu vfpv3-d16
