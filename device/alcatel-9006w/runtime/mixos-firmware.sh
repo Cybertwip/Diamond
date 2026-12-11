@@ -234,6 +234,60 @@ remoteproc_path() {
     printf '%s\n' "$result"
 }
 
+select_upstream_wcnss() {
+    # Only the explicit, private eMMC marker activates this image. The
+    # application runtime is supplied by the existing authenticated package
+    # builder and verified apps mount. Never touch OEM partitions or NV.
+    upstream_marker=/run/mixos-data/system/wifi-upstream-firmware
+    [ -e "$upstream_marker" ] || [ -L "$upstream_marker" ] || return 0
+    [ -f "$upstream_marker" ] && [ ! -L "$upstream_marker" ] && \
+        [ "$( $BB stat -c '%a:%s:%u' "$upstream_marker" )" = 600:0:0 ] && \
+        [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
+        record 'WCNSS upstream profile requires a private eMMC marker'; return 1;
+    }
+    for conflict in "$legacy_marker" "$vote_marker"; do
+        [ ! -e "$conflict" ] && [ ! -L "$conflict" ] || {
+            record 'WCNSS upstream profile conflicts with legacy NV or boot-vote experiment'; return 1;
+        }
+    done
+    [ "$($BB cat "$path/state")" = offline ] || { record 'WCNSS firmware selection requires offline processor'; return 1; }
+    upstream_root=/opt/mixos/runtime
+    upstream_image=$upstream_root/usr/lib/firmware/qcom/apq8016/wcnss.mbn
+    upstream_receipt=$upstream_root/opt/mixos/wcnss-firmware.sha256
+    [ -f "$upstream_image" ] && [ ! -L "$upstream_image" ] && \
+        [ -f "$upstream_receipt" ] && [ ! -L "$upstream_receipt" ] || {
+        record 'WCNSS upstream image/receipt absent; deploy matching apps image'; return 1;
+    }
+    [ "$($BB stat -c '%s' "$upstream_receipt")" = 65 ] || { record 'WCNSS upstream receipt length invalid'; return 1; }
+    expected=$($BB cat "$upstream_receipt")
+    case "$expected" in *[!0-9a-f]*) record 'WCNSS upstream receipt invalid'; return 1;; esac
+    [ "${#expected}" = 64 ] || { record 'WCNSS upstream receipt invalid'; return 1; }
+    bytes=$($BB stat -c '%s' "$upstream_image")
+    numeric "$bytes" && [ "$bytes" -ge 64 ] && [ "$bytes" -le 8388608 ] || {
+        record 'WCNSS upstream image size invalid'; return 1;
+    }
+    actual=$($BB sha256sum "$upstream_image") || return 1
+    [ "${actual%% *}" = "$expected" ] || { record 'WCNSS upstream image hash mismatch'; return 1; }
+    nv=$FILES/wlan/prima/WCNSS_qcom_wlan_nv.bin
+    [ -e "$nv" ] && [ "$($BB stat -L -c '%s' "$nv")" = 29816 ] || {
+        record 'WCNSS upstream profile requires same-device OEM NV'; return 1;
+    }
+    name=diamond-wcnss-apq8016.mbn
+    target=$FILES/$name
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        [ -L "$target" ] && [ "$($BB readlink "$target")" = "$upstream_image" ] || {
+            record 'Conflicting WCNSS upstream firmware staging path'; return 1;
+        }
+    else
+        $BB ln -s "$upstream_image" "$target" || return 1
+    fi
+    [ -w "$path/firmware" ] && printf '%s\n' "$name" > "$path/firmware" && \
+        [ "$($BB cat "$path/firmware")" = "$name" ] || {
+        record 'WCNSS upstream remoteproc firmware selection failed'; return 1;
+    }
+    record "WCNSS upstream firmware selected: $name SHA256=$expected bytes=$bytes; normal PAS authentication and OEM NV retained"
+}
+
 start_remoteproc() {
     family=$1
     path=$(remoteproc_path "$family") || { record "$family remoteproc absent; inspect kernel SCM/PAS or regulator probe errors"; return 1; }
@@ -302,6 +356,7 @@ start_remoteproc() {
         elif [ -w "$vote_param" ]; then
             printf 'N\n' > "$vote_param" || { record 'WCNSS boot-vote parameter reset failed'; return 1; }
         fi
+        select_upstream_wcnss || return 1
     fi
     # The captured BusyBox 1.31 timeout supports -s but has no -k option.
     # Use its supported hard deadline; an unsupported flag prevents the

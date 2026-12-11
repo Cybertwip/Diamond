@@ -406,8 +406,11 @@ def compile_gpu_renderer(sdk: Path, destination: Path, cross_compile: str):
     return output
 
 
-def prepare_gpu_firmware(root: Path, work: Path):
-    """Install the two upstream A300 CP files, never another board's radio/NV.
+def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
+    """Install the two upstream A300 CP files and optionally one WCNSS image.
+
+    Never import a modem or another board's calibration/NV. The WCNSS image
+    is separately recorded and is selected only by the 9006W boot profile.
 
     Resolution and archive hashes come from the authenticated Debian index.
     The large firmware package is not copied into the application image.
@@ -432,8 +435,31 @@ def prepare_gpu_firmware(root: Path, work: Path):
         licenses = root / "opt/mixos/licenses/gpu-firmware"
         licenses.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / "usr/share/doc/firmware-qcom-soc/copyright", licenses / "copyright")
+        if include_wcnss:
+            # The kernel uses this redistributable monolithic image on APQ8016;
+            # Linux also documents its compatibility with MSM8916. Do not
+            # install the SBC's separate NV file, or its modem firmware.
+            relative = Path("qcom/apq8016/wcnss.mbn")
+            candidates = [source / prefix / relative for prefix in ("usr/lib/firmware", "lib/firmware")]
+            matching = [p for p in candidates if p.is_file() and not p.is_symlink()]
+            if not matching or not 64 <= matching[0].stat().st_size <= 8 * 1024 * 1024:
+                raise RuntimeError("Authenticated APQ8016 WCNSS firmware is missing or invalid")
+            with matching[0].open("rb") as stream:
+                if stream.read(6) != b"\x7fELF\x01\x01":
+                    raise RuntimeError("APQ8016 WCNSS firmware is not an ELF32 little-endian image")
+            digest = sha256(matching[0])
+            if any(sha256(p) != digest for p in matching[1:]):
+                raise RuntimeError("Conflicting APQ8016 WCNSS firmware package paths")
+            target = root / "usr/lib/firmware" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(matching[0], target)
+            (root / "opt/mixos/wcnss-firmware.sha256").write_text(digest + "\n", encoding="ascii")
+            wifi_report = {"file": relative.as_posix(), "sha256": digest,
+                           "bytes": target.stat().st_size, "authenticated_packages": records,
+                           "policy": "opt-in 9006W WCNSS only; same-device OEM NV; hardware PAS authentication required"}
+            (root / "opt/mixos/wcnss-firmware.json").write_text(json.dumps(wifi_report, indent=2) + "\n")
     report = {"files": files, "authenticated_packages": records,
-              "purpose": "Adreno 3xx command processor; no modem, WCNSS or per-device NV substitution"}
+              "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
     (root / "opt/mixos/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 
@@ -605,7 +631,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
         shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
         shutil.copyfile(gpu_renderer, root / "usr/bin/diamond-gpu-render")
-        gpu_firmware = prepare_gpu_firmware(root, work)
+        gpu_firmware = prepare_gpu_firmware(root, work, include_wcnss=True)
         for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud", "usr/bin/diamond-gpu-render"):
             (root / name).chmod(0o755)
         dependencies = validate_runtime(root)
@@ -623,6 +649,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
+              "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
               "applications": ["Firefox ESR", "openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)"],
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",

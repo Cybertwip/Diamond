@@ -126,6 +126,24 @@ class FirmwarePackaging(unittest.TestCase):
                 self.assertEqual(report["files"][name]["sha256"], runtime.sha256(installed / name))
             self.assertEqual((root / "opt/mixos/licenses/gpu-firmware/copyright").read_text(), "fixture notice\n")
             self.assertEqual(json.loads((root / "opt/mixos/gpu-firmware.json").read_text()), report)
+            # Only the explicit production option adds the one APQ8016 image.
+            self.assertFalse((installed / "apq8016").exists())
+            apq = firmware / "apq8016"
+            apq.mkdir()
+            image = b"\x7fELF\x01\x01" + b"firmware fixture" * 20
+            (apq / "wcnss.mbn").write_bytes(image)
+            (apq / "modem.mbn").write_bytes(b"must not be packaged")
+            (apq / "WCNSS_qcom_wlan_nv_sbc.bin").write_bytes(b"must not be packaged")
+            subprocess.run(["dpkg-deb", "--build", str(package), str(archive)], check=True, stdout=subprocess.DEVNULL)
+            records = [{"package": "firmware-qcom-soc", "version": "0-fixture", "sha256": runtime.sha256(archive)}]
+            with patch.object(runtime, "apt_download", return_value=([archive], records)):
+                runtime.prepare_gpu_firmware(root, work, include_wcnss=True)
+            self.assertEqual(sorted(p.name for p in (installed / "apq8016").iterdir()), ["wcnss.mbn"])
+            self.assertEqual((installed / "apq8016/wcnss.mbn").read_bytes(), image)
+            self.assertEqual((root / "opt/mixos/wcnss-firmware.sha256").read_text().strip(), runtime.sha256(installed / "apq8016/wcnss.mbn"))
+            wifi = json.loads((root / "opt/mixos/wcnss-firmware.json").read_text())
+            self.assertEqual(wifi["authenticated_packages"], records)
+            self.assertEqual(wifi["file"], "qcom/apq8016/wcnss.mbn")
 
 
 if __name__ == "__main__":

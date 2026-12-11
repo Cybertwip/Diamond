@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import importlib.util
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -252,6 +253,11 @@ class RemoteprocDiscovery(unittest.TestCase):
         source = (BOARD / "runtime/mixos-firmware.sh").read_text()
         source = source.split('\ncase "${1:-start}" in', 1)[0]
         source = source.replace("/sys/class/remoteproc", str(self.devices))
+        self.runtime = self.root / "app-runtime"
+        self.firmware_files = self.root / "firmware/files"
+        self.firmware_files.mkdir(parents=True)
+        source = source.replace("/opt/mixos/runtime", str(self.runtime))
+        source = source.replace("RUN=/run/mixos-firmware", "RUN=" + shlex.quote(str(self.firmware_files.parent)))
         self.system = self.root / "system"
         self.system.mkdir()
         self.storage_kind = self.root / "storage-kind"
@@ -273,6 +279,7 @@ class RemoteprocDiscovery(unittest.TestCase):
         (path / "device/of_node/compatible").write_bytes(compatible)
         (path / "state").write_text("offline\n")
         (path / "recovery").write_text("enabled\n")
+        (path / "firmware").write_text("wcnss.mdt\n" if b"pronto" in compatible else "mba.mbn\n")
         return path
 
     def execute(self, family="modem", operation="remoteproc_path"):
@@ -433,6 +440,64 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.legacy_param.write_text("N\n")
         self.assertEqual(self.execute("modem", "start_remoteproc").returncode, 0)
         self.assertEqual(self.legacy_param.read_text(), "N\n")
+
+    def upstream_fixture(self):
+        source = self.runtime / "usr/lib/firmware/qcom/apq8016/wcnss.mbn"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"\x7fELF\x01\x01" + b"fixture" * 20)
+        receipt = self.runtime / "opt/mixos/wcnss-firmware.sha256"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(hashlib.sha256(source.read_bytes()).hexdigest() + "\n")
+        nv = self.firmware_files / "wlan/prima/WCNSS_qcom_wlan_nv.bin"
+        nv.parent.mkdir(parents=True)
+        nv.write_bytes(b"n" * 29816)
+        return source, receipt, nv
+
+    @unittest.skipUnless(os.geteuid() == 0, "root-owned marker fixture")
+    def test_upstream_wcnss_selection_and_preserved_nv_and_modem(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        modem = self.device(0, b"qcom,msm8916-mss-pil\0")
+        source, receipt, nv = self.upstream_fixture()
+        original_nv = nv.read_bytes()
+        self.private_marker("wifi-upstream-firmware")
+        self.legacy_param.write_text("Y\n")
+        result = self.execute("wifi", "start_remoteproc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((wifi / "firmware").read_text(), "diamond-wcnss-apq8016.mbn\n")
+        self.assertEqual((self.firmware_files / "diamond-wcnss-apq8016.mbn").resolve(), source)
+        self.assertEqual(nv.read_bytes(), original_nv)
+        self.assertEqual((modem / "firmware").read_text(), "mba.mbn\n")
+        self.assertEqual((modem / "state").read_text(), "offline\n")
+        self.assertEqual(self.legacy_param.read_text(), "N\n")
+        self.assertIn("normal PAS authentication and OEM NV retained", self.status.read_text())
+
+    @unittest.skipUnless(os.geteuid() == 0, "root-owned marker fixture")
+    def test_upstream_refuses_missing_corrupt_conflicting_or_nonprivate_inputs(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        marker = self.private_marker("wifi-upstream-firmware")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        source, receipt, nv = self.upstream_fixture()
+        original = receipt.read_text()
+        receipt.write_text("a" * 64 + "\n")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        receipt.write_text(original)
+        marker.chmod(0o644)
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        marker.chmod(0o600)
+        conflict = self.private_marker("wifi-legacy-nv-header")
+        self.legacy_param.write_text("N\n")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        conflict.unlink()
+        nv.write_bytes(b"invalid")
+        self.assertNotEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual((wifi / "state").read_text(), "offline\n")
+        self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
+        self.assertFalse(self.timeout_calls.exists())
+
+    def test_upstream_marker_absent_leaves_oem_firmware_selected(self):
+        wifi = self.device(1, b"qcom,pronto-v2-pil\0qcom,pronto\0")
+        self.assertEqual(self.execute("wifi", "start_remoteproc").returncode, 0)
+        self.assertEqual((wifi / "firmware").read_text(), "wcnss.mdt\n")
 
     def test_wifi_isolation_omits_modem_without_changing_wifi(self):
         modem = self.device(0, b"qcom,msm8916-mss-pil\0")
