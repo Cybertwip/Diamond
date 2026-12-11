@@ -12,6 +12,8 @@ rewritten to the staging tree). The build stamps include source revisions, build
 import argparse
 import configparser
 import hashlib
+import inspect
+import json
 import re
 import os
 import platform
@@ -19,6 +21,7 @@ import struct
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -130,6 +133,43 @@ def meson_component(src: Path, bdir: Path, prefix: str, stage: Path, env: dict, 
     run(["meson", "install", "-C", bdir, "--destdir", stage, "--no-rebuild"], env)
 
 
+def phase_key(host_key, upstream_key, stamps, recipe):
+    return hashlib.sha256(json.dumps([1, host_key, upstream_key, stamps, recipe],
+                                     sort_keys=True).encode()).hexdigest()
+
+
+def restore_phase(snapshot, stage, stamps, expected, env):
+    if snapshot is None or (stage.exists() and any(stage.iterdir())):
+        return False
+    try:
+        receipt = json.loads((snapshot / "receipt.json").read_text())
+    except (OSError, ValueError):
+        return False
+    if receipt != expected or not (snapshot / "payload").is_dir():
+        return False
+    stage.mkdir(exist_ok=True)
+    # Work on a copy; stripping or installing the rest of the runtime must
+    # never mutate a checkpoint used by another source revision.
+    run(["cp", "-a", "--reflink=auto", str(snapshot / "payload") + "/.", stage], env)
+    for component, stamp in expected.items():
+        (stamps / component).write_text(stamp, encoding="utf-8")
+    log(f"Reusing Android {snapshot.name.split('-', 1)[0]} checkpoint: {snapshot.name}")
+    return True
+
+
+def save_phase(snapshot, stage, expected, env):
+    if snapshot is None or snapshot.exists():
+        return
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".checkpoint-", dir=snapshot.parent) as tmp:
+        bundle = Path(tmp) / "snapshot"
+        bundle.mkdir()
+        run(["cp", "-a", "--reflink=auto", stage, bundle / "payload"], env)
+        (bundle / "receipt.json").write_text(json.dumps(expected, sort_keys=True) + "\n", encoding="utf-8")
+        bundle.rename(snapshot)
+    log(f"Saved Android {snapshot.name.split('-', 1)[0]} checkpoint: {snapshot.name}")
+
+
 def build(a: argparse.Namespace) -> None:
     source, bld, stage, prefix, jdk = Path(a.source), Path(a.build), Path(a.stage), a.prefix, a.jdk
     repo = source.parent                             # the starter's own repository
@@ -156,8 +196,11 @@ def build(a: argparse.Namespace) -> None:
         PKG_CONFIG_PATH=os.pathsep.join(filter(None, [str(pcdir), env.get("PKG_CONFIG_PATH")])),
     )
 
+    def stamp_key(rev):
+        return f"{rev} {prefix} {jdk} diamond_arm32={a.diamond_arm32}\n"
+
     def step(name: str, rev: str, work) -> None:
-        key = f"{rev} {prefix} {jdk} diamond_arm32={a.diamond_arm32}\n"
+        key = stamp_key(rev)
         stamp = stamps / name
         if stamp.is_file() and stamp.read_text(encoding="utf-8") == key:
             log(f"{name}: up to date")
@@ -281,11 +324,41 @@ def build(a: argparse.Namespace) -> None:
             dict(env, PYTHONPATH=str(share)))
 
     wrap_mode = ["--wrap-mode=nodownload"] if a.diamond_arm32 else []
+    base_stamps = {name: stamp_key(rev) for name, rev in (
+        ("wolfssl", wolfssl_rev), ("bionic_translation", bionic_rev), ("libopensles-standalone", opensles_rev),
+    )}
+    art_stamps = dict(base_stamps, art_standalone=stamp_key(art_rev))
+    base_snapshot = art_snapshot = None
+    cache = env.get("DIAMOND_APK_STAGE_CACHE")
+    base_input, art_input = env.get("DIAMOND_APK_BASE_KEY", ""), env.get("DIAMOND_APK_ART_KEY", "")
+    if a.diamond_arm32 and cache and all(re.fullmatch(r"[a-f0-9]{64}", key) for key in (base_input, art_input)):
+        shared_recipe = [inspect.getsource(fn) for fn in (
+            run, apply_patch, step, stamp_key, rewrite_pc, meson_component, javac_rspfile,
+        )]
+        wolf_patch = repo / "build-aux/wolfssl-ticket-decline.patch"
+        base_key = phase_key(base_input, "", base_stamps,
+                             [shared_recipe, inspect.getsource(do_wolfssl), wrap_mode,
+                              hashlib.sha256(wolf_patch.read_bytes()).hexdigest()])
+        art_key = phase_key(art_input, base_key, art_stamps, inspect.getsource(do_art))
+        base_snapshot = Path(cache) / f"base-{base_key}"
+        art_snapshot = Path(cache) / f"art-{art_key}"
+    art_started, tail_started = bld / ".diamond-art-started", bld / ".diamond-tail-started"
+    if restore_phase(art_snapshot, stage, stamps, art_stamps, env):
+        art_started.touch()
+        rewrite_pc(sp, prefix, pcdir)
+    elif restore_phase(base_snapshot, stage, stamps, base_stamps, env):
+        rewrite_pc(sp, prefix, pcdir)
     step("wolfssl", wolfssl_rev, do_wolfssl)
     step("bionic_translation", bionic_rev, lambda: meson_component(bionic, bld / "bionic", prefix, stage, env, wrap_mode))
     step("libopensles-standalone", opensles_rev,
          lambda: meson_component(opensles, bld / "opensles", prefix, stage, env, wrap_mode))
+    if not art_started.exists():
+        save_phase(base_snapshot, stage, base_stamps, env)
+    art_started.touch()
     step("art_standalone", art_rev, do_art)
+    if not tail_started.exists():
+        save_phase(art_snapshot, stage, art_stamps, env)
+    tail_started.touch()
     if a.digitalis:
         step("digitalis", digitalis_source(repo)[1], do_digitalis)
     step("android_translation_layer", f"{atl_rev} digitalis={a.digitalis}", do_atl)

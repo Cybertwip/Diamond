@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+import argparse
 import importlib.util
 import json
 import os
@@ -24,6 +25,7 @@ def module(path, name):
 
 android = module(HERE / "build-android-runtime.py", "build_android_runtime")
 apt_runtime = module(HERE.parent / "alcatel-9006w/application_runtime.py", "apt_runtime")
+apk_builder = module(HERE.parents[1] / "apps/apk-starter/native/build.py", "apk_builder")
 
 
 class SharedToolchainTests(unittest.TestCase):
@@ -51,6 +53,108 @@ class SharedToolchainTests(unittest.TestCase):
         self.keyring.write_text("new keyring")
         self.assertNotEqual(guest, android.toolchain_paths(
             self.root, android.bootstrap_spec(self.packages, self.keyring, "default"), "old")[0])
+
+    def test_unchanged_stages_survive_new_art_and_atl_source_inputs(self):
+        status = self.root / "var/lib/dpkg/status"
+        status.parent.mkdir(parents=True)
+        status.write_text("installed compiler and libraries")
+        hashes = {name: name + " source" for name in android.VENDORED}
+        first = android.stage_input_ids(self.root, self.spec, hashes)
+        new_atl = dict(hashes, android_translation_layer="updated ATL")
+        self.assertEqual(first, android.stage_input_ids(self.root, self.spec, new_atl))
+        new_art = dict(hashes, art_standalone="updated ART")
+        second = android.stage_input_ids(self.root, self.spec, new_art)
+        self.assertEqual(first[0], second[0])
+        self.assertNotEqual(first[1], second[1])
+        status.write_text("a different compiler or libc was installed")
+        self.assertTrue(all(x != y for x, y in zip(first, android.stage_input_ids(self.root, self.spec, hashes))))
+
+    @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
+    def test_checkpoint_is_copied_across_workspaces_without_mutating_cached_stage(self):
+        stage = self.root / "first" / "stage"
+        stage.mkdir(parents=True)
+        (stage / "libssl.so").write_bytes(b"compiled ssl library")
+        (stage / "libssl.so.1").symlink_to("libssl.so")
+        snapshot = self.root / "cache" / "base-example"
+        receipt = {"wolfssl": "same source and configure flags"}
+        apk_builder.save_phase(snapshot, stage, receipt, os.environ.copy())
+        restored = self.root / "second" / "stage"
+        stamps = restored.parent / "stamps"
+        stamps.mkdir(parents=True)
+        self.assertFalse(apk_builder.restore_phase(snapshot, restored, stamps, {"wolfssl": "different"}, os.environ.copy()))
+        self.assertTrue(apk_builder.restore_phase(snapshot, restored, stamps, receipt, os.environ.copy()))
+        self.assertEqual((stamps / "wolfssl").read_text(), receipt["wolfssl"])
+        self.assertTrue((restored / "libssl.so.1").is_symlink())
+        (restored / "libssl.so").write_bytes(b"mutated staging file")
+        self.assertEqual((snapshot / "payload/libssl.so").read_bytes(), b"compiled ssl library")
+        self.assertFalse(apk_builder.restore_phase(snapshot, restored, stamps, receipt, os.environ.copy()))
+
+    @unittest.skipUnless(platform.system() == "Linux", "GNU worker utilities required")
+    def test_android_builder_skips_completed_components_after_source_changes(self):
+        source = Path(apk_builder.__file__).parent
+        projects = {name: self.root / name for name in android.VENDORED}
+        for path in projects.values():
+            path.mkdir()
+        (projects["wolfssl"] / "configure").touch()
+        calls = []
+        real_run = subprocess.run
+
+        def fake_command(command, **kwargs):
+            tool = str(command[0])
+            cwd = kwargs.get("cwd")
+            if tool == "cp":
+                return real_run(command, **kwargs)
+            if tool == "meson" and command[1] == "setup":
+                build_dir, project = map(Path, command[2:4])
+                calls.append(project.name)
+                if project.name == "android_translation_layer":
+                    raise subprocess.CalledProcessError(99, "ATL fixture stops before finishing")
+                build_dir.mkdir(parents=True)
+                (build_dir / "build.ninja").touch()
+            if tool == "meson" and command[1] == "install":
+                stage = Path(command[command.index("--destdir") + 1]) / "opt/diamond-apk/lib"
+                stage.mkdir(parents=True, exist_ok=True)
+                (stage / (Path(command[3]).name + ".so")).touch()
+            if tool == str(projects["wolfssl"] / "configure"):
+                calls.append("wolfssl")
+            if tool == "make" and cwd == projects["art_standalone"] and "install" not in command:
+                calls.append("art_standalone")
+            if tool == "bash" and Path(command[1]).name == "build-jvmti-plugin.sh":
+                plugin = projects["art_standalone"] / "jvmti-out/libopenjdkjvmti.so"
+                plugin.parent.mkdir(exist_ok=True)
+                plugin.write_bytes(b"fixture JVMTI plugin")
+                (Path(command[-1]) / "lib/art").mkdir(parents=True)
+            return subprocess.CompletedProcess(command, 0)
+
+        def attempt(label, art_key):
+            calls.clear()
+            workspace = self.root / label
+            a = argparse.Namespace(source=source, build=workspace / "build",
+                                   stage=workspace / "stage", prefix="/opt/diamond-apk",
+                                   jdk="/usr/lib/jvm/test", diamond_arm32=True, digitalis=False)
+            with mock.patch.dict(os.environ, {
+                "DIAMOND_APK_STAGE_CACHE": str(self.root / "stages"),
+                "DIAMOND_APK_BASE_KEY": "b" * 64,
+                "DIAMOND_APK_ART_KEY": art_key,
+            }), mock.patch.object(apk_builder.struct, "calcsize", return_value=4), \
+                mock.patch.object(apk_builder.platform, "machine", return_value="armv7l"), \
+                mock.patch.object(apk_builder, "wrap", side_effect=lambda _, name: (projects[name], "pinned")), \
+                mock.patch.object(apk_builder, "fetch_jar"), \
+                mock.patch.object(subprocess, "run", side_effect=fake_command), \
+                self.assertRaises(subprocess.CalledProcessError) as stop:
+                apk_builder.build(a)
+            self.assertEqual(stop.exception.returncode, 99)
+            self.assertTrue((a.stage / "opt/diamond-apk/lib/art/libopenjdkjvmti.so").is_file())
+            return list(calls)
+
+        self.assertEqual(attempt("first", "a" * 64), [
+            "wolfssl", "bionic_translation", "libopensles-standalone",
+            "art_standalone", "android_translation_layer",
+        ])
+        self.assertEqual(attempt("new-art", "c" * 64), [
+            "art_standalone", "android_translation_layer",
+        ])
+        self.assertEqual(attempt("new-atl", "c" * 64), ["android_translation_layer"])
 
     @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
     def test_reuses_guest_and_runs_real_cache_hooks(self):
@@ -165,7 +269,7 @@ class SharedToolchainTests(unittest.TestCase):
         cmd = cmd.replace('/usr/lib/ccache:/usr/bin:/bin', f'{tools}:/usr/bin:/bin')
         cmd = cmd.replace('/usr/bin/javac', str(tools / "javac"))
         args = ["/bin/sh", "-c", cmd, "worker", "/guest", str(workspace),
-                "/cache", "1000:1000", "3"]
+                "/cache", "1000:1000", "3", "a" * 64, "b" * 64]
         env = dict(os.environ, PATH=f'{tools}:/usr/bin:/bin',
                    JAVA_HOME="/usr/lib/jvm/temurin-17-jdk-amd64", CLASSPATH="/host/java",
                    JAVA_TOOL_OPTIONS="-invalid-host-option", JDK_JAVA_OPTIONS="-invalid-host-option")
@@ -181,6 +285,30 @@ class SharedToolchainTests(unittest.TestCase):
 
 
 class SharedAptTests(unittest.TestCase):
+    @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
+    def test_extracted_packages_reused_only_for_the_same_authenticated_set(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archives = [root / "fixture.deb"]
+            records = [{"file": "fixture.deb", "sha256": "a" * 64}]
+            dest = [root / name for name in ("first", "second", "changed")]
+            for stage in dest:
+                stage.mkdir()
+
+            def extract(_, path):
+                path.mkdir(parents=True)
+                (path / "library").write_bytes(b"signed package payload")
+
+            with mock.patch.object(apt_runtime, "extract_packages", side_effect=extract) as extractor:
+                cache = root / "cache"
+                apt_runtime.copy_extracted_packages(archives, records, cache, dest[0])
+                (dest[0] / "library").write_bytes(b"modified later by the app builder")
+                apt_runtime.copy_extracted_packages(archives, records, cache, dest[1])
+                self.assertEqual((dest[1] / "library").read_bytes(), b"signed package payload")
+                self.assertEqual(extractor.call_count, 1)
+                apt_runtime.copy_extracted_packages(archives, [dict(records[0], sha256="b" * 64)], cache, dest[2])
+                self.assertEqual(extractor.call_count, 2)
+
     @unittest.skipUnless(shutil.which("dpkg-deb"), "Linux APT worker tooling needed")
     def test_private_indices_and_shared_authenticated_archive(self):
         with tempfile.TemporaryDirectory() as name:

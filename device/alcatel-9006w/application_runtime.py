@@ -183,6 +183,32 @@ def extract_packages(archives, destination: Path):
         run(["dpkg-deb", "-x", archive, destination])
 
 
+def copy_extracted_packages(archives, records, cache: Path, destination: Path):
+    """Reuse the raw package tree behind an authenticated, ordered APT receipt."""
+    if [archive.name for archive in archives] != [record["file"] for record in records]:
+        raise ValueError("Package archives do not match the verified extraction receipt")
+    key = hashlib.sha256(json.dumps([1, records], sort_keys=True).encode()).hexdigest()
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / ".extract.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        entry = cache / key
+        if not entry.exists():
+            with tempfile.TemporaryDirectory(prefix=".unpack-", dir=cache) as tmp:
+                bundle = Path(tmp) / "entry"
+                extract_packages(archives, bundle / "root")
+                (bundle / "receipt").write_text(key + "\n", encoding="ascii")
+                bundle.rename(entry)
+            print(f"Cached extracted Debian runtime packages: {key[:12]}", flush=True)
+        elif ((entry / "receipt").is_file() and (entry / "root").is_dir()
+              and (entry / "receipt").read_text(encoding="ascii").strip() == key):
+            print(f"Reusing extracted Debian runtime packages: {key[:12]}", flush=True)
+        else:
+            # Do not consume or remove an ambiguous cache entry.
+            extract_packages(archives, destination)
+            return
+        run(["cp", "-a", "--reflink=auto", str(entry / "root") + "/.", destination])
+
+
 def normalize_links(root: Path, *, remove_dangling=False):
     """Make Debian absolute symlinks refer only to this private filesystem.
 
@@ -735,12 +761,12 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
     for command in ("dpkg-deb", "readelf", "rsync", "patch", "pkg-config", "clang", "cmake", cross_compile + "gcc", cross_compile + "g++"):
         _tool(command)
     archives, packages = apt_download(work / "apt-runtime", RUNTIME_PACKAGES)
-    sdk_archives, _ = apt_download(work / "apt-sdk", SDK_PACKAGES)
+    sdk_archives, sdk_packages = apt_download(work / "apt-sdk", SDK_PACKAGES)
     with tempfile.TemporaryDirectory(prefix="root-", dir=work) as temporary:
         root = Path(temporary)
-        extract_packages(archives, root)
+        copy_extracted_packages(archives, packages, work / "deb-runtime-base", root)
         sdk = work / "sdk"
-        marker = hashlib.sha256("".join(sha256(p) for p in sdk_archives).encode()).hexdigest()
+        marker = hashlib.sha256("".join(record["sha256"] for record in sdk_packages).encode()).hexdigest()
         if not (sdk / ".diamond-sdk").is_file() or (sdk / ".diamond-sdk").read_text() != marker:
             _remove(sdk)
             extract_packages(sdk_archives, sdk)

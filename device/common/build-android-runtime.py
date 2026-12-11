@@ -40,7 +40,7 @@ MIRRORS = ["deb https://deb.debian.org/debian trixie main",
 
 BUILD_COMMAND = r'''
 set -eu
-root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"
+root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"; base_key="$6"; art_key="$7"
 mount --make-rprivate /
 mount --bind "$root" "$root"
 mount -o remount,bind,ro "$root"
@@ -52,9 +52,11 @@ mount --bind "$cache" "$root/diamond-cache"
 # Do not inherit runner JAVA_HOME, Java tool options, or host build flags.
 chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build PATH=/usr/lib/ccache:/usr/bin:/bin \
     LANG=C.UTF-8 LC_ALL=C.UTF-8 DIAMOND_JOBS="$jobs" CCACHE_DIR=/diamond-cache/ccache \
+    DIAMOND_APK_STAGE_CACHE=/diamond-cache/stages DIAMOND_APK_BASE_KEY="$base_key" DIAMOND_APK_ART_KEY="$art_key" \
     CCACHE_COMPILERCHECK=content CCACHE_BASEDIR=/build MAKEFLAGS=--output-sync=target \
     /bin/sh -eu -c '
         cd /build/src
+        trap "ccache --show-stats || :" EXIT
         javac=$(readlink -f /usr/bin/javac) || javac=
         JAVA_HOME=${javac%/bin/javac}
         if [ ! -x "$javac" ] || [ ! -r "$JAVA_HOME/include/jni.h" ]; then
@@ -104,12 +106,23 @@ def include_source(relative):
             or len(relative.parts) == 3 and relative.suffix == ".wrap")
 
 
-def source_id():
-    sources = vendored_sources()
+def vendored_identities():
+    return {p.name: fingerprint_tree(p, include_vendored) for p in vendored_sources()}
+
+
+def source_id(vendored=None):
     check_tool_jars()
     return identity({"source": fingerprint_tree(STARTER, include_source),
-                     "vendored": {p.name: fingerprint_tree(p, include_vendored) for p in sources},
+                     "vendored": vendored_identities() if vendored is None else vendored,
                      "builder": digest_file(__file__), "helpers": digest_file(HERE / "build_cache.py")})
+
+
+def stage_input_ids(root, spec, vendored):
+    worker = {"recipe": spec, "installed_packages": digest_file(root / "var/lib/dpkg/status")}
+    base = identity({"worker": worker, "sources": {name: vendored[name] for name in
+                     ("wolfssl", "bionic_translation", "libopensles-standalone")}})
+    art = identity({"base": base, "art": vendored["art_standalone"], "doctor": vendored["atl-doctor"]})
+    return base, art
 
 
 def include_vendored(relative):
@@ -222,13 +235,16 @@ def validate_prefix(prefix):
 def compile_runtime(work, jobs):
     if platform.system() != "Linux":
         raise RuntimeError("Android builds must run inside the Linux worker")
-    source_key = source_id()
+    source_hashes = vendored_identities()
+    source_key = source_id(source_hashes)
     sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
     packages = package_list(STARTER / "native/packages-debian.txt") + RUNTIME_PACKAGES + [
         "ca-certificates", "passwd", "util-linux", "ccache"]
     keyring, _ = authenticated_debian().archive_keyring()
     spec = bootstrap_spec(packages, keyring, os.environ.get("DIAMOND_RUNTIME_REFRESH", "default"))
     root, workspace = toolchain_paths(work, spec, source_key)
+    print(f"Android source workspace {source_key[:12]}: " +
+          ("resuming" if (workspace / "src").is_dir() else "new source inputs"), flush=True)
     prefix = workspace / "output/opt/diamond-apk"
     marker = workspace / ".diamond-build-complete"
     if marker.is_file() and marker.read_text().strip() == source_key:
@@ -238,11 +254,12 @@ def compile_runtime(work, jobs):
 
     pool = Path(os.environ["DIAMOND_SHARED_BUILD_CACHE"]) if os.environ.get("DIAMOND_SHARED_BUILD_CACHE") else work
     bootstrap_chroot(root, spec, keyring, pool / "apt/debian-trixie-armhf/archives", sudo)
+    base_key, art_key = stage_input_ids(root, spec, source_hashes)
     uid, gid = (os.getuid(), os.getgid()) if os.getuid() else (1000, 1000)
     source = workspace / "src"
     workspace.mkdir(parents=True, exist_ok=True)
     cache = work / "cache"
-    for directory in (workspace, workspace / "tmp", cache, cache / "ccache"):
+    for directory in (workspace, workspace / "tmp", cache, cache / "ccache", cache / "stages"):
         run([*sudo, "install", "-d", "-m", "0755", "-o", str(uid), "-g", str(gid), directory])
     if not source.is_dir():
         with tempfile.TemporaryDirectory(prefix=".source-", dir=workspace) as tmp:
@@ -263,7 +280,7 @@ def compile_runtime(work, jobs):
     # The compiler runs unprivileged, with a reusable read-only guest and
     # source-specific writable /build. A private mount namespace dies on exit.
     run([*sudo, "unshare", "--mount", "--propagation", "private", "/bin/sh", "-c",
-         BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs)])
+         BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs), base_key, art_key])
     validate_prefix(prefix)
     write_marker(marker, source_key + "\n")
     return prefix
@@ -302,7 +319,7 @@ def stage_dependencies(output, work):
     archives, records = debian.apt_download(work / "apt-runtime", RUNTIME_PACKAGES)
     with tempfile.TemporaryDirectory(prefix="android-deps-", dir=work) as tmp:
         stage = Path(tmp)
-        debian.extract_packages(archives, stage)
+        debian.copy_extracted_packages(archives, records, work / "deb-runtime-overlay", stage)
         debian.normalize_links(stage, remove_dangling=True)
         for name in ("usr/bin", "usr/sbin", "usr/lib", "usr/share/gtk-4.0",
                      "usr/share/glib-2.0", "usr/share/gir-1.0", "usr/share/icons", "usr/share/tcltk",

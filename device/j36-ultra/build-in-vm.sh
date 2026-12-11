@@ -217,29 +217,39 @@ apply_kernel_patch() {
     log "Applying the $what patch"
     git -C "$KERNEL_SRC" apply "$patch"
 }
+# Preserve Kbuild dependency timestamps when the board overlay is unchanged.
+install_kernel_input() {
+    local from="$1" to="$2"
+    if ! cmp -s -- "$from" "$to"; then
+        install -m 644 -- "$from" "$to"
+    fi
+}
+
 apply_kernel_patch 0001-mtk-sd-mt6592.patch "mtk-sd MT6592"
 apply_kernel_patch 0002-drm-mediatek-mt6592.patch "mtk_drm MT6592 display"
 apply_kernel_patch 0003-musb-mediatek-mt6592.patch "musb MT6592 USB host"
 apply_kernel_patch 0004-usb-phy-generic-no-node-no-vbus.patch "usb_phy_generic VBUS"
 apply_kernel_patch 0005-arm-mediatek-mt6592-smp.patch "MT6592 SMP"
 apply_kernel_patch 0011-mt6592-cross-cluster-tlb.patch "MT6592 cross-cluster TLB shootdown"
-install -m 644 "$ROOT/device/j36-ultra/linux/mt6592-secondary.S" "$KERNEL_SRC/arch/arm/mach-mediatek/"
+install_kernel_input "$ROOT/device/j36-ultra/linux/mt6592-secondary.S" "$KERNEL_SRC/arch/arm/mach-mediatek/mt6592-secondary.S"
 apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection"
 apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchdog boot status" 0012-watchdog-mt6592-brom.patch
-install -m 644 "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
+install_kernel_input "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
 apply_kernel_patch 0012-watchdog-mt6592-brom.patch "J36 verified BROM restart"
-install -m 644 "$ROOT/device/j36-ultra/linux/j36_brom.h" "$KERNEL_SRC/drivers/watchdog/j36_brom.h"
+install_kernel_input "$ROOT/device/j36-ultra/linux/j36_brom.h" "$KERNEL_SRC/drivers/watchdog/j36_brom.h"
 apply_kernel_patch 0008-mt6592-gpt-delay.patch "MT6592 boot delay timer"
 
 apply_kernel_patch 0010-xpad-virtua-gip.patch "Virtua wired GIP controller"
 apply_kernel_patch 0009-j36-decompress-splash.patch "J36 zImage splash"
-install -m 644 "$ROOT/device/j36-ultra/linux/"{j36_decompress_splash.c,j36_splash_diamond.h} \
-    "$KERNEL_SRC/arch/arm/boot/compressed/"
+for source in j36_decompress_splash.c j36_splash_diamond.h; do
+    install_kernel_input "$ROOT/device/j36-ultra/linux/$source" "$KERNEL_SRC/arch/arm/boot/compressed/$source"
+done
 
 # The built-in splash passes scanout ownership to /init over sysfs.
 # Keep the source in the board tree and update the persistent kernel checkout.
-cp "$ROOT/device/j36-ultra/linux/mixos_boot_splash.c" "$KERNEL_SRC/init/mixos_boot_splash.c"
-cp "$ROOT/device/j36-ultra/linux/"{j36_splash_diamond.h,j36_splash_axes.h} "$KERNEL_SRC/init/"
+for source in mixos_boot_splash.c j36_splash_diamond.h j36_splash_axes.h; do
+    install_kernel_input "$ROOT/device/j36-ultra/linux/$source" "$KERNEL_SRC/init/$source"
+done
 if ! grep -qxF 'obj-y += mixos_boot_splash.o' "$KERNEL_SRC/init/Makefile"; then
     printf '\nobj-y += mixos_boot_splash.o\n' >> "$KERNEL_SRC/init/Makefile"
 fi
@@ -247,7 +257,7 @@ fi
 # Input must exist during kernel initialization, before PID 1 and the dashboard.
 # Keep one shared PMIC transport owner, with the existing DC-only board policy.
 for source in j36_mt6592_pmic.c j36_mt6592_pmic.h j36_battery_curve.h j36_mt6592_input.c; do
-    cp "$ROOT/device/j36-ultra/linux/$source" "$KERNEL_SRC/init/$source"
+    install_kernel_input "$ROOT/device/j36-ultra/linux/$source" "$KERNEL_SRC/init/$source"
 done
 for object in j36_mt6592_pmic.o j36_mt6592_input.o; do
     if ! grep -qxF "obj-y += $object" "$KERNEL_SRC/init/Makefile"; then
