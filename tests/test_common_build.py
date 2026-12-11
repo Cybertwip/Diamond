@@ -587,6 +587,28 @@ class CommonBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsafe vendored source symlink"):
             build.source_archive(payload, args)
 
+    def test_vm_source_archive_keeps_art_product_makefiles_not_cargo_output(self):
+        from types import SimpleNamespace
+        art = Path("apps/art_standalone/build/target/product")
+        included = [art / "AndroidProducts.mk", art / "full.mk"]
+        excluded = [Path("device/j36-ultra/rust/target/release/dashboard"),
+                    Path("apps/openxcloud/target/debug/cache"),
+                    art / "__pycache__/stale.pyc"]
+        for path in included + excluded:
+            target = self.repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((REPO / path).read_bytes() if path in included else b"generated output")
+        for board in ("alcatel-pixi7", "j36-ultra"):
+            with self.subTest(board=board), patch.object(build, "capture_files", return_value={}):
+                payload = self.root / (board + ".tar.gz")
+                build.source_archive(payload, SimpleNamespace(target=board))
+                with tarfile.open(payload) as archive:
+                    for path in included:
+                        member = archive.extractfile("Diamond/" + path.as_posix())
+                        self.assertEqual(member.read(), (REPO / path).read_bytes())
+                    for path in excluded:
+                        self.assertNotIn("Diamond/" + path.as_posix(), archive.getnames())
+
     def test_vm_archive_cannot_escape_export_directory(self):
         payload = self.root / "escape.tar.gz"
         with tarfile.open(payload, "w:gz") as archive:

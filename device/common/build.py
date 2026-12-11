@@ -684,7 +684,12 @@ def source_archive(path, args):
             candidates = sorted(selection.rglob("*")) if selection.is_dir() else [selection]
             for candidate in candidates:
                 relative = candidate.relative_to(REPO)
-                if any(part in ("target", ".git", "__pycache__") for part in relative.parts):
+                if any(part in (".git", "__pycache__") for part in relative.parts):
+                    continue
+                # Ignore Cargo output, but AOSP's build/target is source:
+                # product_config.mk needs build/target/product/full.mk.
+                if ("target" in relative.parts
+                        and relative.parts[:4] != ("apps", "art_standalone", "build", "target")):
                     continue
                 if candidate.is_symlink() and selection.parent == REPO / "apps":
                     # ART and OpenSLES use relative header links. Preserve only
