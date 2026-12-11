@@ -657,7 +657,10 @@ def prepare_alcatel_runtime(args):
 def source_archive(path, args):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud"])
+                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud",
+                   REPO / "apps/box86", REPO / "apps/apk-starter",
+                   REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
+                   REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone"])
     with tarfile.open(path, "w:gz") as archive:
         for selection in selections:
             candidates = sorted(selection.rglob("*")) if selection.is_dir() else [selection]
