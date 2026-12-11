@@ -168,10 +168,76 @@ static void decision_tests(void)
     assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_ALLOWED);
     sample = valid_sample(); sample.battery_uv = 4200000;
     assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_VOLTAGE);
+    /* The 3.45 V fuel-gauge empty point is not a charging interlock. */
     sample = valid_sample(); sample.battery_uv = 3449999;
-    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_VOLTAGE_LOW);
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_ALLOWED);
+    sample.battery_uv = 3450000;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_ALLOWED);
     sample = valid_sample(); sample.temperature_decic = 450; sample.battery_uv = 4100000;
     assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_VOLTAGE);
+}
+
+/* Reproduce the reported sample, then exercise the unchanged eligibility
+ * guards at the same voltage. These are host decisions, not a PMIC test. */
+static void discharged_battery_tests(void)
+{
+    struct diamond_charge_sample sample = valid_sample();
+    struct diamond_charge_target target;
+    struct fake_pmic fake;
+    struct diamond_charge_io io = io_for(&fake);
+    sample.battery_uv = 3171513;
+    sample.temperature_decic = 210;
+    target = diamond_charge_decide(&sample);
+    assert(target.reason == DIAMOND_CHARGE_ALLOWED);
+    assert(target.ibat_ma == 450 && target.voltage_mv == 4200);
+    initial(&fake);
+    assert(diamond_charge_configure(&io) == 0);
+    assert(diamond_charge_enable(&io, target.ibat_ma, target.voltage_mv) == 0);
+    assert(diamond_charge_verify_enabled(&io, target.ibat_ma, target.voltage_mv) == 0);
+    assert(diamond_charge_disable(&io) == 0);
+    assert_disabled(&fake);
+
+    sample.usb_budget_ma = 100;
+    target = diamond_charge_decide(&sample);
+    assert(target.reason == DIAMOND_CHARGE_ALLOWED && target.ibat_ma == 90);
+    sample.usb_budget_ma = 2;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_USB_BUDGET);
+    sample.usb_budget_ma = 500;
+    sample.temperature_decic = 50;
+    target = diamond_charge_decide(&sample);
+    assert(target.reason == DIAMOND_CHARGE_ALLOWED && target.ibat_ma == 360 && target.voltage_mv == 4100);
+    sample.temperature_decic = 550;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_TEMPERATURE);
+    sample.temperature_decic = 210;
+    sample.hardware_temperature_ok = 0;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_PMIC_THERMAL);
+    sample.hardware_temperature_ok = 1;
+    sample.usb_overtemperature = 1;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_PMIC_THERMAL);
+    sample.usb_overtemperature = 0;
+    sample.charger_failed = 1;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_PMIC_FAULT);
+    sample.charger_failed = 0;
+    sample.elapsed_seconds = DIAMOND_CHG_TIMER_SECONDS;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_TIMER);
+    sample.elapsed_seconds = 0;
+    sample.id_ohms = 75000;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_BAD_ID);
+    sample.id_ohms = 100000;
+    sample.battery_present = 0;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_NO_BATTERY);
+    sample.battery_present = 1;
+    sample.usb_present = 0;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_NO_USB);
+    sample.usb_present = 1;
+    sample.valid = 0;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_BAD_SENSOR);
+    sample.valid = 1;
+    sample.battery_uv = 0;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_BAD_SENSOR);
+    sample.battery_uv = -1;
+    assert(diamond_charge_decide(&sample).reason == DIAMOND_CHARGE_BAD_SENSOR);
+    puts("reported 3171513 uV regression and retained charging guards passed");
 }
 
 static void register_tests(void)
@@ -301,6 +367,7 @@ int main(void)
 {
     temperature_tests();
     decision_tests();
+    discharged_battery_tests();
     register_tests();
     puts("83 exact thermistor points, bounded interpolation, 1092091 temperature/current decisions passed");
     return 0;

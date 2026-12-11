@@ -24,6 +24,7 @@ class ChargingPolicy(unittest.TestCase):
             result = subprocess.run([str(executable)], check=True, capture_output=True, text=True)
             self.assertIn("I/O failure positions", result.stdout)
             self.assertIn("83 exact thermistor points", result.stdout)
+            self.assertIn("reported 3171513 uV regression and retained charging guards passed", result.stdout)
 
     @unittest.skipUnless(os.environ.get("ALCATEL_TEST_VENDOR_ADC"), "set ALCATEL_TEST_VENDOR_ADC for exact GPL table comparison")
     def test_thermistor_points_match_the_captured_scale_function_vendor_source(self):

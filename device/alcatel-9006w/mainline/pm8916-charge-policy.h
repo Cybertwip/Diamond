@@ -159,7 +159,6 @@ enum diamond_charge_reason {
     DIAMOND_CHARGE_PMIC_FAULT,
     DIAMOND_CHARGE_IO_FAULT,
     DIAMOND_CHARGE_SUSPENDED,
-    DIAMOND_CHARGE_VOLTAGE_LOW,
 };
 
 static inline const char *diamond_charge_reason_name(int reason)
@@ -168,8 +167,7 @@ static inline const char *diamond_charge_reason_name(int reason)
         "eligible", "usb-absent", "battery-absent", "battery-id-mismatch",
         "sensor-unavailable", "temperature-outside-range", "pmic-thermal-block",
         "usb-budget-unavailable-or-suspended", "voltage-target-reached",
-        "safety-timeout", "pmic-charge-fault", "register-io-fault", "system-suspended",
-        "below-profile-cutoff"
+        "safety-timeout", "pmic-charge-fault", "register-io-fault", "system-suspended"
     };
     if (reason < 0 || (unsigned int)reason >= sizeof(names) / sizeof(names[0]))
         return "unknown";
@@ -201,7 +199,7 @@ static inline struct diamond_charge_target diamond_charge_decide(const struct di
     struct diamond_charge_target target = { DIAMOND_CHARGE_ALLOWED, 0, 0 };
     unsigned int maximum = 450;
 
-    if (!s->valid)
+    if (!s->valid || s->battery_uv <= 0)
         target.reason = DIAMOND_CHARGE_BAD_SENSOR;
     else if (!s->battery_present)
         target.reason = DIAMOND_CHARGE_NO_BATTERY;
@@ -222,11 +220,13 @@ static inline struct diamond_charge_target diamond_charge_decide(const struct di
         target.reason = DIAMOND_CHARGE_USB_BUDGET;
     else if (s->elapsed_seconds >= DIAMOND_CHG_TIMER_SECONDS)
         target.reason = DIAMOND_CHARGE_TIMER;
-    /* Conservative recovery boundary: below the captured cell cutoff, use
-     * the stock charging environment rather than attempt deep-cell recovery.
+    /* The stock qcom,v-cutoff-uv belongs to the voltage-mode BMS (empty
+     * battery / discharge cutoff), not the linear charger's enable policy.
+     * Do not turn it into a lower charging threshold. Leave the PMIC's
+     * weak-battery handling intact; never override its comparators or
+     * change its weak-battery threshold. All other eligibility and the
+     * hardware protection readbacks below remain mandatory.
      */
-    else if (s->battery_uv < 3450000)
-        target.reason = DIAMOND_CHARGE_VOLTAGE_LOW;
     if (target.reason != DIAMOND_CHARGE_ALLOWED)
         return target;
 
