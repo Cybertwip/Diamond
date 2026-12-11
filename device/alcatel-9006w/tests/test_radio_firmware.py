@@ -28,8 +28,18 @@ class FirmwareProfile(unittest.TestCase):
         result = render_profile(self.profile)
         self.assertIn("MODEM_START=131072\n", result)
         self.assertIn("FSC_SECTORS=65536\n", result)
+        self.assertIn("TUNNING_SECTORS=65536\n", result)
         self.assertNotIn("userdata", result)
         self.assertNotIn(". ", result)
+
+    def test_model_tunning_is_measured_and_no_writes_are_added(self):
+        profile = profile_for_capture(BOARD / "device.json")
+        part = profile["partitions"]["tunning"]
+        self.assertEqual(part["num_sectors"], 3072)
+        self.assertEqual(profile["device_write_operations"], [])
+        self.assertIn(f"TUNNING_START={part['start_sector']}\n", render_profile(profile))
+        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        self.assertIn('tunning) start=$TUNNING_START; sectors=$TUNNING_SECTORS;;', source)
 
     def test_invalid_geometry_is_rejected_before_rendering(self):
         for key, value in (("disk_sectors", "$(reboot)"), ("gpt_prefix_sectors", 131073),

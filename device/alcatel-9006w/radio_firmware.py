@@ -11,7 +11,7 @@ from pathlib import Path
 from gpt import load_capture
 from device_profile import binding, is_device, load_device, load_layout
 
-NAMES = ("modem", "persist", "modemst1", "modemst2", "fsg", "fsc", "tctpersist")
+NAMES = ("modem", "persist", "modemst1", "modemst2", "fsg", "fsc", "tctpersist", "tunning")
 
 
 def profile_for_capture(capture_path: Path) -> dict:

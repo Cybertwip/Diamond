@@ -540,6 +540,10 @@ func copyNV(source, destination string, size int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func modemNVFiles() [][2]string {
+	return [][2]string{{"modemst1", "modem_fs1"}, {"modemst2", "modem_fs2"}, {"fsg", "modem_fsg"}, {"fsc", "modem_fsc"}, {"tunning", "modem_tunning"}}
+}
+
 func (m *serviceManager) prepareNV() error {
 	directory := "/run/mixos-data/system/rmtfs"
 	if i, err := os.Lstat(directory); err == nil && !i.IsDir() {
@@ -552,7 +556,10 @@ func (m *serviceManager) prepareNV() error {
 		return err
 	}
 	receipt := map[string]map[string]interface{}{}
-	for _, pair := range [][2]string{{"modemst1", "modem_fs1"}, {"modemst2", "modem_fs2"}, {"fsg", "modem_fsg"}, {"fsc", "modem_fsc"}} {
+	// The stock 9006W labels the modem calibration partition "tunning".
+	// RMTFS requests /boot/modem_tunning. Supply a private copy, just as
+	// for the other EFS files; never invent data or write the OEM partition.
+	for _, pair := range modemNVFiles() {
 		out, err := m.queryFirmware("partition", pair[0])
 		if err != nil {
 			return fmt.Errorf("NV %s: %v", pair[0], err)

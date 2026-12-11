@@ -12,6 +12,20 @@ import (
 	"time"
 )
 
+func TestModemNVFilesIncludeStockTunning(t *testing.T) {
+	files := modemNVFiles()
+	want := map[string]string{"modemst1": "modem_fs1", "modemst2": "modem_fs2", "fsg": "modem_fsg", "fsc": "modem_fsc", "tunning": "modem_tunning"}
+	if len(files) != len(want) {
+		t.Fatal(files)
+	}
+	for _, pair := range files {
+		if want[pair[0]] != pair[1] {
+			t.Fatalf("unexpected or duplicate NV mapping: %v", pair)
+		}
+		delete(want, pair[0])
+	}
+}
+
 func TestNVCloneNeverReplacesExistingStateOrFollowsLinks(t *testing.T) {
 	d := t.TempDir()
 	source := filepath.Join(d, "source")

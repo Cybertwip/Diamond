@@ -1,0 +1,28 @@
+{
+  "revision": "r22.3.24",
+  "scope": "Alcatel 9006W missing private RMTFS tunning file and WCNSS regulator selection",
+  "base": "Recovered r22.3.23 target-tools plus unchanged firmware profile and mainline builder from r22.3.14",
+  "evidence": {
+    "modem": "OEM MPSS boots then reports EFS rmts_get_buffer failure; RMTFS logs missing modem_tunning",
+    "wifi": "WCNSS boots; dummy vddcx regulator and two WLAN_CTRL NV download timeouts",
+    "charging": "below-profile-cutoff, control=0; no current measured voltage or board-specific safe precharge settings supplied",
+    "audio": "MultiMedia1 CPU DAI probe deferred; recovery depends on working QDSP6/APR and sound-card probe"
+  },
+  "changes": [
+    "Validate tunning geometry in the existing profile and live-layout checks; clone only into the private modem NV store before RMTFS startup",
+    "Integrate the proposed WCNSS regulator-selection correction through the existing checked kernel patch pipeline"
+  ],
+  "checks": {
+    "go_tests": 93,
+    "go_subtests": 119,
+    "go_skipped": 1,
+    "armv7_target_helper_build": "passed",
+    "python_tests": 19,
+    "python_subtests": 14,
+    "python_skipped": 3,
+    "kernel_patch": "Production install function isolated from builder imports; preflight and repeat application passed on a reconstructed upstream hunk fixture; not the actual kernel checkout",
+    "shell_syntax": "passed"
+  },
+  "not_verified": ["actual Linux 6.12.121 patch application and kernel build", "physical Wi-Fi connection", "modem EFS allocation and registration", "audio card and playback", "low-voltage recovery charging", "SMP bring-up"],
+  "unchanged": ["OEM partitions remain read-only", "no change to charge limits or cutoff", "no security workaround or firmware substitution", "other boards, GPU and Xbox"]
+}

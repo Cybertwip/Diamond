@@ -25,6 +25,7 @@ load_profile() {
     TCTPERSIST_START= TCTPERSIST_SECTORS=
     MODEMST1_START= MODEMST1_SECTORS= MODEMST2_START= MODEMST2_SECTORS=
     FSG_START= FSG_SECTORS= FSC_START= FSC_SECTORS=
+    TUNNING_START= TUNNING_SECTORS=
     while IFS='=' read -r key value; do
         case "$key" in ''|'#'*) continue;; esac
         case "$seen" in *"|$key|"*) fail 'duplicate firmware profile key';; esac
@@ -42,6 +43,7 @@ load_profile() {
             MODEMST2_START) MODEMST2_START=$value;; MODEMST2_SECTORS) MODEMST2_SECTORS=$value;;
             FSG_START) FSG_START=$value;; FSG_SECTORS) FSG_SECTORS=$value;;
             FSC_START) FSC_START=$value;; FSC_SECTORS) FSC_SECTORS=$value;;
+            TUNNING_START) TUNNING_START=$value;; TUNNING_SECTORS) TUNNING_SECTORS=$value;;
             *) fail 'unknown firmware profile key';;
         esac
     done < "$PROFILE"
@@ -53,7 +55,7 @@ load_profile() {
     for value in "$DISK_SECTORS" "$GPT_PREFIX_SECTORS" "$MODEM_START" "$MODEM_SECTORS" \
                  "$PERSIST_START" "$PERSIST_SECTORS" "$MODEMST1_START" "$MODEMST1_SECTORS" \
                  "$MODEMST2_START" "$MODEMST2_SECTORS" "$FSG_START" "$FSG_SECTORS" "$FSC_START" "$FSC_SECTORS" \
-                 "$TCTPERSIST_START" "$TCTPERSIST_SECTORS"; do
+                 "$TCTPERSIST_START" "$TCTPERSIST_SECTORS" "$TUNNING_START" "$TUNNING_SECTORS"; do
         numeric "$value" || fail 'firmware profile has invalid measured geometry'
     done
     [ "$GPT_PREFIX_SECTORS" -le 131072 ] || fail 'GPT validation read exceeds its bound'
@@ -81,6 +83,7 @@ partition() {
         modemst2) start=$MODEMST2_START; sectors=$MODEMST2_SECTORS;;
         fsg) start=$FSG_START; sectors=$FSG_SECTORS;;
         fsc) start=$FSC_START; sectors=$FSC_SECTORS;;
+        tunning) start=$TUNNING_START; sectors=$TUNNING_SECTORS;;
         *) fail 'only measured radio firmware/NV partitions are exposed';;
     esac
     found=
@@ -259,7 +262,7 @@ case "${1:-start}" in
         [ -e "$FILES/mba.mbn" ] && [ -e "$FILES/modem.mdt" ] || fail 'prepare matching OEM modem firmware first'
         start_remoteproc modem;;
     partition)
-        [ "$#" = 2 ] || fail 'usage: mixos-firmware partition modem|persist|modemst1|modemst2|fsg|fsc|tctpersist'
+        [ "$#" = 2 ] || fail 'usage: mixos-firmware partition modem|persist|modemst1|modemst2|fsg|fsc|tctpersist|tunning'
         load_profile
         partition "$2";;
     wifi-address)
