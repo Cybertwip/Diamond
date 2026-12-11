@@ -4,9 +4,9 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 | Dashboard with controller controls | Settings with touch controls |
 | :---: | :---: |
-| ![Diamond home carousel with Games selected](docs/images/dashboard-controller.png) | ![Diamond touch settings with large two-column controls](docs/images/settings-touch.png) |
+| ![Looping navigation through the Diamond home carousel](docs/images/dashboard-carousel.gif) | ![Diamond touch settings with large two-column controls](docs/images/settings-touch.png) |
 
-*Previews rendered by the Diamond dashboard.* [See all ten 3D carousel models](docs/images/dashboard-mesh-collection.webp).
+*Both previews were rendered by the Diamond dashboard.*
 
 ## Devices
 
