@@ -312,6 +312,25 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(records[1][1][records[1][1].index("--architecture") + 1], "32")
         self.assertNotIn("--mali", records[1][1])
 
+    def test_win32_default_and_explicit_overrides_reach_each_arm_apps_worker(self):
+        for target in build.BOARDS:
+            for supplied, expected in (
+                ({}, "1"),
+                ({"DIAMOND_WIN32": "0"}, "0"),
+                ({"DIAMOND_WINE32": "0"}, "0"),
+                ({"DIAMOND_WIN32": "1", "DIAMOND_WINE32": "0"}, "1"),
+            ):
+                with self.subTest(target=target, supplied=supplied), patch.dict(os.environ, supplied, clear=True):
+                    args = self.args(target)
+                    normal = build.vm_worker_command(args, "/remote")
+                    self.assertIn(f"DIAMOND_WIN32={expected}", normal)
+                    self.assertFalse(any(value.startswith("DIAMOND_WINE32=") for value in normal))
+                    self.assertNotIn(f"DIAMOND_WIN32={expected}",
+                                     build.vm_worker_command(self.args(target,"--kernel-only"),"/remote"))
+        with patch.dict(os.environ, {"DIAMOND_WIN32": "yes"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "DIAMOND_WIN32 must be 0 or 1"):
+                build.vm_worker_command(self.args("j36-ultra"), "/remote")
+
     def test_vm_arguments_keep_spaces_literal_and_do_not_forward_mac_paths(self):
         marker = self.root / "must-not-run"
         literal = f"file:///source with spaces/kernel.git?literal=$(touch '{marker}')"

@@ -5,15 +5,18 @@ The paired deploy protocol can stage a native 32-bit x86 Windows executable
 receipt confirms staging only. The app starts via the same isolated debug runner
 and stdio/process controls as a Linux debug app, not via a host shell.
 
-The J36 Ultra and Pixi 7 apps builders can stage an experimental Windows guest:
-`DIAMOND_WINE32=1 make j36-ultra` or `DIAMOND_WINE32=1 make alcatel-pixi7`.
-Build and install the **board's** resulting apps image before testing. The
-default apps image does not contain Wine. The Wine build step needs network
+The J36 Ultra and Pixi 7 ARM32 apps builders stage the experimental Windows
+guest by default (`DIAMOND_WIN32=1`). Build and install the **board's** matching
+OS and apps images before testing. To build without Wine, use
+`DIAMOND_WIN32=0 make j36-ultra` or `DIAMOND_WIN32=0 make alcatel-pixi7`.
+The old `DIAMOND_WINE32` spelling remains an alias; `DIAMOND_WIN32` wins if both
+are set. The Wine build step needs network
 access to signed Debian trixie i386 package indices; it pins Wine32/libwine,
 verifies the guest package files against those indices, and does not install
 anything on the build host. At the time of verification, it added about 781 MiB
 before filesystem overhead. The image must still fit the board's apps partition;
-the opt-in does not resize it or drop other apps.
+the default does not resize it, drop other apps, or silently disable Wine.
+Use the explicit opt-out if capacity is tight.
 
 Windows debug starts require the trusted image's real ARMhf Box86 and i386 Wine
 plus an ext4 app SD card. Wine profiles use separate directories by installed app ID, apart from
@@ -39,5 +42,6 @@ stdout or stderr: Wine created its prefix, then aborted with
 `free(): invalid pointer` before the application started. This environment
 also restricts the local Unix sockets required by wineserver. This is not a
 physical-board failure diagnosis, and it is not a successful Windows
-execution test. Keep Wine off in default firmware. Joinet J13 does not yet
+execution test. The default changes image contents, not compatibility.
+Joinet J13 does not yet
 have a validated Diamond application runtime.
