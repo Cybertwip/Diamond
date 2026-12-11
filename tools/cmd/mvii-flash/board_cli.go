@@ -691,7 +691,7 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		return nil, errors.New("selected image does not match release.json")
 	}
 	if o.action == "apps" {
-		if err := p.validateApps(); err != nil {
+		if err := p.validateApps(inventory); err != nil {
 			return nil, err
 		}
 	} else if o.action == "splash" {
@@ -891,7 +891,7 @@ func validateBoardBoot(path string, size uint64, board string) error {
 	}
 	return nil
 }
-func (p *boardFlashPlan) validateApps() error {
+func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if p.bytes%(1024*1024) != 0 {
 		return errors.New("apps image must have whole-MiB geometry")
 	}
@@ -913,10 +913,34 @@ func (p *boardFlashPlan) validateApps() error {
 	}
 	blocks := uint64(binary.LittleEndian.Uint32(sb[4:8]))
 	blocks |= uint64(binary.LittleEndian.Uint32(sb[336:340])) << 32
-	if blocks == 0 || blocks > p.bytes/(1024<<shift) || blocks*(1024<<shift) != p.bytes {
+	if blocks == 0 || blocks > p.bytes/(1024<<shift) {
 		return errors.New("apps filesystem size differs from its image")
 	}
-	return nil
+	if blocks*(1024<<shift) == p.bytes {
+		return nil // Original full-size ext4 image.
+	}
+	if p.options.board != "alcatel-pixi7" || shift != 2 {
+		return errors.New("apps filesystem size differs from its image")
+	}
+	// Sealed Pixi7 images have a hash tree and zero MiB alignment padding
+	// after ext4. Authenticate that trailer against the matching boot image,
+	// not against a root hash supplied by the apps image itself.
+	boot := p.release.Images["diamond"]
+	bootPath, bootInfo, err := p.requireFile(inventory, boot.Filename, boot.PartitionSectors*512)
+	if err != nil {
+		return err
+	}
+	if uint64(bootInfo.Size()) != boot.SizeBytes || p.files[bootPath] != boot.SHA256 {
+		return errors.New("matching boot image differs from release.json")
+	}
+	if err := validateBoardBoot(bootPath, boot.SizeBytes, p.options.board); err != nil {
+		return err
+	}
+	config, err := boardReadVerityPin(bootPath)
+	if err != nil {
+		return err
+	}
+	return boardVerifySealedApps(f, p.bytes, blocks, sb[104:120], p.selected.StartSector, p.selected.PartitionSectors, config)
 }
 
 // This decoder is shared by the private read-only capture adapter. It does
