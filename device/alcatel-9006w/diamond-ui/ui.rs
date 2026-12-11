@@ -922,7 +922,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     let page=if app.page==Page::Power {app.power_return}else{app.page};
     let easing=(delta*10.).clamp(0.,1.);
     if !app.gesture.as_ref().is_some_and(|gesture|gesture.band&&gesture.max.0>18) {
-        app.carousel=(app.carousel+carousel_offset(app.selected,app.carousel)*easing).rem_euclid(TILE_COUNT as f32);
+        let offset=carousel_offset(app.selected,app.carousel);
+        app.carousel=if offset.abs()<0.002 {app.selected as f32}else{(app.carousel+offset*easing).rem_euclid(TILE_COUNT as f32)};
     }
     for n in 0..TILE_COUNT {
         app.focus[n]+=(if page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
@@ -948,7 +949,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 // the bottom edge gesture and independent of carousel focus.
                 let bw=(w-64).min(340);
                 let label=format!("Resume {}",page_title(Page::Application(parked.id)));
-                button(screen,app,Rect{x:(w-bw)/2,y:h-62,w:bw,h:34},&label,Action::ResumeApp,true);
+                let left=(w-bw)/2;
+                button(screen,app,Rect{x:left,y:h-62,w:bw-70,h:34},&label,Action::ResumeApp,true);
+                button(screen,app,Rect{x:left+bw-62,y:h-62,w:62,h:34},"CLOSE",Action::CloseApp,false);
             }else if app.controller_available {
                 footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
             }
@@ -1310,7 +1313,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::AppMenu=>{},
         Action::ParkApp=>{if app.app_menu{app.park_current(w,h);}},
         Action::ResumeApp=>{if app.page==Page::Home&&!app.app_menu{app.resume_parked();}},
-        Action::CloseApp=>{if app.app_menu&&matches!(app.page,Page::Application(_)){app.close_to(Page::Home,w,h);}},
+        Action::CloseApp=>{
+            if app.app_menu&&matches!(app.page,Page::Application(_)){app.close_to(Page::Home,w,h);}
+            else if app.page==Page::Home&&!app.app_menu&&app.parked_app.take().is_some(){app.close_to(Page::Home,w,h);}
+        },
         Action::GestureBack=>{
             if app.app_menu {return dispatch(app,Action::AppMenu,width,height,work);}
             if app.page==Page::Wifi {if app.wifi.key(1){app.page=Page::Settings;}return Ok(());}
@@ -2468,6 +2474,16 @@ mod retained_app_regression {
         dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::CloseApp,1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Home);assert!(app.parked_app.is_none());
+    }
+
+    #[test]
+    fn parked_application_can_be_closed_from_home_without_resuming() {
+        let mut app=App::new(true,Rotation::R90);let(tx,_rx)=mpsc::channel();
+        app.launch("xbox",None,1024,600);
+        dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
+        assert!(app.parked_app.is_some());
+        dispatch(&mut app,Action::CloseApp,1024,600,&tx).unwrap();
+        assert!(app.parked_app.is_none());assert_eq!(app.page,Page::Home);
     }
 
     #[test]

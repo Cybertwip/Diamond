@@ -21,9 +21,8 @@ pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
 struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
-#[cfg(feature="alcatel-9006w")]
 type MeshCache = std::cell::RefCell<Option<([u32; 6], Vec<u8>)>>;
-pub struct Model { #[cfg(feature="alcatel-9006w")] cached: MeshCache, firefox: bool, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
+pub struct Model { cached: MeshCache, xbox: bool, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -90,7 +89,7 @@ impl Model {
 
     pub fn new(icon: Icon) -> Self {
         use std::f32::consts::{PI,TAU};
-        let mut m=Self{#[cfg(feature="alcatel-9006w")] cached:Default::default(),firefox:matches!(icon,Icon::Browser),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
+        let mut m=Self{cached:Default::default(),xbox:matches!(icon,Icon::Xbox),alice:None,vertices:Vec::new(),faces:Vec::new()};
         match icon {
             Icon::Alice => { m.alice=Some(alice_mesh::Relief::new()); }
             Icon::Phone => {
@@ -189,41 +188,6 @@ impl Model {
                     m.shell([sign*11.,3.2,4.7],[2.,3.3,1.2],0xf5c0bc,1.);
                 }
             }
-            Icon::Browser => {
-                // Sample the supplied fox silhouette over a convex globe. The warm
-                // fur sits above the blue glass, with a bevel at exposed edges.
-                let pixels=include_bytes!("../../assets/ui/firefox-relief.rgba");
-                let sample=|x:usize,y:usize| &pixels[(y*64+x)*4..][..4];
-                for y in 0..64 {
-                    for x in 0..64 {
-                        let rgba=sample(x,y);
-                        if rgba[3]<128 {continue}
-                        let material=u32::from_be_bytes([0,rgba[0],rgba[1],rgba[2]]);
-                        let warm=rgba[0] as f32/(rgba[0] as f32+rgba[2] as f32+1.);
-                        let first=m.vertices.len();
-                        for (dx,dy) in [(0,0),(1,0),(1,1),(0,1)] {
-                            let px=(x+dx) as f32/32.-1.;
-                            let py=(y+dy) as f32/32.-1.;
-                            let z=(1.-px*px-py*py).max(0.02).sqrt();
-                            m.vertices.push(Vertex {position:[13.*px,13.*py,6.*z+warm*1.3],
-                                normal:unit([px*0.45,py*0.45,z]),color:material});
-                        }
-                        m.faces.push(Face {indices:[first,first+1,first+2,first+3],material});
-                        for (a,b,nx,ny) in [(0,1,0,-1),(1,2,1,0),(2,3,0,1),(3,0,-1,0)] {
-                            let (xx,yy)=(x as i32+nx,y as i32+ny);
-                            if (0..64).contains(&xx) && (0..64).contains(&yy) && sample(xx as usize,yy as usize)[3]>=128 {continue}
-                            let side=m.vertices.len();
-                            for i in [a,b] {
-                                let mut v=m.vertices[first+i];
-                                v.position[2]=-1.5;
-                                v.normal=unit([nx as f32,ny as f32,0.08]);
-                                m.vertices.push(v);
-                            }
-                            m.faces.push(Face{indices:[first+a,first+b,side+1,side],material});
-                        }
-                    }
-                }
-            }
             Icon::Storage => {
                 // One continuous profile, from the metal connector to the rounded end cap.
                 let rings = [
@@ -281,7 +245,6 @@ impl Model {
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
         // Cache only stationary GPU meshes, not the animated selected tile. The
         // key includes viewport and exact geometry; a carousel slide invalidates it.
-        #[cfg(feature="alcatel-9006w")]
         if angle==0. && screen.gpu.is_some() {
             let key=[cx.to_bits(),cy.to_bits(),size.to_bits(),angle.to_bits(),screen.width as u32,screen.height as u32];
             if let Some((old,bytes))=self.cached.borrow().as_ref() {
@@ -302,7 +265,7 @@ impl Model {
 
     fn draw_uncached(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
         if let Some(alice)=&self.alice {alice.draw(screen,cx,cy,size,angle);return;}
-        let (s,c)=if self.xbox {(0.,1.)} else if self.firefox {(0.16*angle.sin()).sin_cos()} else {(angle-0.28).sin_cos()};
+        let (s,c)=if self.xbox {(0.,1.)} else {(angle-0.28).sin_cos()};
         let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
         let rotate=|[x,y,z]:Point| {
             if self.xbox { return [x,y,z]; }
@@ -342,7 +305,7 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
             focus: f32, kind: Icon, label: &str, value: &str) {
     let (x,y,w,h)=bounds;
     let tint=match kind {
-        Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xeb629c, Icon::Browser => 0x47aafa,
+        Icon::Xbox => 0x65d923, Icon::Games => 0x19c991, Icon::Media => 0xeb629c,
         Icon::Storage => 0xe99a50, Icon::Alice => 0xc98de9, Icon::Phone => 0x73e2bc, _ => 0xbac0c5,
     };
     if x+w <= 0 || x >= screen.width as i32 { return; }

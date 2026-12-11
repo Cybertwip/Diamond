@@ -657,7 +657,10 @@ def prepare_alcatel_runtime(args):
 def source_archive(path, args):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud"])
+                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud",
+                   REPO / "apps/box86", REPO / "apps/apk-starter",
+                   REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
+                   REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone"])
     with tarfile.open(path, "w:gz") as archive:
         for selection in selections:
             candidates = sorted(selection.rglob("*")) if selection.is_dir() else [selection]
@@ -665,7 +668,15 @@ def source_archive(path, args):
                 relative = candidate.relative_to(REPO)
                 if any(part in ("target", ".git", "__pycache__") for part in relative.parts):
                     continue
-                if candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
+                if candidate.is_symlink() and selection.parent == REPO / "apps":
+                    # ART and OpenSLES use relative header links. Preserve only
+                    # links contained within their own vendored source tree.
+                    target = candidate.readlink()
+                    resolved = candidate.resolve(strict=True)
+                    if target.is_absolute() or not resolved.is_relative_to(selection.resolve()):
+                        raise ValueError("Unsafe vendored source symlink: " + str(relative))
+                    archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
+                elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():

@@ -248,7 +248,7 @@ pub fn home_pressed(screen:&mut Screen,state:Home<'_>,pressed:Option<usize>)->Ve
         let visual=Rect{x,y:y+state.slide,w:width,h:height}.pressed(pressed==Some(i),12,10);
         home_scene::tile(screen,&state.models[i],(visual.x,visual.y,visual.w,visual.h),
             if matches!(HOME_ICONS[i],Icon::Xbox) {
-                if cfg!(feature="alcatel-9006w") && state.focus[i]==0. {0.}else{state.phase}
+                if state.focus[i]==0. {0.}else{state.phase}
             } else {state.angles[i]},
             state.focus[i],HOME_ICONS[i],HOME_LABELS[i],if matches!(HOME_ICONS[i],Icon::Storage) {state.storage} else {""});
         let(left,right)=(x.max(0),(x+width).min(w));
