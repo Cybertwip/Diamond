@@ -1,0 +1,278 @@
+diff --git a/drivers/soc/qcom/wcnss_ctrl.c b/drivers/soc/qcom/wcnss_ctrl.c
+--- a/drivers/soc/qcom/wcnss_ctrl.c
++++ b/drivers/soc/qcom/wcnss_ctrl.c
+@@ -5,6 +5,9 @@
+  */
+ #include <linux/cleanup.h>
+ #include <linux/firmware.h>
++#include <linux/delay.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/io.h>
+@@ -36,6 +39,16 @@
+ 	struct device *dev;
+ 	struct rpmsg_endpoint *channel;
+ 
++	/* 9006W firmware-generated calibration state; private to this boot. */
++	u8 *diamond_cal_data;
++	bool diamond_cal_enabled;
++	bool diamond_cal_stopping;
++	spinlock_t diamond_cal_lock;
++	struct work_struct diamond_cal_work;
++	u32 diamond_cal_total;
++	u32 diamond_cal_bytes;
++	u16 diamond_cal_seq;
++	int diamond_cal_reply;
+ 	struct completion ack;
+ 	struct completion cbc;
+ 	int ack_status;
+@@ -117,6 +130,145 @@
+  *
+  * Handles any incoming packets from the remote WCNSS_CTRL service.
+  */
++/* 9006W legacy Pronto calibration exchange. Keep captured NV read-only. */
++#define DIAMOND_CAL_MAX (64U * 1024U)
++#define DIAMOND_CAL_PACKET_MAX 4096U
++#define DIAMOND_CAL_LAST BIT(0)
++#define DIAMOND_CAL_MORE BIT(1)
++#define DIAMOND_CAN_RECEIVE_CAL BIT(15)
++
++static bool diamond_oem_calibration = true;
++module_param(diamond_oem_calibration, bool, 0600);
++MODULE_PARM_DESC(diamond_oem_calibration,
++                 "9006W OEM legacy NV: receive firmware-generated calibration");
++
++struct diamond_cal_msg {
++	struct wcnss_msg_hdr hdr;
++	u32 total;
++	u16 seq;
++	u16 flags;
++	u32 size;
++	u8 payload[];
++} __packed;
++
++/* This function runs in process context, never in the SMD RX callback. */
++static void diamond_cal_ack_work(struct work_struct *work)
++{
++	struct wcnss_ctrl *wcnss = container_of(work, struct wcnss_ctrl,
++					      diamond_cal_work);
++	struct wcnss_download_nv_resp response = {
++		.hdr = { .type = WCNSS_UPLOAD_CAL_RESP,
++			 .len = sizeof(response) },
++	};
++	unsigned long flags;
++	int status, ret, i;
++
++	for (;;) {
++		spin_lock_irqsave(&wcnss->diamond_cal_lock, flags);
++		if (wcnss->diamond_cal_stopping || wcnss->diamond_cal_reply < 0) {
++			spin_unlock_irqrestore(&wcnss->diamond_cal_lock, flags);
++			return;
++		}
++		status = wcnss->diamond_cal_reply;
++		wcnss->diamond_cal_reply = -1;
++		spin_unlock_irqrestore(&wcnss->diamond_cal_lock, flags);
++
++		response.status = status;
++		for (i = 0; i < 5; i++) {
++			if (READ_ONCE(wcnss->diamond_cal_stopping))
++				return;
++			ret = rpmsg_trysend(wcnss->channel, &response, sizeof(response));
++			if (ret != -ENOMEM && ret != -EAGAIN && ret != -EBUSY)
++				break;
++			msleep(20);
++		}
++		if (ret)
++			dev_err(wcnss->dev, "Diamond WCNSS CAL reply send failed: %d\n", ret);
++		else
++			dev_info(wcnss->dev, "Diamond WCNSS CAL upload response=%d\n", status);
++	}
++}
++
++/* RX may run under the SMD receive spinlock. No allocation or sleeping here.
++ * A success response requires a complete, in-order, bounded transfer.
++ * Keep the data only in memory for this firmware instance; never write persist.
++ */
++static void diamond_cal_receive(struct wcnss_ctrl *wcnss,
++				const void *data, int count)
++{
++	const struct diamond_cal_msg *msg = data;
++	unsigned long irqflags;
++	u32 total, size, received;
++	u16 seq, flags;
++	bool final;
++
++	spin_lock_irqsave(&wcnss->diamond_cal_lock, irqflags);
++	if (wcnss->diamond_cal_stopping)
++		goto out;
++	if (count < (int)sizeof(*msg) || count > (int)DIAMOND_CAL_PACKET_MAX ||
++	    msg->hdr.len != (u32)count)
++		goto reject;
++	total = msg->total;
++	size = msg->size;
++	seq = msg->seq;
++	flags = msg->flags;
++	final = !!(flags & DIAMOND_CAL_LAST);
++	if (!total || total > DIAMOND_CAL_MAX || !size ||
++	    size != count - sizeof(*msg) ||
++	    (flags & ~(DIAMOND_CAL_LAST | DIAMOND_CAL_MORE)) ||
++	    seq != wcnss->diamond_cal_seq ||
++	    wcnss->diamond_cal_reply >= 0)
++		goto reject;
++	if (!seq) {
++		wcnss->diamond_cal_total = total;
++		wcnss->diamond_cal_bytes = 0;
++	}
++	if (total != wcnss->diamond_cal_total ||
++	    wcnss->diamond_cal_bytes > total ||
++	    size > total - wcnss->diamond_cal_bytes)
++		goto reject;
++	received = wcnss->diamond_cal_bytes + size;
++	if (final != (received == total))
++		goto reject;
++	memcpy(wcnss->diamond_cal_data + wcnss->diamond_cal_bytes,
++	       msg->payload, size);
++	wcnss->diamond_cal_bytes = received;
++	if (final) {
++		dev_info(wcnss->dev, "Diamond WCNSS CAL complete bytes=%u fragments=%u\n",
++			 received, (unsigned int)seq + 1);
++		wcnss->diamond_cal_seq = 0;
++		wcnss->diamond_cal_reply = 1;
++		schedule_work(&wcnss->diamond_cal_work);
++	} else {
++		/* 65536 one-byte fragments would exceed the u16 sequence on the
++		 * next packet; a final fragment at sequence 65535 is allowed. */
++		if (seq == U16_MAX)
++			goto reject;
++		wcnss->diamond_cal_seq++;
++	}
++	goto out;
++reject:
++	dev_warn_ratelimited(wcnss->dev, "Diamond WCNSS CAL rejected: invalid length, sequence or flags\n");
++	wcnss->diamond_cal_seq = 0;
++	wcnss->diamond_cal_bytes = 0;
++	wcnss->diamond_cal_total = 0;
++	wcnss->diamond_cal_reply = 0;
++	schedule_work(&wcnss->diamond_cal_work);
++out:
++	spin_unlock_irqrestore(&wcnss->diamond_cal_lock, irqflags);
++}
++
++static void diamond_request_build_version(struct wcnss_ctrl *wcnss)
++{
++	struct wcnss_msg_hdr msg = {
++		.type = WCNSS_BUILD_VERSION_REQ,
++		.len = sizeof(msg),
++	};
++	int ret = rpmsg_send(wcnss->channel, &msg, sizeof(msg));
++
++	dev_info(wcnss->dev, "Diamond WCNSS OEM build version request result=%d\n", ret);
++}
++
+ static int wcnss_ctrl_smd_callback(struct rpmsg_device *rpdev,
+ 				   void *data,
+ 				   int count,
+@@ -128,7 +280,25 @@
+ 	const struct wcnss_version_resp *version;
+ 	const struct wcnss_msg_hdr *hdr = data;
+ 
++	if (!wcnss || count < (int)sizeof(*hdr))
++		return -EINVAL;
++	/* Metadata only; do not log device-specific RF calibration bytes. */
+ 	switch (hdr->type) {
++	case WCNSS_UPLOAD_CAL_REQ:
++		if (READ_ONCE(wcnss->diamond_cal_enabled))
++			diamond_cal_receive(wcnss, data, count);
++		else
++			dev_dbg(wcnss->dev, "calibration upload not enabled\n");
++		break;
++	case WCNSS_BUILD_VERSION_RESP:
++		if (READ_ONCE(wcnss->diamond_cal_enabled)) {
++			if (hdr->len != (u32)count || count > 264)
++				dev_warn(wcnss->dev, "Diamond WCNSS invalid build version response\n");
++			else
++				dev_info(wcnss->dev, "Diamond WCNSS OEM build version response bytes=%d\n",
++					 count - (int)sizeof(*hdr));
++		}
++		break;
+ 	case WCNSS_VERSION_RESP:
+ 		if (count != sizeof(*version)) {
+ 			dev_err(wcnss->dev,
+@@ -137,6 +307,10 @@
+ 		}
+ 
+ 		version = data;
++		if (wcnss->diamond_cal_data && version->major == 1 && version->minor >= 5) {
++			WRITE_ONCE(wcnss->diamond_cal_enabled, true);
++			dev_info(wcnss->dev, "Diamond WCNSS OEM calibration receiver enabled\n");
++		}
+ 		dev_info(wcnss->dev, "WCNSS Version %d.%d %d.%d\n",
+ 			 version->major, version->minor,
+ 			 version->version, version->revision);
+@@ -234,6 +408,11 @@
+ 	do {
+ 		if (left <= NV_FRAGMENT_SIZE) {
+ 			req->last = 1;
++			if (READ_ONCE(wcnss->diamond_cal_enabled)) {
++				req->last |= DIAMOND_CAN_RECEIVE_CAL;
++				dev_info(dev, "Diamond WCNSS CTRL final NV flags=0x%04x\n",
++					 (unsigned int)req->last);
++			}
+ 			req->frag_size = left;
+ 			req->hdr.len = sizeof(*req) + left;
+ 		}
+@@ -258,6 +437,14 @@
+ 		dev_err(dev, "timeout waiting for nv upload ack\n");
+ 		ret = -ETIMEDOUT;
+ 	} else {
++		if (READ_ONCE(wcnss->diamond_cal_enabled) &&
++		    wcnss->ack_status != WCNSS_ACK_DONE_BOOTING &&
++		    wcnss->ack_status != WCNSS_ACK_COLD_BOOTING) {
++			dev_err(dev, "Diamond WCNSS CTRL rejected NV status=%d\n",
++				wcnss->ack_status);
++			ret = -EIO;
++			goto release_fw;
++		}
+ 		*expect_cbc = wcnss->ack_status == WCNSS_ACK_COLD_BOOTING;
+ 		ret = 0;
+ 	}
+@@ -298,6 +485,8 @@
+ 	if (ret < 0)
+ 		return;
+ 
++	if (READ_ONCE(wcnss->diamond_cal_enabled))
++		diamond_request_build_version(wcnss);
+ 	ret = wcnss_download_nv(wcnss, &expect_cbc);
+ 	if (ret < 0)
+ 		return;
+@@ -323,6 +512,15 @@
+ 	wcnss->dev = &rpdev->dev;
+ 	wcnss->channel = rpdev->ept;
+ 
++	spin_lock_init(&wcnss->diamond_cal_lock);
++	INIT_WORK(&wcnss->diamond_cal_work, diamond_cal_ack_work);
++	wcnss->diamond_cal_reply = -1;
++	if (of_machine_is_compatible("alcatel,9006w") &&
++	    READ_ONCE(diamond_legacy_nv_header) && READ_ONCE(diamond_oem_calibration)) {
++		wcnss->diamond_cal_data = devm_kmalloc(wcnss->dev, DIAMOND_CAL_MAX, GFP_KERNEL);
++		if (!wcnss->diamond_cal_data)
++			return -ENOMEM;
++	}
+ 	init_completion(&wcnss->ack);
+ 	init_completion(&wcnss->cbc);
+ 	INIT_WORK(&wcnss->probe_work, wcnss_async_probe);
+@@ -338,6 +536,12 @@
+ {
+ 	struct wcnss_ctrl *wcnss = dev_get_drvdata(&rpdev->dev);
+ 
++	unsigned long flags;
++
++	spin_lock_irqsave(&wcnss->diamond_cal_lock, flags);
++	WRITE_ONCE(wcnss->diamond_cal_stopping, true);
++	spin_unlock_irqrestore(&wcnss->diamond_cal_lock, flags);
++	cancel_work_sync(&wcnss->diamond_cal_work);
+ 	cancel_work_sync(&wcnss->probe_work);
+ 	of_platform_depopulate(&rpdev->dev);
+ }
