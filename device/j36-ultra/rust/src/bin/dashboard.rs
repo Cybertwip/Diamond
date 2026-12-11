@@ -4036,12 +4036,14 @@ fn main() -> io::Result<()> {
                 continue;
             }
             if settings_open {
+                use shared_dashboard::Setting as S;
+                if let Some(direction) = shared_dashboard::SettingDirection::from_key(key) {
+                    setting_row = shared_dashboard::settings_move(setting_row, direction);
+                    continue;
+                }
+                let setting = S::at(setting_row).unwrap_or(S::Volume);
                 let mut changed = false;
                 match key {
-                    103 => setting_row = if setting_row < 2 { setting_row } else { setting_row - 2 },
-                    108 => setting_row = (setting_row+2).min(shared_dashboard::SETTINGS_COUNT-1),
-                    105 => setting_row &= !1,
-                    106 => setting_row = (setting_row|1).min(shared_dashboard::SETTINGS_COUNT-1),
                     1|0x131|0x13c|88 => {
                         settings_open = false;
                         if settings_dirty {
@@ -4051,45 +4053,44 @@ fn main() -> io::Result<()> {
                     },
                     28|0x130|0x133 => {
                         let up = key != 0x133;
-                        if !up && !matches!(setting_row, 0|3) { continue; }
-                        match setting_row {
-                            1 => { settings.show_hidden = !settings.show_hidden; changed = true; }
-                            0 => { settings.volume = if up {(settings.volume+1).min(6)} else {settings.volume.saturating_sub(1)}; settings.muted = settings.volume == 0; changed = true; }
-                            11 => { settings.light = !settings.light; screen.light = settings.light; changed = true; }
-                            2 => {
+                        if !up && !setting.adjustable() { continue; }
+                        match setting {
+                            S::HiddenItems => { settings.show_hidden = !settings.show_hidden; changed = true; }
+                            S::Volume => { settings.volume = if up {(settings.volume+1).min(6)} else {settings.volume.saturating_sub(1)}; settings.muted = settings.volume == 0; changed = true; }
+                            S::Theme => { settings.light = !settings.light; screen.light = settings.light; changed = true; }
+                            S::AudioOutput => {
                                 if settings.auto_audio { settings.auto_audio = false; settings.speaker = true; }
                                 else if settings.speaker { settings.speaker = false; }
                                 else { settings.auto_audio = true; settings.speaker = true; }
                                 changed = true;
                             }
-                            3 => { settings.brightness = if up {(settings.brightness+5).min(100)} else {settings.brightness.saturating_sub(5).max(5)}; changed = true; }
-                            4 => calibration = true,
-                            5 => {
+                            S::Brightness => { settings.brightness = if up {(settings.brightness+5).min(100)} else {settings.brightness.saturating_sub(5).max(5)}; changed = true; }
+                            S::Input => calibration = true,
+                            S::Usb => {
                                 if can_switch_usb {
                                     mode_pending = Some(if debug_selected { "debug-off" } else { "debug-on" });
                                 } else {
-                                    notice = "BOOT FROM SD TO USE PC MODE".into();
+                                    notice = "USB DEBUG IS UNAVAILABLE IN THIS BOOT".into();
                                 }
                             }
-                            6 => if matches!(key,28|0x130) { wifi.open(); },
-                            7 => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
-                            8 => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
-                            9 => { language_picker = true; language_selected = settings.language.unwrap_or(0); },
-                            10 => { settings.warm_boot = !settings.warm_boot; changed = true; },
-                            12 => { power_menu = true; power_row = 0; },
-                            13 => restore_menu = Some(RestoreMenu::new()),
-                            14 => { alerts.toggle_mode();settings.notification_mode=alerts.mode();changed=true; },
-                            _ => {}
+                            S::Wifi => if matches!(key,28|0x130) { wifi.open(); },
+                            S::DateTime => if matches!(key,28|0x130) { clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0)); },
+                            S::DeviceInfo => { device_info_open = true; info_scroll = 0; next_info = Instant::now(); },
+                            S::Language => { language_picker = true; language_selected = settings.language.unwrap_or(0); },
+                            S::WarmBoot => { settings.warm_boot = !settings.warm_boot; changed = true; },
+                            S::Power => { power_menu = true; power_row = 0; },
+                            S::Recovery => restore_menu = Some(RestoreMenu::new()),
+                            S::Notifications => { alerts.toggle_mode();settings.notification_mode=alerts.mode();changed=true; },
                         }
                     }
                     _ => {}
                 }
                 if changed {
                     settings_dirty = true;
-                    if setting_row == 3 { display.submit(Some(settings.clone())); }
-                    else if matches!(setting_row, 0|2) { audio.submit((settings.clone(), jack)); }
+                    if setting == S::Brightness { display.submit(Some(settings.clone())); }
+                    else if matches!(setting, S::Volume|S::AudioOutput) { audio.submit((settings.clone(), jack)); }
                     generation += 1; save.submit(generation, &settings);
-                    if matches!(setting_row, 0|2) { overlay_until = Instant::now()+Duration::from_secs(2); }
+                    if matches!(setting, S::Volume|S::AudioOutput) { overlay_until = Instant::now()+Duration::from_secs(2); }
                 }
                 continue;
             }
@@ -4369,23 +4370,25 @@ fn main() -> io::Result<()> {
         }
         if settings_open {
             let route = if settings.auto_audio { match jack { Some(true) => "AUTO / HEADPHONES", Some(false) => "AUTO / SPEAKER", None => "AUTO / NO JACK SENSOR" } } else if settings.speaker { "SPEAKER" } else { "HEADPHONES" };
-            let rows = [
-                (Icon::Volume,"VOLUME",format!("{}/6",settings.volume)),
-                (Icon::Storage,"SHOW HIDDEN ITEMS",if settings.show_hidden {"ON"} else {"OFF"}.into()),
-                (Icon::Headphones,"AUDIO OUTPUT",route.into()),
-                (Icon::Brightness,"BRIGHTNESS",format!("{}/100",settings.brightness)),
-                (Icon::Joystick,"JOYSTICK","RECENTER".into()),
-                (Icon::Storage,"USB DEBUG",if debug_selected {"ON"} else {"OFF"}.into()),
-                (Icon::Wifi,"WI-FI",wifi.label()),
-                (Icon::Clock,"DATE / TIME","SET UTC".into()),
-                (Icon::Settings,"DEVICE INFO","SYSTEM / THERMALS".into()),
-                (Icon::Settings,"LANGUAGE",localization::NAMES[settings.language.unwrap_or(0)].into()),
-                (Icon::Clock,"WARM BOOT",if settings.warm_boot {"ON"} else {"OFF"}.into()),
-                (Icon::Theme,"THEME",if settings.light {"LIGHT"} else {"DARK"}.into()),
-                (Icon::Settings,"POWER",String::new()),
-                (Icon::Settings,"RESTORE",String::new()),
-                (Icon::Notifications,"NOTIFICATIONS",alerts.mode().title().into()),
-            ];
+            use shared_dashboard::Setting as S;
+            let rows = shared_dashboard::settings_rows(|setting| match setting {
+                S::Volume => shared_dashboard::settings_percent(Some(
+                    if settings.muted { 0 } else { (u32::from(settings.volume) * 100 + 3) / 6 })),
+                S::HiddenItems => if settings.show_hidden {"ON"} else {"OFF"}.into(),
+                S::AudioOutput => route.into(),
+                S::Brightness => shared_dashboard::settings_percent(Some(u32::from(settings.brightness))),
+                S::Input => "RECENTER JOYSTICKS".into(),
+                S::Usb => if !can_switch_usb {"UNAVAILABLE"} else if debug_selected {"PC DEBUG ON"} else {"PC DEBUG OFF"}.into(),
+                S::Wifi => wifi.label(),
+                S::DateTime => "SET UTC".into(),
+                S::DeviceInfo => "SYSTEM / THERMALS".into(),
+                S::Language => localization::NAMES[settings.language.unwrap_or(0)].into(),
+                S::WarmBoot => if settings.warm_boot {"ON"} else {"OFF"}.into(),
+                S::Theme => if settings.light {"LIGHT"} else {"DARK"}.into(),
+                S::Power => "POWER OPTIONS".into(),
+                S::Recovery => "RESET OPTIONS".into(),
+                S::Notifications => alerts.mode().title().into(),
+            });
             let start=shared_dashboard::settings_start(setting_row,screen.height as i32);
             shared_dashboard::settings_page(&mut screen,&rows,&settings_focus,start,slide);
             if let Some(menu)=&restore_menu {
@@ -4401,7 +4404,7 @@ fn main() -> io::Result<()> {
                 screen.text(36,h/2+6,"A RECENTER   B CANCEL",2,0xf0efff);
             }
             if let Some((value, field)) = &clock_editor { draw_clock_editor(&mut screen,value,*field,false,clock_busy); }
-            button_hints(&mut screen,24,h-45,w-48,if setting_row == 11 { &[("A","THEME"),("B","BACK")] } else { &[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")] });
+            button_hints(&mut screen,24,h-45,w-48,shared_dashboard::settings_hints(setting_row));
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
