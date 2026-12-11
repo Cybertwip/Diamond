@@ -42,3 +42,7 @@ device/j36-ultra/generated/
 
 /MVII/lk/target/
 /MVII/lk/stock/lk.bin
+
+# Historical validation reports belong in build output or release artifacts.
+/VALIDATION*.json
+/validation/**/*.json

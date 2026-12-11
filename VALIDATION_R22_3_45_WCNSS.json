@@ -1,9 +1,0 @@
-{
-  "revision": "r22.3.45",
-  "scope": "Opt-in, exact-board, 90-second WCNSS startup resource-vote retention test in control-only mode",
-  "baseline": "Recovered r22.3.44 mainline builder and r22.3.37 firmware runtime/tests; later revisions through r44 do not modify these runtime/test files in the recovered patches. Latest remote HEAD not verified.",
-  "evidence": "WCNSS watchdog starvation occurs about 64 seconds after firmware startup even without WLAN link-up. Two resource snapshots show zero host IRIS supply and RF clock votes and suspended CX/MX consumers. This is compatible with normal upstream handover; it is not proof of a physical power failure. Neither snapshot contains a fresh confirmed post-crash state.",
-  "changes": ["Require two empty mode-0600 markers and persistent eMMC for opt-in; default off", "Retain existing startup votes using delayed work, not a blocking rproc startup delay; release after 90 seconds or normal stop/removal", "Board compatible alcatel,9006w gate; no change to configured voltages, clock rates, firmware authentication, calibration or hardware watchdog", "Use existing kernel patch preflight and log retained/released events"],
-  "validation": {"firmware_python_tests_passed": 23, "firmware_python_subtests_passed": 15, "firmware_python_tests_skipped": 2, "shell_syntax": "passed", "builder_python_syntax": "passed", "kernel_patch_context": "git apply and reverse check passed on reconstructed upstream hunks, not a full source tree", "kernel_compilation": "not run", "physical_test": "not run"},
-  "limitations": ["Temporary retention can raise power consumption and temperature; existing thermal and watchdog protections unchanged", "Does not establish that host vote release caused the fault, nor that Wi-Fi works", "Use only as a controlled test; remove both markers to restore normal policy", "Kernel checkout must pass actual patch preflight and compile before flashing"]
-}

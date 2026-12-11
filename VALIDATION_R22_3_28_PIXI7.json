@@ -1,8 +1,0 @@
-{
-  "revision": "r22.3.28",
-  "base": "Recovered r22.3.27 Alcatel dashboard, r22.3.24 radio files, r22.3.20 shared dashboard, r22.3.17 broker",
-  "scope": "Shared animated system notification card; touch dismiss and queue; automatic cellular enable and home-network registration; bounded ModemManager userspace recovery; reject truncated Wi-Fi NV",
-  "hardware_evidence": {"media_audio_card_registered": true, "media_playback_and_capture_pcm": true, "voice_route_configured": false, "wifi_nv_observed_bytes": 50, "board_reference_nv_bytes": 29816, "modem_remoteproc_running": true, "modem_manager_bus_owner_missing": true},
-  "validation": {"python_device_service_tests_passed": 36, "python_firmware_tests_passed": 19, "python_firmware_tests_skipped": 2, "go_target_tools_suite": "passed", "go_armv7_target_build": "passed", "rust_tests": "added, not executed; Rust compiler unavailable", "complete_firmware_build": "not run", "physical_registration_and_notifications": "not run"},
-  "limits": ["No automatic PIN entry, specific carrier selection, bearer connection, call or SMS", "Only the userspace ModemManager may be restarted, not a crashed modem DSP", "No calibration from another device, no OEM partition modifications; known-size same-device NV candidates only", "The correct Wi-Fi calibration must actually exist for Wi-Fi to work", "The host registration tests do not establish physical network registration or call audio", "J36 system-notice action semantics retained; touch uses a tap-to-dismiss hint", "J13 hardware backend not part of this update"]
-}

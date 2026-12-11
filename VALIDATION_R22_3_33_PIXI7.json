@@ -1,8 +1,0 @@
-{
-  "revision": "r22.3.33",
-  "scope": "Read-only live SIM detection, SIM-change registration budget, own-number display, measured cellular signal bars, and USSD UI and broker routing",
-  "base": "Recovered r22.3.17 Phone, r22.3.28 shared renderer, r22.3.30 broker/API and r22.3.31 SIM preparation helper; optional r22.3.32 helper also supported",
-  "checks": {"device_services_tests": 55, "device_services_subtests": 36, "tk_xvfb_tests": 2, "resolution": "1024x522", "python_syntax": "passed", "optional_r32_helper": "55 tests and 36 subtests passed again"},
-  "hardware_validation": "Not run. Rust compiler not available; renderer code and Rust tests are source changes only. Full ARM build, actual SIM-change indication, network registration, MSISDN reporting, USSD and voice media require device verification.",
-  "security": "No SIM PIN, PUK, personalization or NV modification; QMI polling uses only read-only card status. OwnNumbers shown to the trusted app, not included in public status or diagnostics. No carrier forced."
-}

@@ -1,7 +1,0 @@
-{
-  "base": "r22.3.15 GPU patch applied to r22.3.14",
-  "scope": "Alcatel Phone/Alice visual redesign and shared dashboard performance",
-  "host_tests": {"passed": 110, "subtests_passed": 20},
-  "visual_checks": "Host Tk preview at 1024x522; Alice composer checked with keyboard open. Preview uses demonstration data, not live phone service.",
-  "hardware_validation": "Not run. Rust/ARM build, actual GPU throughput, phone calls and SMS require validation. No recovery or flash transport changes."
-}

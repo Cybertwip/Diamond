@@ -1222,7 +1222,6 @@
     "installed_boot_integrity_checked": true,
     "installed_panel_fix_present": true,
     "idle_policy_evidence": "device/alcatel-9006w/mainline/idle-policy-evidence.json",
-    "boot_audit_evidence": "device/alcatel-9006w/mainline/boot-audit-evidence.json",
     "default_alcatel_cmdline": "androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 androidboot.bootloader=L3B3I0I0BQ00 console=tty0 cpuidle.off=1",
     "policy_gap_is_proven_black_screen_cause": false,
     "retained_log_profile": "tools/internal/qdl/pixi7_printk_profile.json",
@@ -1573,8 +1572,7 @@
     "r18_hardware_boot_tested": false,
     "r18_hardware_log_persistence_tested": false,
     "black_screen_root_cause_proven": false,
-    "details": "VALIDATION.md",
-    "evidence": "device/alcatel-9006w/mainline/bootlog-numbering-evidence.json"
+    "details": "VALIDATION.md"
   },
   "hardware_validation_scope": "43 focused Python tests, shell/Python syntax checks, isolated C helper syntax and patch compatibility; new Rust tests and physical hardware not run.",
   "r19_validation": {
@@ -1735,8 +1733,7 @@
       "logging_id_matches_installed_image": true,
       "freshness": "matching-image-unknown-boot-attempt",
       "direct_display_errno": -16,
-      "display_dma_domain_cause": "source-path inference corroborated by original-path regression and upstream maintainer report",
-      "hardware_report": "device/alcatel-9006w/mainline/r18-hardware-log-analysis.json"
+      "display_dma_domain_cause": "source-path inference corroborated by original-path regression and upstream maintainer report"
     },
     "normal_full_apps_and_boot_pipeline_rerun": false,
     "stock_recovery_package_rebuilt_this_revision": false,
@@ -1749,8 +1746,7 @@
     "prebuilt_kernel_included": false,
     "scm_smp_edl_changed": false,
     "display_and_usb_operational_claim": false,
-    "details": "VALIDATION.md",
-    "evidence": "device/alcatel-9006w/mainline/drm-dma-domain-evidence.json"
+    "details": "VALIDATION.md"
   },
   "r20_validation": {
     "scope": "r20 Alcatel userspace framebuffer interface, dashboard VT graphics ownership, USB controller VBUS supplier and saved runtime observations",
@@ -1966,8 +1962,7 @@
       "uploaded_CONFIG_FB_DEVICE": "n",
       "usb_udc_state": "not attached",
       "usb_extcon_USB": 1,
-      "usb_controller_extcon_property_missing": true,
-      "hardware_report": "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json"
+      "usb_controller_extcon_property_missing": true
     },
     "normal_boot_prefix_assembled": true,
     "new_arm_dashboard_compiled": true,
@@ -1985,13 +1980,10 @@
     "display_and_usb_operational_claim": false,
     "details": "VALIDATION.md",
     "evidence": [
-      "device/alcatel-9006w/mainline/r19-hardware-log-analysis.json",
-      "device/alcatel-9006w/mainline/framebuffer-device-evidence.json",
       "device/alcatel-9006w/mainline/usb-vbus-dt-evidence.json"
     ]
   },
   "r21_validation": {
-    "record": "VALIDATION_R21.json",
     "kernel_commit": "9d1a0a88d90ae4f45ec1a123b0a20ffd35ae54e4",
     "compiled_driver_proofs": 37,
     "actual_boot_apps_assembled": true,
@@ -2002,8 +1994,6 @@
     "voice_audio_configured": false,
     "battery_percentage_implemented": false
   },
-  "current_validation": "VALIDATION_R22_3_3.json",
-  "baseline_validation": "VALIDATION_R22_3_2.json",
   "follow_up_scope": [
     "No Rust toolchain or full target build in this environment",
     "No upstream December 7 commit independently imported or verified",
@@ -2023,11 +2013,9 @@
     "normal_alcatel_build_requires_personal_capture": false,
     "legacy_capture_explicit": true,
     "unit_identifiers_or_calibration_in_models": false,
-    "portable_boot_tail_writer_enabled": false,
-    "evidence": "device/common/build-input-model-evidence.json"
+    "portable_boot_tail_writer_enabled": false
   },
   "r22_3_2_validation": {
-    "record": "VALIDATION_R22_3_2.json",
     "full_firmware_build_completed": false,
     "hardware_tested": false,
     "source_delivery_before_next_queued_scope": true

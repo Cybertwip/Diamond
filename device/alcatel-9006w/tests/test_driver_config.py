@@ -16,20 +16,24 @@ from test_build import ROOT, builder, busybox, capture_inputs, kernel
 
 class DriverProfileTests(unittest.TestCase):
     def test_profile_matches_real_pinned_kconfig_validation(self):
-        evidence = json.loads((ROOT / "linux/KCONFIG-VALIDATION.json").read_text())
+        # This fixture contains the pinned Kconfig results, not a current
+        # kernel compilation or a claim about hardware.
+        fixture = Path(__file__).with_name("fixtures") / "kconfig-resolved.json"
+        expected = json.loads(fixture.read_text())
         mapping = json.loads((ROOT / "linux/driver-map.json").read_text())
-        self.assertEqual(evidence["revision"], mapping["source"]["revision"])
-        self.assertEqual(evidence["matched_count"], evidence["requested_count"])
+        self.assertEqual(expected["kernel_revision"], mapping["source"]["revision"])
         requested = {}
-        for entry in evidence["fragments"]:
-            path = ROOT / "linux" / entry["filename"]
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), entry["sha256"],
+        for filename, digest in expected["fragment_sha256"].items():
+            path = ROOT / "linux" / filename
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest,
                              "Fragment changed; rerun pinned kernel defconfig/olddefconfig validation")
             requested.update(builder.config_values(path.read_text()))
-        self.assertEqual(set(requested), set(evidence["symbols"]))
+        self.assertEqual(len(requested), 66)
+        self.assertEqual(set(requested), set(expected["resolved"]))
         for symbol, value in requested.items():
-            self.assertEqual(evidence["symbols"][symbol]["resolved"], value)
-            self.assertTrue(evidence["symbols"][symbol]["definitions"])
+            resolved, *definitions = expected["resolved"][symbol]
+            self.assertEqual(resolved, value)
+            self.assertTrue(definitions)
 
     def test_missing_modem_transport_prevents_a_verified_driver_report(self):
         with tempfile.TemporaryDirectory() as directory:

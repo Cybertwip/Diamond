@@ -1,9 +1,0 @@
-{
-  "revision": "r22.3.47",
-  "scope": "Opt-in board-specific WCNSS legacy NV file framing experiment",
-  "evidence": "Normal, control-only, and control-only with 90-second retained startup votes all crash approximately 63.7 seconds after WCNSS firmware boot. Downstream Qualcomm Android WCNSS driver excludes a four-byte NV validity bitmap; the inspected mainline WCNSS control driver sends the whole file. Exact Alcatel downstream driver and Linux 6.12.121 checkout not verified.",
-  "references": ["https://android.googlesource.com/kernel/msm/+/android-msm-shamu-3.10-m-preview/drivers/net/wireless/wcnss/wcnss_wlan.c", "https://android.googlesource.com/kernel/common/+/fb4ff0f96de37/drivers/soc/qcom/wcnss_ctrl.c"],
-  "changes": ["Private eMMC opt-in marker, incompatible with previous boot-vote experiment", "Exact board, expected path and raw OEM size guard; send the 29812-byte payload only on WCNSS_CTRL when opted in", "Preserve complete source calibration file, separate WLAN HAL transfer, firmware authentication, watchdog and modem storage"],
-  "validation": {"firmware_tests_passed": 26, "firmware_subtests_passed": 17, "hardware_dependent_tests_skipped": 2, "shell_python_syntax": "passed", "mocked_c_framing_checks": "passed", "kernel_context_check": "application and reversal passed on reconstructed upstream contexts", "outer_patch": "application and reversal checked against recovered r45 files"},
-  "limitations": ["No complete kernel source checkout or ARM kernel build", "No actual hardware verification", "Same-sized calibration files do not prove their format; experimental only, disabled by default", "r46 changes other files and is not required to apply this delta; latest repository HEAD not verified"]
-}
