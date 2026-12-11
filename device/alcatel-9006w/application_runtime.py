@@ -35,7 +35,7 @@ RUNTIME_PACKAGES = (
     "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
     "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2", "wireless-regdb",
     "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
-    "fonts-dejavu-core", "fontconfig",
+    "fonts-dejavu-core", "fontconfig", "libsdl2-2.0-0", "libmpg123-0t64", "libfreetype6",
 ) + tuple(dict.fromkeys(word for line in (HERE.parent / "common/android-runtime-packages.txt").read_text().splitlines()
                         for word in line.partition("#")[0].split() if word))
 SDK_PACKAGES = (
@@ -44,9 +44,10 @@ SDK_PACKAGES = (
     "libswscale-dev", "libswresample-dev", "libasound2-dev", "libudev-dev",
     "libopus-dev", "libssl-dev", "libdbus-1-dev", "libxkbcommon-dev",
     "libwayland-dev", "libstdc++-14-dev", "libgbm-dev", "libegl-dev", "libgles-dev", "libdrm-dev",
+    "libsdl2-dev", "libmpg123-dev", "libfreetype-dev",
 )
 REQUIRED_ELF = (
-    "usr/bin/Xvfb", "usr/bin/ffplay",
+    "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/mixos-music", "usr/bin/mixos-video",
     "usr/bin/openxcloud", "usr/bin/box86", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
@@ -394,6 +395,25 @@ def compile_gpu_renderer(sdk: Path, destination: Path, cross_compile: str):
     return output
 
 
+def compile_media_players(sdk: Path, destination: Path, cross_compile: str):
+    """Reuse the J36 decoders and adaptive controls, not its board services."""
+    tools = HERE.parent / "j36-ultra/tools"
+    include, libraries = sdk / "usr/include", sdk / "usr/lib" / TRIPLET
+    common = [cross_compile + "gcc", "--sysroot=" + str(sdk), "-O2",
+              "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
+              "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
+              "-I" + str(include / "SDL2"), "-I" + str(include / TRIPLET), "-I" + str(include / "freetype2"),
+              "-L" + str(libraries), "-Wl,-rpath-link," + str(libraries)]
+    for source, name, deps in (
+        ("music-player.c", "mixos-music", ["-lmpg123", "-lfreetype", "-lm"]),
+        ("video-player.c", "mixos-video", ["-lavcodec", "-lavutil", "-lswscale"]),
+    ):
+        output = destination / name
+        run([*common, tools / source, "-lSDL2", "-lavformat", *deps, "-o", output])
+        run([cross_compile + "strip", "--strip-unneeded", output])
+        require_arm_elf(output)
+
+
 def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
     """Install the two upstream A300 CP files and optionally one WCNSS image.
 
@@ -687,6 +707,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile)
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
         prepare_runtime(root, packages)
+        compile_media_players(sdk, root / "usr/bin", cross_compile)
         shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
         shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
         shutil.copyfile(gpu_renderer, root / "usr/bin/diamond-gpu-render")
@@ -735,7 +756,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
-              "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
+              "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
@@ -745,6 +766,9 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
                                           *(HERE / "applications").glob("*.py"),
                                           *(HERE / "applications").glob("*.sh"),
                                           *(HERE / "applications").glob("*.conf")])},
+              "media_sources": {name: sha256(HERE.parent / "j36-ultra/tools" / name) for name in
+                                ("music-player.c", "video-player.c", "media-controls.h", "media-audio.h",
+                                 "audio-output.h", "video-scale.h", "video-scanout.h")},
               "hardware_tested": False}
     (work / "application-runtime.json").write_text(json.dumps(report, indent=2) + "\n")
     return final, report

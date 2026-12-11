@@ -53,7 +53,7 @@ static char *notification_pixels;
 static bool notification_captured;
 static bool notification_changed;
 #include "media-controls.h"
-static int media_focus;
+static int media_focus=PLAY_PAUSE;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
 static bool keyboard_open;
@@ -772,7 +772,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                 media_focus = (media_focus + direction + MEDIA_ACTIONS) % MEDIA_ACTIONS;
                 controls_until = monotonic_ms() + 4000;
             } else if (event.code==BTN_SOUTH || event.code==BTN_START || event.code==KEY_ENTER || event.code==KEY_SPACE) {
-                static const KeySym actions[] = {XK_space,XK_Left,XK_Right,XK_q};
+                static const KeySym actions[MEDIA_ACTIONS] = { [PLAY_PAUSE]=XK_space,[BACKWARD]=XK_Left,[FORWARD]=XK_Right,[CLOSE]=XK_q };
                 tap(display,music_controls ? XK_space : actions[media_focus]);
                 if (!music_controls && media_focus==PLAY_PAUSE) media_paused = !media_paused;
                 controls_until = monotonic_ms() + 4000;
@@ -1651,7 +1651,7 @@ int main(int argc,char **argv) {
                     // XGetImage excludes the hardware cursor.
                     draw_cursor(image,mx,my);
                 }
-                if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused);
+                if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused,true);
                 draw_keyboard(image);
                 draw_volume(image);
                 draw_notification(image);
