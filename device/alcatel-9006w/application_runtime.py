@@ -505,7 +505,7 @@ OPENXCLOUD_FAST_PROFILE = {
 
 
 def openxcloud_fast_dev():
-    value = os.environ.get("DIAMOND_OPENXCLOUD_FAST_DEV", "0")
+    value = os.environ.get("DIAMOND_OPENXCLOUD_FAST_DEV", "1")
     if value not in ("0", "1"):
         raise ValueError("DIAMOND_OPENXCLOUD_FAST_DEV must be 0 or 1")
     return value == "1"
