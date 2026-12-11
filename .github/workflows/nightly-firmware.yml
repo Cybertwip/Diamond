@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [master, ci/nightly-firmware]
-    paths: [.github/workflows/nightly-firmware.yml]
+    paths: [.github/workflows/nightly-firmware.yml, .github/scripts/prepare-firmware-runner.sh]
 
 permissions:
   contents: read

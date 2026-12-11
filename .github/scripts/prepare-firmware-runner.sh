@@ -11,7 +11,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # namespace. Hosted Ubuntu runners supply passwordless sudo for these steps.
 sudo apt-get update -qq
 sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  autoconf automake bc binfmt-support bison build-essential bzip2 ca-certificates \
+  arch-test autoconf automake bc binfmt-support bison build-essential bzip2 ca-certificates \
   ccache clang cmake cpio cryptsetup-bin curl debian-archive-keyring \
   device-tree-compiler dosfstools dpkg-dev e2fsprogs fakeroot flex g++-arm-linux-gnueabihf \
   gcc-arm-linux-gnueabihf git gzip kmod libclang-dev libelf-dev libglib2.0-bin \
@@ -21,6 +21,7 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommen
 
 sudo update-binfmts --enable qemu-arm
 test -r /proc/sys/fs/binfmt_misc/qemu-arm || { echo "The required QEMU ARM binfmt entry is unavailable." >&2; exit 1; }
+arch-test armhf || { echo 'QEMU cannot execute Debian ARMhf binaries on this runner.' >&2; exit 1; }
 sudo unshare --mount true
 df -h "$root"
 
