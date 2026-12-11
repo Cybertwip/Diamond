@@ -229,16 +229,20 @@
 	audio-routing =
 		"Headphone Jack", "HPH_L",
 		"Headphone Jack", "HPH_R",
-		"MIC BIAS External1", "Handset Mic",
-		"MIC BIAS External2", "Headset Mic",
-		"MIC BIAS External1", "Secondary Mic",
-		"AMIC1", "MIC BIAS External1",
-		"AMIC2", "MIC BIAS External2",
-		"AMIC3", "MIC BIAS External1",
-		"DMIC1", "MIC BIAS Internal1",
-		"MIC BIAS Internal1", "Digital Mic1",
-		"DMIC2", "MIC BIAS Internal1",
-		"MIC BIAS Internal1", "Digital Mic2";
+		/* Mainline DAPM bias widgets are supplies, not signal paths.
+		 * Each microphone consumes its captured bias and feeds its input.
+		 * A supply must not consume a non-supply microphone widget.
+		 */
+		"Handset Mic", "MIC BIAS External1",
+		"Headset Mic", "MIC BIAS External2",
+		"Secondary Mic", "MIC BIAS External1",
+		"AMIC1", "Handset Mic",
+		"AMIC2", "Headset Mic",
+		"AMIC3", "Secondary Mic",
+		"Digital Mic1", "MIC BIAS Internal1",
+		"DMIC1", "Digital Mic1",
+		"Digital Mic2", "MIC BIAS Internal1",
+		"DMIC2", "Digital Mic2";
 };
 
 &sdhc_1 {

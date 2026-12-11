@@ -206,17 +206,24 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
     let estimate=if measured.is_none() && present==Some(true) && path.file_name().and_then(|v|v.to_str())==Some("pm8916-battery") {
         let temp=bounded_text(path.join("temp"),16).ok().and_then(|v|v.parse::<i32>().ok());
         let id=bounded_text(path.join("device/battery_id_ohms"),16).ok().and_then(|v|v.parse::<u32>().ok());
-        // A loaded charging voltage is not stored charge. Use only an
-        // explicitly exported OCV while charging; do not advance a made-up gauge.
+        // Prefer a hardware OCV reading. If absent, show a clearly marked,
+        // display-only estimate using the captured cell's voltage/temperature
+        // table. Charging/load can bias terminal voltage substantially; it
+        // is not measured state of charge and must never control the charger.
         let ocv=bounded_text(path.join("voltage_ocv"),32).ok().and_then(|v|v.parse::<u32>().ok())
             .filter(|v|(3_000_000..=4_300_000).contains(v));
-        let sample=if charging {ocv}else{ocv.or(voltage)};
-        sample.zip(temp).zip(id).and_then(|((uv,t),id)|battery_estimate::estimate(uv,t,id))
+        ocv.or(voltage).zip(temp).zip(id).and_then(|((uv,t),id)|
+            battery_estimate::estimate(uv,t,id).map(|percent|(percent,ocv.is_none())))
     }else{None};
     let estimated=estimate.is_some();
-    let capacity=measured.or(estimate);
+    let capacity=measured.or(estimate.map(|(percent,_)|percent));
     let mut result=status;
-    if let Some(value)=capacity {if estimated{result.push_str(&format!(" ~{value}% (voltage estimate)"));}else{result.push_str(&format!(" {value}%"));}}
+    if let Some(value)=capacity {
+        if let Some((_,loaded))=estimate {
+            let source=if loaded&&charging {"charging voltage estimate"}else if loaded {"terminal voltage estimate"}else{"OCV estimate"};
+            result.push_str(&format!(" ~{value}% ({source}; not measured charge)"));
+        }else{result.push_str(&format!(" {value}%"));}
+    }
     else {result.push_str(" --%");if charging&&present==Some(true){result.push_str(" (charge gauge unavailable)");}}
     if let Some(value)=voltage {result.push_str(&format!(" {:.2}V",value as f32/1_000_000.));}
     Ok(Battery{description:result,capacity,voltage,present,charging,estimated})
@@ -1694,12 +1701,22 @@ mod tests {
         assert_eq!(battery_read(&fixture.0).unwrap().meter(),"NO BAT");
     }
     #[test]
-    fn charging_voltage_alone_does_not_claim_a_percentage() {
+    fn charging_voltage_estimate_is_labeled_and_measured_capacity_wins() {
         let f=SysfsFixture::new();
         f.write("pm8916-battery/type",b"Battery\n");f.write("pm8916-battery/present",b"1\n");
         f.write("pm8916-battery/status",b"Charging\n");f.write("pm8916-battery/voltage_now",b"3710000\n");
         f.write("pm8916-battery/temp",b"250\n");f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
+        let estimate=battery_read(&f.0).unwrap();
+        assert_eq!(estimate.meter(),"+~17%");
+        assert!(estimate.estimated);
+        assert!(estimate.description.contains("charging voltage estimate; not measured charge"));
+        f.write("pm8916-battery/voltage_ocv",b"3806000\n");
+        let ocv=battery_read(&f.0).unwrap();
+        assert_eq!(ocv.meter(),"+~50%");
+        assert!(ocv.description.contains("OCV estimate; not measured charge"));
+        f.write("pm8916-battery/device/battery_id_ohms",b"75000\n");
         assert_eq!(battery_read(&f.0).unwrap().meter(),"+BAT");
+        f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
         f.write("pm8916-battery/charge_now",b"648000\n");f.write("pm8916-battery/charge_full",b"3240000\n");
         assert_eq!(battery_read(&f.0).unwrap().meter(),"+20%");
         f.write("pm8916-battery/capacity",b"42\n");assert_eq!(battery_read(&f.0).unwrap().meter(),"+42%");

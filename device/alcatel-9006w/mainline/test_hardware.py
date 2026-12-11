@@ -2,16 +2,47 @@
 """Measured board wiring and regression rejection for actual compiled DT."""
 from copy import deepcopy
 import os
+import re
 from pathlib import Path
 import struct
 import unittest
 
 from captured import parse_fdt, stock_tree
-from hardware import BATTERY, PMIC, VADC, SOUND, PON, KIONIX, capture_hardware, validate_hardware_dtb
+from hardware import BATTERY, PMIC, VADC, SOUND, PON, KIONIX, capture_hardware, validate_hardware_dtb, validate_media_audio_routes
 
 
 def cells(*values):
     return struct.pack(">" + "I" * len(values), *values)
+
+
+class MediaAudioRoutes(unittest.TestCase):
+    def setUp(self):
+        text = Path(__file__).with_name("msm8916-alcatel-pixi7.dts").read_text()
+        block = text.split("audio-routing =", 1)[1].split(";", 1)[0]
+        self.names = re.findall(r'"([^"]+)"', block)
+
+    def encoded(self, names):
+        return b"\0".join(n.encode("ascii") for n in names) + b"\0"
+
+    def test_production_routes(self):
+        validate_media_audio_routes(self.encoded(self.names))
+
+    def test_all_legacy_bias_sink_directions_are_rejected(self):
+        for i in range(0, len(self.names), 2):
+            if self.names[i + 1].startswith("MIC BIAS "):
+                names = self.names.copy()
+                names[i:i+2] = names[i:i+2][::-1]
+                with self.subTest(mic=self.names[i]), self.assertRaisesRegex(ValueError, "bias supply"):
+                    validate_media_audio_routes(self.encoded(names))
+
+    def test_missing_signal_route_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "routes differ"):
+            validate_media_audio_routes(self.encoded(self.names[:-2]))
+
+    def test_missing_bias_route_is_rejected(self):
+        i = self.names.index("Handset Mic")
+        with self.assertRaisesRegex(ValueError, "routes differ"):
+            validate_media_audio_routes(self.encoded(self.names[:i] + self.names[i+2:]))
 
 
 @unittest.skipUnless(os.environ.get("ALCATEL_TEST_STOCK_BOOT"), "set ALCATEL_TEST_STOCK_BOOT for captured hardware")

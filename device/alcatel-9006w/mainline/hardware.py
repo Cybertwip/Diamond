@@ -223,6 +223,25 @@ def capture_hardware(entries: list[dict]) -> dict:
     }
 
 
+def validate_media_audio_routes(value: bytes) -> None:
+    """Validate mainline DAPM sink/source edges, not legacy codec routes."""
+    audio_routes = value.rstrip(b"\0").decode("ascii").split("\0")
+    routes = set(zip(audio_routes[::2], audio_routes[1::2]))
+    required = {("Headphone Jack", "HPH_L"), ("Headphone Jack", "HPH_R")}
+    for pin, mic, bias in (
+            ("AMIC1", "Handset Mic", "MIC BIAS External1"),
+            ("AMIC2", "Headset Mic", "MIC BIAS External2"),
+            ("AMIC3", "Secondary Mic", "MIC BIAS External1"),
+            ("DMIC1", "Digital Mic1", "MIC BIAS Internal1"),
+            ("DMIC2", "Digital Mic2", "MIC BIAS Internal1")):
+        required.update(((pin, mic), (mic, bias)))
+    if any(sink.startswith("MIC BIAS ") and not source.startswith("MIC BIAS ")
+           for sink, source in routes):
+        raise ValueError("compiled audio route feeds microphone signal into a bias supply")
+    if len(audio_routes) % 2 or len(routes) != len(audio_routes) // 2 or not required.issubset(routes):
+        raise ValueError("compiled media analog microphone / headphone routes differ")
+
+
 def validate_hardware_dtb(dtb: bytes, parse_fdt) -> dict:
     nodes = parse_fdt(dtb)
     handles = {one(p, "phandle"): (path, p) for path, p in nodes.items() if "phandle" in p}
@@ -263,12 +282,7 @@ def validate_hardware_dtb(dtb: bytes, parse_fdt) -> dict:
                 or len(codecs) != 4 or codecs[1::2] != [stream, stream]
                 or [handles.get(c, ("",))[0] for c in codecs[::2]] != [digital_path, analog_path]):
             raise ValueError("compiled media primary/tertiary MI2S path differs")
-    audio_routes = sound.get("audio-routing", b"").rstrip(b"\0").decode("ascii").split("\0")
-    required_routes = {("AMIC1", "MIC BIAS External1"), ("AMIC2", "MIC BIAS External2"),
-                       ("AMIC3", "MIC BIAS External1"), ("Headphone Jack", "HPH_L"),
-                       ("Headphone Jack", "HPH_R")}
-    if len(audio_routes) % 2 or not required_routes.issubset(set(zip(audio_routes[::2], audio_routes[1::2]))):
-        raise ValueError("compiled media analog microphone / headphone routes differ")
+    validate_media_audio_routes(sound.get("audio-routing", b""))
     if not any(p.get("compatible") == b"qcom,prng\0" and cells(p.get("reg", b"")) == [0x22000, 0x200]
                for p in nodes.values()) or any(b"qcom,trng" in p.get("compatible", b"") for p in nodes.values()):
         raise ValueError("MSM8916 PRNG must not be relabeled as a TRNG")
