@@ -115,7 +115,7 @@ def parse_status(text):
         elif app is not None:
             for label, key in [('Application type', 'type'), ('Application state', 'state'),
                                ('Personalization state', 'personalization'), ('PIN1 state', 'pin1'),
-                               ('UPIN replaces PIN1', 'upin_replaces')]:
+                               ('UPIN replaces PIN1', 'upin_replaces'), ('PIN2 state', 'pin2')]:
                 match = re.fullmatch(re.escape(label) + r":\s*'([^']+)'", line)
                 if match:
                     if key in app:
@@ -131,13 +131,56 @@ def parse_status(text):
     return primary, cards
 
 
+# libqmi's UIM enumeration nicks, not subscriber or application identifiers.
+# Do not collapse distinct rejection states into the same diagnostic.
+APPLICATION_STATES = frozenset((
+    'unknown', 'detected', 'pin1-or-upin-pin-required',
+    'puk1-or-upin-puk-required', 'check-personalization-state',
+    'pin1-blocked', 'illegal', 'ready',
+))
+PIN_STATES = frozenset((
+    'not-initialized', 'enabled-not-verified', 'enabled-verified',
+    'disabled', 'blocked', 'permanently-blocked',
+))
+PERSONALIZATION_STATES = frozenset((
+    'unknown', 'in-progress', 'ready', 'code-required',
+    'puk-code-required', 'permanently-blocked',
+))
+APPLICATION_TYPES = frozenset((
+    'unknown (0)', 'sim (1)', 'usim (2)', 'ruim (3)',
+    'csim (4)', 'isim (5)',
+))
+
+
+def diagnostic_value(value, allowed):
+    # Explicitly distinguish omitted fields from unknown future enum values.
+    # Never include arbitrary firmware text in persistent reports.
+    if value is None:
+        return 'not-reported'
+    return value if value in allowed else 'unrecognized'
+
+
 def summarize(primary, cards):
     present = [slot for slot, c in cards.items() if c['state'] == 'present']
     result = {'primary_gw': 'missing' if primary == 'missing' else 'selected',
               'present_cards': len(present), 'state': 'observed'}
     if primary != 'missing':
-        app = cards.get(primary[0], {}).get('apps', {}).get(primary[1], {})
-        result['primary_application_state'] = app.get('state', 'unknown') if app.get('state') in ('ready', 'detected', 'unknown', 'pin1-or-upin-pin-required', 'puk1-or-upin-puk-required', 'blocked', 'personalization-check-required') else 'other'
+        slot, index = primary
+        card = cards.get(slot, {})
+        app = card.get('apps', {}).get(index, {})
+        card_state = card.get('state')
+        result.update({
+            'primary_slot': slot,
+            'primary_application': index,
+            'primary_card_state': ('error' if card_state and card_state.startswith('error:')
+                                   else diagnostic_value(card_state, ('absent', 'present', 'error'))),
+            'primary_application_type': diagnostic_value(app.get('type'), APPLICATION_TYPES),
+            'primary_application_state': diagnostic_value(app.get('state'), APPLICATION_STATES),
+            'primary_personalization_state': diagnostic_value(app.get('personalization'), PERSONALIZATION_STATES),
+            'primary_pin1_state': diagnostic_value(app.get('pin1'), PIN_STATES),
+            'primary_pin2_state': diagnostic_value(app.get('pin2'), PIN_STATES),
+            'primary_upin_replaces_pin1': diagnostic_value(app.get('upin_replaces'), ('yes', 'no')),
+        })
     return result
 
 

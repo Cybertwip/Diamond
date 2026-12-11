@@ -47,6 +47,41 @@ class Prepare(unittest.TestCase):
         self.assertEqual(s.prepare('fixture', 'prepare', req)['state'], 'existing-session-preserved')
         req.assert_called_once_with('fixture', '--uim-get-card-status')
 
+    def test_all_known_application_states_reported_without_mutation(self):
+        for state in s.APPLICATION_STATES:
+            with self.subTest(state=state):
+                request = Mock(return_value=SELECTED.replace("Application state: 'ready'", f"Application state: '{state}'"))
+                result = s.prepare('fixture', 'status', request)
+                self.assertEqual(result['primary_application_state'], state)
+                self.assertEqual(result['selection_status'], 'existing-session-preserved')
+                request.assert_called_once_with('fixture', '--uim-get-card-status')
+
+    def test_report_includes_security_states_without_identifiers(self):
+        result = s.prepare('fixture', 'status', Mock(return_value=SELECTED))
+        self.assertEqual(result['primary_slot'], 1)
+        self.assertEqual(result['primary_application'], 1)
+        self.assertEqual(result['primary_card_state'], 'present')
+        self.assertEqual(result['primary_application_type'], 'usim (2)')
+        self.assertEqual(result['primary_personalization_state'], 'ready')
+        self.assertEqual(result['primary_pin1_state'], 'disabled')
+        self.assertEqual(result['primary_pin2_state'], 'enabled-not-verified')
+        self.assertEqual(result['primary_upin_replaces_pin1'], 'no')
+        self.assertNotIn(AID, str(result))
+
+    def test_unrecognized_fields_never_expose_raw_values(self):
+        text = SELECTED.replace("Application state: 'ready'", "Application state: 'private-firmware-value'").replace("PIN1 state: 'disabled'", "PIN1 state: 'private-pin-value'").replace("Personalization state: 'ready'", "Personalization state: 'private-personalization-value'")
+        result = s.prepare('fixture', 'status', Mock(return_value=text))
+        self.assertEqual(result['primary_application_state'], 'unrecognized')
+        self.assertEqual(result['primary_pin1_state'], 'unrecognized')
+        self.assertEqual(result['primary_personalization_state'], 'unrecognized')
+        self.assertNotIn('private-', str(result))
+
+    def test_selected_missing_application_distinguished(self):
+        result = s.prepare('fixture', 'status', Mock(return_value=SELECTED.replace("slot '1', application '1'", "slot '1', application '2'")))
+        self.assertEqual(result['primary_application_state'], 'not-reported')
+        self.assertEqual(result['primary_pin1_state'], 'not-reported')
+        self.assertEqual(result['selection_status'], 'existing-session-preserved')
+
     def test_status_never_selects(self):
         req = Mock(return_value=MISSING)
         self.assertEqual(s.prepare('fixture', 'status', req)['selection_status'], 'candidate')
