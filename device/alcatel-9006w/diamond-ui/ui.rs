@@ -315,7 +315,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,CloseApp,GestureBack,MenuKeyboard,MenuPad }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack,MenuKeyboard,MenuPad }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -324,6 +324,12 @@ struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32
 enum Edge { Bottom, Left }
 
 struct FileEntry { name:String,path:PathBuf,directory:bool }
+
+// The Pixi 7 supervisor owns a single private X11 session. Keep the same
+// live session in place while the dashboard is visible; never launch a
+// second supervisor into its locked session directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParkedApp { id:&'static str, controls:(bool,bool) }
 
 fn carousel_offset(index:usize,position:f32)->f32 {home_scene::offset(index,position)}
 fn band_rect(width:i32,height:i32)->Rect {Rect{x:0,y:82,w:width,h:height-150}}
@@ -368,6 +374,7 @@ struct App {
     file_directory: PathBuf,
     files_scroll:usize,
     session: Option<app_bridge::Session>,
+    parked_app:Option<ParkedApp>,
     app_return:Page,
     app_path:Option<PathBuf>,
     app_error:Option<String>,
@@ -396,7 +403,7 @@ impl App {
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
-            session:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
+            session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
@@ -481,6 +488,11 @@ impl App {
         }
     }
     fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
+        if let Some(parked)=self.parked_app {
+            if parked.id==id && self.app_path==path {self.resume_parked();}
+            else {self.notice("Resume or close the open application before starting another.");}
+            return;
+        }
         if self.session.is_some() {self.notice("Close the current application first");return;}
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
@@ -493,6 +505,7 @@ impl App {
         }
     }
     fn send(&mut self,commands:Vec<String>) {
+        if self.parked_app.is_some(){return;}
         if let Some(session)=&mut self.session {
             for command in commands {if let Err(error)=session.send(&command) {session.fail(format!("Application input: {error}"));break;}}
         }
@@ -503,10 +516,38 @@ impl App {
         self.gamepad.visible=false;let commands=self.gamepad.update(&[],width,height);self.send(commands);
         self.cancel_gestures();self.keyboard.visible=false;
     }
+    fn park_current(&mut self,width:i32,height:i32) {
+        let Page::Application(id)=self.page else{return;};
+        if !self.preview&&self.session.as_ref().is_none_or(|s|s.closing()) {
+            // A failed or already closing application cannot be retained.
+            self.close_to(Page::Home,width,height);return;
+        }
+        let controls=if self.app_menu{self.app_menu_controls}else{(self.keyboard.visible,self.gamepad.visible)};
+        self.release_input(width,height);
+        self.parked_app=Some(ParkedApp{id,controls});
+        self.app_menu=false;self.closing_to=None;self.pending_launch=None;
+        self.page=Page::Home;
+        // No stop(), drop(), second spawn(), or process signal here.
+        self.animate();
+    }
+    fn resume_parked(&mut self) {
+        let Some(parked)=self.parked_app else{return;};
+        if !self.preview&&self.session.as_ref().is_none_or(|s|s.closing()) {
+            self.notice("Application is no longer available.");return;
+        }
+        if self.page==Page::Wifi{self.wifi.close();}
+        self.parked_app=None;self.app_menu=false;self.cancel_gestures();
+        self.page=Page::Application(parked.id);self.app_return=Page::Home;
+        self.keyboard.visible=parked.controls.0;
+        self.gamepad.visible=parked.controls.1&&!self.controller_available;
+        self.pointer=Pointer::new();self.animate();
+    }
     fn close_to(&mut self,page:Page,width:i32,height:i32) {
         self.pending_launch=None;self.app_menu=false;
         if self.page==Page::Wifi{self.wifi.close();}
         self.release_input(width,height);
+        // Dashboard navigation must not implicitly close a retained app.
+        if self.parked_app.is_some() {self.page=page;return;}
         if let Some(session)=&mut self.session {session.stop();self.closing_to=Some(page);}
         else {self.page=page;self.app_error=None;}
     }
@@ -520,8 +561,18 @@ impl App {
         match result {
             Ok(Some(status))=>{
                 let session=self.session.take().unwrap();
+                let was_parked=self.parked_app.take().is_some();
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
                 if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
+                if was_parked {
+                    // A background exit cannot interrupt the active dashboard
+                    // page, menu, or gesture. System transitions still wait for
+                    // the reaped session via pending_system in the main loop.
+                    if self.app_error.is_some()&&self.pending_system.is_none(){self.notice("The open application ended; see apps-runtime.log.");}
+                    self.app_error=None;self.app_path=None;
+                    self.closing_to=None;self.pending_launch=None;
+                    return;
+                }
                 if self.pending_system.is_none() {
                     if let Some(page)=self.closing_to.take() {self.page=page;self.app_error=None;}
                     else if self.app_error.is_none() {self.page=self.app_return;}
@@ -830,7 +881,13 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             for(index,rect)in areas {
                 app.hit(touch_rect(rect),Action::Activate(index));
             }
-            if app.controller_available {
+            if let Some(parked)=app.parked_app {
+                // The normal tiles end at h-68. Keep the resume action above
+                // the bottom edge gesture and independent of carousel focus.
+                let bw=(w-64).min(340);
+                let label=format!("Resume {}",page_title(Page::Application(parked.id)));
+                button(screen,app,Rect{x:(w-bw)/2,y:h-62,w:bw,h:34},&label,Action::ResumeApp,true);
+            }else if app.controller_available {
                 footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
             }
         },
@@ -1047,10 +1104,19 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         let pw=(w-24).min(426);let x=(w-pw)/2;let ph=if external{210}else{150};let y=(h-ph)/2;
         screen.rounded_gradient(x,y,pw,ph,22,0x3a395f,0x14192e);
         screen.text_case(x+18,y+16,"PAUSE MENU",2,0xffffff);
-        screen.text_case(x+18,y+46,if is_app{"App stays open"}else{"Dashboard paused"},1,0xb7c4d9);
+        screen.text_case(x+18,y+46,if is_app{"Dashboard keeps app open"}else{"Dashboard paused"},1,0xb7c4d9);
         let bw=(pw-36)/2;
-        button(screen,app,Rect{x:x+12,y:y+84,w:bw,h:48},"Resume",Action::AppMenu,true);
-        button(screen,app,Rect{x:x+24+bw,y:y+84,w:bw,h:48},if is_app{"Close app"}else{"Home"},Action::CloseApp,false);
+        if is_app {
+            // Match the J36's Resume / Dashboard / Close ordering, with
+            // touch hit areas and the same temporary pressed scaling.
+            let third=(pw-48)/3;
+            button(screen,app,Rect{x:x+12,y:y+84,w:third,h:48},"Resume",Action::AppMenu,true);
+            button(screen,app,Rect{x:x+24+third,y:y+84,w:third,h:48},"Dashboard",Action::ParkApp,false);
+            button(screen,app,Rect{x:x+36+third*2,y:y+84,w:third,h:48},"Close app",Action::CloseApp,false);
+        }else{
+            button(screen,app,Rect{x:x+12,y:y+84,w:bw,h:48},"Resume",Action::AppMenu,true);
+            button(screen,app,Rect{x:x+24+bw,y:y+84,w:bw,h:48},"Home",Action::Home,false);
+        }
         // Desktop/game text entry is still reachable, but never permanent chrome.
         if external {
             button(screen,app,Rect{x:x+12,y:y+144,w:if pad{bw}else{pw-24},h:48},"Keyboard",Action::MenuKeyboard,false);
@@ -1149,7 +1215,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
     if app.busy{return Ok(());}
     app.cancel_gestures();app.animate();
     let(w,h)=(width as i32,height as i32);
-    if app.app_menu && !matches!(action,Action::AppMenu|Action::CloseApp|Action::Back|Action::GestureBack|Action::MenuKeyboard|Action::MenuPad|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
+    if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::MenuKeyboard|Action::MenuPad|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
     match action {
         Action::AppMenu if app.page!=Page::Calibration=>{
             if app.app_menu {
@@ -1160,7 +1226,9 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
         },
         Action::AppMenu=>{},
-        Action::CloseApp=>{if app.app_menu{app.close_to(Page::Home,w,h);}},
+        Action::ParkApp=>{if app.app_menu{app.park_current(w,h);}},
+        Action::ResumeApp=>{if app.page==Page::Home&&!app.app_menu{app.resume_parked();}},
+        Action::CloseApp=>{if app.app_menu&&matches!(app.page,Page::Application(_)){app.close_to(Page::Home,w,h);}},
         Action::MenuKeyboard|Action::MenuPad=>{
             if app.app_menu&&matches!(app.page,Page::Application(_)) {
                 let keyboard=action==Action::MenuKeyboard;
@@ -1225,7 +1293,15 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 else{app.page=Page::Home;}
             },_=>app.page=Page::Home,
         },
-        Action::Home=>app.close_to(Page::Home,w,h),
+        Action::Home=>{
+            if matches!(app.page,Page::Application(_)){app.park_current(w,h);}
+            else if app.page==Page::Power&&matches!(app.power_return,Page::Application(_)) {
+                app.page=app.power_return;app.app_menu=false;
+                app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;
+                app.park_current(w,h);
+            }
+            else{app.close_to(Page::Home,w,h);}
+        },
         Action::Settings=>{app.settings_scroll=0;app.close_to(Page::Settings,w,h);},
         Action::Device=>{app.info_scroll=0;app.page=Page::Device;},
         Action::DateTime=>{app.clock_digits.clear();app.page=Page::DateTime;},
@@ -1296,7 +1372,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
         },
         Action::Launch(id)=>{
-            if app.session.is_some(){
+            if app.parked_app.is_some(){app.launch(id,None,width,height);}
+            else if app.session.is_some(){
                 if app.page!=Page::Application(id){app.close_to(Page::Home,w,h);app.pending_launch=Some(id);}
             }else{app.launch(id,None,width,height);}
         },
@@ -1644,6 +1721,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 }
             }
             let was_calibrating=app.page==Page::Calibration;let event_rotation=app.rotation;
+            let was_parked=app.parked_app.is_some();
             if let Event::Touch(touch)=event {
                 if let Some(action)=app.edge_touch(touch,screen.width as i32,screen.height as i32) {
                     inputs.take_contact_frames();
@@ -1653,6 +1731,9 @@ fn run_live(options: Options) -> io::Result<()> {
                 if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}
             }
             if let Some(action)=app.input(event,screen.width as i32,screen.height as i32){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+            // Contacts used to enter or leave the dashboard belong only to the
+            // old view. Do not replay them as application mouse/gamepad input.
+            if was_parked!=app.parked_app.is_some(){inputs.discard_pending_contacts();break;}
             // Events already decoded in this batch use the old transform. Do
             // not replay them into controls after calibration starts/finishes.
             if was_calibrating!=(app.page==Page::Calibration){calibration_transition=true;break;}
@@ -1677,7 +1758,7 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             let commands=app.gamepad.update(&inputs.contacts(),screen.width as i32,screen.height as i32);app.send(commands);
         }
-        if app.app_menu||app.notice_touch.is_some()||app.edge_gesture.is_some(){inputs.take_contact_frames();}
+        if app.app_menu||app.parked_app.is_some()||app.notice_touch.is_some()||app.edge_gesture.is_some(){inputs.take_contact_frames();}
         if inputs.contacts().is_empty(){app.notice_touch=None;}
         if alert_input_blocked {
             inputs.take_contact_frames();
@@ -2193,6 +2274,75 @@ mod volume_overlay_regression {
         assert!(!app.busy);
         assert_eq!(app.page,Page::Application("xbox"));
         assert!(app.closing_to.is_none());
+    }
+}
+
+#[cfg(test)]
+mod retained_app_regression {
+    use super::*;
+
+    #[test]
+    fn dashboard_and_resume_preserve_application_identity_and_controls() {
+        let mut app=App::new(true,Rotation::R90);
+        let(tx,_rx)=mpsc::channel();
+        app.launch("browser",None,1024,600);
+        app.keyboard.visible=true;
+        dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::ParkApp,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Home);
+        assert_eq!(app.parked_app,Some(ParkedApp{id:"browser",controls:(true,false)}));
+        assert!(!app.keyboard.visible&&!app.gamepad.visible&&!app.app_menu);
+        assert!(app.closing_to.is_none()&&app.pending_launch.is_none());
+        dispatch(&mut app,Action::Settings,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Settings);assert!(app.parked_app.is_some());
+        dispatch(&mut app,Action::Back,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::ResumeApp,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Application("browser"));
+        assert!(app.keyboard.visible);assert!(app.parked_app.is_none());
+        dispatch(&mut app,Action::Power,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Home);assert!(app.parked_app.is_some());
+    }
+
+    #[test]
+    fn launching_different_application_does_not_replace_retained_session() {
+        let mut app=App::new(true,Rotation::R90);
+        let(tx,_rx)=mpsc::channel();
+        let path=PathBuf::from("/storage/Device/game.zip");
+        app.launch("games",Some(path.clone()),1024,600);
+        dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::Launch("phone"),1024,600,&tx).unwrap();
+        app.launch("games",Some(PathBuf::from("/storage/Device/other.zip")),1024,600);
+        assert_eq!(app.page,Page::Home);assert_eq!(app.app_path.as_ref(),Some(&path));
+        assert_eq!(app.parked_app.unwrap().id,"games");
+        app.launch("games",Some(path),1024,600);
+        assert_eq!(app.page,Page::Application("games"));assert!(app.parked_app.is_none());
+        dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::CloseApp,1024,600,&tx).unwrap();
+        assert_eq!(app.page,Page::Home);assert!(app.parked_app.is_none());
+    }
+
+    #[test]
+    fn pause_menu_dashboard_and_home_resume_have_independent_tap_targets() {
+        let assets=Assets::new();
+        for (w,h) in [(640,480),(1024,600)] {
+            let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+            let mut app=App::new(true,Rotation::R90);let(tx,_rx)=mpsc::channel();
+            app.launch("xbox",None,w,h);
+            dispatch(&mut app,Action::AppMenu,w,h,&tx).unwrap();
+            render(&mut screen,&mut app,&assets,0.,0.);
+            let park=app.hits.iter().find(|hit|hit.action==Action::ParkApp).unwrap().rect;
+            let close=app.hits.iter().find(|hit|hit.action==Action::CloseApp).unwrap().rect;
+            assert!(park.x+park.w<close.x);
+            let point=(park.x+park.w/2,park.y+park.h/2);
+            app.input(Event::Touch(Touch::Down(point.0,point.1)),w as i32,h as i32);
+            assert_eq!(app.input(Event::Touch(Touch::Up(point.0,point.1)),w as i32,h as i32),Some(Action::ParkApp));
+            dispatch(&mut app,Action::ParkApp,w,h,&tx).unwrap();
+            render(&mut screen,&mut app,&assets,0.,0.);
+            let resume=app.hits.iter().find(|hit|hit.action==Action::ResumeApp).unwrap().rect;
+            assert!(resume.y>=h as i32-68&&resume.y+resume.h<=h as i32-touch_policy::EDGE);
+            assert_eq!(app.edge_touch(Touch::Down(resume.x+10,resume.y+10),w as i32,h as i32),None);
+        }
     }
 }
 
