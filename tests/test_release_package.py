@@ -121,6 +121,20 @@ class ReleasePublicationTests(unittest.TestCase):
                 (staged / "boot.img").write_bytes(b"changed staging data")
                 build.verify_checksums(args.package_dir)
 
+    def test_raw_j36_has_all_flash_targets_without_an_ota_container(self):
+        args, staged = self.fixture("j36-ultra")
+        args.raw_images_only = True
+        with self.assertRaisesRegex(ValueError, "unexpectedly contains update.ctw"):
+            build.publish_release(args, staged)
+        (staged / "update.ctw").unlink()
+        build.write_checksums(staged)
+        build.publish_release(args, staged)
+        manifest = json.loads((args.package_dir / "release.json").read_text())
+        self.assertEqual(set(manifest["images"]), {"splash", "apps", "diamond"})
+        self.assertEqual(manifest["loader"]["kind"], "mvii-feed")
+        self.assertFalse((args.package_dir / "update.ctw").exists())
+        build.verify_checksums(args.package_dir)
+
     def test_alcatel_mismatched_apps_or_loader_preserve_previous_release(self):
         args, staged = self.fixture("alcatel-pixi7")
         args.package_dir.mkdir(parents=True)
