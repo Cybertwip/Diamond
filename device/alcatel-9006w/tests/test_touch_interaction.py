@@ -26,6 +26,37 @@ class TouchInteraction(unittest.TestCase):
         b._press(p);b.configure(state='disabled');b._release(p)
         self.assertFalse(b.pressed);self.assertEqual(calls,[1])
 
+    def test_button_grows_without_changing_hit_region_or_leaving_frame(self):
+        import tkinter as tk
+        from comms_ui import Action
+        root=tk.Tk();self.addCleanup(root.destroy)
+        b=Action(root,'Tap',lambda:None,width=160,height=60);b.pack();root.update()
+        bounds=lambda:b.bbox(b.find_withtag('art')[0])
+        normal=bounds();size=(b.winfo_width(),b.winfo_height())
+        p=SimpleNamespace(x=30,y=25)
+        b._press(p);pressed=bounds()
+        self.assertLess(pressed[0],normal[0]);self.assertLess(pressed[1],normal[1])
+        self.assertGreater(pressed[2],normal[2]);self.assertGreater(pressed[3],normal[3])
+        self.assertEqual((b.winfo_width(),b.winfo_height()),size)
+        self.assertEqual(b.itemcget(b.find_withtag('art')[0],'outline'),'')
+        b._release(p);self.assertEqual(bounds(),normal)
+        b._press(p);b._cancel_press();self.assertEqual(bounds(),normal)
+
+    def test_card_list_press_scale_cancels_on_drag_and_restores_on_release(self):
+        import tkinter as tk
+        from comms_ui import CardList
+        root=tk.Tk();self.addCleanup(root.destroy)
+        calls=[];b=CardList(root,on_select=lambda:calls.append(1));b.pack();root.update()
+        b.set_rows([{'id':'a','title':'Example'},{'id':'b','title':'Other'}]);root.update()
+        bounds=lambda:b.bbox(b.find_withtag('art')[0])
+        normal=bounds();p=SimpleNamespace(x=40,y=22)
+        b._down(p);self.assertLess(bounds()[0],normal[0]);self.assertEqual(b.pressed_id,'a')
+        b._up(p);self.assertEqual(bounds(),normal);self.assertEqual(calls,[1]);self.assertIsNone(b.pressed_id)
+        b._down(p);b._move(SimpleNamespace(x=70,y=22));b._up(p)
+        self.assertEqual(bounds(),normal);self.assertEqual(calls,[1])
+        b._down(p);b.set_rows([{'id':'b','title':'Other'}]);b._up(p)
+        self.assertEqual(calls,[1]);self.assertIsNone(b.pressed_id)
+
     def test_phone_swipe_back_preserves_draft(self):
         from phone import Phone
         from touchui import Window

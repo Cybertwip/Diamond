@@ -188,16 +188,22 @@ class Action(tk.Canvas):
         if w<3 or h<3:return
         fill={'positive':POSITIVE,'danger':DANGER,'primary':SELECTED,'quiet':CARD}.get(self.tone,PANEL)
         if self.selected:fill=SELECTED
-        if self.enabled and self.pressed:fill='#3c5a70' if self.tone not in ('danger','positive') else ('#2b8a74' if self.tone=='positive' else '#a35468')
-        color=FG if self.enabled else '#78889e'
+        color=(ACCENT if self.focus_get() is self else FG) if self.enabled else '#78889e'
         if not self.enabled:fill=CARD
-        outline=ACCENT if self.focus_get() is self and self.enabled else ''
-        rounded(self,1,1,w-2,h-2, min(self.radius,h//2),fill,outline)
+        # Reserve an inset, then enlarge only the drawn button on touch.
+        # Widget size, layout and activation region never change.
+        inset_x=min(5,max(2,round(w*.02)));inset_y=min(3,max(2,round(h*.02)))
+        touched=self.enabled and self.pressed
+        dx=1 if touched else inset_x;dy=1 if touched else inset_y
+        rounded(self,dx,dy,w-2*dx,h-2*dy,min(self.radius,(h-2*dy)/2),fill)
+        factor=1.04 if touched else 1.0
+        self.main_font.configure(size=-max(1,round(self.font_px*factor)))
+        self.sub_font.configure(size=-max(1,round(10*factor)))
         if self.secondary:
             self.create_text(w/2,h*.37,text=self.title,fill=color,font=self.main_font,tags='art')
             self.create_text(w/2,h*.75,text=self.secondary,fill=MUTED,font=self.sub_font,tags='art')
         else:
-            glyphsize=19 if self.glyph else 0
+            glyphsize=round(19*factor) if self.glyph else 0
             text=fit(self.title,self.main_font,max(0,w-20-glyphsize-(7 if self.glyph and self.title else 0)))
             tw=self.main_font.measure(text);total=tw+glyphsize+(7 if glyphsize and text else 0)
             left=(w-total)/2
@@ -210,9 +216,10 @@ class CardList(tk.Canvas):
     def __init__(self,parent,*,empty='Nothing here yet',row_height=64,on_select=None):
         super().__init__(parent,bg=parent.cget('bg'),bd=0,highlightthickness=0,height=120,takefocus=1)
         self.rows=[];self.selected=None;self.empty=empty;self.row_height=row_height;self.on_select=on_select
-        self.press=None
+        self.press=None;self.pressed_id=None
         self.title_font=tkfont.Font(root=parent,font=face(15,True));self.meta_font=tkfont.Font(root=parent,font=face(11));self.sub_font=tkfont.Font(root=parent,font=face(13))
         self.bind('<Configure>',lambda e:self.paint());self.bind('<ButtonPress-1>',self._down);self.bind('<B1-Motion>',self._move);self.bind('<ButtonRelease-1>',self._up)
+        self.bind('<Leave>',self._cancel_press);self.bind('<Unmap>',self._cancel_press);self.bind('<FocusOut>',self._cancel_press)
         self.bind('<MouseWheel>',lambda e:self.yview_scroll(-1 if e.delta>0 else 1,'units'))
         self.bind('<Button-4>',lambda e:self.yview_scroll(-1,'units'));self.bind('<Button-5>',lambda e:self.yview_scroll(1,'units'))
         self.bind('<Up>',lambda e:self._step(-1));self.bind('<Down>',lambda e:self._step(1));self.bind('<Return>',lambda e:self._notify())
@@ -222,6 +229,7 @@ class CardList(tk.Canvas):
         rows=list(rows)
         if rows==self.rows:return
         old=self.yview()[0] if self.rows else 0
+        self.press=None;self.pressed_id=None
         self.rows=rows
         if self.selected not in {r['id'] for r in rows}:self.selected=None
         self.paint();self.yview_moveto(old)
@@ -246,23 +254,33 @@ class CardList(tk.Canvas):
             self._notify()
         return 'break'
 
+    def _cancel_press(self,_event=None):
+        if self.press is not None or self.pressed_id is not None:
+            self.press=None;self.pressed_id=None;self.paint()
+
     def _down(self,event):
         self.focus_set();self.press=[event.x,event.y,self.canvasy(0),False]
+        index=int(self.canvasy(event.y)//self.row_height)
+        self.pressed_id=self.rows[index]['id'] if 0<=index<len(self.rows) else None
+        self.paint()
 
     def _move(self,event):
         if not self.press:return
         x,y,top,drag=self.press
-        if abs(event.y-y)>9 or abs(event.x-x)>9:self.press[3]=True
+        if abs(event.y-y)>9 or abs(event.x-x)>9:
+            self.press[3]=True
+            if self.pressed_id is not None:self.pressed_id=None;self.paint()
         total=len(self.rows)*self.row_height
         if self.press[3] and total>self.winfo_height() and abs(event.y-y)>abs(event.x-x):
             self.yview_moveto(max(0,top+y-event.y)/total)
 
     def _up(self,event):
-        press,self.press=self.press,None
+        press,pressed_id=self.press,self.pressed_id
+        self._cancel_press()
         if not press or press[3] or abs(event.y-press[1])>9 or abs(event.x-press[0])>9:return
         if 0<=event.x<self.winfo_width() and 0<=event.y<self.winfo_height():
             index=int(self.canvasy(event.y)//self.row_height)
-            if 0<=index<len(self.rows):self.selection_set(index);self._notify()
+            if 0<=index<len(self.rows) and self.rows[index]['id']==pressed_id:self.selection_set(index);self._notify()
 
     def paint(self):
         self.delete('art');w,h=self.winfo_width(),self.winfo_height()
@@ -273,7 +291,9 @@ class CardList(tk.Canvas):
             self.create_text(w/2,max(43,h/2+13),text=self.empty,width=max(10,w-22),justify='center',fill=MUTED,font=self.sub_font,tags='art');return
         for i,row in enumerate(self.rows):
             y=i*self.row_height;selected=row['id']==self.selected
-            rounded(self,1,y+2,w-3,self.row_height-5,11,SELECTED if selected else PANEL,ACCENT if selected else '')
+            touched=row['id']==self.pressed_id
+            dx=1 if touched else 5;dy=1 if touched else 3
+            rounded(self,dx,y+dy,w-2*dx,self.row_height-2*dy,11,SELECTED if selected else PANEL)
             a=36;cx=11+a/2;cy=y+(self.row_height-2)/2
             self.create_oval(cx-a/2,cy-a/2,cx+a/2,cy+a/2,fill='#3b566b' if not selected else '#52728c',outline='',tags='art')
             avatar=initials(row.get('avatar',row.get('title')))

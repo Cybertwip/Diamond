@@ -267,6 +267,7 @@ func (m *serviceManager) startup() {
 	} else {
 		m.state("clock", "UTC not established; set date/time in Settings or via mixos-target clock-set")
 	}
+	go m.monitorClock()
 	for _, path := range []string{"/run/dbus", "/run/diamond-services", "/run/diamond-services/var", "/run/mixos",
 		"/run/diamond-services/var/lib/dbus", "/run/diamond-services/var/lib/ModemManager",
 		"/run/diamond-services/var/lib/dhcpcd", "/run/diamond-services/var/log"} {
@@ -425,31 +426,32 @@ func (m *serviceManager) startWifi() {
 	// authentication failure and must not be reported as a generic timeout.
 	// WCN36xx HAL transactions may each wait 10 seconds. A five-second
 	// userspace timeout killed ip before the kernel could report the result.
-	// Only retry a definite kernel ETIME after checking that the same
-	// interface is still down and its WCNSS processor is still running.
-	// A killed command, unknown completion or crashed DSP is never retried.
+	// The 9006W logs show a second identical NV timeout followed by a
+	// WCNSS watchdog crash. Do not submit a second link request to an
+	// unresponsive firmware instance; a new boot is the next test boundary.
 	index, indexErr := os.ReadFile(filepath.Join("/sys/class/net", iface, "ifindex"))
 	if indexErr != nil || !wifiLinkIdentity("/sys/class/net", iface, index) || !wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) {
-		m.state("wifi", "WCNSS/interface changed before link-up; retry refused")
+		m.state("wifi", "WCNSS/interface changed before link-up; startup refused")
 		return
 	}
 	endTrace, traced := wifiStartupTrace("/sys/module/wcn36xx/parameters/debug_mask")
 	if traced {
-		m.state("wifi-trace", "SMD/HAL metadata captured during startup; no payload dump")
+		m.state("wifi-trace", "SMD/HAL metadata trace requested during startup; inspect private kernel snapshot")
 	}
 	out, err := wifiLinkBringup(m.ctx, func() ([]byte, error) {
 		return m.run(wifiLinkDeadline, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up")
-	}, func() bool {
-		return wifiProcessorReady(processor) == nil && wifiLinkIdentity("/sys/class/net", iface, index) && wifiRetryState("/sys/class/net", "/sys/class/remoteproc", iface, index) && wifiInterface() == iface
-	}, func(ctx context.Context) error {
-		m.state("wifi", "WCNSS returned ETIME; waiting for one confirmed-down link retry")
-		m.captureRadioKernel("wifi-link")
-		return waitWifiFirmware(ctx, 5*time.Second)
 	})
 	endTrace()
 	if err != nil {
-		m.state("wifi", wifiLinkFailure(err, out))
-		m.captureRadioKernel("wifi-link")
+		kernel := m.captureRadioKernel("wifi-link")
+		if reason := wifiLinkKernelDiagnosis(kernel); reason != "" {
+			m.state("wifi-handshake", reason)
+		}
+		// Do not overwrite a recorded terminal processor failure with a
+		// stale link attempt. The monitor owns later state transitions.
+		if wifiProcessorReady(processor) == nil {
+			m.state("wifi", wifiLinkFailure(err, out))
+		}
 		return
 	}
 	flags, err := os.ReadFile(filepath.Join("/sys/class/net", iface, "flags"))

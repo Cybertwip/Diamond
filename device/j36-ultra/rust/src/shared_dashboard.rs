@@ -7,6 +7,17 @@ use super::{blend, fit_text, home_scene, icon, localization, menu_card, text_wid
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
+impl Rect {
+    /// Visual-only press enlargement, centered and limited by the surrounding
+    /// layout gap. Never use this rectangle for input or scroll calculation.
+    pub fn pressed(self, active:bool, max_x:i32, max_y:i32)->Self {
+        if !active || self.w<=0 || self.h<=0 {return self;}
+        let dx=((self.w+49)/50).clamp(0,max_x.max(0));
+        let dy=((self.h+49)/50).clamp(0,max_y.max(0));
+        Self{x:self.x-dx,y:self.y-dy,w:self.w+2*dx,h:self.h+2*dy}
+    }
+}
+
 pub const HOME_COUNT: usize = home_scene::COUNT;
 pub const SETTINGS_COUNT: usize = 15;
 pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Browser, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone];
@@ -185,6 +196,9 @@ pub fn wifi_panel(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],selecti
 }
 pub fn wifi_visible(height:i32)->usize {((height-196)/42).max(1) as usize}
 pub fn wifi_panel_from(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],start:usize,selection:Option<usize>)->Vec<(usize,Rect)> {
+    wifi_panel_from_pressed(s,message,networks,start,selection,None)
+}
+pub fn wifi_panel_from_pressed(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],start:usize,selection:Option<usize>,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(s.width as i32,s.height as i32);
     s.rounded(12,86,w-24,h-100,16,0x101e34);
     s.text(24,98,"WI-FI",3,0xf0efff);
@@ -194,7 +208,8 @@ pub fn wifi_panel_from(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],st
     let mut hits=Vec::new();
     for(i,net)in networks.iter().enumerate().skip(start).take(visible) {
         let y=150+(i-start) as i32*row;let selected=selection==Some(i);
-        s.rounded_gradient(24,y,w-48,row-5,10,if selected{0x287cba}else{0x304867},if selected{0x174f91}else{0x1d2d49});
+        let visual=Rect{x:24,y,w:w-48,h:row-5}.pressed(pressed==Some(i),10,2);
+        s.rounded_gradient(visual.x,visual.y,visual.w,visual.h,10,if selected{0x287cba}else{0x304867},if selected{0x174f91}else{0x1d2d49});
         let level=if net.signal>=-55{4}else if net.signal>=-67{3}else if net.signal>=-78{2}else{1};
         for bar in 0..4{s.rounded(36+bar*5,y+26-bar*4,3,4+bar*4,1,if bar<level{0x71e6ba}else{0x596780});}
         let right=if net.secure{w-65}else{w-35};
@@ -222,12 +237,16 @@ pub struct Home<'a> {
 }
 
 pub fn home(screen:&mut Screen, state:Home<'_>) -> Vec<(usize,Rect)> {
+    home_pressed(screen,state,None)
+}
+pub fn home_pressed(screen:&mut Screen,state:Home<'_>,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     let mut areas=Vec::with_capacity(HOME_COUNT);
     for i in 0..HOME_COUNT {
         let(x,y,width,height)=home_scene::bounds(w,h,i,state.carousel);
         if x+width<=0||x>=w {continue;}
-        home_scene::tile(screen,&state.models[i],(x,y+state.slide,width,height),
+        let visual=Rect{x,y:y+state.slide,w:width,h:height}.pressed(pressed==Some(i),12,10);
+        home_scene::tile(screen,&state.models[i],(visual.x,visual.y,visual.w,visual.h),
             if matches!(HOME_ICONS[i],Icon::Xbox) {
                 if cfg!(feature="alcatel-9006w") && state.focus[i]==0. {0.}else{state.phase}
             } else {state.angles[i]},
@@ -246,6 +265,9 @@ pub fn settings_row_height(height:i32)->i32 {((height-154)/SETTINGS_COUNT.div_ce
 pub fn settings_visible_rows(height:i32)->usize {((height-154)/settings_row_height(height)).max(1) as usize}
 pub fn settings_start(selected:usize,height:i32)->usize {(selected/2).saturating_sub(settings_visible_rows(height)-1)}
 pub fn settings_page(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],start_row:usize,slide:i32)->Vec<(usize,Rect)> {
+    settings_page_pressed(screen,rows,focus,start_row,slide,None)
+}
+pub fn settings_page_pressed(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],start_row:usize,slide:i32,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     let width=(w-56)/2;
     let row_height=settings_row_height(h);let count=settings_visible_rows(h);
@@ -254,7 +276,8 @@ pub fn settings_page(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],
     for (i,(kind,label,value)) in rows.iter().enumerate().skip(start).take(count*2) {
         let rect=Rect{x:24+(i%2) as i32*(width+8),y:82+slide+((i-start)/2) as i32*row_height,w:width,h:row_height-8};
         let focused=focus.get(i).copied().unwrap_or(0.);
-        menu_card(screen,rect.x,rect.y,rect.w,rect.h,focused,*kind,label,value);
+        let visual=rect.pressed(pressed==Some(i),3,3);
+        menu_card(screen,visual.x,visual.y,visual.w,visual.h,focused,*kind,label,value);
         let lift=(focused*4.) as i32;
         areas.push((i,Rect{x:rect.x-lift,y:rect.y-lift,w:rect.w+lift*2,h:rect.h+lift*2}));
     }
@@ -275,6 +298,10 @@ pub fn touch_settings_extents(rows:usize,height:i32)->(i32,i32) {
 }
 #[cfg(feature="alcatel-9006w")]
 pub fn touch_settings(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32)->Vec<(usize,Rect)> {
+    touch_settings_pressed(screen,rows,scroll,None)
+}
+#[cfg(feature="alcatel-9006w")]
+pub fn touch_settings_pressed(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     let(content,viewport)=touch_settings_extents(rows.len(),h);
     let scroll=scroll.clamp(0,(content-viewport).max(0));
@@ -284,7 +311,8 @@ pub fn touch_settings(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32)-
         let x=24+(i%2) as i32*(width+8);let y=82+(i/2) as i32*row-scroll;
         let top=y.max(82);let bottom=(y+row-8).min(h-24);
         if bottom<=top {continue;}
-        menu_card(screen,x,y,width,row-8,0.,*kind,label,value);
+        let visual=Rect{x,y,w:width,h:row-8}.pressed(pressed==Some(i),3,3);
+        menu_card(screen,visual.x,visual.y,visual.w,visual.h,0.,*kind,label,value);
         hits.push((i,Rect{x,y:top,w:width,h:bottom-top}));
     }
     // The renderer has no viewport scissor. Mask the two reserved strips
@@ -335,6 +363,9 @@ pub fn file_visible(height:i32,volume_root:bool,usb_status:bool)->usize {
 }
 
 pub fn files(screen:&mut Screen,state:Files<'_>)->Vec<(usize,Rect)> {
+    files_pressed(screen,state,None)
+}
+pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     if !state.location.is_empty(){screen.text_case(26,80,fit_text(state.location,2,w-52),2,0xb8d5eb);}
     if state.volume_root {screen.text(26,80,if state.pc_mode {"PC MODE"} else {"STANDARD MODE"},2,0xb8d5eb);}
@@ -353,8 +384,9 @@ pub fn files(screen:&mut Screen,state:Files<'_>)->Vec<(usize,Rect)> {
             let active=i==state.selected;
             let accent=if state.volume_root {0x6fd6bd} else if entry.directory {0xffce7d} else {0x9ec9ff};
             let accent=if screen.light {blend(accent,0x153959,0.55)} else {accent};
-            screen.rounded(24,y,w-48,row-5,10,if active {0x8397ad} else {0x263846});
-            screen.rounded_gradient(25,y+1,w-50,row-7,9,if active {0x344c61} else {0x1e2b39},if active {0x253b4d} else {0x17232f});
+            let visual=Rect{x:24,y,w:w-48,h:row-5}.pressed(pressed==Some(i),10,2);
+            screen.rounded(visual.x,visual.y,visual.w,visual.h,10,if active {0x8397ad} else {0x263846});
+            screen.rounded_gradient(visual.x+1,visual.y+1,visual.w-2,visual.h-2,9,if active {0x344c61} else {0x1e2b39},if active {0x253b4d} else {0x17232f});
             if active {screen.rounded_colors(26,y+10,3,row-25,2,accent,accent);}
             if state.volume_root {icon(screen,38,y+10,35,Icon::Storage,accent);screen.text(86,y+33,entry.origin,1,0xb4c6d3);}
             else if entry.directory {
@@ -392,13 +424,17 @@ pub fn power(screen:&mut Screen,selected:usize) {
     power_for(screen,selected,true)
 }
 pub fn power_for(screen:&mut Screen,selected:usize,controller:bool) {
+    power_for_pressed(screen,selected,controller,None)
+}
+pub fn power_for_pressed(screen:&mut Screen,selected:usize,controller:bool,pressed:Option<usize>) {
     let layout=power_layout(screen.width as i32,screen.height as i32);
     let(x,y)=(layout.panel.x,layout.panel.y);
     screen.rounded(x,y,296,212,18,0x111e34);
     screen.text(x+16,y+12,"POWER",3,0xf6f5ff);
     for(i,label)in ["SHUTDOWN","REBOOT","SUSPEND"].iter().enumerate() {
         let top=layout.rows[i].y;
-        screen.rounded(x+12,top,272,37,9,if selected==i {0x2469ac} else {0x243855});
+        let visual=layout.rows[i].pressed(pressed==Some(i),5,2);
+        screen.rounded(visual.x,visual.y,visual.w,visual.h,9,if selected==i {0x2469ac} else {0x243855});
         let(cx,cy)=(x+33,top+18);
         for dy in -11i32..=11 {for dx in -11i32..=11 {
             let r=dx*dx+dy*dy;
@@ -428,6 +464,22 @@ mod meter_tests {
         assert_eq!(battery_percent("+100%"),Some(100));assert_eq!(battery_percent("0%"),Some(0));
         for(value,width)in [("+3.71V",46),("+BAT",46),("BAT ?",46),("101%",46),("NO BAT",46),("100%",102)] {
             assert_eq!(battery_width(value),width);if width==46{assert_eq!(battery_percent(value),None);}
+        }
+    }
+}
+
+#[cfg(test)]
+mod touch_press_geometry_tests {
+    use super::Rect;
+    #[test]
+    fn press_enlarges_around_center_and_release_restores_exact_bounds(){
+        for r in [Rect{x:24,y:82,w:480,h:48},Rect{x:10,y:10,w:48,h:38},Rect{x:22,y:100,w:300,h:400}] {
+            let p=r.pressed(true,3,3);
+            assert!(p.w>r.w&&p.h>r.h);
+            assert_eq!(p.x*2+p.w,r.x*2+r.w);
+            assert_eq!(p.y*2+p.h,r.y*2+r.h);
+            assert!(p.x>=r.x-3&&p.y>=r.y-3);
+            assert_eq!(r.pressed(false,3,3),r);
         }
     }
 }

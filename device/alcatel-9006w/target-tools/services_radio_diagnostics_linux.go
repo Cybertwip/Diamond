@@ -19,29 +19,30 @@ func radioKernelTail(data []byte) []byte {
 	return data
 }
 
-func (m *serviceManager) captureRadioKernel(stage string) {
+func (m *serviceManager) captureRadioKernel(stage string) []byte {
 	switch stage {
 	case "wifi-link", "wifi-crash", "modem-start", "modem-crash":
 	default:
-		return
+		return nil
 	}
 	data, err := m.run(3*time.Second, "/bin/busybox", "dmesg")
 	if err != nil {
 		m.state(stage+"-kernel", "live kernel capture unavailable: "+err.Error())
-		return
+		return nil
 	}
 	path := "/run/diagnostics/" + stage + "-kernel.log"
 	f, err := os.CreateTemp("/run/diagnostics", ".radio-kernel-")
 	if err != nil {
 		m.state(stage+"-kernel", "private kernel capture could not be created")
-		return
+		return nil
 	}
 	defer os.Remove(f.Name())
 	_, writeErr := f.Write(radioKernelTail(data))
 	closeErr := f.Close()
 	if writeErr != nil || closeErr != nil || os.Rename(f.Name(), path) != nil {
 		m.state(stage+"-kernel", "private kernel capture could not be published")
-		return
+		return nil
 	}
 	m.state(stage+"-kernel", "private snapshot captured; inspect "+path)
+	return radioKernelTail(data)
 }

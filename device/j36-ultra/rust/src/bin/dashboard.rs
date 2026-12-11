@@ -1569,6 +1569,9 @@ fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: I
     if subtitle { s.text_case(tx,y+h/2+6,fit_text(&value,1,available),1,0xe0edff); }
 }
 fn draw_language_picker(s: &mut Screen, selected: usize) {
+    draw_language_picker_pressed(s,selected,None);
+}
+fn draw_language_picker_pressed(s: &mut Screen, selected: usize, pressed:Option<usize>) {
     let w = s.width as i32;
     let h = s.height as i32;
     s.text(24,88,"CHOOSE LANGUAGE",2,0xffffff);
@@ -1578,7 +1581,8 @@ fn draw_language_picker(s: &mut Screen, selected: usize) {
     for (i,name) in localization::NAMES.iter().enumerate() {
         let rect=shared_dashboard::language_rect(w,h,i);
         let(x,y)=(rect.x,rect.y);
-        s.rounded(x,y,rect.w,rect.h,12,if i==selected {0x438ed8} else {0x273b58});
+        let visual=rect.pressed(pressed==Some(i),3,3);
+        s.rounded(visual.x,visual.y,visual.w,visual.h,12,if i==selected {0x438ed8} else {0x273b58});
         let fx=x+12; let fy=y+10;
         let flag = &FLAGS[i*48*30*4..(i+1)*48*30*4];
         for row in 0..30 {

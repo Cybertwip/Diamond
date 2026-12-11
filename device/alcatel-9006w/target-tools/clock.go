@@ -193,3 +193,17 @@ func setDeviceClock(value string, out io.Writer) error {
 	_, err = fmt.Fprintln(out, "UTC clock set and saved against PM8916 RTC")
 	return err
 }
+
+// A plausible wall clock is not evidence of NTP synchronization. Report
+// whether the persisted offset agrees with the current RTC/system sample.
+func clockLiveStatus(now, raw int64, anchor *clockAnchor) string {
+	if !validClock(now) {
+		return "UTC not established; set date/time in Settings or via mixos-target clock-set"
+	}
+	if anchor != nil {
+		if predicted, err := anchor.restore(raw); err == nil && predicted >= now-5 && predicted <= now+5 {
+			return "UTC established; saved PM8916 clock anchor agrees with system time"
+		}
+	}
+	return "UTC established; persistent anchor and NTP synchronization not confirmed"
+}

@@ -124,12 +124,12 @@ impl Keyboard {
             let y = top+r as i32*row_height;
             for (c,k) in row.iter().enumerate() {
                 let key_width = k.units*unit-5;
-                let selected = if controller {self.row==r && self.column==c} else {
-                    pressed.is_some_and(|(px,py)|px>=x&&px<x+key_width&&py>=y&&py<y+row_height-7)
-                };
+                let selected=controller&&self.row==r&&self.column==c;
+                let touched=!controller&&pressed.is_some_and(|(px,py)|px>=x&&px<x+key_width&&py>=y&&py<y+row_height-7);
+                let visual=super::shared_dashboard::Rect{x,y,w:key_width,h:row_height-7}.pressed(touched,2,2);
                 let color = if selected {0x257ee2} else if matches!(k.action, Action::Done) && self.text.len()>=min {0x128666} else if matches!(k.action, Action::Character(_)|Action::Space) {0x424b60} else {0x30394d};
-                s.rounded(x,y+3,key_width,row_height-6,9,0x0c1120);
-                s.rounded_gradient(x,y,key_width,row_height-7,9,super::blend(color,0xffffff,0.22),color);
+                s.rounded(visual.x,visual.y+3,visual.w,visual.h+1,9,0x0c1120);
+                s.rounded_gradient(visual.x,visual.y,visual.w,visual.h,9,super::blend(color,0xffffff,0.22),color);
                 if self.page == Page::Letters && matches!(k.action, Action::Shift) {
                     let size = if self.shifted { 10 } else { 6 };
                     let cx = x+key_width/2-if self.caps_lock { 6 } else { 0 };

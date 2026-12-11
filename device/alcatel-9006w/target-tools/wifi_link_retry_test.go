@@ -13,57 +13,45 @@ import (
 	"testing"
 )
 
-func TestWifiLinkRetryOnlyAfterConfirmedKernelTimeout(t *testing.T) {
+func TestWifiLinkSingleAttempt(t *testing.T) {
 	exit := exec.Command("sh", "-c", "exit 2").Run()
-	rejected := []byte("RTNETLINK answers: Timer expired\n")
 	for _, tc := range []struct {
-		name                  string
-		firstErr              error
-		firstOutput           []byte
-		safeFirst, safeSecond bool
-		waitErr               error
-		attempts              int
-		succeeds              bool
+		name   string
+		err    error
+		output []byte
 	}{
-		{"success", nil, nil, false, false, nil, 1, true},
-		{"kernel-etime", exit, rejected, true, true, nil, 2, true},
-		{"uncertain-timeout", fmt.Errorf("command: %w", context.DeadlineExceeded), rejected, true, true, nil, 1, false},
-		{"cancelled", context.Canceled, rejected, true, true, nil, 1, false},
-		{"different-error", exit, []byte("RTNETLINK answers: Operation not permitted"), true, true, nil, 1, false},
-		{"unconfirmed-down", exit, rejected, false, true, nil, 1, false},
-		{"state-changed", exit, rejected, true, false, nil, 1, false},
-		{"wait-cancelled", exit, rejected, true, true, context.Canceled, 1, false},
+		{"success", nil, nil},
+		{"kernel-etime", exit, []byte("RTNETLINK answers: Timer expired\n")},
+		{"uncertain-timeout", fmt.Errorf("command: %w", context.DeadlineExceeded), nil},
+		{"cancelled", context.Canceled, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			attempts, checks := 0, 0
-			_, err := wifiLinkBringup(context.Background(), func() ([]byte, error) {
-				attempts++
-				if attempts == 1 {
-					return tc.firstOutput, tc.firstErr
-				}
-				return nil, nil
-			}, func() bool {
-				checks++
-				if checks == 1 {
-					return tc.safeFirst
-				}
-				return tc.safeSecond
-			}, func(context.Context) error { return tc.waitErr })
-			if attempts != tc.attempts || (err == nil) != tc.succeeds {
+			attempts := 0
+			out, err := wifiLinkBringup(context.Background(), func() ([]byte, error) { attempts++; return tc.output, tc.err })
+			if attempts != 1 || err != tc.err || string(out) != string(tc.output) {
 				t.Fatalf("attempts=%d err=%v", attempts, err)
 			}
 		})
 	}
-	attempts := 0
-	_, err := wifiLinkBringup(context.Background(), func() ([]byte, error) { attempts++; return rejected, exit }, func() bool { return true }, func(context.Context) error { return nil })
-	if attempts != 2 || err == nil {
-		t.Fatalf("retry was not bounded: %d %v", attempts, err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = wifiLinkBringup(ctx, func() ([]byte, error) { t.Fatal("started after cancellation"); return nil, nil }, func() bool { return true }, func(context.Context) error { return nil })
+	_, err := wifiLinkBringup(ctx, func() ([]byte, error) { t.Fatal("started after cancellation"); return nil, nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestWifiHandshakeClassification(t *testing.T) {
+	for _, tc := range []struct{ log, want string }{
+		{"wcn36xx: ERROR Timeout! No SMD response to req 55 in 10000ms\nwcn36xx: ERROR Failed to push NV to chip", "WLAN HAL NV transfer timed out (request 55); firmware acknowledgement absent"},
+		{"qcom_wcnss_ctrl: timeout waiting for nv upload ack", "WCNSS control NV acknowledgement timed out"},
+		{"qcom_wcnss_ctrl: expected cold boot completion", "WCNSS control cold-boot completion not received"},
+		{"wcn36xx: ERROR Timeout! No SMD response to req 55", ""},
+		{"arbitrary kernel message including identifiers", ""},
+	} {
+		if got := wifiLinkKernelDiagnosis([]byte(tc.log)); got != tc.want {
+			t.Errorf("got %q want %q", got, tc.want)
+		}
 	}
 }
 

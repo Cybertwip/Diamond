@@ -184,6 +184,9 @@ impl Panel{
             }}},Touch::Cancel=>self.gesture=None,
         }false
     }
+    fn pressed_button(&self)->Option<Button>{
+        self.gesture.filter(|(_,_,max,_,_)|*max<=12).and_then(|(_,_,_,_,button)|button)
+    }
     pub fn draw(&mut self,screen:&mut Screen,controller:bool){
         self.hits.clear();let(w,h)=(screen.width as i32,screen.height as i32);
         if let Some((network,keyboard))=&self.keyboard{
@@ -203,7 +206,8 @@ impl Panel{
             let message=if self.pending.is_some()||self.message.starts_with("Request not")||self.message.starts_with("This network")||self.message.starts_with("Wi-Fi action failed"){self.message.clone()}else{status};
             let networks=self.state.networks.iter().map(|n|view::WifiNetwork{ssid:&n.ssid,secure:n.security!="open",supported:n.security!="unsupported",signal:n.signal,connected:n.connected}).collect::<Vec<_>>();
             self.scroll=self.scroll.min(networks.len().saturating_sub(view::wifi_visible(if controller{h}else{h-24})));
-            let areas=if controller{view::wifi_panel(screen,&message,&networks,self.selected)}else{view::wifi_panel_from(screen,&message,&networks,self.scroll,None)};
+            let pressed=match self.pressed_button(){Some(Button::Network(i))=>Some(i),_=>None};
+            let areas=if controller{let visible=view::wifi_visible(h);view::wifi_panel_from_pressed(screen,&message,&networks,self.selected.saturating_sub(visible.saturating_sub(1)),Some(self.selected),pressed)}else{view::wifi_panel_from_pressed(screen,&message,&networks,self.scroll,None,pressed)};
             for(i,r)in areas{self.hits.push((r,Button::Network(i)));}
             let buttons=[("Y","SCAN",Button::Scan),("","DISCONNECT",Button::Disconnect),("","FORGET",Button::Forget),("B","BACK",Button::Back)];
             self.buttons(screen,if controller{&buttons[..]}else{&buttons[..3]},controller);
@@ -213,13 +217,8 @@ impl Panel{
             screen.text(x+18,y+18,"FORGET SAVED NETWORK?",2,0xf0efff);
             screen.text(x+18,y+49,"You can connect again with its password.",1,0xb7c4d9);
             for(i,(label,button))in [("FORGET",Button::ConfirmForget),("CANCEL",Button::CancelForget)].iter().enumerate(){let r=view::Rect{x:x+18+i as i32*176,y:y+94,w:168,h:48};
-                screen.rounded(r.x,r.y,r.w,r.h,10,if i==0{0x9e414d}else{0x304867});screen.text(r.x+18,r.y+17,label,2,0xffffff);self.hits.push((r,*button));}
-        }
-        if let Some((_,_,max,_,Some(pressed)))=self.gesture {
-            if max<=12{if let Some((r,_))=self.hits.iter().rev().find(|(_,b)|*b==pressed){
-                let color=0x9de6d5;screen.rect(r.x,r.y,r.w,2,color);screen.rect(r.x,r.y+r.h-2,r.w,2,color);
-                screen.rect(r.x,r.y,2,r.h,color);screen.rect(r.x+r.w-2,r.y,2,r.h,color);
-            }}
+                let visual=r.pressed(self.pressed_button()==Some(*button),3,3);
+                screen.rounded(visual.x,visual.y,visual.w,visual.h,10,if i==0{0x9e414d}else{0x304867});screen.text(r.x+18,r.y+17,label,2,0xffffff);self.hits.push((r,*button));}
         }
     }
     fn buttons(&mut self,s:&mut Screen,buttons:&[(&str,&str,Button)],controller:bool){
@@ -228,7 +227,8 @@ impl Panel{
     fn buttons_at(&mut self,s:&mut Screen,buttons:&[(&str,&str,Button)],controller:bool,y:i32){
         let w=s.width as i32;let width=(w-48)/buttons.len() as i32;
         for(i,(key,label,button))in buttons.iter().enumerate(){let r=view::Rect{x:24+i as i32*width,y,w:width-6,h:38};
-            s.rounded(r.x,r.y,r.w,r.h,8,0x263b5a);let label=if controller&&!key.is_empty(){format!("{key} {label}")}else{(*label).to_owned()};
+            let visual=r.pressed(self.pressed_button()==Some(*button),2,3);
+            s.rounded(visual.x,visual.y,visual.w,visual.h,8,0x263b5a);let label=if controller&&!key.is_empty(){format!("{key} {label}")}else{(*label).to_owned()};
             let scale=if super::super::text_width(&label,2)<=r.w-12{2}else{1};s.text_case(r.x+6,r.y+(r.h-7*scale)/2,super::super::fit_text(&label,scale,r.w-12),scale,0xe5edf5);self.hits.push((r,*button));
         }
     }

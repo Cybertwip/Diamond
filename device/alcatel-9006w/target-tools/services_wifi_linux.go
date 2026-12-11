@@ -88,34 +88,30 @@ func wifiRetryState(netRoot, remoteRoot, iface string, originalIndex []byte) boo
 	return matches == 1
 }
 
-func waitWifiFirmware(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return ctx.Err()
-	}
-}
-
-// One bounded retry after a definitive kernel rejection; the regular
-// preflight still verifies IFF_UP before starting any supplicant.
-func wifiLinkBringup(ctx context.Context, start func() ([]byte, error), safe func() bool, wait func(context.Context) error) ([]byte, error) {
+// One link transaction per boot. A definite timeout is not proof that
+// the remote firmware is ready to accept another calibration transfer.
+func wifiLinkBringup(ctx context.Context, start func() ([]byte, error)) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	out, err := start()
-	if err == nil || ctx.Err() != nil || !wifiKernelTimerExpired(err, out) || !safe() {
-		return out, err
-	}
-	if waitErr := wait(ctx); waitErr != nil {
-		return out, waitErr
-	}
-	if ctx.Err() != nil || !safe() {
-		return out, err
-	}
 	return start()
+}
+
+// Only static, recognized driver messages are exposed to the service status.
+// Keep all other kernel data in the existing private snapshot.
+func wifiLinkKernelDiagnosis(data []byte) string {
+	log := string(radioKernelTail(data))
+	if strings.Contains(log, "wcn36xx: ERROR Timeout! No SMD response to req 55") &&
+		strings.Contains(log, "wcn36xx: ERROR Failed to push NV to chip") {
+		return "WLAN HAL NV transfer timed out (request 55); firmware acknowledgement absent"
+	}
+	if strings.Contains(log, "timeout waiting for nv upload ack") {
+		return "WCNSS control NV acknowledgement timed out"
+	}
+	if strings.Contains(log, "expected cold boot completion") {
+		return "WCNSS control cold-boot completion not received"
+	}
+	return ""
 }
 
 // The link preflight contains no credentials. Keep the kernel/ip diagnostic
@@ -134,6 +130,9 @@ func wifiLinkFailure(err error, output []byte) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return "Wi-Fi link cancelled; completion unknown: " + detail
+	}
+	if wifiKernelTimerExpired(err, output) {
+		return "Wi-Fi driver link timeout; no automatic retry: " + detail
 	}
 	return "Wi-Fi driver could not enable interface: " + detail
 }

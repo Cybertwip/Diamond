@@ -331,6 +331,9 @@ fn tile_rect(width:i32,height:i32,index:usize,position:f32)->Rect {
     let(x,y,w,h)=home_scene::bounds(width,height,index,position);Rect{x,y,w,h}
 }
 fn touch_rect(rect:view::Rect)->Rect {Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}}
+fn pressed_rect(rect:Rect,active:bool,max_x:i32,max_y:i32)->Rect {
+    touch_rect(view::Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}.pressed(active,max_x,max_y))
+}
 
 struct App {
     page: Page,
@@ -734,7 +737,8 @@ fn wrapped(screen: &mut Screen, x: i32, mut y: i32, text: &str, scale: i32, widt
 
 fn button(screen: &mut Screen, app: &mut App, rect: Rect, label: &str, action: Action, accent: bool) {
     let fill = if accent { 0x146a5c } else { 0x292929 };
-    screen.rounded(rect.x, rect.y, rect.w, rect.h, 12, fill);
+    let visual=pressed_rect(rect,app.pressed_action()==Some(action),5,3);
+    screen.rounded(visual.x,visual.y,visual.w,visual.h,12,fill);
     let scale = if text_width(label, 2) <= rect.w - 18 { 2 } else { 1 };
     let text = fit_text(label, scale, rect.w - 16);
     screen.text_case(rect.x + (rect.w-text_width(text,scale))/2, rect.y+(rect.h-7*scale)/2,
@@ -743,7 +747,8 @@ fn button(screen: &mut Screen, app: &mut App, rect: Rect, label: &str, action: A
 }
 
 fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str, value: &str, action: Action) {
-    menu_card(screen, rect.x, rect.y, rect.w, rect.h, 0., kind, label, value);
+    let visual=pressed_rect(rect,app.pressed_action()==Some(action),3,3);
+    menu_card(screen,visual.x,visual.y,visual.w,visual.h,0.,kind,label,value);
     app.hit(rect, action);
 }
 
@@ -814,11 +819,14 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         if (app.focus[n]-target).abs()<0.002 {app.focus[n]=target;}
     }
     for(i,focus)in app.setting_focus.iter_mut().enumerate(){*focus+=((i==app.setting_selected) as u8 as f32-*focus)*easing;}
+    // Press state is independent of controller focus or the selected row.
+    // An overlay owns its own hits and must not press the hidden page.
+    let pressed=if app.app_menu||app.page==Page::Power{None}else{app.pressed_action()};
     match page {
         Page::Home=>{
             let storage=if app.preview {"STANDARD MODE"}else if app.status.usb.eq_ignore_ascii_case("configured"){ "STANDARD MODE / CONNECTED" }else{"STANDARD MODE"};
-            let areas=view::home(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
-                focus:&app.focus,phase,slide:0,storage});
+            let areas=view::home_pressed(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
+                focus:&app.focus,phase,slide:0,storage},match pressed{Some(Action::Activate(i))=>Some(i),_=>None});
             for(index,rect)in areas {
                 app.hit(touch_rect(rect),Action::Activate(index));
             }
@@ -828,11 +836,12 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         },
         Page::Settings=>{
             let areas=if app.controller_available {
-                view::settings_page(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0)
+                view::settings_page_pressed(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0,
+                    match pressed{Some(Action::Setting(i))=>Some(i),_=>None})
             }else{
                 let (content,viewport)=view::touch_settings_extents(view::SETTINGS_COUNT,h);
                 app.settings_scroll=app.settings_scroll.clamp(0,(content-viewport).max(0));
-                view::touch_settings(screen,&setting_rows(app),app.settings_scroll)
+                view::touch_settings_pressed(screen,&setting_rows(app),app.settings_scroll,match pressed{Some(Action::Setting(i))=>Some(i),_=>None})
             };
             for(index,rect)in areas{app.hit(touch_rect(rect),Action::Setting(index));}
             if app.setting_selected==11 {footer(screen,app,&[("A","THEME"),("B","BACK")],&[Some(Action::Theme),Some(Action::Back)]);}
@@ -840,7 +849,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 &[Some(Action::Navigate(1)),Some(Action::AdjustSetting(1)),Some(Action::AdjustSetting(-1)),Some(Action::Back)]);}
         },
         Page::Language=>{
-            super::draw_language_picker(screen,if app.controller_available{app.language_selected}else{usize::MAX});
+            super::draw_language_picker_pressed(screen,if app.controller_available{app.language_selected}else{usize::MAX},
+                match pressed{Some(Action::ChooseLanguage(i))=>Some(i),_=>None});
             for index in 0..super::localization::NAMES.len(){app.hit(touch_rect(view::language_rect(w,h,index)),Action::ChooseLanguage(index));}
             screen.rect(0,h-60,w,60,screen.surface(0x080808));
             footer(screen,app,&[("A","SELECT"),("B","BACK")],&[Some(Action::ChooseLanguage(app.language_selected)),Some(Action::Back)]);
@@ -851,8 +861,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 (Icon::Joystick,"LANDSCAPE SIDE",format!("{} DEGREES",app.rotation.degrees())),
                 (Icon::Joystick,"AUTO LANDSCAPE",if !app.auto_rotate{"OFF / MANUAL"}else if app.status.orientation.starts_with("Auto rotation unavailable"){"ON / SENSOR UNAVAILABLE"}else{"ON"}.into()),
             ];
-            let areas=view::settings(screen,&rows,&[],0);
-            for(rect,action)in areas.into_iter().zip([Action::Calibrate,Action::Rotate,Action::AutoRotate]) {app.hit(touch_rect(rect),action);}
+            let actions=[Action::Calibrate,Action::Rotate,Action::AutoRotate];
+            let areas=view::settings_page_pressed(screen,&rows,&[],0,0,pressed.and_then(|p|actions.iter().position(|a|*a==p)));
+            for(index,rect)in areas {app.hit(touch_rect(rect),actions[index]);}
             footer(screen,app,&[("B","BACK")],&[Some(Action::Back)]);
         },
         Page::BrightnessLevel|Page::VolumeLevel=>{
@@ -867,8 +878,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 for i in 0..20 {
                     let percent=if brightness{(i+1) as u32*5}else{(i*100/19) as u32};
                     let rect=Rect{x:x+i*unit,y,w:unit-2,h:56};
-                    screen.rounded(rect.x,rect.y,rect.w,rect.h,4,if percent<=value{0x378e79}else{0x293746});
-                    app.hit(rect,if brightness{Action::SetBrightness(percent)}else{Action::SetVolume(percent)});
+                    let action=if brightness{Action::SetBrightness(percent)}else{Action::SetVolume(percent)};
+                    let visual=pressed_rect(rect,pressed==Some(action),1,3);
+                    screen.rounded(visual.x,visual.y,visual.w,visual.h,4,if percent<=value{0x378e79}else{0x293746});
+                    app.hit(rect,action);
                 }
                 screen.text_case(x,y+68,if brightness{"Tap a level (5–100%)"}else{"Tap lower or higher to adjust"},2,0xb7c4d9);
             }
@@ -935,11 +948,11 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
             let label=if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{name:&entry.name,directory:entry.directory,origin:""}).collect();
-            let areas=view::files(screen,view::Files{
+            let areas=view::files_pressed(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
                 location:&label,volume_root:false,pc_mode:false,entries:&entries,start:app.files_scroll,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
                 empty_message:app.files.is_empty().then_some("NO FILES / ADD VIA STORAGE"),usb_status:"",
-            });
+            },match pressed{Some(Action::File(i))=>Some(i),_=>None});
             for(index,rect)in areas {app.hit(touch_rect(rect),Action::File(index));}
             if app.files.is_empty(){footer(screen,app,&[("B","BACK")],&[Some(Action::Back)]);}
             else {let selected=app.files_scroll;footer(screen,app,&[("A","OPEN/PLAY"),("B","BACK")],&[Some(Action::File(selected)),Some(Action::Back)]);}
@@ -979,7 +992,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                     screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);screen.rounded(cx+dx-12,cy+dy-12,24,24,12,0x8bb4a8);
                 }
                 for cap in Gamepad::caps(w,h) {
-                    screen.rounded(cap.rect.x,cap.rect.y,cap.rect.w,cap.rect.h,12,if app.gamepad.cap_pressed(&cap){0x438c76}else{0x284c42});
+                    let visual=pressed_rect(cap.rect,app.gamepad.cap_pressed(&cap),3,3);
+                    screen.rounded(visual.x,visual.y,visual.w,visual.h,12,0x284c42);
                     let scale=if text_width(cap.label,2)<cap.rect.w-8{2}else{1};
                     screen.text_case(cap.rect.x+(cap.rect.w-text_width(cap.label,scale))/2,cap.rect.y+(cap.rect.h-7*scale)/2,cap.label,scale,0xffffff);
                 }
@@ -1019,7 +1033,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     }
     if app.page==Page::Power {
         app.hits.clear();
-        view::power_for(screen,if app.controller_available{app.power_selected}else{usize::MAX},app.controller_available);
+        view::power_for_pressed(screen,if app.controller_available{app.power_selected}else{usize::MAX},app.controller_available,
+            match app.pressed_action(){Some(Action::PowerOff)=>Some(0),Some(Action::Reboot)=>Some(1),Some(Action::Suspend)=>Some(2),_=>None});
         let layout=view::power_layout(w,h);
         for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::Suspend]){app.hit(touch_rect(rect),action);}
         if app.controller_available {app.hit(touch_rect(layout.cancel),Action::Back);app.hit(touch_rect(layout.confirm),Action::Open);}
@@ -1040,14 +1055,6 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         if external {
             button(screen,app,Rect{x:x+12,y:y+144,w:if pad{bw}else{pw-24},h:48},"Keyboard",Action::MenuKeyboard,false);
             if pad {button(screen,app,Rect{x:x+24+bw,y:y+144,w:bw,h:48},"Gamepad",Action::MenuPad,false);}
-        }
-    }
-    if let Some(action)=app.pressed_action() {
-        // Every tap target gets a transient outline, not a persistent selected glyph.
-        if let Some(hit)=app.hits.iter().rev().find(|hit|hit.action==action) {
-            let r=hit.rect;let color=0x9de6d5;
-            screen.rect(r.x,r.y,r.w,2,color);screen.rect(r.x,r.y+r.h-2,r.w,2,color);
-            screen.rect(r.x,r.y,2,r.h,color);screen.rect(r.x+r.w-2,r.y,2,r.h,color);
         }
     }
     let now=Instant::now();
@@ -1438,6 +1445,7 @@ fn run_live(options: Options) -> io::Result<()> {
     });
     let (work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
+    let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
     let gpu_enabled=!matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
     eprintln!("Diamond: renderer policy {}",if gpu_enabled{"Adreno preferred"}else{"native framebuffer recovery"});
@@ -1680,6 +1688,8 @@ fn run_live(options: Options) -> io::Result<()> {
         if app.advance_notice(now){frame_clock.invalidate();}
         let visible=app.busy||now<app.notice_until;
         if visible!=notice_visible{notice_visible=visible;frame_clock.invalidate();}
+        let pressed_now=app.pressed_action();
+        if pressed_now!=last_pressed_visual {last_pressed_visual=pressed_now;frame_clock.invalidate();}
         let animated=framebuffer.turning()||app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some();
         if frame_clock.due(now,animated)&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight) {

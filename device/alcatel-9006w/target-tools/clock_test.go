@@ -104,3 +104,21 @@ func TestClockCommandRejectsUnsupportedUnprivilegedAndOtherBoard(t *testing.T) {
 		}
 	}
 }
+
+func TestClockLiveStatus(t *testing.T) {
+	a := clockAnchor{1939722, 1796965789}
+	if got := clockLiveStatus(a.UTC+4, a.Raw+4, &a); !strings.Contains(got, "anchor agrees") {
+		t.Fatal(got)
+	}
+	for _, raw := range []int64{-1, a.Raw - 1, a.Raw + 100} {
+		if got := clockLiveStatus(a.UTC+4, raw, &a); !strings.Contains(got, "not confirmed") {
+			t.Fatal(got)
+		}
+	}
+	if got := clockLiveStatus(1939722, a.Raw, &a); !strings.Contains(got, "not established") {
+		t.Fatal(got)
+	}
+	if got := clockLiveStatus(a.UTC, -1, nil); !strings.Contains(got, "not confirmed") {
+		t.Fatal(got)
+	}
+}
