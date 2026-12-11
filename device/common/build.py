@@ -672,8 +672,18 @@ def source_archive(path, args):
                     # ART and OpenSLES use relative header links. Preserve only
                     # links contained within their own vendored source tree.
                     target = candidate.readlink()
+                    # OpenSLES ships IID_to_MPH.c already generated. Its old
+                    # developer-only hash generator still points at a removed
+                    # interfaces.c; omit that one obsolete link if dangling.
+                    # Do not relax the checks for real headers or other links.
+                    if (relative.as_posix() == "apps/libopensles-standalone/tools/hashgen/interfaces.c"
+                            and target == Path("../../libopensles/interfaces.c")
+                            and not candidate.exists()):
+                        continue
+                    if target.is_absolute():
+                        raise ValueError("Unsafe vendored source symlink: " + str(relative))
                     resolved = candidate.resolve(strict=True)
-                    if target.is_absolute() or not resolved.is_relative_to(selection.resolve()):
+                    if not resolved.is_relative_to(selection.resolve()):
                         raise ValueError("Unsafe vendored source symlink: " + str(relative))
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
