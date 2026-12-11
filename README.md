@@ -4,9 +4,26 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 | Dashboard with controller controls | Settings with touch controls |
 | :---: | :---: |
-| ![Looping navigation through the Diamond home carousel](docs/images/dashboard-carousel.gif) | ![Diamond touch settings with large two-column controls](docs/images/settings-touch.png) |
+| ![Looping navigation through the Diamond home carousel](docs/images/dashboard-carousel.webp) | ![Diamond touch settings with large two-column controls](docs/images/settings-touch.png) |
 
-*Both previews were rendered by the Diamond dashboard.*
+*Rendered by the Diamond dashboard. The carousel and tile loops are 720p.*
+
+<details>
+<summary>See each dashboard tile in motion</summary>
+
+| Games | Media |
+| :---: | :---: |
+| ![Games controller turning in the carousel](docs/images/dashboard-loops/games.webp) | ![Media headset turning in the carousel](docs/images/dashboard-loops/media.webp) |
+| **Storage** | **Settings** |
+| ![Storage USB drive turning in the carousel](docs/images/dashboard-loops/storage.webp) | ![Settings dial turning in the carousel](docs/images/dashboard-loops/settings.webp) |
+| **Xbox** | **Alice** |
+| ![Xbox sphere pulsing in the carousel](docs/images/dashboard-loops/xbox.webp) | ![Alice envelope and wax seal turning in the carousel](docs/images/dashboard-loops/alice.webp) |
+| **Phone** | **Android** |
+| ![Diamond smartphone turning in the carousel](docs/images/dashboard-loops/phone.webp) | ![Android robot turning in the carousel](docs/images/dashboard-loops/android.webp) |
+| **Windows** | **Camera** |
+| ![Blue Windows panes turning in the carousel](docs/images/dashboard-loops/windows.webp) | ![Camera model turning in the carousel](docs/images/dashboard-loops/camera.webp) |
+
+</details>
 
 ## Devices
 
@@ -15,6 +32,10 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 | J36 Ultra (MT6592) | `j36-ultra` | Diamond firmware |
 | Alcatel OneTouch Pixi 7 / 9006W (MSM8916) | `alcatel-pixi7` | Diamond firmware for this exact model |
 | Joinet J13 | `joinet-j13` | [Diagnostics only](device/joinet-j13/KERNEL_PORT.md). No firmware flashing. |
+
+## Compatibility
+
+Diamond uses Wine and Box86 to run supported 32-bit Windows apps. Windows is mentioned for compatibility, not as a sponsorship or endorsement.
 
 ## Build
 

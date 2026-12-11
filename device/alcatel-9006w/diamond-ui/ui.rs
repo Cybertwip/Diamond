@@ -51,9 +51,12 @@ enum Page { Home, Recent, Application(&'static str), Files(FileKind), Settings, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind { Storage, Media, Games }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewLoop { Carousel, Tile }
+
 struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
-    preview_loop: bool,
+    preview_loop: Option<PreviewLoop>,
     preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool, preview_controller:bool, preview_notification:Option<String>,
     calibrate_touch:bool,
     preview_archive:bool,
@@ -63,7 +66,7 @@ struct Options {
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
-    let mut value = Options { preview: None, width: 1024, height: 600, preview_loop: false,
+    let mut value = Options { preview: None, width: 1024, height: 600, preview_loop: None,
         rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false };
     let mut at = 0;
     let mut preview_arguments=false;
@@ -76,6 +79,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                 dashboard --render-carousel-loop FRAMES.ppm [--width 640 --height 360] [--preview-controller on]\n\
+                dashboard --render-tile-loop FRAMES.ppm --preview-select 0..9 [--width 1920 --height 1080]\n\
                           [--boot-splash]\n\
                           [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
@@ -83,7 +87,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
                 and keeps the existing USB console independent. Preview renders the same\n\
                 Diamond artwork without opening devices, reading sysfs, or running services.\n\
-                Carousel loop writes one lap as a 16 fps stream of PPM frames for encoding.");
+                Loop modes write 16 fps PPM frames for encoding.");
             return Ok(None);
         }
         if option=="--calibrate-touch" {value.calibrate_touch=true;at+=1;continue;}
@@ -92,10 +96,14 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         let argument = args.get(at).ok_or_else(|| invalid("missing option value"))?;
         if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"|"--preview-theme"|"--preview-phone"|"--preview-controller"|"--preview-notification"){preview_arguments=true;}
         match option {
-            "--render-preview" | "--render-carousel-loop" => {
+            "--render-preview" | "--render-carousel-loop" | "--render-tile-loop" => {
                 if value.preview.is_some() { return Err(invalid("choose a single preview output")); }
                 value.preview = Some(PathBuf::from(argument));
-                value.preview_loop = option == "--render-carousel-loop";
+                value.preview_loop = match option {
+                    "--render-carousel-loop" => Some(PreviewLoop::Carousel),
+                    "--render-tile-loop" => Some(PreviewLoop::Tile),
+                    _ => None,
+                };
             }
             "--width" => value.width = argument.parse().map_err(|_| invalid("invalid preview width"))?,
             "--height" => value.height = argument.parse().map_err(|_| invalid("invalid preview height"))?,
@@ -128,8 +136,8 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
     if value.preview.is_none() && preview_arguments {
         return Err(invalid("preview settings require a render output"));
     }
-    if value.preview_loop && (value.preview_page != Page::Home || value.preview_lock || value.boot_splash || value.preview_notification.is_some()) {
-        return Err(invalid("a carousel loop renders the unobstructed home page only"));
+    if value.preview_loop.is_some() && (value.preview_page != Page::Home || value.preview_lock || value.boot_splash || value.preview_notification.is_some()) {
+        return Err(invalid("loop previews render the unobstructed home page only"));
     }
     if value.preview.is_some()&&value.calibrate_touch{return Err(invalid("--calibrate-touch is for the live dashboard; use --preview-page calibration for a preview"));}
     if value.boot_splash&&value.calibrate_touch{return Err(invalid("--boot-splash cannot be combined with calibration"));}
@@ -1493,7 +1501,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     if app.page==Page::Calibration{app.start_calibration(options.width,options.height);}
     if let Some(fixture)=&options.preview_notification{app.alerts.preview(fixture).map_err(invalid)?;}
     let assets=Assets::new();
-    if options.preview_loop {
+    if options.preview_loop == Some(PreviewLoop::Carousel) {
         // Capture the same easing, focus change, and rotation as the live view.
         // Warm up one lap so the last-to-first wrap has no initial jump.
         const FPS: f32 = 16.;
@@ -1506,6 +1514,19 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
             app.selected=(options.preview_select + step/FRAMES_PER_TILE) % TILE_COUNT;
             render(&mut screen,&mut app,&assets,step as f32 * STEP,STEP);
             if frame >= lap { write_ppm(&mut output,&screen)?; }
+        }
+        return Ok(());
+    }
+    if options.preview_loop == Some(PreviewLoop::Tile) {
+        // One exact period. Pixel output remains the shared home scene, with
+        // neighboring tiles at rest and the selected object rocking in place.
+        const FRAMES: usize = 36;
+        let selected=app.selected;
+        for frame in 0..FRAMES {
+            let phase=std::f32::consts::TAU * frame as f32 / FRAMES as f32;
+            app.angles[selected]=0.22 + 0.47 * phase.sin();
+            render(&mut screen,&mut app,&assets,(phase+std::f32::consts::PI)/1.4,0.);
+            write_ppm(&mut output,&screen)?;
         }
         return Ok(());
     }
@@ -2558,7 +2579,10 @@ mod tests {
     fn carousel_loop_only_accepts_a_single_home_output() {
         let parse=|args: &[&str]| options(&args.iter().map(|s|s.to_string()).collect::<Vec<_>>());
         let parsed=parse(&["--render-carousel-loop","frames.ppm","--preview-select","5"]).unwrap().unwrap();
-        assert!(parsed.preview_loop);
+        assert!(parsed.preview_loop == Some(PreviewLoop::Carousel));
+        let tile=parse(&["--render-tile-loop","tile.ppm","--preview-select","9","--width","1920","--height","1080"]).unwrap().unwrap();
+        assert!(tile.preview_loop == Some(PreviewLoop::Tile));
+        assert_eq!((tile.preview_select,tile.width,tile.height),(9,1920,1080));
         assert_eq!(parsed.preview_select,5);
         for args in [["--preview-page","settings"],["--preview-page","lock"],
                      ["--preview-notification","alice"],["--render-preview","also.ppm"]] {
