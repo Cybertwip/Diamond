@@ -42,9 +42,14 @@ impl Scene {
 /// Same artwork on both boards. Keep the application title bar and its
 /// cancel action in the dashboard's ordinary input/overlay path.
 pub fn draw_application_spinner(screen:&mut Screen,elapsed_seconds:f32) {
+    draw_system_spinner(screen,elapsed_seconds,"STARTING APPLICATION");
+}
+
+/// The same Diamond geometry and spin cadence for application and power transitions.
+pub fn draw_system_spinner(screen:&mut Screen,elapsed_seconds:f32,label:&str) {
     let viewport=Viewport::new(screen.width,screen.height).expect("validated dimensions");
     let phase=boot_splash::spin_phase((elapsed_seconds.max(0.)*1_000_000.) as u128);
-    background(screen,viewport);caption(screen,viewport,"STARTING APPLICATION");
+    background(screen,viewport);caption(screen,viewport,label);
     for facet in boot_splash::facets(6,phase,Style {zoom:85,tint:[248,255,255]}) {draw_facet(screen,viewport,facet);}
 }
 

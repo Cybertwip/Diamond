@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
+
+// The outer helper must outlive the service socket's graceful-stop budget.
+const shutdownRequestTimeout = 90 * time.Second
 
 // This path is reached only after the target/root/SoC checks in run(). The
 // marker prevents supervisors from respawning services during shutdown. Its
@@ -49,14 +53,15 @@ func quiescedTargetAction(action string, request func() error) error {
 	f.Close()
 	powerTransitionStage(action, "stopping-services")
 	if _, err := os.Stat("/sbin/mixos-services"); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownRequestTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/bin/sh", "/sbin/mixos-services", "stop")
 		cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Run(); err != nil {
+		cmd.WaitDelay = 2 * time.Second
+		output, err := cmd.CombinedOutput()
+		if err != nil {
 			powerTransitionStage(action, "service-stop-failed")
-			return fmt.Errorf("service shutdown did not complete; power-off was not requested: %w", err)
+			return fmt.Errorf("service shutdown did not complete; %s was not requested: %w: %s", action, err, strings.TrimSpace(string(output)))
 		}
 	}
 	powerTransitionStage(action, "services-stopped-entering-kernel")

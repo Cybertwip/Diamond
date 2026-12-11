@@ -184,6 +184,17 @@ class StorageRuntimeTests(unittest.TestCase):
         for name in ("native", "apps", "media", "system"):
             self.assertEqual((self.root / f"userdata/Diamond/{name}/keep.txt").read_text(), f"Existing {name} state")
 
+    def test_shutdown_can_retry_after_partial_unmount(self):
+        self.make_owned_diamond()
+        self.assertEqual(self.run_storage().returncode, 0)
+        self.configure(fail_unmount="media")
+        result = self.run_storage("stop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.marker(), "unavailable")
+        self.configure(fail_unmount="")
+        self.assert_ram(self.run_storage("stop"))
+        self.assertEqual((self.root / "userdata/Diamond/media/keep.txt").read_text(), "Existing media state")
+
     def test_partial_bind_failure_rolls_back_before_committing_ram(self):
         self.make_owned_diamond()
         self.configure(fail_bind="media")

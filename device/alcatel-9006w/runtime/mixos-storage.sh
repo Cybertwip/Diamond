@@ -217,10 +217,23 @@ start() {
 stop() {
     prepare_paths || return 1
     if ! any_mount; then return 0; fi
+    # A previous failed stop may have removed some owned bind mounts. Validate
+    # the recorded backing volume and EVERY remaining mount before retrying.
     # Never detach a foreign mount merely because it occupies a familiar path.
-    if ! current_persistent_mounts; then unavailable 'cannot stop unowned storage mounts'; return 1; fi
+    if ! read_record || ! owned_mount "$VOLUME" / "$recorded"; then
+        unavailable 'cannot stop unowned storage mounts'; return 1
+    fi
+    pending=
+    for mount_name in system media apps native; do
+        if mounted "$RUN/$mount_name"; then
+            if ! owned_mount "$RUN/$mount_name" "/Diamond/$mount_name" "$recorded"; then
+                unavailable 'cannot stop unowned storage mounts'; return 1
+            fi
+            pending="$pending $mount_name"
+        fi
+    done
     "$BB" sync
-    BOUND='system media apps native'
+    BOUND=$pending
     VOLUME_OWNED=yes
     if ! rollback; then unavailable 'persistent storage is still busy'; return 1; fi
     "$BB" rm -f "$RUN/volume-device"

@@ -352,6 +352,24 @@ fn pressed_rect(rect:Rect,active:bool,max_x:i32,max_y:i32)->Rect {
     touch_rect(view::Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}.pressed(active,max_x,max_y))
 }
 
+// A power action has its own visual lifecycle, independent of ordinary work.
+// Wait for the first completed spinner frame when possible, but never make
+// a hardware power action depend indefinitely on a display driver.
+struct PowerTransition {
+    target: &'static str,
+    began: Instant,
+    submitted_after: Option<u64>,
+}
+impl PowerTransition {
+    fn may_dispatch(&self,now:Instant,completed:u64)->bool {
+        self.submitted_after.is_some_and(|n|completed>n) ||
+            now.saturating_duration_since(self.began)>=Duration::from_secs(1)
+    }
+    fn label(&self)->&'static str {
+        match self.target {"poweroff"=>"SHUTTING DOWN", "reboot"=>"RESTARTING DIAMOND", _=>"RESTARTING"}
+    }
+}
+
 struct App {
     page: Page,
     clock_digits: String,
@@ -394,6 +412,7 @@ struct App {
     power_return:Page,
     power_controls:(bool,bool),
     pending_system:Option<&'static str>,
+    power_transition:Option<PowerTransition>,
     pending_launch:Option<&'static str>,
     keyboard:Keyboard,
     gamepad:Gamepad,
@@ -416,7 +435,7 @@ impl App {
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
-            power_return:Page::Home,power_controls:(false,false),pending_system:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
+            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
             animation_until:Instant::now()+Duration::from_millis(600) }
@@ -434,6 +453,7 @@ impl App {
     }
     fn animate(&mut self) {self.animation_until=Instant::now()+Duration::from_millis(450);}
     fn animating(&self,now:Instant)->bool {
+        if self.power_transition.is_some(){return true;}
         if self.alerts.animating(now){return true;}
         if !self.busy&&now<self.notice_until&&(now.saturating_duration_since(self.notice_started)<Duration::from_millis(450)||self.notice_until.saturating_duration_since(now)<Duration::from_millis(350)){return true;}
         match self.page {
@@ -890,6 +910,11 @@ fn setting_action(index:usize,change:i32)->Action {
 
 fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
     app.hits.clear();screen.light=app.light;
+    if let Some(transition)=&app.power_transition {
+        if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
+        native_splash::draw_system_spinner(screen,transition.began.elapsed().as_secs_f32(),transition.label());
+        return; // no navigation, banners, notifications, or volume overlays
+    }
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
         gpu.begin_alcatel_frame();view::background(screen,phase);
@@ -1156,15 +1181,14 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         }
     }
     let now=Instant::now();
-    if app.busy {view::system_notice(screen,"Applying system action...",1.,None,app.controller_available);}
-    else if now<app.notice_until {
+    if !app.busy&&now<app.notice_until {
         view::system_notice(screen,&app.notice,now.saturating_duration_since(app.notice_started).as_secs_f32(),Some("DISMISS"),app.controller_available);
     }
     // J36 Ultra's dedicated non-interactive volume bar, not a push notice.
     if app.volume.visible(now) {
         let x=w-212;
         // Keep simultaneous, independent system notices readable on small displays.
-        let y=if (app.busy||now<app.notice_until)&&x<(w+420)/2{90}else{12};
+        let y=if !app.busy&&now<app.notice_until&&x<(w+420)/2{90}else{12};
         screen.rounded(x,y,200,60,14,0x111e34);
         let level=app.volume.displayed(app.status.volume,now);
         let label=match level {Some(v) if v.percent()==0=>"SILENT",Some(_)=>"VOLUME",None=>"UNAVAILABLE"};
@@ -1375,6 +1399,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if let Some(target)=target {
                 app.release_input(w,h);if let Some(session)=&mut app.session{session.stop();}
                 app.pending_launch=None;app.pending_system=Some(target);app.busy=true;
+                app.notice_until=Instant::now();app.notice_pending.clear();app.notice_touch=None;
+                app.power_transition=Some(PowerTransition{target,began:Instant::now(),submitted_after:None});
             }
         },
         Action::Power=>{
@@ -1669,7 +1695,7 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
-            if ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
+            if app.power_transition.is_none()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
                 if let Some(rotation)=app.orientation_stability.sample(side,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
@@ -1684,15 +1710,29 @@ fn run_live(options: Options) -> io::Result<()> {
                 if let Err(error)=result{eprintln!("Diamond: volume: {error}");}
             }else{
                 frame_clock.invalidate();app.busy=false;
+                if matches!(kind,Work::Target(_)) {
+                    app.power_transition=None;
+                    app.pending_system=None;
+                    // A returned target helper is a failure, not completion.
+                    // Restore navigation after the owned application is reaped.
+                    if app.session.is_none(){app.page=Page::Home;app.power_return=Page::Home;app.closing_to=None;}
+                }
                 match result {Ok(message)=>app.notice(message),Err(error)=>{eprintln!("Diamond: {error}");app.notice(error);}}
             }
         }
         let before=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing())));
         app.poll_session(screen.width,screen.height);
         if before!=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing()))){frame_clock.invalidate();}
-        if app.session.is_none(){if let Some(target)=app.pending_system.take(){
-            work.send(Work::Target(target)).map_err(|_|io::Error::other("system worker stopped"))?;
-        }}
+        if app.pending_system.is_some()&&app.session.is_some()&&app.power_transition.as_ref().is_some_and(|p|p.began.elapsed()>=Duration::from_secs(15)) {
+            app.pending_system=None;app.power_transition=None;app.busy=false;
+            app.notice("Power action cancelled: foreground application has not stopped.");
+            frame_clock.invalidate();
+        }
+        if app.session.is_none()&&app.power_transition.as_ref().is_none_or(|p|p.may_dispatch(Instant::now(),frame_clock.completed_frames())) {
+            if let Some(target)=app.pending_system.take(){
+                work.send(Work::Target(target)).map_err(|_|io::Error::other("system worker stopped"))?;
+            }
+        }
         inputs.set_calibration_capture(app.page==Page::Calibration);
         inputs.set_calibration(app.calibration);
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
@@ -1826,9 +1866,9 @@ fn run_live(options: Options) -> io::Result<()> {
         let now=Instant::now();
         // Drain all input events first. At most one mixer transaction is in
         // flight, and any burst of presses becomes the latest absolute target.
-        if let Some(gain)=app.volume.next(){
+        if app.power_transition.is_none(){if let Some(gain)=app.volume.next(){
             if volume_work.send(Work::Volume(gain)).is_err(){app.volume.complete(gain,false,now);}
-        }
+        }}
         let volume_now=app.volume.visible(now)&&app.page!=Page::Calibration;
         let visual=(volume_now,if volume_now{app.volume.displayed(app.status.volume,now)}else{None});
         if visual!=volume_visual{volume_visual=visual;frame_clock.invalidate();}
@@ -1842,6 +1882,9 @@ fn run_live(options: Options) -> io::Result<()> {
             &&!screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             let render_started=Instant::now();
+            if let Some(transition)=&mut app.power_transition {
+                if transition.submitted_after.is_none(){transition.submitted_after=Some(frame_clock.completed_frames());}
+            }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
             if let Some(gpu)=screen.gpu.as_ref(){perf_samples+=1;perf_render+=render_started.elapsed().as_secs_f64()*1000.;perf_bytes+=gpu.vertices.len() as u64;}
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now,gpu_pending.is_some())?;
@@ -2040,6 +2083,8 @@ mod tests {
         dispatch(&mut app,Action::Power,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::PowerOff,1024,600,&tx).unwrap();
         assert_eq!(app.pending_system,Some("poweroff"));assert!(app.busy);
+        assert_eq!(app.power_transition.as_ref().unwrap().label(),"SHUTTING DOWN");
+        assert!(app.animating(Instant::now()));
     }
     #[test]
     fn battery_reports_measured_voltage_and_never_invents_capacity() {
@@ -2050,6 +2095,17 @@ mod tests {
         fixture.write("pm8916-battery/capacity",b"63\n");assert_eq!(battery_state(&fixture.0).unwrap(),"Charging 63% 3.98V");
         fixture.write("pm8916-battery/capacity",b"101\n");assert!(battery_state(&fixture.0).unwrap().contains("--%"));
         fixture.write("another/type",b"Battery\n");assert!(battery_state(&fixture.0).is_err());
+    }
+    #[test]
+    fn power_transition_waits_for_a_completed_frame_but_not_forever() {
+        let now=Instant::now();
+        let mut p=PowerTransition{target:"reboot",began:now,submitted_after:None};
+        assert!(!p.may_dispatch(now,10));
+        p.submitted_after=Some(10);
+        assert!(!p.may_dispatch(now,10));
+        assert!(p.may_dispatch(now,11));
+        assert!(p.may_dispatch(now+Duration::from_secs(1),10));
+        assert_eq!(p.label(),"RESTARTING DIAMOND");
     }
     #[test]
     fn present_charging_battery_without_capacity_has_a_meter_and_voltage_in_details() {

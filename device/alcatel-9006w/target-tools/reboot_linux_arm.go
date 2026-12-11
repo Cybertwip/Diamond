@@ -21,7 +21,9 @@ func systemShutdown(action string) error {
 	} else if action != "poweroff" {
 		return errors.New("invalid shutdown operation")
 	}
+	powerTransitionStage(action, "syncing-filesystems")
 	syscall.Sync()
+	powerTransitionStage(action, "entering-kernel-power-action")
 	if err := syscall.Reboot(command); err != nil {
 		return err
 	}
