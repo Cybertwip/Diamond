@@ -45,7 +45,8 @@ def copy(source, destination):
     shutil.copy2(source.resolve(), destination)
     return destination
 
-queue = [copy(extra / "usr/bin/openxcloud", output / "usr/bin/openxcloud")]
+queue = [copy(extra / "usr/bin" / name, output / "usr/bin" / name)
+         for name in ("openxcloud", "box86")]
 queue.append(copy(sysroot / "usr/sbin/mke2fs", output / "usr/sbin/mke2fs"))
 copy(sysroot / "etc/mke2fs.conf", output / "etc/mke2fs.conf")
 for name in ("ffplay", "ffmpeg", "Xvfb", "xkbcomp"):

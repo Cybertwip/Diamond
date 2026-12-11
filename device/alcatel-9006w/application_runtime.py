@@ -46,7 +46,7 @@ SDK_PACKAGES = (
 )
 REQUIRED_ELF = (
     "usr/bin/Xvfb", "usr/bin/ffplay",
-    "usr/bin/openxcloud", "usr/bin/diamond-app-input", "usr/bin/python3.13",
+    "usr/bin/openxcloud", "usr/bin/box86", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
     "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli", "usr/bin/qmicli",
@@ -692,6 +692,12 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         gpu_firmware = prepare_gpu_firmware(root, work, include_wcnss=True)
         for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud", "usr/bin/diamond-gpu-render"):
             (root / name).chmod(0o755)
+        run(["python3", HERE.parent / "common/build-box86.py",
+             "--work", work / "box86-build", "--output", root / "usr/bin/box86",
+             "--compiler", cross_compile + "gcc", "--jobs", str(jobs)])
+        box86_license = root / "opt/mixos/licenses/box86"
+        box86_license.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")
         dependencies = validate_runtime(root)
         entries, identity = runtime_inventory(root)
         final = work / "root"
@@ -709,6 +715,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
               "applications": ["openxcloud", "FFplay", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)"],
+              "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),
