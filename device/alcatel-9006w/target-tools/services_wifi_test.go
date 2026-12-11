@@ -156,3 +156,37 @@ func TestWifiLocalAddressPrefersSameDeviceFactoryAddress(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+func TestWifiControlOnlyMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wifi-control-only")
+	check := func(want, bad bool) {
+		t.Helper()
+		got, err := wifiControlOnly(path)
+		if got != want || (err != nil) != bad {
+			t.Fatalf("got %v, %v; expected %v, bad=%v", got, err, want, bad)
+		}
+	}
+	check(false, false)
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Dir(path), "missing"), path); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+}

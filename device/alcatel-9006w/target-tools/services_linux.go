@@ -434,6 +434,20 @@ func (m *serviceManager) startWifi() {
 		m.state("wifi", "WCNSS/interface changed before link-up; startup refused")
 		return
 	}
+	// Optional local A/B diagnostic. Keep WCNSS, its control-channel setup,
+	// watchdog and health monitoring running, but do not issue WLAN link-up.
+	controlOnly, markerErr := wifiControlOnly("/run/mixos-data/system/wifi-control-only")
+	if markerErr != nil {
+		m.state("wifi", "Invalid Wi-Fi diagnostic marker; no link attempt")
+		return
+	}
+	if controlOnly {
+		m.state("wifi-diagnostic", "control-only: WLAN link-up deliberately omitted")
+		m.state("wifi", "Control-only diagnostic; no WLAN HAL startup requested")
+		m.captureRadioKernel("wifi-link")
+		return
+	}
+	m.state("wifi-diagnostic", "normal: one WLAN link attempt")
 	// Test whether the first request is racing the firmware's post-NV boot.
 	// Keep the original one-attempt rule, watchdog and recovery policy.
 	m.state("wifi-settle", "waiting 8 seconds before first WLAN HAL request")

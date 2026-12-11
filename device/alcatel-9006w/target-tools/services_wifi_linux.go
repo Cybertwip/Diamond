@@ -88,6 +88,22 @@ func wifiRetryState(netRoot, remoteRoot, iface string, originalIndex []byte) boo
 	return matches == 1
 }
 
+// An empty private regular file is an explicit offline diagnostic opt-in.
+// Never follow a symlink, read a device, or accept a malformed marker.
+func wifiControlOnly(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != 0 {
+		return false, errors.New("invalid Wi-Fi diagnostic marker")
+	}
+	return true, nil
+}
+
 // Experimental board-specific quiet period before the first WLAN HAL request.
 // A running remoteproc and registered netdev do not establish firmware readiness.
 // This is a bounded timing experiment, not a claim that the firmware is ready.

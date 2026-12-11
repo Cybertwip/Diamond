@@ -1,0 +1,46 @@
+diff --git a/drivers/soc/qcom/wcnss_ctrl.c b/drivers/soc/qcom/wcnss_ctrl.c
+--- a/drivers/soc/qcom/wcnss_ctrl.c
++++ b/drivers/soc/qcom/wcnss_ctrl.c
+@@ -151,8 +151,10 @@
+ 		nvresp = data;
+ 		wcnss->ack_status = nvresp->status;
++		dev_info(wcnss->dev, "Diamond WCNSS CTRL NV ack=%u\n",
++			 (unsigned int)nvresp->status);
+ 		complete(&wcnss->ack);
+ 		break;
+ 	case WCNSS_CBC_COMPLETE_IND:
+-		dev_dbg(wcnss->dev, "cold boot complete\n");
++		dev_info(wcnss->dev, "Diamond WCNSS CTRL cold boot complete\n");
+ 		complete(&wcnss->cbc);
+ 		break;
+@@ -303,2 +305,4 @@
++	dev_info(wcnss->dev, "Diamond WCNSS CTRL NV complete, expect_cbc=%u\n",
++		 (unsigned int)expect_cbc);
+ 	/* Wait for pending cold boot completion if indicated by the nv downloader */
+ 	if (expect_cbc) {
+diff --git a/drivers/net/wireless/ath/wcn36xx/smd.c b/drivers/net/wireless/ath/wcn36xx/smd.c
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -434,3 +434,5 @@
+ 	ret = rpmsg_send(wcn->smd_channel, wcn->hal_buf, len);
++	if (req_type == WCN36XX_HAL_DOWNLOAD_NV_REQ)
++		pr_info("Diamond WLAN HAL NV host send result=%d bytes=%zu\n", ret, len);
+ 	if (ret) {
+ 		wcn36xx_err("HAL TX failed for req %d\n", req_type);
+@@ -552,8 +554,16 @@
++		pr_info("Diamond WLAN HAL NV fragment=%u bytes=%u final=%u\n",
++			(unsigned int)msg_body.frag_number,
++			(unsigned int)msg_body.nv_img_buffer_size,
++			(unsigned int)msg_body.last_fragment);
+ 		ret = wcn36xx_smd_send_and_wait(wcn, msg_body.header.len);
++		pr_info("Diamond WLAN HAL NV fragment=%u completion=%d\n",
++			(unsigned int)msg_body.frag_number, ret);
+ 		if (ret)
+ 			goto out_unlock;
+ 		ret = wcn36xx_smd_rsp_status_check(wcn->hal_buf,
+ 						   wcn->hal_rsp_len);
++		pr_info("Diamond WLAN HAL NV fragment=%u status=%d\n",
++			(unsigned int)msg_body.frag_number, ret);
+ 		if (ret) {
+ 			wcn36xx_err("hal_load_nv response failed err=%d\n",
+ 				    ret);

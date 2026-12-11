@@ -682,6 +682,7 @@ def compile_kernel(args):
                     ("vadc-batt-therm-processed.patch", "captured PM8916 thermistor voltage"),
                     ("usb-pixi7-current-budget.patch", "9006W gadget current budget notifications"),
                     ("wcnss-regulator-selection.patch", "WCNSS Pronto power-domain regulator selection"),
+                    ("wcnss-nv-trace.patch", "WCNSS control and WLAN NV metadata diagnostics"),
                     ("kxtj9-iio.patch", "captured Kionix alternative accelerometer"),
                     ("pstore-init-early.patch", "board-gated early pstore filesystem"),
                     ("drm-arm32-dma-domain.patch", "ARM32 display and GPU IOMMU ownership"),
