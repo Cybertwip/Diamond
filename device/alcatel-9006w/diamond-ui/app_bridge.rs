@@ -97,10 +97,15 @@ impl Frame {
     }
 }
 
+use super::super::debug_bridge::Output;
+use std::os::unix::process::ExitStatusExt;
+
 pub struct Session {
     child: Child, started: Instant, stopping: Option<Instant>, reaped: bool,
     width: usize, height: usize, frame: Option<Frame>, input: Option<UnixStream>,
     pub error: Option<String>,
+    debug_output: Option<Output>,
+    debug_headless: bool,
 }
 
 pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "games" | "phone" | "network" | "alice" | "android" | "box86") }
@@ -129,7 +134,30 @@ impl Session {
         let child = command.arg("--width").arg(width.to_string()).arg("--height").arg(height.to_string())
             .stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0).spawn()?;
         Ok(Self { child, started: Instant::now(), stopping: None, reaped: false,
-            width, height, frame: None, input: None, error: None })
+            width, height, frame: None, input: None, error: None, debug_output: None, debug_headless: false })
+    }
+
+    pub fn spawn_debug(id:&str,args:&[String],width:usize,height:usize,output:Output)->io::Result<Self> {
+        let mut child=Command::new("/sbin/mixos-app")
+            .args(["debug-launch",id,&width.to_string(),&height.to_string(),"--"])
+            .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .process_group(0).spawn()?;
+        output.attach(&mut child);
+        Ok(Self{child,started:Instant::now(),stopping:None,reaped:false,
+            width,height,frame:None,input:None,error:None,debug_output:Some(output),
+            debug_headless:args==["--diamond-install-only"]})
+    }
+
+    pub fn debug_pid(&self)->Option<u32> {
+        self.debug_output.as_ref()?;
+        let marker=OpenOptions::new().read(true).custom_flags(O_NOFOLLOW)
+            .open(Path::new(SESSION_ROOT).join("debug-pid")).ok()?;
+        let meta=marker.metadata().ok()?;
+        if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0 {return None;}
+        let mut pids=String::new();
+        marker.take(48).read_to_string(&mut pids).ok()?;
+        let (parent,child)=pids.trim_end().split_once(' ')?;
+        (parent.parse::<u32>().ok()?==self.child.id()).then(||child.parse().ok()).flatten()
     }
 
     pub fn ready(&self) -> bool { self.frame.is_some() && self.input.is_some() }
@@ -148,6 +176,9 @@ impl Session {
 
     pub fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.child.try_wait()? {
+            if let Some(output)=&self.debug_output {
+                output.exited(status.code().unwrap_or_else(||128+status.signal().unwrap_or(0)));
+            }
             if !status.success() && self.error.is_none() { self.error = read_supervisor_error(self.child.id()); }
             self.reaped = true; return Ok(Some(status));
         }
@@ -158,7 +189,7 @@ impl Session {
             }
             return Ok(None);
         }
-        if !self.ready() {
+        if !self.debug_headless&&!self.ready() {
             match self.connect() {
                 Ok(_) => {},
                 Err(error) if error.kind() == io::ErrorKind::NotFound || error.kind() == io::ErrorKind::ConnectionRefused => {},
@@ -337,7 +368,7 @@ mod tests {
     fn session_stop_reaps_its_owned_child_without_terminating_an_unrelated_process() {
         let child=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
         let mut unrelated=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
-        let mut session=Session{child,started:Instant::now(),stopping:None,reaped:false,width:1024,height:522,frame:None,input:None,error:None};
+        let mut session=Session{child,started:Instant::now(),stopping:None,reaped:false,width:1024,height:522,frame:None,input:None,error:None,debug_output:None,debug_headless:false};
         session.stop();assert!(session.closing());
         let deadline=Instant::now()+Duration::from_secs(2);
         while session.poll().unwrap().is_none(){assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(5));}

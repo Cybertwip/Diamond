@@ -20,6 +20,7 @@ mod battery_estimate;
 mod touch_policy;
 mod volume_control;
 mod usb_ui;
+mod debug_usb;
 mod xbox_touch;
 mod screen_lock;
 
@@ -451,6 +452,8 @@ struct App {
     files_scroll:usize,
     archives: archive_ui::ArchiveUi,
     session: Option<app_bridge::Session>,
+    debug_run: Option<String>,
+    debug_usb: debug_usb::DebugUsb,
     parked_app:Option<ParkedApp>,
     app_return:Page,
     app_path:Option<PathBuf>,
@@ -482,7 +485,7 @@ impl App {
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
-            archives:archive_ui::ArchiveUi::default(),session:None,parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
+            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
@@ -648,9 +651,14 @@ impl App {
         match result {
             Ok(Some(status))=>{
                 let session=self.session.take().unwrap();
+                let debug=self.debug_run.take().is_some();
                 let was_parked=self.parked_app.take().is_some();
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
                 if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
+                if debug&&self.closing_to.is_none()&&self.pending_system.is_none() {
+                    self.closing_to=Some(self.app_return);
+                    self.notice(if status.success(){"USB Debug application finished."}else{"USB Debug application failed. Check its captured host logs."});
+                }
                 if was_parked {
                     // A background exit cannot interrupt the active dashboard
                     // page, menu, or gesture. System transitions still wait for
@@ -980,7 +988,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android Apps","box86"=>"Box86 Apps",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android Apps","box86"=>"Box86 Apps","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
 
@@ -1413,6 +1421,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         app.usb.draw(screen,phase);
     }
     app.alerts.draw(screen);
+    if app.debug_usb.active() {app.hits.clear();app.debug_usb.draw(screen);}
 }
 
 fn write_ppm(file: &mut File, screen: &Screen) -> io::Result<()> {
@@ -1641,7 +1650,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::UsbMode=>{
             if app.usb.available&&!app.usb.token.is_empty(){
                 app.release_input(width as i32,height as i32);
-                app.usb.open();
+                app.usb.open_settings();
             }else{app.notice("Connect USB to select a mode.");}
         },
         Action::Info(text)=>app.notice(text),
@@ -1887,6 +1896,7 @@ fn run_live(options: Options) -> io::Result<()> {
     present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,Instant::now(),false)?;
     if !ready {return Err(io::Error::other("initial framebuffer was not committed"));}
     startup_stage("first-frame-committed");
+    if let Err(error)=app.debug_usb.open() {eprintln!("Diamond USB Debug: {error}");}
     // Services, radio queries and input probing are not boot-display gates.
     let alert_client=phone_notifications::Client::new();
     let wifi_client=native_wifi::Client::new();
@@ -2028,7 +2038,7 @@ fn run_live(options: Options) -> io::Result<()> {
             app.status=status;
         }
         let usb_before=app.usb.active();
-        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input();
+        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
@@ -2039,6 +2049,13 @@ fn run_live(options: Options) -> io::Result<()> {
             if app.page==Page::Files(FileKind::Storage){app.refresh_files();}
             frame_clock.invalidate();
         }
+        let mut debug=std::mem::take(&mut app.debug_usb);
+        let before=debug.active();
+        if debug.poll(&mut app,polled,screen.width,screen.height) {
+            if debug.active()&&!before {inputs.discard_pending_contacts();app.release_input(screen.width as i32,screen.height as i32);}
+            frame_clock.invalidate();
+        }
+        app.debug_usb=debug;
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
             if app.power_transition.is_none()&&!app.screen_lock.captures_input()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
@@ -2182,6 +2199,10 @@ fn run_live(options: Options) -> io::Result<()> {
                 continue;
             }
             if app.busy{continue;}
+            if app.debug_usb.active()&&!matches!(event,Event::Power(_)|Event::Key(116)) {
+                app.debug_usb.event(&event,screen.width as i32,screen.height as i32);
+                continue;
+            }
             if app.page!=Page::Calibration&&!alert_input_blocked {
                 if let Event::Touch(Touch::Down(x,y))=event {
                     if app.alerts.touch(0,x,y,screen.width as i32,screen.height as i32,Instant::now()) {

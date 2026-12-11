@@ -45,10 +45,11 @@ wait_duration() {
 case "${1:-}" in
     '') ;;
     --configure-only) mode=configure ;;
-    *) printf 'Usage: %s [--configure-only]\n' "$0" >&2; exit 2 ;;
+    --mode-owner) mode=owner ;;
+    *) printf 'Usage: %s [--configure-only|--mode-owner]\n' "$0" >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
-    printf 'Usage: %s [--configure-only]\n' "$0" >&2
+    printf 'Usage: %s [--configure-only|--mode-owner]\n' "$0" >&2
     exit 2
 fi
 case "${MIXOS_USB_CONSOLE:-on}" in
@@ -255,6 +256,16 @@ configure() {
 
 configure || exit 1
 if [ "$mode" = configure ]; then exit 0; fi
+# The integrated path never starts the ttyGS0 reader. Keep its ACM function
+# allocated so the separate Debug function cannot turn into that console.
+if [ "$mode" = owner ]; then
+    if [ "$SYSFS" = /sys ] && [ -x /sbin/mixos-usb-mode ]; then
+        debug_policy=none
+        [ ! -f /etc/mixos-application-runtime ] || debug_policy=debug
+        exec /bin/sh /sbin/mixos-usb-mode "$SELECTED_UDC" "$debug_policy" >>/run/diagnostics/usb-mode.log 2>&1
+    fi
+    exit 1
+fi
 
 # The shared helper creates ttyGS0 from the running kernel's sysfs major/minor,
 # retains its open RDWR descriptor, and starts a shell with setsid -c. It never
@@ -263,7 +274,9 @@ if [ "$mode" = configure ]; then exit 0; fi
 console_pid=$!
 # Only the real board uses the mode supervisor, not configfs fixtures.
 if [ "$SYSFS" = /sys ] && [ -x /sbin/mixos-usb-mode ]; then
-    /bin/sh /sbin/mixos-usb-mode "$SELECTED_UDC" >>/run/diagnostics/usb-mode.log 2>&1 &
+    # Explicit recovery may expose an unauthenticated ttyGS0 shell. Never
+    # offer the paired developer service for the same boot.
+    /bin/sh /sbin/mixos-usb-mode "$SELECTED_UDC" none >>/run/diagnostics/usb-mode.log 2>&1 &
     mode_pid=$!
 fi
 wait "$console_pid"

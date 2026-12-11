@@ -678,26 +678,36 @@ impl UsbMode {
     }}
 }
 pub fn usb_label(mode:&str)->&'static str {
+    if mode=="debug" { return "USB DEBUG"; }
     match mode {"charge"=>UsbMode::Charge,"pc"=>UsbMode::Pc,"gip"|"hid"=>UsbMode::Gamepad,_=>UsbMode::Standard}.label()
 }
 pub fn usb_prompt_layout(width:i32,height:i32)->Rect {
+    usb_prompt_layout_rows(width,height,USB_MODES.len())
+}
+pub fn usb_prompt_layout_rows(width:i32,height:i32,rows:usize)->Rect {
     let w=(width-24).min(380);
-    Rect{x:(width-w)/2,y:(height-212)/2,w,h:212}
+    let h=212+42*(rows.saturating_sub(USB_MODES.len())) as i32;
+    Rect{x:(width-w)/2,y:(height-h)/2,w,h}
 }
 pub fn usb_prompt_row(panel: Rect, i: usize)->Rect {
     Rect{x:panel.x+12,y:panel.y+46+i as i32*42,w:panel.w-24,h:38}
 }
 pub fn usb_prompt_footer(panel: Rect)->Rect {
-    Rect{x:panel.x+12,y:panel.y+174,w:panel.w-24,h:34}
+    Rect{x:panel.x+12,y:panel.y+panel.h-38,w:panel.w-24,h:34}
 }
 pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,hint:&str) {
-    let panel=usb_prompt_layout(screen.width as i32,screen.height as i32);
+    usb_mode_prompt_rows(screen,selected,hint,"USB CONNECTED",false);
+}
+pub fn usb_mode_prompt_rows(screen:&mut Screen,selected:usize,hint:&str,title:&str,debug:bool) {
+    let (width,height)=(screen.width as i32,screen.height as i32);
+    let panel=if debug { usb_prompt_layout_rows(width,height,USB_MODES.len()+1) }
+        else { usb_prompt_layout(width,height) };
     screen.rounded_gradient(panel.x,panel.y,panel.w,panel.h,16,0x33383c,0x171a1c);
-    screen.text(panel.x+18,panel.y+16,"USB CONNECTED",2,0xffffff);
-    for (i,mode) in USB_MODES.iter().enumerate() {
+    screen.text(panel.x+18,panel.y+16,title,2,0xffffff);
+    for (i,label) in USB_MODES.iter().map(|mode|mode.label()).chain(debug.then_some("USB DEBUG")).enumerate() {
         let row=usb_prompt_row(panel,i);
         if i==selected {screen.rounded(row.x,row.y,row.w,row.h,8,0x465750);}
-        screen.text(row.x+12,row.y+9,mode.label(),2,0xf2f5f3);
+        screen.text(row.x+12,row.y+9,label,2,0xf2f5f3);
     }
     let footer=usb_prompt_footer(panel);
     screen.text(footer.x+8,footer.y+9,hint,1,0xd9e0df);

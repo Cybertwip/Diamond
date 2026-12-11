@@ -11,7 +11,26 @@
 #include <sys/klog.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#ifdef MIXDBG_PIXI7
+#include <sys/ioctl.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
+#define DEBUG_HELLO "MixOS Pixi7 debug 1\n"
+#define DEBUG_NAME "Alcatel Pixi 7 (9006W)"
+#define DEBUG_RUNTIME "/opt/mixos/runtime"
+#define DEBUG_VERSION "/run/diagnostics/dashboard-ui-revision"
+#define DEBUG_SERIAL "/run/diamond-usb-debug/serial"
+#define DEBUG_OFFLINE "Verified Pixi 7 internal ext4 app storage is unavailable."
+#else
+#define DEBUG_HELLO "MixOS J36 debug 1\n"
+#define DEBUG_NAME "Virtua J36 Ultra"
+#define DEBUG_RUNTIME "/usb/system/apps"
+#define DEBUG_VERSION "/firmware-version"
+#define DEBUG_SERIAL "/run/j36/usb-serial"
+#define DEBUG_OFFLINE "MixOS app storage is offline. Insert a valid VIRTUA SD card."
+#endif
 #include "debug-app.h"
+#include "../../common/debug-apk.h"
 #include <termios.h>
 #include <unistd.h>
 
@@ -41,22 +60,46 @@ static void field(FILE *out, const char *label, const char *path)
     if (file) fclose(file);
 }
 
+static int debug_guest_ready(enum debug_app_kind kind)
+{
+    if (kind==DEBUG_APP_APK) return !diamond_debug_apk_available(DEBUG_RUNTIME);
+    if (kind==DEBUG_APP_WINDOWS)
+        return !access(DEBUG_RUNTIME "/usr/bin/box86",X_OK) &&
+            !access(DEBUG_RUNTIME "/usr/lib/wine/wine",X_OK) &&
+            !access(DEBUG_RUNTIME "/usr/lib/wine/wineserver32",X_OK) &&
+            !access(DEBUG_RUNTIME "/usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so",R_OK) &&
+            !access(DEBUG_RUNTIME "/usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll",R_OK);
+    return kind==DEBUG_APP_LINUX;
+}
+
 static int snapshot(const char *command, int app_storage)
 {
-    if (!strcmp(command, "hello")) return snprintf(reply, sizeof reply, "MixOS J36 debug 1\n");
-    if (!strcmp(command, "capabilities"))
-        return snprintf(reply, sizeof reply, "%s\n", app_storage ? "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1" : "pair-v1 identity-v1 flash-diagnostics");
+    if (!strcmp(command, "hello")) return snprintf(reply, sizeof reply, DEBUG_HELLO);
+    if (!strcmp(command, "capabilities")) {
+        if (!app_storage) return snprintf(reply,sizeof reply,"pair-v1 identity-v1 flash-diagnostics\n");
+        return snprintf(reply,sizeof reply,
+            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1%s%s\n",
+            debug_guest_ready(DEBUG_APP_APK) ? " apk-install-v1" : "",
+            debug_guest_ready(DEBUG_APP_WINDOWS) ? " windows-runtime-v1" : "");
+    }
     if (!strcmp(command,"identity")) {
         FILE *out=fmemopen(reply,sizeof reply,"w");
         if (!out) return -1;
-        fputs("Name: Virtua J36 Ultra\nPlatform: linux\nArchitecture: armv7hf\n",out);
-        field(out,"Version","/firmware-version");
-        field(out,"Serial","/run/j36/usb-serial");
+        fputs("Name: " DEBUG_NAME "\nPlatform: linux\nArchitecture: armv7hf\n",out);
+        field(out,"Version",DEBUG_VERSION);
+        field(out,"Serial",DEBUG_SERIAL);
         int n=ftell(out);
         fclose(out);
         return n;
     }
     if (!strcmp(command, "kernel")) return klogctl(3, reply, LIMIT); // read without clearing
+#ifdef MIXDBG_PIXI7
+    if (!strcmp(command,"dashboard-crash")) return log_tail("/run/diagnostics/diamond.log");
+    if (!strcmp(command,"init-crash")) return log_tail("/run/diagnostics/boot.log");
+    if (!strcmp(command,"last-kernel")) return log_tail("/run/diagnostics/dmesg.log");
+    if (!strcmp(command,"pc-log")) return log_tail("/run/diagnostics/usb-mode.log");
+    if (!strcmp(command,"xbox") || !strcmp(command,"media")) return log_tail("/run/diagnostics/apps-runtime.log");
+#else
     if (!strcmp(command, "browser")) return log_tail("/usb/config/browser.log");
     if (!strcmp(command, "xbox")) return log_tail("/usb/config/xbox.log");
     if (!strcmp(command, "media")) return log_tail("/usb/config/media.log");
@@ -67,6 +110,7 @@ static int snapshot(const char *command, int app_storage)
     }
     if (!strcmp(command, "last-kernel")) return log_tail("/usb/config/last-kernel.log");
     if (!strcmp(command, "pc-log")) return log_tail("/usb/config/pc-mode.log");
+#endif
     if (strcmp(command, "status") && strcmp(command, "usb") && strcmp(command, "power")) {
         errno = EINVAL;
         return -1;
@@ -74,7 +118,10 @@ static int snapshot(const char *command, int app_storage)
     FILE *out = fmemopen(reply, sizeof reply, "w");
     if (!out) return -1;
     if (!strcmp(command, "status")) {
-        field(out, "MixOS Virtua firmware", "/firmware-version");
+        field(out, "Firmware", DEBUG_VERSION);
+#ifdef MIXDBG_PIXI7
+        field(out, "Storage", "/run/mixos-storage-kind");
+#else
         FILE *cmdline = fopen("/proc/cmdline", "r");
         char option[256];
         while (cmdline && fscanf(cmdline, "%255s", option) == 1) {
@@ -84,22 +131,30 @@ static int snapshot(const char *command, int app_storage)
             if (sscanf(option,"mixos.lk_verify_ms=%lu",&ms)==1) fprintf(out,"LK SHA-1 (ms): %lu\n",ms);
         }
         if (cmdline) fclose(cmdline);
+#endif
         field(out, "Online CPUs", "/sys/devices/system/cpu/online");
         field(out, "Present CPUs", "/sys/devices/system/cpu/present");
         field(out, "Uptime", "/proc/uptime");
+#ifndef MIXDBG_PIXI7
         field(out, "Recovery", "/run/mixos-recovery-reason");
         field(out, "Settings volume", "/run/mixos-preferences-volume");
         field(out, "Settings storage error", "/run/mixos-preferences-error");
         field(out, "First dashboard frame (s)", "/first-dashboard-frame");
+#endif
         struct statvfs space;
         if (app_storage && !statvfs(DEBUG_APPS,&space))
-            fprintf(out,"SD deployment space (MiB): %llu\n",(unsigned long long)space.f_bavail*space.f_frsize/1048576);
+            fprintf(out,"App deployment space (MiB): %llu\n",(unsigned long long)space.f_bavail*space.f_frsize/1048576);
     }
     if (strcmp(command, "power")) {
+#ifdef MIXDBG_PIXI7
+        field(out, "USB mode", "/run/mixos-usb-mode-state");
+        field(out, "USB debug error", "/run/mixos-usb-mode-error");
+#else
         field(out, "Storage mode", "/storage-mode");
         field(out, "Storage error", "/storage-error");
         field(out, "USB debug error", "/run/mixos-debug-error");
         fprintf(out, "VIRTUA exported: %s\n", access("/storage-exported", F_OK) ? "no" : "yes");
+#endif
         DIR *udcs = opendir("/sys/class/udc");
         if (udcs) {
             struct dirent *ent;
@@ -116,6 +171,11 @@ static int snapshot(const char *command, int app_storage)
         }
     }
     if (strcmp(command, "usb")) {
+#ifdef MIXDBG_PIXI7
+        field(out, "Battery (%)", "/sys/class/power_supply/pm8916-battery/capacity");
+        field(out, "Battery status", "/sys/class/power_supply/pm8916-battery/status");
+        field(out, "USB online", "/sys/class/power_supply/pm8916-usb/online");
+#else
         field(out, "Battery (%)", "/sys/class/power_supply/battery/capacity");
         field(out, "Battery status", "/sys/class/power_supply/battery/status");
         field(out, "Battery (uV)", "/sys/class/power_supply/battery/voltage_now");
@@ -123,6 +183,7 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Power source", "/sys/class/power_supply/usb/source_kind");
         field(out, "Charger input present", "/sys/class/power_supply/usb/charger_present");
         field(out, "OTG VBUS", "/sys/class/power_supply/usb/otg_vbus_present");
+#endif
     }
     int length = ftell(out);
     fclose(out);
@@ -151,6 +212,10 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     struct termios tty;
     if (tcgetattr(fd, &tty) < 0) return;
     cfmakeraw(&tty);
+#ifdef MIXDBG_PIXI7
+    tty.c_cflag |= CLOCAL;
+    tty.c_cflag &= ~CRTSCTS;
+#endif
     if (tcsetattr(fd, TCSANOW, &tty) < 0) return;
     char cmd[1024];
     size_t used = 0;
@@ -174,7 +239,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         if (!strncmp(cmd, "MIXDBG/2 ", 9)) {
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;
-            } else if (paths ? transfer(fd, cmd+9, paths, &package) : v2_reply(fd,"ERR","MixOS app storage is offline. Insert a valid VIRTUA SD card.")) break;
+            } else if (paths ? transfer(fd, cmd+9, paths, &package) : v2_reply(fd,"ERR",DEBUG_OFFLINE)) break;
         } else if (!strncmp(cmd, "MIXDBG/1 ", 9)) {
             char *command = cmd+9;
             if (!strcmp(command,"hello") || !strcmp(command,"challenge")) {
@@ -198,26 +263,60 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     pairing_reset(&pair);
 }
 
+#ifdef MIXDBG_PIXI7
+static int pixi_app_store(void)
+{
+    struct statfs info;
+    struct stat st;
+    return !lstat(DEBUG_ROOT,&st) && S_ISDIR(st.st_mode) && st.st_uid==0 &&
+        !(st.st_mode&0077) && !statfs(DEBUG_ROOT,&info) && info.f_type==EXT4_SUPER_MAGIC &&
+        !access("/run/diamond-usb-debug/persistent",F_OK);
+}
+#else
 #include "ctw.h"
+#endif
 
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && !strncmp(argv[1],"--ctw-",6)) return update_command(argc,argv);
     const struct debug_paths paths = { DEBUG_FILES, DEBUG_APPS, DEBUG_LAUNCH };
+#ifdef MIXDBG_PIXI7
+    /* The mode owner passes the port allocated to the separate ACM function.
+     * ttyGS0 is permanently reserved for the independent boot console. */
+    if (argc != 2 || strlen(argv[1]) != 6 || strncmp(argv[1],"ttyGS",5) ||
+        argv[1][5]<'1' || argv[1][5]>'7') return 2;
+    char tty_path[12];
+    snprintf(tty_path,sizeof tty_path,"/dev/%s",argv[1]);
+    int flash = !pixi_app_store();
+    const struct trust_paths trust = { DEBUG_ROOT "/paired-hosts", "/run/diamond-usb-debug/paired-hosts",
+        "/run/diamond-usb-debug/persistent", DEBUG_LAUNCH };
+#else
+    const char *tty_path = "/dev/ttyGS0";
+    if (argc >= 2 && !strncmp(argv[1],"--ctw-",6)) return update_command(argc,argv);
     const struct trust_paths trust = { "/run/mixos-userdata/mixos/paired-hosts", "/run/j36/paired-hosts",
         "/run/mixos-preferences-ready", DEBUG_LAUNCH };
     int flash = argc == 2 && !strcmp(argv[1], "--flash");
     if (argc != 1 && !flash) return 2;
+#endif
     if (!flash) {
         int files = directory_at(AT_FDCWD, paths.files, 0);
         if (files < 0) flash = 1;
         else {
+#ifdef MIXDBG_PIXI7
+            /* The dashboard does not share this store with the app UID. */
+            struct stat st;
+            if (fstat(files,&st) || st.st_uid || (st.st_mode&0022)) flash=1;
+#else
             if (fchown(files, 0, 65534) || fchmod(files, 02770)) perror("Debug exchange directory");
+#endif
             close(files);
         }
         int apps = directory_at(AT_FDCWD, paths.apps, 0);
         if (apps < 0) flash = 1;
         else {
+#ifdef MIXDBG_PIXI7
+            struct stat st;
+            if (fstat(apps,&st) || st.st_uid || (st.st_mode&0022)) return 1;
+#endif
             if (flock(apps, LOCK_EX|LOCK_NB)) { perror("Debug app store in use"); return 1; }
             if (fchown(apps, 0, 0) || fchmod(apps, 0755)) perror("Debug apps directory");
             DIR *entries=fdopendir(dup(apps));
@@ -230,8 +329,14 @@ int main(int argc, char **argv)
         }
     }
     for (;;) {
-        int fd = open("/dev/ttyGS0", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-        if (fd >= 0) { serve(fd, flash ? NULL : &paths,&trust); close(fd); }
+        int fd = open(tty_path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0) {
+#ifdef MIXDBG_PIXI7
+            if (isatty(fd) && !ioctl(fd,TIOCEXCL))
+#endif
+                serve(fd, flash ? NULL : &paths,&trust);
+            close(fd);
+        }
         usleep(200000);
     }
 }

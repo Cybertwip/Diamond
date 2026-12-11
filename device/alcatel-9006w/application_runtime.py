@@ -43,7 +43,7 @@ SDK_PACKAGES = (
     "libc6-dev", "linux-libc-dev", "libx11-dev", "libxtst-dev", "libxdamage-dev",
     "libvulkan-dev", "libavcodec-dev", "libavformat-dev", "libavutil-dev",
     "libswscale-dev", "libswresample-dev", "libasound2-dev", "libudev-dev",
-    "libopus-dev", "libssl-dev", "libdbus-1-dev", "libxkbcommon-dev",
+    "libopus-dev", "libssl-dev", "libsodium-dev", "libdbus-1-dev", "libxkbcommon-dev",
     "libwayland-dev", "libstdc++-14-dev", "libgbm-dev", "libegl-dev", "libgles-dev", "libdrm-dev",
     "libsdl2-dev", "libmpg123-dev", "libfreetype-dev",
 )
@@ -55,7 +55,7 @@ REQUIRED_ELF = (
     "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli", "usr/bin/qmicli",
     "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli", "usr/sbin/iw", "usr/sbin/ip",
     "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
-    "usr/bin/diamond-gpu-render",
+    "usr/bin/diamond-gpu-render", "usr/bin/diamond-usb-debug",
 )
 GPU_FIRMWARE_FILES = ("a300_pfp.fw", "a300_pm4.fw")
 
@@ -391,6 +391,25 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
     return supervisor, helper
 
 
+def compile_usb_debug(sdk: Path, root: Path, cross_compile: str):
+    """Compile the same MIXDBG bridge against authenticated Debian ARMhf libsodium."""
+    sources = HERE.parent / "j36-ultra/tools"
+    output = root / "usr/bin/diamond-usb-debug"
+    library = sdk / "usr/lib" / TRIPLET / "libsodium.a"
+    if not library.is_file():
+        raise RuntimeError("Authenticated Debian ARMhf libsodium archive is missing")
+    run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-static",
+         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+         "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard", "-DMIXDBG_PIXI7",
+         sources / "usb-debug.c", library, "-o", output])
+    run([cross_compile + "strip", "--strip-unneeded", output])
+    require_arm_elf(output, static=True)
+    notices = root / "opt/mixos/licenses/libsodium"
+    notices.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(sdk / "usr/share/doc/libsodium-dev/copyright", notices / "copyright")
+    return output
+
+
 def compile_gpu_renderer(sdk: Path, destination: Path, cross_compile: str):
     """Build only the board's small GLES/KMS worker; Rust stays static."""
     destination.mkdir(parents=True, exist_ok=True)
@@ -650,7 +669,7 @@ def validated_wcnss_image(root: Path):
     return image
 
 
-def validate_runtime(root: Path):
+def validate_runtime(root: Path, *, staged_wine32=False):
     normalize_links(root)
     wcnss_image = validated_wcnss_image(root)
     for name in REQUIRED_ELF:
@@ -667,7 +686,13 @@ def validate_runtime(root: Path):
     # the directly launched executable. No host ldd execution is involved.
     libraries = {}
     objects = []
+    guest_roots = (root / "usr/lib/wine", root / "usr/lib/i386-linux-gnu") if staged_wine32 else ()
     for path in root.rglob("*"):
+        # Signed Wine32 is checked as a separate i386 dependency closure by
+        # its build-time stager. Never satisfy a native ARMhf dependency
+        # using an identically named guest library.
+        if any(path.is_relative_to(guest) for guest in guest_roots):
+            continue
         if not path.is_file() or path.is_symlink():
             continue
         with path.open("rb") as stream:
@@ -682,7 +707,8 @@ def validate_runtime(root: Path):
         libraries.setdefault(path.name, []).append(path)
         objects.append(path)
     for path in root.rglob("*"):
-        if path.is_symlink() and path.is_file():
+        if (path.is_symlink() and path.is_file() and
+                not any(path.is_relative_to(guest) or path.resolve().is_relative_to(guest) for guest in guest_roots)):
             libraries.setdefault(path.name, []).append(path)
     missing = []
     def needed(path):
@@ -720,6 +746,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile)
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
         prepare_runtime(root, packages)
+        usb_debug = compile_usb_debug(sdk, root, cross_compile)
         # Stage the same pinned stand-alone ARMhf executable as J36. This
         # private app root will be part of the sealed ext4 image, not initramfs.
         sevenzip_notices = root / "opt/mixos/licenses/7zip"
@@ -737,6 +764,10 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         run(["python3", HERE.parent / "common/build-box86.py",
              "--work", shared / "box86-build", "--output", root / "usr/bin/box86",
              "--compiler", cross_compile + "gcc", "--jobs", str(jobs)])
+        wine32 = os.environ.get("DIAMOND_WINE32") == "1"
+        if wine32:
+            run(["python3", HERE.parent / "common/stage-wine32.py",
+                 "--work", shared / "wine32", "--apps-root", root])
         box86_license = root / "opt/mixos/licenses/box86"
         box86_license.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")
@@ -760,7 +791,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
             with template.open("wb") as file:
                 subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
-        dependencies = validate_runtime(root)
+        dependencies = validate_runtime(root, staged_wine32=wine32)
         entries, identity = runtime_inventory(root)
         final = work / "root"
         _remove(final)
@@ -778,7 +809,9 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
               "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
+              "wine32_staged": wine32,
               "sevenzip": sevenzip_report,
+              "usb_debug_sha256": sha256(usb_debug),
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),

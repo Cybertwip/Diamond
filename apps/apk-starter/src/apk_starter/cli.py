@@ -16,7 +16,7 @@ from pathlib import Path
 from .apkinfo import PACKAGE_RE, ApkInfo, read_apk_info, read_icon
 from .errors import ApkError, NoMenuEntry, SignatureConflict, StarterError, UsageError, describe_error
 from .i18n import _
-from . import dexopt, diag, i18n, isolation, offload, splits
+from . import apksig, dexopt, diag, i18n, isolation, offload, splits
 from .launch import (DEFAULT_SIZE, build_command, build_env, cached_apk_info, parse_size, prepare_apk,
                      remember_size, remembered_size, sdk_for)
 from .paths import PROFILE_RE, Paths, apply_profile
@@ -283,7 +283,8 @@ def install_files(paths: Paths, files: list[Path], lang: str | None, env: Mappin
 def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ...], lang: str | None,
                   env: Mapping[str, str] | None, report: Callable[[str], None] = _stderr,
                   warn: Callable[[str], None] = _stderr, flt: str = dexopt.FULL,
-                  installer: str | None = None, *, prepare: bool = True) -> ApkInfo:
+                  installer: str | None = None, *, prepare: bool = True,
+                  debug_signer: apksig.Signer | None = None) -> ApkInfo:
     from . import portal
     required_seed = offload.enabled(os.environ if env is None else env) and info.package == "com.aurora.store"
     if required_seed:
@@ -294,6 +295,10 @@ def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ..
         # old metadata write. It is never eligible for offloading.
         meta = {} if required_seed else offload.metadata(paths, info.package)
         restoring = offload.KEY in meta
+        if debug_signer is not None:
+            from .debug_install import check_existing
+            if check_existing(paths, info, debug_signer, meta, os.environ if env is None else env):
+                return info
         if not restoring:
             check_signer(paths, info)
         with offload.restore_sources(paths, meta, info.path, parts) as (base, sources):
@@ -503,6 +508,8 @@ def _parser() -> argparse.ArgumentParser:
                                                       "and its parts, or one .apks/.xapk file"))
     g.add_argument("--install-request", metavar="APK", help=argparse.SUPPRESS)  # from an app store, via ATL
     g.add_argument("--uninstall-request", metavar="PACKAGE", help=argparse.SUPPRESS)  # likewise
+    g.add_argument("--diamond-debug-install", action="store_true", help=argparse.SUPPRESS)
+    g.add_argument("--diamond-debug-run", action="store_true", help=argparse.SUPPRESS)
     g.add_argument("--details", metavar="PACKAGE", help=argparse.SUPPRESS)  # an app's settings: the window
     g.add_argument("--setup-microg-window", action="store_true", help=argparse.SUPPRESS)  # microG offered: the window
     g.add_argument("--setup-aurora", action="store_true",
@@ -567,6 +574,16 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
         parser.error(_("--purge only works with --remove or --remove-all"))
     paths = Paths.from_env(env)
 
+    if args.diamond_debug_install or args.diamond_debug_run:
+        if len(argv) != 1:
+            raise UsageError("MIXDBG APK actions accept no extra arguments or paths.")
+        from .debug_install import install
+        info = install(paths, env)
+        print(f"Installed {info.package} ({info.version_name or info.version_code}) on the Android SD profile.", flush=True)
+        if args.diamond_debug_install:
+            return 0
+        return _start(paths, args, None, None, [info.package], env, mixed_debug=True)
+
     if args.version:
         b = read_build_info(paths.build_info())
         print(f"apk-starter {VERSION} (ATL {b['atl_commit'][:12]}, ART {b['art_commit'][:12]})")
@@ -623,7 +640,7 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
 
 
 def _start(paths: Paths, args, level: str | None, into: Path | None, tail: list[str],
-           env: Mapping[str, str]) -> int:
+           env: Mapping[str, str], *, mixed_debug: bool = False) -> int:
     target, atl_args = tail[0], tail[1:]
     if notice := native_notice(paths, env):
         _stderr(notice)
@@ -652,18 +669,18 @@ def _start(paths: Paths, args, level: str | None, into: Path | None, tail: list[
         info = cached_apk_info(paths, apk, lang_from_env(env), read_apk_info)
     with offload.lifetime(paths, info.package, editing=False, env=env):
         offload.refuse_launch(paths, info.package)
-        return _run_installed(paths, args, level, into, info, atl_args, env)
+        return _run_installed(paths, args, level, into, info, atl_args, env, mixed_debug=mixed_debug)
 
 
 def _run_installed(paths: Paths, args, level: str | None, into: Path | None, info: ApkInfo,
-                   atl_args: list[str], env: Mapping[str, str]) -> int:
+                   atl_args: list[str], env: Mapping[str, str], *, mixed_debug: bool = False) -> int:
     if args.size:
         size = parse_size(args.size)
     else:
         size = remembered_size(paths, info.package) or DEFAULT_SIZE
     started = datetime.now().astimezone()
     mine = load_settings(paths.settings()).app(info.package)
-    if level is None:                               # «Debug» / «Debug full» ticked for this app in the window: every start
+    if level is None and not mixed_debug:           # «Debug» / «Debug full» ticked for this app in the window: every start
         level = "debug-full" if mine.debug_full else "debug" if mine.debug else None
     debug_dir = None
     if level is not None:                           # a normal start writes no log
@@ -695,10 +712,12 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
                                         shots=level == "debug-full")
         elif isolation.enabled(env):               # a sandbox of its own, as Android's user ID per app
             with isolation.Sandbox(paths, info.package, app_id, env) as sandbox:
-                rc = run_atl(sandbox.command(cmd, child_env), dict(env), None, {}, ended)
+                rc = run_atl(sandbox.command(cmd, child_env), dict(env), None, {}, ended,
+                             preserve_streams=mixed_debug)
         else:
-            rc = run_atl(cmd, child_env, None, {}, ended)
-        _tell_crash(env, info.label, rc, ended.get("gpu_lost", False))
+            rc = run_atl(cmd, child_env, None, {}, ended, preserve_streams=mixed_debug)
+        if not mixed_debug:
+            _tell_crash(env, info.label, rc, ended.get("gpu_lost", False))
         return rc
     finally:
         if debug_dir is not None:                   # one archive, as soon as the app has ended

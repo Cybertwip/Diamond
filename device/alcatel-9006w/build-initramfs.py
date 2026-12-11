@@ -123,6 +123,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["etc"] = b"", stat.S_IFDIR | 0o755
         entries["etc/mixos-usb-stack"] = b"configfs\n", stat.S_IFREG | 0o644
         entries["sbin/mixos-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/mixos-usb-debug-mode"] = (HERE / "runtime/usb-debug-mode.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-usb-mode"] = (HERE / "runtime/usb-mode.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-startup-log"] = (HERE / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/mixos-persistent-diagnostics"] = (HERE / "runtime/persistent-diagnostics.sh").read_bytes(), stat.S_IFREG | 0o755
@@ -257,7 +258,7 @@ def main() -> int:
                            args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
                            args.application_supervisor, args.firmware_profile, args.storage_profile, args.device,
                            HERE / "runtime/init", HERE / "runtime/usb-console.sh",
-                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh", HERE / "runtime/usb-mode.sh",
+                           HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh", HERE / "runtime/usb-mode.sh", HERE / "runtime/usb-debug-mode.sh",
                            HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh", HERE / "runtime/persistent-diagnostics.sh",
                            HERE / "runtime/mdev.conf") if path is not None] + (FONT_LICENSES if args.dashboard else []))
         arch = require_static_arm(args.busybox.read_bytes())

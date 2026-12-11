@@ -8,9 +8,16 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#ifdef MIXDBG_PIXI7
+#define DEBUG_ROOT "/run/mixos-data/system/usb-debug"
+#define DEBUG_FILES DEBUG_ROOT "/files"
+#define DEBUG_APPS DEBUG_ROOT "/apps"
+#define DEBUG_LAUNCH "/run/diamond-usb-debug/launch"
+#else
 #define DEBUG_FILES "/run/mixos-library-card/.mixos-deploy/files"
 #define DEBUG_APPS "/run/mixos-library-card/.mixos-deploy/apps"
 #define DEBUG_LAUNCH "/run/j36/debug-launch"
+#endif
 static int app_name(const char *name)
 {
     size_t n = strlen(name);
@@ -47,6 +54,29 @@ static int package_file(int root, const char *relative)
         dir=next;
     }
     return -1;
+}
+
+#define DEBUG_KIND ".mixdbg-kind"
+enum debug_app_kind { DEBUG_APP_INVALID=-1, DEBUG_APP_LINUX=0, DEBUG_APP_APK, DEBUG_APP_WINDOWS };
+
+/* Legacy native packages have no kind record. A malformed record never
+ * falls back to Linux, even if the entry has a misleading suffix. */
+static inline enum debug_app_kind debug_package_kind(int app)
+{
+    struct stat st;
+    if (fstat(app,&st)) return DEBUG_APP_INVALID;
+    if (S_ISREG(st.st_mode)) return DEBUG_APP_LINUX;
+    if (!S_ISDIR(st.st_mode)) { errno=ENOEXEC; return DEBUG_APP_INVALID; }
+    int fd=openat(app,DEBUG_KIND,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return errno==ENOENT ? DEBUG_APP_LINUX : DEBUG_APP_INVALID;
+    char kind[16];
+    ssize_t n=fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size>=(off_t)sizeof kind ?
+        -1 : read(fd,kind,sizeof kind);
+    close(fd);
+    if (n==4 && !memcmp(kind,"apk\n",4)) return DEBUG_APP_APK;
+    if (n==8 && !memcmp(kind,"windows\n",8)) return DEBUG_APP_WINDOWS;
+    errno=ENOEXEC;
+    return DEBUG_APP_INVALID;
 }
 
 static int installed_executable(int app, char *entry, size_t capacity)

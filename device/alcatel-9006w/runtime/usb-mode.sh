@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 # Single Qualcomm USB-mode owner. Only the reserved gadgets and the dedicated
-# public transfer image are touched. The diagnostic ACM gadget is retained.
+# public transfer image are touched. The independent diagnostic ACM gadget is retained.
 set -u
 BB=/bin/busybox
 G=/sys/kernel/config/usb_gadget
@@ -21,6 +21,7 @@ IMAGE=$IMAGE_DIR/public.img
 LOCAL=$RUN/mixos-usb-share
 PAD_HELPER=$RUNTIME/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
+DEBUG_ALLOWED=${2:-none}
 MODE=standard
 PAD_PID=
 PAD_RECOVERIES=0
@@ -123,6 +124,8 @@ start_pc() {
     "$BB" ln -s "$PC/functions/mass_storage.share" "$PC/configs/c.1/share" &&
     attr "$PC/UDC" "$UDC"
 }
+. /sbin/mixos-usb-debug-mode
+
 stop_pad() {
     if [ -n "$PAD_PID" ]; then
         kill "$PAD_PID" 2>/dev/null || :
@@ -166,7 +169,7 @@ recover_pad() {
     standard || error "USB gamepad cleanup incomplete"
 }
 standard() {
-    stop_pad && stop_pc || return 1
+    stop_debug && stop_pad && stop_pc || return 1
     current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
     [ "$current" = "$UDC" ] || { [ -z "$current" ] && attr "$ACM/UDC" "$UDC"; } || return 1
     MODE=standard
@@ -177,12 +180,13 @@ standard() {
 switch_mode() {
     requested=$1
     [ "$requested" != "$MODE" ] || return 0
-    case "$requested" in standard|charge|pc|gip|hid) ;; *) return 1;; esac
+    case "$requested" in standard|charge|pc|gip|hid|debug) ;; *) return 1;; esac
     if [ "$requested" = standard ]; then standard; return; fi
     [ "$ATTACHED" = 1 ] || return 1
-    stop_pad && stop_pc && unbind_acm || return 1
+    stop_debug && stop_pad && stop_pc && unbind_acm || return 1
     case "$requested" in
         charge) ;;
+        debug) start_debug || return 1;;
         pc) start_pc || return 1;;
         gip|hid) start_pad "$requested" || return 1;;
     esac
@@ -191,7 +195,7 @@ switch_mode() {
     publish "$STATE" "$MODE"
 }
 shutdown_modes() {
-    if stop_pad && stop_pc && detach_local; then
+    if stop_debug && stop_pad && stop_pc && detach_local; then
         current=$("$BB" cat "$ACM/UDC" 2>/dev/null || :)
         [ -n "$current" ] || attr "$ACM/UDC" "$UDC" || :
         publish "$STATE" standard
@@ -199,10 +203,11 @@ shutdown_modes() {
         error "USB mode cleanup incomplete"
     fi
     "$BB" sync
-    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE"
+    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE" "$RUN/mixos-usb-debug-available"
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
 publish "$STATE" standard
+[ "$DEBUG_ALLOWED" != debug ] || publish "$RUN/mixos-usb-debug-available" enabled
 "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR"
 last=unknown
 stable=0
@@ -223,6 +228,10 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
             fi;;
         *) last=unknown;stable=0;;
     esac
+    if [ -n "$DEBUG_PID" ] && ! kill -0 "$DEBUG_PID" 2>/dev/null; then
+        error "USB Debug service stopped; restoring Standard Mode"
+        standard || error "USB Debug cleanup incomplete"
+    fi
     if [ -n "$PAD_PID" ] && ! kill -0 "$PAD_PID" 2>/dev/null; then
         recover_pad
     fi
