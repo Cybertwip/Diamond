@@ -20,6 +20,7 @@ mod battery_estimate;
 mod touch_policy;
 mod volume_control;
 mod usb_ui;
+mod xbox_touch;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -71,7 +72,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi] [--preview-select 0..6]\n\
+                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox] [--preview-select 0..6]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-notification call|sms|reply|alice]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
@@ -99,7 +100,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-page" => value.preview_page = match argument.as_str() {
                 "home" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
                 "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
-                "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,
+                "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,"xbox"=>Page::Application("xbox"),
                 _ => return Err(invalid("unknown preview page")),
             },
             _ => return Err(invalid("unknown dashboard option; use --help")),
@@ -379,7 +380,8 @@ struct App {
     device_identity:device_identity::Client,
     alerts:phone_notifications::Overlay,
     wifi:native_wifi::Panel,
-    controller_available:bool,physical:physical_gamepad::Broker,
+    controller_available:bool, touch_available:bool, physical:physical_gamepad::Broker,
+    xbox_touch:xbox_touch::Controls,
     selected: usize,
     carousel: f32,
     angles: [f32; TILE_COUNT],
@@ -432,7 +434,7 @@ struct App {
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -537,7 +539,9 @@ impl App {
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
-        self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=matches!(id,"xbox"|"games");
+        self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=id=="games"&&self.touch_available&&!self.controller_available;
+        self.gamepad.xbox=id=="xbox";
+        self.xbox_touch=xbox_touch::Controls::new();
         self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
         if self.preview {return;}
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-TITLE_HEIGHT as usize) {
@@ -651,6 +655,19 @@ impl App {
             Touch::Cancel if self.edge_gesture.is_some()=>{self.edge_gesture=None;Some(None)},
             _=>None,
         }
+    }
+    fn sync_xbox_controls(&mut self,now:Instant,width:i32,height:i32)->bool {
+        if !matches!(self.page,Page::Application("xbox")){return false;}
+        let ready=self.preview||self.session.as_ref().is_some_and(|s|s.ready()&&!s.closing());
+        if !self.preview{self.xbox_touch.poll(now,ready);}
+        let blocked=!ready||self.app_menu||self.keyboard.visible||self.usb.active()
+            ||self.alerts.modal()||self.busy;
+        let visible=self.xbox_touch.visible(self.touch_available,self.controller_available,blocked);
+        if visible==self.gamepad.visible{return false;}
+        self.gamepad.visible=visible;
+        let commands=self.pointer.touch(Touch::Cancel,now);self.send(commands);
+        let commands=self.gamepad.update(&[],width,height);self.send(commands);
+        true
     }
     fn app_touch(&mut self,event:Touch,width:i32,height:i32)->bool {
         if self.app_menu {return false;}
@@ -1169,7 +1186,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                     native_splash::draw_application_spinner(screen,phase);
                 }
             }
-            if app.gamepad.visible&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
+            if app.gamepad.visible&&(app.preview||app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing())) {
+                if app.gamepad.xbox {
+                    xbox_touch::draw(screen,&app.gamepad);
+                }else{
                 for (i,(cx,cy,r)) in Gamepad::sticks(w,h).into_iter().enumerate() {
                     let(dx,dy)=app.gamepad.stick_offset(i,r);
                     screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);screen.rounded(cx+dx-12,cy+dy-12,24,24,12,0x8bb4a8);
@@ -1179,6 +1199,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                     screen.rounded(visual.x,visual.y,visual.w,visual.h,12,0x284c42);
                     let scale=if text_width(cap.label,2)<cap.rect.w-8{2}else{1};
                     screen.text_case(cap.rect.x+(cap.rect.w-text_width(cap.label,scale))/2,cap.rect.y+(cap.rect.h-7*scale)/2,cap.label,scale,0xffffff);
+                }
                 }
             }
             if app.keyboard.visible {
@@ -1214,6 +1235,20 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let hints:&[(&str,&str)]=if pad {&[("","KEYBOARD"),("","PAD")]}else{&[("Y","KEYBOARD")]};
             let areas=view::hints_for(screen,w-224,44,200,hints,app.controller_available);
             for(rect,action)in areas.into_iter().zip([Action::Keyboard,Action::Pad]) {app.hit(touch_rect(rect),action);}
+        }else if id=="xbox"&&app.touch_available {
+            let compact=w<540;
+            let title=if compact{"Xbox"}else{"Xbox Cloud Gaming"};
+            screen.text_case(24,49,title,2,0xd5f1d5);
+            let width=if compact{((w-140)/3).clamp(52,75)}else{108};
+            let labels=if compact {
+                [("PAUSE",Action::AppMenu),("KEYS",Action::Keyboard),(if app.gamepad.visible{"HIDE PAD"}else{"PAD"},Action::Pad)]
+            }else{
+                [("PAUSE",Action::AppMenu),("KEYBOARD",Action::Keyboard),(if app.gamepad.visible{"HIDE PAD"}else{"CONTROLS"},Action::Pad)]
+            };
+            for (i,(label,action)) in labels.into_iter().enumerate() {
+                let rect=Rect{x:w-24-(i as i32+1)*(width+7),y:40,w:width,h:36};
+                button(screen,app,rect,label,action,action==Action::Pad&&app.gamepad.visible);
+            }
         }else{
             view::title(screen,page_title(page));
             button(screen,app,Rect{x:w-118,y:42,w:94,h:32},"PAUSE",Action::AppMenu,false);
@@ -1294,6 +1329,11 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     }
     let mut app=App::new(true,options.rotation.unwrap_or(Rotation::R90));
     app.page=options.preview_page; app.selected=options.preview_select;app.light=options.preview_light;app.phone_capable=options.preview_phone;app.controller_available=options.preview_controller;app.alerts.set_controller(app.controller_available);
+    if app.page==Page::Application("xbox"){
+        app.launch("xbox",None,options.width,options.height);
+        app.xbox_touch.toggle(false);
+        app.sync_xbox_controls(Instant::now(),options.width as i32,options.height as i32);
+    }
     if app.page==Page::Wifi{app.wifi.open();}
     app.setting_focus[app.setting_selected]=1.;
     app.carousel=app.selected as f32; app.focus[app.selected]=1.;
@@ -1588,8 +1628,14 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Key(key)=>{if let Some(command)=app.keyboard.apply(key){app.send(vec![command]);}},
         Action::Pad=>{
             let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
-            app.gamepad.visible=!app.gamepad.visible;app.keyboard.visible=false;
-            if !app.gamepad.visible{let commands=app.gamepad.update(&[],w,h);app.send(commands);}
+            if app.gamepad.xbox {
+                app.xbox_touch.toggle(app.gamepad.visible);
+                app.keyboard.visible=false;
+                app.sync_xbox_controls(Instant::now(),w,h);
+            }else{
+                app.gamepad.visible=!app.gamepad.visible;app.keyboard.visible=false;
+                if !app.gamepad.visible{let commands=app.gamepad.update(&[],w,h);app.send(commands);}
+            }
         },
     }
     Ok(())
@@ -1900,10 +1946,21 @@ fn run_live(options: Options) -> io::Result<()> {
         let connected=inputs.controller_connected();
         if app.controller_available!=connected{
             app.controller_available=connected;app.alerts.set_controller(connected);frame_clock.invalidate();
-            if connected&&app.gamepad.visible{app.gamepad.visible=false;let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);}
+            if connected&&app.gamepad.visible&&!app.gamepad.xbox{app.gamepad.visible=false;let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);}
+        }
+        let touch_available=inputs.touch_connected();
+        if app.touch_available!=touch_available{
+            app.touch_available=touch_available;
+            frame_clock.invalidate();
+        }
+        if app.sync_xbox_controls(polled,screen.width as i32,screen.height as i32) {
+            inputs.discard_pending_contacts();
+            events.retain(|event|!matches!(event,Event::Touch(_)));
+            frame_clock.invalidate();
         }
         while let Some(event)=events.pop_front(){
             frame_clock.invalidate();
+            let pad_was_visible=app.gamepad.visible;
             if let Event::Controller(report)=event{
                 let mut keys=app.physical.report(report);
                 let game=!app.usb.active()&&matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
@@ -1985,7 +2042,10 @@ fn run_live(options: Options) -> io::Result<()> {
             if let Some(action)=app.input(event,screen.width as i32,screen.height as i32){dispatch(&mut app,action,screen.width,screen.height,&work)?;}
             // Contacts used to enter or leave the dashboard belong only to the
             // old view. Do not replay them as application mouse/gamepad input.
-            if was_parked!=app.parked_app.is_some(){inputs.discard_pending_contacts();break;}
+            if was_parked!=app.parked_app.is_some()||pad_was_visible!=app.gamepad.visible{
+                inputs.discard_pending_contacts();
+                break;
+            }
             // Events already decoded in this batch use the old transform. Do
             // not replay them into controls after calibration starts/finishes.
             if was_calibrating!=(app.page==Page::Calibration){calibration_transition=true;break;}

@@ -514,11 +514,13 @@ impl LibraryView {
         ui.painter().rect_filled(full, 0.0, theme::BACKGROUND);
 
         let top = Rect::from_min_size(full.min, vec2(full.width(), theme::HEADER_HEIGHT));
-        let sidebar_t = ui.ctx().animate_bool_with_time(
-            Id::unique("sidebar_collapsed"),
-            self.sidebar_collapsed,
-            0.16,
-        );
+        // A narrow touch display uses a reachable icon rail rather than
+        // spending nearly half the available width on desktop sidebar text.
+        let sidebar_t = if full.width() < 880.0 && crate::managed_display::managed_session() {
+            1.0
+        }else{
+            ui.ctx().animate_bool_with_time(Id::unique("sidebar_collapsed"),self.sidebar_collapsed,0.16)
+        };
         let wide = full.width() >= 1100.0;
         let expanded_w = if wide { theme::SIDEBAR_WIDTH } else { 248.0 };
         let sidebar_w = expanded_w + (theme::SIDEBAR_COLLAPSED_WIDTH - expanded_w) * sidebar_t;

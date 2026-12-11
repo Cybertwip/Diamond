@@ -56,7 +56,9 @@ pub fn auth_layout(ui: &mut Ui, card_height: f32, card: impl FnOnce(&mut Ui)) {
         Color32::from_rgb(0x4a, 0x7c, 0xff),
         0.10,
     );
-    let wide = full.width() >= 980.0;
+    let wide = full.width() >= 980.0 && full.height() >= 620.0;
+    let scroll = full.height() < card_height + 48.0;
+    let card_height = card_height.min((full.height() - 24.0).max(1.0));
     let card_w = 440.0_f32.min(full.width() - 48.0);
     let card_x = if wide {
         full.right() - card_w - (full.width() * 0.09).max(48.0)
@@ -66,7 +68,7 @@ pub fn auth_layout(ui: &mut Ui, card_height: f32, card: impl FnOnce(&mut Ui)) {
     let card_rect = Rect::from_min_size(
         pos2(
             card_x,
-            (full.center().y - card_height / 2.0).max(full.top() + 24.0),
+            (full.center().y - card_height / 2.0).max(full.top() + if scroll {12.0}else{24.0}),
         ),
         vec2(card_w, card_height),
     );
@@ -155,9 +157,13 @@ pub fn auth_layout(ui: &mut Ui, card_height: f32, card: impl FnOnce(&mut Ui)) {
     );
     ui.scope_builder(
         UiBuilder::new()
-            .max_rect(card_rect.shrink2(vec2(36.0, 34.0)))
+            .max_rect(card_rect.shrink2(vec2(36.0, if scroll {20.0}else{34.0})))
             .layout(Layout::top_down(Align::Min)),
-        card,
+        |ui| {
+            if scroll {
+                egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,card);
+            }else{card(ui);}
+        },
     );
 }
 

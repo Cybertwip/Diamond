@@ -101,9 +101,54 @@ impl Pointer {
 enum Control { Button(usize), Axis(usize,i32), Stick(usize), Ignored }
 pub struct PadCap { pub rect: Rect, pub label: &'static str, control: Control }
 
-pub struct Gamepad { pub visible: bool, owners: BTreeMap<i32,Control>, buttons: [bool;11], axes: [i32;8] }
+pub(super) struct XboxLayout {
+    pub caps: Vec<PadCap>,
+    pub sticks: [(i32,i32,i32);2],
+    pub dpad: (i32,i32,i32),
+}
+
+impl XboxLayout {
+    pub fn new(width:i32,height:i32) -> Self {
+        // Work in displayed, calibrated landscape coordinates. Keep both
+        // edge gestures and the stream's top row clear. The opening between
+        // left and right docks is ordinary video/touchable content.
+        let u=((height-170)/7).min((width-48)/10).clamp(16,56);
+        let margin=28;
+        let bottom=height-34;
+        let cy=bottom-(7*u+1)/2-8;
+        let left=margin+(3*u+1)/2;
+        let right=width-left;
+        let middle=width/2;
+        let mut caps=Vec::with_capacity(17);
+        let gap=(u/8).max(3);
+        let d=u-gap;
+        let mut cap=|cx,cy,w,h,label,control| caps.push(PadCap{
+            rect:Rect{x:cx-w/2,y:cy-h/2,w,h},label,control});
+        for (n,(dx,dy,label)) in [(0,1,"A"),(1,0,"B"),(-1,0,"X"),(0,-1,"Y")].into_iter().enumerate() {
+            cap(right+dx*u,cy+dy*u,d,d,label,Control::Button(n));
+        }
+        for (dx,dy,label,axis,value) in [(0,-1,"UP",7,-1),(0,1,"DOWN",7,1),(-1,0,"LEFT",6,-1),(1,0,"RIGHT",6,1)] {
+            cap(left+dx*u,cy+dy*u,d,d,label,Control::Axis(axis,value));
+        }
+        let shoulder=cy-2*u-gap;
+        cap(left-u/2-gap,shoulder,u,(u*3/4).max(16),"LT",Control::Axis(4,255));
+        cap(left+u/2+gap,shoulder,u,(u*3/4).max(16),"LB",Control::Button(4));
+        cap(right-u/2-gap,shoulder,u,(u*3/4).max(16),"RB",Control::Button(5));
+        cap(right+u/2+gap,shoulder,u,(u*3/4).max(16),"RT",Control::Axis(5,255));
+        let system_width=u+u/3;
+        let system_y=bottom-u/2;
+        cap(middle-system_width-gap,system_y,system_width,u*3/4,"VIEW",Control::Button(6));
+        cap(middle,system_y,u,u*3/4,"XBOX",Control::Button(10));
+        cap(middle+system_width+gap,system_y,system_width,u*3/4,"MENU",Control::Button(7));
+        cap(middle-u/2-gap,bottom-(3*u+1)/2-gap,u,u*3/4,"L3",Control::Button(8));
+        cap(middle+u/2+gap,bottom-(3*u+1)/2-gap,u,u*3/4,"R3",Control::Button(9));
+        Self { caps, sticks:[(left,bottom-u,u),(right,bottom-u,u)], dpad:(left,cy,u) }
+    }
+}
+
+pub struct Gamepad { pub visible: bool, pub xbox: bool, owners: BTreeMap<i32,Control>, buttons: [bool;11], axes: [i32;8] }
 impl Gamepad {
-    pub fn new() -> Self { Self {visible:false,owners:BTreeMap::new(),buttons:[false;11],axes:[0;8]} }
+    pub fn new() -> Self { Self {visible:false,xbox:false,owners:BTreeMap::new(),buttons:[false;11],axes:[0;8]} }
     pub fn caps(width:i32,height:i32) -> Vec<PadCap> {
         let size = (height / 10).clamp(42,60); let y=(height-300).max(168);
         let mut caps=Vec::new();
@@ -125,9 +170,15 @@ impl Gamepad {
     pub fn sticks(width:i32,height:i32) -> [(i32,i32,i32);2] {
         let radius=(height/9).clamp(42,68); [(115,height-radius-24,radius),(width-115,height-radius-24,radius)]
     }
-    fn hit(width:i32,height:i32,x:i32,y:i32) -> Option<Control> {
-        for cap in Self::caps(width,height) {if cap.rect.contains(x,y){return Some(cap.control);}}
-        for (index,(cx,cy,r)) in Self::sticks(width,height).into_iter().enumerate() {
+    fn layout(&self,width:i32,height:i32) -> (Vec<PadCap>,[(i32,i32,i32);2]) {
+        if self.xbox {
+            let layout=XboxLayout::new(width,height);
+            (layout.caps,layout.sticks)
+        } else { (Self::caps(width,height),Self::sticks(width,height)) }
+    }
+    fn hit(caps:&[PadCap],sticks:[(i32,i32,i32);2],x:i32,y:i32) -> Option<Control> {
+        for cap in caps {if cap.rect.contains(x,y){return Some(cap.control);}}
+        for (index,(cx,cy,r)) in sticks.into_iter().enumerate() {
             if (x-cx).pow(2)+(y-cy).pow(2)<=r*r {return Some(Control::Stick(index));}
         }
         None
@@ -165,26 +216,31 @@ impl Gamepad {
         }
         report
     }
-    pub fn captures(&self,width:i32,height:i32,x:i32,y:i32)->bool {self.visible&&Self::hit(width,height,x,y).is_some()}
+    pub fn captures(&self,width:i32,height:i32,x:i32,y:i32)->bool {
+        if !self.visible{return false;}
+        let (caps,sticks)=self.layout(width,height);
+        Self::hit(&caps,sticks,x,y).is_some()
+    }
     pub fn update(&mut self, points:&[ContactPoint], width:i32,height:i32)->Vec<String> {
         let mut buttons=[false;11];let mut axes=[0;8];
         if !self.visible {self.owners.clear();} else {
+            let (caps,sticks)=self.layout(width,height);
             self.owners.retain(|id,_|points.iter().any(|point|point.id==*id));
             for point in points {
                 if !self.owners.contains_key(&point.id) {
                     // A finger starting in application content cannot become a
                     // held gamepad control merely by scrolling into its area.
-                    self.owners.insert(point.id,Self::hit(width,height,point.x,point.y).unwrap_or(Control::Ignored));
+                    self.owners.insert(point.id,Self::hit(&caps,sticks,point.x,point.y).unwrap_or(Control::Ignored));
                 }
                 match self.owners.get(&point.id).copied() {
                     Some(Control::Button(index)) => {
-                        if Self::caps(width,height).iter().any(|cap|matches!(cap.control,Control::Button(n) if n==index)&&cap.rect.contains(point.x,point.y)){buttons[index]=true;}
+                        if caps.iter().any(|cap|matches!(cap.control,Control::Button(n) if n==index)&&cap.rect.contains(point.x,point.y)){buttons[index]=true;}
                     },
                     Some(Control::Axis(index,value)) => {
-                        if Self::caps(width,height).iter().any(|cap|matches!(cap.control,Control::Axis(n,v) if n==index&&v==value)&&cap.rect.contains(point.x,point.y)){axes[index]+=value;}
+                        if caps.iter().any(|cap|matches!(cap.control,Control::Axis(n,v) if n==index&&v==value)&&cap.rect.contains(point.x,point.y)){axes[index]+=value;}
                     },
                     Some(Control::Stick(index)) => {
-                        let (cx,cy,r)=Self::sticks(width,height)[index];
+                        let (cx,cy,r)=sticks[index];
                         axes[index*2]=((point.x-cx)*32767/r).clamp(-32768,32767);
                         axes[index*2+1]=((point.y-cy)*32767/r).clamp(-32768,32767);
                     },Some(Control::Ignored)|None=>{},
@@ -203,6 +259,42 @@ impl Gamepad {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn xbox_skin_retains_distinct_targets_and_keeps_video_and_system_edges_open() {
+        let overlap=|a:Rect,b:Rect| a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+        for (w,h) in [(640,480),(1024,600),(1280,720),(320,320),(600,1024)] {
+            let layout=XboxLayout::new(w,h);
+            let mut pad=Gamepad::new();pad.xbox=true;pad.visible=true;
+            assert_eq!(layout.caps.len(),17);
+            assert!(!pad.captures(w,h,w/2,h/2),"video center captured at {w}x{h}");
+            assert!(!pad.captures(w,h,w/2,h-10));
+            for (i,cap) in layout.caps.iter().enumerate() {
+                let r=cap.rect;
+                assert!(r.x>=24&&r.y>=132&&r.x+r.w<=w-24&&r.y+r.h<=h-24,"{w}x{h} {}: {r:?}",cap.label);
+                assert!(layout.caps.iter().skip(i+1).all(|b|!overlap(r,b.rect)),"{w}x{h} {} overlaps a cap",cap.label);
+                for (x,y,radius) in layout.sticks{
+                    assert!(!overlap(r,Rect{x:x-radius,y:y-radius,w:radius*2,h:radius*2}),
+                            "{w}x{h} {} overlaps a stick",cap.label);
+                }
+                assert!(pad.captures(w,h,r.x+r.w/2,r.y+r.h/2),"{} was drawn but not interactive",cap.label);
+            }
+        }
+    }
+    #[test]
+    fn xbox_skin_preserves_gamepad_reports_for_multiple_fingers_and_controller_takeover() {
+        let mut pad=Gamepad::new();pad.xbox=true;pad.visible=true;
+        let (w,h)=(1024,600);
+        let layout=XboxLayout::new(w,h);
+        let a=layout.caps.iter().find(|cap|cap.label=="A").unwrap().rect;
+        let (x,y,r)=layout.sticks[0];
+        let cmds=pad.update(&[
+            ContactPoint{id:4,x:x+r/2,y},
+            ContactPoint{id:1,x:a.x+a.w/2,y:a.y+a.h/2},
+        ],w,h);
+        assert_eq!(cmds,["P 0 1\n","A 0 16383\n"]);
+        pad.visible=false;
+        assert_eq!(pad.update(&[],w,h),["P 0 0\n","A 0 0\n"]);
+    }
     #[test]
     fn touch_overlay_uses_the_same_geometry_and_actions_as_j36() {
         let mut keyboard=Keyboard::new();

@@ -4,6 +4,7 @@
 //! through the contract in [`state`]; controllers run on tokio and never touch egui
 //! except to request a repaint.
 
+pub mod managed_display;
 pub mod app;
 pub mod artwork;
 pub mod library;

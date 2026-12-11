@@ -132,6 +132,7 @@ pub struct App {
     artwork: Box<dyn ArtworkSource>,
     sign_in: SignInView,
     device_code: DeviceCodeView,
+    diamond_touch: crate::managed_display::TouchState,
     library: LibraryView,
     stream_view: StreamView,
     settings_store: SettingsStore,
@@ -321,6 +322,7 @@ impl App {
             settings_store: store,
             settings_open: false,
             settings_sheet: SettingsSheet::new(),
+            diamond_touch: crate::managed_display::TouchState::from_session(),
             pad_poller: None,
             pad_nav: pad_nav::PadNav::new(),
             pad_menu: false,
@@ -497,6 +499,9 @@ impl App {
         self.drain_session_events();
         self.sync_settings();
         self.track_play(std::time::Instant::now());
+        self.diamond_touch.update(self.controllers.stream.with(|s|
+            s.active && s.connected() && s.video_frame_serial > 0 && s.error.is_empty()
+        ));
 
         // Loader { active: stream.active; sourceComponent: streamSurfaceComponent }.
         let stream_active = self.controllers.stream.with(|s| s.active);

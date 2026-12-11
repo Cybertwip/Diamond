@@ -239,7 +239,7 @@ fn native_options(present_mode: wgpu::PresentMode) -> eframe::NativeOptions {
                 .ok_or_else(|| "no wgpu adapter can present to this window".to_owned())
         }));
     }
-    eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
             .with_icon(
@@ -262,7 +262,18 @@ fn native_options(present_mode: wgpu::PresentMode) -> eframe::NativeOptions {
         },
         centered: true,
         ..Default::default()
+    };
+    if let Some(size)=xcloud_app::managed_display::session_size() {
+        options.viewport=options.viewport
+            .with_inner_size(size)
+            .with_min_inner_size(size)
+            .with_max_inner_size(size)
+            .with_position([0.0,0.0])
+            .with_decorations(false)
+            .with_resizable(false);
+        options.centered=false;
     }
+    options
 }
 
 fn run_app(
