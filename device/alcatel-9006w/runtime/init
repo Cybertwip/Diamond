@@ -267,6 +267,9 @@ if [ -f /etc/mixos-application-runtime ] && [ -x /sbin/mixos-app ] &&
    [ -x /opt/mixos/runtime/usr/bin/python3 ]; then
     if /bin/sh /sbin/mixos-storage start >>/run/diagnostics/storage.log 2>&1; then
         boot_phase persistent-storage-ready
+        if [ -x /sbin/mixos-persistent-diagnostics ]; then
+            /bin/sh /sbin/mixos-persistent-diagnostics </dev/null >>/run/diagnostics/persistent-recorder.log 2>&1 &
+        fi
         /bin/sh /sbin/mixos-services start >>/run/diagnostics/services.log 2>&1 &
         echo "Diamond device service supervisor started (PID $!)."
     else
