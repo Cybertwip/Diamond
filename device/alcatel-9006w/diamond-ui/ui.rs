@@ -19,6 +19,7 @@ mod device_identity;
 mod battery_estimate;
 mod touch_policy;
 mod volume_control;
+mod usb_ui;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -326,7 +327,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack }
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,AppMenu,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -371,6 +372,7 @@ impl PowerTransition {
 }
 
 struct App {
+    usb:usb_ui::UsbUi,
     page: Page,
     clock_digits: String,
     device_identity:device_identity::Client,
@@ -429,7 +431,7 @@ struct App {
 
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -883,7 +885,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         (Icon::Headphones,"AUDIO OUTPUT","SYSTEM ROUTE".into()),
         (Icon::Brightness,"BRIGHTNESS",app.status.brightness.map(|v|format!("{v}/100")).unwrap_or_else(||"UNAVAILABLE".into())),
         (Icon::Joystick,"TOUCH","CALIBRATION / LANDSCAPE".into()),
-        (Icon::Storage,"USB DEBUG","USB CONSOLE".into()),
+        (Icon::Storage,"USB MODE",if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"USB CONSOLE".into()}),
         (Icon::Wifi,"WI-FI",if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into()),
         (Icon::Clock,"DATE / TIME",app.status.clock.clone()),
         (Icon::Settings,"DEVICE INFO","SYSTEM / SENSORS".into()),
@@ -901,7 +903,7 @@ fn setting_action(index:usize,change:i32)->Action {
         0=>Action::Volume(if change<0{"down"}else{"up"}),1=>Action::ToggleHidden,
         2=>Action::Info("Audio output is selected by the system audio route."),
         3=>Action::Brightness(if change<0{-10}else{10}),4=>Action::TouchSettings,
-        5=>Action::Info("USB console status is shown in Device Info."),6=>Action::Wifi,
+        5=>Action::UsbMode,6=>Action::Wifi,
         7=>Action::DateTime,8=>Action::Device,9=>Action::Language,
         10=>Action::Info("Warm boot is unavailable on this device."),11=>Action::Theme,12=>Action::Power,13=>Action::Edl,14=>Action::ToggleNotifications,
         _=>Action::Info("Setting unavailable"),
@@ -1202,6 +1204,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         if let Some(level)=level {let fill=176*level.percent() as i32/100;
             if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
     }
+    if app.usb.active() {
+        app.hits.clear();
+        app.usb.draw(screen,phase);
+    }
     app.alerts.draw(screen);
 }
 
@@ -1361,6 +1367,12 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             super::localization::set(index);app.page=Page::Settings;
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Language kept in memory: {error}"));}}
         }},
+        Action::UsbMode=>{
+            if app.usb.available&&!app.usb.token.is_empty(){
+                app.release_input(width as i32,height as i32);
+                app.usb.open();
+            }else{app.notice("Connect USB to select a mode.");}
+        },
         Action::Info(text)=>app.notice(text),
         Action::Suspend=>{if app.page==Page::Power{app.notice("Suspend is unavailable: this device has no verified resume support.");}},
         Action::Back if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
@@ -1702,6 +1714,17 @@ fn run_live(options: Options) -> io::Result<()> {
         while let Ok(mut status)=status_rx.try_recv(){
             frame_clock.invalidate();status.orientation=app.status.orientation.clone();app.status=status;
         }
+        let usb_before=app.usb.active();
+        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy;
+        let usb_change=app.usb.poll(polled,can_open);
+        if usb_change.changed {
+            if app.usb.active()&&!usb_before {
+                app.release_input(screen.width as i32,screen.height as i32);
+                inputs.discard_pending_contacts();
+            }
+            if let Some(notice)=usb_change.notice{app.notice(notice);}
+            frame_clock.invalidate();
+        }
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
             if app.power_transition.is_none()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
@@ -1773,7 +1796,7 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
             if let Event::Controller(report)=event{
                 let mut keys=app.physical.report(report);
-                let game=matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
+                let game=!app.usb.active()&&matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
                 let commands=app.physical.commands(game&&accept_actions&&!alert_input_blocked&&!app.app_menu&&!app.busy&&!keys.contains(&0x13c));app.send(commands);
                 if game&&!alert_input_blocked&&!app.app_menu{keys.retain(|key|*key==0x13c);}
                 for key in keys.into_iter().rev(){events.push_front(Event::Key(key));}
@@ -1807,6 +1830,12 @@ fn run_live(options: Options) -> io::Result<()> {
                     Event::Key(key) if !matches!(key,114|115)=>{app.alerts.key(key,Instant::now());continue;},
                     _=>{},
                 }
+            }
+            if app.usb.active()&&app.page!=Page::Calibration&&!matches!(event,Event::Power(_)|Event::Key(116)){
+                if let Err(error)=app.usb.event(&event,screen.width as i32,screen.height as i32){
+                    app.notice(format!("USB mode request failed: {error}"));
+                }
+                continue;
             }
             if let Event::Touch(touch)=event {
                 let now=Instant::now();
@@ -1858,7 +1887,16 @@ fn run_live(options: Options) -> io::Result<()> {
         if synchronize_landscape(&mut app,&mut framebuffer,&mut inputs,&mut screen,&assets,&display_lock,&mut frame_clock,&mut ready,gpu_pending.is_some(),splash_released)? {previous=Instant::now();}
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
-        if accept_actions&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
+        if app.usb.active() {
+            let allowed=accept_actions&&!alert_input_blocked&&!app.busy&&app.power_transition.is_none()&&app.page!=Page::Calibration&&app.page!=Page::Power;
+            let frames=inputs.take_contact_frames();
+            if allowed {
+                for contacts in frames {if app.usb.contacts(&contacts,screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
+                if app.usb.contacts(&inputs.contacts(),screen.width as i32,screen.height as i32){frame_clock.invalidate();}
+            }else{if app.usb.contacts(&[],screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
+            app.usb.publish_pad(Instant::now());
+        }
+        if !app.usb.active()&&accept_actions&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);

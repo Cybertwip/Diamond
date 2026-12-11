@@ -144,6 +144,27 @@ impl Gamepad {
         ((self.axes[index*2]*range/32767).clamp(-range,range),
          (self.axes[index*2+1]*range/32767).clamp(-range,range))
     }
+
+    // The shared GIP/HID encoder consumes buttons, triggers and sticks in
+    // little-endian order. Guide is not part of the J36 report.
+    pub fn usb_report(&self)->[u8;14] {
+        let mut buttons=0u16;
+        for (i,bit) in [4u32,5,7,6,12,13,3,2,14,15].into_iter().enumerate() {
+            if self.buttons[i]{buttons|=1u16<<bit;}
+        }
+        if self.axes[7]<0{buttons|=1<<8;}if self.axes[7]>0{buttons|=1<<9;}
+        if self.axes[6]<0{buttons|=1<<10;}if self.axes[6]>0{buttons|=1<<11;}
+        let mut report=[0u8;14];
+        report[..2].copy_from_slice(&buttons.to_le_bytes());
+        for i in 0..2 {
+            let value=(self.axes[4+i].clamp(0,255)*1023/255) as u16;
+            report[2+i*2..4+i*2].copy_from_slice(&value.to_le_bytes());
+        }
+        for i in 0..4 {
+            report[6+i*2..8+i*2].copy_from_slice(&(self.axes[i].clamp(-32768,32767) as i16).to_le_bytes());
+        }
+        report
+    }
     pub fn captures(&self,width:i32,height:i32,x:i32,y:i32)->bool {self.visible&&Self::hit(width,height,x,y).is_some()}
     pub fn update(&mut self, points:&[ContactPoint], width:i32,height:i32)->Vec<String> {
         let mut buttons=[false;11];let mut axes=[0;8];
@@ -252,5 +273,22 @@ mod tests {
         assert!(pad.update(&[ContactPoint{id:7,x:512,y:240}],1024,600).is_empty());
         let caps=Gamepad::caps(1024,600);let a=caps.iter().find(|cap|cap.label=="A").unwrap().rect;
         assert!(pad.update(&[ContactPoint{id:7,x:a.x+4,y:a.y+4}],1024,600).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod usb_reports {
+    use super::*;
+    #[test]
+    fn touch_report_matches_shared_encoder() {
+        let mut pad=Gamepad::new();
+        assert_eq!(pad.usb_report(),[0;14]);
+        pad.buttons[0]=true;pad.buttons[2]=true;pad.axes[7]=-1;
+        pad.axes[4]=255;pad.axes[0]=-32768;pad.axes[3]=32767;
+        let report=pad.usb_report();
+        assert_eq!(u16::from_le_bytes([report[0],report[1]]),(1<<4)|(1<<7)|(1<<8));
+        assert_eq!(&report[2..4],&1023u16.to_le_bytes());
+        assert_eq!(&report[6..8],&(-32768i16).to_le_bytes());
+        assert_eq!(&report[12..14],&32767i16.to_le_bytes());
     }
 }
