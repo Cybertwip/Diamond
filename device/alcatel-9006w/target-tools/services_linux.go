@@ -663,6 +663,17 @@ func (m *serviceManager) startModem() {
 		m.state("modem", "Modem control discovery unavailable: "+err.Error())
 		return
 	}
+	// The legacy MSM8916 UIM firmware may not select a primary GW
+	// provisioning session itself. Inspect it before ModemManager owns the
+	// QMI port. A missing/locked/ambiguous SIM never blocks manager startup.
+	if !m.busNameOwned("org.freedesktop.ModemManager1") {
+		_, err := m.run(40*time.Second, "/sbin/mixos-app", "service", "diamond-sim-prepare", "prepare")
+		if err != nil {
+			m.state("sim-preparation", "not completed; inspect sim-preparation.json")
+		} else {
+			m.state("sim-preparation", "checked; inspect sim-preparation.json")
+		}
+	}
 	// Only the userspace manager is supervised. The modem processor and
 	// RMTFS remain untouched; a crashed DSP is never automatically restarted.
 	m.superviseModemManager(processor)

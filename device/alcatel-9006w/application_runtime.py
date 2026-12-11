@@ -33,7 +33,7 @@ RUNTIME_PACKAGES = (
     "dash", "firefox-esr", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
     "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
     "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
-    "modemmanager", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2", "wireless-regdb",
+    "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2", "wireless-regdb",
     "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
     "fonts-dejavu-core", "fontconfig",
 )
@@ -49,7 +49,7 @@ REQUIRED_ELF = (
     "usr/bin/openxcloud", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
-    "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli",
+    "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli", "usr/bin/qmicli",
     "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli", "usr/sbin/iw", "usr/sbin/ip",
     "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
     "usr/bin/diamond-gpu-render",
@@ -543,7 +543,7 @@ def validate_runtime(root: Path):
     for name in REQUIRED_ELF:
         require_arm_elf(root / name)
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
-                 "sim_contacts.py", "sim_uim.py", "sim_records.py", "contact_transfer.py", "contact_ui.py"):
+                 "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py"):
         if not (root / "opt/mixos/libexec" / name).is_file():
             raise RuntimeError(f"Native application/service source missing: {name}")
     if not (root / "etc/dbus-1/system.d/org.diamond.Services1.conf").is_file():

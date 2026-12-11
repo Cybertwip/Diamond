@@ -216,6 +216,7 @@ static const char *service_binary(const char *name) {
         {"dbus-send", "/usr/bin/dbus-send"}, {"polkitd", "/usr/lib/polkit-1/polkitd"},
         {"systemd-udevd", "/usr/lib/systemd/systemd-udevd"}, {"udevadm", "/usr/bin/udevadm"},
         {"ModemManager", "/usr/sbin/ModemManager"}, {"mmcli", "/usr/bin/mmcli"},
+        {"diamond-sim-prepare", "/usr/bin/python3"},
         {"wpa_supplicant", "/usr/sbin/wpa_supplicant"}, {"wpa_cli", "/usr/sbin/wpa_cli"},
         {"iw", "/usr/sbin/iw"}, {"ip", "/usr/sbin/ip"},
         {"amixer", "/usr/bin/amixer"}, {"diamond-audio", "/usr/bin/python3"},
@@ -728,6 +729,10 @@ static int service(int argc, char **argv) {
         if (argc != 1) { fprintf(stderr, "mixos-app: diamond-services accepts no additional arguments\n"); return 2; }
         char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/services.py", "--daemon", NULL};
         execv(command[0], command);
+    } else if (!strcmp(argv[0], "diamond-sim-prepare")) {
+        if (argc != 2 || (strcmp(argv[1], "prepare") && strcmp(argv[1], "status"))) return 2;
+        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/sim_prepare.py", argv[1], NULL};
+        execv(command[0], command);
     } else if (!strcmp(argv[0], "diamond-audio")) {
         if (argc != 2 || !audio_action(argv[1])) return 2;
         char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/audio.py", argv[1], NULL};
@@ -768,7 +773,8 @@ int main(int argc, char **argv) {
         if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
             (!strcmp(argv[2], "polkitd") && argc != 3) ||
             (!strcmp(argv[2], "systemd-udevd") && argc != 3) ||
-            (!strcmp(argv[2], "diamond-audio") && (argc != 4 || !audio_action(argv[3])))) return 2;
+            (!strcmp(argv[2], "diamond-audio") && (argc != 4 || !audio_action(argv[3]))) ||
+            (!strcmp(argv[2], "diamond-sim-prepare") && (argc != 4 || (strcmp(argv[3], "prepare") && strcmp(argv[3], "status"))))) return 2;
         if (plan) { printf("service=%s binary=%s uid=%u\n", argv[2], service_binary(argv[2]), !strcmp(argv[2], "polkitd") ? POLKIT_UID : 0); return 0; }
         if (geteuid() != 0) { fprintf(stderr, "mixos-app: service commands require root\n"); return 1; }
         return service(argc - 2, argv + 2);
