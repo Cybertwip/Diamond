@@ -543,7 +543,8 @@ def validate_runtime(root: Path):
     for name in REQUIRED_ELF:
         require_arm_elf(root / name)
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
-                 "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py"):
+                 "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py",
+                 "modem_diagnostics.py"):
         if not (root / "opt/mixos/libexec" / name).is_file():
             raise RuntimeError(f"Native application/service source missing: {name}")
     if not (root / "etc/dbus-1/system.d/org.diamond.Services1.conf").is_file():

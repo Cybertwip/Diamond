@@ -217,6 +217,7 @@ static const char *service_binary(const char *name) {
         {"systemd-udevd", "/usr/lib/systemd/systemd-udevd"}, {"udevadm", "/usr/bin/udevadm"},
         {"ModemManager", "/usr/sbin/ModemManager"}, {"mmcli", "/usr/bin/mmcli"},
         {"diamond-sim-prepare", "/usr/bin/python3"},
+        {"diamond-diagnostics", "/usr/bin/python3"},
         {"wpa_supplicant", "/usr/sbin/wpa_supplicant"}, {"wpa_cli", "/usr/sbin/wpa_cli"},
         {"iw", "/usr/sbin/iw"}, {"ip", "/usr/sbin/ip"},
         {"amixer", "/usr/bin/amixer"}, {"diamond-audio", "/usr/bin/python3"},
@@ -741,6 +742,10 @@ static int service(int argc, char **argv) {
         if (argc != 1) { fprintf(stderr, "mixos-app: diamond-services accepts no additional arguments\n"); return 2; }
         char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/services.py", "--daemon", NULL};
         execv(command[0], command);
+    } else if (!strcmp(argv[0], "diamond-diagnostics")) {
+        if (argc != 1) return 2;
+        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/modem_diagnostics.py", NULL};
+        execv(command[0], command);
     } else if (!strcmp(argv[0], "diamond-sim-prepare")) {
         if (argc != 2 || (strcmp(argv[1], "prepare") && strcmp(argv[1], "status"))) return 2;
         char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/sim_prepare.py", argv[1], NULL};
@@ -784,6 +789,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "service")) {
         if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
             (!strcmp(argv[2], "polkitd") && argc != 3) ||
+            (!strcmp(argv[2], "diamond-diagnostics") && argc != 3) ||
             (!strcmp(argv[2], "systemd-udevd") && argc != 3) ||
             (!strcmp(argv[2], "diamond-audio") && !audio_arguments(argc - 3, argv + 3)) ||
             (!strcmp(argv[2], "diamond-sim-prepare") && (argc != 4 || (strcmp(argv[3], "prepare") && strcmp(argv[3], "status"))))) return 2;

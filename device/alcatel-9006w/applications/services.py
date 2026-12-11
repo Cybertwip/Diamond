@@ -20,7 +20,7 @@ OBJECT = "/org/diamond/Services1"
 RADIO_STATUS = Path("/run/mixos-radio-status")
 
 # Keep the SIM state vocabulary shared with the device API.
-from device_api import SIM_STATES
+from device_api import SIM_STATES, sim_status_label
 
 
 def private_result(operation):
@@ -198,7 +198,9 @@ class ModemRegistration:
             # PIN2 is a secondary credential, not a primary SIM PIN. The
             # ModemManager Enable API still enforces its own authorization and
             # modem security checks. Never send PIN/PUK or change SIM security.
-            normal_enable_allowed = sim_present and physical is not False and lock in (1, 3)
+            app_state = presence.get("sim_application_state")
+            blocked = app_state in ("illegal", "pin1-blocked", "pin1-or-upin-pin-required", "puk1-or-upin-puk-required", "check-personalization-state")
+            normal_enable_allowed = sim_present and physical is not False and not blocked and lock in (1, 3)
             sim_props = objects.get(sim, {}).get(MM + ".Sim", {}) if sim_present else {}
             # MM may omit SIM objects from its ObjectManager inventory. Query
             # the exact SIM object on the pinned owner, never another daemon.
@@ -237,10 +239,26 @@ class ModemRegistration:
                       "sim_card_present": physical if type(physical) is bool else None,
                       "sim_application_state": presence.get("sim_application_state") if presence.get("sim_application_state") in SIM_STATES else "unknown",
                       "normal_enable_allowed": normal_enable_allowed,
+                      "sim_status_label": sim_status_label(presence, lock),
                       "sim_identity_reported": bool(identity) if isinstance(identity, str) else None,
                       "voice_supported": MODEM + ".Voice" in interfaces,
                       "sms_supported": MODEM + ".Messaging" in interfaces}
-            if state in (8, 9, 10, 11):
+            if physical is False:
+                result["state"] = "sim-missing-or-locked"
+                self.idle_since = None
+            elif app_state == "illegal":
+                result["state"] = "sim-rejected"
+                self.idle_since = None
+            elif registration == 3:
+                result["state"] = "registration-denied"
+                self.idle_since = None
+            elif app_state == "check-personalization-state":
+                result["state"] = "waiting-for-sim-initialization"
+                self.idle_since = None
+            elif blocked:
+                result["state"] = "sim-missing-or-locked"
+                self.idle_since = None
+            elif state in (8, 9, 10, 11):
                 result["state"] = "registered"
                 self.idle_since = None
             elif state == -1:

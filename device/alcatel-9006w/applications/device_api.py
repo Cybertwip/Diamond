@@ -56,6 +56,26 @@ def bounded_integer(value, minimum, maximum):
     return None
 
 
+def sim_status_label(presence, lock):
+    """Do not infer an inactive subscription or carrier lock from signal."""
+    if presence.get("sim_card_present") is False:
+        return "SIM absent"
+    state = presence.get("sim_application_state")
+    if state == "illegal":
+        return "SIM rejected by modem/network"
+    if state == "pin1-blocked":
+        return "SIM PIN blocked"
+    if state == "puk1-or-upin-puk-required" or lock == 4:
+        return "SIM PUK required"
+    if state == "pin1-or-upin-pin-required" or lock == 2:
+        return "SIM PIN required"
+    if state == "check-personalization-state":
+        return "Carrier personalization check required"
+    if state == "ready":
+        return "SIM ready"
+    return "SIM state unknown"
+
+
 def is_registered(modem, radio):
     # 3GPP state is more specific than Modem.State; for other modem types
     # or an unavailable/unknown 3GPP report, use the overall modem state.
@@ -366,6 +386,9 @@ class DeviceAPI:
             own_numbers, sim_props = [], {}
         registration = bounded_integer(radio.get("RegistrationState"), 0, 11)
         registered = is_registered(modem, radio)
+        sim_label = sim_status_label(presence, bounded_integer(modem.get("UnlockRequired"), 0, 32))
+        if presence.get("sim_card_present") is False or presence.get("sim_application_state") == "illegal":
+            registered = False
         ussd = objects.get(USSD, {})
         if not isinstance(ussd, dict):
             ussd = {}
@@ -387,7 +410,10 @@ class DeviceAPI:
                   "supported_capability_names": sorted({name for mask in supported for name in describe(mask)}),
                   "access_technologies": int(modem.get("AccessTechnologies", 0)),
                   "registration_state": registration,
-                  "registration_label": REGISTRATION.get(registration, "Unknown"),
+                  "registration_label": ("SIM rejected" if presence.get("sim_application_state") == "illegal"
+                                         else "SIM absent" if presence.get("sim_card_present") is False
+                                         else REGISTRATION.get(registration, "Unknown")),
+                  "sim_status_label": sim_label,
                   "registered": registered,
                   "sim_present": presence["sim_card_present"] if presence["sim_card_present"] is not None else sim_object,
                   "sim_object_available": sim_object,

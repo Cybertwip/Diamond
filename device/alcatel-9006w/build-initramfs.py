@@ -22,6 +22,10 @@ APPLETS = ("sh", "mount", "umount", "cat", "ls", "uname", "sleep", "modprobe",
 # provenance of existing local downloads. These additional links are useful
 # at the USB shell; runtime scripts also invoke them through BusyBox directly.
 CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail", "head")
+# Expose optional diagnostic applets only if the selected BusyBox contains
+# the corresponding name. Keep pinned binary/provenance requirements intact.
+DIAGNOSTIC_APPLETS = ("ps", "grep", "zcat", "ifconfig", "route", "ping", "nslookup",
+                      "sha256sum", "date", "hwclock", "rfkill", "touch", "stat", "df", "sync", "pidof")
 APPS_APPLETS = ("awk", "blkid", "cat", "cmp", "find", "grep", "mkdir", "mktemp",
                 "mount", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
                 "stat", "test", "umount")
@@ -172,6 +176,11 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         if require_static_arm(supervisor, "Application supervisor") != arch:
             raise ValueError("Application supervisor architecture differs from kernel")
         entries["sbin/mixos-app"] = (HERE / "runtime/mixos-app.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-diagnostics"] = (b"#!/bin/sh\nexec /sbin/mixos-app service diamond-diagnostics \"$@\"\n", stat.S_IFREG | 0o755)
+        # These programs are ARMhf userspace binaries in the verified apps
+        # filesystem, not necessarily compiled BusyBox applets.
+        for utility in ("ip", "iw", "qrtr-lookup"):
+            entries["sbin/" + utility] = (f'#!/bin/sh\nexec /sbin/mixos-app service {utility} "$@"\n'.encode(), stat.S_IFREG | 0o755)
         entries["etc/mixos"] = b"", stat.S_IFDIR | 0o755
         for name, path in (("firmware-profile.conf", firmware_profile), ("storage-profile.conf", storage_profile)):
             if path is None or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8192:
@@ -187,7 +196,9 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         # the menu. BusyBox poweroff otherwise signals our non-BusyBox PID 1.
         for verb in ("poweroff", "reboot"):
             entries["sbin/" + verb] = f'#!/bin/sh\nexec /sbin/mixos-target {verb} "$@"\n'.encode(), stat.S_IFREG | 0o755
-    for applet in APPLETS + CONSOLE_APPLETS:
+    optional_applets = tuple(name for name in DIAGNOSTIC_APPLETS
+                             if b"\0" + name.encode() + b"\0" in binary)
+    for applet in APPLETS + CONSOLE_APPLETS + optional_applets:
         entries[f"bin/{applet}"] = b"busybox", stat.S_IFLNK | 0o777
     for source, dest in ((modules, "lib/modules"), (firmware, "lib/firmware")):
         if source is None:
