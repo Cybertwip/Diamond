@@ -531,6 +531,43 @@ class CommonBuildTests(unittest.TestCase):
         compile_board.assert_not_called()
         publish.assert_not_called()
 
+    def test_source_archive_skips_only_obsolete_opensles_hashgen_link(self):
+        from types import SimpleNamespace
+        source = self.repo / "apps/libopensles-standalone"
+        (source / "libopensles").mkdir(parents=True)
+        (source / "tools/hashgen").mkdir(parents=True)
+        (source / "include").mkdir()
+        (source / "libopensles/OpenSLESUT.h").write_text("header")
+        (source / "libopensles/IID_to_MPH.c").write_text("generated table")
+        (source / "include/OpenSLESUT.h").symlink_to("../libopensles/OpenSLESUT.h")
+        (source / "tools/hashgen/interfaces.c").symlink_to("../../libopensles/interfaces.c")
+        payload = self.root / "source.tar.gz"
+        build.source_archive(payload, SimpleNamespace(target="j36-ultra"))
+        prefix = "Diamond/apps/libopensles-standalone/"
+        with tarfile.open(payload) as archive:
+            self.assertNotIn(prefix + "tools/hashgen/interfaces.c", archive.getnames())
+            self.assertIn(prefix + "libopensles/IID_to_MPH.c", archive.getnames())
+            link = archive.getmember(prefix + "include/OpenSLESUT.h")
+            self.assertTrue(link.issym())
+            self.assertEqual(link.linkname, "../libopensles/OpenSLESUT.h")
+
+    def test_source_archive_rejects_missing_required_header_and_external_link(self):
+        from types import SimpleNamespace
+        source = self.repo / "apps/libopensles-standalone"
+        source.mkdir(parents=True)
+        link = source / "required.h"
+        link.symlink_to("missing.h")
+        args = SimpleNamespace(target="j36-ultra")
+        payload = self.root / "source.tar.gz"
+        with self.assertRaises(FileNotFoundError):
+            build.source_archive(payload, args)
+        link.unlink()
+        external = self.root / "external.h"
+        external.write_text("not a vendored source")
+        link.symlink_to(os.path.relpath(external, source))
+        with self.assertRaisesRegex(ValueError, "Unsafe vendored source symlink"):
+            build.source_archive(payload, args)
+
     def test_vm_archive_cannot_escape_export_directory(self):
         payload = self.root / "escape.tar.gz"
         with tarfile.open(payload, "w:gz") as archive:
