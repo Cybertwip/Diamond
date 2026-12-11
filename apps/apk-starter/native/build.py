@@ -171,9 +171,12 @@ def build(a: argparse.Namespace) -> None:
     bionic, bionic_rev = wrap(source, "bionic_translation")
     opensles, opensles_rev = wrap(source, "libopensles-standalone")
     art, art_rev = wrap(source, "art_standalone")
-    art_arm_probe_patch = repo / "build-aux/art-armhf-vfp-probe.patch"
+    arm_art_patches = [repo / "build-aux" / name for name in (
+        "art-armhf-vfp-probe.patch", "art-armhf-signal-context.patch",
+    )]
     if a.diamond_arm32:
-        art_rev += " arm-probe=" + hashlib.sha256(art_arm_probe_patch.read_bytes()).hexdigest()
+        for patch in arm_art_patches:
+            art_rev += f" {patch.stem}={hashlib.sha256(patch.read_bytes()).hexdigest()}"
     atl, atl_rev = wrap(source, "android_translation_layer")
     doctor, doctor_rev = wrap(source, "atl-doctor")
     wolfssl_opts = list(WOLFSSL_OPTS)
@@ -202,7 +205,8 @@ def build(a: argparse.Namespace) -> None:
 
     def do_art() -> None:
         if a.diamond_arm32:
-            apply_patch(art, art_arm_probe_patch, "-p1", env)
+            for patch in arm_art_patches:
+                apply_patch(art, patch, "-p1", env)
         arch = ["ARCH=arm"] if a.diamond_arm32 else []
         run(["make", *arch, f"-j{jobs}", f"____PREFIX={prefix}", "____LIBDIR=lib"], env, cwd=art)
         # the .pc file was made with the real prefix above; install copies it as it is
