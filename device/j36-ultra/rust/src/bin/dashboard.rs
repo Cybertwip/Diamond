@@ -1487,7 +1487,7 @@ fn jack_inserted() -> Option<bool> {
 }
 
 #[derive(Clone, Copy)]
-enum Icon { Games, Media, Browser, Settings, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications, Phone }
+enum Icon { Games, Media, Settings = 3, Wifi, Storage, Volume, Headphones, Brightness, Joystick, Clock, Theme, Xbox, Alice, Notifications, Phone }
 fn icon(s: &mut Screen, x: i32, y: i32, size: i32, kind: Icon, color: u32) {
     // New service icons are vector shapes, not indexes beyond the fixed atlas.
     if matches!(kind,Icon::Phone) {
@@ -1539,7 +1539,7 @@ mod home_scene;
 mod gamepad_view;
 fn menu_card(s: &mut Screen, x: i32, y: i32, w: i32, h: i32, focus: f32, kind: Icon, label: &str, value: &str) {
     let accent = match kind {
-        Icon::Xbox => 0x69c636, Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Browser => 0x078fe5, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
+        Icon::Xbox => 0x69c636, Icon::Games => 0x13c98b, Icon::Media => 0xd54d90, Icon::Settings => 0x7c63ef, Icon::Wifi => 0x078fe5,
         Icon::Storage => 0xe07832, Icon::Volume => 0x326bdc,
         Icon::Headphones => 0x9c4ddc, Icon::Brightness => 0xd68b23,
         Icon::Joystick => 0x0ba77e, Icon::Clock => 0x216ac4, Icon::Theme => 0x887bd9,
