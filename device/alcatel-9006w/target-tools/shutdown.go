@@ -31,6 +31,15 @@ func powerTransitionStage(action, stage string) {
 	line := fmt.Sprintf("diamond-power: %s: %s\n", action, stage)
 	// The file is a fresh RAM-only snapshot, not a persistent archive.
 	_ = os.WriteFile("/run/diagnostics/power-transition", []byte(line), 0600)
+	// Keep a bounded RAM-only history so the last outer stage does not hide
+	// the actual service or storage failure. The existing snapshot remains.
+	if f, err := os.OpenFile("/run/diagnostics/power-transition.log", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600); err == nil {
+		if info, err := f.Stat(); err == nil && info.Size() < 64*1024 {
+			up, _ := os.ReadFile("/proc/uptime")
+			_, _ = fmt.Fprintf(f, "%s %s", strings.TrimSpace(string(up)), line)
+		}
+		_ = f.Close()
+	}
 	if f, err := os.OpenFile("/dev/kmsg", os.O_WRONLY, 0); err == nil {
 		_, _ = f.WriteString("<5>" + line)
 		_ = f.Close()
@@ -60,7 +69,7 @@ func quiescedTargetAction(action string, request func() error) error {
 		cmd.WaitDelay = 2 * time.Second
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			powerTransitionStage(action, "service-stop-failed")
+			powerTransitionStage(action, "service-stop-failed; inspect service stage history")
 			return fmt.Errorf("service shutdown did not complete; %s was not requested: %w: %s", action, err, strings.TrimSpace(string(output)))
 		}
 	}

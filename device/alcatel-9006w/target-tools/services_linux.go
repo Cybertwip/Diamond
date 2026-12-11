@@ -879,14 +879,35 @@ func isMsm8916ModemCompatible(data []byte) bool {
 	return false
 }
 
-func (m *serviceManager) stop() error {
-	m.state("shutdown", "stopping foreground application")
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+// Run only the existing fixed shutdown commands. A killed shell must not
+// leave descendants holding output pipes or storage mounts. The deadline is
+// not permission to proceed with an unconfirmed stop.
+func runShutdownCommand(timeout time.Duration, path string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "/sbin/mixos-app", "stop").CombinedOutput(); err != nil {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return out, fmt.Errorf("shutdown command deadline: %w (process result: %v)", ctx.Err(), err)
+	}
+	return out, err
+}
+
+func (m *serviceManager) stopStage(stage string) {
+	m.state("shutdown", stage)
+	powerTransitionStage("services", stage)
+}
+
+func (m *serviceManager) stop() error {
+	m.stopStage("stopping foreground application")
+	if out, err := runShutdownCommand(12*time.Second, "/sbin/mixos-app", "stop"); err != nil {
 		return fmt.Errorf("foreground app did not stop: %w: %s; services and data retained", err, strings.TrimSpace(string(out)))
 	}
-	m.state("shutdown", "stopping modem while remote storage is available")
+	m.stopStage("stopping modem while remote storage is available")
 	// Stop cellular processor while its remote-filesystem child still exists.
 	paths, _ := filepath.Glob("/sys/class/remoteproc/remoteproc*/device/of_node/compatible")
 	for _, path := range paths {
@@ -898,15 +919,14 @@ func (m *serviceManager) stop() error {
 		// not the remoteproc class directory, before opening its state.
 		state := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(path))), "state")
 		err := confirmRemoteprocStop(func() ([]byte, error) { return os.ReadFile(state) }, func() error {
-			c, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return exec.CommandContext(c, "/bin/busybox", "sh", "-c", "printf 'stop\\n' > \"$1\"", "sh", state).Run()
+			_, err := runShutdownCommand(20*time.Second, "/bin/busybox", "sh", "-c", "printf 'stop\\n' > \"$1\"", "sh", state)
+			return err
 		})
 		if err != nil {
 			return fmt.Errorf("modem stop unconfirmed: %w; rmtfs and private NV storage retained", err)
 		}
 	}
-	m.state("shutdown", "terminating owned services")
+	m.stopStage("terminating owned services")
 	m.mu.Lock()
 	children := append([]*serviceProcess(nil), m.children...)
 	m.mu.Unlock()
@@ -934,14 +954,12 @@ func (m *serviceManager) stop() error {
 	_ = os.Remove("/run/mixos/rmtfs.ready")
 	// Mount namespaces held by children have now gone away. Flush/unmount the
 	// private data bind mounts before requesting kernel poweroff.
-	m.state("shutdown", "syncing and unmounting persistent storage")
-	c, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel2()
-	out, err := exec.CommandContext(c, "/bin/sh", "/sbin/mixos-storage", "stop").CombinedOutput()
+	m.stopStage("syncing and unmounting persistent storage")
+	out, err := runShutdownCommand(20*time.Second, "/bin/sh", "/sbin/mixos-storage", "stop")
 	if err != nil {
 		return fmt.Errorf("storage stop: %v: %s", err, out)
 	}
-	m.state("shutdown", "services stopped and storage flushed")
+	m.stopStage("services stopped and storage flushed")
 	return nil
 }
 
@@ -1056,11 +1074,11 @@ func startServices() error {
 		case requester = <-requests:
 		case <-signals:
 		}
-		m.state("shutdown", "cancelling service startup")
+		m.stopStage("cancelling service startup")
 		cancel()
 		select {
 		case <-startupDone:
-			m.state("shutdown", "stopping foreground app, modem, services and storage")
+			m.stopStage("stopping foreground app, modem, services and storage")
 			err = m.stop()
 		case <-time.After(12 * time.Second):
 			err = errors.New("startup has not quiesced; services and data retained")
@@ -1078,7 +1096,7 @@ func startServices() error {
 		}
 		// Keep ownership and the stop socket alive after an unconfirmed stop.
 		// The caller reports failure; a later explicit shutdown can retry.
-		m.state("shutdown", err.Error())
+		m.stopStage(err.Error())
 	}
 }
 
