@@ -3339,6 +3339,10 @@ fn main() -> io::Result<()> {
                     let message=std::str::from_utf8(&packet[..n]).unwrap_or("");
                     let answer=if !enabled { Some(b"USB Debug is off".to_vec()) }
                     else if let Some(args)=message.strip_prefix("LOG ") { Some(debug_logs.reply(args)) }
+                    else if let Some(request)=message.strip_prefix("RUNSTATUS ") {
+                        Some(if let Some((id,token))=request.split_once(' ') { debug_logs.status(id,token) }
+                            else { b"Invalid launch status request".to_vec() })
+                    }
                     else if message.starts_with("APPSTATUS ") || message.starts_with("STOP ") {
                         let (action,id)=message.split_once(' ').unwrap();
                         let active=active_identity.as_ref().and_then(debug_app_id)==Some(id);

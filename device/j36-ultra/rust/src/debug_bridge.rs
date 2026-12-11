@@ -112,6 +112,12 @@ impl Launches {
             .find(|(app, _, _)| app == id)
             .map(|(_, _, out)| out.clone())
     }
+    pub fn status(&self, id: &str, token: &str) -> Vec<u8> {
+        let Some((_, _, output)) = self.runs.iter().find(|(app, run, _)| app==id && run==token)
+            else {return b"Launch status expired or unknown".to_vec();};
+        let code=output.exit_code().map_or_else(|| "null".into(),|code|code.to_string());
+        format!("OK {{\"exit_code\":{code}}}").into_bytes()
+    }
     pub fn reply(&self, request: &str) -> Vec<u8> {
         let mut parts = request.split(' ');
         let (Some(app), Some(want), Some(stream), Some(offset), None) = (
@@ -161,6 +167,19 @@ impl Launches {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+    #[test]
+    fn install_status_identifies_the_exact_superseded_run() {
+        let mut runs=Launches::default();
+        let first=runs.begin("apk").unwrap();
+        let output=runs.latest("apk").unwrap();
+        assert_eq!(runs.status("apk",&first),b"OK {\"exit_code\":null}");
+        output.exited(38);
+        let next=runs.begin("apk").unwrap();
+        assert_eq!(runs.status("apk",&first),b"OK {\"exit_code\":38}");
+        assert_eq!(runs.status("apk",&next),b"OK {\"exit_code\":null}");
+        assert_eq!(runs.status("another",&first),b"Launch status expired or unknown");
+    }
+
     #[test]
     fn capture_separate_streams_and_preserve_generation_cursors() {
         let mut runs = Launches::default();

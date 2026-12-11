@@ -1,0 +1,89 @@
+# Deploy and inspect Diamond apps over USB
+
+J36 Ultra and Alcatel Pixi 7 share the existing MIXDBG protocol over USB
+CDC ACM. The host signs a fresh device challenge; the first pairing requires
+approval on the device. The protocol carries narrowly scoped deployment and
+app lifecycle commands, not a shell. The old diagnostic console (where
+available) and BusyBox are separate tools. Debug mode should be enabled
+only while developing.
+
+- J36: turn on **PC Debug** and select **PC Mode**.
+- Pixi: connect the cable and use **Settings → USB → USB Debug**. The
+  attachment popup still offers only PC Mode, Charge Only and Gamepad.
+  Automatic Standard does not start an unpaired root console on a normal
+  full boot. For the old miniterm console, explicitly boot with
+  `mixos.usb_console=on`; that diagnostic boot does not offer paired USB Debug.
+- Run `python3 tools/mixos-debug.py devices --json` then
+  `python3 tools/mixos-debug.py pair`. Compare the pairing prompt to the
+  host fingerprint before approving. Use `--port` when more than one board
+  is connected.
+
+The host requires Python 3 and OpenSSH's `ssh-keygen`; Windows serial
+transport also requires pyserial. Firmware and the app image must match.
+
+## APK / ATL
+
+```sh
+python3 tools/mixos-debug.py install ./demo.apk app-demo
+python3 tools/mixos-debug.py run app-demo --follow
+python3 tools/mixos-debug.py app-status app-demo --json
+python3 tools/mixos-debug.py logs app-demo --follow
+python3 tools/mixos-debug.py stop app-demo
+```
+
+`install` stages one APK and waits for the exact supervised guest installer
+exit status; it does not start the app. `deploy demo.apk app-demo` only
+stages it. A compatible APK Starter/ATL apps image and a writable ext4
+Android app environment are required. The app's signer is checked before
+installation or replacement. CLI app ID is the deployment name and is not
+the APK's application ID. The Android compatibility runtime determines
+which APKs can actually run; apps with only unsupported ABIs do not become
+compatible by uploading them. This managed path accepts single APKs with the supported RSA v2 signing
+format; split sets and other signing formats need a different installer.
+
+## Windows / Box86
+
+```sh
+python3 tools/mixos-debug.py deploy ./demo.exe win-demo
+python3 tools/mixos-debug.py deploy ./portable-folder win-demo --exec bin/demo.exe
+python3 tools/mixos-debug.py run win-demo --follow
+python3 tools/mixos-debug.py app-status win-demo --json
+python3 tools/mixos-debug.py logs win-demo --follow
+python3 tools/mixos-debug.py stop win-demo
+```
+
+This path targets portable **32-bit x86 PE executables** and their adjacent
+assets; it does not accept x64, ARM PE, DLLs as entry points, or MSI packages.
+Box86 by itself executes Linux x86 binaries, not Windows PE. Running a
+Windows package also needs a trusted 32-bit Wine runtime in the apps image
+and a writable ext4 Windows profile volume. Build the matching images
+with `DIAMOND_WINE32=1 make alcatel-pixi7` or
+`DIAMOND_WINE32=1 make j36-ultra`; this optional runtime increases the
+apps image and is subject to the usual partition-capacity checks.
+The app runner must refuse launch
+when those prerequisites are missing. Transport success alone only confirms
+staging.
+
+Both types use the same start/stop/status and stdout/stderr launch logs as
+native Linux debug deployments. This does not add a general remote shell,
+transport USB Android Debug Bridge, native JDWP, WinDbg, or breakpoint-level
+debugger attachment.
+
+## Stock Joinet J13
+
+Joinet J13 still boots its stock Android OS. The same host entry point can
+use **authorized stock ADB** for supported APKs, without enabling a fake
+MIXDBG endpoint or writing firmware:
+
+```sh
+python3 tools/mixos-debug.py --stock-j13 install ./demo.apk
+python3 tools/mixos-debug.py --stock-j13 run com.example.demo
+python3 tools/mixos-debug.py --stock-j13 app-status com.example.demo
+python3 tools/mixos-debug.py --stock-j13 stop com.example.demo
+```
+
+The helper validates the stock model, build, and kernel before any app
+action. It only reports logs if the stock `logcat` can isolate one running
+app PID; it does not fall back to collecting system-wide logs. Windows apps
+and the Diamond lifecycle service are unavailable on the current stock
+J13 port.

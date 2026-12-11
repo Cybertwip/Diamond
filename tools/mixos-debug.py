@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Inspect MixOS, transfer files and launch Linux GUI apps over USB CDC ACM."""
+"""Pair with Diamond devices and deploy, run or inspect apps over USB CDC ACM."""
 import argparse
 import base64
 import hashlib
@@ -21,6 +21,14 @@ import zlib
 
 PRODUCT = "MixOS-Debug"
 PRODUCT_NAMES = (PRODUCT, "MixOS_Debug")
+USB_PRODUCTS = {(0x1d6b, 0x0106): PRODUCT_NAMES,
+                (0x1209, 0x0004): ("Diamond Pixi 7 USB Debug",)}
+APP_KINDS = ("linux", "apk", "windows")
+APK_INSTALL_TIMEOUT = 240
+
+def is_debug_device(vid, pid, product, allow_missing=False):
+    accepted=USB_PRODUCTS.get((vid,pid), ())
+    return bool(accepted) and (product in accepted or allow_missing and not product)
 COMMANDS = ("devices", "status", "usb", "power", "kernel", "last-kernel", "dashboard-crash", "init-crash", "pc-log", "browser", "xbox", "media")
 
 
@@ -29,13 +37,13 @@ def ports():
         # Limit the XML to the gadget. Unrelated drivers sometimes return
         # strings that cannot be represented in an XML property list.
         tree = []
-        for product in PRODUCT_NAMES:
+        for product in (name for names in USB_PRODUCTS.values() for name in names):
             data = subprocess.check_output(["ioreg", "-a", "-r", "-l", "-n", product])
             if data.strip():
                 tree.extend(plistlib.loads(data))
         def visit(node, matched=False):
             if "idVendor" in node and "idProduct" in node and "USB Product Name" in node:
-                matched = (node["idVendor"], node["idProduct"]) == (0x1d6b, 0x0106) and node["USB Product Name"] in PRODUCT_NAMES
+                matched = is_debug_device(node["idVendor"], node["idProduct"], node["USB Product Name"])
             if matched and "IOCalloutDevice" in node:
                 yield node["IOCalloutDevice"]
             for child in node.get("IORegistryEntryChildren", []):
@@ -50,13 +58,16 @@ def ports():
                         ids = [(parent / key).read_text().strip() for key in ("idVendor", "idProduct", "product")]
                     except OSError:
                         break
-                    if ids[:2] == ["1d6b", "0106"] and ids[2] in PRODUCT_NAMES:
-                        found.append("/dev/" + tty.name)
+                    try:
+                        if is_debug_device(int(ids[0],16),int(ids[1],16),ids[2]):
+                            found.append("/dev/" + tty.name)
+                    except ValueError:
+                        pass
                     break
         return sorted(found)
     from serial.tools import list_ports
     return sorted(p.device for p in list_ports.comports()
-                  if (p.vid, p.pid) == (0x1d6b, 0x0106) and (not p.product or p.product in PRODUCT_NAMES))
+                  if is_debug_device(p.vid,p.pid,p.product,allow_missing=True))
 
 
 @contextmanager
@@ -308,7 +319,7 @@ def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
 
 
 def greet(channel):
-    if request(channel,"hello")!="MixOS J36 debug 1\n":
+    if request(channel,"hello") not in ("MixOS J36 debug 1\n","MixOS Pixi7 debug 1\n"):
         raise OSError("Unexpected bridge identity")
     try:
         return request(channel,"capabilities").split()
@@ -317,7 +328,7 @@ def greet(channel):
 
 
 def describe_port(port):
-    device={"port":port,"name":"Virtua J36 Ultra","platform":"linux","architecture":"armv7hf",
+    device={"port":port,"name":"Diamond device","platform":"linux","architecture":"armv7hf",
             "version":None,"serial":None,"paired":False,"busy":False}
     cache=port_record(port).with_suffix(".json")
     try:
@@ -406,7 +417,7 @@ def directory_tree(source):
     return tree
 
 
-def package_manifest(source, tree, entry):
+def package_manifest(source, tree, entry, kind="linux"):
     hashes = {}
     for path, directory in tree:
         if not directory:
@@ -415,32 +426,49 @@ def package_manifest(source, tree, entry):
                 for block in iter(lambda: stream.read(1024*1024), b""):
                     digest.update(block)
             hashes[path] = digest.hexdigest()
-    manifest = json.dumps([1,entry,[(path,hashes.get(path)) for path,_ in tree]],
-                          ensure_ascii=True,separators=(",",":")).encode("ascii")
+    files=[(path,hashes.get(path)) for path,_ in tree]
+    record=[1,entry,files] if kind=="linux" else [2,kind,entry,files]
+    manifest = json.dumps(record, ensure_ascii=True,separators=(",",":")).encode("ascii")
     return hashes,manifest
 
 
-def operation(channel, name, args, capabilities, entry=None):
+def operation(channel, name, args, capabilities, entry=None, kind=None):
     required = "apps-v2" if name in ("deploy","run") else "files-v2"
     if "flash-diagnostics" in capabilities:
-        raise CommandError("MixOS app storage is offline. Insert a valid VIRTUA SD card for deployment. USB diagnostics are available.")
+        raise CommandError("Diamond app storage is offline. Connect the board’s writable deployment volume. USB diagnostics are available.")
     if required not in capabilities:
         raise CommandError("Install the matching MixOS USB debug service on the handheld")
     if name in ("deploy","push"):
         source=Path(args[0])
         mode=source.lstat().st_mode
         remote=args[1]
-        if stat.S_ISREG(mode):
-            if entry:
-                raise CommandError("--exec selects the executable inside a package directory")
-            upload(channel,"INSTALL" if name=="deploy" else "PUT",source,remote)
-            return
-        if not stat.S_ISDIR(mode):
-            raise CommandError("Select a regular file or a directory")
         package=name=="deploy"
+        single=stat.S_ISREG(mode)
+        if not single and not stat.S_ISDIR(mode):
+            raise CommandError("Select a regular file or a directory")
+        suffix=Path(source.name if single else entry or "").suffix.lower()
+        kind=(kind or {".apk":"apk",".exe":"windows"}.get(suffix,"linux")) if package else "linux"
+        if single and entry:
+            raise CommandError("--exec selects the executable inside a package directory")
+        if single and kind=="linux":
+            upload(channel,"INSTALL" if package else "PUT",source,remote)
+            return
+        if kind!="linux" and "typed-apps-v1" not in capabilities:
+            raise CommandError("Update this board’s paired bridge for APK and Windows deployments")
         if ("packages-v3" if package else "dirs-v3") not in capabilities:
             raise CommandError("Install the directory-capable USB bridge on the handheld")
-        tree=directory_tree(source)
+        if kind=="apk" and (not single or suffix!=".apk"):
+            raise CommandError("APK deployment expects a single .apk file")
+        if kind=="windows" and suffix!=".exe":
+            raise CommandError("Windows deployment needs an x86 .exe; with a directory select --exec")
+        if single:
+            entry=source.name
+            if entry.startswith(".mixdbg-") or any(ord(c)<32 or ord(c)==127 for c in entry):
+                raise CommandError("Unsupported package filename")
+            tree=[(entry,False)]
+            source=source.parent
+        else:
+            tree=directory_tree(source)
         if package and (entry,False) not in tree:
             raise CommandError("--exec must name a regular file relative to the package root")
         total=sum((source/path).stat().st_size for path,directory in tree if not directory)
@@ -454,7 +482,7 @@ def operation(channel, name, args, capabilities, entry=None):
                 last_report=time.monotonic()
         incremental = package and "manifest-v1" in capabilities
         if incremental:
-            hashes,manifest = package_manifest(source,tree,entry)
+            hashes,manifest = package_manifest(source,tree,entry,kind)
             signature = hashlib.sha256(manifest).hexdigest()
             if reply_command(channel,f"CURRENT {signature} {remote}")==b"yes":
                 output(f"{remote} is up to date (0 bytes transferred)\n")
@@ -463,7 +491,8 @@ def operation(channel, name, args, capabilities, entry=None):
         phase=f"Preparing {remote}"
         try:
             output(f"{phase} ({total/1048576:.1f} MiB)\n")
-            reply_command(channel,("BEGIN " if package else "MKDIR ")+remote)
+            begin="MKDIR " if not package else "BEGIN " if kind=="linux" else f"BEGINKIND {kind} "
+            reply_command(channel,begin+remote)
             check_space = incremental and "space-v1" in capabilities
             pending = []
             for relative,directory in tree:
@@ -585,29 +614,39 @@ class LaunchLogs:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=COMMANDS + ("pair","unpair","push","pull","deploy","run","logs","app-status","stop"), nargs="?", default="status")
-    parser.add_argument("paths", nargs="*", help="push LOCAL REMOTE, pull REMOTE LOCAL, deploy SOURCE APP_ID, run/logs APP_ID")
+    if "--stock-j13" in sys.argv[1:]:
+        # The J13 still runs its stock Android OS, not the MIXDBG daemon.
+        helper=Path(__file__).resolve().parent.parent/"device/joinet-j13/deploy-app.py"
+        argv=list(sys.argv[1:])
+        argv.remove("--stock-j13")
+        raise SystemExit(subprocess.call([sys.executable,str(helper),*argv]))
+    parser = argparse.ArgumentParser(description=__doc__,epilog="For stock Joinet J13, use --stock-j13 with authorized ADB.")
+    parser.add_argument("command", choices=COMMANDS + ("pair","unpair","push","pull","deploy","install","run","logs","app-status","stop"), nargs="?", default="status")
+    parser.add_argument("paths", nargs="*", help="deploy SOURCE APP_ID; install FILE.apk [APP_ID]; run/logs APP_ID")
     parser.add_argument("--port", help="Use a specific serial port")
     parser.add_argument("--json", action="store_true", help="Machine-readable discovery or application status")
     parser.add_argument("--name", help="Computer name shown on the handheld when pairing")
     parser.add_argument("--exec", dest="entry", metavar="PATH", help="Executable relative to the app package root")
+    parser.add_argument("--kind", choices=APP_KINDS, help="Deployment type; .apk and .exe are inferred")
     parser.add_argument("--arg", action="append", default=[], metavar="VALUE", help="Literal app argument; repeat for each launcher argument")
     parser.add_argument("--run", action="store_true", help="Launch the app after deployment")
     parser.add_argument("-f","--follow", action="store_true", help="Follow diagnostics or a launch's stdout and stderr")
     args=parser.parse_intermixed_args()
-    counts={"push":2,"pull":2,"deploy":2,"run":1,"logs":1,"app-status":1,"stop":1}
+    counts={"push":2,"pull":2,"deploy":2,"install":2,"run":1,"logs":1,"app-status":1,"stop":1}
+    if args.command=="install" and len(args.paths)==1:
+        stem=re.sub(r"[^a-zA-Z0-9._-]+","-",Path(args.paths[0]).stem).strip(".-")
+        args.paths.append((stem or "android-app")[:64])
     if len(args.paths)!=counts.get(args.command,0):
         parser.error(f"{args.command} expects {counts.get(args.command,0)} arguments")
     if args.arg and not (args.command=="run" or (args.command=="deploy" and args.run)):
         parser.error("--arg requires run or deploy --run")
     if len(args.arg)>32 or any("\0" in value for value in args.arg):
         parser.error("Invalid app argument list")
-    if (args.entry or args.run) and args.command!="deploy":
-        parser.error("--exec and --run apply to deploy")
+    if (args.entry or args.run or args.kind) and args.command!="deploy":
+        parser.error("--exec, --kind and --run apply to deploy")
     if args.name and args.command!="pair":
         parser.error("--name applies to pair")
-    if args.follow and (args.command in ("pair","unpair","devices","push","pull","app-status","stop") or (args.command=="deploy" and not args.run)):
+    if args.follow and (args.command in ("pair","unpair","devices","push","pull","install","app-status","stop") or (args.command=="deploy" and not args.run)):
         parser.error("--follow requires diagnostics, logs, run, or deploy --run")
     if args.json and args.command not in ("devices","app-status"):
         parser.error("--json applies to devices and app-status")
@@ -618,22 +657,25 @@ def main():
         else:
             output("".join(p+"\n" for p in candidates))
         return
-    app=args.paths[-1] if args.command in ("deploy","run","logs","app-status","stop") else None
+    app=args.paths[-1] if args.command in ("deploy","install","run","logs","app-status","stop") else None
     logs=LaunchLogs(app) if app else None
+    if app is not None and not re.fullmatch(r"(?!\.)[a-zA-Z0-9._-]{1,64}",app):
+        parser.error("Invalid application ID")
     deployed=False
     started=False
+    installing_since=None
     previous = ""
     last_error = None
     while True:
         try:
             candidates = [args.port] if args.port else ports()
             if len(candidates) > 1:
-                raise SystemExit("Several J36 devices are connected. Select one with --port.")
+                raise SystemExit("Several Diamond devices are connected. Select one with --port.")
             if not candidates:
                 raise OSError("No MixOS debug interface detected")
             # Writeback and atomic publication on a large SD card can take
             # tens of seconds. This limits an individual period of inactivity.
-            transferring = args.command in ("push","pull","deploy") and not deployed
+            transferring = args.command in ("push","pull","deploy","install") and not deployed
             with connection(candidates[0], io_timeout=120 if transferring else 3, transferring=transferring) as channel:
                 caps=greet(channel)
                 authenticate(channel,caps,args.command=="pair",args.name)
@@ -651,12 +693,38 @@ def main():
                         output(result+"\n")
                     return
                 if args.command in counts:
-                    if args.command=="deploy" and not deployed:
-                        operation(channel,"deploy",args.paths,caps,args.entry)
+                    if args.command=="install" and ("apk-install-v1" not in caps or "logs-v3" not in caps):
+                        raise CommandError("This board does not advertise a supervised APK installer")
+                    if args.command in ("deploy","install") and not deployed:
+                        operation(channel,"deploy",args.paths,caps,args.entry,"apk" if args.command=="install" else args.kind)
                         deployed=True
-                        if not args.run:
+                        if args.command=="deploy" and not args.run:
                             return
-                    if args.command in ("run","deploy","logs"):
+                    if args.command=="install":
+                        if not started:
+                            # Never submit the install twice if its acknowledgement is lost.
+                            started=True
+                            installing_since=time.monotonic()
+                            logs.run=reply_command(channel,"INSTALLAPK "+app).decode("ascii")
+                            if not re.fullmatch(r"[0-9a-f]{16}",logs.run):
+                                raise OSError("Invalid installer launch ID")
+                        ended=logs.read(channel)
+                        if ended:
+                            try:
+                                result=json.loads(reply_command(channel,f"RUNSTATUS {app} {logs.run}"))
+                                code=result["exit_code"]
+                                if code is not None and type(code) is not int:
+                                    raise ValueError("non-integer installer status")
+                            except (ValueError,TypeError,KeyError) as error:
+                                raise OSError("Invalid installer status from the device") from error
+                            if code is not None:
+                                if code!=0:
+                                    raise CommandError(f"APK installer exited with status {code}")
+                                output(f"Installed {app}\n")
+                                return
+                        if time.monotonic()-installing_since>=APK_INSTALL_TIMEOUT:
+                            raise CommandError("Install result timed out; check app-status or logs. The installer was not restarted.")
+                    elif args.command in ("run","deploy","logs"):
                         if "logs-v3" not in caps:
                             if args.follow or args.arg or args.command=="logs":
                                 raise CommandError("The running firmware does not support launch logs")

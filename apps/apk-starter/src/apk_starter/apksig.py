@@ -4,6 +4,8 @@ digests of the APK's contents, as apksigner verifies them. Used for downloads wh
 
 https://source.android.com/docs/security/features/apksigning/v2"""
 import hashlib
+import mmap
+import os
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,7 @@ RSA_PKCS1 = {0x0103: ("sha256", bytes.fromhex("3031300d0609608648016503040201050
              0x0104: ("sha512", bytes.fromhex("3051300d060960864801650304020305000440"))}
 DIGEST_OF = {0x0103: 0x0103, 0x0104: 0x0104}
 MAX_APK = 2 << 30
+MAX_SIGNING_BLOCK = 2 << 20
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,8 @@ def _verify_rsa(cert: bytes, algorithm: int, message: bytes, signature: bytes) -
     hash_name, prefix = RSA_PKCS1[algorithm]
     n, e = rsa_public_key(cert)
     k = (n.bit_length() + 7) // 8
+    if not 128 <= k <= 1024 or not 3 <= e < 1 << 32 or not e & 1:
+        raise _bad("unsupported RSA key")
     if len(signature) != k:
         raise _bad("signature length")
     em = pow(int.from_bytes(signature, "big"), e, n).to_bytes(k, "big")
@@ -146,18 +151,29 @@ def _content_digest(data: memoryview, sections: list[tuple[int, int]], cd_offset
 
 def verify(path: Path) -> Signer:
     """Checks the v2 signature (one signer, RSA) and returns the signer; raises ApkError if it is missing or wrong."""
-    data = Path(path).read_bytes()
-    if len(data) > MAX_APK:
-        raise _bad("too large")
+    # A full APK may be larger than a handheld's available RAM. Only
+    # fixed-size digest chunks and the bounded signing block are copied.
+    with Path(path).open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if not 22 <= size <= MAX_APK:
+            raise _bad("APK size outside the supported range")
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as contents:
+            try:
+                return _verify_v2(contents)
+            except (IndexError, struct.error, ValueError, OverflowError) as error:
+                raise _bad("malformed v2 signature") from error
+
+
+def _verify_v2(data) -> Signer:
     eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 0x10000 - 22))
     if eocd < 0 or eocd + 22 > len(data):
         raise _bad("not a ZIP file")
     cd_offset = struct.unpack_from("<I", data, eocd + 16)[0]
-    if cd_offset < 32 or data[cd_offset - 16:cd_offset] != MAGIC:
+    if not 32 <= cd_offset <= eocd or data[cd_offset - 16:cd_offset] != MAGIC:
         raise _bad("no APK signing block")
     size = struct.unpack_from("<Q", data, cd_offset - 24)[0]
     block_start = cd_offset - size - 8
-    if block_start < 0 or struct.unpack_from("<Q", data, block_start)[0] != size:
+    if not 24 <= size <= MAX_SIGNING_BLOCK or block_start < 0 or struct.unpack_from("<Q", data, block_start)[0] != size:
         raise _bad("APK signing block")
     o, v2 = block_start + 8, None
     while o < cd_offset - 24:
@@ -165,6 +181,8 @@ def verify(path: Path) -> Signer:
         if n < 4 or o + 8 + n > cd_offset - 24:
             raise _bad("APK signing block")
         if pid == V2_ID:
+            if v2 is not None:
+                raise _bad("duplicate v2 signature")
             v2 = data[o + 12:o + 8 + n]
         o += 8 + n
     if v2 is None:
@@ -199,9 +217,9 @@ def verify(path: Path) -> Signer:
             want = _lp(d, 4)[0]
     if want is None:
         raise _bad("no content digest")
-    view = memoryview(data)
-    got = _content_digest(view, [(0, block_start), (cd_offset, eocd), (eocd, len(data))], (eocd, block_start),
-                          RSA_PKCS1[alg][0])
+    with memoryview(data) as view:
+        got = _content_digest(view, [(0, block_start), (cd_offset, eocd), (eocd, len(data))], (eocd, block_start),
+                              RSA_PKCS1[alg][0])
     if got != want:
         raise _bad("the contents were changed")
     return Signer(hashlib.sha256(cert).hexdigest())
@@ -227,7 +245,7 @@ def _signing_block(f) -> dict[int, bytes]:
     if foot[8:] != MAGIC:
         return {}
     size = struct.unpack_from("<Q", foot, 0)[0]
-    if size > cd_offset or size > MAX_APK:
+    if size > cd_offset or size > MAX_SIGNING_BLOCK:
         return {}
     f.seek(cd_offset - size - 8)
     block = f.read(size - 16)

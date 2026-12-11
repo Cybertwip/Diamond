@@ -3,6 +3,9 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include <dirent.h>
+#include <elf.h>
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -30,6 +33,10 @@
 #include <unistd.h>
 #include "../../common/xbox-credentials.h"
 #include "../../common/android-sd.h"
+#include "../../common/debug-apk.h"
+#include "../../common/debug-windows.h"
+#define MIXDBG_PIXI7 1
+#include "../../j36-ultra/tools/debug-app.h"
 
 #ifndef DIAMOND_RUNTIME_ROOT
 #define DIAMOND_RUNTIME_ROOT "/opt/mixos/runtime"
@@ -51,6 +58,53 @@ static unsigned width, height;
 static char selected[PATH_MAX], selected_name[NAME_MAX + 1];
 static int selected_fd = -1;
 static bool gamepad;
+static const char *debug_id;
+static char **debug_args;
+static int debug_package=-1, debug_program=-1;
+static char debug_entry[1024], debug_source[PATH_MAX];
+static enum debug_app_kind debug_kind;
+static bool debug_install_only;
+#define DEBUG_TARGET "/tmp/debug-package"
+
+static bool root_entry(int fd, bool directory_entry) {
+    struct stat st;
+    return !fstat(fd,&st) && (directory_entry ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) &&
+        st.st_uid==0 && !(st.st_mode&(S_ISUID|S_ISGID|0022));
+}
+static int debug_prepare(void) {
+    if (access("/run/diamond-usb-debug/persistent",F_OK)) return -1;
+    int apps=open(DEBUG_APPS,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (apps<0) return -1;
+    struct statfs volume;
+    if (!root_entry(apps,true)||fstatfs(apps,&volume)||volume.f_type!=EXT4_SUPER_MAGIC) {
+        close(apps); errno=EPERM; return -1;
+    }
+    debug_package=openat(apps,debug_id,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    close(apps);
+    if (debug_package<0 || flock(debug_package,LOCK_SH|LOCK_NB)) return -1;
+    bool dir=root_entry(debug_package,true);
+    if ((!dir&&!root_entry(debug_package,false)) ||
+        (debug_kind=debug_package_kind(debug_package))==DEBUG_APP_INVALID ||
+        (debug_program=installed_executable(debug_package,debug_entry,sizeof debug_entry))<0 ||
+        !root_entry(debug_program,false)) {errno=ENOEXEC;return -1;}
+    debug_install_only=debug_kind==DEBUG_APP_APK && debug_args[0] && !debug_args[1] &&
+        !strcmp(debug_args[0],DIAMOND_DEBUG_APK_INSTALL_ONLY);
+    if (debug_kind==DEBUG_APP_APK) {
+        if ((debug_args[0]&&!debug_install_only) || diamond_debug_apk_check(debug_program,debug_entry) ||
+            diamond_debug_apk_available(RUNTIME)) {errno=ENOEXEC;return -1;}
+    } else if (debug_kind==DEBUG_APP_WINDOWS) {
+        if (!dir || !strchr(debug_entry,'.') || diamond_debug_windows_pe32(debug_program)) return -1;
+    } else {
+        Elf32_Ehdr elf;
+        if (pread(debug_program,&elf,sizeof elf,0)!=sizeof elf || memcmp(elf.e_ident,ELFMAG,SELFMAG) ||
+            elf.e_ident[EI_CLASS]!=ELFCLASS32||elf.e_ident[EI_DATA]!=ELFDATA2LSB||
+            elf.e_machine!=EM_ARM||(elf.e_type!=ET_EXEC&&elf.e_type!=ET_DYN)||!elf.e_entry) {
+            errno=ENOEXEC;return -1;
+        }
+    }
+    return diamond_debug_guest_source(debug_kind==DEBUG_APP_APK?debug_program:debug_package,debug_source);
+}
+
 static bool xbox_credentials;
 static int control_fd = -1;
 static void control_poll(void);
@@ -247,12 +301,27 @@ static int select_file(const char *path, bool executable) {
     }
     return 0;
 }
+static int debug_mount(void) {
+    if (debug_kind==DEBUG_APP_APK) {
+        return diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID) ||
+            diamond_debug_apk_mount(debug_program,debug_source,RUNTIME) ? -1 : 0;
+    }
+    if (debug_kind==DEBUG_APP_WINDOWS &&
+        diamond_bind_sd_environment(RUNTIME DIAMOND_WIN_HOME,RUNTIME "/tmp/diamond-sd-mount",APP_UID,".diamond-windows")) return -1;
+    const char *target=RUNTIME DEBUG_TARGET;
+    if (*debug_entry ? new_directory(target,0755,0) : regular(target,0755)) return -1;
+    if (diamond_debug_guest_bind(debug_package,debug_source,target)) return -1;
+    // Only the pinned Linux payload is executable, inside the private mount
+    // namespace. The underlying userdata bind remains globally noexec.
+    if (debug_kind!=DEBUG_APP_LINUX) return 0;
+    return mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL);
+}
 static int shared_runtime(bool service) {
     struct stat st;
     if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
-    if (bind_mount("/run", RUNTIME "/run", false) || bind_mount("/sys", RUNTIME "/sys", true) ||
+    if ((!debug_id && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
         if (bind_mount("/run/diamond-services/var", RUNTIME "/var", false) ||
@@ -261,13 +330,14 @@ static int shared_runtime(bool service) {
     } else {
         const char *home_source = native_app() ? "/run/mixos-data/native" : "/run/mixos-data/apps";
         const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/mixos";
-        if (strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
+        if (!debug_id && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
             bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false))) return -1;
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
             bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
             bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
+        if (debug_id&&debug_mount()) return -1;
         if (!strcmp(app_id,"android")) {
             if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
@@ -362,6 +432,37 @@ static void child_error(const char *role, const char *operation) {
     fprintf(stderr, "mixos-app: %s %s failed: %s\n", role, operation, strerror(errno));
     _exit(126);
 }
+static int debug_exec(void) {
+    if (debug_kind==DEBUG_APP_APK) return diamond_debug_apk_exec(debug_install_only,false);
+    char path[PATH_MAX];
+    if (snprintf(path,sizeof path,DEBUG_TARGET "%s%s",*debug_entry?"/":"",debug_entry)>=(int)sizeof path) {
+        errno=ENAMETOOLONG; return -1;
+    }
+    if (setenv("HOME","/tmp/home",1)||setenv("XDG_CONFIG_HOME","/tmp/home/config",1)||
+        setenv("XDG_DATA_HOME","/tmp/home/data",1)||setenv("XDG_CACHE_HOME","/tmp/home/cache",1)||
+        setenv("MIXOS_DEBUG_APP_ID",debug_id,1)) return -1;
+    // Reopen from the private mount (original userdata descriptor remains
+    // on a noexec mount) and compare with the pinned package entry.
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    struct stat pin,now;
+    if (fd<0 || fstat(debug_program,&pin) || fstat(fd,&now)) return -1;
+    if (pin.st_dev!=now.st_dev||pin.st_ino!=now.st_ino) {errno=ESTALE;return -1;}
+    char *leaf=strrchr(path,'/');
+    if (*debug_entry) {
+        *leaf=0;
+        int cwd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+        if (cwd<0||fchdir(cwd)) return -1;
+        close(cwd); *leaf='/';
+    } else if (chdir("/tmp/home")) return -1;
+    if (debug_kind==DEBUG_APP_WINDOWS) {
+        if (diamond_debug_windows_preflight(fd)) return -1;
+        return diamond_debug_windows_exec(fd,leaf+1,debug_args);
+    }
+    char *args[34]={(char*)debug_id};
+    for (size_t i=0;i<32&&debug_args[i];++i) args[i+1]=debug_args[i];
+    fexecve(fd,args,environ);
+    return -1;
+}
 static pid_t child(char *const command[], uid_t uid, bool app, const char *role, const char *log_path, int inherited_fd) {
     pid_t pid = fork();
     if (pid != 0) return pid;
@@ -386,6 +487,10 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
         else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
     if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) child_error(role, "identity setup");
+    if (app&&debug_id) {
+        debug_exec();
+        child_error("USB Debug application","exec");
+    }
     execv(command[0], command);
     perror(command[0]); _exit(127);
 }
@@ -590,6 +695,38 @@ static int launch(void) {
         if (control_fd >= 0) close(control_fd);
         close(lock); return 1;
     }
+    if (debug_install_only) {
+        // Install-only is a real APK Starter task, with no window/app launch.
+        pid_t app=child(NULL,APP_UID,true,"APK installation",NULL,-1);
+        int status=1, done_status;
+        uint64_t deadline=now_ms()+10*60*1000;
+        while (app>0 && !stop_requested && now_ms()<deadline) {
+            control_poll();
+            pid_t done=waitpid(app,&done_status,WNOHANG);
+            if (done==app) {
+                status=WIFEXITED(done_status)?WEXITSTATUS(done_status):128+WTERMSIG(done_status);
+                app=-1;break;
+            }
+            if (done<0&&errno!=EINTR) break;
+            usleep(20000);
+        }
+        if (app>0) {
+            kill(app,SIGTERM);
+            deadline=now_ms()+2000;
+            while (now_ms()<deadline && waitpid(app,&done_status,WNOHANG)==0) usleep(20000);
+        }
+        // Stop adopted descendants as well, retaining the installer's exact
+        // observed status whenever it completed.
+        kill(-outer_pid,SIGTERM);
+        deadline=now_ms()+2000;
+        while (now_ms()<deadline) {
+            pid_t reaped=waitpid(-1,&done_status,WNOHANG);
+            if (reaped<0&&errno==ECHILD) break;
+            if (reaped==0) usleep(20000);
+        }
+        if (waitpid(-1,&done_status,WNOHANG)==0) kill(-outer_pid,SIGKILL);
+        unlink("/run/mixos-app/control.sock"); close(control_fd); close(lock); return status;
+    }
     char geometry[40], w[16], h[16];
     snprintf(geometry, sizeof geometry, "%ux%ux24", width, height);
     snprintf(w, sizeof w, "%u", width); snprintf(h, sizeof h, "%u", height);
@@ -611,7 +748,7 @@ static int launch(void) {
     fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
-                     (native_app() || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
+                     (native_app() || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
     while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
@@ -655,8 +792,12 @@ static int launch(void) {
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }
+    if (debug_id) {
+        FILE *pid=fopen(SESSION "/debug-pid","wx");
+        if (pid) {fprintf(pid,"%ld %ld\n",(long)outer_pid,(long)application);fclose(pid);}
+    }
     deadline=now_ms()+60000;
-    while(!stop_requested&&now_ms()<deadline){
+    while(!debug_id&&!stop_requested&&now_ms()<deadline){
         int fd=open(SESSION "/bridge/window-ready",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         bool matched=false;
         if(fd>=0){struct stat st;char actual[32]={0},expected[32];
@@ -696,6 +837,7 @@ cleanup:
     if (stop_requested && !failure[0]) status = 0;
     if (status && failure[0]) save_failure(xvfb > 0, input > 0);
     unlink(SESSION "/ready");
+    unlink(SESSION "/debug-pid");
     unlink("/run/mixos-app/control.sock");
     if (control_fd >= 0) close(control_fd);
     // This process owns its group, established in main. The dashboard's group
@@ -781,7 +923,7 @@ int main(int argc, char **argv) {
     bool plan = argc > 1 && !strcmp(argv[1], "--plan");
     if (plan) { argc--; argv++; }
     if (argc == 2 && !strcmp(argv[1], "stop")) return plan ? 0 : stop_session();
-    if (argc < 3) { fprintf(stderr, "Usage: mixos-app launch APP [FILE] --width W --height H | service NAME [ARGS]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "Usage: mixos-app launch APP [FILE] --width W --height H | service NAME [ARGS] | debug-launch ID W H -- [ARGS]\n"); return 2; }
     if (!strcmp(argv[1], "service")) {
         if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
             (!strcmp(argv[2], "polkitd") && argc != 3) ||
@@ -793,9 +935,16 @@ int main(int argc, char **argv) {
         if (geteuid() != 0) { fprintf(stderr, "mixos-app: service commands require root\n"); return 1; }
         return service(argc - 2, argv + 2);
     }
-    if (strcmp(argv[1], "launch") || !supported_app(argv[2])) return 2;
-    app_id = argv[2]; const char *file = NULL;
-    for (int i = 3; i < argc; i++) {
+    const char *file = NULL;
+    if (!strcmp(argv[1],"debug-launch")) {
+        if (argc<6||argc>38||!app_name(argv[2])||!number(argv[3],&width)||!number(argv[4],&height)||
+            strcmp(argv[5],"--")) return 2;
+        debug_id=argv[2]; app_id="usb-debug"; debug_args=argv+6;
+    } else {
+        if (strcmp(argv[1], "launch") || !supported_app(argv[2])) return 2;
+        app_id=argv[2];
+    }
+    for (int i = 3; !debug_id && i < argc; i++) {
         if (!strcmp(argv[i], "--width") && i + 1 < argc && width == 0) { if (!number(argv[++i], &width)) return 2; }
         else if (!strcmp(argv[i], "--height") && i + 1 < argc && height == 0) { if (!number(argv[++i], &height)) return 2; }
         else if (argv[i][0] == '/' && file == NULL) file = argv[i];
@@ -806,12 +955,17 @@ int main(int argc, char **argv) {
     if (file && strncmp(file, "/storage/Device/", 16)) return 2;
     if (needs_file != (file != NULL)) { fprintf(stderr, "mixos-app: media/games require one selected file\n"); return 2; }
     gamepad = !strcmp(app_id, "xbox") || !strcmp(app_id, "games");
+    if (plan&&debug_id) {
+        printf("app=usb-debug id=%s width=%u height=%u uid=%u argv=%d\n",debug_id,width,height,APP_UID,argc-6);
+        return 0;
+    }
     if (plan) { printf("app=%s width=%u height=%u uid=%u gamepad=%u file=%s\n", app_id, width, height, native_app() ? NATIVE_UID : APP_UID, gamepad, file ? "selected" : "none"); return 0; }
     if (geteuid() != 0) { fprintf(stderr, "mixos-app: launch supervisor requires root\n"); return 1; }
     if (access("/run/mixos-shutdown", F_OK) == 0 || !storage_ready("/run/mixos-storage-kind", 0)) {
         fprintf(stderr, "mixos-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
         return 1;
     }
+    if (debug_id && debug_prepare()) {perror("Open installed USB Debug application");return 1;}
     if (file && select_file(file, !strcmp(app_id, "games"))) { perror("Open selected application file"); return 1; }
     outer_pid = getpid();
     if (setpgid(0, 0) && getpgrp() != outer_pid) { perror("Own application group"); return 1; }

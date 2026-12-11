@@ -55,7 +55,7 @@ fi
 # Optional module list is explicit; the board defconfig supplies its real drivers.
 mixos_root=
 mixos_modules=
-mixos_usb_console=on
+mixos_usb_console=auto
 mixos_ui=on
 mixos_rotation=
 mixos_gpu=1
@@ -172,7 +172,20 @@ if [ -n "$mixos_root" ]; then
     esac
 fi
 
+# Normal full images must not expose an unpaired root shell, even from a
+# different USB personality: it could be used to bypass developer pairing.
+# Recovery-only images retain their diagnostic console by default.
+if [ "$mixos_usb_console" = auto ] && [ -f /etc/mixos-application-runtime ] &&
+   [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ]; then
+    mixos_usb_console=mode-only
+fi
 case "$mixos_usb_console" in
+    mode-only)
+        if [ "$(cat /etc/mixos-usb-stack 2>/dev/null)" = configfs ]; then
+            /bin/sh /sbin/mixos-usb-console-mainline --mode-owner &
+            echo "USB mode supervisor started without a root console (PID $!)."
+        fi
+        ;;
     off|0|disabled) echo 'USB diagnostic console disabled by the explicit kernel command line.' ;;
     *)
         mixos_usb_helper=/sbin/mixos-usb-console

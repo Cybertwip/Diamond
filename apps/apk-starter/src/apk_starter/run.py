@@ -80,20 +80,19 @@ def header_fields(info: ApkInfo, build: dict[str, str], runtime: str, cmd: list[
     }
 
 
-def _emit_stderr(chunk: bytes) -> None:
-    err = sys.stderr
-    buf = getattr(err, "buffer", None)
+def _emit(chunk: bytes, out) -> None:
+    buf = getattr(out, "buffer", None)
+    out.flush()
     if buf is not None:
-        err.flush()
         buf.write(chunk)
         buf.flush()
     else:
-        err.write(chunk.decode("utf-8", errors="replace"))
-        err.flush()
+        out.write(chunk.decode("utf-8", errors="replace"))
+        out.flush()
 
 
 def run_atl(cmd: list[str], env: dict[str, str], log: Path | None, header: dict[str, str],
-            ended: dict | None = None) -> int:
+            ended: dict | None = None, *, preserve_streams: bool = False) -> int:
     """ATL's exit status (128+N for signal N, also when ART reported a fatal signal N and then hard-exited);
     `ended` gets "gpu_lost": True if the graphics driver reported a lost GPU."""
     logf = None
@@ -110,7 +109,7 @@ def run_atl(cmd: list[str], env: dict[str, str], log: Path | None, header: dict[
     restarts = 0
     while True:
         seen: dict = {}
-        rc, last = _run_once(cmd, env, log, logf, seen)
+        rc, last = _run_once(cmd, env, log, logf, seen, preserve_streams)
         if rc != EXIT_RESTART or restarts == MAX_RESTARTS:
             break
         restarts += 1
@@ -142,11 +141,13 @@ def run_atl(cmd: list[str], env: dict[str, str], log: Path | None, header: dict[
     return rc
 
 
-def _run_once(cmd: list[str], env: dict[str, str], log: Path | None, logf, seen: dict) -> tuple[int, bytes]:
+def _run_once(cmd: list[str], env: dict[str, str], log: Path | None, logf, seen: dict,
+              preserve_streams: bool) -> tuple[int, bytes]:
     """One ATL process: its exit status (negative: the signal) and the last byte of its output; `seen` gets
     the fatal signal ART reported and whether the GPU was lost. The output goes on to stderr (and the log)."""
     try:
-        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE if preserve_streams else subprocess.STDOUT)
     except FileNotFoundError:
         if logf:
             logf.close()
@@ -165,36 +166,46 @@ def _run_once(cmd: list[str], env: dict[str, str], log: Path | None, logf, seen:
     except ValueError:      # not the main thread
         previous = {}
     last = b"\n"
-    tail = b""
+    streams = {proc.stdout.fileno(): sys.stdout if preserve_streams else sys.stderr}
+    if proc.stderr is not None:
+        streams[proc.stderr.fileno()] = sys.stderr
+    tails = dict.fromkeys(streams, b"")
+    drained_after_exit = 0
     try:
-        fd = proc.stdout.fileno()
-        while True:
-            # EOF comes when every holder of the pipe has closed it: a child of ATL that outlives it
-            # (a leftover helper process) must not keep this process, and with it the Flatpak
-            # instance, alive. So read until ATL has ended, then only what is there.
-            ready, _w, _x = select.select([fd], [], [], 0.5)
+        while streams:
+            # A helper that inherits a pipe must not indefinitely delay the
+            # real ATL process's exit code, even if it keeps writing.
+            ready, _w, _x = select.select(list(streams), [], [], 0.5)
             if not ready:
                 if proc.poll() is not None:
                     break
                 continue
-            chunk = os.read(fd, 65536)
-            if not chunk:
+            for fd in ready:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    streams.pop(fd)
+                    continue
+                if logf:
+                    logf.write(chunk)
+                    logf.flush()
+                _emit(chunk, streams[fd])
+                last = chunk[-1:]
+                line = tails[fd] + chunk
+                for m in FATAL_SIGNAL_RE.finditer(line):
+                    seen.setdefault("signal", int(m.group(1)))
+                if GPU_LOST_RE.search(line):
+                    seen["gpu_lost"] = True
+                tails[fd] = line[-SCAN_OVERLAP:]
+                if proc.poll() is not None:
+                    drained_after_exit += len(chunk)
+            if drained_after_exit >= 1 << 20:
                 break
-            if logf:
-                logf.write(chunk)
-                logf.flush()
-            _emit_stderr(chunk)
-            last = chunk[-1:]
-            text = tail + chunk
-            for m in FATAL_SIGNAL_RE.finditer(text):
-                seen.setdefault("signal", int(m.group(1)))
-            if GPU_LOST_RE.search(text):
-                seen["gpu_lost"] = True
-            tail = text[-SCAN_OVERLAP:]
         rc = proc.wait()
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old)
         if proc.stdout:
             proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
     return rc, last

@@ -57,6 +57,7 @@ esac
         busybox.chmod(0o755)
         fixture = root / "usb-mode.sh"
         fixture.write_text(SCRIPT.read_text().replace("/sys/", str(sys)+"/")
+                           .replace("/sbin/mixos-usb-debug-mode", str(SCRIPT.with_name("usb-debug-mode.sh")))
                            .replace("RUN=/run\n", f"RUN={self.run}\n")
                            .replace("RUNTIME=/opt/mixos/runtime", f"RUNTIME={runtime}")
                            .replace("BB=/bin/busybox", f"BB={busybox}"))
