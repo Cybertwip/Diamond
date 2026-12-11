@@ -280,6 +280,9 @@ def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ..
                   warn: Callable[[str], None] = _stderr, flt: str = dexopt.FULL,
                   installer: str | None = None) -> ApkInfo:
     from . import portal
+    if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and info.package == "com.aurora.store":
+        from .diamond import verify_seed
+        verify_seed(info.path)
     with package_lock(paths, info.package):
         check_signer(paths, info)
         install_app(paths, info, parts, installer)
@@ -405,6 +408,8 @@ def clear_data(paths: Paths, pkg: str) -> None:
 def remove_app(paths: Paths, pkg: str, purge: bool) -> list[str]:
     """Remove the app even when the portal fails (else it could never be removed); returns warnings."""
     from . import portal
+    if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and pkg == "com.aurora.store":
+        raise UsageError("Aurora Store is required by Diamond and cannot be uninstalled.")
     warnings = []
     with package_lock(paths, pkg):
         if not paths.meta(pkg).exists() and not paths.apk(pkg).exists():
@@ -430,6 +435,8 @@ def remove_all(paths: Paths, purge: bool) -> tuple[list[str], list[str]]:
     warnings, errors = [], []
     for pkg in sorted(pkgs):
         if PACKAGE_RE.fullmatch(pkg):
+            if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1" and pkg == "com.aurora.store":
+                continue
             try:
                 warnings += remove_app(paths, pkg, purge)
             except (StarterError, OSError) as e:

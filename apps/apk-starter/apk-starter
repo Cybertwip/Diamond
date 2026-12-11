@@ -26,6 +26,19 @@ for d in ("/app/share/apk-starter", NATIVE_SHARE, os.path.join(HERE, "src")):
         sys.path.insert(0, d)
         break
 
+# Diamond's supervisor opts in only after binding the selected SD directory.
+if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1":
+    from pathlib import Path
+    from apk_starter import diamond
+    from apk_starter.errors import StarterError
+    from apk_starter.paths import Paths
+    try:
+        diamond.configure(os.environ, Path(PREFIX))
+        diamond.ensure_aurora(Paths.from_env(os.environ), os.environ)
+    except (StarterError, OSError) as error:
+        print(f"Diamond Android: {error}", file=sys.stderr)
+        sys.exit(1)
+
 from apk_starter.cli import main  # noqa: E402
 
 sys.exit(main())

@@ -14,6 +14,8 @@ import configparser
 import hashlib
 import re
 import os
+import platform
+import struct
 import shutil
 import subprocess
 import sys
@@ -131,6 +133,15 @@ def build(a: argparse.Namespace) -> None:
     repo = source.parent                             # the starter's own repository
     sp = stage / prefix.lstrip("/")                  # STAGE/PREFIX
     jobs = str(len(os.sched_getaffinity(0)))
+    if a.diamond_arm32:
+        if struct.calcsize("P") != 4 or platform.machine() not in ("arm", "armv7l", "armv8l"):
+            sys.exit("Diamond APK runtime requires native/emulated ARMhf Linux userspace")
+        if a.digitalis:
+            sys.exit("Digitalis is not an ARM32 native bridge")
+        requested = os.environ.get("DIAMOND_JOBS", jobs)
+        if not requested.isdecimal() or not 1 <= int(requested) <= 128:
+            sys.exit("DIAMOND_JOBS must be between 1 and 128")
+        jobs = str(min(int(jobs), int(requested)))
     stamps, pcdir = bld / "stamps", bld / "pkgconfig"
     stamps.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
@@ -144,7 +155,7 @@ def build(a: argparse.Namespace) -> None:
     )
 
     def step(name: str, rev: str, work) -> None:
-        key = f"{rev} {prefix} {jdk}\n"
+        key = f"{rev} {prefix} {jdk} diamond_arm32={a.diamond_arm32}\n"
         stamp = stamps / name
         if stamp.is_file() and stamp.read_text(encoding="utf-8") == key:
             log(f"{name}: up to date")
@@ -172,11 +183,13 @@ def build(a: argparse.Namespace) -> None:
         run(["make", f"DESTDIR={stage}", "install"], env, cwd=b)
 
     def do_art() -> None:
-        run(["make", f"-j{jobs}", f"____PREFIX={prefix}", "____LIBDIR=lib"], env, cwd=art)
+        arch = ["ARCH=arm"] if a.diamond_arm32 else []
+        run(["make", *arch, f"-j{jobs}", f"____PREFIX={prefix}", "____LIBDIR=lib"], env, cwd=art)
         # the .pc file was made with the real prefix above; install copies it as it is
-        run(["make", f"____PREFIX={sp}", "____LIBDIR=lib", "install"], env, cwd=art)
+        run(["make", *arch, f"____PREFIX={sp}", "____LIBDIR=lib", "install"], env, cwd=art)
         apply_patch(art, doctor / "tools/openjdkjvmti-gcc14.diff", "-p0", env)
-        run(["bash", doctor / "tools/build-jvmti-plugin.sh", art, sp], dict(env, J=jobs))
+        run(["bash", doctor / "tools/build-jvmti-plugin.sh", art, sp],
+            dict(env, J=jobs, **({"ARCH": "arm"} if a.diamond_arm32 else {})))
         shutil.copy2(art / "jvmti-out/libopenjdkjvmti.so", sp / "lib/art/libopenjdkjvmti.so")
         # the script links with -rpath <staging>/lib/art; the plugin sits in that directory: $ORIGIN says the same
         run(["patchelf", "--set-rpath", "$ORIGIN", sp / "lib/art/libopenjdkjvmti.so"], env)
@@ -255,7 +268,38 @@ def build(a: argparse.Namespace) -> None:
     if a.strip:
         strip_tree(sp, env)
     install_starter(repo, sp, prefix, jdk, env)
+    if a.diamond_arm32:
+        validate_arm32(sp)
+        # The stock firmware must carry a real signed Aurora APK. The seed is
+        # independent of the network on the device, and isn't installed on the build host.
+        share = sp / "share/apk-starter"
+        run([sys.executable, "-m", "apk_starter.diamond", "--fetch-seed", share / "aurora.apk"],
+            dict(env, PYTHONPATH=str(share)))
     Path(a.stamp).write_text("ok\n", encoding="utf-8")
+
+
+def validate_arm32(sp: Path) -> None:
+    required = ("bin/android-translation-layer", "bin/dalvikvm", "bin/dex2oat",
+                "lib/art/libart.so", "lib/art/libart-compiler.so",
+                "lib/java/dex/android_translation_layer/api-impl.jar",
+                "lib/java/dex/android_translation_layer/ghax.jar")
+    for name in required:
+        if not (sp / name).is_file():
+            sys.exit(f"missing Diamond ARM32 runtime component: {name}")
+    for path in sp.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as f:
+            header = f.read(52)
+        if header[:4] != b"\x7fELF":
+            continue
+        if (len(header) < 52 or header[4:6] != b"\x01\x01"
+                or int.from_bytes(header[18:20], "little") != 40):
+            sys.exit(f"not a little-endian ARM32 ELF: {path}")
+        # Linux armhf executables/DSOs have the hard-float ABI flag.
+        if int.from_bytes(header[16:18], "little") in (2, 3):
+            if not int.from_bytes(header[36:40], "little") & 0x400:
+                sys.exit(f"not an ARM hard-float executable/library: {path}")
 
 
 def strip_tree(sp: Path, env: dict) -> None:
@@ -339,6 +383,7 @@ def main() -> None:
     b = sub.add_parser("build")
     for opt in ("--source", "--build", "--stage", "--prefix", "--jdk", "--stamp"):
         b.add_argument(opt, required=True)
+    b.add_argument("--diamond-arm32", action="store_true", help="require ARMhf runtime and bundle the verified Aurora seed")
     b.add_argument("--strip", action="store_true", help="install without debug information")
     b.add_argument("--digitalis", action="store_true", help="x86_64: Digitalis as ATL's native bridge")
     i = sub.add_parser("install")
