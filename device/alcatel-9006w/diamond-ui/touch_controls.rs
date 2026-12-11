@@ -19,7 +19,7 @@ impl Keyboard {
     pub fn new() -> Self { Self { visible: false, shifted: false, page: 0 } }
     pub fn keys(&self, width: i32, height: i32) -> Vec<KeyCap> {
         let row_height = (height / 11).clamp(32, 52);
-        let top = height - row_height * 4 - 8;
+        let top = height - row_height * 4 - 24;
         let rows = match self.page {
             0 => ["qwertyuiop", "asdfghjkl", "zxcvbnm"],
             1 => ["1234567890", "-/:;()$&@", ".,?!'\"%"],
@@ -132,8 +132,8 @@ impl Gamepad {
         add(right-size,y,"X",Control::Button(2)); add(right,y-size,"Y",Control::Button(3));
         add(18,92,"LB",Control::Button(4)); add(width-size-18,92,"RB",Control::Button(5));
         add(90,92,"LT",Control::Axis(4,255)); add(width-size-90,92,"RT",Control::Axis(5,255));
-        add(width/2-size-12,height-size-16,"BACK",Control::Button(6));
-        add(width/2+12,height-size-16,"START",Control::Button(7));
+        add(width/2-size-12,height-size-26,"BACK",Control::Button(6));
+        add(width/2+12,height-size-26,"START",Control::Button(7));
         add(205,height-size-38,"L3",Control::Button(8));
         add(width-size-205,height-size-38,"R3",Control::Button(9));
         add(width/2-size/2,92,"XBOX",Control::Button(10));
@@ -150,6 +150,18 @@ impl Gamepad {
             if (x-cx).pow(2)+(y-cy).pow(2)<=r*r {return Some(Control::Stick(index));}
         }
         None
+    }
+    pub fn cap_pressed(&self,cap:&PadCap)->bool {
+        match cap.control {
+            Control::Button(index)=>self.buttons[index],
+            Control::Axis(index,value)=>self.axes[index].signum()==value.signum(),
+            _=>false,
+        }
+    }
+    pub fn stick_offset(&self,index:usize,radius:i32)->(i32,i32) {
+        let range=(radius-12).max(0);
+        ((self.axes[index*2]*range/32767).clamp(-range,range),
+         (self.axes[index*2+1]*range/32767).clamp(-range,range))
     }
     pub fn captures(&self,width:i32,height:i32,x:i32,y:i32)->bool {self.visible&&Self::hit(width,height,x,y).is_some()}
     pub fn update(&mut self, points:&[ContactPoint], width:i32,height:i32)->Vec<String> {

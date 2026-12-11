@@ -88,6 +88,13 @@ impl Keyboard {
         None
     }
     pub fn draw(&self, s: &mut Screen, title: &str, min: usize) {
+        self.draw_mode(s,title,min,true,None);
+    }
+    #[cfg(feature="alcatel-9006w")]
+    pub fn draw_touch(&self,s:&mut Screen,title:&str,min:usize,pressed:Option<(i32,i32)>) {
+        self.draw_mode(s,title,min,false,pressed);
+    }
+    fn draw_mode(&self,s:&mut Screen,title:&str,min:usize,controller:bool,pressed:Option<(i32,i32)>) {
         let (w,h) = (s.width as i32,s.height as i32);
         s.rect(0,40,w,h-40,s.surface(0x111728));
         s.text(24,54,if self.secret { "ENTER PASSWORD" } else { "ENTER TEXT" },3,0xf4f6ff);
@@ -98,10 +105,13 @@ impl Keyboard {
         let tail: String = shown.chars().skip(shown.chars().count().saturating_sub(count)).collect();
         s.text_case(30,121,&tail,2,0xf4f6ff);
         s.text(24,155,&format!("{} / {} {}   {} {}",self.text.len(),self.limit,translate("CHARACTERS"),translate("MIN"),min),1,0xaebdd6);
-        self.draw_panel(s, min);
-        s.text(20,h-24,if self.secret { "A TYPE  B CANCEL  X DELETE  Y SHOW/HIDE" } else { "A TYPE  B CANCEL  X DELETE" },1,0xbcc8df);
+        self.draw_panel_mode(s,min,controller,pressed);
+        if controller{s.text(20,h-24,if self.secret { "A TYPE  B CANCEL  X DELETE  Y SHOW/HIDE" } else { "A TYPE  B CANCEL  X DELETE" },1,0xbcc8df);}
     }
     pub fn draw_panel(&self, s: &mut Screen, min: usize) -> i32 {
+        self.draw_panel_mode(s,min,true,None)
+    }
+    fn draw_panel_mode(&self,s:&mut Screen,min:usize,controller:bool,pressed:Option<(i32,i32)>)->i32 {
         let (w,h) = (s.width as i32,s.height as i32);
         let row_height = ((h-155)/4).clamp(26,48);
         let top = h-row_height*4-38;
@@ -114,7 +124,9 @@ impl Keyboard {
             let y = top+r as i32*row_height;
             for (c,k) in row.iter().enumerate() {
                 let key_width = k.units*unit-5;
-                let selected = self.row == r && self.column == c;
+                let selected = if controller {self.row==r && self.column==c} else {
+                    pressed.is_some_and(|(px,py)|px>=x&&px<x+key_width&&py>=y&&py<y+row_height-7)
+                };
                 let color = if selected {0x257ee2} else if matches!(k.action, Action::Done) && self.text.len()>=min {0x128666} else if matches!(k.action, Action::Character(_)|Action::Space) {0x424b60} else {0x30394d};
                 s.rounded(x,y+3,key_width,row_height-6,9,0x0c1120);
                 s.rounded_gradient(x,y,key_width,row_height-7,9,super::blend(color,0xffffff,0.22),color);
@@ -146,7 +158,7 @@ impl Keyboard {
                 x += k.units*unit;
             }
         }
-        s.text(20,h-24,"A TYPE  B CANCEL  X DELETE",1,0xbcc8df);
+        if controller{s.text(20,h-24,"A TYPE  B CANCEL  X DELETE",1,0xbcc8df);}
         top-8
     }
 }

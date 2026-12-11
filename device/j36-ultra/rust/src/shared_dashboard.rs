@@ -180,15 +180,20 @@ pub struct WifiNetwork<'a> {
     pub ssid:&'a str,pub secure:bool,pub supported:bool,pub signal:i32,pub connected:bool,
 }
 pub fn wifi_panel(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],selection:usize)->Vec<(usize,Rect)> {
+    let visible=wifi_visible(s.height as i32);
+    wifi_panel_from(s,message,networks,selection.saturating_sub(visible.saturating_sub(1)),Some(selection))
+}
+pub fn wifi_visible(height:i32)->usize {((height-196)/42).max(1) as usize}
+pub fn wifi_panel_from(s:&mut Screen,message:&str,networks:&[WifiNetwork<'_>],start:usize,selection:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(s.width as i32,s.height as i32);
     s.rounded(12,86,w-24,h-100,16,0x101e34);
     s.text(24,98,"WI-FI",3,0xf0efff);
     s.text_case(24,128,fit_text(localization::translate(message),1,w-48),1,0x71e6ba);
-    let row=42;let visible=((h-196)/row).max(1) as usize;
-    let start=selection.saturating_sub(visible.saturating_sub(1));
+    let row=42;let visible=wifi_visible(if selection.is_some(){h}else{h-24});
+    let start=start.min(networks.len().saturating_sub(visible));
     let mut hits=Vec::new();
     for(i,net)in networks.iter().enumerate().skip(start).take(visible) {
-        let y=150+(i-start) as i32*row;let selected=selection==i;
+        let y=150+(i-start) as i32*row;let selected=selection==Some(i);
         s.rounded_gradient(24,y,w-48,row-5,10,if selected{0x287cba}else{0x304867},if selected{0x174f91}else{0x1d2d49});
         let level=if net.signal>=-55{4}else if net.signal>=-67{3}else if net.signal>=-78{2}else{1};
         for bar in 0..4{s.rounded(36+bar*5,y+26-bar*4,3,4+bar*4,1,if bar<level{0x71e6ba}else{0x596780});}
@@ -254,6 +259,44 @@ pub fn settings_page(screen:&mut Screen,rows:&[(Icon,&str,String)],focus:&[f32],
         areas.push((i,Rect{x:rect.x-lift,y:rect.y-lift,w:rect.w+lift*2,h:rect.h+lift*2}));
     }
     areas
+}
+
+// The touch adapter has its own continuous content offset, independent of
+// the controller focus. Fit all rows when possible and keep a bottom edge
+// reserved for system gestures. The shared controller layout is unchanged.
+#[cfg(feature="alcatel-9006w")]
+fn touch_settings_row_height(rows:usize,height:i32)->i32 {
+    let viewport=(height-82-24).max(1);
+    (viewport/rows.div_ceil(2).max(1) as i32).max(56)
+}
+#[cfg(feature="alcatel-9006w")]
+pub fn touch_settings_extents(rows:usize,height:i32)->(i32,i32) {
+    (rows.div_ceil(2) as i32*touch_settings_row_height(rows,height),(height-82-24).max(1))
+}
+#[cfg(feature="alcatel-9006w")]
+pub fn touch_settings(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32)->Vec<(usize,Rect)> {
+    let(w,h)=(screen.width as i32,screen.height as i32);
+    let(content,viewport)=touch_settings_extents(rows.len(),h);
+    let scroll=scroll.clamp(0,(content-viewport).max(0));
+    let row=touch_settings_row_height(rows.len(),h);let width=(w-56)/2;
+    let mut hits=Vec::new();
+    for(i,(kind,label,value))in rows.iter().enumerate(){
+        let x=24+(i%2) as i32*(width+8);let y=82+(i/2) as i32*row-scroll;
+        let top=y.max(82);let bottom=(y+row-8).min(h-24);
+        if bottom<=top {continue;}
+        menu_card(screen,x,y,width,row-8,0.,*kind,label,value);
+        hits.push((i,Rect{x,y:top,w:width,h:bottom-top}));
+    }
+    // The renderer has no viewport scissor. Mask the two reserved strips
+    // after drawing; hit regions use the same clipped viewport geometry.
+    screen.rect(0,0,w,82,screen.surface(0x191919));
+    screen.rect(0,h-24,w,24,screen.surface(0x080808));
+    if content>viewport {
+        let size=(viewport*viewport/content).max(12);
+        let y=82+(viewport-size)*scroll/(content-viewport);
+        screen.rounded(w-10,y,4,size,2,0x8999a8);
+    }
+    hits
 }
 
 pub fn info_visible(height:i32) -> usize {((height-150)/42).max(1) as usize}
@@ -368,7 +411,7 @@ pub fn power_for(screen:&mut Screen,selected:usize,controller:bool) {
         }}
         screen.text(x+56,top+10,label,2,0xf6f5ff);
     }
-    screen.text(x+16,y+184,if controller{"A SELECT   B CANCEL"}else{"SELECT     CANCEL"},2,0xa3a4c8);
+    if controller{screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);}
 }
 
 #[cfg(test)]

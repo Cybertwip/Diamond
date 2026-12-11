@@ -1,0 +1,15 @@
+{
+  "revision": "r22.3.36",
+  "scope": "Alcatel touch navigation, transient pressed feedback, viewport-driven settings scrolling, native communications navigation and display-only battery smoothing",
+  "baseline": "Recovered affected source through r22.3.33, with earlier shared renderer and touch helper source; not a checked-out latest remote HEAD",
+  "validation": {
+    "tk_xvfb": "Three new touch interaction tests and two existing Phone view tests, 1024x522",
+    "python_syntax": "passed",
+    "git_diff_check": "passed",
+    "rust_tests": "added/updated; not run, no Rust compiler in this environment",
+    "full_arm_build": "not run",
+    "physical_device": "not tested"
+  },
+  "limits": ["Battery percentage remains an estimate when hardware capacity is unavailable; smoothing does not change charger control", "Edge navigation does not override raw calibration or critical call alerts", "Volume touch scale invokes the existing relative volume controls, not an absolute mixer API", "Native Phone/Alice nested views handle Escape from a left-edge swipe; external apps may be closed using the pause menu", "No modem storage changes or firmware erasures"],
+  "preserved": ["J36 physical controller UI", "verified application filesystem", "modem and Wi-Fi service implementation", "PMIC charging limits", "GPU compositing"]
+}

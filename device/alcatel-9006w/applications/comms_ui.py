@@ -124,30 +124,40 @@ class Action(tk.Canvas):
         self.title,self.command,self.glyph=text,command,glyph
         self.tone,self.secondary,self.font_px,self.selected=tone,secondary,font_px,selected
         self.radius=radius
-        self.enabled=True; self.pressed=False; self.hover=False
+        self.enabled=True; self.pressed=False; self.press_origin=None
         self.main_font=tkfont.Font(root=parent,font=face(font_px,True))
         self.sub_font=tkfont.Font(root=parent,font=face(10))
         width=width or max(46,self.main_font.measure(text)+(30 if glyph else 0)+26)
         super().__init__(parent,width=width,height=height,bg=parent.cget('bg'),highlightthickness=0,bd=0,takefocus=1,**kwargs)
-        self.bind('<Configure>',self.paint);self.bind('<FocusIn>',self.paint);self.bind('<FocusOut>',self.paint)
-        self.bind('<Enter>',lambda e:self._hover(True));self.bind('<Leave>',lambda e:self._hover(False))
-        self.bind('<ButtonPress-1>',self._press);self.bind('<ButtonRelease-1>',self._release)
+        self.bind('<Configure>',self.paint);self.bind('<FocusIn>',self.paint);self.bind('<FocusOut>',self._cancel_press)
+        self.bind('<Leave>',self._cancel_press);self.bind('<Unmap>',self._cancel_press)
+        self.bind('<ButtonPress-1>',self._press);self.bind('<B1-Motion>',self._move);self.bind('<ButtonRelease-1>',self._release)
         self.bind('<Return>',self._key);self.bind('<space>',self._key)
         self.after_idle(self.paint)
 
-    def _hover(self,value):
-        self.hover=value;self.paint()
+    def _cancel_press(self,_event=None):
+        self.pressed=False;self.press_origin=None;self.paint()
 
     def _press(self,event):
         if self.enabled:
-            self.focus_set();self.pressed=True;self.paint()
+            self.press_origin=(event.x,event.y);self.pressed=True;self.paint()
+
+    def _move(self,event):
+        if self.press_origin is not None:
+            x,y=self.press_origin
+            if max(abs(event.x-x),abs(event.y-y))>12:
+                self._cancel_press()
 
     def _release(self,event):
-        fire=self.pressed and self.enabled and 0<=event.x<self.winfo_width() and 0<=event.y<self.winfo_height()
-        self.pressed=False;self.paint()
+        origin=self.press_origin
+        fire=(self.pressed and self.enabled and origin is not None and
+              max(abs(event.x-origin[0]),abs(event.y-origin[1]))<=12 and
+              0<=event.x<self.winfo_width() and 0<=event.y<self.winfo_height())
+        self._cancel_press()
         if fire:self.command()
 
     def _key(self,_event):
+        self._cancel_press()
         if self.enabled:self.command()
         return 'break'
 
@@ -162,7 +172,7 @@ class Action(tk.Canvas):
         if 'text' in kw:self.title=kw.pop('text')
         if 'state' in kw:
             self.enabled=kw.pop('state')!='disabled'
-            if not self.enabled:self.pressed=False
+            if not self.enabled:self.pressed=False;self.press_origin=None
         if kw:super().configure(**kw)
         self.paint()
     config=configure
@@ -178,7 +188,7 @@ class Action(tk.Canvas):
         if w<3 or h<3:return
         fill={'positive':POSITIVE,'danger':DANGER,'primary':SELECTED,'quiet':CARD}.get(self.tone,PANEL)
         if self.selected:fill=SELECTED
-        if self.enabled and (self.hover or self.pressed):fill='#3c5a70' if self.tone not in ('danger','positive') else ('#2b8a74' if self.tone=='positive' else '#a35468')
+        if self.enabled and self.pressed:fill='#3c5a70' if self.tone not in ('danger','positive') else ('#2b8a74' if self.tone=='positive' else '#a35468')
         color=FG if self.enabled else '#78889e'
         if not self.enabled:fill=CARD
         outline=ACCENT if self.focus_get() is self and self.enabled else ''
@@ -243,7 +253,9 @@ class CardList(tk.Canvas):
         if not self.press:return
         x,y,top,drag=self.press
         if abs(event.y-y)>9 or abs(event.x-x)>9:self.press[3]=True
-        if self.press[3]:self.yview_moveto(max(0,top+y-event.y)/max(self.winfo_height(),len(self.rows)*self.row_height))
+        total=len(self.rows)*self.row_height
+        if self.press[3] and total>self.winfo_height() and abs(event.y-y)>abs(event.x-x):
+            self.yview_moveto(max(0,top+y-event.y)/total)
 
     def _up(self,event):
         press,self.press=self.press,None
@@ -335,6 +347,21 @@ class CommsWindow(Window):
         self.root.configure(bg=BG);self.body.configure(bg=BG);self.keyboard.configure(bg=BG)
         self.message_label.configure(bg=BG,fg=MUTED,font=face(12),anchor='w')
         self.message.set('Connecting to device services…')
+        # The dashboard translates its reserved left-edge swipe into Escape.
+        # Handle nested views locally; never send a network operation on Back.
+        self.root.bind('<Escape>',self._gesture_back,add='+')
+
+    def _gesture_back(self,_event=None):
+        if self.focused is not None:
+            self.hide_keyboard()
+        elif self.active_contacts is not None:
+            self.active_contacts.close()
+        else:
+            self.back_view()
+        return 'break'
+
+    def back_view(self):
+        pass  # Root view: the system pause menu owns application exit.
 
     def card(self,parent,title=None,subtitle=None):
         frame=tk.Frame(parent,bg=CARD,highlightbackground=BORDER,highlightthickness=1,padx=12,pady=9)
@@ -391,7 +418,8 @@ class BubbleHistory(tk.Canvas):
         self.focus_set();self.press=(event.y,self.canvasy(0))
 
     def _drag(self,event):
-        if self.press:self.yview_moveto(max(0,self.press[1]+self.press[0]-event.y)/max(self.total,1))
+        if self.press and self.total>self.winfo_height():
+            self.yview_moveto(max(0,self.press[1]+self.press[0]-event.y)/self.total)
 
     def set_messages(self,rows,preserve=False):
         rows=[dict(row) for row in rows]

@@ -42,7 +42,6 @@ class Alice(CommsWindow):
 
         right=self.card(self.deck.add("conversation"));right.pack(fill="both",expand=True)
         info=self.frame(right);info.pack(fill="x",pady=(0,5))
-        self.button(info,"Inbox",self.open_inbox,glyph="left",height=36).pack(side="left",padx=(0,10))
         self.detail_title=self.label(info,"Conversation",font=face(20,True),anchor="w")
         self.detail_title.pack(side="left",fill="x",expand=True)
         self.more_button=self.button(info,"More text",self.more_text,height=32)
@@ -70,6 +69,9 @@ class Alice(CommsWindow):
         bar.pack(side="right",fill="y");self.detail.pack(side="left",fill="both",expand=True)
         self.deck.show("inbox",animate=False)
         # Sending remains an explicit action; Return and keyboard Done do not send.
+
+    def back_view(self):
+        if self.deck.current=="conversation":self.open_inbox()
 
     def open_inbox(self):
         self.selected_request=None

@@ -60,6 +60,10 @@ class Phone(CommsWindow):
         for title, tab in self.tabs.items():tab.set_selected(title == name or (title=="Messages" and name=="Recent"))
         self.render_phone()
 
+    def back_view(self):
+        if self.page_name=="Recent":self.show("Messages")
+        elif self.page_name!="Dial":self.show("Dial")
+
     def centered(self,parent,max_width=560):
         # A single full-height screen, centered rather than two side-by-side panels.
         shell=self.frame(parent);shell.pack(fill="both",expand=True)
@@ -104,7 +108,6 @@ class Phone(CommsWindow):
     def ussd_page(self):
         card=self.centered(self.page,700)
         heading=self.frame(card);heading.pack(fill="x",pady=(0,5))
-        self.button(heading,"Back",lambda:self.show("Dial"),glyph="left",height=38).pack(side="left",padx=(0,10))
         self.label(heading,"Carrier service codes",font=face(18,True)).pack(side="left")
         self.ussd_state_label=self.label(card,"",fg=MUTED,anchor="w",justify="left",wraplength=650)
         self.ussd_state_label.pack(fill="x",pady=4)
@@ -218,7 +221,6 @@ class Phone(CommsWindow):
     def recent_page(self):
         card=self.card(self.page);card.pack(fill="both",expand=True)
         header=self.frame(card);header.pack(fill="x",pady=(0,6))
-        self.button(header,"Back",lambda:self.show("Messages"),glyph="left",height=38).pack(side="left",padx=(0,10))
         self.label(header,"Recent messages",font=face(20,True)).pack(side="left")
         self.message_list=self.card_list(card,empty="No messages",on_select=self.select_message)
         self.message_list.pack(fill="both",expand=True)

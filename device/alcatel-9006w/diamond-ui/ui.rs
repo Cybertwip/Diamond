@@ -16,6 +16,7 @@ mod radio_status;
 mod physical_gamepad;
 mod native_wifi;
 mod battery_estimate;
+mod touch_policy;
 
 use super::phone_notifications;
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -37,7 +38,7 @@ const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language, Wifi }
+enum Page { Home, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language, Wifi, BrightnessLevel, VolumeLevel }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind { Storage, Media, Games }
 
@@ -243,7 +244,7 @@ fn storage_description(application:Option<&str>,preferences:Option<&str>)->Strin
 #[derive(Clone)]
 struct Status {
     kernel: String, battery: String, usb: String, uptime: String,
-    brightness: Option<u32>, backlight: String,
+    brightness: Option<u32>, volume:Option<u32>, backlight: String,
     orientation:String,
     storage:String,
     active_calls:u32,
@@ -254,12 +255,20 @@ impl Status {
     fn preview() -> Self {
         Self { kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
-            brightness: None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
+            brightness: None,volume:None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
             battery_meter:"BAT ?".into(),clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
     }
-    fn read() -> Self {
+    fn read(gauge:&mut touch_policy::BatteryDisplay) -> Self {
         let light = brightness();
-        let battery=battery_read(Path::new("/sys/class/power_supply"));
+        let mut battery=battery_read(Path::new("/sys/class/power_supply"));
+        let estimate=battery.as_ref().ok().filter(|b|b.estimated).and_then(|b|b.capacity);
+        let filtered=gauge.sample(estimate);
+        if let Ok(value)=&mut battery {
+            if let (true,Some(raw),Some(stable))=(value.estimated,value.capacity,filtered) {
+                value.capacity=Some(stable);
+                value.description=value.description.replace(&format!("~{raw}%"),&format!("~{stable}%"));
+            }
+        }
         let uptime=attribute("/proc/uptime");
         let radio=radio_status::read(Path::new("/run/mixos-radio-status"),radio_status::uptime_ms(&uptime));
         Self {
@@ -270,6 +279,8 @@ impl Status {
             usb: usb_state(Path::new("/sys")).unwrap_or_else(|_| "Unavailable".into()),
             uptime: uptime.split_whitespace().next().unwrap_or("Unavailable").to_owned(),
             brightness: light.as_ref().ok().map(|(current, maximum)| current * 100 / maximum),
+            volume: bounded_text("/run/mixos-audio/status.json",4096).ok().and_then(|data|serde_json::from_str::<serde_json::Value>(&data).ok())
+                .filter(|data|data["available"].as_bool()==Some(true)).and_then(|data|if data["muted"].as_bool()==Some(true){Some(0)}else{data["level_percent"].as_u64().filter(|v|*v<=100).map(|v|v as u32)}),
             backlight: light.map(|(current, maximum)| format!("{current} / {maximum}"))
                 .unwrap_or_else(|e| format!("Unavailable: {e}")),
             orientation:String::new(),
@@ -301,11 +312,15 @@ impl Assets {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi,
-    Brightness(i32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
-    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,CloseApp }
+    Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, Suspend,
+    File(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),AppMenu,CloseApp,GestureBack,MenuKeyboard,MenuPad }
 
+#[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
-struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32,files_scroll:usize }
+struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32,files_scroll:usize,settings_scroll:i32, page:Page, pressed:Option<Hit> }
+#[derive(Clone, Copy)]
+enum Edge { Bottom, Left }
+
 struct FileEntry { name:String,path:PathBuf,directory:bool }
 
 fn carousel_offset(index:usize,position:f32)->f32 {home_scene::offset(index,position)}
@@ -314,7 +329,6 @@ fn tile_rect(width:i32,height:i32,index:usize,position:f32)->Rect {
     let(x,y,w,h)=home_scene::bounds(width,height,index,position);Rect{x,y,w,h}
 }
 fn touch_rect(rect:view::Rect)->Rect {Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}}
-fn back_rect()->Rect {Rect{x:24,y:40,w:84,h:32}}
 
 struct App {
     page: Page,
@@ -326,7 +340,7 @@ struct App {
     angles: [f32; TILE_COUNT],
     focus: [f32; TILE_COUNT],
     light: bool,
-    phone_capable:bool,show_hidden:bool,setting_selected:usize,setting_focus:[f32;view::SETTINGS_COUNT],info_scroll:usize,power_selected:usize,language_selected:usize,
+    phone_capable:bool,show_hidden:bool,setting_selected:usize,settings_scroll:i32,setting_focus:[f32;view::SETTINGS_COUNT],info_scroll:usize,power_selected:usize,language_selected:usize,
     rotation: Rotation,
     status: Status,
     display: String,
@@ -337,7 +351,7 @@ struct App {
     notice_pending: std::collections::VecDeque<String>,
     notice_touch: Option<Rect>,
     gesture: Option<Gesture>,
-    edge_gesture: Option<(i32,i32)>,
+    edge_gesture: Option<(Edge,(i32,i32))>,
     app_menu: bool,
     app_menu_controls: (bool,bool),
     hits: Vec<Hit>,
@@ -371,7 +385,7 @@ struct App {
 impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
         Self { page: Page::Home, alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,physical:physical_gamepad::Broker::default(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
-            light: false,phone_capable:true,show_hidden:false,setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
+            light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
             notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
@@ -398,7 +412,7 @@ impl App {
         if !self.busy&&now<self.notice_until&&(now.saturating_duration_since(self.notice_started)<Duration::from_millis(450)||self.notice_until.saturating_duration_since(now)<Duration::from_millis(350)){return true;}
         match self.page {
             Page::Home=>true,
-            Page::Settings=>now<self.animation_until&&self.setting_focus.iter().enumerate().any(|(i,&v)|(v-if i==self.setting_selected{1.}else{0.}).abs()>0.01),
+            Page::Settings=>self.controller_available&&now<self.animation_until&&self.setting_focus.iter().enumerate().any(|(i,&v)|(v-if i==self.setting_selected{1.}else{0.}).abs()>0.01),
             _=>false,
         }
     }
@@ -420,11 +434,16 @@ impl App {
         Some(touch_rect(view::system_notice_bounds(width,now.saturating_duration_since(self.notice_started).as_secs_f32())))
     }
     fn hit(&mut self, rect: Rect, action: Action) { self.hits.push(Hit { rect, action }); }
+    fn pressed_action(&self)->Option<Action> {
+        self.gesture.as_ref().filter(|g|g.page==self.page&&g.max.0<=touch_policy::SLOP&&g.max.1<=touch_policy::SLOP&&g.at.elapsed()<=Duration::from_secs(2))
+            .and_then(|g|g.pressed.map(|h|h.action))
+    }
+    fn cancel_gestures(&mut self){self.gesture=None;self.edge_gesture=None;self.wifi.cancel_touch();}
     fn activate(&mut self,width:usize,height:usize) {
         match self.selected {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.launch("browser",None,width,height),3=>self.open_files(FileKind::Storage),
-            4=>self.page=Page::Settings,5=>self.launch("xbox",None,width,height),6=>self.launch("alice",None,width,height),7=>self.launch("phone",None,width,height),
+            4=>{self.settings_scroll=0;self.page=Page::Settings;},5=>self.launch("xbox",None,width,height),6=>self.launch("alice",None,width,height),7=>self.launch("phone",None,width,height),
             _=>{},
         }
     }
@@ -460,7 +479,7 @@ impl App {
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
         self.keyboard.visible=false;self.gamepad=Gamepad::new();self.gamepad.visible=matches!(id,"xbox"|"games");
-        self.pointer=Pointer::new();self.gesture=None;self.edge_gesture=None;self.app_menu=false;
+        self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
         if self.preview {return;}
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-TITLE_HEIGHT as usize) {
             Ok(session)=>self.session=Some(session),Err(error)=>{eprintln!("Diamond: could not start {id}: {error}");self.app_error=Some("Application startup failed".into());},
@@ -475,10 +494,11 @@ impl App {
         let commands=self.physical.commands(false);self.send(commands);
         let commands=self.pointer.touch(Touch::Cancel,Instant::now());self.send(commands);
         self.gamepad.visible=false;let commands=self.gamepad.update(&[],width,height);self.send(commands);
-        self.gesture=None;self.edge_gesture=None;self.keyboard.visible=false;
+        self.cancel_gestures();self.keyboard.visible=false;
     }
     fn close_to(&mut self,page:Page,width:i32,height:i32) {
         self.pending_launch=None;self.app_menu=false;
+        if self.page==Page::Wifi{self.wifi.close();}
         self.release_input(width,height);
         if let Some(session)=&mut self.session {session.stop();self.closing_to=Some(page);}
         else {self.page=page;self.app_error=None;}
@@ -500,29 +520,35 @@ impl App {
                     else if self.app_error.is_none() {self.page=self.app_return;}
                     else if self.page==Page::Power {self.power_return=self.app_return;}
                 }
-                self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.gesture=None;self.edge_gesture=None;self.app_menu=false;
+                self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
                 if self.pending_system.is_none(){if let Some(id)=self.pending_launch.take(){self.launch(id,None,width,height);}}
             },
             Ok(None)=>{},Err(error)=>{if let Some(session)=&mut self.session {session.fail(format!("Application supervisor: {error}"));}},
         }
     }
-    fn edge_touch(&mut self,event:Touch,width:i32,height:i32)->Option<bool> {
-        // Reserve the bottom edge before pointer or gamepad dispatch. A failed
-        // swipe is swallowed rather than replayed as an unintended app click.
-        if self.app_menu || !matches!(self.page,Page::Application(_)) {return None;}
+    fn edge_touch(&mut self,event:Touch,width:i32,height:i32)->Option<Option<Action>> {
+        // System navigation owns these contacts before an app, keyboard or
+        // list sees them. Never replay a failed edge swipe as a click.
+        if self.page==Page::Calibration{return None;}
         match event {
-            Touch::Down(x,y) if y>=height-24 => {
-                self.edge_gesture=Some((x,y)); self.gesture=None;
+            Touch::Down(x,y) if y>=height-touch_policy::EDGE ||
+                (x<touch_policy::EDGE && y>=TITLE_HEIGHT && (self.page!=Page::Home || self.app_menu)) => {
+                let edge=if y>=height-touch_policy::EDGE{Edge::Bottom}else{Edge::Left};
+                self.cancel_gestures();self.edge_gesture=Some((edge,(x,y)));
                 let commands=self.pointer.touch(Touch::Cancel,Instant::now()); self.send(commands);
                 let commands=self.gamepad.update(&[],width,height); self.send(commands);
-                Some(false)
+                Some(None)
             },
-            Touch::Move(_,_) if self.edge_gesture.is_some()=>Some(false),
+            Touch::Move(_,_) if self.edge_gesture.is_some()=>Some(None),
             Touch::Up(x,y) if self.edge_gesture.is_some()=>{
-                let (sx,sy)=self.edge_gesture.take().unwrap();
-                let rise=sy-y;Some(rise>=64.max(height/8)&&rise>(x-sx).abs()*2)
+                let (edge,start)=self.edge_gesture.take().unwrap();
+                let action=match edge {
+                    Edge::Bottom if touch_policy::swipe_up(start,(x,y),height)=>Some(Action::AppMenu),
+                    Edge::Left if touch_policy::swipe_right(start,(x,y),width)=>Some(Action::GestureBack),
+                    _=>None,
+                };Some(action)
             },
-            Touch::Cancel if self.edge_gesture.is_some()=>{self.edge_gesture=None;Some(false)},
+            Touch::Cancel if self.edge_gesture.is_some()=>{self.edge_gesture=None;Some(None)},
             _=>None,
         }
     }
@@ -547,7 +573,7 @@ impl App {
     }
     fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
         self.animate();
-        if self.page==Page::Wifi {
+        if self.page==Page::Wifi&&!self.app_menu {
             match event{
                 Event::Touch(touch)=>return self.wifi.touch(touch,width,height).then_some(Action::Back),
                 Event::Key(key) if !matches!(key,114|115|116)=>return self.wifi.key(key).then_some(Action::Back),
@@ -585,7 +611,7 @@ impl App {
                 114=>Some(Action::Volume("down")),115=>Some(Action::Volume("up")),
                 28|0x130|0x13b => Some(Action::Open),
                 1 | 158|0x131|0x13a => Some(Action::Back),116=>Some(Action::Power),
-                139|0x13c if matches!(self.page,Page::Application(_))=>Some(Action::AppMenu),
+                139|0x13c if matches!(self.page,Page::Application(_))||self.app_menu=>Some(Action::AppMenu),
                 139|0x13c => Some(Action::Settings),
                 0x133 if self.page==Page::Settings=>Some(Action::AdjustSetting(-1)),
                 0x136=>Some(Action::Navigate(-1)),0x137=>Some(Action::Navigate(1)),
@@ -595,24 +621,30 @@ impl App {
             Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected as f32;None},
             Event::Touch(Touch::Down(x,y)) => {
                 self.gesture=Some(Gesture{start:(x,y),max:(0,0),at:Instant::now(),
-                    band:self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,files_scroll:if self.page==Page::Device{self.info_scroll}else if self.page==Page::Settings{self.setting_selected}else{self.files_scroll}});None
+                    band:!self.app_menu&&self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,
+                    files_scroll:if self.page==Page::Device{self.info_scroll}else{self.files_scroll},settings_scroll:self.settings_scroll,
+                    page:self.page,pressed:self.hits.iter().rev().find(|hit|hit.rect.contains(x,y)).copied()});None
             },
             Event::Touch(Touch::Move(x,y)) => {
                 if let Some(gesture)=&mut self.gesture {
                     let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
                     gesture.max.0=gesture.max.0.max(dx.abs());gesture.max.1=gesture.max.1.max(dy.abs());
+                    if self.app_menu||gesture.page!=self.page{return None;}
                     if gesture.band&&gesture.max.0>18&&gesture.max.0>gesture.max.1 {
                         self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(TILE_COUNT as f32);
                     }
-                    if matches!(self.page,Page::Files(_))&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18 {
+                    if matches!(self.page,Page::Files(_))&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
                         let rows=view::file_visible(height,false,false);
                         self.files_scroll=(gesture.files_scroll as i32-dy/44).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
                     }
-                    if self.page==Page::Device&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18 {
+                    if self.page==Page::Device&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
                         self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,10usize.saturating_sub(view::info_visible(height)) as i32) as usize;
                     }
-                    if self.page==Page::Settings&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18 {
-                        self.setting_selected=(gesture.files_scroll as i32-dy/view::settings_row_height(height)*2).clamp(0,view::SETTINGS_COUNT as i32-1) as usize;
+                    if self.page==Page::Settings&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
+                        if !self.controller_available {
+                            let (content,viewport)=view::touch_settings_extents(view::SETTINGS_COUNT,height);
+                            self.settings_scroll=touch_policy::scroll_offset(gesture.settings_scroll,dy,content,viewport);
+                        }
                     }
                 }
                 None
@@ -621,14 +653,16 @@ impl App {
                 let Some(gesture)=self.gesture.take() else{return None;};
                 let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
                 let(max_x,max_y)=(gesture.max.0.max(dx.abs()),gesture.max.1.max(dy.abs()));
+                if gesture.page!=self.page{return None;}
                 if gesture.band&&max_x>18&&max_x>max_y {
                     self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(TILE_COUNT as f32);
                     let mut selected=self.carousel.round() as usize%TILE_COUNT;
                     if selected==self.selected&&dx.abs()>width/10 {selected=(selected+if dx<0{1}else{TILE_COUNT-1})%TILE_COUNT;}
                     return Some(Action::Select(selected));
                 }
-                if max_x>18||max_y>18||gesture.at.elapsed()>Duration::from_secs(2){return None;}
-                self.hits.iter().rev().find(|hit|hit.rect.contains(gesture.start.0,gesture.start.1)&&hit.rect.contains(x,y)).map(|hit|hit.action)
+                if max_x>touch_policy::SLOP||max_y>touch_policy::SLOP||gesture.at.elapsed()>Duration::from_secs(2){return None;}
+                let pressed=gesture.pressed?;
+                self.hits.iter().rev().find(|hit|hit.action==pressed.action&&hit.rect.contains(gesture.start.0,gesture.start.1)&&hit.rect.contains(x,y)).map(|hit|hit.action)
             }
         }
     }
@@ -711,7 +745,7 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
 
 fn page_title(page:Page)->&'static str {
     match page {
-        Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",
+        Page::Home=>"HOME",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",
         Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
         Page::Application(id)=>match id {"browser"=>"Firefox","xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice",_=>"Application"},
@@ -719,14 +753,15 @@ fn page_title(page:Page)->&'static str {
 }
 
 fn footer(screen:&mut Screen,app:&mut App,hints:&[(&str,&str)],actions:&[Option<Action>]) {
-    let labels:Vec<_>=hints.iter().map(|&(key,label)|if !app.controller_available&&key=="PAD"{(key,if label=="SELECT"{"NEXT"}else{label})}else{(key,label)}).collect();
-    let areas=view::hints_for(screen,24,screen.height as i32-45,screen.width as i32-48,&labels,app.controller_available);
+    // Controller hints remain for actual controllers, never as touch buttons.
+    if !app.controller_available{return;}
+    let areas=view::hints_for(screen,24,screen.height as i32-45,screen.width as i32-48,hints,true);
     for(area,action)in areas.into_iter().zip(actions){if let Some(action)=action {app.hit(touch_rect(area),*action);}}
 }
 
 fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
     [
-        (Icon::Volume,"VOLUME","USE VOLUME KEYS".into()),
+        (Icon::Volume,"VOLUME",if app.controller_available{"USE VOLUME KEYS".into()}else{app.status.volume.map(|v|format!("{v}%")).unwrap_or_else(||"UNAVAILABLE".into())}),
         (Icon::Storage,"SHOW HIDDEN ITEMS",if app.show_hidden{"ON"}else{"OFF"}.into()),
         (Icon::Headphones,"AUDIO OUTPUT","SYSTEM ROUTE".into()),
         (Icon::Brightness,"BRIGHTNESS",app.status.brightness.map(|v|format!("{v}/100")).unwrap_or_else(||"UNAVAILABLE".into())),
@@ -788,14 +823,20 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             }
         },
         Page::Settings=>{
-            let areas=view::settings_page(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0);
+            let areas=if app.controller_available {
+                view::settings_page(screen,&setting_rows(app),&app.setting_focus,view::settings_start(app.setting_selected,h),0)
+            }else{
+                let (content,viewport)=view::touch_settings_extents(view::SETTINGS_COUNT,h);
+                app.settings_scroll=app.settings_scroll.clamp(0,(content-viewport).max(0));
+                view::touch_settings(screen,&setting_rows(app),app.settings_scroll)
+            };
             for(index,rect)in areas{app.hit(touch_rect(rect),Action::Setting(index));}
             if app.setting_selected==11 {footer(screen,app,&[("A","THEME"),("B","BACK")],&[Some(Action::Theme),Some(Action::Back)]);}
             else {footer(screen,app,&[("PAD","SELECT"),("A","OPEN/+"),("X","-"),("B","BACK")],
                 &[Some(Action::Navigate(1)),Some(Action::AdjustSetting(1)),Some(Action::AdjustSetting(-1)),Some(Action::Back)]);}
         },
         Page::Language=>{
-            super::draw_language_picker(screen,app.language_selected);
+            super::draw_language_picker(screen,if app.controller_available{app.language_selected}else{usize::MAX});
             for index in 0..super::localization::NAMES.len(){app.hit(touch_rect(view::language_rect(w,h,index)),Action::ChooseLanguage(index));}
             screen.rect(0,h-60,w,60,screen.surface(0x080808));
             footer(screen,app,&[("A","SELECT"),("B","BACK")],&[Some(Action::ChooseLanguage(app.language_selected)),Some(Action::Back)]);
@@ -809,6 +850,24 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let areas=view::settings(screen,&rows,&[],0);
             for(rect,action)in areas.into_iter().zip([Action::Calibrate,Action::Rotate,Action::AutoRotate]) {app.hit(touch_rect(rect),action);}
             footer(screen,app,&[("B","BACK")],&[Some(Action::Back)]);
+        },
+        Page::BrightnessLevel|Page::VolumeLevel=>{
+            let brightness=page==Page::BrightnessLevel;
+            let value=if brightness{app.status.brightness}else{app.status.volume};
+            let title=if brightness{"DISPLAY BRIGHTNESS"}else{"AUDIO VOLUME"};
+            screen.text_case(32,108,title,3,0xe5edf5);
+            let label=value.map(|v|format!("{v}%")).unwrap_or_else(||"Unavailable".into());
+            screen.text_case(32,146,&label,3,0xe5edf5);
+            if let Some(value)=value {
+                let x=32;let width=w-64;let unit=width/20;let y=h/2-28;
+                for i in 0..20 {
+                    let percent=if brightness{(i+1) as u32*5}else{(i*100/19) as u32};
+                    let rect=Rect{x:x+i*unit,y,w:unit-2,h:56};
+                    screen.rounded(rect.x,rect.y,rect.w,rect.h,4,if percent<=value{0x378e79}else{0x293746});
+                    app.hit(rect,if brightness{Action::SetBrightness(percent)}else{Action::SetVolume(percent)});
+                }
+                screen.text_case(x,y+68,if brightness{"Tap a level (5–100%)"}else{"Tap lower or higher to adjust"},2,0xb7c4d9);
+            }
         },
         Page::Calibration=>{
             if let Some(guide)=&app.calibration_guide {
@@ -854,7 +913,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{name:&entry.name,directory:entry.directory,origin:""}).collect();
             let areas=view::files(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
-                location:&label,volume_root:false,pc_mode:false,entries:&entries,start:app.files_scroll,selected:app.files_scroll,
+                location:&label,volume_root:false,pc_mode:false,entries:&entries,start:app.files_scroll,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
                 empty_message:app.files.is_empty().then_some("NO FILES / ADD VIA STORAGE"),usb_status:"",
             });
             for(index,rect)in areas {app.hit(touch_rect(rect),Action::File(index));}
@@ -891,9 +950,12 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 }
             }
             if app.gamepad.visible&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
-                for (cx,cy,r) in Gamepad::sticks(w,h) {screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);screen.rounded(cx-12,cy-12,24,24,12,0x8bb4a8);}
+                for (i,(cx,cy,r)) in Gamepad::sticks(w,h).into_iter().enumerate() {
+                    let(dx,dy)=app.gamepad.stick_offset(i,r);
+                    screen.rounded(cx-r,cy-r,r*2,r*2,r,0x22483f);screen.rounded(cx+dx-12,cy+dy-12,24,24,12,0x8bb4a8);
+                }
                 for cap in Gamepad::caps(w,h) {
-                    screen.rounded(cap.rect.x,cap.rect.y,cap.rect.w,cap.rect.h,12,0x284c42);
+                    screen.rounded(cap.rect.x,cap.rect.y,cap.rect.w,cap.rect.h,12,if app.gamepad.cap_pressed(&cap){0x438c76}else{0x284c42});
                     let scale=if text_width(cap.label,2)<cap.rect.w-8{2}else{1};
                     screen.text_case(cap.rect.x+(cap.rect.w-text_width(cap.label,scale))/2,cap.rect.y+(cap.rect.h-7*scale)/2,cap.label,scale,0xffffff);
                 }
@@ -918,9 +980,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             cellular:app.phone_capable.then_some(view::Cellular{available:radio.available,registered:radio.registered,
                 quality:radio.quality,active_call:app.status.active_calls>0}),
         });
-        if let Some(rect)=phone {app.hit(touch_rect(rect),Action::Launch("phone"));}
+        // Signal is a status indicator, not a permanent Phone shortcut in touch mode.
+        if app.controller_available {if let Some(rect)=phone {app.hit(touch_rect(rect),Action::Launch("phone"));}}
         view::divider(screen);
-        if let Page::Application(id)=page {
+        if let Page::Application(id)=page {if app.controller_available {
             let pad=matches!(id,"xbox"|"games");
             let areas=view::hints_for(screen,24,44,96,&[(if pad{"MENU"}else{"B"},"BACK")],app.controller_available);
             app.hit(touch_rect(areas[0]),Action::Back);
@@ -928,25 +991,40 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             let hints:&[(&str,&str)]=if pad {&[("","KEYBOARD"),("","PAD")]}else{&[("Y","KEYBOARD")]};
             let areas=view::hints_for(screen,w-224,44,200,hints,app.controller_available);
             for(rect,action)in areas.into_iter().zip([Action::Keyboard,Action::Pad]) {app.hit(touch_rect(rect),action);}
-        }else{view::title(screen,page_title(page));}
-    }
-    if app.app_menu && matches!(app.page,Page::Application(_)) {
-        app.hits.clear();
-        let pw=(w-24).min(426);let x=(w-pw)/2;let y=h/2-75;
-        screen.rounded_gradient(x,y,pw,150,22,0x3a395f,0x14192e);
-        screen.text_case(x+18,y+16,"APPLICATION MENU",2,0xffffff);
-        screen.text_case(x+18,y+46,"App stays open",1,0xb7c4d9);
-        let bw=(pw-36)/2;
-        button(screen,app,Rect{x:x+12,y:y+84,w:bw,h:48},"Resume",Action::AppMenu,true);
-        button(screen,app,Rect{x:x+24+bw,y:y+84,w:bw,h:48},"Close",Action::CloseApp,false);
+        }else{view::title(screen,page_title(page));}}else{view::title(screen,page_title(page));}
     }
     if app.page==Page::Power {
         app.hits.clear();
-        view::power_for(screen,app.power_selected,app.controller_available);
+        view::power_for(screen,if app.controller_available{app.power_selected}else{usize::MAX},app.controller_available);
         let layout=view::power_layout(w,h);
         for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::Suspend]){app.hit(touch_rect(rect),action);}
-        app.hit(touch_rect(layout.cancel),Action::Back);
-        app.hit(touch_rect(layout.confirm),Action::Open);
+        if app.controller_available {app.hit(touch_rect(layout.cancel),Action::Back);app.hit(touch_rect(layout.confirm),Action::Open);}
+    }
+    if app.app_menu {
+        app.hits.clear();
+        let is_app=matches!(app.page,Page::Application(_));
+        let external=matches!(app.page,Page::Application("browser"|"xbox"|"games"|"media"));
+        let pad=matches!(app.page,Page::Application("xbox"|"games"));
+        let pw=(w-24).min(426);let x=(w-pw)/2;let ph=if external{210}else{150};let y=(h-ph)/2;
+        screen.rounded_gradient(x,y,pw,ph,22,0x3a395f,0x14192e);
+        screen.text_case(x+18,y+16,"PAUSE MENU",2,0xffffff);
+        screen.text_case(x+18,y+46,if is_app{"App stays open"}else{"Dashboard paused"},1,0xb7c4d9);
+        let bw=(pw-36)/2;
+        button(screen,app,Rect{x:x+12,y:y+84,w:bw,h:48},"Resume",Action::AppMenu,true);
+        button(screen,app,Rect{x:x+24+bw,y:y+84,w:bw,h:48},if is_app{"Close app"}else{"Home"},Action::CloseApp,false);
+        // Desktop/game text entry is still reachable, but never permanent chrome.
+        if external {
+            button(screen,app,Rect{x:x+12,y:y+144,w:if pad{bw}else{pw-24},h:48},"Keyboard",Action::MenuKeyboard,false);
+            if pad {button(screen,app,Rect{x:x+24+bw,y:y+144,w:bw,h:48},"Gamepad",Action::MenuPad,false);}
+        }
+    }
+    if let Some(action)=app.pressed_action() {
+        // Every tap target gets a transient outline, not a persistent selected glyph.
+        if let Some(hit)=app.hits.iter().rev().find(|hit|hit.action==action) {
+            let r=hit.rect;let color=0x9de6d5;
+            screen.rect(r.x,r.y,r.w,2,color);screen.rect(r.x,r.y+r.h-2,r.w,2,color);
+            screen.rect(r.x,r.y,2,r.h,color);screen.rect(r.x+r.w-2,r.y,2,r.h,color);
+        }
     }
     let now=Instant::now();
     if app.busy {view::system_notice(screen,"Applying system action...",1.,None,app.controller_available);}
@@ -1024,11 +1102,11 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,Str
 
 fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
     if app.busy{return Ok(());}
-    app.animate();
+    app.cancel_gestures();app.animate();
     let(w,h)=(width as i32,height as i32);
-    if app.app_menu && !matches!(action,Action::AppMenu|Action::CloseApp|Action::Back|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
+    if app.app_menu && !matches!(action,Action::AppMenu|Action::CloseApp|Action::Back|Action::GestureBack|Action::MenuKeyboard|Action::MenuPad|Action::Open|Action::Volume(_)|Action::Power){return Ok(());}
     match action {
-        Action::AppMenu if matches!(app.page,Page::Application(_))=>{
+        Action::AppMenu if app.page!=Page::Calibration=>{
             if app.app_menu {
                 app.app_menu=false;app.keyboard.visible=app.app_menu_controls.0;app.gamepad.visible=app.app_menu_controls.1;
             }else{
@@ -1038,6 +1116,23 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         },
         Action::AppMenu=>{},
         Action::CloseApp=>{if app.app_menu{app.close_to(Page::Home,w,h);}},
+        Action::MenuKeyboard|Action::MenuPad=>{
+            if app.app_menu&&matches!(app.page,Page::Application(_)) {
+                let keyboard=action==Action::MenuKeyboard;
+                app.app_menu=false;app.keyboard.visible=keyboard;app.gamepad.visible=!keyboard;
+            }
+        },
+        Action::GestureBack=>{
+            if app.app_menu {return dispatch(app,Action::AppMenu,width,height,work);}
+            if app.page==Page::Wifi {if app.wifi.key(1){app.page=Page::Settings;}return Ok(());}
+            if matches!(app.page,Page::Application(_))&&app.keyboard.visible {return dispatch(app,Action::Keyboard,width,height,work);}
+            // Native communications views handle Escape locally. The pause
+            // menu is always available to leave an application at its root.
+            if matches!(app.page,Page::Application("phone"|"alice"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
+                app.send(vec!["S 65307\n".into()]);return Ok(());
+            }
+            return dispatch(app,Action::Back,width,height,work);
+        },
         Action::ToggleNotifications=>{app.alerts.toggle_mode();save_preferences(app)?;},
         Action::Select(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;}},
         Action::Activate(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;app.activate(width,height);}},
@@ -1059,7 +1154,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Files(_)=>app.files_scroll=(app.files_scroll as i32+change).clamp(0,app.files.len().saturating_sub(1) as i32) as usize,
             _=>{},
         },
-        Action::Setting(index)=>{if app.page==Page::Settings&&index<view::SETTINGS_COUNT{app.setting_selected=index;return dispatch(app,setting_action(index,1),width,height,work);}},
+        Action::Setting(index)=>{if app.page==Page::Settings&&index<view::SETTINGS_COUNT{
+            if !app.controller_available&&matches!(index,0|3){app.page=if index==0{Page::VolumeLevel}else{Page::BrightnessLevel};}
+            else {app.setting_selected=index;return dispatch(app,setting_action(index,1),width,height,work);}
+        }},
         Action::AdjustSetting(change)=>{if app.page==Page::Settings{return dispatch(app,setting_action(app.setting_selected,change),width,height,work);}},
         Action::TouchSettings=>app.page=Page::TouchSettings,
         Action::ToggleHidden=>{app.show_hidden=!app.show_hidden;if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Settings kept in memory: {error}"));}}},
@@ -1076,14 +1174,14 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Calibration=>app.cancel_calibration(),
             Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
             Page::Application(_)=>app.close_to(app.app_return,w,h),
-            Page::Edl|Page::Device|Page::TouchSettings|Page::Language=>app.page=Page::Settings,
+            Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel=>app.page=Page::Settings,
             Page::Files(_)=>{
                 if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
                 else{app.page=Page::Home;}
             },_=>app.page=Page::Home,
         },
         Action::Home=>app.close_to(Page::Home,w,h),
-        Action::Settings=>app.close_to(Page::Settings,w,h),
+        Action::Settings=>{app.settings_scroll=0;app.close_to(Page::Settings,w,h);},
         Action::Device=>app.page=Page::Device,
         Action::Wifi=>{app.wifi.open();app.page=Page::Wifi;},
         Action::Calibrate=>{if app.session.is_none(){app.start_calibration(width,height);}else{app.notice("Close the application before touch setup.");}},
@@ -1110,6 +1208,11 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 app.busy=true;
             }else{app.notice("Backlight control unavailable");}
         },
+        Action::SetBrightness(value)=>{if app.page==Page::BrightnessLevel&&app.status.brightness.is_some(){work.send(Work::Brightness(value.clamp(5,100))).map_err(|_|io::Error::other("system worker stopped"))?;app.busy=true;}},
+        Action::SetVolume(value)=>{if app.page==Page::VolumeLevel {if let Some(current)=app.status.volume {
+            if value!=current {let direction=if value<current{"down"}else{"up"};
+                work.send(Work::Volume(direction)).map_err(|_|io::Error::other("system worker stopped"))?;}
+        }}},
         Action::Volume(direction)=>{
             if work.send(Work::Volume(direction)).is_err(){eprintln!("Diamond: volume worker stopped");}
         },
@@ -1275,9 +1378,12 @@ fn run_live(options: Options) -> io::Result<()> {
     if app.calibrated {inputs.set_calibration(app.calibration);}
     eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let (status_tx,status_rx)=mpsc::sync_channel(1);
-    thread::spawn(move || loop {
-        if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read()){break;}
-        thread::sleep(Duration::from_secs(1));
+    thread::spawn(move || {
+        let mut gauge=touch_policy::BatteryDisplay::default();
+        loop {
+            if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read(&mut gauge)){break;}
+            thread::sleep(Duration::from_secs(1));
+        }
     });
     let (orientation_tx,orientation_rx)=mpsc::sync_channel(1);
     thread::spawn(move || loop {
@@ -1418,7 +1524,7 @@ fn run_live(options: Options) -> io::Result<()> {
         let accept_actions=accepts_display_input(ready,splash_released,app.rotation,framebuffer.rotation,
             screen.retiring.is_some(),screen.gpu_scanout_unconfirmed)&&!framebuffer.turning();
         if input_enabled!=accept_actions {
-            inputs.discard_pending_contacts();app.gesture=None;app.edge_gesture=None;
+            inputs.discard_pending_contacts();app.cancel_gestures();
             if let Some(guide)=&mut app.calibration_guide {let _=guide.touch_raw(Touch::Cancel);}
             let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
             let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
@@ -1446,7 +1552,7 @@ fn run_live(options: Options) -> io::Result<()> {
             if app.page!=Page::Calibration&&!alert_input_blocked {
                 if let Event::Touch(Touch::Down(x,y))=event {
                     if app.alerts.touch(0,x,y,screen.width as i32,screen.height as i32,Instant::now()) {
-                        app.gesture=None;app.edge_gesture=None;
+                        app.cancel_gestures();
                         let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
                         let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
                         alert_input_blocked=true;continue;
@@ -1475,7 +1581,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 }
                 if let Touch::Down(x,y)=touch {
                     if let Some(rect)=app.notice_rect(screen.width as i32,now).filter(|r|r.contains(x,y)) {
-                        app.notice_touch=Some(rect);app.gesture=None;app.edge_gesture=None;
+                        app.notice_touch=Some(rect);app.cancel_gestures();
                         let commands=app.pointer.touch(Touch::Cancel,now);app.send(commands);
                         let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
                         inputs.take_contact_frames();continue;
@@ -1484,9 +1590,9 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             let was_calibrating=app.page==Page::Calibration;let event_rotation=app.rotation;
             if let Event::Touch(touch)=event {
-                if let Some(open)=app.edge_touch(touch,screen.width as i32,screen.height as i32) {
+                if let Some(action)=app.edge_touch(touch,screen.width as i32,screen.height as i32) {
                     inputs.take_contact_frames();
-                    if open {dispatch(&mut app,Action::AppMenu,screen.width,screen.height,&work)?;}
+                    if let Some(action)=action {dispatch(&mut app,action,screen.width,screen.height,&work)?;}
                     continue;
                 }
                 if app.app_touch(touch,screen.width as i32,screen.height as i32){continue;}
@@ -1695,15 +1801,29 @@ mod tests {
         assert!(matches!(app.input(Event::Touch(Touch::Up(x,y)),1024,600),Some(Action::Select(_))));
     }
     #[test]
-    fn titlebar_back_cannot_be_triggered_by_app_area_or_partial_touch() {
-        let mut app=App::new(true,Rotation::R90);app.page=Page::Application("browser");
-        app.hit(back_rect(),Action::Back);
-        app.input(Event::Touch(Touch::Down(40,120)),1024,600);
-        assert_eq!(app.input(Event::Touch(Touch::Up(40,40)),1024,600),None);
-        app.input(Event::Touch(Touch::Down(40,40)),1024,600);
-        assert_eq!(app.input(Event::Touch(Touch::Up(40,40)),1024,600),Some(Action::Back));
-        assert!(back_rect().y+back_rect().h<=TITLE_HEIGHT);
-        assert!(!band_rect(1024,600).contains(40,40));
+    fn swipe_right_is_reserved_and_never_replayed_as_a_tap() {
+        let mut app=App::new(true,Rotation::R90);app.page=Page::Settings;
+        assert_eq!(app.edge_touch(Touch::Down(10,180),1024,600),Some(None));
+        assert_eq!(app.edge_touch(Touch::Up(170,180),1024,600),Some(Some(Action::GestureBack)));
+        assert_eq!(app.edge_touch(Touch::Down(10,180),1024,600),Some(None));
+        assert_eq!(app.edge_touch(Touch::Up(12,180),1024,600),Some(None));
+        assert!(app.gesture.is_none());
+    }
+    #[test]
+    fn press_feedback_is_transient_on_release_move_and_cancel() {
+        let mut app=App::new(true,Rotation::R90);app.page=Page::Settings;
+        app.hit(Rect{x:100,y:100,w:100,h:50},Action::Setting(1));
+        app.input(Event::Touch(Touch::Down(130,120)),1024,600);
+        assert_eq!(app.pressed_action(),Some(Action::Setting(1)));
+        assert_eq!(app.input(Event::Touch(Touch::Up(130,120)),1024,600),Some(Action::Setting(1)));
+        assert_eq!(app.pressed_action(),None);
+        app.input(Event::Touch(Touch::Down(130,120)),1024,600);
+        app.input(Event::Touch(Touch::Move(130,200)),1024,600);
+        assert_eq!(app.pressed_action(),None);
+        assert_eq!(app.input(Event::Touch(Touch::Up(130,120)),1024,600),None);
+        app.input(Event::Touch(Touch::Down(130,120)),1024,600);
+        app.input(Event::Touch(Touch::Cancel),1024,600);
+        assert_eq!(app.pressed_action(),None);
     }
     #[test]
     fn power_hold_opens_menu_once_before_hardware_emergency_reset_and_poweroff_is_explicit() {
@@ -1779,11 +1899,10 @@ mod tests {
                     assert_eq!(TILE_COUNT,8);
                     assert_eq!(view::HOME_LABELS[7],"Phone");
                     assert_eq!(view::HOME_LABELS[6],"Alice");
-                    assert!(app.hits.iter().any(|hit|hit.action==Action::Open));
-                }else {assert!(app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back must remain reachable");}
-                if matches!(page,Page::Application(_)) {assert!(app.hits.iter().any(|hit|hit.action==Action::Back&&hit.rect.contains(40,56)));}
+                    assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
+                }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
-                    assert_eq!(app.hits.len(),5);
+                    assert_eq!(app.hits.len(),3);
                     assert_eq!(app.hits[2].action,Action::Suspend);
                 }
             }
@@ -1792,7 +1911,7 @@ mod tests {
     #[test]
     fn real_call_indicator_is_a_titlebar_return_to_phone_action() {
         let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);
-        let mut app=App::new(true,Rotation::R90);app.status.active_calls=1;
+        let mut app=App::new(true,Rotation::R90);app.controller_available=true;app.status.active_calls=1;
         render(&mut screen,&mut app,&assets,0.,0.);
         let hit=app.hits.iter().find(|hit|hit.action==Action::Launch("phone")).unwrap();
         assert!(hit.rect.y+hit.rect.h<=TITLE_HEIGHT);
@@ -1807,46 +1926,43 @@ mod tests {
         let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
         let mut app=App::new(true,Rotation::R90);assert!(!app.status.radio.available);
         render(&mut screen,&mut app,&assets,0.,0.);
-        assert!(app.hits.iter().any(|hit|hit.action==Action::Launch("phone")&&hit.rect.y==40));
+        assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.selected=7;app.carousel=7.;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)),"Phone remains accessible without modem");
     }
     #[test]
-    fn home_has_no_touch_footer_and_other_footer_controls_are_touchable(){
+    fn touch_dashboard_has_no_controller_footer_actions(){
         let assets=Assets::new();
-        for controller in [false,true]{for(width,height)in [(640,480),(1024,600)]{
+        for(width,height)in [(640,480),(1024,600)]{
             let mut screen=new_screen(File::open("/dev/null").unwrap(),width,height);
             for page in [Page::Home,Page::Settings,Page::Device,Page::Language,Page::Power]{
-                let mut app=App::new(true,Rotation::R90);app.page=page;app.controller_available=controller;
+                let mut app=App::new(true,Rotation::R90);app.page=page;
                 render(&mut screen,&mut app,&assets,0.,0.);
-                let targets:Vec<_>=app.hits.iter().filter(|hit|hit.rect.y>=height as i32-60||page==Page::Power&&matches!(hit.action,Action::Back|Action::Open)).map(|hit|(hit.rect,hit.action)).collect();
-                if page==Page::Home&&!controller {assert!(targets.is_empty());continue;}
-                assert!(!targets.is_empty(),"{page:?}");
-                for pair in targets.windows(2){
-                    let(a,b)=(pair[0].0,pair[1].0);
-                    assert!(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,"footer hit regions overlap: {page:?}, controller={controller}: {a:?}, {b:?}");
-                }
-                for(rect,action)in targets{
-                    let(x,y)=(rect.x+rect.w/2,rect.y+rect.h/2);
-                    app.input(Event::Touch(Touch::Down(x,y)),width as i32,height as i32);
-                    assert_eq!(app.input(Event::Touch(Touch::Up(x,y)),width as i32,height as i32),Some(action),"{page:?}, controller={controller}");
-                }
+                assert!(!app.hits.iter().any(|hit|matches!(hit.action,Action::Open|Action::Navigate(_)|Action::AdjustSetting(_)|Action::Back)),"{page:?}");
+                assert_eq!(app.edge_touch(Touch::Down(width as i32/2,height as i32-3),width as i32,height as i32),Some(None));
+                assert_eq!(app.edge_touch(Touch::Up(width as i32/2,height as i32-150),width as i32,height as i32),Some(Some(Action::AppMenu)));
             }
-        }}
+        }
     }
     #[test]
-    fn settings_scroll_keeps_the_last_row_reachable_and_below_the_title(){
-        let assets=Assets::new();let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
-        let mut app=App::new(true,Rotation::R90);app.page=Page::Settings;app.setting_selected=view::SETTINGS_COUNT-1;
-        render(&mut screen,&mut app,&assets,0.,0.);
-        let last=app.hits.iter().find(|hit|hit.action==Action::Setting(view::SETTINGS_COUNT-1)).unwrap();
-        assert!(last.rect.y>=TITLE_HEIGHT&&last.rect.y+last.rect.h<420);
-        app.input(Event::Touch(Touch::Down(300,180)),640,480);
-        app.input(Event::Touch(Touch::Move(300,300)),640,480);
-        assert_eq!(app.input(Event::Touch(Touch::Up(300,300)),640,480),None);
-        assert!(app.setting_selected<view::SETTINGS_COUNT-1);
+    fn settings_scroll_is_independent_of_selection_and_only_for_overflow(){
+        let assets=Assets::new();
+        for (w,h) in [(640,480),(1024,600)] {
+            let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+            let mut app=App::new(true,Rotation::R90);app.page=Page::Settings;app.setting_selected=2;
+            render(&mut screen,&mut app,&assets,0.,0.);
+            app.input(Event::Touch(Touch::Down(300,300)),w as i32,h as i32);
+            app.input(Event::Touch(Touch::Move(300,110)),w as i32,h as i32);
+            assert_eq!(app.input(Event::Touch(Touch::Up(300,110)),w as i32,h as i32),None);
+            let (content,viewport)=view::touch_settings_extents(view::SETTINGS_COUNT,h as i32);
+            assert_eq!(app.settings_scroll,(content-viewport).max(0).min(190));
+            assert_eq!(app.setting_selected,2);
+            render(&mut screen,&mut app,&assets,0.,0.);
+            let last=app.hits.iter().find(|hit|hit.action==Action::Setting(view::SETTINGS_COUNT-1)).unwrap();
+            assert!(last.rect.y>=82&&last.rect.y+last.rect.h<=h as i32-24);
+        }
     }
     #[test]
     fn private_contact_cache_cannot_be_opened_from_a_stale_file_selection(){
@@ -2011,13 +2127,13 @@ mod app_menu_regression {
     fn bottom_edge_swipe_opens_menu_without_closing() {
         let mut app=App::new(true,Rotation::R90);app.page=Page::Application("xbox");
         let(tx,_rx)=mpsc::channel();
-        assert_eq!(app.edge_touch(Touch::Down(512,596),1024,600),Some(false));
-        assert_eq!(app.edge_touch(Touch::Up(512,450),1024,600),Some(true));
+        assert_eq!(app.edge_touch(Touch::Down(512,596),1024,600),Some(None));
+        assert_eq!(app.edge_touch(Touch::Up(512,450),1024,600),Some(Some(Action::AppMenu)));
         dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
         assert!(app.app_menu);assert!(app.closing_to.is_none());
         dispatch(&mut app,Action::Back,1024,600,&tx).unwrap();
         assert!(!app.app_menu);assert_eq!(app.page,Page::Application("xbox"));
-        assert_eq!(app.edge_touch(Touch::Down(200,596),1024,600),Some(false));
-        assert_eq!(app.edge_touch(Touch::Up(500,590),1024,600),Some(false));
+        assert_eq!(app.edge_touch(Touch::Down(200,596),1024,600),Some(None));
+        assert_eq!(app.edge_touch(Touch::Up(500,590),1024,600),Some(None));
     }
 }

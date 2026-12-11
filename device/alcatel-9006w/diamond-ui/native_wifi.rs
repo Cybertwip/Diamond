@@ -113,23 +113,25 @@ impl Client{
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Button{Network(usize),Scan,Disconnect,Forget,ConfirmForget,CancelForget,Back,Connect,Show}
 pub struct Panel{
-    state:Snapshot,selected:usize,message:String,received:Option<Instant>,revision:u64,sequence:u64,prefix:String,
+    state:Snapshot,selected:usize,scroll:usize,message:String,received:Option<Instant>,revision:u64,sequence:u64,prefix:String,
     pending:Option<String>,pending_since:Option<Instant>,outbox:VecDeque<Job>,keyboard:Option<(Network,Keyboard)>,forget_confirm:bool,
-    hits:Vec<(view::Rect,Button)>,gesture:Option<(i32,i32,i32,usize)>,preview:bool,scan_when_ready:bool,
+    hits:Vec<(view::Rect,Button)>,gesture:Option<(i32,i32,i32,usize,Option<Button>)>,preview:bool,scan_when_ready:bool,
 }
 impl Panel{
     pub fn new(preview:bool)->Self{Self{state:Snapshot{updated:0,available:false,state:"unavailable".into(),message:String::new(),scanning:false,networks:Vec::new(),addresses:Vec::new(),operations:Vec::new()},
-        selected:0,message:if preview{"Wi-Fi not probed in preview"}else{"Waiting for Wi-Fi service"}.into(),received:None,revision:0,sequence:0,
+        selected:0,scroll:0,message:if preview{"Wi-Fi not probed in preview"}else{"Waiting for Wi-Fi service"}.into(),received:None,revision:0,sequence:0,
         prefix:format!("wifi-{}-{:x}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros()),
         pending:None,pending_since:None,outbox:VecDeque::new(),keyboard:None,forget_confirm:false,hits:Vec::new(),gesture:None,preview,scan_when_ready:false}}
     fn apply(&mut self,state:Snapshot,at:Instant){
         if let Some(selected)=self.state.networks.get(self.selected){if let Some(index)=state.networks.iter().position(|n|n.hex==selected.hex&&n.security==selected.security){self.selected=index;}}
         self.selected=self.selected.min(state.networks.len().saturating_sub(1));
         if let Some(id)=&self.pending{if let Some(op)=state.operations.iter().find(|o|&o.id==id){self.message=op.message.clone();if matches!(op.state.as_str(),"succeeded"|"failed"){self.pending=None;self.pending_since=None;if op.state=="failed"{self.message=format!("Wi-Fi action failed: {}",op.message);}}}}
+        if !self.state.networks.iter().map(|n|(&n.hex,&n.security)).eq(state.networks.iter().map(|n|(&n.hex,&n.security))){self.gesture=None;}
         self.received=Some(at);if self.state!=state{self.state=state;self.revision+=1;}
         if self.scan_when_ready&&self.state.available&&self.pending.is_none(){self.scan_when_ready=false;self.queue("scan",None);}
     }
-    pub fn open(&mut self){self.gesture=None;self.forget_confirm=false;if !self.preview&&self.pending.is_none(){self.queue("scan",None);}}
+    pub fn cancel_touch(&mut self){self.gesture=None;}
+    pub fn open(&mut self){self.gesture=None;self.scroll=0;self.forget_confirm=false;if !self.preview&&self.pending.is_none(){self.queue("scan",None);}}
     pub fn editing(&self)->bool{self.keyboard.is_some()}
     pub fn close(&mut self){self.keyboard=None;self.gesture=None;self.forget_confirm=false;self.scan_when_ready=false;}
     pub fn navigate(&mut self,delta:i32){self.selected=(self.selected as i32+delta).clamp(0,self.state.networks.len().saturating_sub(1) as i32) as usize;self.revision+=1;}
@@ -166,29 +168,45 @@ impl Panel{
         Button::ConfirmForget=>{self.forget_confirm=false;self.queue("forget",None);},Button::CancelForget=>self.forget_confirm=false,
         Button::Back=>return self.key(1),Button::Connect=>self.finish_keyboard(Outcome::Done),Button::Show=>{if let Some((_,k))=&mut self.keyboard{k.key(0x134);}},
     }false}
-    pub fn touch(&mut self,touch:Touch,width:i32,height:i32)->bool{match touch{
-        Touch::Down(x,y)=>self.gesture=Some((x,y,0,self.selected)),
-        Touch::Move(x,y)=>{if let Some((sx,sy,max,start))=&mut self.gesture{*max=(*max).max((x-*sx).abs()).max((y-*sy).abs());
-            if self.keyboard.is_none()&&!self.forget_confirm&&*sy>=150&&*sy<height-50&&*max>12{self.selected=(*start as i32+(*sy-y)/42).clamp(0,self.state.networks.len().saturating_sub(1) as i32) as usize;}}},
-        Touch::Up(x,y)=>{if let Some((sx,sy,max,_))=self.gesture.take(){if max.max((x-sx).abs()).max((y-sy).abs())<=12{
-            let contains=|r:&view::Rect,px,py|px>=r.x&&px<r.x+r.w&&py>=r.y&&py<r.y+r.h;
-            if let Some((_,button))=self.hits.iter().rev().find(|(r,_)|contains(r,x,y)&&contains(r,sx,sy)){return self.button(*button);}
-            if let Some((_,keyboard))=&mut self.keyboard{if let Some(outcome)=keyboard.touch(x,y,width,height){self.finish_keyboard(outcome);}}
-        }}},Touch::Cancel=>self.gesture=None,
-    }false}
+    pub fn touch(&mut self,touch:Touch,width:i32,height:i32)->bool{
+        let contains=|r:&view::Rect,px,py|px>=r.x&&px<r.x+r.w&&py>=r.y&&py<r.y+r.h;
+        match touch{
+            Touch::Down(x,y)=>self.gesture=Some((x,y,0,self.scroll,self.hits.iter().rev().find(|(r,_)|contains(r,x,y)).map(|(_,b)|*b))),
+            Touch::Move(x,y)=>{if let Some((sx,sy,max,start,_))=&mut self.gesture{
+                let(dx,dy)=(x-*sx,y-*sy);*max=(*max).max(dx.abs()).max(dy.abs());
+                if self.keyboard.is_none()&&!self.forget_confirm&&*sy>=150&&*sy<height-50&&dy.abs()>12&&dy.abs()>dx.abs(){
+                    self.scroll=(*start as i32-dy/42).clamp(0,self.state.networks.len().saturating_sub(view::wifi_visible(height-24)) as i32) as usize;
+                }
+            }},
+            Touch::Up(x,y)=>{if let Some((sx,sy,max,_,pressed))=self.gesture.take(){if max.max((x-sx).abs()).max((y-sy).abs())<=12{
+                if let Some((_,button))=self.hits.iter().rev().find(|(r,b)|Some(*b)==pressed&&contains(r,x,y)&&contains(r,sx,sy)){return self.button(*button);}
+                if let Some((_,keyboard))=&mut self.keyboard{if let Some(outcome)=keyboard.touch(x,y,width,height){self.finish_keyboard(outcome);}}
+            }}},Touch::Cancel=>self.gesture=None,
+        }false
+    }
     pub fn draw(&mut self,screen:&mut Screen,controller:bool){
         self.hits.clear();let(w,h)=(screen.width as i32,screen.height as i32);
         if let Some((network,keyboard))=&self.keyboard{
-            keyboard.draw(screen,&network.ssid,8);
+            if controller{keyboard.draw(screen,&network.ssid,8);}else{
+                let pressed=self.gesture.filter(|(_,_,max,_,button)|*max<=12&&button.is_none()).map(|(x,y,_,_,_)|(x,y));
+                keyboard.draw_touch(screen,&network.ssid,8,pressed);
+            }
             screen.rect(0,h-34,w,34,screen.surface(0x111728));
-            let buttons=[("B","CANCEL",Button::Back),("","CONNECT",Button::Connect),("Y","SHOW/HIDE",Button::Show)];self.buttons(screen,&buttons,controller);
+            let buttons=[("B","CANCEL",Button::Back),("","CONNECT",Button::Connect),("Y","SHOW/HIDE",Button::Show)];
+            if controller{self.buttons(screen,&buttons,true);}else{
+                // DONE on the keyboard also connects; avoid covering any key.
+                self.buttons_at(screen,&buttons[2..],false, h-38-((h-155)/4).clamp(26,48)*4-44);
+            }
             if !self.message.is_empty(){screen.text_case(24,180,super::super::fit_text(&self.message,1,w-48),1,0xffb899);}
         }else{
             let status=if !self.state.available{if self.state.message.is_empty(){"Waiting for Wi-Fi service".to_owned()}else{self.state.message.clone()}}else if self.state.scanning{"Scanning…".to_owned()}else if self.state.state=="completed"{format!("CONNECTED{}",self.state.addresses.first().map(|a|format!(" / {a}")).unwrap_or_default())}else{self.state.state.to_uppercase()};
             let message=if self.pending.is_some()||self.message.starts_with("Request not")||self.message.starts_with("This network")||self.message.starts_with("Wi-Fi action failed"){self.message.clone()}else{status};
             let networks=self.state.networks.iter().map(|n|view::WifiNetwork{ssid:&n.ssid,secure:n.security!="open",supported:n.security!="unsupported",signal:n.signal,connected:n.connected}).collect::<Vec<_>>();
-            for(i,r)in view::wifi_panel(screen,&message,&networks,self.selected){self.hits.push((r,Button::Network(i)));}
-            self.buttons(screen,&[("Y","SCAN",Button::Scan),("","DISCONNECT",Button::Disconnect),("","FORGET",Button::Forget),("B","BACK",Button::Back)],controller);
+            self.scroll=self.scroll.min(networks.len().saturating_sub(view::wifi_visible(if controller{h}else{h-24})));
+            let areas=if controller{view::wifi_panel(screen,&message,&networks,self.selected)}else{view::wifi_panel_from(screen,&message,&networks,self.scroll,None)};
+            for(i,r)in areas{self.hits.push((r,Button::Network(i)));}
+            let buttons=[("Y","SCAN",Button::Scan),("","DISCONNECT",Button::Disconnect),("","FORGET",Button::Forget),("B","BACK",Button::Back)];
+            self.buttons(screen,if controller{&buttons[..]}else{&buttons[..3]},controller);
         }
         if self.forget_confirm{
             self.hits.clear();let(x,y)=(w/2-190,h/2-85);screen.rounded(x,y,380,170,16,0x111e34);
@@ -197,10 +215,19 @@ impl Panel{
             for(i,(label,button))in [("FORGET",Button::ConfirmForget),("CANCEL",Button::CancelForget)].iter().enumerate(){let r=view::Rect{x:x+18+i as i32*176,y:y+94,w:168,h:48};
                 screen.rounded(r.x,r.y,r.w,r.h,10,if i==0{0x9e414d}else{0x304867});screen.text(r.x+18,r.y+17,label,2,0xffffff);self.hits.push((r,*button));}
         }
+        if let Some((_,_,max,_,Some(pressed)))=self.gesture {
+            if max<=12{if let Some((r,_))=self.hits.iter().rev().find(|(_,b)|*b==pressed){
+                let color=0x9de6d5;screen.rect(r.x,r.y,r.w,2,color);screen.rect(r.x,r.y+r.h-2,r.w,2,color);
+                screen.rect(r.x,r.y,2,r.h,color);screen.rect(r.x+r.w-2,r.y,2,r.h,color);
+            }}
+        }
     }
     fn buttons(&mut self,s:&mut Screen,buttons:&[(&str,&str,Button)],controller:bool){
-        let(w,h)=(s.width as i32,s.height as i32);let width=(w-48)/buttons.len() as i32;
-        for(i,(key,label,button))in buttons.iter().enumerate(){let r=view::Rect{x:24+i as i32*width,y:h-47,w:width-6,h:38};
+        let y=s.height as i32-if controller{47}else{68};self.buttons_at(s,buttons,controller,y);
+    }
+    fn buttons_at(&mut self,s:&mut Screen,buttons:&[(&str,&str,Button)],controller:bool,y:i32){
+        let w=s.width as i32;let width=(w-48)/buttons.len() as i32;
+        for(i,(key,label,button))in buttons.iter().enumerate(){let r=view::Rect{x:24+i as i32*width,y,w:width-6,h:38};
             s.rounded(r.x,r.y,r.w,r.h,8,0x263b5a);let label=if controller&&!key.is_empty(){format!("{key} {label}")}else{(*label).to_owned()};
             let scale=if super::super::text_width(&label,2)<=r.w-12{2}else{1};s.text_case(r.x+6,r.y+(r.h-7*scale)/2,super::super::fit_text(&label,scale,r.w-12),scale,0xe5edf5);self.hits.push((r,*button));
         }
