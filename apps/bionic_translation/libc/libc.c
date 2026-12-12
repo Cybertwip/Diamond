@@ -199,9 +199,14 @@ glibc_dirent_to_bionic_dirent(const struct dirent *de, struct bionic_dirent *bde
 	    .d_type = de->d_type,
 	};
 	_Static_assert(sizeof(bde->d_name) >= sizeof(de->d_name), "bionic_dirent can't hold dirent's d_name");
-	/* glibc's d_name ends with the record (d_reclen), not after 256 bytes: the last entry of the buffer
-	 * getdents() filled may end right before an unmapped page, so copy only up to the terminating NUL */
-	strncpy(bde->d_name, de->d_name, sizeof(bde->d_name) - 1);
+	/* The final record can end immediately before an unmapped page. Bound
+	 * both the search and copy by d_reclen, leaving the zeroed terminator. */
+	const size_t name_offset = offsetof(struct dirent, d_name);
+	size_t available = de->d_reclen > name_offset ? de->d_reclen - name_offset : 0;
+	if (available > sizeof(bde->d_name) - 1)
+		available = sizeof(bde->d_name) - 1;
+	if (available != 0)
+		memcpy(bde->d_name, de->d_name, strnlen(de->d_name, available));
 }
 
 /* bionic's dirent is glibc's dirent64 (ino64, off64, reclen, type, name[256]) */

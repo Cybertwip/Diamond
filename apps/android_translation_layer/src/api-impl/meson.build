@@ -2580,6 +2580,7 @@ srcs = [
 	'org/chromium/support_lib_glue/SupportLibReflectionUtil.java',
 ]
 java_args = [
+	'-Xmaxwarns', '2000', # show the full javac warning inventory in CI
 	'-bootclasspath', bootclasspath,
 	'-source', '1.8', '-target', '1.8',
 	'-encoding', 'UTF-8',

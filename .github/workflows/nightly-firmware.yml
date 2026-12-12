@@ -14,7 +14,14 @@ on:
       - device/common/build-android-runtime.py
       - device/common/build-box86.py
       - apps/apk-starter/native/build.py
+      - apps/apk-starter/native/meson.build
+      - 'apps/android_translation_layer/**'
+      - 'apps/art_standalone/**'
+      - 'apps/bionic_translation/**'
+      - 'apps/libopensles-standalone/**'
+      - 'apps/box86/**'
       - apps/apk-starter/build-aux/art-armhf-vfp-probe.patch
+      - apps/apk-starter/build-aux/art-armhf-compiler-warnings.patch
 
 permissions:
   contents: read

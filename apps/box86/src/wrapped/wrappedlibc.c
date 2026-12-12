@@ -2289,9 +2289,16 @@ EXPORT int32_t my_epoll_ctl(x86emu_t* emu, int32_t epfd, int32_t op, int32_t fd,
 EXPORT int32_t my_epoll_wait(x86emu_t* emu, int32_t epfd, void* events, int32_t maxevents, int32_t timeout)
 {
     (void)emu;
+    if (maxevents <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    // Preserve the kernel's behavior for a null guest buffer without passing
+    // it to the libc declaration (which requires a non-null pointer).
+    if (!events)
+        return syscall(SYS_epoll_pwait, epfd, NULL, maxevents, timeout, NULL, 0);
     struct epoll_event _events[maxevents];
-    //AlignEpollEvent(_events, events, maxevents);
-    int32_t ret = epoll_wait(epfd, events?_events:NULL, maxevents, timeout);
+    int32_t ret = epoll_wait(epfd, _events, maxevents, timeout);
     if(ret>0)
         UnalignEpollEvent(events, _events, ret);
     return ret;
