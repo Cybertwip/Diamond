@@ -15,6 +15,8 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
 [[ -s "$ubuntu_sources" ]] || { echo "Missing Ubuntu archive configuration: $ubuntu_sources" >&2; exit 1; }
 apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+board_build_tools=()
+if [[ "$board" == j36-ultra ]]; then board_build_tools+=(squashfs-tools); fi
 sudo apt-get "${apt_sources[@]}" update -qq --no-list-cleanup
 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_sources[@]}" install -y --no-install-recommends \
   arch-test autoconf automake bc binfmt-support bison build-essential bzip2 ca-certificates \
@@ -23,7 +25,7 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_sources[@]}" install -y -
   gcc-arm-linux-gnueabihf git gzip kmod libclang-dev libelf-dev libglib2.0-bin \
   libssl-dev libtool libusb-1.0-0-dev libyaml-dev lld llvm lz4 meson mmdebstrap \
   ninja-build openssl patch pkg-config python3 python3-jinja2 python3-mako \
-  python3-pil python3-ply qemu-user-static rsync xz-utils zstd
+  python3-pil python3-ply qemu-user-static rsync xz-utils zstd "${board_build_tools[@]}"
 
 qemu_binfmt=/proc/sys/fs/binfmt_misc/qemu-arm
 if [[ ! -r "$qemu_binfmt" ]] || ! grep -qx enabled "$qemu_binfmt"; then

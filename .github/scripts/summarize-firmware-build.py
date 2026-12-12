@@ -12,10 +12,12 @@ ERROR = re.compile(
     r"\b(?:fatal error|error(?:\[\w+\])?)\s*:|^E:\s"
     r"|^BusyBox preparation failed:"
     r"|^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception):\s"
-    r"|No space left on device|undefined reference|cannot (?:find|open)\b"
+    r"|No space left on device|Could not allocate block|undefined reference|cannot (?:find|open)\b"
     r"|segmentation fault|\b(?:CMake Error|Killed)\b",
     re.I,
 )
+PROJECT_FAILURE = re.compile(r"^(?:Diamond [\w.-]+|9006W|Apps image) build failed: .+", re.I)
+CARGO_CACHE_MISS = re.compile(r"^error: no matching package named .+ found$", re.I)
 WRAPPER = re.compile(
     r"^(?:subprocess\.CalledProcessError:|make(?:\[\d+\])?: \*\*\*|"
     r"ninja: build stopped|Error: Process completed)",
@@ -29,6 +31,8 @@ MAX_LINE = 320
 def collect(log):
     warnings = Counter()
     errors = {}
+    project_failures = {}
+    cargo_cache_miss = None
     wrapper = None
     for raw in log:
         line = ANSI.sub("", raw).strip()
@@ -38,24 +42,36 @@ def collect(log):
         line = line[:4096]
         if WARNING.search(line):
             warnings[line] += 1
+        elif PROJECT_FAILURE.search(line):
+            if len(project_failures) < MAX_DIAGNOSTICS:
+                project_failures.setdefault(line, None)
         elif WRAPPER.search(line):
             wrapper = line
+        elif CARGO_CACHE_MISS.search(line):
+            # A successful online fetch may follow this speculative offline miss.
+            # Keep it as a fallback, but do not rank it above a concrete failure.
+            cargo_cache_miss = line
         elif ERROR.search(line) and len(errors) < MAX_DIAGNOSTICS:
             errors.setdefault(line, None)
-    return warnings, list(errors) or ([wrapper] if wrapper else [])
+    # Keep compiler diagnostics first, and reserve room for the project
+    # wrapper's explanation if present.
+    diagnostics = list(errors)[:MAX_DIAGNOSTICS - bool(project_failures)]
+    diagnostics.extend(list(project_failures)[:MAX_DIAGNOSTICS - len(diagnostics)])
+    fallback = cargo_cache_miss or wrapper
+    return warnings, diagnostics or ([fallback] if fallback else [])
 
 
 def annotation(text):
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def summarize(log, status):
+def summarize(log, status, label="Firmware build", step="Build full firmware"):
     with log.open(encoding="utf-8", errors="replace") as stream:
         warnings, errors = collect(stream)
     title = "passed" if status == 0 else f"failed (exit {status})"
-    lines = [f"### Firmware build {title}", "",
+    lines = [f"### {label} {title}", "",
              f"Detected {sum(warnings.values())} warning lines ({len(warnings)} distinct). "
-             "The complete output remains in the **Build full firmware** step."]
+             f"The complete output remains in the **{step}** step."]
     if warnings:
         lines += ["", "Most frequent warnings:", ""]
         lines += [f"    ({count}×) {warning[:MAX_LINE]}"
@@ -63,7 +79,7 @@ def summarize(log, status):
     if status:
         first = errors[0] if errors else "No specific diagnostic was detected. Open the build log."
         # This becomes a check annotation on the run, not just a console line.
-        print("::error title=Firmware build failed::" + annotation(first[:MAX_LINE]), flush=True)
+        print(f"::error title={annotation(label)} failed::" + annotation(first[:MAX_LINE]), flush=True)
         if errors:
             lines += ["", "First detected build diagnostics:", "", *["    " + x[:MAX_LINE] for x in errors]]
     return "\n".join(lines) + "\n"
@@ -74,8 +90,10 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("status", type=int)
     parser.add_argument("summary", type=Path)
+    parser.add_argument("--busybox", action="store_true")
     args = parser.parse_args()
-    report = summarize(args.log, args.status)
+    labels = ("BusyBox build", "Resolve and compile the current Debian BusyBox source") if args.busybox else ()
+    report = summarize(args.log, args.status, *labels)
     with args.summary.open("a", encoding="utf-8") as stream:
         stream.write(report)
 

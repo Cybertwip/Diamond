@@ -50,11 +50,17 @@ sed -i -E 's/^# CONFIG_(STATIC|NUKE|RFKILL) is not set$/CONFIG_\1=y/' "$src/.con
 for option in STATIC BLKID CTTYHACK MDEV NUKE RFKILL; do
   grep -qx "CONFIG_${option}=y" "$src/.config"
 done
-if ! "${mk[@]}" -j"${DIAMOND_JOBS:-3}" >"$work/build.log" 2>&1; then
-  grep -nE -m 12 'error:|fatal:|Error' "$work/build.log" >&2 || true
-  tail -60 "$work/build.log" >&2
-  exit 1
+# Keep successful compiler output in the normal Actions log, not an artifact.
+set +e
+"${mk[@]}" -j"${DIAMOND_JOBS:-3}" 2>&1 | tee "$work/build.log"
+statuses=("${PIPESTATUS[@]}")
+set -e
+status=${statuses[0]}
+if (( status == 0 && statuses[1] != 0 )); then status=${statuses[1]}; fi
+if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+  python3 "$root/.github/scripts/summarize-firmware-build.py" "$work/build.log" "$status" "$GITHUB_STEP_SUMMARY" --busybox || true
 fi
+if (( status != 0 )); then exit "$status"; fi
 
 helper="$root/device/alcatel-9006w/prepare-busybox.py"
 python3 "$helper" --arch arm --source "$src/busybox" --output "$output/busybox"

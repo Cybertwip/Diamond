@@ -294,3 +294,47 @@
  #pragma GCC diagnostic ignored "-Wexpansion-to-defined"
  #include "../../../bionic/libc/upstream-dlmalloc/malloc.c"
  // Note: malloc.c uses a DEBUG define to drive debug code. This interferes with the DEBUG severity
+--- a/art/runtime/runtime_options.h
++++ b/art/runtime/runtime_options.h
+@@ -72,7 +72,7 @@
+   using Key = RuntimeArgumentMapKey<TValue>;
+ 
+   // List of key declarations, shorthand for 'static const Key<T> Name'
+-#define RUNTIME_OPTIONS_KEY(Type, Name, ...) static const Key<Type> __attribute__((visibility("default"))) (Name);
++#define RUNTIME_OPTIONS_KEY(Type, Name, ...) static const Key<Type> __attribute__((visibility("default"))) Name;
+ #include "runtime_options.def"
+ };
+ 
+--- a/art/dex2oat/dex2oat_options.h
++++ b/art/dex2oat/dex2oat_options.h
+@@ -68,7 +68,7 @@
+   using Key = Dex2oatArgumentMapKey<TValue>;
+ 
+   // List of key declarations, shorthand for 'static const Key<T> Name'
+-#define DEX2OAT_OPTIONS_KEY(Type, Name, ...) static const Key<Type> (Name);
++#define DEX2OAT_OPTIONS_KEY(Type, Name, ...) static const Key<Type> Name;
+ #include "dex2oat_options.def"
+ };
+ 
+--- a/art/compiler/driver/compiler_options_map.h
++++ b/art/compiler/driver/compiler_options_map.h
+@@ -36,7 +36,7 @@
+   using Key = KeyType<TValue>;
+ 
+   // List of key declarations, shorthand for 'static const Key<T> Name'
+-#define COMPILER_OPTIONS_KEY(Type, Name, ...) static const Key<Type> (Name);
++#define COMPILER_OPTIONS_KEY(Type, Name, ...) static const Key<Type> Name;
+ #include "compiler_options_map.def"
+ };
+ 
+--- a/libbase/include/android-base/thread_annotations.h
++++ b/libbase/include/android-base/thread_annotations.h
+@@ -140,7 +140,7 @@
+ //   }
+ class SCOPED_CAPABILITY ScopedLockAssertion {
+  public:
+-  ScopedLockAssertion(std::mutex& mutex) ACQUIRE(mutex) {}
++  ScopedLockAssertion(std::mutex& mutex) ACQUIRE(mutex) { (void)mutex; }
+   ~ScopedLockAssertion() RELEASE() {}
+ };
+ 

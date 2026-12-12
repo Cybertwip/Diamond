@@ -148,7 +148,10 @@ arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
 python3 "$ROOT/../common/build-box86.py" --work "$SHARED_BUILD_CACHE/box86-build" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --output "$game_libs/usr/bin/box86"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$apps" "$game_libs"
 if [[ "$win32" == 1 ]]; then
-    python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" --apps-root "$apps"
+    grep -qx 'CONFIG_SQUASHFS=y' "$ARTIFACTS/kernel.config"
+    grep -qx 'CONFIG_SQUASHFS_ZSTD=y' "$ARTIFACTS/kernel.config"
+    python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" \
+        --apps-root "$apps" --squashfs --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}"
 fi
 python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies
 install -Dm644 "$ROOT/../common/diamond-camera.py" "$apps/opt/mixos/bin/diamond-camera.py"
@@ -171,7 +174,14 @@ arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/volume-label.c
     -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
     "$apps/lib/arm-linux-gnueabihf/libblkid.so.1" -o "$stage/init/opt/mixos/bin/volume-label"
 # Module CRCs and the apps layout determine compatibility for boot-only updates.
-sha256sum "$WORK/kernel-build/Module.symvers" | cut -d' ' -f1 > "$stage/init/apps-module-abi"
+{
+    cat "$WORK/kernel-build/Module.symvers"
+    # Do not let an old launcher accept the new compressed guest by mistake.
+    # Keep the previous identifier for releases without a Win32 runtime.
+    if [[ "$win32" == 1 ]]; then
+        printf '%s\n' 'diamond-j36-wine32-squashfs-zstd-v1'
+    fi
+} | sha256sum | cut -d' ' -f1 > "$stage/init/apps-module-abi"
 cp "$stage/init/apps-module-abi" "$stage/usb/system/apps-module-abi"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
