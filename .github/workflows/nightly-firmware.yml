@@ -10,6 +10,7 @@ on:
     paths:
       - .github/workflows/nightly-firmware.yml
       - .github/scripts/prepare-firmware-runner.sh
+      - .github/scripts/summarize-firmware-build.py
       - device/common/build-android-runtime.py
       - device/common/build-box86.py
       - apps/apk-starter/native/build.py
@@ -56,13 +57,25 @@ jobs:
       - name: Build full firmware
         run: |
           set -euo pipefail
-          if [[ "$BOARD" == alcatel-pixi7 ]]; then
-            make alcatel-pixi7
-          else
-            # The pinned boot verifier is unchanged, but no signing secret or
-            # signed USB update.ctw is needed to build these raw flash images.
-            bash build-device.sh j36-ultra --architecture 32 --mali --raw-images-only
-          fi
+          log="$RUNNER_TEMP/diamond-$BOARD-build.log"
+          # Preserve the original full log in Actions; report bounded excerpts
+          # separately so a failed package has an actionable job annotation.
+          set +e
+          (
+            set -e
+            if [[ "$BOARD" == alcatel-pixi7 ]]; then
+              make alcatel-pixi7
+            else
+              # Raw flash images require no signing secret or signed update.ctw.
+              bash build-device.sh j36-ultra --architecture 32 --mali --raw-images-only
+            fi
+          ) 2>&1 | tee "$log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          status="${statuses[0]}"
+          if (( status == 0 && statuses[1] != 0 )); then status="${statuses[1]}"; fi
+          python3 .github/scripts/summarize-firmware-build.py "$log" "$status" "$GITHUB_STEP_SUMMARY" || true
+          exit "$status"
 
       - name: Verify and write the firmware ZIP
         if: github.event_name != 'schedule'

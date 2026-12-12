@@ -185,6 +185,10 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
                'dst=' + pool + '/"${f##*/}"; [ ! -e "$dst" ] || continue; '
                'cp --reflink=auto -- "$f" "$dst.pending"; chmod 0644 "$dst.pending"; mv -f -- "$dst.pending" "$dst"; done')
     try:
+        # mkdtemp defaults to 0700. In root mode that prevents APT's _apt
+        # worker from traversing to archives/partial before the archive download.
+        # Allow traversal without allowing a listing or writes to this directory.
+        temporary.chmod(0o711)
         with lock(archives.parent / ".download.lock"):
             archives.mkdir(parents=True, exist_ok=True)
             if not shutil.which("mmdebstrap"):
