@@ -28,8 +28,8 @@ export CARGO_TARGET_DIR="$WORK/rust-target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
 # Resolve only the committed lockfile; download missing dependencies once.
 fetch_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --locked)
-if ! cargo fetch "${fetch_args[@]}" --offline; then
-    echo "Dashboard Cargo dependencies missing from cache; fetching locked crates."
+if ! cargo fetch "${fetch_args[@]}" --offline >/dev/null 2>&1; then
+    echo "Dashboard Cargo cache probe did not succeed; fetching locked crates."
     cargo fetch "${fetch_args[@]}"
 fi
 cargo_args=("${fetch_args[@]}" --offline)

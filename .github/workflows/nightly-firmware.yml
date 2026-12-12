@@ -11,6 +11,7 @@ on:
       - .github/workflows/nightly-firmware.yml
       - .github/scripts/prepare-firmware-runner.sh
       - .github/scripts/summarize-firmware-build.py
+      - device/alcatel-9006w/prepare-busybox.py
       - device/common/build-android-runtime.py
       - device/common/build-box86.py
       - apps/apk-starter/native/build.py
@@ -28,7 +29,8 @@ permissions:
 
 concurrency:
   group: nightly-firmware-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  # Preserve a running board on a PR branch when a follow-up fix is pushed.
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_name == 'master' }}
 
 jobs:
   firmware:
@@ -57,6 +59,12 @@ jobs:
         with:
           go-version-file: tools/go.mod
           cache: false
+
+      - name: Verify and cache the pinned ARMhf BusyBox
+        run: |
+          cache="$RUNNER_TEMP/diamond-build-inputs/busybox-armhf"
+          python3 device/alcatel-9006w/prepare-busybox.py --arch arm --output "$cache"
+          printf 'DIAMOND_PINNED_BUSYBOX_CACHE=%s\n' "$cache" >> "$GITHUB_ENV"
 
       - name: Prepare the Linux and Debian ARMhf builders
         run: bash .github/scripts/prepare-firmware-runner.sh "$BOARD"

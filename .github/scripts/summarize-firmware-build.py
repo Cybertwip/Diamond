@@ -10,6 +10,7 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 WARNING = re.compile(r"\bwarning(?:\[[\w-]+\])?\s*:|^W:\s", re.I)
 ERROR = re.compile(
     r"\b(?:fatal error|error(?:\[\w+\])?)\s*:|^E:\s"
+    r"|^BusyBox preparation failed:"
     r"|^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception):\s"
     r"|No space left on device|undefined reference|cannot (?:find|open)\b"
     r"|segmentation fault|\b(?:CMake Error|Killed)\b",
