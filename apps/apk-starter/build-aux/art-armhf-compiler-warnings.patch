@@ -1,0 +1,296 @@
+--- a/art/compiler/optimizing/nodes.h
++++ b/art/compiler/optimizing/nodes.h
+@@ -2687,9 +2687,9 @@
+ template<size_t N>
+ class HExpression : public HInstruction {
+  public:
+-  HExpression<N>(HInstruction::InstructionKind kind, SideEffects side_effects, uint32_t dex_pc)
++  HExpression(HInstruction::InstructionKind kind, SideEffects side_effects, uint32_t dex_pc)
+       : HInstruction(kind, side_effects, dex_pc), inputs_() {}
+-  HExpression<N>(HInstruction::InstructionKind kind,
++  HExpression(HInstruction::InstructionKind kind,
+                  DataType::Type type,
+                  SideEffects side_effects,
+                  uint32_t dex_pc)
+@@ -2702,7 +2702,7 @@
+   }
+ 
+  protected:
+-  DEFAULT_COPY_CONSTRUCTOR(Expression<N>);
++  explicit HExpression(const HExpression& other) = default;
+ 
+  private:
+   std::array<HUserRecord<HInstruction*>, N> inputs_;
+@@ -2724,7 +2724,7 @@
+   }
+ 
+  protected:
+-  DEFAULT_COPY_CONSTRUCTOR(Expression<0>);
++  explicit HExpression(const HExpression& other) = default;
+ 
+  private:
+   friend class SsaBuilder;
+--- a/art/libartbase/base/atomic.h
++++ b/art/libartbase/base/atomic.h
+@@ -36,9 +36,9 @@
+ template<typename T>
+ class PACKED(sizeof(T)) Atomic : public std::atomic<T> {
+  public:
+-  Atomic<T>() : std::atomic<T>(T()) { }
++  Atomic() : std::atomic<T>(T()) { }
+ 
+-  explicit Atomic<T>(T value) : std::atomic<T>(value) { }
++  explicit Atomic(T value) : std::atomic<T>(value) { }
+ 
+   // Load data from an atomic variable with Java data memory order semantics.
+   //
+--- a/art/libartbase/base/histogram-inl.h
++++ b/art/libartbase/base/histogram-inl.h
+@@ -231,8 +231,10 @@
+   DCHECK_LE(std::abs(out_data->perc_.back() - 1.0), 0.001);
+ }
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wfloat-equal"
++#endif
+ 
+ template <class Value>
+ inline double Histogram<Value>::Percentile(double per, const CumulativeData& data) const {
+@@ -274,7 +276,9 @@
+   return value;
+ }
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic pop
++#endif
+ 
+ }  // namespace art
+ #endif  // ART_LIBARTBASE_BASE_HISTOGRAM_INL_H_
+--- a/art/libdexfile/dex/dex_file.h
++++ b/art/libdexfile/dex/dex_file.h
+@@ -978,7 +978,6 @@
+  private:
+   DISALLOW_IMPLICIT_CONSTRUCTORS(EncodedStaticFieldValueIterator);
+ };
+-std::ostream& operator<<(std::ostream& os, const EncodedStaticFieldValueIterator::ValueType& code);
+ 
+ class CallSiteArrayValueIterator : public EncodedArrayValueIterator {
+  public:
+@@ -993,7 +992,6 @@
+  private:
+   DISALLOW_IMPLICIT_CONSTRUCTORS(CallSiteArrayValueIterator);
+ };
+-std::ostream& operator<<(std::ostream& os, const CallSiteArrayValueIterator::ValueType& code);
+ 
+ }  // namespace art
+ 
+--- a/art/runtime/entrypoints/quick/quick_math_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_math_entrypoints.cc
+@@ -18,8 +18,10 @@
+ 
+ namespace art {
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wfloat-equal"
++#endif
+ 
+ int CmplFloat(float a, float b) {
+   if (a == b) {
+@@ -65,7 +67,9 @@
+   return -1;
+ }
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic pop
++#endif
+ 
+ extern "C" int64_t artLmul(int64_t a, int64_t b) {
+   return a * b;
+--- a/art/runtime/interpreter/interpreter_switch_impl-inl.h
++++ b/art/runtime/interpreter/interpreter_switch_impl-inl.h
+@@ -971,8 +971,10 @@
+     HandleBackwardBranch(offset);
+   }
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wfloat-equal"
++#endif
+ 
+ 
+   ALWAYS_INLINE void CMPL_FLOAT() REQUIRES_SHARED(Locks::mutator_lock_) {
+@@ -1036,7 +1038,9 @@
+     inst = inst->Next_2xx();
+   }
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic pop
++#endif
+ 
+ 
+   ALWAYS_INLINE void CMP_LONG() REQUIRES_SHARED(Locks::mutator_lock_) {
+--- a/art/runtime/mirror/object_reference.h
++++ b/art/runtime/mirror/object_reference.h
+@@ -164,7 +164,7 @@
+ template<class MirrorType>
+ class MANAGED CompressedReference : public mirror::ObjectReference<false, MirrorType> {
+  public:
+-  CompressedReference<MirrorType>() REQUIRES_SHARED(Locks::mutator_lock_)
++  CompressedReference() REQUIRES_SHARED(Locks::mutator_lock_)
+       : mirror::ObjectReference<false, MirrorType>(nullptr) {}
+ 
+   static CompressedReference<MirrorType> FromMirrorPtr(MirrorType* p)
+--- a/art/runtime/subtype_check_info.h
++++ b/art/runtime/subtype_check_info.h
+@@ -137,6 +137,15 @@
+     kNotSubtypeOf,      // Enough data. src is not a subchild of the target.
+     kSubtypeOf          // Enough data. src is a subchild of the target.
+   };
++
++  // Find the existing State formatter from inline methods and CHECK macros,
++  // before its definition below; no implicit promotion of State is needed.
++  friend std::ostream& operator<<(std::ostream& os, const State& state);
++
++  // Result has always been printed as a number in CHECK diagnostics.
++  friend std::ostream& operator<<(std::ostream& os, Result result) {
++    return os << static_cast<int>(result);
++  }
+ 
+   // Get the raw depth.
+   size_t GetDepth() const {
+--- a/build/core/config.mk
++++ b/build/core/config.mk
+@@ -112,7 +112,8 @@
+ # ###############################################################
+ 
+ # These can be changed to modify both host and device modules.
+-COMMON_GLOBAL_CFLAGS:= -DANDROID -fmessage-length=0 -W -Wall -Wno-unused -Winit-self -Wpointer-arith -Wno-implicit-function-declaration
++COMMON_GLOBAL_CFLAGS:= -DANDROID -fmessage-length=0 -W -Wall -Wno-unused -Winit-self -Wpointer-arith
++COMMON_GLOBAL_CONLYFLAGS := -Wno-implicit-function-declaration
+ COMMON_RELEASE_CFLAGS:= -DNDEBUG -UDEBUG
+ 
+ COMMON_GLOBAL_CPPFLAGS:= $(COMMON_GLOBAL_CFLAGS) -Wsign-promo -fpermissive -std=gnu++23
+@@ -520,12 +521,14 @@
+ # ###############################################################
+ 
+ HOST_GLOBAL_CFLAGS += $(COMMON_GLOBAL_CFLAGS)
++HOST_GLOBAL_CONLYFLAGS += $(COMMON_GLOBAL_CONLYFLAGS)
+ HOST_RELEASE_CFLAGS += $(COMMON_RELEASE_CFLAGS)
+ 
+ HOST_GLOBAL_CPPFLAGS += $(COMMON_GLOBAL_CPPFLAGS)
+ HOST_RELEASE_CPPFLAGS += $(COMMON_RELEASE_CPPFLAGS)
+ 
+ TARGET_GLOBAL_CFLAGS += $(COMMON_GLOBAL_CFLAGS)
++TARGET_GLOBAL_CONLYFLAGS += $(COMMON_GLOBAL_CONLYFLAGS)
+ TARGET_RELEASE_CFLAGS += $(COMMON_RELEASE_CFLAGS)
+ 
+ TARGET_GLOBAL_CPPFLAGS += $(COMMON_GLOBAL_CPPFLAGS)
+@@ -553,6 +556,7 @@
+ 
+ ifdef TARGET_2ND_ARCH
+ $(TARGET_2ND_ARCH_VAR_PREFIX)TARGET_GLOBAL_CFLAGS += $(COMMON_GLOBAL_CFLAGS)
++$(TARGET_2ND_ARCH_VAR_PREFIX)TARGET_GLOBAL_CONLYFLAGS += $(COMMON_GLOBAL_CONLYFLAGS)
+ $(TARGET_2ND_ARCH_VAR_PREFIX)TARGET_RELEASE_CFLAGS += $(COMMON_RELEASE_CFLAGS)
+ $(TARGET_2ND_ARCH_VAR_PREFIX)TARGET_GLOBAL_CPPFLAGS += $(COMMON_GLOBAL_CPPFLAGS)
+ $(TARGET_2ND_ARCH_VAR_PREFIX)TARGET_RELEASE_CPPFLAGS += $(COMMON_RELEASE_CPPFLAGS)
+@@ -566,6 +570,7 @@
+ 
+ ifdef HOST_2ND_ARCH
+ $(HOST_2ND_ARCH_VAR_PREFIX)HOST_GLOBAL_CFLAGS += $(COMMON_GLOBAL_CFLAGS)
++$(HOST_2ND_ARCH_VAR_PREFIX)HOST_GLOBAL_CONLYFLAGS += $(COMMON_GLOBAL_CONLYFLAGS)
+ $(HOST_2ND_ARCH_VAR_PREFIX)HOST_RELEASE_CFLAGS += $(COMMON_RELEASE_CFLAGS)
+ $(HOST_2ND_ARCH_VAR_PREFIX)HOST_GLOBAL_CPPFLAGS += $(COMMON_GLOBAL_CPPFLAGS)
+ $(HOST_2ND_ARCH_VAR_PREFIX)HOST_RELEASE_CPPFLAGS += $(COMMON_RELEASE_CPPFLAGS)
+--- a/libbase/abi_compatibility.cpp
++++ b/libbase/abi_compatibility.cpp
+@@ -79,7 +79,9 @@
+ #define MAPPEDFILE_FROMFD _ZN10MappedFile6FromFdEixmi
+ #endif
+ 
++#if defined(__clang__)
+ #pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
++#endif
+ extern "C" std::unique_ptr<MappedFile> MAPPEDFILE_FROMFD(int fd, off64_t offset, size_t length,
+                                                          int prot) {
+   return MappedFile::FromFd(fd, offset, length, prot);
+--- a/libbase/include/android-base/expected.h
++++ b/libbase/include/android-base/expected.h
+@@ -79,10 +79,14 @@
+ #define _NODISCARD_
+ #endif
+ 
++#if defined(__clang__)
+ #define _EXPLICIT(cond)                                                     \
+   _Pragma("clang diagnostic push")                                          \
+   _Pragma("clang diagnostic ignored \"-Wc++20-extensions\"") explicit(cond) \
+   _Pragma("clang diagnostic pop")
++#else
++#define _EXPLICIT(cond) explicit(cond)
++#endif
+ 
+ #define _COMMA ,
+ 
+--- a/art/runtime/native_stack_dump.cc
++++ b/art/runtime/native_stack_dump.cc
+@@ -364,18 +364,18 @@
+     if (!BacktraceMap::IsValid(it->map)) {
+       os << StringPrintf(Is64BitInstructionSet(kRuntimeISA) ? "%016" PRIx64 "  ???"
+                                                             : "%08" PRIx64 "  ???",
+-                         it->pc);
++                         static_cast<uint64_t>(it->pc));
+     } else {
+       os << StringPrintf(Is64BitInstructionSet(kRuntimeISA) ? "%016" PRIx64 "  "
+                                                             : "%08" PRIx64 "  ",
+-                         it->rel_pc);
++                         static_cast<uint64_t>(it->rel_pc));
+       if (it->map.name.empty()) {
+-        os << StringPrintf("<anonymous:%" PRIx64 ">", it->map.start);
++        os << StringPrintf("<anonymous:%" PRIx64 ">", static_cast<uint64_t>(it->map.start));
+       } else {
+         os << it->map.name;
+       }
+       if (it->map.offset != 0) {
+-        os << StringPrintf(" (offset %" PRIx64 ")", it->map.offset);
++        os << StringPrintf(" (offset %" PRIx64 ")", static_cast<uint64_t>(it->map.offset));
+       }
+       os << " (";
+       if (!it->func_name.empty()) {
+--- a/art/runtime/class_linker.cc
++++ b/art/runtime/class_linker.cc
+@@ -2003,7 +2003,7 @@
+   if (image_pointer_size_ != space->GetImageHeader().GetPointerSize()) {
+     *error_msg = StringPrintf("Application image pointer size does not match runtime: %zu vs %zu",
+                               static_cast<size_t>(space->GetImageHeader().GetPointerSize()),
+-                              image_pointer_size_);
++                              static_cast<size_t>(image_pointer_size_));
+     return false;
+   }
+   size_t expected_image_roots = ImageHeader::NumberOfImageRoots(app_image);
+--- a/art/runtime/gc/allocator/dlmalloc.h
++++ b/art/runtime/gc/allocator/dlmalloc.h
+@@ -32,7 +32,9 @@
+ 
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wredundant-decls"
+-#pragma GCC diagnostic ignored "-Wnull-pointer-arithmetic"
++#if defined(__clang__)
++#pragma clang diagnostic ignored "-Wnull-pointer-arithmetic"
++#endif
+ #include "../../bionic/libc/upstream-dlmalloc/malloc.h"
+ #pragma GCC diagnostic pop
+ 
+--- a/art/runtime/gc/allocator/dlmalloc.cc
++++ b/art/runtime/gc/allocator/dlmalloc.cc
+@@ -37,7 +37,9 @@
+ #pragma GCC diagnostic ignored "-Wredundant-decls"
+ #pragma GCC diagnostic ignored "-Wempty-body"
+ #pragma GCC diagnostic ignored "-Wstrict-aliasing"
+-#pragma GCC diagnostic ignored "-Wnull-pointer-arithmetic"
++#if defined(__clang__)
++#pragma clang diagnostic ignored "-Wnull-pointer-arithmetic"
++#endif
+ #pragma GCC diagnostic ignored "-Wexpansion-to-defined"
+ #include "../../../bionic/libc/upstream-dlmalloc/malloc.c"
+ // Note: malloc.c uses a DEBUG define to drive debug code. This interferes with the DEBUG severity

@@ -25,8 +25,11 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_sources[@]}" install -y -
   ninja-build openssl patch pkg-config python3 python3-jinja2 python3-mako \
   python3-pil python3-ply qemu-user-static rsync xz-utils zstd
 
-sudo update-binfmts --enable qemu-arm
-test -r /proc/sys/fs/binfmt_misc/qemu-arm || { echo "The required QEMU ARM binfmt entry is unavailable." >&2; exit 1; }
+qemu_binfmt=/proc/sys/fs/binfmt_misc/qemu-arm
+if [[ ! -r "$qemu_binfmt" ]] || ! grep -qx enabled "$qemu_binfmt"; then
+  sudo update-binfmts --enable qemu-arm
+fi
+grep -qsx enabled "$qemu_binfmt" || { echo "The required QEMU ARM binfmt entry is unavailable." >&2; exit 1; }
 arch-test armhf || { echo 'QEMU cannot execute Debian ARMhf binaries on this runner.' >&2; exit 1; }
 sudo unshare --mount true
 df -h "$root"
@@ -36,8 +39,17 @@ if [[ "$board" == j36-ultra ]]; then
   # Use an isolated authenticated Debian 13 ARMhf root, never the Ubuntu
   # host's packages. This is J36's native X11/Mesa/link sysroot, separate
   # from the APK builder's Debian toolchain/chroot.
-  sysroot="$RUNNER_TEMP/diamond-j36-armhf"
-  keyring="$root/device/alcatel-9006w/keys/debian-archive-keyring.gpg"
+  # mmdebstrap runs host APT before chrooting. Use a dedicated directory
+  # outside the runner home so _apt can traverse every parent directory.
+  bootstrap=$(mktemp -d /tmp/diamond-j36-armhf.XXXXXXXX)
+  chmod 0711 "$bootstrap"
+  sysroot="$bootstrap/sysroot"
+  # _apt needs to read the key itself as well as its download directory.
+  # Do not depend on _apt being able to traverse a GitHub checkout.
+  keyring="$bootstrap/debian-archive-keyring.gpg"
+  install -m 0644 "$root/device/alcatel-9006w/keys/debian-archive-keyring.gpg" "$keyring"
+  trap 'rm -f -- "$keyring"' EXIT
+  sudo -u _apt test -r "$keyring" || { echo "APT cannot read the pinned Debian keyring." >&2; exit 1; }
   expected=$(PYTHONPATH="$root/device/alcatel-9006w" python3 -c \
     'import application_runtime as r; print(r.archive_keyring()[1]["keyring_sha256"])')
   printf '%s  %s\n' "$expected" "$keyring" | sha256sum -c -

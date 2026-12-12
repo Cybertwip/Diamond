@@ -185,16 +185,30 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
                'dst=' + pool + '/"${f##*/}"; [ ! -e "$dst" ] || continue; '
                'cp --reflink=auto -- "$f" "$dst.pending"; chmod 0644 "$dst.pending"; mv -f -- "$dst.pending" "$dst"; done')
     try:
+        # mkdtemp defaults to 0700. In root mode that prevents APT's _apt
+        # worker from traversing to archives/partial before the archive download.
+        # Allow traversal without allowing a listing or writes to this directory.
+        temporary.chmod(0o711)
         with lock(archives.parent / ".download.lock"):
             archives.mkdir(parents=True, exist_ok=True)
             if not shutil.which("mmdebstrap"):
                 raise RuntimeError("Install mmdebstrap and qemu-user-static/binfmt-support on the Linux worker")
             print(f"Provisioning Debian ARMhf toolchain: {root}", flush=True)
-            run([*sudo, "mmdebstrap", "--mode=root", "--architectures=armhf",
-                 "--variant=" + spec["variant"], "--include=" + ",".join(spec["packages"]),
-                 "--skip=essential/unlink", "--setup-hook=set -eu; " + setup,
-                 "--customize-hook=set -eu; " + collect, "--keyring=" + str(keyring),
-                 spec["suite"], temporary, *spec["mirrors"]])
+            # The checkout can be beneath a private home/runner directory,
+            # even when the temporary APT download directory is traversable.
+            # Give APT a readable, verified copy of only the public keyring.
+            with tempfile.TemporaryDirectory(prefix="diamond-debian-key-", dir="/tmp") as key_dir:
+                sandbox_keyring = Path(key_dir) / "debian-archive-keyring.gpg"
+                shutil.copyfile(keyring, sandbox_keyring)
+                if digest_file(sandbox_keyring) != spec["keyring_sha256"]:
+                    raise RuntimeError("The Debian bootstrap keyring changed")
+                sandbox_keyring.chmod(0o644)
+                Path(key_dir).chmod(0o711)
+                run([*sudo, "mmdebstrap", "--mode=root", "--architectures=armhf",
+                     "--variant=" + spec["variant"], "--include=" + ",".join(spec["packages"]),
+                     "--skip=essential/unlink", "--setup-hook=set -eu; " + setup,
+                     "--customize-hook=set -eu; " + collect, "--keyring=" + str(sandbox_keyring),
+                     spec["suite"], temporary, *spec["mirrors"]])
         run([*sudo, "chmod", "0755", temporary])
         run([*sudo, "install", "-d", "-m", "0755", temporary / "build", temporary / "diamond-cache"])
         # Install a root-owned receipt so normal builds cannot accidentally

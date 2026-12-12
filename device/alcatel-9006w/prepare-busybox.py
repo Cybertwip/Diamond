@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -107,12 +109,12 @@ class OfficialRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
-def download_official() -> bytes:
-    require_official_url(OFFICIAL["url"])
+def fetch_once(url: str) -> bytes:
+    require_official_url(url)
     opener = urllib.request.build_opener(OfficialRedirect())
-    request = urllib.request.Request(OFFICIAL["url"], headers={"User-Agent": "Diamond-Alcatel-BusyBox/1", "Accept-Encoding": "identity"})
+    request = urllib.request.Request(url, headers={"User-Agent": "Diamond-Alcatel-BusyBox/1", "Accept-Encoding": "identity"})
     deadline = time.monotonic() + 60
-    with opener.open(request, timeout=15) as response:
+    with opener.open(request, timeout=25) as response:
         require_official_url(response.geturl())
         length = response.headers.get("Content-Length")
         if length is not None and int(length) != OFFICIAL["size"]:
@@ -120,16 +122,38 @@ def download_official() -> bytes:
         data = bytearray()
         while True:
             if time.monotonic() > deadline:
-                raise ValueError("BusyBox download exceeded the 60 second deadline")
+                raise TimeoutError("BusyBox download exceeded the 60 second deadline")
             chunk = response.read1(min(65536, OFFICIAL["size"] + 1 - len(data)))
             if not chunk:
                 break
             data.extend(chunk)
             if len(data) > OFFICIAL["size"]:
                 raise ValueError("official BusyBox download exceeds pinned size")
+    if len(data) != OFFICIAL["size"]:
+        raise http.client.IncompleteRead(bytes(data), OFFICIAL["size"] - len(data))
     result = bytes(data)
     validate_binary(result, "arm", OFFICIAL)
     return result
+
+
+def download_official() -> bytes:
+    # Both official hostnames serve the same pinned bytes. Retry only network
+    # failures, not a changed redirect, hash, advertised size, or ELF.
+    primary = OFFICIAL["url"]
+    alternate = primary.replace("https://busybox.net/", "https://www.busybox.net/", 1)
+    for attempt, url in enumerate((primary, alternate, primary), 1):
+        try:
+            return fetch_once(url)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {408, 429, 500, 502, 503, 504}:
+                raise
+            failure = exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+            failure = exc
+        if attempt < 3:
+            print(f"BusyBox download attempt {attempt} failed; retrying the pinned official release.", flush=True)
+            time.sleep(2 * attempt)
+    raise OSError(f"Pinned BusyBox download failed after three official HTTPS attempts: {failure}") from failure
 
 
 def existing_matches(path: Path, data: bytes) -> bool:
@@ -178,6 +202,10 @@ def prepare(arch: str | None, stock: Path | None, source: Path | None, output: P
         if output.exists():
             data = read_bounded(output, MAX_BINARY_BYTES)
             validate_binary(data, selected, OFFICIAL)
+        elif shared := os.environ.get("DIAMOND_PINNED_BUSYBOX_CACHE"):
+            # Hosted CI preflights the exact official artifact before a long
+            # build. Keep the same provenance and reverify before publication.
+            data = read_bounded(Path(shared), MAX_BINARY_BYTES)
         else:
             data = download_official()
         origin = {"kind": "official-download", **OFFICIAL}

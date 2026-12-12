@@ -197,12 +197,13 @@ char16_t *binder_utf16_from_utf8(const char *s, size_t *len)
 char *binder_utf8_from_utf16(const char16_t *s, size_t len)
 {
 	ssize_t n8 = len ? utf16_to_utf8_length(s, len) : 0;
-	char *r = malloc(n8 + 1);
-	if (!r)
-		return NULL;
-	r[0] = 0;
-	if (n8 > 0)
-		utf16_to_utf8(s, len, r, n8 + 1);
+	/* Empty and invalid UTF-16 both return an allocated empty string. */
+	if (n8 <= 0)
+		return calloc(1, 1);
+	size_t size = (size_t)n8 + 1;
+	char *r = malloc(size);
+	if (r)
+		utf16_to_utf8(s, len, r, size);
 	return r;
 }
 

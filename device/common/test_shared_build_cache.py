@@ -169,6 +169,12 @@ class SharedToolchainTests(unittest.TestCase):
                 subprocess.run([str(a) for a in args], check=True)
                 return
             invocations.append(args)
+            key = Path(next(x.partition("=")[2] for x in args if x.startswith("--keyring=")))
+            self.assertNotEqual(key, self.keyring)
+            self.assertEqual(key.read_bytes(), self.keyring.read_bytes())
+            self.assertEqual(key.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(key.parent.stat().st_mode & 0o777, 0o711)
+            self.assertEqual(key.parent.parent, Path("/tmp"))
             dest = args[-3]
             def hook(name):
                 command = next(item.partition("=")[2] for item in args if item.startswith(name + "="))
@@ -184,6 +190,8 @@ class SharedToolchainTests(unittest.TestCase):
             android.bootstrap_chroot(guest, self.spec, self.keyring, pool, [])
             android.bootstrap_chroot(guest, self.spec, self.keyring, pool, [])
         self.assertEqual(len(invocations), 1)
+        staged_key = next(x.partition("=")[2] for x in invocations[0] if x.startswith("--keyring="))
+        self.assertFalse(Path(staged_key).parent.exists())
         self.assertEqual(json.loads((guest / ".diamond-bootstrap.json").read_text()), self.spec)
         self.assertEqual((pool / "debian-package.deb").read_bytes(), b"new")
         self.assertEqual(guest.stat().st_mode & 0o777, 0o755)

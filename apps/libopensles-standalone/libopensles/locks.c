@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <stdint.h>
+
 #include "sles_allinclusive.h"
 
 
@@ -35,7 +37,7 @@ void object_lock_exclusive_(IObject *this, const char *file, int line)
                 break;
             if (++i >= (sizeof(backoffs) / sizeof(backoffs[0]))) {
                 SL_LOGE("%s:%d: object %p was locked by %p at %s:%d\n",
-                    file, line, this, *(void **)&this->mOwner, this->mFile, this->mLine);
+                    file, line, this, (void *)(uintptr_t)this->mOwner, this->mFile, this->mLine);
                 // attempt one more time; maybe this time we will be successful
                 ok = pthread_mutex_lock(&this->mMutex);
                 assert(0 == ok);
@@ -48,10 +50,10 @@ void object_lock_exclusive_(IObject *this, const char *file, int line)
     if (0 != memcmp(&zero, &this->mOwner, sizeof(pthread_t))) {
         if (pthread_equal(pthread_self(), this->mOwner)) {
             SL_LOGE("%s:%d: object %p was recursively locked by %p at %s:%d\n",
-                file, line, this, *(void **)&this->mOwner, this->mFile, this->mLine);
+                file, line, this, (void *)(uintptr_t)this->mOwner, this->mFile, this->mLine);
         } else {
             SL_LOGE("%s:%d: object %p was left unlocked in unexpected state by %p at %s:%d\n",
-                file, line, this, *(void **)&this->mOwner, this->mFile, this->mLine);
+                file, line, this, (void *)(uintptr_t)this->mOwner, this->mFile, this->mLine);
         }
         assert(false);
     }
