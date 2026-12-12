@@ -1166,11 +1166,6 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 	ElfW(Phdr) *phdr = (ElfW(Phdr) *)((unsigned char *)header + ehdr->e_phoff);
 	ElfW(Addr) base = (ElfW(Addr))si->base;
 	int cnt;
-	size_t len;
-	ElfW(Addr) tmp;
-	unsigned char *pbase;
-	unsigned char *extra_base;
-	size_t extra_len;
 	size_t total_sz = 0;
 
 	si->wrprotect_start = 0xffffffff;
@@ -1184,9 +1179,12 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 		if (phdr->p_type == PT_LOAD) {
 			DEBUG_DUMP_PHDR(phdr, "PT_LOAD", apkenv_pid);
 			/* we want to map in the segment on a page boundary */
-			tmp = base + (phdr->p_vaddr & (~PAGE_MASK));
+			ElfW(Addr) tmp = base + (phdr->p_vaddr & (~PAGE_MASK));
+			/* Both mappings use MAP_FIXED. A successful one starts at the
+			 * requested address, including a segment backed only by BSS. */
+			unsigned char *const pbase = (unsigned char *)(uintptr_t)tmp;
 			/* add the # of bytes we masked off above to the total length. */
-			len = phdr->p_filesz + (phdr->p_vaddr & PAGE_MASK);
+			size_t len = phdr->p_filesz + (phdr->p_vaddr & PAGE_MASK);
 
 			TRACE("[ %d - Trying to load segment from '%s' @ 0x%016lx "
 			      "(0x%016lx). p_vaddr=0x%016lx p_offset=0x%016lx ]\n",
@@ -1194,10 +1192,9 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 			      (unsigned long)tmp, (unsigned long)len,
 				      (unsigned long)phdr->p_vaddr, (unsigned long)phdr->p_offset);
 			if (len != 0) {
-				pbase = mmap((void *)tmp, len, PFLAGS_TO_PROT(phdr->p_flags),
-					     MAP_PRIVATE | MAP_FIXED, fd,
-					     phdr->p_offset & (~PAGE_MASK));
-				if (pbase == MAP_FAILED) {
+				if (mmap(pbase, len, PFLAGS_TO_PROT(phdr->p_flags),
+				         MAP_PRIVATE | MAP_FIXED, fd,
+				         phdr->p_offset & (~PAGE_MASK)) == MAP_FAILED) {
 					DL_ERR("%d failed to map segment from '%s' @ 0x%016lx (0x%016lx). "
 					       "p_vaddr=0x%016lx p_offset=0x%016lx",
 					       apkenv_pid, si->name,
@@ -1242,7 +1239,7 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				tmp = (ElfW(Addr))(((intptr_t)pbase + len + PAGE_SIZE - 1) & (~PAGE_MASK));
 
 			if (tmp < (base + phdr->p_vaddr + phdr->p_memsz)) {
-				extra_len = base + phdr->p_vaddr + phdr->p_memsz - tmp;
+				size_t extra_len = base + phdr->p_vaddr + phdr->p_memsz - tmp;
 				TRACE("[ %5d - Need to extend segment from '%s' @ 0x%016lx "
 				      "(0x%016lx) ]\n",
 				      apkenv_pid, si->name, (unsigned long)tmp, (unsigned long)extra_len);
@@ -1253,7 +1250,7 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				 * (though we can probably accomplish the same thing with
 				 * mprotect).
 				 */
-				extra_base = mmap((void *)tmp, extra_len,
+				void *extra_base = mmap((void *)tmp, extra_len,
 						  PFLAGS_TO_PROT(phdr->p_flags),
 						  MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS,
 						  -1, 0);
@@ -1271,10 +1268,10 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				      "(0x%016lx)\n",
 				      apkenv_pid, si->name, (unsigned long)(uintptr_t)extra_base,
 				      (unsigned long)extra_len);
+			} else if (len == 0) {
+				/* No file bytes or BSS pages were mapped for this segment. */
+				continue;
 			}
-
-			if (len == 0)
-				pbase = extra_base;
 
 			/* set the len here to show the full extent of the segment we
 			 * just loaded, mostly for debugging */
