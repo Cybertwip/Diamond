@@ -41,10 +41,15 @@ if [[ "$board" == j36-ultra ]]; then
   # from the APK builder's Debian toolchain/chroot.
   # mmdebstrap runs host APT before chrooting. Use a dedicated directory
   # outside the runner home so _apt can traverse every parent directory.
-  sysroot=$(mktemp -d /tmp/diamond-j36-armhf.XXXXXXXX)
-  chmod 0711 "$sysroot"
-  sudo -u _apt test -x "$sysroot" || { echo "APT cannot traverse the J36 sysroot." >&2; exit 1; }
-  keyring="$root/device/alcatel-9006w/keys/debian-archive-keyring.gpg"
+  bootstrap=$(mktemp -d /tmp/diamond-j36-armhf.XXXXXXXX)
+  chmod 0711 "$bootstrap"
+  sysroot="$bootstrap/sysroot"
+  # _apt needs to read the key itself as well as its download directory.
+  # Do not depend on _apt being able to traverse a GitHub checkout.
+  keyring="$bootstrap/debian-archive-keyring.gpg"
+  install -m 0644 "$root/device/alcatel-9006w/keys/debian-archive-keyring.gpg" "$keyring"
+  trap 'rm -f -- "$keyring"' EXIT
+  sudo -u _apt test -r "$keyring" || { echo "APT cannot read the pinned Debian keyring." >&2; exit 1; }
   expected=$(PYTHONPATH="$root/device/alcatel-9006w" python3 -c \
     'import application_runtime as r; print(r.archive_keyring()[1]["keyring_sha256"])')
   printf '%s  %s\n' "$expected" "$keyring" | sha256sum -c -
