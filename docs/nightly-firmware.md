@@ -20,7 +20,8 @@ contains `boot.img` (Diamond), `diamond-apps.img` (apps) and the board-specific
 splash (`splash.img` on Pixi 7; `diamond-lk.img` on J36 Ultra). It also contains
 the matching flash loader, `release.json`, `SHA256SUMS` and the version file.
 Extract the matching ZIP to `build/package/arm/<board>` in the corresponding
-checkout and follow [the flash guide](build-and-flash.md). Nothing is flashed
+checkout and follow [the flash guide](build-and-flash.md). Some Pixi 7 tablets
+need the [switched EDL cable](build-and-flash.md#pixi-7-edl-cable). Nothing is flashed
 or deployed by Actions. These builds are not hardware-tested releases.
 
 J36 CI uses `--raw-images-only`. It does **not** produce a signed USB

@@ -30,8 +30,8 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 | Device | Build target | Status |
 | --- | --- | --- |
 | J36 Ultra (MT6592) | `j36-ultra` | Diamond firmware |
-| Alcatel OneTouch Pixi 7 / 9006W (MSM8916) | `alcatel-pixi7` | Diamond firmware for this exact model |
-| Joinet J13 | `joinet-j13` | [ARMv7 boot, apps, splash and ADFU checks](device/joinet-j13/KERNEL_PORT.md). NAND installation unverified. |
+| Alcatel OneTouch Pixi 7 / 9006W (MSM8916) | `alcatel-pixi7` | [EDL cable and switch diagram](docs/build-and-flash.md#pixi-7-edl-cable) |
+| Joinet J13 | `joinet-j13` | [Stock recovery and ADFU buttons](docs/build-and-flash.md#joinet-j13). Experimental ARMv7 build. |
 
 ## Compatibility
 
@@ -55,6 +55,8 @@ make tools
 make j36-ultra      # J36 Ultra
 # or
 make alcatel-pixi7  # Pixi 7 / 9006W
+# or, after the Joinet stock capture
+make joinet-j13 -j16
 ```
 
 The default ARM32 packages are in `build/package/arm/<board>/`.

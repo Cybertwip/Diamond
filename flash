@@ -14,8 +14,7 @@ esac
 # ADFU discovery and identity are separate from Android diagnostics.
 if [ "${1:-}" = joinet-j13 ] && [ "${2:-}" = adfu ]; then
     shift 2
-    if [ "${1:-}" = info ]; then
-        shift
+    if [ "${1:-}" = info ] || [ "${1:-}" = storage ]; then
         exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/adfu.py" "$@"
     fi
     if [ "${1:-}" = package-info ]; then
@@ -28,7 +27,7 @@ fi
 if [ "${1:-}" = joinet-j13 ]; then
     shift
     case "${1:-}" in
-        diamond|apps|splash|verify)
+        diamond|apps|splash|verify|recovery)
             exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/flash.py" "$@" ;;
     esac
     exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/deploy-diagnostic.py" "$@"

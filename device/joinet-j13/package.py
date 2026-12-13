@@ -123,7 +123,8 @@ def describe(directory, with_apps):
     return dict(schema="diamond.j13.release.v1", board=BOARD["id"], architecture="arm",
                 release_id=release_id, images=images, kernel_sha256=profile["stock_kernel_sha256"],
                 stock_boot_sha256=profile["stock_boot_sha256"], stock_splash_sha256=profile["stock_splash_sha256"],
-                storage="nand", transport="adfu", flash_enabled=False, hardware_tested=False)
+                storage="nand", transport="stock-recovery-adb", flash_enabled=True,
+                adfu_install_supported=False, hardware_tested=False)
 
 
 def verify(directory):

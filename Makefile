@@ -83,11 +83,12 @@ J13_STAGE := build/stage/joinet-j13
 J13_REPORT := $(BOARD_REPORT_ROOT)/joinet-j13
 J13_PACKAGE := $(BOARD_PACKAGE_ROOT)/joinet-j13
 J13_SOURCE_BUILD := $(strip $(J13_KERNEL_SOURCE) $(J13_KERNEL_CONFIG))
-J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(if $(wildcard $(J13_STAGE)/stock/misc/boot.img),$(J13_STAGE)/stock))
+J13_STOCK_ROOTS := firmware/joinet-j13/stock $(J13_STAGE)/stock
+J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(firstword $(foreach dir,$(J13_STOCK_ROOTS),$(if $(wildcard $(dir)/misc/boot.img),$(dir)))))
 J13_APPS ?= $(if $(strip $(J13_STOCK)),1,0)
 J13_APPS_IMAGE := $(J13_STAGE)/apps/diamond-apps.img
 joinet-j13: $(if $(strip $(J13_STOCK)),joinet-j13-package,joinet-j13-initramfs) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
-	@echo 'J13 ARMv7 development build complete. ADFU installation is unverified.'
+	@echo 'J13 ARMv7 development build complete. Run ./flash joinet-j13 verify to inspect the package.'
 joinet-j13-check:
 	@test "$(J13_APPS)" = 0 || { test "$(J13_APPS)" = 1 && test -n "$(strip $(J13_STOCK))"; } || { echo 'J13_APPS must be 0 or 1. The apps image needs the matching J13 stock capture.' >&2; exit 2; }
 	@test "$(ARCHITECTURE)" = 32 && test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7. Use ARCHITECTURE=32 and J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }

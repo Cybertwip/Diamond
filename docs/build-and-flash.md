@@ -1,120 +1,91 @@
 # Build and flash Diamond
 
-Diamond supports firmware installation on the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Verify the exact model before installation. The [Joinet J13 port](../device/joinet-j13/KERNEL_PORT.md) uses `make joinet-j13 -j16` with a matching local stock capture to build an ARMv7 boot image, apps filesystem and splash in `build/package/arm/joinet-j13`. Use `./flash joinet-j13 verify` to check the release and `./flash joinet-j13 adfu info` for the native USB inquiry. J13 installation requires a verified ADFU NAND loader.
+Choose the exact board. Back up your data, charge to at least 50% and use a USB data cable. Keep power and USB connected until verification finishes. Stop on any mismatch.
 
-## Build
+| Device | Build from the project root | Install through |
+| --- | --- | --- |
+| Alcatel Pixi 7 / 9006W | `make alcatel-pixi7 -j16` | [Qualcomm EDL](#pixi-7-edl-cable) |
+| J36 Ultra | `make j36-ultra -j16` | [MediaTek BROM](#pixi-7-and-j36-ultra) |
+| Joinet J13 | `make joinet-j13 -j16` after [stock capture](../device/joinet-j13/KERNEL_PORT.md#build-from-the-tablet) | [Stock recovery](#joinet-j13) · experimental |
 
-Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
+On Linux or macOS with Multipass, run `make tools` and the build command for your board. A matching [nightly ZIP](nightly-firmware.md) can replace the board build for Pixi 7 or J36. Keep the ARM32 package together in `build/package/arm/<board>/`.
 
-On macOS, the builder uses the `diamond` Multipass VM by default. Set `DIAMOND_VM` to reuse an instance with a different name. The builder waits for the Multipass service and, before creating a VM, the Ubuntu 24.04 image catalog. After startup it waits for the guest to accept commands before transferring files. This can take several minutes on the first run.
+## Pixi 7 and J36 Ultra
 
-Keep the same Multipass VM between builds. The first build fills the cache; later builds can reuse the Debian runtime packages, the Android base libraries, and a completed ART build when their inputs are unchanged. A new source-transfer ID does not reset these caches. Look for `Reusing Android base checkpoint`, `Reusing Android art checkpoint`, or `Reusing extracted Debian runtime packages` in the build output.
+1. Set `board` once and check the package offline.
 
-The worker uses up to its allocated CPUs. For example, `make alcatel-pixi7 -j12` uses 12 jobs on a 12-core VM. Use `DIAMOND_JOBS=6` to set a lower limit explicitly. New Multipass workers get up to 12 CPUs by default.
+   ```sh
+   board=alcatel-pixi7   # or j36-ultra
+   ./flash "$board" apps --dry-run
+   ./flash "$board" diamond --dry-run
+   ```
 
-Matching Debian 13 (Trixie) package selections stay pinned in the worker cache. Rebuilds verify the archive hashes locally and reuse the staged Wine32 and GPU firmware files. Runtime dependency changes are independent of the Android compiler environment. To pick up Debian updates, including security fixes, choose a new refresh label such as `DIAMOND_RUNTIME_REFRESH=2026-12 make alcatel-pixi7 -j12` and keep that label for subsequent builds. Removing the VM also removes its local caches.
+2. Start each command below separately. When prompted, connect the powered-off device in its download mode. Verify each write before continuing.
 
-Run from the repository root:
+   - **Pixi 7** — Use the [EDL cable](#pixi-7-edl-cable). If Diamond's early boot handler is already installed, holding both volume buttons can also enter EDL.
+   - **J36 Ultra** — Leave the battery connected, hold **Power + L1** and plug the data cable into **OTG**.
 
-```sh
-make tools
-make j36-ultra      # J36 Ultra
-# or
-make alcatel-pixi7  # Pixi 7 / 9006W
-```
+   ```sh
+   ./flash "$board" apps
+   ./flash "$board" diamond --reboot
+   ```
 
-For the default ARM32 build, packages land in `build/package/arm/<board>/` and reports in `build/reports/arm/<board>/`. Use `boot.img` and `diamond-apps.img` from the same build. The flash tool also accepts earlier packages with their original filenames. Keep those packages intact so the filenames and checksums match the manifest.
+The splash is optional. Run `./flash "$board" splash` before the final reboot. On J36 this updates LK. If a connection drops, re-enter download mode and repeat the failed command. Wait for verification.
+
+## Pixi 7 EDL cable
+
+Some Pixi 7 tablets only enter Qualcomm **9008** with a switched cable. Use a purpose-built EDL cable or the switch shown here.
+
+![Pixi 7 Micro-B to USB-A data cable with a normally open push button between D+ and ground](images/pixi7-edl-cable.jpeg)
+
+1. Power off the Pixi 7. Hold the cable button while connecting USB.
+2. Release the button so USB data can flow. Keep the cable connected.
+3. The waiting flash command should detect **9008**. To check detection separately, run `./flash list alcatel-pixi7`.
+
+**Wiring** — With both ends unplugged, add a normally open momentary switch between **D+** and **GND**. Leave the four USB wires connected through the cable. Verify the [Micro-B pins](https://www.analog.com/media/en/technical-documentation/data-sheets/max14585evkit.pdf#page=5) with a meter. D+ is pin 3 and ground is pin 5. Wire colors vary. **Never connect the switch to +5 V (VBUS, pin 1).** Insulate the joints and check that the switch opens when released.
+
+## Joinet J13
+
+Use a **normal data cable**. Stock recovery reads and file preparation have been tested. Writing and booting Diamond still need a hardware test.
+
+| Mode | From power off | Purpose |
+| --- | --- | --- |
+| Stock recovery | Hold **Volume Down** while connecting USB, or press **Power + Volume Down** | Backup, install and restore |
+| Actions ADFU | Hold **Volume Up** while connecting USB, or press **Power + Volume Up** | USB identification with `./flash joinet-j13 adfu info` |
+
+1. Check the package with `./flash joinet-j13 verify`. From Android, `adb reboot recovery` also enters stock recovery. Wait for `adb devices` to show **recovery**.
+2. Run `adb root`, wait for USB to reconnect, then run `./flash joinet-j13 recovery`. Save the [factory backup](../device/joinet-j13/KERNEL_PORT.md#stock-recovery) once before installing.
+3. Run one command at a time. Skip apps for a dashboard-only build. Splash is optional.
+
+   ```sh
+   ./flash joinet-j13 apps
+   ./flash joinet-j13 splash
+   ./flash joinet-j13 diamond
+   ```
+
+4. After verification, select **Reboot system now** in recovery. If Diamond fails to start, return with **Volume Down**, run `adb root`, then `./flash joinet-j13 diamond --stock`. To restore the original picture, use `./flash joinet-j13 splash --stock`.
+
+**Keep the whole recovery volume intact.** Boot and splash are files on a shared FAT filesystem. Writing `boot.img` directly over `actb` destroys other files the tablet needs.
+
+## Build options
+
+<details>
+<summary>Dependencies, cache and custom images</summary>
+
+Use Go 1.23+, Python 3, `pkg-config` and libusb development files for the host tools. See the [Linux build helper](../device/common/build.py). Preserve any custom `J36_UPDATE_KEY` and `J36_ARM_SYSROOT`.
+
+The default macOS worker is `diamond`. Set `DIAMOND_VM` for another instance and `DIAMOND_JOBS` to limit jobs. New workers use up to 12 CPUs. Reuse the VM to retain Debian, Wine, GPU and Android build caches. Set a new `DIAMOND_RUNTIME_REFRESH` label to refresh Debian packages, then keep that label for subsequent builds.
+
+For Pixi 7 and J36, `--image FILE` selects one image and `--package DIR` selects a release. Check the SHA-256 independently when overriding an image. [Sealed Pixi apps](../device/alcatel-9006w/APPS-VERITY.md) must match the boot image. Both boards verify full images after incremental writes. See [Component OTA](../device/common/COMPONENT-OTA.md) for signed updates.
+
+</details>
 
 ### Experimental Pixi 7 ARM64 build
 
-Run the following command from the repository root.
+**Build and inspect only.** The Pixi bootloader's AArch64 handoff remains unverified. Use `make alcatel-pixi7 ARCHITECTURE=64 -j12` or `make alcatel-kernel ARCHITECTURE=64 -j12`. Output goes under `build/package/arm64/alcatel-pixi7/` and `build/reports/arm64/alcatel-pixi7/`.
 
-```sh
-make alcatel-pixi7 ARCHITECTURE=64 -j12
-```
-
-The kernel-only command is `make alcatel-kernel ARCHITECTURE=64 -j12`.
-Packages go to `build/package/arm64/alcatel-pixi7/` and reports go to
-`build/reports/arm64/alcatel-pixi7/`. The Linux worker needs both ARMhf and
-AArch64 cross compilers, the ARM64 libc development sysroot and `squashfs-tools`.
-The Multipass worker installs these dependencies automatically.
-
-This profile builds an uncompressed AArch64 Linux `Image`, the native
-MSM8916 device tree and an apps image with Box64, Box32 and Wine WoW64.
-The dashboard, recovery utilities, services and Android runtime stay ARMhf
-and use the kernel's AArch32 compatibility support. Set `DIAMOND_WIN32=0`
-to omit Wine. ARM32 remains the default for both boards.
-
-**Build and inspect only.** The stock Pixi 7 boot path is ARM32. The ARM64
-profile derives a separate load layout from the Linux Image header and
-retains the captured QCDT selectors and partition bounds. The stock firmware's
-ability to start Linux in AArch64 with working PSCI has yet to be verified.
-See the [Linux AArch64 boot requirements](https://docs.kernel.org/arch/arm64/booting.html).
-The flash tool accepts ARM32 releases. Keep the experimental outputs separate
-from the installation steps below.
+The Linux worker needs ARMhf and AArch64 cross compilers, an ARM64 libc sysroot and `squashfs-tools`. It builds a native kernel, Box64, Box32 and optional Wine WoW64 (`DIAMOND_WIN32=0` omits Wine). The ARMhf dashboard, services and Android runtime use AArch32 compatibility. See [Linux boot requirements](https://docs.kernel.org/arch/arm64/booting.html).
 
 ### Build only the x86 emulator
 
-Run `make x86-runtime ARCHITECTURE=64 -j12` to cross-compile Box64 with
-experimental Box32 support. This standalone target runs locally and requires
-Python 3, CMake, Make, rsync and `aarch64-linux-gnu-gcc` with its Linux sysroot.
-The result is `build/stage/diamond/x86-runtime/arm64/usr/bin/box64`.
-Use `ARCHITECTURE=32` and `arm-linux-gnueabihf-gcc` for Box86.
-
-See the [runtime choices and source revision](../apps/VENDORED-X86.md) for
-the Linux and Windows guest layouts.
-
-## Install
-
-Back up your data first. Use a healthy battery charged to **at least 50%** and a reliable USB data cable. Do not disconnect or power off during writes or verification. Stop if the flasher reports a model, layout or verification mismatch. Never change offsets to force a match.
-
-Set `board` to your exact target, then check both local images without writing anything or opening USB:
-
-```sh
-board=j36-ultra  # or: board=alcatel-pixi7
-./flash "$board" apps --dry-run
-./flash "$board" diamond --dry-run
-```
-
-To select an individual file on either board, pass `--image FILE`. Relative paths start in your current directory. For example, you can check three Pixi 7 files with these commands.
-
-```sh
-./flash alcatel-pixi7 apps --image path/to/apps.img --dry-run
-./flash alcatel-pixi7 splash --image path/to/splash.img --dry-run
-./flash alcatel-pixi7 diamond --image path/to/boot.img --dry-run
-```
-
-The tool still uses the loader and partition layout from `build/package/arm/<board>/` or `--package DIR`. [Sealed Pixi 7 apps](../device/alcatel-9006w/APPS-VERITY.md) must match that package's `boot.img`. For J36, the `splash` action takes an LK image (`diamond-lk.img`).
-
-An explicit image can differ from the package checksum. Verify the displayed SHA-256 against your trusted source before writing. Omit `--dry-run` to write and add `--yes` to skip the confirmation prompt.
-
-For `apps` and `diamond`, the flasher saves SHA-256 hashes of 1 MiB blocks
-in available partition space after verifying the image. Later flashes read
-the list once and program only changed ranges. The flasher still verifies
-the complete updated image before publishing a new list. Interrupted updates
-leave the previous list invalid. Missing or unusable lists cause a full write.
-The tool preserves unknown tail data and the Pixi boot log reservation.
-On J36, use `--no-pre-read` to force a full write. Splash updates use their existing
-backup and leave the OEM layout unchanged.
-
-If the correct device is already in download mode, `./flash list "$board"` shows compatible connections. A list result does not replace the flasher's model and partition checks.
-
-Start each write command before connecting the powered-off J36 or entering Pixi EDL. Enter download mode as needed for each write:
-
-- **J36 Ultra:** With the device powered off and its battery connected, hold **Power + L1** and connect the data cable to the **OTG** port. This is the owner's reported BROM sequence. If the board repeatedly resets before detection, recharge and retry rather than flashing an unstable device.
-- **Pixi 7 / 9006W:** Use the installed Diamond **Volume Up + Volume Down** recovery gesture if the device reaches its early boot handler. Otherwise use the verified model-specific OEM service procedure for Qualcomm EDL.
-
-Pixi 7 writes use ranges of up to 16 MiB. The programmer acknowledges each
-range before the next begins. If the connection drops, the current image may
-be incomplete. Restore reliable power and a fresh EDL connection, then repeat
-the failed image from the beginning. Wait for verification to succeed before
-moving on to the next image.
-
-Install the apps image first. After successful verification, install Diamond and request a normal reboot:
-
-```sh
-./flash "$board" apps
-./flash "$board" diamond --reboot
-```
-
-Keep the interactive confirmation enabled. If either write fails, stop and resolve the error before continuing. For signed, targeted updates on an existing installation, see [Component OTA](../device/common/COMPONENT-OTA.md).
+Use `make x86-runtime ARCHITECTURE=64 -j12` for Box64 with experimental Box32 or `ARCHITECTURE=32` for Box86. This local target requires Python 3, CMake, Make, rsync and the matching GNU cross compiler with its Linux sysroot. See [runtime layouts](../apps/VENDORED-X86.md).

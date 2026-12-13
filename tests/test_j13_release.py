@@ -21,11 +21,12 @@ from test_j13_adfu_probe import device
 ROOT = Path(__file__).resolve().parents[1]
 J13 = ROOT / "device/joinet-j13"
 with patch.object(sys, "path", [str(J13), *sys.path]):
+    import adfu
     cli = runpy.run_path(str(J13 / "flash.py"))
     apps = runpy.run_path(str(J13 / "build-apps.py"))
     cpio = runpy.run_path(str(ROOT / "device/alcatel-9006w/build-initramfs.py"))
 
-adfu, package = cli["adfu"], cli["package"]
+recovery, package = cli["recovery"], cli["package"]
 REPLY = bytes.fromhex("004341444655445202450000000000000000")
 OK = struct.pack("<4sIIB", b"USBS", 0, 0, 0)
 
@@ -47,7 +48,33 @@ class InquiryTests(unittest.TestCase):
         self.assertTrue(answer["matches_observed_inquiry"])
         self.assertFalse(answer["flash_enabled"])
         self.assertFalse(answer["board_identity_verified"])
+        self.assertEqual(answer["product_code"], "5202")
         self.assertFalse(adfu.inquiry(self.usb(bytes(18)))["matches_observed_inquiry"])
+
+    def test_storage_inquiry_stops_on_observed_rejection(self):
+        usb = self.usb()
+        usb.read.side_effect = (REPLY, OK, OK[:-1] + b"\1")
+        report = adfu.storage_info(usb)
+        self.assertEqual(report["stopped_at"], "SCSI inquiry")
+        self.assertFalse(report["direct_access"])
+        self.assertIsNone(report["capacity_bytes"])
+        self.assertEqual([call.args[1][15] for call in usb.write.call_args_list], [0xcc, 0x12])
+        usb = self.usb(bytes(18))
+        with self.assertRaisesRegex(ValueError, "unexpected J13"):
+            adfu.storage_info(usb)
+        usb.write.assert_called_once()
+
+    def test_storage_probe_reports_only_valid_geometry(self):
+        ident = bytes(4) + bytes([31]) + bytes(3) + b"TEST    " + bytes(20)
+        for last, sector, valid in ((1023, 512, True), (0xffffffff, 512, False), (7, 9, False)):
+            usb = self.usb()
+            usb.read.side_effect = (REPLY, OK, ident, OK, struct.pack(">II", last, sector), OK)
+            report = adfu.storage_info(usb)
+            self.assertEqual(report["direct_access"], valid)
+            self.assertEqual(report["capacity_bytes"], (last + 1) * sector if valid else None)
+            packets = [adfu.CBW.unpack(call.args[1]) for call in usb.write.call_args_list]
+            self.assertEqual([(p[3], p[-1][0]) for p in packets], [(128, 0xcc), (128, 0x12), (128, 0x25)])
+            self.assertFalse(report["flash_enabled"])
 
     def test_short_or_failed_reply_stops_without_retries(self):
         for data, status in ((b"x", OK), (REPLY, b"bad"), (REPLY, OK[:-1] + b"\x01"),
@@ -138,14 +165,14 @@ class PackageTests(unittest.TestCase):
         self.image(f"{hashlib.sha256(img).hexdigest()}\n4096\n".encode())
         release = self.release(True)
         self.assertEqual(release["images"]["apps"]["target_path"], "/data/diamond/diamond-apps.img")
-        with patch.object(adfu, "connected_inquiry") as inquire, contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()):
             for name in (*package.FILES, "verify"):
                 self.assertEqual(cli["main"]([name, "--package", str(self.directory), "--dry-run"]), 0)
-            inquire.assert_not_called()
-            inquire.return_value = adfu.inquiry(InquiryTests().usb())
-            with contextlib.redirect_stderr(io.StringIO()) as error:
-                self.assertNotEqual(cli["main"](["diamond", "--yes", "--package", str(self.directory)]), 0)
-                self.assertIn("NAND loader", error.getvalue())
+            device.assert_not_called()
+            self.assertEqual(cli["main"](["diamond", "--yes", "--package", str(self.directory)]), 0)
+            device.return_value.install.assert_called_once_with(
+                "diamond", self.directory / "boot.img", release["images"]["diamond"]["sha256"],
+                backup_dir=recovery.STOCK, restore=False, yes=True)
         img[0] ^= 1
         path.write_bytes(img)
         with self.assertRaisesRegex(ValueError, "pin"):

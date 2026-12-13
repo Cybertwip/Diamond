@@ -1,95 +1,82 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Validate J13 file updates and check the Actions recovery transport."""
+"""Verify J13 packages and replace individual files through stock recovery."""
 from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 
-import adfu
 import package
-
-
-def misc_copy(directory, component, release, source, output):
-    """Prepare a local copy of a verified stock FAT volume without raw offsets."""
-    geometry = package.BOARD["storage"]["observed_sizes_kib"]["actb"] * 1024
-    if source.is_symlink() or not source.is_file() or source.stat().st_size != geometry:
-        raise ValueError("expected a regular 48 MiB J13 stock misc filesystem backup")
-    if output.is_symlink() or output.exists():
-        raise ValueError("choose a new output file to preserve the original backup")
-    if component not in ("diamond", "splash"):
-        raise ValueError("only boot and splash belong in the J13 misc filesystem")
-    record = release["images"][component]
-    filename = Path(record["target_path"]).name
-    stock = {"boot.img": release["stock_boot_sha256"], "boot_pic.bin": release["stock_splash_sha256"]}
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".j13-misc-") as tmp:
-        volume = Path(tmp) / "misc.img"
-        shutil.copyfile(source, volume)
-        command = ["mcopy", "-i", str(volume)]
-
-        def check(files):
-            for name, sha in files.items():
-                local = Path(tmp) / name
-                subprocess.run([*command, "-o", "::/" + name, local], check=True)
-                if package.pipeline.sha256(local) != sha:
-                    raise ValueError("unexpected J13 misc file hash for " + name)
-
-        check(stock)
-        subprocess.run([*command, "-o", directory / record["filename"], "::/" + filename], check=True)
-        check({**stock, filename: record["sha256"]})
-        if volume.stat().st_size != geometry:
-            raise ValueError("misc filesystem size changed")
-        os.link(volume, output)
+import recovery
+from misc_volume import misc_copy
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="./flash joinet-j13", description=__doc__)
-    parser.add_argument("component", choices=("verify", *package.FILES))
+    parser.add_argument("component", choices=("verify", "recovery", *package.FILES))
     parser.add_argument("--package", type=Path, default=package.PACKAGE)
+    parser.add_argument("--serial", help="select one USB device already in stock recovery")
+    parser.add_argument("--stock-dir", type=Path, default=recovery.STOCK,
+                        help="directory containing verified stock volume and file backups")
+    parser.add_argument("--stock", action="store_true", help="restore the stock boot or splash file")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--yes", action="store_true", help="check ADFU readiness for installation")
-    mode.add_argument("--dry-run", action="store_true", help="verify the component offline without USB")
+    mode.add_argument("--yes", action="store_true", help="skip the file replacement prompt")
+    mode.add_argument("--dry-run", action="store_true", help="verify offline without USB")
+    mode.add_argument("--backup", type=Path, metavar="NEW_DIR",
+                      help="with recovery, copy the two factory FAT volumes to a new directory")
     mode.add_argument("--prepare-misc", nargs=2, metavar=("STOCK_IMG", "NEW_IMG"), type=Path,
-                      help="replace one file in a local copy of a stock J13 misc volume using mtools")
+                      help="replace one file in a local copy of a stock J13 misc volume")
     args = parser.parse_args(argv)
-    if args.component == "verify" and (args.yes or args.prepare_misc):
-        parser.error("verify only checks the local release")
+    component = args.component
+    if args.stock and (component not in recovery.ORIGINALS or args.prepare_misc):
+        parser.error("--stock restores only diamond or splash in recovery")
+    if args.backup and component != "recovery":
+        parser.error("--backup needs the recovery command")
+    if component in ("verify", "recovery") and (args.yes or args.prepare_misc):
+        parser.error("file update options require diamond, apps or splash")
+    if component == "recovery" and args.dry_run:
+        parser.error("recovery requires USB. Use verify for an offline check")
     try:
-        release = package.verify(args.package)
-        if args.component == "verify":
-            print(json.dumps(release, indent=2))
+        if component == "recovery":
+            device = recovery.Recovery(args.serial)
+            if args.backup:
+                device.backup(args.backup)
+                print(f"Verified stock boot and recovery backup saved to {args.backup}")
+            else:
+                print(json.dumps(device.inspect(apps=True), indent=2))
             return 0
-        if args.component not in release["images"]:
-            raise ValueError(f"package lacks {args.component}. Run make joinet-j13 -j16 with the stock capture")
-        image = release["images"][args.component]
-        print(f"J13 ARMv7  {image['filename']}  {image['size_bytes']} bytes  SHA-256 {image['sha256']}")
-        print(f"Intended file on NAND: {image['target_path']}", flush=True)
-        if args.component == "apps":
-            print("The corresponding boot.img contains this apps digest. Keep the pair together.")
+        if args.stock:
+            filename, digest = recovery.ORIGINALS[component]
+            source = recovery.verified_file(args.stock_dir / filename, digest)
+        else:
+            release = package.verify(args.package)
+            if component == "verify":
+                print(json.dumps(release, indent=2))
+                return 0
+            if component not in release["images"]:
+                raise ValueError(f"package lacks {component}. Run make joinet-j13 -j16 with the stock capture")
+            image = release["images"][component]
+            source, digest = args.package / image["filename"], image["sha256"]
+        vol, dest = recovery.TARGETS[component]
+        print(f"J13 ARMv7  {source.name}  {source.stat().st_size} bytes  SHA-256 {digest}")
+        print(f"Stock recovery destination: {vol}/{dest}", flush=True)
+        if component == "apps":
+            print("Use the boot.img from the same release. It verifies the apps SHA-256 at startup.")
         if args.prepare_misc:
-            misc_copy(args.package, args.component, release, *args.prepare_misc)
+            misc_copy(args.package, component, release, *args.prepare_misc)
             print(f"Prepared local FAT image {args.prepare_misc[1]}. No USB access or installation.")
-            return 0
-        if args.dry_run:
-            print("Offline verification passed. ADFU NAND installation is unavailable.")
-            return 0
-        info = adfu.connected_inquiry()
-        if not info["matches_observed_inquiry"]:
-            raise ValueError("unexpected Actions recovery response")
-        print(f"ADFU inquiry matched {info['reply_ascii']}. This response is shared across devices.")
-        # This is a boot ROM interface, not a mounted filesystem. Neither
-        # the filename nor a Linux act* minor is an ADFU write address.
-        raise ValueError("no verified GS702C NAND loader or file update protocol. "
-                         "No firmware uploaded or storage written. --yes cannot supply a loader.")
-    except (ValueError, RuntimeError, OSError, ImportError, KeyError, TypeError,
-            subprocess.CalledProcessError) as exc:
-        print(f"J13 {args.component} stopped: {exc}", file=sys.stderr)
+        elif args.dry_run:
+            print("Offline verification passed. No USB access or installation.")
+        else:
+            recovery.Recovery(args.serial).install(component, source, digest, backup_dir=args.stock_dir,
+                                                   restore=args.stock, yes=args.yes)
+        return 0
+    except (ValueError, RuntimeError, OSError, ImportError, KeyError, TypeError, EOFError,
+            subprocess.SubprocessError) as exc:
+        print(f"J13 {component} stopped: {exc}", file=sys.stderr)
         return 1
 
 

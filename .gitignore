@@ -24,6 +24,9 @@ wget-log*
 # Local Qualcomm captures contain the owner's exact GPT, boot image and identity.
 /firmware/alcatel-9006w/
 
+# Stock J13 logical volumes, extracted boot files and board-specific drivers.
+/firmware/joinet-j13/
+
 # Finder metadata.  It appears in any directory that has been opened, holds icon
 # positions and nothing else, and there is no way to stop it being written.
 .DS_Store

@@ -31,9 +31,24 @@
     "stock_ramdisk_limit_bytes": 16777216,
     "provenance": "Read-only ADB capture of /misc/boot.img and /misc/boot_info.xml on the owner's stock J13, 2026-12-13. The kernel banner matches /proc/version. Physical partition offsets and bootloader acceptance of a repack are unknown.",
     "partition_layout": null,
-    "recovery_transport": "Actions ADFU (native inquiry verified, NAND access unverified)",
+    "recovery_transport": "Stock userdebug recovery via ADB. Actions ADFU supports identification only.",
+    "stock_recovery": {
+      "entry": ["Volume Down with USB", "Power and Volume Down", "adb reboot recovery"],
+      "entry_source": "Owner-confirmed. Stock recovery ADB observed on the J13.",
+      "model": "GS705B",
+      "fstab_sha256": "bb1a9e4ecc231448971d66bf83dede9335433da1d0dd6e5e67ab8565ddb61e1c",
+      "acta_sha256": "cd692772d336471624d0453c73958f3e9d2d660b4871e9d29d6da63e5730ccc7",
+      "actb_sha256": "bee91ba3f5b7babd7fde35ca2c7870f84dd1956f6c2ebf578bd337929db38a7b",
+      "recovery_img_sha256": "26de3e74c426a38832d9d53c1e45603596a0740d3b9ce6d874ece077ef46ac8d",
+      "boot_info_sha256": "fe2743ecd961387f4d3e016576664b03dbd441dfc154d217787297dce8945d7e",
+      "config_sha256": "c145d35cd659f31a11442f6e31f41c9304e54b9eac32425afcaf8947fcc83e40",
+      "volume_readback_verified": true,
+      "file_install_tested": false
+    },
     "recovery_verified": false,
-    "flash_enabled": false,
+    "flash_enabled": true,
+    "flash_transport": "stock-recovery-adb",
+    "adfu_install_supported": false,
     "matching_oem_firmware_verified": false,
     "diagnostic_adb_deployment": true,
     "diagnostic_adb_reboot": "normal Android reboot after verified deployment only",
@@ -41,6 +56,7 @@
       "source": "owner-confirmed physical procedure",
       "powered_off": true,
       "hold_button": "Volume Up",
+      "alternative": "Power and Volume Up",
       "connect": "USB data cable",
       "enumeration_observed": true
     },
@@ -69,6 +85,9 @@
       "native_protocol_verified": false,
       "inquiry_reply_hex": "004341444655445202450000000000000000",
       "inquiry_verified": true,
+      "inquiry_product_code_hex": "5202",
+      "scsi_inquiry_status": 1,
+      "direct_storage_access_verified": false,
       "expected_alternate_setting": 0,
       "alternate_setting_observed": true
     }
@@ -80,7 +99,7 @@
     "telephony": null
   },
   "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem. Owner also confirmed all four CPUs online, 1308000 kHz maximum and PowerVR SGX540 GLES 2.0.",
-  "notes": "Stock kernel and drivers captured. ADFU inquiry returned CADFUDR and a valid USB command status. NAND access, recovery round-trip and boot unverified.",
+  "notes": "Stock recovery ADB supplied matching reads of boot and recovery volumes. ADFU accepted the native inquiry and rejected SCSI inquiry. Installation, restore and Diamond boot untested.",
   "memory": {
     "reported_ram_kib": 524288
   },
@@ -204,10 +223,9 @@
         "stock_mount_mode": "ro"
       }
     },
-    "unidentified_devices": [
-      "acta"
-    ],
-    "provenance": "ADB /proc/partitions and /proc/mounts establish logical volume sizes and mount points. A stock boot.img is present on actb at /misc, with physical starts and bootloader selection still unverified."
+    "recovery_fstab": {"acta": "/recovery", "actb": "/boot", "actd": "/data"},
+    "unidentified_devices": [],
+    "provenance": "Stock Android mounts, recovery.fstab and verified FAT16 backups establish logical roles. acta holds recovery.img and rec_bak.img. actb holds boot.img and boot_pic.bin. Physical starts are unknown."
   },
   "stock_build": {
     "display_id": "Joinet J13 QUAD CORE 20171218 GQ 0309",
