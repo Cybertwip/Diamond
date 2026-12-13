@@ -1,4 +1,4 @@
-"""Guest-side install policy for a paired Diamond MIXDBG APK activation."""
+"""Guest-side install policy for APK activation through a paired Diamond device."""
 import hashlib
 import os
 import sys
@@ -24,7 +24,7 @@ def check_existing(paths: Paths, info: ApkInfo, signer: apksig.Signer, meta: dic
                    env: Mapping[str, str]) -> bool:
     """Called under APK Starter's per-package lock. True if already installed."""
     if not offload.enabled(env):
-        raise UsageError("MIXDBG APK install requires the Diamond SD Android profile.")
+        raise UsageError("Installing an APK over USB requires the Diamond SD Android profile.")
     apk = paths.apk(info.package)
     if apk.is_symlink():
         raise SignatureConflict("Refusing a linked installed APK.")
@@ -47,7 +47,7 @@ def install(paths: Paths, env: Mapping[str, str]) -> ApkInfo:
     """Install only the supervisor's mounted APK, not a user-supplied path."""
     from . import cli
     if not offload.enabled(env):
-        raise UsageError("MIXDBG APK install requires the Diamond SD Android profile.")
+        raise UsageError("Installing an APK over USB requires the Diamond SD Android profile.")
     lang = cli.lang_from_env(env)
     with cli.parts_dir(paths) as directory:
         staging = Path(directory)
@@ -57,7 +57,7 @@ def install(paths: Paths, env: Mapping[str, str]) -> ApkInfo:
             st = os.fstat(source.fileno())
             if (not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022 or
                     not 22 < st.st_size <= MAX_APK):
-                raise ApkError("MIXDBG payload is not a valid bounded APK file.")
+                raise ApkError("Diamond USB debug payload is not a valid bounded APK file.")
             with snapshot.open("xb") as target:
                 # The transport pins the inode; make an SD-local private copy
                 # so validation and installation use exactly the same bytes.
@@ -65,19 +65,19 @@ def install(paths: Paths, env: Mapping[str, str]) -> ApkInfo:
                 while remaining:
                     chunk = source.read(min(remaining, 1 << 20))
                     if not chunk:
-                        raise ApkError("MIXDBG APK changed size while copying.")
+                        raise ApkError("The APK changed size while copying.")
                     target.write(chunk)
                     remaining -= len(chunk)
                 if source.read(1):
-                    raise ApkError("MIXDBG APK changed size while copying.")
+                    raise ApkError("The APK changed size while copying.")
         signer = apksig.verify(snapshot)
         if apksig.signers(snapshot) != frozenset({signer.cert_sha256}):
             raise SignatureConflict("APK signing schemes do not identify the same verified signer.")
         info, parts = cli.read_parts(paths, [snapshot], lang, staging)
         if parts.splits:
-            raise ApkError("MIXDBG accepts one standalone APK, not a split app.")
+            raise ApkError("Diamond USB debug requires a single standalone APK.")
         if info.package in offload.PROTECTED:
-            raise UsageError("MIXDBG may not replace a protected Diamond Android app.")
+            raise UsageError("Diamond USB debug cannot replace a protected Diamond Android app.")
         try:
             return cli.install_parts(paths, info, (), lang, env, prepare=False, debug_signer=signer)
         except NoMenuEntry as warning:

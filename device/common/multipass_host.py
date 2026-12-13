@@ -63,12 +63,11 @@ def _instances(result):
         raise ValueError('Multipass returned an invalid instance list; no VM was created') from exc
 
 
-def _wait_for_service(cli, initial=None, timeout=SERVICE_WAIT_SECONDS):
+def _wait_for_service(cli, timeout=SERVICE_WAIT_SECONDS):
     deadline = time.monotonic() + timeout
-    result = initial
+    waiting = False
     while True:
-        if result is None:
-            result = _probe([cli, 'list', '--format', 'json'])
+        result = _probe([cli, 'list', '--format', 'json'])
         if result.returncode == 0:
             return _instances(result)
         if _authentication_error(result):
@@ -77,11 +76,10 @@ def _wait_for_service(cli, initial=None, timeout=SERVICE_WAIT_SECONDS):
         if time.monotonic() >= deadline:
             raise ValueError('Multipass did not become ready. ' + _detail(result)
                              + '. Check /Library/Logs/Multipass/multipassd.log; the runner did not restart a running daemon.')
-        if initial is None:
+        if not waiting:
             print(f'Waiting for the Multipass service (up to {timeout:.0f}s)...', flush=True)
-            initial = result
+            waiting = True
         time.sleep(2)
-        result = None
 
 
 def _start_service_command(arguments):

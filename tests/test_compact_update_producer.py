@@ -92,6 +92,9 @@ class CompactProducerTests(unittest.TestCase):
             header = stream.read(16)
             self.assertEqual(header[:8], b"-rom1fs-")
             extent = struct.unpack_from(">I", header, 8)[0]
+            self.assertEqual(stream.read(16), b"DIAMOND_J36".ljust(16, b"\0"))
+            stream.seek(80)
+            self.assertEqual(stream.read(16), b"apps.img".ljust(16, b"\0"))
             stream.seek(extent)
             tail = stream.read()
             manifest, signature = tail[:-64], tail[-64:]
@@ -140,7 +143,6 @@ class CompactProducerTests(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             directory = cls.tools / "reader"
-            directory.mkdir()
             cls.reader = module.build_reader(directory, cls.public_der[-32:])
         return cls.reader
 

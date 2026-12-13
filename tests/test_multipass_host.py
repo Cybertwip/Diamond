@@ -151,6 +151,21 @@ class MultipassStartupTests(unittest.TestCase):
         host.ensure_vm(VM, 8)
         self.assertEqual(self.actions(), [[CLI, 'start', VM]])
 
+    def test_unavailable_catalog_times_out_without_launch(self):
+        self.list_responses = [response()]
+        self.catalog = response(error='image catalog is initializing', code=1)
+        with patch.object(host.time, 'monotonic', side_effect=[0, 0, host.SERVICE_WAIT_SECONDS + 1]):
+            with self.assertRaisesRegex(ValueError, 'image initialization timed out'):
+                host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [])
+
+    def test_running_vm_must_accept_commands_before_deadline(self):
+        self.guest = [response(error='SSH not ready', code=1)]
+        with patch.object(host.time, 'monotonic', side_effect=[0, host.VM_WAIT_SECONDS + 1]):
+            with self.assertRaisesRegex(ValueError, 'did not accept commands'):
+                host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [])
+
     def test_launch_socket_loss_waits_for_service_and_reuses_vm(self):
         lost = response(error='launch failed: cannot connect to the multipass socket', code=1)
         self.list_responses = [response(), response(), lost, lost, response({VM: 'Starting'}),

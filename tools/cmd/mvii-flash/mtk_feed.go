@@ -2986,7 +2986,8 @@ const j36AppsStart uint64 = 0x05000000
 const j36AppsSize uint64 = 0x4b000000
 
 func isDiamondAppsImage(image string) bool {
-	return strings.EqualFold(filepath.Base(image), "diamond-apps.img")
+	base := strings.ToLower(filepath.Base(image))
+	return base == diamondImages.apps || base == legacyImages.apps
 }
 
 // Check the live stock MBR and logical ANDROID entry before the first
@@ -3057,7 +3058,7 @@ func mtkFeedTargetOffset(cfg config, image string, emmcPart byte) (uint64, bool,
 
 func isDiamondLKImagePath(image string) bool {
 	base := strings.ToLower(filepath.Base(image))
-	return base == "diamond-lk.img" || base == "diamond-lk-rust.img" || base == "diamond-lk-headless.img" || base == "diamond-lk-stock-recovery.img"
+	return base == diamondImages.lk || base == legacyImages.lk || base == "diamond-lk-rust.img" || base == "diamond-lk-headless.img" || base == "diamond-lk-stock-recovery.img"
 }
 
 func isJ36LKSlotImagePath(cfg config, image string) bool {
@@ -3302,9 +3303,9 @@ const (
 	mtkFeedImageRockchipPackage mtkFeedFlashImageKind = "Rockchip firmware package"
 )
 
-func validateDiamondAppsSuperblock(sb []byte) error {
-	if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != "DIAMOND_APPS" {
-		return errors.New("expected a DIAMOND_APPS ext4 image")
+func validateDiamondAppsSuperblock(sb []byte, label string) error {
+	if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != label {
+		return fmt.Errorf("expected a %s ext4 image", label)
 	}
 	return nil
 }
@@ -3320,7 +3321,7 @@ func validateMTKFeedImageForTarget(path string) error {
 		if _, err := f.ReadAt(sb[:], 1024); err != nil {
 			return err
 		}
-		if err := validateDiamondAppsSuperblock(sb[:]); err != nil {
+		if err := validateDiamondAppsSuperblock(sb[:], namesForApps(path).label); err != nil {
 			return err
 		}
 	}

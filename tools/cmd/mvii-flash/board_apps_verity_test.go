@@ -78,7 +78,7 @@ func TestBoardVerityFullVerification(t *testing.T) {
 		t.Fatal("truncation accepted")
 	}
 }
-func boardVerityBoot(t *testing.T, entries []string) string {
+func boardVerityBoot(t *testing.T, pin string, entries []string) string {
 	t.Helper()
 	var archive bytes.Buffer
 	entry := func(name, content string, mode uint32) {
@@ -94,7 +94,7 @@ func boardVerityBoot(t *testing.T, entries []string) string {
 		}
 	}
 	for _, s := range entries {
-		entry("etc/diamond-apps.conf", s, 0100644)
+		entry(pin, s, 0100644)
 	}
 	entry("TRAILER!!!", "", 0)
 	var compressed bytes.Buffer
@@ -124,17 +124,25 @@ func TestBoardVerityBootPin(t *testing.T) {
 		fmt.Fprintf(&s, "%s=%s\n", k, v)
 	}
 	config := s.String()
-	got, err := boardReadVerityPin(boardVerityBoot(t, []string{config}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Fatalf("%s differs", k)
+	for _, pin := range []string{diamondImages.pin, legacyImages.pin} {
+		path := boardVerityBoot(t, pin, []string{config})
+		got, err := boardReadVerityPin(path, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Fatalf("%s differs", k)
+			}
+		}
+		if pin == legacyImages.pin {
+			if _, err := boardReadVerityPin(path, diamondImages.pin); err == nil {
+				t.Fatal("accepted a boot pin from another package format")
+			}
 		}
 	}
 	for _, entries := range [][]string{nil, {config, config}, {config + "board=other\n"}} {
-		if _, err := boardReadVerityPin(boardVerityBoot(t, entries)); err == nil {
+		if _, err := boardReadVerityPin(boardVerityBoot(t, diamondImages.pin, entries), diamondImages.pin); err == nil {
 			t.Fatal("invalid config accepted")
 		}
 	}

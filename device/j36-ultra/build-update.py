@@ -18,6 +18,9 @@ KEY = Path.home() / "Library/Application Support/PowerEngine/Licensing/keys/diam
 
 
 def inode(next_node, kind, child, size, name):
+    # The target reads data at fixed offsets. Each name needs a NUL in its 16-byte field.
+    if len(name) >= 16:
+        raise ValueError("ROMFS name exceeds the fixed update header")
     data = bytearray(struct.pack(">4I", next_node | kind, child, size, 0) + name.ljust(16, b"\0"))
     struct.pack_into(">I", data, 12, -sum(struct.unpack(">8I", data)) & 0xffffffff)
     return data

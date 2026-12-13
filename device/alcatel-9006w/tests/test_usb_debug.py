@@ -23,7 +23,7 @@ spec.loader.exec_module(bridge)
                      "Linux PTY, C compiler and OpenSSH needed")
 class PixiDebugTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="pixi-mixdbg-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="pixi-diamond-debug-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.app_dir = self.root / "apps"

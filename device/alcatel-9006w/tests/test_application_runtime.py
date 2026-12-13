@@ -172,7 +172,7 @@ class RuntimeMountLinkTests(unittest.TestCase):
         (self.link.parent / "extra.so").symlink_to("real.so")
         result = self.fixture.run_helper()
         self.fixture.assert_failed_after_readonly_mount(result)
-        self.assertIn("exact boot-pinned link inventory", result.stdout)
+        self.assertIn("diamond-target: Apps tree contains an unsupported link: opt/diamond/runtime/usr/lib/extra.so", result.stdout)
 
     def test_changed_link_inventory_is_rejected_before_binding(self):
         self.pin()
@@ -187,7 +187,7 @@ class RuntimeMountLinkTests(unittest.TestCase):
         self.pin()
         result = self.fixture.run_helper()
         self.fixture.assert_failed_after_readonly_mount(result)
-        self.assertIn("unsupported link", result.stdout)
+        self.assertIn("diamond-target: Apps tree contains an escaping link: opt/diamond/runtime/usr/lib/alias.so", result.stdout)
 
 
 class SupervisorPlanTests(unittest.TestCase):

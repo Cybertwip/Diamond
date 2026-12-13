@@ -576,7 +576,7 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
 
     if args.diamond_debug_install or args.diamond_debug_run:
         if len(argv) != 1:
-            raise UsageError("MIXDBG APK actions accept no extra arguments or paths.")
+            raise UsageError("Diamond USB debug APK actions accept no extra arguments or paths.")
         from .debug_install import install
         info = install(paths, env)
         print(f"Installed {info.package} ({info.version_name or info.version_code}) on the Android SD profile.", flush=True)

@@ -21,7 +21,7 @@ const boardVerityMax = 2048 * boardVerityMiB
 
 // Read only the bounded, deterministic newc archive in the paired Android boot
 // image. No extraction to disk or execution of image contents is performed.
-func boardReadVerityPin(path string) (map[string]string, error) {
+func boardReadVerityPin(path, pinPath string) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -90,9 +90,8 @@ func boardReadVerityPin(path string) (map[string]string, error) {
 			}
 			break
 		}
-		// The builder emits this exact path (no leading slash or ./ alias).
-		if name == "etc/diamond-apps.conf" {
-			if config != nil || mode&0170000 != 0100000 || size == 0 || size > 2048 {
+		if name == diamondImages.pin || name == legacyImages.pin {
+			if name != pinPath || config != nil || mode&0170000 != 0100000 || size == 0 || size > 2048 {
 				return nil, errors.New("invalid or duplicate boot-pinned apps config")
 			}
 			config = archive[dataStart:dataEnd]

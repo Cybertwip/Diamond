@@ -29,6 +29,22 @@ const alcatelBootLogTailBytes uint64 = 2 * 1024 * 1024
 const boardMetadataLimit = 4 * 1024 * 1024
 const boardGPTLimit = 8 * 1024 * 1024
 
+// Both generations of v1 packages are in use. Keep the image names, ext4
+// label and boot pin together so a package cannot mix the two formats.
+type boardImageNames struct {
+	apps, lk, label, pin string
+}
+
+var diamondImages = boardImageNames{"diamond-apps.img", "diamond-lk.img", "DIAMOND_APPS", "etc/diamond-apps.conf"}
+var legacyImages = boardImageNames{"mixos-apps.img", "mixos-lk.img", "MIXOS_APPS", "etc/mixos-apps.conf"}
+
+func namesForApps(image string) boardImageNames {
+	if strings.EqualFold(filepath.Base(image), legacyImages.apps) {
+		return legacyImages
+	}
+	return diamondImages
+}
+
 type boardOptions struct {
 	board, action, device, packageDir, imagePath string
 	dryRun, help, yes, reboot                    bool
@@ -828,6 +844,7 @@ func validateBoardRelease(r boardRelease, board string) error {
 	if len(r.Images) != len(actions) {
 		return errors.New("release must contain exactly the image records required by its role")
 	}
+	names := namesForApps(r.Images["apps"].Filename)
 	for _, action := range actions {
 		image, ok := r.Images[action]
 		if !ok {
@@ -835,11 +852,11 @@ func validateBoardRelease(r boardRelease, board string) error {
 		}
 		name := "boot.img"
 		if action == "apps" {
-			name = "diamond-apps.img"
+			name = names.apps
 		} else if action == "splash" {
 			name = "splash.img"
 			if board == "j36-ultra" {
-				name = "diamond-lk.img"
+				name = names.lk
 			}
 		}
 		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
@@ -973,7 +990,8 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if _, err = f.ReadAt(sb, 1024); err != nil {
 		return err
 	}
-	if err := validateDiamondAppsSuperblock(sb); err != nil {
+	names := namesForApps(p.selected.Filename)
+	if err := validateDiamondAppsSuperblock(sb, names.label); err != nil {
 		return err
 	}
 	shift := binary.LittleEndian.Uint32(sb[24:28])
@@ -1005,7 +1023,7 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if err := validateBoardBoot(bootPath, boot.SizeBytes, p.options.board); err != nil {
 		return err
 	}
-	config, err := boardReadVerityPin(bootPath)
+	config, err := boardReadVerityPin(bootPath, names.pin)
 	if err != nil {
 		return err
 	}

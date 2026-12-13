@@ -143,6 +143,36 @@ func TestBoardImageOption(t *testing.T) {
 	}
 }
 
+func TestBoardLegacyPackageNames(t *testing.T) {
+	f := newBoardFixture(t, "j36-ultra")
+	f.addSplash(t)
+	apps := f.release.Images["apps"]
+	apps.Filename = legacyImages.apps
+	f.release.Images["apps"] = apps
+	if err := validateBoardRelease(f.release, f.release.Board); err == nil {
+		t.Fatal("mixed package names accepted")
+	}
+	splash := f.release.Images["splash"]
+	splash.Filename = legacyImages.lk
+	f.release.Images["splash"] = splash
+	if err := validateBoardRelease(f.release, f.release.Board); err != nil {
+		t.Fatal(err)
+	}
+	if !isDiamondAppsImage(apps.Filename) || !isDiamondLKImagePath(splash.Filename) {
+		t.Fatal("legacy images would skip slot checks")
+	}
+	data := f.files[diamondImages.apps]
+	sb := data[1024:2048]
+	clear(sb[120:136])
+	copy(sb[120:136], legacyImages.label)
+	if err := validateDiamondAppsSuperblock(sb, namesForApps(apps.Filename).label); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateDiamondAppsSuperblock(sb, diamondImages.label); err == nil {
+		t.Fatal("mismatched label accepted")
+	}
+}
+
 func TestBoardImageOverride(t *testing.T) {
 	for _, board := range []string{"alcatel-pixi7", "j36-ultra"} {
 		for _, action := range []string{"apps", "splash", "diamond"} {
