@@ -21,7 +21,13 @@
   },
   "board_revision": null,
   "boot": {
-    "format": null,
+    "format": "legacy Android boot image with raw ARM Image and uncompressed newc",
+    "stock_boot_path": "/misc/boot.img",
+    "stock_boot_sha256": "b79be6a5e4f8346d45a7fbbc65fa3276301fe922a88e223e2d21fe1cfe176131",
+    "stock_kernel_sha256": "c637693ee9f4fc0aaa24ff928824222da73ccb1bcdebfc6470d8b1581ff51247",
+    "stock_bootloader": "gs702c-2014",
+    "stock_ramdisk_limit_bytes": 16777216,
+    "provenance": "Read-only ADB capture of /misc/boot.img and /misc/boot_info.xml on the owner's stock J13, 2026-12-13. The kernel banner matches /proc/version. Physical partition offsets and bootloader acceptance of a repack are unknown.",
     "partition_layout": null,
     "recovery_transport": "Actions ADFU (USB enumeration observed; native protocol unverified)",
     "recovery_verified": false,
@@ -70,7 +76,7 @@
     "telephony": null
   },
   "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem. Owner also confirmed all four CPUs online, 1308000 kHz maximum and PowerVR SGX540 GLES 2.0.",
-  "notes": "Owner confirmed recovery entry and USB enumeration. No verified board-specific boot image, raw partition offsets, native ADFU protocol, recovery round-trip or kernel port. Keep flashing disabled.",
+  "notes": "Owner confirmed recovery entry and USB enumeration. Stock kernel and driver inputs were captured. No verified raw partition offsets, native ADFU protocol, recovery round-trip or boot test. Keep flashing disabled.",
   "memory": {
     "reported_ram_kib": 524288
   },
@@ -81,6 +87,11 @@
     ],
     "android_reported_refresh_hz": 55.921,
     "framebuffer_driver": "act_fb",
+    "framebuffer_virtual_size": [1024, 1800],
+    "framebuffer_bits_per_pixel": 32,
+    "framebuffer_stride": 4096,
+    "backlight": "act_pwm_backlight",
+    "stock_lcd_rotation_code": 2,
     "hdmi_controller": "asoc_hdmi",
     "hdmi_hotplug": "hdmi_plug",
     "hdmi_audio": "hdmi_audio",
@@ -92,17 +103,24 @@
     "touch": {
       "driver": "gslX680",
       "bus": 1,
-      "address": "0x40"
+      "address": "0x40",
+      "slots": 10,
+      "evdev_x_range": [0, 2048],
+      "evdev_y_range": [0, 2048],
+      "stock_rotation_code": 3
     },
     "accelerometer": {
       "driver": "mc3230",
       "bus": 2,
       "address": "0x4c",
       "interface": "evdev ABS_X/Y/Z",
+      "evdev_axis_range": [-128, 127],
+      "stock_position_code": -2,
       "mount_matrix": null
     },
     "wifi": {
       "driver": "rtl8723cs",
+      "stock_module": "wlan_8703bs.ko",
       "bus": "SDIO",
       "id": "024c:b703"
     },

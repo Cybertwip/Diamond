@@ -75,15 +75,19 @@ lk:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --check-architecture
 	bash MVII/lk/build.sh
 
-# The J13 ramdisk and optional vendor kernel are separate development artifacts.
-.PHONY: joinet-j13 joinet-j13-diagnostic joinet-j13-busybox joinet-j13-inventory joinet-j13-target joinet-j13-ui joinet-j13-initramfs joinet-j13-kernel joinet-j13-check
+# A captured kernel and its vendor modules are a pair. Keep the optional
+# source build independent so it cannot inherit modules for a different ABI.
+.PHONY: joinet-j13 joinet-j13-diagnostic joinet-j13-busybox joinet-j13-inventory joinet-j13-target joinet-j13-ui joinet-j13-initramfs joinet-j13-kernel joinet-j13-boot joinet-j13-check
 J13_BUSYBOX_ARCH ?= arm
 J13_STAGE := build/stage/joinet-j13
 J13_REPORT := $(BOARD_REPORT_ROOT)/joinet-j13
-joinet-j13: joinet-j13-initramfs $(if $(strip $(J13_KERNEL_SOURCE) $(J13_KERNEL_CONFIG)),joinet-j13-kernel)
-	@echo 'J13 ARMv7 development ramdisk ready. Firmware installation remains disabled.'
+J13_SOURCE_BUILD := $(strip $(J13_KERNEL_SOURCE) $(J13_KERNEL_CONFIG))
+J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(if $(wildcard $(J13_STAGE)/stock/misc/boot.img),$(J13_STAGE)/stock))
+joinet-j13: joinet-j13-initramfs $(if $(strip $(J13_STOCK)),joinet-j13-boot) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
+	@echo 'J13 ARMv7 development artifacts ready. Firmware installation remains disabled.'
 joinet-j13-check:
 	@test "$(ARCHITECTURE)" = 32 && test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7. Use ARCHITECTURE=32 and J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
+	@test -z "$(strip $(J13_STOCK))" || test -z "$(J13_SOURCE_BUILD)" || { echo 'Select the captured stock kernel or a source build.' >&2; exit 2; }
 joinet-j13-diagnostic: joinet-j13-busybox joinet-j13-target
 	@echo 'J13 diagnostics ready. Use ./flash joinet-j13 diagnostic --yes to stage via ADB.'
 joinet-j13-inventory:
@@ -96,6 +100,9 @@ joinet-j13-target: joinet-j13-check
 joinet-j13-ui: joinet-j13-check
 	$(PYTHON) device/alcatel-9006w/build-diamond-ui.py --board joinet-j13 --prepare-toolchain --stage $(J13_STAGE)/ui --output $(J13_STAGE)/dashboard $(J13_UI_ARGS)
 joinet-j13-initramfs: joinet-j13-ui joinet-j13-busybox joinet-j13-target
-	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz
+	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz $(if $(strip $(J13_STOCK)),--stock "$(J13_STOCK)") $(J13_INITRAMFS_ARGS)
+joinet-j13-boot: joinet-j13-initramfs
+	@test -n "$(strip $(J13_STOCK))" || { echo 'Capture the J13 stock files with ./flash joinet-j13 kernel-info --capture-stock $(J13_STAGE)/stock first.' >&2; exit 2; }
+	$(PYTHON) device/joinet-j13/build-boot.py --stock "$(J13_STOCK)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --output $(J13_REPORT)/boot.img
 joinet-j13-kernel: joinet-j13-initramfs
 	$(PYTHON) device/joinet-j13/build-kernel.py --source "$(J13_KERNEL_SOURCE)" --config "$(J13_KERNEL_CONFIG)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --stage $(J13_STAGE)/kernel --output $(J13_REPORT)/kernel $(J13_KERNEL_ARGS)

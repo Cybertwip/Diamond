@@ -319,15 +319,49 @@ def kernel_inventory(call):
     return report
 
 
+def capture_stock(call, destination):
+    """Copy the identified J13 system files into a new local build input tree."""
+    check_identity(call)
+    if destination.exists() or destination.is_symlink():
+        raise DeploymentError('Choose a new stock capture directory. Existing files were preserved.')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    paths = (
+        'misc/boot.img', 'misc/boot_info.xml', 'misc/config.xml', 'misc/bin_cfg.xml',
+        'misc/gpiocfg.xml', 'misc/pinctrl.xml', 'misc/modules', 'lib/modules',
+        'init.modules.rc', 'init.extra_modules.rc', 'init.gs702c.rc', 'init.wifi.rc',
+        'fstab.gs702c', 'insmod_ctp.sh', 'insmod_camera.sh', 'insmod_gsensor.sh',
+        'system/etc/firmware/rtl8703bs',
+    )
+    expected = json.loads((HERE / 'device.json').read_text())['boot']['stock_boot_sha256']
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.j13-') as tmp:
+        root = Path(tmp) / 'stock'
+        for relative in paths:
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            call('pull', '/' + relative, str(target))
+            if not target.exists() or target.is_symlink():
+                raise DeploymentError(f'Incomplete J13 capture of /{relative}')
+            if relative == 'misc/boot.img' and hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+                raise DeploymentError('Stock boot image differs from the identified J13 build.')
+        check_identity(call)
+        root.rename(destination)
+
+
 def kernel_info_main(argv):
     parser = argparse.ArgumentParser(prog='./flash joinet-j13 kernel-info',
                                      description='Read stock J13 driver and CPU information over ADB.')
     parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
     parser.add_argument('--config-output', type=Path,
                         help='Save the running ARM kernel config locally if exposed by the device.')
+    parser.add_argument('--capture-stock', type=Path, metavar='DIR',
+                        help='Copy stock boot, board configuration and driver files to a new directory.')
     args = parser.parse_args(argv)
     serial = choose_serial(invoke('devices'), args.serial)
-    report = kernel_inventory(lambda *cmd: invoke('-s', serial, *cmd))
+    call = lambda *cmd: invoke('-s', serial, *cmd)
+    report = kernel_inventory(call)
+    if args.capture_stock:
+        capture_stock(call, args.capture_stock)
+        report['stock_directory'] = str(args.capture_stock)
     config = stock_config(serial)
     report['kernel_config_sha256'] = hashlib.sha256(config).hexdigest() if config else None
     if args.config_output:
