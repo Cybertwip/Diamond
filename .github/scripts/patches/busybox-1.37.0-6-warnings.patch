@@ -454,3 +454,61 @@
  			}
  		}
  
+--- a/networking/ftpd.c
++++ b/networking/ftpd.c
+@@ -714,8 +714,7 @@
+ 		 * Just making sure STDIN_FILENO is opened
+ 		 * to something harmless. Paranoia,
+ 		 * ls won't read it anyway */
+-		close(STDIN_FILENO);
+-		dup(STDOUT_FILENO); /* copy will become STDIN_FILENO */
++		xdup2(STDOUT_FILENO, STDIN_FILENO);
+ #if BB_MMU
+ 		/* memset(&G, 0, sizeof(G)); - ls_main does it */
+ 		exit(ls_main(/*argc_unused*/ 0, (char**) argv));
+--- a/init/bootchartd.c
++++ b/init/bootchartd.c
+@@ -314,8 +314,17 @@
+ 	}
+ 	fclose(header_fp);
+ 
+-	/* Package log files */
+-	system(xasprintf("tar -zcf /var/log/bootlog.tgz header %s *.log", process_accounting ? "kernel_pacct" : ""));
++	/* Package log files, retaining the inputs if the archive fails. */
++	{
++		char *cmd = xasprintf("tar -zcf /var/log/bootlog.tgz header %s *.log",
++				process_accounting ? "kernel_pacct" : "");
++		int status = system(cmd);
++		free(cmd);
++		if (status != 0) {
++			bb_simple_error_msg("cannot archive boot log");
++			return;
++		}
++	}
+ 	/* Clean up (if we are not in detached tmpfs) */
+ 	if (tempdir) {
+ 		unlink("header");
+--- a/miscutils/man.c
++++ b/miscutils/man.c
+@@ -157,7 +157,8 @@
+ 	} else {
+ 		cmd = xstrdup(G.pager);
+ 	}
+-	system(cmd);
++	if (system(cmd) == -1)
++		bb_simple_perror_msg("cannot start pager");
+ 	free(cmd);
+ 	return 1;
+ }
+--- a/procps/watch.c
++++ b/procps/watch.c
+@@ -112,7 +112,8 @@
+ 		// TODO: 'real' watch pipes cmd's output to itself
+ 		// and does not allow it to overflow the screen
+ 		// (taking into account linewrap!)
+-		system(cmd);
++		if (system(cmd) == -1)
++			bb_simple_perror_msg("cannot start command");
+ 		sleep_for_duration(period);
+ 	}
+ 	return 0; // gcc thinks we can reach this :)
