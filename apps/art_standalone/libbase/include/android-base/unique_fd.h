@@ -75,7 +75,10 @@ class unique_fd_impl final {
     return *this;
   }
 
-  [[clang::reinitializes]] void reset(int new_value = -1) { reset(new_value, nullptr); }
+#if __has_cpp_attribute(clang::reinitializes)
+  [[clang::reinitializes]]
+#endif
+  void reset(int new_value = -1) { reset(new_value, nullptr); }
 
   int get() const { return fd_; }
 
