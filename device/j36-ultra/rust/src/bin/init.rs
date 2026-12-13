@@ -3307,13 +3307,15 @@ fn main() {
         fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_else(|_| "unknown".into()).trim());
 
     let mut peripheral = boot_option("diamond.usb=peripheral");
-    println!("Diamond: insert the J36 dashboard media");
+    let boot_only = boot_option("diamond.boot_only=1");
+    if !boot_only { println!("Diamond: insert the J36 dashboard media"); }
     loop {
         let mut animation = Some(splash.take().unwrap_or_else(Splash::start));
         let mut flash_dashboard: Option<std::process::Child> = None;
         // Give the SD controller a chance to publish partitions before presenting
         // first-time setup on the embedded dashboard.
-        let mut next_flash_attempt = std::time::Instant::now() + Duration::from_secs(5);
+        let mut next_flash_attempt = std::time::Instant::now()
+            + if boot_only { Duration::ZERO } else { Duration::from_secs(5) };
         let mut flash_started = false;
         let mut flash_preferences = None;
         let flash_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3342,10 +3344,12 @@ fn main() {
             let pc = if flash_started {
                 fs::read_to_string("/storage-mode").map_or(peripheral, |m| m.trim() == "pc")
             } else { peripheral };
-            match find_dashboard(pc, kernel_crash.fatal || flash_started, animation.as_ref()) {
-                Ok(media) => break media,
-                Err(error) if error != previous => { eprintln!("Diamond: storage: {error}"); previous = error; }
-                Err(_) => {},
+            if !boot_only {
+                match find_dashboard(pc, kernel_crash.fatal || flash_started, animation.as_ref()) {
+                    Ok(media) => break media,
+                    Err(error) if error != previous => { eprintln!("Diamond: storage: {error}"); previous = error; }
+                    Err(_) => {},
+                }
             }
             if flash_dashboard.is_none() && Path::new(layout::DASHBOARD).is_file() &&
                 std::time::Instant::now() >= next_flash_attempt {

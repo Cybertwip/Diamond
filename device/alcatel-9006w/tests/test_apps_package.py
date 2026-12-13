@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import apps
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'common'))
+import tablet_apps
 import test_gpt_capture as fixture
 from test_runtime_packaging import elf, packager
 
@@ -77,16 +79,25 @@ class AppsFilesystemTests(unittest.TestCase):
         cls.kernel = {"profile": "msm8916-mainline", "arch": "arm", "kernel_release": "6.12-test+",
                       "kernel": {"sha256": "c" * 64}}
         cls.package, cls.stage = cls.root / "package", cls.root / "stage"
+        cls.supervisor = cls.root / "diamond-app-supervisor"
+        cls.supervisor.write_bytes(elf())
+        source = cls.root / "runtime"
+        (source / "usr/bin").mkdir(parents=True)
+        (source / "usr/bin/app").write_bytes(b"shared app")
+        cls.runtime = {"kernel_arch": "arm", "supervisor": str(cls.supervisor),
+                       "supervisor_sha256": apps.file_sha256(cls.supervisor),
+                       "runtime_sha256": tablet_apps.runtime.runtime_inventory(source)[1]}
         with contextlib.redirect_stdout(io.StringIO()):
+            cls.receipt = tablet_apps.seal_runtime(source, cls.runtime, cls.package, 64 * 1024 * 1024)
             cls.report, cls.config_path = cls.build()
 
     @classmethod
     def build(cls, **overrides):
-        arguments = {"capture_path": cls.capture_path, "dashboard": cls.inputs["dashboard"],
-                     "target_helper": cls.inputs["diamond-target"], "busybox": cls.inputs["busybox"],
-                     "kernel_report": cls.kernel, "package": cls.package, "stage": cls.stage}
+        arguments = {"capture_path": cls.capture_path, "receipt": cls.receipt,
+                     "kernel_report": cls.kernel, "package": cls.package, "stage": cls.stage,
+                     "application_report": cls.runtime}
         arguments.update(overrides)
-        return apps.build_apps(**arguments)
+        return apps.bind_apps(**arguments)
 
     def extract(self, name):
         output = self.root / ("extracted-" + name.replace("/", "_"))
@@ -103,9 +114,14 @@ class AppsFilesystemTests(unittest.TestCase):
         self.assertLessEqual(image.stat().st_size, receipt["partition_capacity_bytes"])
         self.assertEqual(image.stat().st_size % (1024*1024), 0)
         self.assertLess(receipt["flash_alignment_padding_bytes"], 1024*1024)
-        for name, source in self.inputs.items():
-            self.assertEqual(self.extract("opt/diamond/bin/" + name), source.read_bytes())
+        self.assertEqual(self.extract("opt/diamond/bin/diamond-app-supervisor"), self.supervisor.read_bytes())
+        self.assertEqual(self.extract("opt/diamond/runtime/usr/bin/app"), b"shared app")
+        self.assertEqual(self.extract("etc/diamond-apps-board"), b"diamond-tablet\narm\n")
+        self.assertEqual(set(receipt["executables"]), {"diamond-app-supervisor"})
         manifest = self.extract("etc/diamond-apps.sha256")
+        self.assertNotIn(b"etc/diamond-apps-kernel", manifest)
+        for name in self.inputs:
+            self.assertNotIn(b"opt/diamond/bin/" + name.encode(), manifest)
         config = apps.validate_config(self.config_path.read_bytes())
         self.assertEqual(hashlib.sha256(manifest).hexdigest(), config["manifest_sha256"])
         for line in manifest.decode().splitlines():
@@ -150,11 +166,13 @@ class AppsFilesystemTests(unittest.TestCase):
         wrong.write_bytes(elf("arm64"))
         missing_applets = self.root / "busybox-without-apps-applets"
         missing_applets.write_bytes(elf())
-        for options in ({"dashboard": wrong}, {"kernel_report": dict(self.kernel, arch="arm64")},
-                        {"busybox": missing_applets}):
-            with self.subTest(options=options), self.assertRaises(ValueError):
-                self.build(**options)
-            self.assertEqual(apps.file_sha256(self.package / "diamond-apps.img"), image_hash)
+        with self.assertRaises(ValueError):
+            self.build(kernel_report=dict(self.kernel, arch="arm64"))
+        for dashboard, busybox in ((wrong, self.inputs["busybox"]), (self.inputs["dashboard"], missing_applets)):
+            with self.subTest(dashboard=dashboard, busybox=busybox), self.assertRaises(ValueError):
+                packager.archive_entries(busybox, None, None, self.inputs["diamond-target"],
+                                         dashboard, "configfs", self.config_path)
+        self.assertEqual(apps.file_sha256(self.package / "diamond-apps.img"), image_hash)
 
     def test_destination_inside_capture_is_rejected_without_mutating_backups(self):
         before = apps.file_sha256(self.capture_path.parent / "stock-boot.img")

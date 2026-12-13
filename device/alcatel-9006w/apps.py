@@ -10,7 +10,7 @@ import re
 import uuid
 import xml.etree.ElementTree as ET
 
-from gpt import SECTOR_SIZE, file_sha256, load_capture
+from gpt import SECTOR_SIZE, file_sha256
 from device_profile import binding, is_device, load_device, load_layout
 from safe_output import check_output_paths, write_atomic
 import apps_verity

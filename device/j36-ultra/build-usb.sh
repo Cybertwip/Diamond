@@ -7,6 +7,8 @@ SHARED_BUILD_CACHE="${DIAMOND_SHARED_BUILD_CACHE:-$WORK}"
 source "$ROOT/../common/apt-cache.sh"
 diamond_apt_cache_options "$WORK/apt-cache/usb"
 ARTIFACTS="$2"
+boot_only=false
+if [[ ${3:-} == --boot-only ]]; then boot_only=true; fi
 win32=$(python3 "$ROOT/../common/win32_config.py")
 # Reject stale kernel artifacts before the expensive application builds. The
 # complete build selects XZ in the kernel itself, while keeping the fixed
@@ -19,6 +21,10 @@ initial_budget=$(python3 "$ROOT/create_boot_image.py" --kernel "$ARTIFACTS/zImag
 printf 'J36 BOOTIMG: fixed 9437184-byte partition; XZ kernel leaves %s bytes for the ramdisk\n' "$initial_budget"
 export PATH="$HOME/.cargo/bin:$PATH"
 TARGET=armv7-unknown-linux-musleabihf
+if $boot_only && [[ -n ${J36_BOOT_BIN:-} ]]; then
+    init="$J36_BOOT_BIN/init"
+    dashboard="$J36_BOOT_BIN/dashboard"
+else
 if ! command -v cargo >/dev/null || ! command -v rustup >/dev/null; then
     echo "Install Rust with rustup (minimal profile) before building the USB dashboard." >&2
     exit 1
@@ -37,6 +43,7 @@ cargo build "${cargo_args[@]}" --profile boot-init --bin init
 cargo build "${cargo_args[@]}" --release --bin dashboard
 init="$CARGO_TARGET_DIR/$TARGET/boot-init/init"
 dashboard="$CARGO_TARGET_DIR/$TARGET/release/dashboard"
+fi
 for file in "$init" "$dashboard"; do
     readelf -h "$file" | grep -q 'Machine:.*ARM'
     if readelf -l "$file" | grep -q INTERP; then
@@ -51,6 +58,10 @@ install -m 755 "$init" "$stage/init/init"
 mkdir -p "$stage/init/opt/diamond/volumes/downloads"
 mkdir -p "$stage/init/opt/diamond/"{bin,etc} "$stage/init/run/diamond-userdata"
 install -m 755 "$dashboard" "$stage/init/opt/diamond/bin/dashboard"
+printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/diamond/etc/settings"
+printf 'ctrl_interface=/run/diamond-wifi\nupdate_config=1\n' > "$stage/init/opt/diamond/etc/wifi.conf"
+SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
+if ! $boot_only; then
 # Native archive tooling lives on the read-only apps volume, never in BOOTIMG.
 python3 "$ROOT/../common/prepare-sevenzip.py" --cache "$SHARED_BUILD_CACHE/sevenzip" \
     --bin-dir "$stage/usb/system/bin" --notice-dir "$stage/usb/system/licenses/7zip"
@@ -65,8 +76,6 @@ else
 fi
 install -m 755 "$shared_busybox" "$stage/usb/system/bin/busybox"
 install -Dm644 "$shared_busybox.provenance.json" "$stage/usb/system/licenses/busybox/provenance.json"
-printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/diamond/etc/settings"
-printf 'ctrl_interface=/run/diamond-wifi\nupdate_config=1\n' > "$stage/init/opt/diamond/etc/wifi.conf"
 mkdir -p "$stage/usb/system/assets/ui"
 cp "$ROOT/assets/ui/font.a8" "$ROOT/assets/ui/LICENSE_DEJAVU" "$ROOT/assets/ui/LICENSE_UNIFONT" "$stage/usb/system/assets/ui/"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mixer.c" -o "$stage/usb/system/bin/mixer"
@@ -82,7 +91,6 @@ python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/wifi-modules" j36_mt6592_wifi
 cp -a "$ROOT/firmware" "$stage/usb/system/firmware"
 # Package only the ARM network executables and their shared library closure.
-SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
 network="$stage/usb/system/network"
 mkdir -p "$network/bin"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s "$ROOT/tools/wifi-psk.c" \
@@ -225,12 +233,22 @@ ln -s /opt/diamond/bin/app-runner "$stage/usb/system/bin/app-runner"
 
 printf 'Diamond J36 Ultra v1\n' > "$stage/usb/diamond.marker"
 printf 'Diamond eMMC apps v1\n' > "$stage/usb/diamond-apps.marker"
+fi
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/modules"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-phy-modules" j36_mt6592_usb_phy
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-pc-modules" mediatek
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/gadget-modules" g_mass_storage
 # ACM is obtained by function name at bind time and does not appear in modinfo depends.
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/debug-modules" usb_f_acm g_acm_ms
+if $boot_only && [[ -f "$SYSROOT/usr/lib/arm-linux-gnueabihf/libsodium.a" ]]; then
+    # The shared ARM SDK already has static libsodium and the ARM cross
+    # compiler has libc. No apps root or network downloads are needed.
+    python3 "$ROOT/update-key-header.py" "$stage/update-key.h"
+    arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror \
+        -ffunction-sections -fdata-sections -static -s -I"$stage" "$ROOT/tools/usb-debug.c" \
+        -Wl,--gc-sections "$SYSROOT/usr/lib/arm-linux-gnueabihf/libsodium.a" -o "$stage/init/opt/diamond/bin/usb-debug"
+    install -Dm644 "$SYSROOT/usr/share/doc/libsodium-dev/copyright" "$stage/init/opt/diamond/licenses/libsodium"
+else
 # Diagnostics start from flash even with the app card removed. Use the ARM
 # sysroot's musl headers and static library, caching them on older build VMs.
 musl_root="$SYSROOT"
@@ -255,6 +273,7 @@ install -m 755 "$stage/init/opt/diamond/bin/usb-debug" "$stage/usb/system/bin/us
 mkdir -p "$stage/init/opt/diamond/licenses"
 install -m 644 "$musl_root/usr/share/doc/musl-dev/copyright" "$stage/init/opt/diamond/licenses/musl"
 install -m 644 "$WORK/bridge-crypto/LICENSE" "$stage/init/opt/diamond/licenses/libsodium"
+fi
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/power-modules" j36_mt6592_pmic j36_mt6592_backlight j36_mt6592_input
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/boot-power-modules" j36_mt6592_pmic
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/boot-input-modules" j36_mt6592_input
@@ -275,8 +294,10 @@ for path in sorted(Path(sys.argv[1]).rglob("*.ko")):
         seen[key] = path
 MODULE_LINKS
 # Always package the working Lima GPU runtime before fingerprinting the release.
-bash "$ROOT/build-mali.sh" "$WORK" "$stage/usb/system/gpu" "$apps"
-python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gpu/modules" lima
+if ! $boot_only; then
+    bash "$ROOT/build-mali.sh" "$WORK" "$stage/usb/system/gpu" "$apps"
+    python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gpu/modules" lima
+fi
 # Keep the hardware in passive peripheral mode until userspace selects its role.
 cp "$ARTIFACTS/mt6592-j36-ultra.dtb" "$stage/release.dtb"
 fdtput -t s "$stage/release.dtb" /usb@11200000 dr_mode peripheral
@@ -285,6 +306,7 @@ cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
 smp=${J36_APP_SMP:-staged}
 case "$smp" in staged|mp0|apps) ;; *) echo "J36_APP_SMP must be staged, mp0 or apps" >&2; exit 2;; esac
 cmdline="diamond.usb=standard maxcpus=1 diamond.smp=$smp"
+if $boot_only; then cmdline+=" diamond.boot_only=1"; fi
 # Use a sortable, numeric UTC build version for support and retain the content
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
 version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')
@@ -353,6 +375,13 @@ fit_ramdisk LZ4 LZ4 lz4 -l -12 -q -c ||
       fit_ramdisk XZ-ARM XZ xz --threads=1 --check=crc32 --arm --lzma2=preset=9e,dict=4MiB -c; } ||
     { echo "No supported ramdisk fits the J36 BOOTIMG slot" >&2; exit 1; }
 pack_boot
+
+if $boot_only; then
+    files=(boot.img boot-layout.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
+    for file in "${files[@]}"; do mv "$stage/$file" "$ARTIFACTS/$file"; done
+    (cd "$ARTIFACTS"; sha256sum "${files[@]}" zImage zImage-j36-ultra mt6592-j36-ultra.dtb kernel.config > SHA256SUMS)
+    exit 0
+fi
 
 # Keep the verified 1200 MiB ANDROID partition, while publishing only the
 # filesystem bytes needed by this release. Legacy mode retains full-size
