@@ -1709,6 +1709,7 @@ x64emurun:
                 // 32bits syscall
                 #ifndef TEST_INTERPRETER
                 EmuX86Syscall(emu);
+                if(emu->quit) goto fini;    // sys_exit has no next instruction
                 STEP2;
                 #endif
             } else if (tmp8u==0x03) {

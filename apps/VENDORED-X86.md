@@ -15,6 +15,11 @@ libraries and works without an ARMhf userspace. Launch a Linux guest with
 libraries. The component build installs no system handlers or bundled guest
 libraries on the host.
 
+On Linux with x86-64 GNU binutils, run the exit-status regression test
+with `DIAMOND_TEST_BOX64=/usr/bin/box64 python3 tests/test_box64_execution.py`.
+The variable can also contain a QEMU command followed by the Box64 path.
+The test checks both guest widths with the dynamic recompiler on and off.
+
 ## Proposed Windows runtime for ARM64
 
 Use an x86-64 [Wine WoW64 build](box64/docs/WINE.md) under Box64 for both
@@ -40,7 +45,9 @@ Box86 and i386 Wine path.
 
 Diamond moves `_GNU_SOURCE` above the first system header in
 [`wrappeddbus.c`](box64/src/wrapped/wrappeddbus.c) so glibc declares
-`vasprintf` when cross-compiling with GCC 15.
+`vasprintf` when cross-compiling with GCC 15. The [interpreter](box64/src/emu/x64run.c)
+also checks for termination immediately after an i386 system call so it stops
+at `sys_exit` even when the dynamic recompiler is disabled.
 
 To update, extract the release ZIP into a temporary directory, check the ZIP
 comment against the upstream commit and record its SHA-256. Compare the
