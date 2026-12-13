@@ -302,11 +302,13 @@ def kernel_inventory(call):
     # Some 3.4 kernels omit these sysfs attributes. Do not infer the channel
     # order or touch range from the dimensions of the panel.
     probes = {
-        'framebuffer': 'for attr in name virtual_size bits_per_pixel stride mode; do '
+        'framebuffer': 'for attr in name virtual_size bits_per_pixel stride modes; do '
                        'f=/sys/class/graphics/fb0/$attr; '
                        'if [ -r "$f" ]; then echo "$attr=$(cat "$f")"; fi; done',
         'fbset': 'if command -v fbset >/dev/null; then fbset -i 2>/dev/null; fi',
         'input_axes': 'getevent -lp 2>/dev/null',
+        'camera_modules': 'for pos in front back; do f=/sys/camera_detect/${pos}_name; '
+                          'if [ -r "$f" ]; then echo "$pos=$(cat "$f")"; fi; done',
         'modules': 'while read name rest; do echo "$name"; done < /proc/modules',
         'firmware_files': 'ls /system/etc/firmware /system/vendor/firmware /vendor/firmware 2>/dev/null',
     }

@@ -1,0 +1,104 @@
+{
+  "kernel_version": "Linux version 3.4.0+ (root@android-jl-4) (gcc version 4.6.1 (Sourcery CodeBench Lite 2011.09-70) ) #14 SMP PREEMPT Wed Mar 22 15:02:42 CST 2017",
+  "vermagic": "3.4.0+ SMP preempt mod_unload ARMv7 p2v8 ",
+  "modules": [
+    {
+      "file": "asoc_de.ko",
+      "sha256": "3b09d236ff1605d409baa2cdc358f721103aab5df30647791949e1ef530f2f3f"
+    },
+    {
+      "file": "asoc_backlight.ko",
+      "sha256": "eee61a693ae5e93d568e4c5641ee512449df9118e6b2214475985b100ea2bd67"
+    },
+    {
+      "file": "asoc_lcd.ko",
+      "sha256": "efc41a3c2c90e2fceb3a9eedcd512756ec46fb9ddcd7820777304a136ede4219"
+    },
+    {
+      "file": "asoc_fb.ko",
+      "sha256": "bc96d9b10c58c9ff3a48d9e9624c01355feb276b73ad312311d1743c4f538469"
+    },
+    {
+      "file": "atc260x_adckeypad.ko",
+      "sha256": "5556208257f2c7646948bd4280bfd028c7af8c6aef29809039b05780acddbeac"
+    },
+    {
+      "file": "atc260x_power.ko",
+      "sha256": "d0af9af6447797b48a9197e4e21d366d176ec1c120a5b8d5a6af01c8b7c3d001"
+    },
+    {
+      "file": "atc260x_rtc.ko",
+      "sha256": "08c0b3c36c872699f9c2a719026d9444d712ef7c70425c15c17e73014b467b95"
+    },
+    {
+      "file": "leopard_cpufreq.ko",
+      "sha256": "fa3ea440ba27e2f07d0b33a112b76e5f039aac5c1a20364f1ad94ad4805a1c64"
+    },
+    {
+      "file": "atc260x_audio.ko",
+      "sha256": "bd05033c58ca024689dd7a48abaac7074fcfbd1f030bfe1f0e829be54ce05dcb"
+    },
+    {
+      "file": "sndrv.ko",
+      "sha256": "34de693cb0b3b9a6e4fa6ee6561a29257d745c7810b429d4765b5d26edc254ba"
+    },
+    {
+      "file": "mmc_core.ko",
+      "sha256": "10781d74d322a018f4102e55fa5dbf31a2467fc6a3de7e14cdda24ce4620e32a"
+    },
+    {
+      "file": "asoc_mmc.ko",
+      "sha256": "a35df5ce693502729a1e5fc5c7259bd750699ef2a3f4126b97cf343c94e1ada3"
+    },
+    {
+      "file": "atc260x_cap_gauge.ko",
+      "sha256": "7276926971a73a04a49dfbd5aa4107948f29c75b7c2538de924907a5756e72ad"
+    },
+    {
+      "file": "camera_gc0309.ko",
+      "sha256": "122ffbb22b6c63375653b0ccbdf1c519ad84d13e28193ec4235ae489c7f03905",
+      "parameter": "camera_front_back=3"
+    },
+    {
+      "file": "camera_drv.ko",
+      "sha256": "f6bc703ee14cd282b47166ff574ecda88241875f6ab8f7817fd3b9b3865d9789"
+    },
+    {
+      "file": "gsensor_mc3230.ko",
+      "sha256": "129ad21e4c3cea74bdf89c8a2f30d4e08e457653a5e44c56b76ac41968eb392e"
+    },
+    {
+      "file": "ctp_gslX680.ko",
+      "sha256": "803609c7f584723296e9473913cbead74333f67e5a77b029ab92f1a1a72d8f0e"
+    },
+    {
+      "file": "asoc_vout.ko",
+      "sha256": "cbd05565eed6b36ba414f2cf4e055e9f6b60afd9dd37928616aa9740544fc298"
+    },
+    {
+      "file": "hdmi.ko",
+      "sha256": "42a24b0477fb5741d51fccca55757fea5c492f6482afbecf4fc7d4084f4158df"
+    },
+    {
+      "file": "headset_detect.ko",
+      "sha256": "0e080c7442f6b7ee0750c23ac66a66e327a22a2791e05d9c372d520b42155045"
+    },
+    {
+      "file": "bt_rtl.ko",
+      "sha256": "a0e69a8eb71b2269dff05be573f01754ac4119e8ac140e395cf1b364464a1db2"
+    },
+    {
+      "file": "wlan_8703bs.ko",
+      "sha256": "e70e36a114cf20dfbac20ea887ec373287116bde7ce76b3776dcb67a88fabc8e"
+    }
+  ],
+  "resources": {
+    "misc/config.xml": "c145d35cd659f31a11442f6e31f41c9304e54b9eac32425afcaf8947fcc83e40",
+    "misc/bin_cfg.xml": "f1400fd181a6c44a2c27b9dfbb89cf29c81f19b33a066bb97db9eeeebe6a4bd9",
+    "misc/gpiocfg.xml": "d63bcbe432704b5a078bd07853a39c9ba860a4cc0123cd750e5fd165e4979916",
+    "misc/pinctrl.xml": "fc1f325d4596d376e4ffc0acabcfdaaa6c946973d36e1b7198ca1212d9a9ba6a",
+    "misc/modules/wifi_efuse_8703bs.map": "b7405010f39d3220b7f9b7846649486bea63720e0224824b19e2b9291f001471",
+    "system/etc/firmware/rtl8703bs/rtl8703b_config": "528ccabf27783a0ec63d1fc80d25c9702c8be71eccbcf829e4fd0db98ab459fe",
+    "system/etc/firmware/rtl8703bs/rtl8703b_fw": "72f33edb23b5f3d5a2b21c30d64ff45b518be5a6c2fcf06ba395066164562136"
+  }
+}

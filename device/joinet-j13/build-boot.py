@@ -46,13 +46,16 @@ def unpack(data: bytes) -> tuple[bytes, bytes, bytes]:
     ramdisk = data[rd:rd + rs]
     if not ramdisk.startswith(b"070701") or b"TRAILER!!!\0" not in ramdisk[-1024:]:
         raise ValueError("expected an uncompressed newc initramfs")
-    return data[:page], data[page:page + ks], ramdisk
+    kernel = data[page:page + ks]
+    if data[576:608] != android_id(kernel, ramdisk):
+        raise ValueError("J13 mkbootimg ID does not match the kernel and ramdisk")
+    return data[:page], kernel, ramdisk
 
 
 def repack(stock: bytes, packed: bytes, receipt: dict, profile: dict) -> tuple[bytes, dict]:
     if digest(stock) != profile["stock_boot_sha256"]:
         raise ValueError("boot.img differs from the captured Joinet J13 boot image")
-    header, kernel, original = unpack(stock)
+    header, kernel, _ = unpack(stock)
     if digest(kernel) != profile["stock_kernel_sha256"]:
         raise ValueError("kernel differs from the captured J13 ARM Image")
     if (not isinstance(receipt, dict) or receipt.get("schema") != "diamond.j13-initramfs.v1"
@@ -81,7 +84,7 @@ def repack(stock: bytes, packed: bytes, receipt: dict, profile: dict) -> tuple[b
         "kernel_size_bytes": len(kernel), "kernel_format": "Image",
         "ramdisk_sha256": digest(ramdisk), "ramdisk_size_bytes": len(ramdisk),
         "ramdisk_format": "newc", "initramfs_archive_sha256": digest(packed),
-        "stock_id_matches_mkbootimg": header[576:608] == android_id(kernel, original),
+        "stock_id_matches_mkbootimg": True,
         "bootloader_verified": False, "hardware_tested": False, "flash_enabled": False,
     }
     return image, report
@@ -113,8 +116,7 @@ def main() -> None:
     except (ValueError, OSError, EOFError, zlib.error) as exc:
         parser.exit(1, f"J13 boot image build failed: {exc}\n")
     print(f"Created offline J13 ARM32 boot image {args.output} ({result['size_bytes']} bytes)")
-    if not result["stock_id_matches_mkbootimg"]:
-        print("Stock image ID differs from legacy mkbootimg. Bootloader acceptance is unverified.")
+    print("Verified kernel and ramdisk checksums. Bootloader acceptance is unverified.")
 
 
 if __name__ == "__main__":

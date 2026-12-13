@@ -13,18 +13,18 @@ import (
 )
 
 const (
-	maxTouches = 10
+	maxTouches  = 10
 	reportBytes = 4 + 4*maxTouches
-	evSyn = 0
-	evKey = 1
-	evAbs = 3
-	btnTouch = 330
-	mtX = 53
-	mtY = 54
+	evSyn       = 0
+	evKey       = 1
+	evAbs       = 3
+	btnTouch    = 330
+	mtX         = 53
+	mtY         = 54
 )
 
-type axes struct { minX, maxX, minY, maxY int }
-type point struct { x, y int }
+type axes struct{ minX, maxX, minY, maxY int }
+type point struct{ x, y int }
 
 func touchAxes(s string) (axes, error) {
 	parts := strings.Fields(s)
@@ -46,6 +46,16 @@ func touchAxes(s string) (axes, error) {
 }
 
 func checkTouchBus(root fs.FS) error {
+	var gs702c bool
+	for _, line := range strings.Split(attribute(root, "proc/cpuinfo"), "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if ok && strings.TrimSpace(key) == "Hardware" && strings.TrimSpace(value) == "gs702c" {
+			gs702c = true
+		}
+	}
+	if !gs702c || attribute(root, "sys/bus/i2c/devices/i2c-1/name") == "" {
+		return errors.New("missing GS702C board or touchscreen adapter")
+	}
 	if _, err := fs.Stat(root, "sys/bus/i2c/devices/1-0040"); !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("the BSP already owns the touchscreen address or its status is unknown")
 	}
@@ -58,8 +68,8 @@ func checkTouchBus(root fs.FS) error {
 			continue
 		}
 		name := strings.ToLower(attribute(root, "sys/class/input/"+event.Name()+"/device/name"))
-		if strings.Contains(name, "gslx680") || strings.Contains(name, "silead") {
-			return errors.New("a Silead evdev driver is already active")
+		if name == "" || strings.Contains(name, "gslx680") || strings.Contains(name, "silead") {
+			return errors.New("a Silead evdev driver is active or input discovery is incomplete")
 		}
 	}
 	return nil
@@ -102,12 +112,22 @@ func writeContacts(out io.Writer, points []point) error {
 		return err
 	}
 	pressed := 0
-	if len(points) > 0 { pressed = 1 }
-	if err := event(evKey, btnTouch, pressed); err != nil { return err }
+	if len(points) > 0 {
+		pressed = 1
+	}
+	if err := event(evKey, btnTouch, pressed); err != nil {
+		return err
+	}
 	for _, p := range points {
-		if err := event(evAbs, mtX, p.x); err != nil { return err }
-		if err := event(evAbs, mtY, p.y); err != nil { return err }
-		if err := event(evSyn, 2, 0); err != nil { return err } // SYN_MT_REPORT
+		if err := event(evAbs, mtX, p.x); err != nil {
+			return err
+		}
+		if err := event(evAbs, mtY, p.y); err != nil {
+			return err
+		}
+		if err := event(evSyn, 2, 0); err != nil {
+			return err
+		} // SYN_MT_REPORT
 	}
 	return event(evSyn, 0, 0) // SYN_REPORT
 }

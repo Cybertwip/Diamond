@@ -26,7 +26,7 @@ class KernelInfoTests(unittest.TestCase):
                 '/proc/version': 'Linux version 3.4.0+',
                 '/proc/cpuinfo': 'CPU part : 0xc05\nCPU part : 0xc05\nSerial : private-id',
             }[args[4]]
-        self.assertTrue(args[3].startswith(('getevent -lp', 'for attr ', 'if command -v fbset',
+        self.assertTrue(args[3].startswith(('getevent -lp', 'for attr ', 'for pos ', 'if command -v fbset',
                                             'while read name', 'ls /system/')))
         return 'ABS_MT_POSITION_X : min 0, max 1023' if args[3].startswith('getevent') else ''
 
@@ -67,3 +67,25 @@ class KernelInfoTests(unittest.TestCase):
                 patch.object(subprocess, 'run') as run, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(j13.main(['kernel-info']), 1)
             run.assert_not_called()
+
+    def test_capture_preserves_existing_directory_and_rejects_bad_boot(self):
+        pulls = []
+
+        def call(*args):
+            if args[0] != 'pull':
+                return self.adb('-s', 'serial1', *args)
+            pulls.append(args[1])
+            Path(args[2]).write_bytes(b'bad transfer')
+
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / 'stock'
+            with self.assertRaisesRegex(j13.DeploymentError, 'Stock boot image differs'):
+                j13.capture_stock(call, destination)
+            self.assertEqual(pulls, ['/misc/boot.img'])
+            self.assertFalse(destination.exists())
+            destination.mkdir()
+            (destination / 'keep').write_text('original')
+            with self.assertRaisesRegex(j13.DeploymentError, 'preserved'):
+                j13.capture_stock(call, destination)
+            self.assertEqual(pulls, ['/misc/boot.img'])
+            self.assertEqual((destination / 'keep').read_text(), 'original')

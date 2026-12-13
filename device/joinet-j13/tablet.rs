@@ -20,13 +20,19 @@ pub(super) fn is_touch(name: &str, sys_name: &Path) -> bool {
         })
 }
 
-pub(super) fn has_tablet_keys(file: &File) -> bool {
-    // EVIOCGBIT(EV_KEY, 16) covers volume down, volume up and power.
-    let mut bits = [0u8; 16];
-    if unsafe { ioctl(file.as_raw_fd(), 0x8010_4521 as c_ulong, bits.as_mut_ptr()) } < 0 {
-        return false;
-    }
-    [114, 115, 116].iter().any(|&key| bits[key / 8] & (1 << (key % 8)) != 0)
+pub(super) fn is_keypad(name: &str) -> bool {
+    // The stock headset-detect node also advertises KEY_POWER. Only the
+    // ATC260x keypad and on/off switch should route hardware power events.
+    matches!(name, "atc260x-adckeypad" | "atc260x_onoff")
+}
+
+pub(super) fn hdmi(class_root: &Path) -> String {
+    let state = fs::read_to_string(class_root.join("switch/hdmi_plug/state")).unwrap_or_default();
+    match state.trim() {
+        "1" => "Connected",
+        "0" => "Disconnected",
+        _ => "Unavailable",
+    }.into()
 }
 
 pub(super) fn accelerometer() -> String {
@@ -74,5 +80,12 @@ mod tests {
         for name in ["mc3230", "gpio-keys", "Goodix Capacitive TouchScreen", ""] {
             assert!(!is_touch(name, missing));
         }
+    }
+
+    #[test]
+    fn headset_button_is_not_the_tablet_power_key() {
+        assert!(is_keypad("atc260x_onoff"));
+        assert!(is_keypad("atc260x-adckeypad"));
+        assert!(!is_keypad("headset-detect"));
     }
 }

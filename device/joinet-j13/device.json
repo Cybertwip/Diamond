@@ -23,8 +23,8 @@
   "boot": {
     "format": "legacy Android boot image with raw ARM Image and uncompressed newc",
     "stock_boot_path": "/misc/boot.img",
-    "stock_boot_sha256": "b79be6a5e4f8346d45a7fbbc65fa3276301fe922a88e223e2d21fe1cfe176131",
-    "stock_kernel_sha256": "c637693ee9f4fc0aaa24ff928824222da73ccb1bcdebfc6470d8b1581ff51247",
+    "stock_boot_sha256": "0b46d3a46f1acc1f03d0e8e1b967921bbdd29e91415a31bc110ef5f10485fba0",
+    "stock_kernel_sha256": "3ed820f771eacf08266cc87354ab7b28344160a9090de42e3e6da29b7578e10c",
     "stock_bootloader": "gs702c-2014",
     "stock_ramdisk_limit_bytes": 16777216,
     "provenance": "Read-only ADB capture of /misc/boot.img and /misc/boot_info.xml on the owner's stock J13, 2026-12-13. The kernel banner matches /proc/version. Physical partition offsets and bootloader acceptance of a repack are unknown.",

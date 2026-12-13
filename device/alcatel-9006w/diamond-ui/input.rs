@@ -571,7 +571,7 @@ impl Input {
             #[cfg(not(feature = "joinet-j13"))]
             let is_keys = is_key_device(&name);
             #[cfg(feature = "joinet-j13")]
-            let is_keys = is_key_device(&name) || super::joinet::has_tablet_keys(&file);
+            let is_keys = is_key_device(&name) || super::joinet::is_keypad(&name);
             let controller=if is_touch{None}else{physical_gamepad::Decoder::open(&file)};
             if !is_touch&&!is_keys&&controller.is_none(){continue;}
             let touch = if is_touch {
@@ -688,6 +688,22 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn j13_native_tenth_slot_uses_panel_coordinates_once() {
+        // Stock gslX680 is a type B device. Its driver already applies
+        // the board XML's raw sensor rotation before publishing evdev.
+        let axis = Axis { minimum: 0, maximum: 2048 };
+        let mut d = Decoder::new(Protocol::Slots(10), axis, axis, 1024, 600, Rotation::R0).unwrap();
+        event(&mut d, EV_ABS, ABS_MT_SLOT, 9);
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, 65535);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_X, 1024);
+        event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 2048);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(512, 599)));
+        event(&mut d, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Up(512, 599)));
+    }
+
     #[cfg(feature = "joinet-j13")]
     #[test]
     fn j13_type_a_preserves_native_landscape_and_releases_empty_frame() {

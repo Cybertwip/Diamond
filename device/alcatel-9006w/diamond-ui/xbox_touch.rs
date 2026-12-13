@@ -6,7 +6,8 @@ use super::{Screen, touch_controls::{Gamepad,Rect,XboxLayout}};
 use super::super::{fit_text,text_width};
 
 const PLAYING:&str="/run/diamond-app/session/tmp/user-runtime/xbox-touch-state";
-const NONBLOCK_NOFOLLOW:i32=0x20800;
+// O_NONBLOCK | O_NOFOLLOW for the desktop preview host and Linux targets.
+const NONBLOCK_NOFOLLOW:i32=if cfg!(target_os="macos"){0x104}else{0x20800};
 const APP_UID:u32=65534;
 
 #[derive(Default)]

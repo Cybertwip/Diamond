@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -27,7 +29,8 @@ def shared(name: str):
 cpio = shared("build-initramfs")
 ui = shared("build-diamond-ui")
 busybox = shared("prepare-busybox")
-APPLETS = ("sh", "mount", "mkdir", "mdev", "sleep")
+APPLETS = ("sh", "mount", "mkdir", "mdev", "sleep", "cat", "grep", "insmod")
+BOARD = json.loads((HERE / "device.json").read_text())
 
 
 def digest(data: bytes) -> str:
@@ -41,7 +44,53 @@ def regular(path: Path, limit: int) -> bytes:
     return path.read_bytes()
 
 
-def entries(stage: Path) -> list[tuple[str, bytes, int]]:
+def stock_drivers(stock: Path) -> dict[str, bytes]:
+    """Only use the matched BSP's pinned files, in the stock dependency order."""
+    boot = regular(stock / "misc/boot.img", 32 * 1024 * 1024)
+    if digest(boot) != BOARD["boot"]["stock_boot_sha256"]:
+        raise ValueError("unexpected J13 stock boot image")
+    profile = json.loads((HERE / "kernel/stock.json").read_text())
+    banner = profile["kernel_version"].encode()
+    if banner not in boot:
+        raise ValueError("J13 kernel version mismatch")
+    result = {"etc/j13-version": banner + b"\n"}
+    loaded = set()
+    order = []
+    for record in profile["modules"]:
+        filename = record["file"]
+        if not re.fullmatch(r"[A-Za-z0-9_]+\.ko", filename) or filename in loaded:
+            raise ValueError(f"invalid J13 module name {filename}")
+        path = "misc/modules/" + filename
+        data = regular(stock / path, 4 * 1024 * 1024)
+        if digest(data) != record["sha256"]:
+            raise ValueError(f"unexpected J13 module hash for {filename}")
+        # 32-bit little-endian ET_REL, EM_ARM. Keep this kernel and module ABI paired.
+        if (not data.startswith(b"\x7fELF\x01\x01\x01") or data[16:20] != b"\x01\x00\x28\x00"
+                or b"\0vermagic=" + profile["vermagic"].encode() + b"\0" not in data):
+            raise ValueError(f"invalid J13 ARM module or vermagic for {filename}")
+        deps = re.search(rb"\x00depends=([A-Za-z0-9_,]*)\x00", data)
+        if not deps or any(dep and dep + ".ko" not in loaded for dep in deps[1].decode().split(",")):
+            raise ValueError(f"missing or misordered J13 dependency for {filename}")
+        result[path] = data
+        loaded.add(filename)
+        # Both camera_detect nodes reported camera_gc0309.ko. This is the
+        # front + back mask used for a shared sensor by insmod_camera.sh.
+        parameter = record.get("parameter", "")
+        if parameter and (filename, parameter) != ("camera_gc0309.ko", "camera_front_back=3"):
+            raise ValueError(f"unsupported J13 module option for {filename}")
+        order.append(("/" + path + " " + parameter).rstrip())
+    result["etc/j13-modules"] = ("\n".join(order) + "\n").encode()
+    for path, expected in profile["resources"].items():
+        data = regular(stock / path, 1024 * 1024)
+        if digest(data) != expected:
+            raise ValueError(f"unexpected J13 board or firmware file {path}")
+        result[path] = data
+    return result
+
+
+def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False) -> list[tuple[str, bytes, int]]:
+    if stock and touch_fallback:
+        raise ValueError("the stock J13 already uses the native GSLX680 driver")
     binary = regular(stage / "busybox", busybox.MAX_BINARY_BYTES)
     busybox.validate_binary(binary, "arm", busybox.OFFICIAL)
     helper = regular(stage / "diamond-target", 16 * 1024 * 1024)
@@ -62,24 +111,45 @@ def entries(stage: Path) -> list[tuple[str, bytes, int]]:
     files["init"] = (HERE / "runtime/init").read_bytes(), stat.S_IFREG | 0o755
     files["bin/busybox"] = binary, stat.S_IFREG | 0o755
     for applet in APPLETS:
+        if b"\0" + applet.encode() + b"\0" not in binary:
+            raise ValueError(f"BusyBox lacks the required {applet} applet")
         files["bin/" + applet] = b"busybox", stat.S_IFLNK | 0o777
     files["sbin/diamond-target"] = helper, stat.S_IFREG | 0o755
     files["opt/diamond/bin/dashboard"] = dashboard, stat.S_IFREG | 0o755
     files["etc/mdev.conf"] = (PIXI / "runtime/mdev.conf").read_bytes(), stat.S_IFREG | 0o644
     files["storage/Device"] = b"/run/Device", stat.S_IFLNK | 0o777
+    if stock:
+        for path, data in stock_drivers(stock).items():
+            for directory in Path(path).parents:
+                if directory != Path("."):
+                    files[str(directory)] = b"", stat.S_IFDIR | 0o755
+            files[path] = data, stat.S_IFREG | 0o600
+    elif touch_fallback:
+        if b"watch-touch" not in helper:
+            raise ValueError("diamond-target lacks the optional GSLX680 driver")
+        touch = BOARD["drivers"]["touch"]
+        limits = touch["evdev_x_range"] + touch["evdev_y_range"]
+        files["etc/j13-touch.axes"] = (" ".join(map(str, limits)) + "\n").encode(), stat.S_IFREG | 0o600
     for license_file in cpio.FONT_LICENSES:
         files["usr/share/licenses/diamond/" + license_file.name] = license_file.read_bytes(), stat.S_IFREG | 0o644
     return [(name, data, mode) for name, (data, mode) in sorted(files.items())]
 
 
-def build(stage: Path, output: Path) -> dict:
+def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: bool = False) -> dict:
     report = output.with_name(output.name + ".json")
-    check_output_paths([output, report], [stage, HERE.parent, *cpio.FONT_LICENSES])
-    content = entries(stage)
+    if stock and output.resolve().is_relative_to(stock.resolve()):
+        raise ValueError("keep generated images outside the stock capture")
+    check_output_paths([output, report], [stage, HERE.parent, *cpio.FONT_LICENSES, *([stock] if stock else [])])
+    content = entries(stage, stock, touch_fallback)
     data = cpio.pack_initramfs(content)
+    expanded_size = len(gzip.decompress(data))
+    if expanded_size > BOARD["boot"]["stock_ramdisk_limit_bytes"]:
+        raise ValueError("expanded newc exceeds the J13 ramdisk limit")
     metadata = {
         "schema": "diamond.j13-initramfs.v1", "board": "joinet-j13", "architecture": "arm",
         "format": "newc+gzip", "size_bytes": len(data), "sha256": digest(data),
+        "expanded_size_bytes": expanded_size, "touch_fallback": touch_fallback,
+        "stock_boot_sha256": BOARD["boot"]["stock_boot_sha256"] if stock else None,
         "storage": "ram", "kernel_included": False, "hardware_tested": False, "flash_enabled": False,
         "files": {name: digest(blob) for name, blob, mode in content if stat.S_ISREG(mode)},
     }
@@ -92,9 +162,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    driver = parser.add_mutually_exclusive_group()
+    driver.add_argument("--stock", type=Path, help="read-only root of the matching J13 stock capture")
+    driver.add_argument("--touch-fallback", action="store_true", help="already initialized, unclaimed GSLX680 on a custom BSP only")
     args = parser.parse_args()
     try:
-        metadata = build(args.stage, args.output)
+        metadata = build(args.stage, args.output, args.stock, args.touch_fallback)
     except (OSError, ValueError) as error:
         parser.exit(1, f"J13 ramdisk build failed: {error}\n")
     print(f"Built {args.output} ({metadata['size_bytes']} bytes, SHA256 {metadata['sha256']})")

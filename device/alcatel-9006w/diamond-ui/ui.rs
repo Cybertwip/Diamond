@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Alcatel 9006W framebuffer, input and service adapter for the shared dashboard.
+// Tablet framebuffer, input and service adapter for the shared dashboard.
 // The J36 main function and its hardware/service initialization are excluded
 // by the alcatel-9006w Cargo feature.
 
@@ -40,6 +40,7 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
 
 const UI_REVISION: &str = "r22.3.51-charge-park";
 const J13: bool = cfg!(feature = "joinet-j13");
+const DEFAULT_ROTATION: Rotation = if J13 { Rotation::R0 } else { Rotation::R90 };
 const TABLET: &str = if J13 { "Joinet J13" } else { "Alcatel 9006W" };
 const TOUCH_WAIT: &str = if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
 const STATE_DIR: &str = "/run/diamond-userdata/diamond";
@@ -76,21 +77,23 @@ fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidIn
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600, preview_loop: None,
-        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false,preview_charge_park:false };
+        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:!J13,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false,preview_charge_park:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
         let option = args[at].as_str();
         if option == "--help" || option == "-h" {
             if args.len() != 1 { return Err(invalid("--help must be used alone")); }
+            let rotations = if J13 { "0|180" } else { "90|270" };
+            let recovery = if J13 { "adfu" } else { "edl" };
             println!("Diamond dashboard — {TABLET}\n\n\
-                dashboard [--rotation 90|270] [--calibrate-touch]\n\
-                dashboard --boot-splash [--rotation 90|270]\n\
+                dashboard [--rotation {rotations}] [--calibrate-touch]\n\
+                dashboard --boot-splash [--rotation {rotations}]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                 dashboard --render-carousel-loop FRAMES.ppm [--width 640 --height 360] [--preview-controller on]\n\
                 dashboard --render-tile-loop FRAMES.ppm --preview-select 0..9 [--width 1920 --height 1080]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|edl|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
+                          [--preview-page home|recents|settings|device|{recovery}|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-notification call|sms|reply|alice]\n\n\
                 Normal mode queries fb0 and the touchscreen's evdev axes. Preview renders the same\n\
@@ -130,6 +133,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 value.preview_charge_park=argument=="charge-park";
                 value.preview_page=match argument.as_str() {
                 "charge-park" => Page::Home,
+                "adfu" if J13 => Page::Edl,
                 "home"|"lock" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
                 "archive" => Page::Files(FileKind::Storage), "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
                 "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,"xbox"=>Page::Application("xbox"),
@@ -172,6 +176,10 @@ fn bounded_text(path: impl AsRef<Path>, maximum: usize) -> io::Result<String> {
 fn attribute(path: &str) -> String { bounded_text(path, 4096).unwrap_or_else(|_| "Unavailable".into()) }
 
 fn backlight_directory(class_root: &Path) -> io::Result<PathBuf> {
+    if J13 {
+        let actions = class_root.join("backlight/act_pwm_backlight");
+        if actions.join("max_brightness").is_file() { return Ok(actions); }
+    }
     let legacy = class_root.join("leds/lcd-backlight");
     if legacy.join("max_brightness").is_file() { return Ok(legacy); }
     let mut selected = None;
@@ -211,6 +219,11 @@ fn set_brightness(percent: u32) -> io::Result<()> {
 fn usb_state(sysfs: &Path) -> io::Result<String> {
     if let Ok(state) = bounded_text(sysfs.join("class/android_usb/android0/state"), 128) {
         return Ok(state);
+    }
+    if J13 {
+        if let Ok(state) = bounded_text(sysfs.join("class/udc/aotg_udc.0/state"), 128) {
+            return Ok(state);
+        }
     }
     let controller = bounded_text(sysfs.join("kernel/config/usb_gadget/diamond-9006w/UDC"), 128)?;
     if controller.is_empty() { return Ok("USB console unbound".into()); }
@@ -297,6 +310,8 @@ fn read_volume() -> Option<volume_control::Level> {
 #[derive(Clone)]
 struct Status {
     kernel: String, battery: String, usb: String, uptime: String,
+    #[cfg(feature = "joinet-j13")]
+    hdmi: String,
     brightness: Option<u32>, volume:Option<volume_control::Level>, backlight: String,
     orientation:String,
     storage:String,
@@ -307,6 +322,8 @@ struct Status {
 impl Status {
     fn preview() -> Self {
         Self { kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
+            #[cfg(feature = "joinet-j13")]
+            hdmi: "Not probed in preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
             brightness: None,volume:None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
             battery_meter:"BAT ?".into(),clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
@@ -326,6 +343,8 @@ impl Status {
         let radio=radio_status::read(Path::new("/run/diamond-radio-status"),radio_status::uptime_ms(&uptime));
         Self {
             kernel: attribute("/proc/sys/kernel/osrelease"),
+            #[cfg(feature = "joinet-j13")]
+            hdmi: joinet::hdmi(Path::new("/sys/class")),
             battery_meter:battery.as_ref().map(Battery::meter).unwrap_or_else(|_|"BAT ?".into()),
             battery:battery.map(|value|value.description).unwrap_or_else(|_|"Battery unavailable".into()),
             clock:super::clock::label(),radio,
@@ -1262,13 +1281,19 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             }
         },
         Page::Device=>{
-            let rows:Vec<(String,String)>=vec![
+            let mut rows:Vec<(String,String)>=vec![
                 ("KERNEL".into(),app.status.kernel.clone()),("FRAMEBUFFER".into(),app.display.clone()),("TOUCH".into(),app.touch.clone()),
                 ("USB CONSOLE".into(),app.status.usb.clone()),("BATTERY".into(),app.status.battery.clone()),("BACKLIGHT".into(),app.status.backlight.clone()),
                 ("ACCELEROMETER".into(),app.status.orientation.clone()),("STORAGE".into(),app.status.storage.clone()),
-                ("UPTIME".into(),app.status.uptime.clone()),("MODEM".into(),if !app.status.radio.available{"UNAVAILABLE"}else if !app.status.radio.registered{"NOT REGISTERED"}else{"REGISTERED"}.into()),
-                ("IMEI".into(),app.device_identity.label().to_owned()),
+                ("UPTIME".into(),app.status.uptime.clone()),
             ];
+            #[cfg(feature = "joinet-j13")]
+            rows.extend([("BOARD".into(), TABLET.into()), ("HDMI".into(), app.status.hdmi.clone())]);
+            #[cfg(not(feature = "joinet-j13"))]
+            rows.extend([
+                ("MODEM".into(),if !app.status.radio.available{"UNAVAILABLE"}else if !app.status.radio.registered{"NOT REGISTERED"}else{"REGISTERED"}.into()),
+                ("IMEI".into(),app.device_identity.label().to_owned()),
+            ]);
             debug_assert_eq!(rows.len(),DEVICE_INFO_ROWS);
             app.info_scroll=app.info_scroll.min(rows.len().saturating_sub(view::info_visible(h)));
             view::device_info(screen,&rows,app.info_scroll);
@@ -1507,7 +1532,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         native_splash::Scene::new(&mut screen).draw(&mut screen,93);
         return write_ppm(&mut output,&screen);
     }
-    let mut app=App::new(true,options.rotation.unwrap_or(Rotation::R90));
+    let mut app=App::new(true,options.rotation.unwrap_or(DEFAULT_ROTATION));
     app.page=options.preview_page; app.selected=options.preview_select;app.light=options.preview_light;app.phone_capable=options.preview_phone;app.controller_available=options.preview_controller;app.alerts.set_controller(app.controller_available);
     if app.page==Page::Application("xbox"){
         app.launch("xbox",None,options.width,options.height);
@@ -1959,7 +1984,7 @@ fn startup_stage(stage:&str) {
 fn run_live(options: Options) -> io::Result<()> {
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
-    let mut app=App::new(false,Rotation::R90);load_preferences(&mut app);
+    let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     if J13 {
         app.phone_capable = false;
         app.auto_rotate = false;
@@ -2076,9 +2101,9 @@ fn run_live(options: Options) -> io::Result<()> {
             inputs.discard_pending_contacts();
         }
         if app.screen_lock.tick(polled){frame_clock.invalidate();}
-        if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
+        if app.phone_capable&&alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
-        if app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
+        if app.phone_capable&&app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
         if app.alerts.modal()&&!alert_input_blocked {
             app.gesture=None;app.edge_gesture=None;app.notice_touch=None;
             let commands=app.pointer.touch(Touch::Cancel,polled);app.send(commands);
@@ -2145,7 +2170,7 @@ fn run_live(options: Options) -> io::Result<()> {
             app.status=status;
         }
         let usb_before=app.usb.active();
-        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
+        let can_open=!J13&&app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
@@ -2494,7 +2519,7 @@ pub fn run() -> io::Result<()> {
     let args=std::env::args().skip(1).collect::<Vec<_>>();
     let Some(options)=options(&args)? else {return Ok(());};
     if let Some(path)=options.preview.clone() {preview(options,&path)}
-    else if options.boot_splash {boot_animation::run(options.rotation.unwrap_or(Rotation::R90))} else {run_live(options)}
+    else if options.boot_splash {boot_animation::run(options.rotation.unwrap_or(DEFAULT_ROTATION))} else {run_live(options)}
 }
 
 #[cfg(test)]
@@ -2592,6 +2617,25 @@ mod tests {
         }
     }
     impl Drop for SysfsFixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn j13_sysfs_does_not_need_a_device_tree_or_a_modem() {
+        let sysfs = SysfsFixture::new();
+        sysfs.write("backlight/act_pwm_backlight/max_brightness", b"255\n");
+        sysfs.write("backlight/act_pwm_backlight/brightness", b"160\n");
+        sysfs.write("switch/hdmi_plug/state", b"1\n");
+        sysfs.write("class/udc/aotg_udc.0/state", b"configured\n");
+        sysfs.write("atc260x-battery/type", b"Battery\n");
+        sysfs.write("atc260x-battery/status", b"Charging\n");
+        sysfs.write("atc260x-battery/capacity", b"53\n");
+        assert_eq!(brightness_at(&backlight_directory(&sysfs.0).unwrap()).unwrap(), (160, 255));
+        assert_eq!(joinet::hdmi(&sysfs.0), "Connected");
+        assert_eq!(usb_state(&sysfs.0).unwrap(), "configured");
+        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+53%");
+        assert!(!options(&[]).unwrap().unwrap().preview_phone);
+        assert_eq!(DEFAULT_ROTATION, Rotation::R0);
+    }
+
     #[test]
     fn mainline_backlight_selection_checks_compatible_and_refuses_ambiguity() {
         let fixture = SysfsFixture::new();

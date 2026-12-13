@@ -21,6 +21,20 @@ mdev -s
 mount -t tmpfs -o mode=0755,size=32m tmpfs /run || park runtime
 mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
 mkdir -p /run/diagnostics /run/diamond-userdata/diamond /run/Device
+if [ -f /etc/j13-modules ]; then
+    # This is the captured 3.4.0+ kernel only. Do not probe the other
+    # touchscreen or sensor variants shipped in the vendor's module folder.
+    [ "$(cat /proc/version)" = "$(cat /etc/j13-version)" ] || park kernel-version
+    grep -q '^Hardware[[:space:]]*:[[:space:]]*gs702c[[:space:]]*$' /proc/cpuinfo || park board
+    while read -r module parameter; do
+        if insmod "$module" ${parameter:+"$parameter"}; then
+            echo "loaded $module"
+        else
+            echo "failed $module"
+        fi
+    done < /etc/j13-modules > /run/diagnostics/modules.log 2>&1
+    mdev -s
+fi
 echo joinet-j13 > /run/diamond-j13-initramfs
 echo ram > /run/diamond-storage-kind
 echo ram > /run/diamond-preferences-ready
@@ -28,6 +42,9 @@ echo ram > /run/diamond-preferences-ready
 echo not-started > /run/diamond-splash-release
 
 /sbin/diamond-target watch-radio &
+if [ -f /etc/j13-touch.axes ]; then
+    /sbin/diamond-target watch-touch > /run/diagnostics/touch.log 2>&1 &
+fi
 while :; do
     mdev -s
     /sbin/diamond-target drivers > /run/diagnostics/drivers.json

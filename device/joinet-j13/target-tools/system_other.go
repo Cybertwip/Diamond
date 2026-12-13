@@ -10,6 +10,6 @@ import (
 
 var errUnsupported = errors.New("requires Linux on ARM32")
 
-func setClock(int64) error     { return errUnsupported }
-func powerAction(string) error { return errUnsupported }
+func setClock(int64) error         { return errUnsupported }
+func powerAction(string) error     { return errUnsupported }
 func watchTouch(fs.FS, axes) error { return errUnsupported }

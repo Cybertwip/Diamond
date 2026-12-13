@@ -554,11 +554,37 @@ mod tests {
          FixInfo { line_length: 2432, smem_len: 2432 * 2048, visual: 2, ..FixInfo::default() })
     }
 
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn j13_act_fb_preserves_the_selected_page_in_a_triple_buffer() {
+        let (mut var, mut fix) = fixture();
+        var.xres = 1024;
+        var.yres = 600;
+        var.xres_virtual = 1024;
+        var.yres_virtual = 1800;
+        fix.line_length = 4096;
+        fix.smem_len = fix.line_length * var.yres_virtual;
+        for yoffset in [0, 600, 1200] {
+            var.yoffset = yoffset;
+            let layout = Layout::validate(&var, &fix).unwrap();
+            let mut target = vec![0; fix.smem_len as usize];
+            let source = vec![0xff; 1024 * 600 * 4];
+            layout.copy_rgb(&mut target, &source, Rotation::R0).unwrap();
+            let start = 4096 * yoffset as usize;
+            assert!(target[..start].iter().all(|&v| v == 0));
+            assert!(target[start..layout.mapped_len].iter().all(|&v| v == 0xff));
+            assert!(target[layout.mapped_len..].iter().all(|&v| v == 0));
+        }
+        var.yoffset = 1201;
+        assert!(Layout::validate(&var, &fix).is_err());
+    }
+
     #[test]
     fn boot_spinner_keeps_live_scanout_and_falls_back_to_a_real_commit_when_unverified() {
         let (var,fix)=fixture();
         let layout=Layout::validate(&var,&fix).unwrap();
-        let address=unsafe{mmap(std::ptr::null_mut(),layout.mapped_len,3,0x22,-1,0)};
+        let map_anon = if cfg!(target_os = "macos") { 0x1000 } else { 0x20 };
+        let address=unsafe{mmap(std::ptr::null_mut(),layout.mapped_len,3,2 | map_anon,-1,0)};
         assert_ne!(address as isize,-1);
         let mapped=NonNull::new(address.cast()).unwrap();
         // /dev/null has no fb ioctl: an attempted modeset in either verified
@@ -576,7 +602,10 @@ mod tests {
         fb.present_spinner(&image,(1,0,2,1),true).unwrap();
         assert_eq!(pixel(0),[0x3c,0x3c,0x3c,0xff]); // No overwrite beyond dirty bounds.
         assert_eq!(pixel(1),[0x72,0x72,0x72,0xff]);
-        assert_eq!(fb.present_spinner(&image,(1,0,2,1),false).unwrap_err().raw_os_error(),Some(25));
+        let errno = fb.present_spinner(&image,(1,0,2,1),false).unwrap_err().raw_os_error();
+        // A sandboxed macOS preview can reject the Linux ioctl with EPERM
+        // before /dev/null would report ENOTTY.
+        assert!(errno == Some(25) || (cfg!(target_os = "macos") && errno == Some(1)));
     }
 
     #[test]

@@ -37,7 +37,7 @@ def symbols(text: str) -> dict[str, str]:
     return result
 
 
-def merge(stock: str, ramdisk: Path) -> tuple[str, dict[str, str]]:
+def merge(stock: str, ramdisk: Path, touch_fallback: bool = False) -> tuple[str, dict[str, str]]:
     base = symbols(stock)
     if (base.get("CONFIG_ARM") != "y" or base.get("CONFIG_CPU_V7") != "y"
             or base.get("CONFIG_ARM64") == "y" or base.get("CONFIG_CPU_BIG_ENDIAN") == "y"):
@@ -49,6 +49,8 @@ def merge(stock: str, ramdisk: Path) -> tuple[str, dict[str, str]]:
     if not re.fullmatch(r"[/A-Za-z0-9_.+-]+", str(ramdisk)):
         raise ValueError("the legacy initramfs tool requires a simple build path")
     additions = symbols((HERE / "kernel/ramdisk.config").read_text())
+    if touch_fallback:
+        additions.update(CONFIG_I2C_CHARDEV="y", CONFIG_INPUT_MISC="y", CONFIG_INPUT_UINPUT="y")
     additions["CONFIG_INITRAMFS_SOURCE"] = f'"{ramdisk}"'
     # Let Kconfig select the gzip choice even if Android used another compressor.
     values = {k: v for k, v in base.items() if not k.startswith("CONFIG_INITRAMFS_COMPRESSION_")}
@@ -96,6 +98,8 @@ def build(args) -> None:
     if (receipt.get("board") != "joinet-j13" or receipt.get("architecture") != "arm"
             or receipt.get("sha256") != digest(packed)):
         raise ValueError("expected a matching J13 ARMv7 ramdisk receipt")
+    if receipt.get("stock_boot_sha256"):
+        raise ValueError("do not use captured modules with a locally compiled BSP")
     raw = gzip.decompress(packed)
     if not raw.startswith(b"070701"):
         raise ValueError("expected a newc initramfs")
@@ -114,7 +118,7 @@ def build(args) -> None:
         work = Path(tmp)
         cpio = work / "j13.cpio"
         cpio.write_bytes(raw)
-        merged, required = merge(original.decode(), cpio)
+        merged, required = merge(original.decode(), cpio, receipt.get("touch_fallback", False))
         (work / ".config").write_text(merged)
         command = [args.make, "-C", str(source), f"O={work}", "ARCH=arm", f"CROSS_COMPILE={args.cross_compile}"]
         subprocess.run(command + ["oldnoconfig"], env=env, check=True)
