@@ -610,6 +610,27 @@ class CommonBuildTests(unittest.TestCase):
         compile_board.assert_not_called()
         publish.assert_not_called()
 
+    def test_vm_board_cache_miss_has_both_prebuilt_clients(self):
+        from types import SimpleNamespace
+        ota = self.root / "diamond-ota"
+        ota.write_bytes(b"updater")
+        (self.root / "neogeo").write_bytes(b"store")
+        payload = self.root / "source.tar.gz"
+        build.source_archive(payload, self.args("j36-ultra"), ota)
+        with tarfile.open(payload) as archive:
+            self.assertEqual(archive.extractfile("inputs/diamond-ota").read(), b"updater")
+            self.assertEqual(archive.extractfile("inputs/neogeo").read(), b"store")
+        workers = [self.args(board) for board in build.BOARDS]
+        workers += [SimpleNamespace(target=target, architecture=bits, vm="diamond", jobs=3)
+                    for target, bits in (("joinet-j13", 32), ("apps", 32), ("apps", 64))]
+        for args in workers:
+            command = build.vm_worker_command(args, "/remote")
+            self.assertIn("DIAMOND_OTA_CLIENT=/remote/inputs/diamond-ota", command)
+            self.assertIn("DIAMOND_NEOGEO_CLIENT=/remote/inputs/neogeo", command)
+        for board in build.BOARDS:
+            command = build.vm_worker_command(self.args(board, "--kernel-only"), "/remote")
+            self.assertFalse(any("_CLIENT=" in arg for arg in command))
+
     def test_vm_archive_selects_one_box_source_by_target_architecture(self):
         from types import SimpleNamespace
         for directory in ("box86", "box64"):

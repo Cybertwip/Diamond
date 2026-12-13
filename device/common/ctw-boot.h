@@ -82,7 +82,19 @@ static int ctw_slot(int media, int kind, const char *path, uint64_t version) {
         (CTW_BOARD == 1 ? 32ULL : 9ULL) << 20;
     const uint64_t reserve = (CTW_BOARD == 1 && kind == CTW3_BOOT) ? 2ULL<<20 : 0;
     uint64_t actual = 0, bytes = 0;
-    if (kind == CTW3_APPS) version = 0;
+    if (kind == CTW3_APPS) {
+        /* A full manifest left on the card must not hide newer components.
+         * Probe against the installed apps version, then recheck on the
+         * validated writable slot before changing anything. */
+        version = 0;
+        if (ctw_components_present(media) == 1) {
+            int probe = open(path, O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if (probe < 0) return -1;
+            int installed = ctw3_installed(probe, CTW_ARCH, &version);
+            close(probe);
+            if (installed < 0) return -1;
+        }
+    }
     int result = ctw3_check(media, CTW_BOARD, CTW_ARCH, kind, version, release_key, &bytes);
     int components = !result && kind == CTW3_APPS && ctw_components_present(media) == 1;
     if (components) result = 1;

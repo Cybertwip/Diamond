@@ -719,8 +719,7 @@ def source_archive(path, args, ota=None):
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
         if ota is not None:
             archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
-            if args.target == "apps":
-                archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
+            archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -754,8 +753,8 @@ def vm_worker_command(args, remote, loader_id=None):
             command.append(name + "=" + os.environ[name])
     if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
         command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
-    if args.target == "apps":
         command.append("DIAMOND_NEOGEO_CLIENT=" + remote + "/inputs/neogeo")
+    if args.target == "apps":
         arch = kernel_architecture(args.architecture)
         return command + ["DIAMOND_WIN32=" + win32_setting(),
                           "python3", remote + "/Diamond/device/common/tablet_apps.py",
@@ -847,12 +846,12 @@ def mac_build(args, destination, loader_id=None):
             local = Path(temporary)
             ota = None
             if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
-                # The VM need not carry a second copy of the host Go SDK.
+                # Any board can rebuild the shared apps on a cache miss.
+                # Cross-compile both clients so the VM needs no system Go SDK.
                 ota = local / "diamond-ota"
                 run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
                      "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
-            if args.target == "apps":
                 run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
                      "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
