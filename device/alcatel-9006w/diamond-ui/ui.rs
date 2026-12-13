@@ -67,6 +67,7 @@ enum PreviewLoop { Carousel, Tile }
 struct Options {
     preview: Option<PathBuf>, width: usize, height: usize, rotation: Option<Rotation>,
     preview_loop: Option<PreviewLoop>,
+    preview_status: Option<String>,
     preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool, preview_controller:bool, preview_notification:Option<String>,
     calibrate_touch:bool,
     preview_archive:bool,
@@ -76,7 +77,7 @@ struct Options {
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
-    let mut value = Options { preview: None, width: 1024, height: 600, preview_loop: None,
+    let mut value = Options { preview: None, width: 1024, height: 600, preview_loop: None, preview_status: None,
         rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:!J13,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false,preview_charge_park:false };
     let mut at = 0;
     let mut preview_arguments=false;
@@ -86,16 +87,18 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             if args.len() != 1 { return Err(invalid("--help must be used alone")); }
             let rotations = if J13 { "0|180" } else { "90|270" };
             let recovery = if J13 { "adfu" } else { "edl" };
+            let last_tile = TILE_COUNT - 1;
             println!("Diamond dashboard — {TABLET}\n\n\
                 dashboard [--rotation {rotations}] [--calibrate-touch]\n\
                 dashboard --boot-splash [--rotation {rotations}]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
                 dashboard --render-carousel-loop FRAMES.ppm [--width 640 --height 360] [--preview-controller on]\n\
-                dashboard --render-tile-loop FRAMES.ppm --preview-select 0..9 [--width 1920 --height 1080]\n\
+                dashboard --render-tile-loop FRAMES.ppm --preview-select 0..{last_tile} [--width 1920 --height 1080]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|{recovery}|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
+                          [--preview-page home|recents|settings|device|{recovery}|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..{last_tile}]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
-                          [--preview-notification call|sms|reply|alice]\n\n\
+                          [--preview-status \"YYYY-MM-DD HH:MM UTC\"] [--preview-notification call|sms|reply|alice]\n\n\
+                --preview-status shows a fixed clock, connected radios and a charging battery.\n\
                 Normal mode queries fb0 and the touchscreen's evdev axes. Preview renders the same\n\
                 Diamond artwork without opening devices, reading sysfs, or running services.\n\
                 Loop modes write 16 fps PPM frames for encoding.");
@@ -105,7 +108,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         if option=="--boot-splash" {value.boot_splash=true;at+=1;continue;}
         at += 1;
         let argument = args.get(at).ok_or_else(|| invalid("missing option value"))?;
-        if matches!(option,"--width"|"--height"|"--preview-page"|"--preview-select"|"--preview-theme"|"--preview-phone"|"--preview-controller"|"--preview-notification"){preview_arguments=true;}
+        if matches!(option,"--width"|"--height") || option.starts_with("--preview-") { preview_arguments=true; }
         match option {
             "--render-preview" | "--render-carousel-loop" | "--render-tile-loop" => {
                 if value.preview.is_some() { return Err(invalid("choose a single preview output")); }
@@ -125,6 +128,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-select" => value.preview_select = argument.parse().map_err(|_| invalid("invalid preview selection"))?,
             "--preview-theme" => value.preview_light=match argument.as_str(){"dark"=>false,"light"=>true,_=>return Err(invalid("preview theme must be dark or light"))},
             "--preview-notification" => value.preview_notification=Some(argument.clone()),
+            "--preview-status" => value.preview_status=Some(argument.clone()),
             "--preview-controller"=>value.preview_controller=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview controller must be on or off"))},
             "--preview-phone" => value.preview_phone=match argument.as_str(){"on"=>true,"off"=>false,_=>return Err(invalid("preview phone capability must be on or off"))},
             "--preview-page" => {
@@ -327,6 +331,20 @@ impl Status {
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
             brightness: None,volume:None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
             battery_meter:"BAT ?".into(),clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
+    }
+    fn demo(clock: String, phone: bool) -> Self {
+        let battery = Battery {
+            description: "86% charging".into(), capacity: Some(86), voltage: None,
+            present: Some(true), charging: true, estimated: false,
+        };
+        Self {
+            clock, battery_meter: battery.meter(), battery: battery.description,
+            radio: radio_status::Radio {
+                wifi_connected: true, wifi_dbm: Some(-48),
+                available: phone, registered: phone, quality: phone.then_some(88),
+            },
+            ..Self::preview()
+        }
     }
     fn read(gauge:&mut touch_policy::BatteryDisplay) -> Self {
         let light = brightness();
@@ -1563,6 +1581,9 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         return write_ppm(&mut output,&screen);
     }
     let mut app=App::new(true,options.rotation.unwrap_or(DEFAULT_ROTATION));
+    if let Some(clock) = options.preview_status {
+        app.status = Status::demo(clock, options.preview_phone);
+    }
     app.page=options.preview_page; app.selected=options.preview_select;app.light=options.preview_light;app.phone_capable=options.preview_phone;app.controller_available=options.preview_controller;app.alerts.set_controller(app.controller_available);
     if app.page==Page::Application("xbox"){
         app.launch("xbox",None,options.width,options.height);
@@ -1599,11 +1620,13 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         let tiles = app.tiles();
         let start = app.selected_slot();
         let lap = FRAMES_PER_TILE * tiles.len();
-        for frame in 0..2*lap {
+        // Start on the centered selection, including for static WebP viewers.
+        let first = lap + FRAMES_PER_TILE - 1;
+        for frame in 0..first+lap {
             let step = frame % lap;
             app.selected=tiles[(start + step/FRAMES_PER_TILE) % tiles.len()];
             render(&mut screen,&mut app,&assets,step as f32 * STEP,STEP);
-            if frame >= lap { write_ppm(&mut output,&screen)?; }
+            if frame >= first { write_ppm(&mut output,&screen)?; }
         }
         return Ok(());
     }
@@ -2800,6 +2823,22 @@ mod tests {
         assert!(options(&["--render-preview".into(),"view.ppm".into(),"--width".into(),"99999".into()]).is_err());
         let parsed=options(&["--render-preview".into(),"view.ppm".into(),"--preview-page".into(),"settings".into()]).unwrap().unwrap();
         assert_eq!(parsed.preview_page,Page::Settings);
+    }
+    #[test]
+    fn demo_status_is_opt_in_and_respects_modem_capability() {
+        let clock = "2026-12-13 10:08 UTC";
+        assert!(options(&["--preview-status".into(), clock.into()]).is_err());
+        let parsed = options(&["--render-tile-loop".into(), "frames.ppm".into(),
+            "--preview-select".into(), "11".into(), "--preview-status".into(), clock.into()])
+            .unwrap().unwrap();
+        let status = Status::demo(parsed.preview_status.unwrap(), true);
+        assert_eq!(status.clock, clock);
+        assert_eq!(status.battery_meter, "+86%");
+        assert!(status.radio.wifi_connected && status.radio.registered);
+        assert!(status.radio.wifi_dbm.is_some() && status.radio.quality.is_some());
+        let wifi_only = Status::demo(clock.into(), false);
+        assert!(!wifi_only.radio.available && wifi_only.radio.quality.is_none());
+        assert_eq!(Status::preview().radio, radio_status::Radio::default());
     }
     #[test]
     fn carousel_loop_only_accepts_a_single_home_output() {
