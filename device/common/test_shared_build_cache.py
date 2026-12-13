@@ -447,9 +447,59 @@ class SharedAptTests(unittest.TestCase):
 
 
 
-class Box86CacheTests(unittest.TestCase):
+class BoxRuntimeTests(unittest.TestCase):
+    def test_rejects_compiler_for_wrong_userspace(self):
+        box = module(HERE / "box_runtime.py", "box_runtime")
+        for bits, triple in ((64, "arm-linux-gnueabihf"), (32, "aarch64-linux-gnu"),
+                             (64, "aarch64-linux-gnu_ilp32"), (64, "x86_64-linux-gnu")):
+            with self.subTest(triple=triple), mock.patch.object(box.subprocess, "check_output", return_value=triple), \
+                    self.assertRaisesRegex(RuntimeError, "compiler"):
+                box.compiler_identity("cc", bits)
+
+    def test_arm64_build_uses_box32_and_separate_cache(self):
+        box = module(HERE / "box_runtime.py", "box_runtime")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            src = root / "apps/box64"
+            (src / "src").mkdir(parents=True)
+            (src / "CMakeLists.txt").write_text("fixture")
+            cache = root / "cache"
+            output = root / "image/usr/bin/box64"
+            elf = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\xb7\x00" + bytes(44)
+            commands = []
+
+            def run(command, check):
+                if command[0] == "rsync":
+                    shutil.copytree(src, command[-1], dirs_exist_ok=True)
+                    return
+                commands.append(command)
+                if "--build" in command:
+                    directory = Path(command[command.index("--build") + 1])
+                    self.assertEqual(directory, cache / "arm64-toolchain/build")
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / "box64").write_bytes(elf)
+
+            with mock.patch.object(box, "REPO", root), \
+                    mock.patch.object(box.shutil, "which", return_value="/toolchain/aarch64-linux-gnu-gcc"), \
+                    mock.patch.object(box, "compiler_identity", return_value="toolchain"), \
+                    mock.patch.object(box.subprocess, "run", side_effect=run):
+                for jobs in (12, 4):
+                    box.build(cache, output, "cc", jobs, architecture=64)
+                self.assertEqual(len(commands), 2)
+                configure, compile_cmd = commands
+                for flag in ("-DCMAKE_SYSTEM_PROCESSOR=aarch64", "-DARM_DYNAREC=ON", "-DBOX32=ON", "-DNOGIT=ON"):
+                    self.assertIn(flag, configure)
+                self.assertNotIn("-mfloat-abi=hard", " ".join(configure))
+                self.assertEqual(compile_cmd[-4:], ["--target", "box64", "--parallel", "12"])
+                self.assertEqual(output.read_bytes(), elf)
+                with self.assertRaises(RuntimeError):
+                    box.require_elf(output, 32)
+                (src / "src/box32.c").write_text("new source")
+                box.build(cache, output, "cc", 4, architecture=64)
+                self.assertEqual(len(commands), 4)
+
     def test_two_board_staging_calls_reuse_binary_and_bad_hash_relinks(self):
-        box86 = module(HERE / "build-box86.py", "build_box86")
+        box86 = module(HERE / "box_runtime.py", "build_box86")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             vendor = root / "apps/box86"

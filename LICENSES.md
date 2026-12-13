@@ -118,6 +118,11 @@ for it, and neither should receive Diamond bug reports.
 
 ### Vendor sources
 
+[Box86](apps/box86/LICENSE) and [Box64](apps/box64/LICENSE) retain their
+upstream MIT licenses. The [x86 runtime notes](apps/VENDORED-X86.md)
+record the Box64 archive and source revision. The component build stages
+the selected emulator's license alongside the runtime.
+
 The native Go Qualcomm protocol and USB transport in `tools/internal/qdl/`
 are adapted from Qualcomm Download (`qualcomm/qdl`), revision
 `0dfd7f490581d9b9a1e794dd53c9e8dc55b4a731`, under BSD-3-Clause. The upstream

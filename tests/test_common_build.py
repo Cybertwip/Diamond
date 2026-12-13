@@ -579,6 +579,19 @@ class CommonBuildTests(unittest.TestCase):
         compile_board.assert_not_called()
         publish.assert_not_called()
 
+    def test_vm_archive_selects_one_box_source_by_target_architecture(self):
+        from types import SimpleNamespace
+        for directory in ("box86", "box64"):
+            src = self.repo / "apps" / directory
+            src.mkdir(parents=True)
+            (src / "CMakeLists.txt").write_text(directory)
+        for bits, expected in ((32, "box86"), (64, "box64")):
+            payload = self.root / f"source-{bits}.tar.gz"
+            build.source_archive(payload, SimpleNamespace(target="j36-ultra", architecture=bits))
+            with tarfile.open(payload) as archive:
+                self.assertEqual([n for n in archive.getnames() if n.startswith("Diamond/apps/box")],
+                                 [f"Diamond/apps/{expected}/CMakeLists.txt"])
+
     def test_source_archive_skips_only_obsolete_opensles_hashgen_link(self):
         from types import SimpleNamespace
         source = self.repo / "apps/libopensles-standalone"

@@ -24,6 +24,7 @@ import kernel_source
 import multipass_host
 import host_tools
 import release_package
+from box_runtime import TARGETS as BOX_TARGETS
 from win32_config import win32_setting
 
 REPO = Path(__file__).resolve().parents[2]
@@ -707,7 +708,7 @@ def source_archive(path, args):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
                    REPO / "device/alcatel-9006w", REPO / "apps/openxcloud",
-                   REPO / "apps/box86", REPO / "apps/apk-starter",
+                   REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
                    REPO / "apps/wolfssl", REPO / "apps/atl-doctor"])

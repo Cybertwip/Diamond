@@ -25,6 +25,18 @@ make alcatel-pixi7  # Pixi 7 / 9006W
 
 For the default ARM32 build, packages land in `build/package/arm/<board>/` and reports in `build/reports/arm/<board>/`. Use `boot.img` and `diamond-apps.img` from the same build. The flash tool also accepts earlier packages with their original filenames. Keep those packages intact so the filenames and checksums match the manifest.
 
+### Build only the x86 emulator
+
+Run `make x86-runtime ARCHITECTURE=64 -j12` to cross-compile Box64 with
+experimental Box32 support. This standalone target runs locally and requires
+Python 3, CMake, Make, rsync and `aarch64-linux-gnu-gcc` with its Linux sysroot.
+The result is `build/stage/diamond/x86-runtime/arm64/usr/bin/box64`.
+Use `ARCHITECTURE=32` and `arm-linux-gnueabihf-gcc` for Box86.
+
+This target produces a component for testing. Both existing firmware profiles
+remain ARM32. See the [runtime choices and source revision](../apps/VENDORED-X86.md)
+for the proposed Windows path on ARM64.
+
 ## Install
 
 Back up your data first. Use a healthy battery charged to **at least 50%** and a reliable USB data cable. Do not disconnect or power off during writes or verification. Stop if the flasher reports a model, layout or verification mismatch. Never change offsets to force a match.
