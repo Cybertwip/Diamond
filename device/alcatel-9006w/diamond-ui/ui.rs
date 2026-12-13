@@ -299,6 +299,9 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
 fn battery_state(class:&Path)->io::Result<String>{battery_read(class).map(|value|value.description)}
 
 fn storage_description(application:Option<&str>,preferences:Option<&str>)->String {
+    if VIRTUAL && application==Some("virtio") && preferences==Some("virtio") {
+        return "VirtIO data and preferences".into();
+    }
     let application=match application {
         Some("emmc")=>"Application data: eMMC",Some("unavailable")=>"Application data unavailable",
         Some("ram")|None=>"Application data: temporary RAM",_=>"Application storage state unknown",
@@ -1352,8 +1355,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 ]);
             } else {
                 rows.extend([
-                ("MODEM".into(),if !app.status.radio.available{"UNAVAILABLE"}else if !app.status.radio.registered{"NOT REGISTERED"}else{"REGISTERED"}.into()),
-                ("IMEI".into(),app.device_identity.label().to_owned()),
+                    ("MODEM".into(),if !app.status.radio.available{"UNAVAILABLE"}else if !app.status.radio.registered{"NOT REGISTERED"}else{"REGISTERED"}.into()),
+                    ("IMEI".into(),app.device_identity.label().to_owned()),
                 ]);
             }
             debug_assert_eq!(rows.len(),DEVICE_INFO_ROWS);
@@ -2068,6 +2071,9 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     // Use the absolute axis ranges reported by the direct touchscreen or virtio tablet.
     if VIRTUAL || GALAXY { app.calibrated=true; app.auto_rotate=false; }
+    if VIRTUAL {
+        app.status = Status::read(&mut touch_policy::BatteryDisplay::default());
+    }
     app.phone_capable = Path::new("/run/diamond-modem-present").is_file();
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
     startup_stage("mapping-framebuffer-without-modeset");

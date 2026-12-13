@@ -8,7 +8,7 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
-mkdir -p /dev/pts /dev/shm /run/diagnostics /run/diamond-apps /run/diamond-userdata \
+mkdir -p /dev/pts /dev/shm /run/diagnostics /run/diamond-apps /run/diamond-data /run/diamond-userdata/diamond \
     /storage/Device /storage/SD /storage/USB /opt/diamond/runtime /root
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
@@ -60,11 +60,18 @@ for disk in /sys/block/vd*; do
     dev=/dev/${disk##*/}
     case "$(cat "$disk/serial")" in
         diamond-data)
-            mount -t ext4 -o nosuid,nodev "$dev" /run/diamond-userdata || fail "data mount"
-            mkdir -p /run/diamond-userdata/diamond /run/diamond-userdata/files
-            mount --bind /run/diamond-userdata/files /storage/Device || fail "Device bind"
-            echo persistent >/run/diamond-storage-kind
-            touch /run/diamond-preferences-ready
+            # Match the tablet supervisor's separate native and sandboxed homes.
+            data=/run/diamond-data
+            mount -t ext4 -o nosuid,nodev "$dev" "$data" || fail "data mount"
+            mkdir -p "$data/native/diamond" "$data/media" "$data/apps" "$data/system" || fail "homes"
+            chown 1000:1000 "$data/native" "$data/native/diamond" || fail "native ownership"
+            chown 65534:65534 "$data/media" "$data/apps" || fail "apps ownership"
+            chmod 700 "$data/native" "$data/apps" "$data/system"
+            chmod 755 "$data/media"
+            mount --bind "$data/media" /storage/Device || fail "Device bind"
+            mount --bind "$data/native/diamond" /run/diamond-userdata/diamond || fail "preferences"
+            echo virtio >/run/diamond-storage-kind
+            echo virtio >/run/diamond-preferences-ready
             echo "DIAMOND DATA mounted"
             ;;
         diamond-sd|diamond-usb)
@@ -74,7 +81,7 @@ for disk in /sys/block/vd*; do
             esac
             mount -t ext4 -o nodev,nosuid "$dev" "$dir" ||
                 mount -t vfat -o nodev,nosuid "$dev" "$dir" || fail "media mount $dir"
-            mkdir -p "$dir"/books "$dir"/games "$dir"/media "$dir"/neogeo
+            mkdir -p "$dir"/books "$dir"/games "$dir"/media "$dir"/NeoGeo
             if [ "$dir" = /storage/SD ]; then touch /run/diamond-sd-ready; fi
             echo "DIAMOND MEDIA $dir"
             ;;

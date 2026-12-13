@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
 
-from guest import ARCH, HERE, ROOT, sha256
+from guest import ARCH, CPIO, HERE, ROOT, sha256
 
 GALAXY = json.loads((HERE.parent / "samsung/boards.json").read_text())
 
@@ -76,6 +77,34 @@ def qemu_args(bits, package, width, height, args):
               ["-netdev", "user,id=net", "-device", "virtio-net-device,netdev=net"])]
 
 
+def diagnostic_boot(cmd, board, package, tmp):
+    # Linux unpacks concatenated initramfs archives in order. Keep the virt
+    # modules, replace PID 1 and dashboard with the actual phone build, and
+    # load display drivers before that PID 1 starts. No storage is attached.
+    phone = package.parent / board
+    target = phone / "initramfs.cpio.gz"
+    manifest = json.loads((phone / "manifest.json").read_text())
+    if (manifest.get("schema") != "diamond.samsung.diagnostic.v1" or
+            manifest.get("board") != board or manifest.get("profile") != GALAXY[board] or
+            manifest.get("sha256", {}).get(target.name) != sha256(target)):
+        raise ValueError(f"Rebuild the diagnostic ramdisk with make {board}")
+    loader = b"""#!/bin/sh
+while read -r module; do
+    /bin/busybox insmod "/lib/modules/$module.ko" || exit 1
+done </etc/modules
+exec /init
+"""
+    combined = tmp / "diagnostic.cpio.gz"
+    with combined.open("xb") as image:
+        for path in (package / target.name, target):
+            with path.open("rb") as stream:
+                shutil.copyfileobj(stream, image)
+        image.write(CPIO["pack_initramfs"]([("load-virt", loader, stat.S_IFREG | 0o755)]))
+    cmd[cmd.index("-initrd") + 1] = str(combined)
+    cmd[cmd.index("-append") + 1] = ("console=ttyAMA0 rdinit=/load-virt panic=1 loglevel=4 "
+                                    "androidboot.product.device=" + GALAXY[board]["device"])
+
+
 def qmp(stream, cmd, **args):
     stream.write(json.dumps({"execute": cmd, "arguments": args}).encode() + b"\n")
     while True:
@@ -84,6 +113,23 @@ def qmp(stream, cmd, **args):
             raise ValueError(f"QEMU {cmd}: {reply['error']}")
         if "return" in reply:
             return reply["return"]
+
+
+def test_touch(conn, log):
+    # Send a press in the empty space above the app carousel.
+    qmp(conn, "input-send-event", events=[
+        {"type": "abs", "data": {"axis": "x", "value": 16384}},
+        {"type": "abs", "data": {"axis": "y", "value": 6800}},
+        {"type": "btn", "data": {"button": "left", "down": True}}])
+    time.sleep(.15)
+    qmp(conn, "input-send-event", events=[
+        {"type": "btn", "data": {"button": "left", "down": False}}])
+    for _ in range(80):
+        if "DIAMOND TOUCH down" in log.read_text(errors="replace"):
+            break
+        time.sleep(.1)
+    else:
+        raise ValueError(f"Dashboard did not receive the tablet press. See {log}")
 
 
 def smoke(cmd, tmp, report, arch, apps, args, width, height):
@@ -96,6 +142,9 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
     markers = [f"DIAMOND READY {arch} {width},{height}", f"DIAMOND PROFILE {args.board} ",
                "DIAMOND DATA mounted", "DIAMOND MEDIA /storage/SD",
                "QEMU Virtio Tablet", "Single; X"]
+    if args.diagnostic:
+        markers = [f"Diamond Galaxy: target={args.board} ", "Diamond Galaxy: Starting software dashboard",
+                   "Diamond Galaxy UI:", "Diamond: first dashboard framebuffer commit completed"]
     if args.usb:
         markers.append("DIAMOND MEDIA /storage/USB")
     if apps:
@@ -108,7 +157,8 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
             while True:
                 text = log.read_text(errors="replace")
                 missing = [x for x in markers if x not in text]
-                if proc.poll() is not None or "DIAMOND ERROR" in text or time.monotonic()-start > args.timeout:
+                if (proc.poll() is not None or "DIAMOND ERROR" in text or "Dashboard stopped" in text
+                        or "Kernel panic" in text or time.monotonic()-start > args.timeout):
                     raise ValueError(f"Boot failed, missing {missing}. See {log}\n{text[-1250:]}")
                 if not missing:
                     break
@@ -130,20 +180,8 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
                         time.sleep(.1)
                     else:
                         raise ValueError(f"Dashboard display is blank. See {shot}")
-                    # Send a press in the empty space above the app carousel.
-                    qmp(conn, "input-send-event", events=[
-                        {"type": "abs", "data": {"axis": "x", "value": 16384}},
-                        {"type": "abs", "data": {"axis": "y", "value": 6800}},
-                        {"type": "btn", "data": {"button": "left", "down": True}}])
-                    time.sleep(.15)
-                    qmp(conn, "input-send-event", events=[
-                        {"type": "btn", "data": {"button": "left", "down": False}}])
-                    for _ in range(80):
-                        if "DIAMOND TOUCH down" in log.read_text(errors="replace"):
-                            break
-                        time.sleep(.1)
-                    else:
-                        raise ValueError(f"Dashboard did not receive the tablet press. See {log}")
+                    if not args.diagnostic:
+                        test_touch(conn, log)
                     qmp(conn, "quit")
             proc.wait(timeout=10)
             print(f"Diamond {arch} dashboard ready in {time.monotonic()-start:.1f}s. {shot}")
@@ -165,6 +203,8 @@ def main():
     parser.add_argument("--charging", action="store_true")
     parser.add_argument("--rotation", type=int, choices=(0, 180), default=0)
     parser.add_argument("--smoke", action="store_true", help="Boot headlessly with disposable disks and check the dashboard")
+    parser.add_argument("--diagnostic", action="store_true",
+                        help="Test a Galaxy hardware ramdisk headlessly with a synthetic identity and virt display")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--offline", action="store_true")
     group = parser.add_mutually_exclusive_group()
@@ -182,6 +222,10 @@ def main():
             raise ValueError("Galaxy targets require ARCHITECTURE=64")
         if not 0 <= args.battery <= 100:
             raise ValueError("Battery percentage must be in 0..100")
+        if args.diagnostic:
+            if args.board not in GALAXY or args.apps or args.sd or args.usb:
+                raise ValueError("Diagnostic tests require a Galaxy board and no attached disks")
+            args.smoke = args.offline = args.no_apps = True
         arch = ARCH[bits]
         base = ROOT / "build/package" / arch
         package = base / "diamond-virtual"
@@ -194,6 +238,8 @@ def main():
             if sha256(package / name) != manifest.get("sha256", {}).get(name):
                 raise ValueError("Incomplete emulator package. Rebuild before launch.")
         width, height = dimensions(args.board, args.native_resolution)
+        if args.diagnostic:
+            width, height = height, width
         cmd = qemu_args(bits, package, width, height, args)
         if not shutil.which(cmd[0]):
             raise ValueError(f"Missing {cmd[0]}. Install QEMU system emulation.")
@@ -201,6 +247,10 @@ def main():
         print(f"Diamond Emulator · {args.board} · ARM{bits} · {apps or 'standalone dashboard'}", flush=True)
         with tempfile.TemporaryDirectory(prefix="diamond-", dir="/tmp") as scratch:
             tmp = Path(scratch)
+            if args.diagnostic:
+                diagnostic_boot(cmd, args.board, package, tmp)
+                report = ROOT / "build/reports" / arch / args.board / "diagnostic"
+                return smoke(cmd, tmp, report, arch, None, args, width, height)
             state = tmp if args.smoke else ROOT / "build/emulator" / arch / args.board
             for tag in ("data", "sd", "usb"):
                 source = getattr(args, tag, None)
