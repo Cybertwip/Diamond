@@ -274,6 +274,20 @@ static int j13_next_apps(struct j13_update *plan) {
     return valid ? 1 : -1;
 }
 
+/* Probe before mounting actd, then recheck against the installed version
+ * during both passes. A zero size means a component update in place.
+ * A malformed whole-image manifest must never trigger this fallback. */
+static int j13_check(struct j13_update *plan, int kind, uint64_t version, uint64_t *size) {
+    int rc = ctw3_check(plan->media, 3, 32, kind, version, plan->key, size);
+#ifdef DIAMOND_CTW_COMPONENTS
+    if (rc == 0 && kind == CTW3_APPS) {
+        *size = 0;
+        return ctw_components_present(plan->media);
+    }
+#endif
+    return rc;
+}
+
 static int j13_apps(int root, int writable, struct j13_update *plan) {
     struct stat st;
     int fd = j13_apps_target(root, writable, &st);
@@ -286,15 +300,18 @@ static int j13_apps(int root, int writable, struct j13_update *plan) {
         ctw3_io(fd, sb, sizeof sb, 1024, 0)) goto done;
     if (writable && (version != plan->installed || plan->inode != st.st_ino ||
                      plan->previous_size != (uint64_t)st.st_size)) goto done;
-    int ready = ctw3_check(plan->media, 3, 32, CTW3_APPS, version, plan->key, &size);
+    int ready = j13_check(plan, CTW3_APPS, version, &size);
     if (ready != 1) {
         result = ready;
         goto done;
     }
+    if (writable && size != plan->size) goto done;
     /* A failed resize may leave the original superblock and a different
-     * extent. Only the engine's pending marker permits that retry. */
-    if (memcmp(pending, "DMPEND03", 8) && !j13_extent(sb, (uint64_t)st.st_size, !version)) goto done;
-    if (size < J13_MIB || size % J13_MIB || j13_space(fd, &avail) || st.st_blocks < 0) goto done;
+     * extent. Only a whole-image update can resume it. */
+    int interrupted = !memcmp(pending, "DMPEND03", 8);
+    if (!size && (!version || interrupted)) goto done;
+    if (!interrupted && !j13_extent(sb, (uint64_t)st.st_size, !version)) goto done;
+    if (size % J13_MIB || j13_space(fd, &avail) || st.st_blocks < 0) goto done;
     uint64_t allocated = (uint64_t)st.st_blocks * 512;
     uint64_t existing = (uint64_t)st.st_size;
     uint64_t holes = allocated < existing ? existing - allocated : 0;
@@ -305,10 +322,15 @@ static int j13_apps(int root, int writable, struct j13_update *plan) {
         plan->inode = st.st_ino;
         plan->previous_size = existing;
         plan->size = size;
-        result = j13_next_apps(plan);
-    } else if (size == plan->size) {
-        result = ctw3_apply(plan->media, fd, size, 1, 3, 32, CTW3_APPS, version, plan->key);
     }
+#ifdef DIAMOND_CTW_COMPONENTS
+    if (!size) {
+        result = ctw_component_slot(plan->media, fd, NULL, 32, plan->key, writable);
+        goto done;
+    }
+#endif
+    result = writable ? ctw3_apply(plan->media, fd, size, 1, 3, 32, CTW3_APPS, version, plan->key)
+                      : j13_next_apps(plan);
 done:
     if (close(fd) && result == 1 && writable) result = -2;
     return result;
@@ -402,7 +424,7 @@ static int j13_apply(int dirfd, int kind, uint64_t boot_version, const unsigned 
     if (kind != CTW3_APPS && kind != CTW3_BOOT) return -1;
     struct j13_update plan = {.media = dirfd, .key = key, .staged = -1, .stock = -1,
                               .installed = kind == CTW3_BOOT ? boot_version : 0};
-    int rc = ctw3_check(dirfd, 3, 32, kind, plan.installed, key, &plan.size);
+    int rc = j13_check(&plan, kind, plan.installed, &plan.size);
     if (rc != 1) return rc;
     char source[64], point[] = "/run/.j13-ctw-XXXXXX";
     if (j13_identity(kind, source) || !mkdtemp(point)) return -1;

@@ -111,22 +111,33 @@ def apps_data_blocks(stream, size):
     return blocks
 
 
+def _apps_index(directory):
+    """Prefer the full-image index, accepting the old flat update layout."""
+    update = directory / "update"
+    full = update / "full"
+    for parent in (update, full):
+        if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            raise ValueError("invalid J13 apps.ctw directory")
+    for index in (full / "apps.ctw", update / "apps.ctw"):
+        if index.is_symlink() or (index.exists() and not index.is_file()):
+            raise ValueError("invalid J13 apps.ctw index")
+        if index.is_file():
+            return index
+    return None
+
+
 def _apps_checksum(path, size, version):
     """Read only the selected image's checksum, even in a full CI bundle."""
     sidecar = path.with_name(path.name + ".sha256")
-    index = path.parent / "update/apps.ctw"
     sums = path.parent / "SHA256SUMS"
     if sidecar.exists() or sidecar.is_symlink():
         sums = sidecar
-    elif path.name == release_package.SHARED_APPS and (
-            index.parent.is_symlink() or index.exists() or index.is_symlink()):
+    elif path.name == release_package.SHARED_APPS and (index := _apps_index(path.parent)):
         # Use the CTW whole-image digest for raw flash preflight. The device's
         # signed update path separately authenticates CTW signatures and parts.
         header = struct.Struct("<8sBBHQQI32s")
         block = 4 << 20
         length = header.size + 32 * ((size + block - 1) // block) + 64
-        if index.parent.is_symlink() or index.is_symlink() or not index.is_file():
-            raise ValueError("invalid J13 apps.ctw index")
         with index.open("rb") as stream:
             data = stream.read(length + 1)
         if len(data) != length:

@@ -121,8 +121,9 @@ class IndependentAppsTests(unittest.TestCase):
         self.board = self.root / "joinet-j13"
         self.sha = package.release_package.sha256(self.image)
         self.sidecar = self.root / "apps.img.sha256"
-        self.index = self.root / "update/apps.ctw"
-        self.index.parent.mkdir()
+        self.index = self.root / "update/full/apps.ctw"
+        self.index.parent.mkdir(parents=True)
+        self.legacy_index = self.root / "update/apps.ctw"
         self.header = struct.pack("<8sBBHQQI32s", b"DMCTW003", 1, 32, 0, 101,
                                   self.image.stat().st_size, 4 << 20, bytes.fromhex(self.sha))
         self.manifest = self.header + bytes.fromhex(self.sha) + bytes(64)
@@ -159,6 +160,31 @@ class IndependentAppsTests(unittest.TestCase):
         self.index.write_bytes(self.manifest)
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             package.apps_for_flash(self.board)
+
+    def test_prefers_full_index_and_accepts_legacy_only_when_absent(self):
+        self.legacy_index.write_bytes(b"stale")
+        self.index.write_bytes(self.manifest)
+        self.assertEqual(package.apps_for_flash(self.board), (self.image, self.sha))
+        self.legacy_index.write_bytes(self.manifest)
+        self.index.write_bytes(b"broken")
+        with self.assertRaisesRegex(ValueError, "apps.ctw"):
+            package.apps_for_flash(self.board)
+        self.index.unlink()
+        self.index.parent.rmdir()
+        self.assertEqual(package.apps_for_flash(self.board), (self.image, self.sha))
+
+    def test_rejects_symlinked_index_or_parent_even_with_valid_fallback(self):
+        self.legacy_index.write_bytes(self.manifest)
+        self.index.write_bytes(self.manifest)
+        for path in (self.index, self.index.parent, self.legacy_index.parent):
+            with self.subTest(path=path):
+                target = path.with_suffix(".real")
+                path.rename(target)
+                path.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "apps.ctw"):
+                    package.apps_for_flash(self.board)
+                path.unlink()
+                target.rename(path)
 
     def test_rejects_bad_index_before_usb(self):
         with patch.object(package, "PACKAGE", self.board), patch.object(recovery, "Recovery") as device, \

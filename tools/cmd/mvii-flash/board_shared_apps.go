@@ -151,12 +151,46 @@ func (p *boardFlashPlan) pixiAppsLayout(path string) error {
 }
 
 func hasAppsMetadata(path string) bool {
-	for _, file := range []string{path + ".sha256", filepath.Join(filepath.Dir(path), "update/apps.ctw"), filepath.Join(filepath.Dir(path), "SHA256SUMS")} {
+	for _, file := range []string{path + ".sha256", filepath.Join(filepath.Dir(path), "SHA256SUMS")} {
 		if _, err := os.Lstat(file); !os.IsNotExist(err) {
 			return true
 		}
 	}
-	return false
+	index, err := sharedAppsIndexPath(filepath.Dir(path))
+	return index != "" || err != nil
+}
+
+// A malformed or linked full index must not select an older release.
+func sharedAppsIndexPath(dir string) (string, error) {
+	update := filepath.Join(dir, "update")
+	full := filepath.Join(update, "full")
+	for _, base := range []string{update, full} {
+		info, err := os.Lstat(base)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("expected a real update directory: %s", base)
+		}
+	}
+	for _, base := range []string{full, update} {
+		path := filepath.Join(base, "apps.ctw")
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("expected a regular apps.ctw index: %s", path)
+		}
+		return path, nil
+	}
+	return "", nil
 }
 
 func readSidecar(path string) (string, error) {
@@ -186,14 +220,18 @@ func sharedAppsDigest(path string, size uint64) (string, error) {
 		return readSidecar(path)
 	}
 	if filepath.Base(path) == sharedAppsName {
-		data, _, err := readBoardFile(filepath.Join(dir, "update/apps.ctw"), boardMetadataLimit)
-		if err == nil {
+		index, err := sharedAppsIndexPath(dir)
+		if err != nil {
+			return "", err
+		}
+		if index != "" {
+			data, _, err := readBoardFile(index, boardMetadataLimit)
+			if err != nil {
+				return "", err
+			}
 			// This is the same public release key as device/common/ota-client.
 			key, _ := hex.DecodeString("88e781db24f522c4d9f5c60462e3465fe25389afc0f65f846c119597e4267839")
 			return verifyAppsIndex(data, size, version, key)
-		}
-		if !os.IsNotExist(err) {
-			return "", err
 		}
 	}
 	inventory, err := readBoardInventory(dir)

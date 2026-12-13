@@ -67,6 +67,26 @@ static int space(int fd, struct statvfs *v) {
 #define fstatvfs space
 #define mkstemp(p) dup(scratch)
 #define unlink(p) ((void)(p), 0)
+#ifdef DIAMOND_CTW_COMPONENTS
+/* Stand in for the shared loop mount. Check the J13 file descriptor and
+ * access mode on each call, without mounting anything on the test host. */
+static int calls, preflight = 1, install = 1;
+void component_results(int check, int write) { preflight = check; install = write; }
+int component_calls(void) { return calls; }
+static int ctw_components_present(int media) {
+    struct stat st;
+    return !fstatat(media, "test-component.ctw", &st, AT_SYMLINK_NOFOLLOW);
+}
+static int ctw_component_slot(int media, int fd, const char *device, unsigned arch,
+                              const unsigned char *key, int writable) {
+    struct stat st;
+    if (!ctw_components_present(media) || device || arch != 32 || !key ||
+        fstat(fd, &st) || !S_ISREG(st.st_mode) || calls != writable ||
+        (fcntl(fd, F_GETFL) & O_ACCMODE) != (writable ? O_RDWR : O_RDONLY)) return -99;
+    ++calls;
+    return writable ? install : preflight;
+}
+#endif
 #include "joinet-j13/ctw-slots.h"
 
 int exercise(int root, int media, int tmpfd, const unsigned char *key, int kind,
@@ -76,9 +96,16 @@ int exercise(int root, int media, int tmpfd, const unsigned char *key, int kind,
     budget = available;
     struct j13_update p = {.media = media, .installed = version, .staged = -1,
                             .stock = -1, .key = key};
-    int rc = ctw3_check(media, 3, 32, kind, version, key, &p.size);
-    for (int write = 0; rc == 1 && write <= 1; ++write)
+    int rc = j13_check(&p, kind, version, &p.size);
+#ifdef DIAMOND_CTW_COMPONENTS
+    calls = 0;
+#endif
+    for (int write = 0; rc == 1 && write <= 1; ++write) {
+        if (write && kind == CTW3_APPS &&
+            renameat(root, "replacement.img", root, "diamond/diamond-apps.img") && errno != ENOENT)
+            return -98;
         rc = kind == CTW3_BOOT ? j13_boot(root, write, &p) : j13_apps(root, write, &p);
+    }
     if (p.staged >= 0) close(p.staged);
     if (p.stock >= 0) close(p.stock);
     return rc;
@@ -116,12 +143,16 @@ class J13Slots(unittest.TestCase):
         src.write_text(HARNESS)
         link = sodium if os.path.isabs(sodium) else "-l:" + sodium
         shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
-        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", shared,
-                        "-I", ROOT / "device", src, link, "-o", lib], check=True)
+        compile_cmd = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC",
+                       "-I", ROOT / "device", src]
+        subprocess.run([*compile_cmd, "-fsyntax-only"], check=True)
+        subprocess.run([*compile_cmd, "-DDIAMOND_CTW_COMPONENTS", shared, link, "-o", lib], check=True)
         cls.slots = ctypes.CDLL(str(lib))
         i, u, p = ctypes.c_int, ctypes.c_uint64, ctypes.c_char_p
         cls.slots.exercise.argtypes = [i, i, i, p, i, u, u]
         cls.slots.replace_boot.argtypes = [i, i, u, p]
+        cls.slots.component_results.argtypes = [i, i]
+        cls.slots.component_results.restype = None
         cls.keys = dict(key=root / "temp.pem", public_key=root / "temp.pub")
         subprocess.run([ctw.openssl(), "genpkey", "-algorithm", "Ed25519", "-out", cls.keys["key"]],
                        check=True)
@@ -143,6 +174,7 @@ class J13Slots(unittest.TestCase):
         self.app.write_bytes(apps_image(2*MIB, 0))
         self.app.chmod(0o600)
         self.new = self.base / "image"
+        self.slots.component_results(1, 1)
 
     def apply(self, kind=ctw.APPS, version=0, free=32*MIB):
         media = os.open(self.media, os.O_RDONLY | os.O_DIRECTORY)
@@ -161,6 +193,48 @@ class J13Slots(unittest.TestCase):
             self.assertEqual(self.app.stat().st_ino, inode)
             self.assertEqual(self.app.read_bytes(), self.new.read_bytes())
             self.assertEqual(self.apply(), 0)
+
+    def test_component_updates_use_two_passes_and_propagate_failures(self):
+        self.app.write_bytes(apps_image(2*MIB, 2))
+        (self.media / "test-component.ctw").touch()
+        self.assertEqual(self.apply(ctw.BOOT), 0)
+        self.assertEqual(self.slots.component_calls(), 0)
+        for check, write, result, calls in ((0, 1, 0, 1), (-1, 1, -1, 1), (1, -2, -2, 2), (1, 1, 1, 2)):
+            self.slots.component_results(check, write)
+            self.assertEqual(self.apply(), result)
+            self.assertEqual(self.slots.component_calls(), calls)
+
+    def test_components_require_a_complete_versioned_arm32_extent_and_space(self):
+        (self.media / "test-component.ctw").touch()
+        for offset, data in ((0, bytes(17)), (8, b"@"), (9, bytes(8)), (1144, b"X"),
+                             (512, struct.pack("<8sQQB", b"DMPEND03", 2, 4, 32))):
+            image = apps_image(2*MIB, 2)
+            image[offset:offset+len(data)] = data
+            self.app.write_bytes(image)
+            self.assertEqual(self.apply(), -1)
+            self.assertEqual(self.slots.component_calls(), 0)
+        self.app.write_bytes(apps_image(2*MIB, 2))
+        self.assertEqual(self.apply(free=MIB-1), -1)
+        self.assertEqual(self.slots.component_calls(), 0)
+        replacement = self.root / "replacement.img"
+        replacement.write_bytes(self.app.read_bytes())
+        replacement.chmod(0o600)
+        self.assertEqual(self.apply(), -1)
+        self.assertEqual(self.slots.component_calls(), 1)
+
+    def test_whole_image_has_priority_and_invalid_manifest_blocks_components(self):
+        self.app.write_bytes(apps_image(2*MIB, 2))
+        self.new.write_bytes(apps_image(3*MIB, 3))
+        ctw.publish_apps(self.new, self.media, 32, 3, **self.keys)
+        (self.media / "test-component.ctw").touch()
+        self.assertEqual(self.apply(), 1)
+        self.assertEqual(self.slots.component_calls(), 0)
+        self.assertEqual(self.app.read_bytes(), self.new.read_bytes())
+        self.assertEqual(self.apply(), 1)
+        self.assertEqual(self.slots.component_calls(), 2)
+        (self.media / "apps.ctw").write_bytes(b"broken")
+        self.assertEqual(self.apply(), -1)
+        self.assertEqual(self.slots.component_calls(), 0)
 
     def test_signed_wrong_filesystem_is_refused_before_mutation(self):
         before = self.app.read_bytes()

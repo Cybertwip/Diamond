@@ -156,10 +156,12 @@ Usage:
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
-Apps use build/package/arm/apps.img and its checksum or update/apps.ctw.
-They can be flashed before any board package is built. Select another apps
-directory with --package DIR. J36 large apps use the Diamond layout and erase
-stock cache and userdata. Install the matching Diamond boot before starting it.
+Apps use build/package/arm/apps.img with apps.img.sha256 or the signed
+update/full/apps.ctw index (legacy update/apps.ctw also works). They can be
+flashed before any board package is built. Select another apps directory with
+--package DIR. J36 apps larger than 1200 MiB require a verified apps.img,
+reject --image and overwrite stock cache and userdata. Install the matching
+Diamond boot before starting the J36.
 Other images default to build/package/arm/<board>. Use --package DIR to select another.
 --image FILE replaces just the selected image and can differ from the package
 checksum. The package still supplies the loader, layout and matching boot image
