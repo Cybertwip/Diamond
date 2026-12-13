@@ -123,8 +123,9 @@ ifneq ($(strip $(LOCAL_DROIDDOC_USE_STANDARD_DOCLET)),true)
 ##
 ##
 
-droiddoc_templates := \
-    $(shell find $(LOCAL_DROIDDOC_CUSTOM_TEMPLATE_DIR) -type f)
+# Standalone ART builds parse these rules without the optional SDK templates.
+droiddoc_templates := $(if $(wildcard $(LOCAL_DROIDDOC_CUSTOM_TEMPLATE_DIR)/.),\
+    $(shell find "$(LOCAL_DROIDDOC_CUSTOM_TEMPLATE_DIR)" -type f))
 
 droiddoc := \
 	$(HOST_JDK_TOOLS_JAR) \
