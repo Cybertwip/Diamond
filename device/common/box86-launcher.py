@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Launch Linux x86 programs from Diamond's separate SD-card environment."""
+"""Launch Windows and Linux programs from their separate SD card profiles."""
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -8,6 +9,8 @@ import subprocess
 import sys
 
 CARD = Path("/tmp/diamond-box86")
+WINDOWS_CARD = Path("/tmp/diamond-windows")
+WINDOWS_LAUNCHER = "/usr/bin/diamond-windows"
 # Keep the existing app ID and SD layout when moving between images.
 BOX64 = Path("/usr/bin/box64").is_file()
 NAME = "Box64" if BOX64 else "Box86"
@@ -24,7 +27,8 @@ def check_mount(card, mountinfo):
     if len(rows) != 1:
         raise RuntimeError("Insert a writable ext4 SD card; no internal-storage fallback.")
     fields, fs = rows[0]
-    if (fields[3] != "/.diamond-box86" or fs[0] != "ext4"
+    profile = "/.diamond-windows" if card == WINDOWS_CARD else "/.diamond-box86"
+    if (fields[3] != profile or fs[0] != "ext4"
             or not fs[1].startswith("/dev/mmcblk")
             or not {"rw", "nodev", "nosuid"} <= set(fields[5].split(","))
             or "rw" not in fs[2].split(",")):
@@ -74,8 +78,21 @@ def is_x86_elf(path):
         return False
 
 
-def catalog(root):
+def is_windows_exe(path):
+    if path.suffix.lower() != ".exe" or any(c in path.name for c in ":\\"):
+        return False
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        # Use exactly the PE parser used by the USB Windows launcher.
+        return subprocess.run([WINDOWS_LAUNCHER, "--check", path.name], cwd=path.parent).returncode == 0
+    except OSError:
+        return False
+
+
+def catalog(root, windows=False):
     result = []
+    supported = is_windows_exe if windows else is_x86_elf
     scanned = 0
     for directory, dirs, files in os.walk(root, followlinks=False):
         base = Path(directory)
@@ -88,33 +105,64 @@ def catalog(root):
             if scanned > 10000 or len(result) >= 512:
                 return result
             path = base / name
-            if not name.startswith(".") and is_x86_elf(path):
+            if not name.startswith(".") and supported(path):
                 result.append(path)
     return result
 
 
+def start_program(program, env, windows):
+    card = WINDOWS_CARD if windows else CARD
+    check_mount(card, Path("/proc/self/mountinfo").read_text())
+    root = card / "apps"
+    guest = dict(env)
+    if (root.is_symlink() or not program.resolve(strict=True).is_relative_to(root)
+            or not (is_windows_exe(program) if windows else is_x86_elf(program))):
+        raise RuntimeError("The selected executable is no longer available.")
+    if windows:
+        # Keep one Wine prefix per SD executable, independent of display names.
+        key = hashlib.sha256(os.fsencode(program.relative_to(root))).hexdigest()
+        guest["DIAMOND_DEBUG_APP_ID"] = "sd-" + key[:32]
+        command = [WINDOWS_LAUNCHER, "--run", program.name]
+    else:
+        guest[NAME.upper() + "_PATH"] = str(program.parent)
+        guest[NAME.upper() + "_LD_LIBRARY_PATH"] = ":".join(
+            str(p) for p in (program.parent, program.parent / "lib", CARD / "lib"))
+        command = [EMULATOR, str(program)]
+    return subprocess.Popen(command, cwd=program.parent, env=guest)
+
+
 def main():
     env = configure()
+    has_windows = os.access(WINDOWS_LAUNCHER, os.X_OK) and WINDOWS_CARD.is_dir()
+    if has_windows:
+        check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
+        private_dir(WINDOWS_CARD)
+        private_dir(WINDOWS_CARD / "apps")
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
 
     app = Gtk.Application(application_id="org.diamond." + NAME,
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
-    root = CARD / "apps"
 
     def activate(application):
         window = Gtk.ApplicationWindow(application=application)
-        window.set_title(f"{NAME} Apps")
+        windows = has_windows
         window.set_default_size(580, 360)
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for side in ("top", "bottom", "start", "end"):
             getattr(panel, f"set_margin_{side}")(12)
         window.set_child(panel)
-        info = Gtk.Label(label="Linux x86 (32/64-bit) • SD card" if BOX64 else "Linux x86 (32-bit) • SD card")
-        panel.append(info)
-        description = Gtk.Label(label="Copy x86 Linux apps into .diamond-box86/apps on your SD card. "
-                                      "Include their required guest libraries.")
+        platforms = Gtk.Box(spacing=8)
+        win = Gtk.ToggleButton(label="Windows")
+        linux = Gtk.ToggleButton(label="Linux")
+        linux.set_group(win)
+        win.set_sensitive(has_windows)
+        (win if windows else linux).set_active(True)
+        platforms.append(win)
+        platforms.append(linux)
+        panel.append(platforms)
+        description = Gtk.Label(xalign=0)
         description.set_wrap(True)
         panel.append(description)
         listing = Gtk.ListBox()
@@ -136,9 +184,18 @@ def main():
         child = None
 
         def reload(*_):
+            nonlocal windows
+            windows = win.get_active()
+            root = (WINDOWS_CARD if windows else CARD) / "apps"
+            title = "Windows" if windows else "Linux"
+            bits = "32/64-bit" if BOX64 else "32-bit"
+            folder = ".diamond-windows" if windows else ".diamond-box86"
+            files = "EXE files and their libraries" if windows else "ELF files and their libraries"
+            window.set_title(f"{title} apps")
+            description.set_text(f"{title} x86 ({bits}) · Copy {files} to {folder}/apps/ on the SD card.")
             while listing.get_first_child() is not None:
                 listing.remove(listing.get_first_child())
-            paths[:] = catalog(root)
+            paths[:] = catalog(root, windows)
             for path in paths:
                 row = Gtk.ListBoxRow()
                 label = Gtk.Label(label=str(path.relative_to(root)), xalign=0)
@@ -158,7 +215,7 @@ def main():
                 return True
             code = child.returncode
             child = None
-            status.set_text(f"{NAME} exited with status {code}")
+            status.set_text("Application closed" if code == 0 else f"Application exited with status {code}")
             launch.set_sensitive(bool(paths))
             window.present()
             return False
@@ -169,16 +226,8 @@ def main():
             if child is not None or row is None:
                 return
             try:
-                check_mount(CARD, Path("/proc/self/mountinfo").read_text())
                 program = paths[row.get_index()]
-                if (not program.resolve(strict=True).is_relative_to(root)
-                        or not is_x86_elf(program)):
-                    raise RuntimeError("The selected executable is no longer available.")
-                guest = dict(env)
-                guest[NAME.upper() + "_PATH"] = str(program.parent)
-                guest[NAME.upper() + "_LD_LIBRARY_PATH"] = ":".join(
-                    str(p) for p in (program.parent, program.parent / "lib", CARD / "lib"))
-                child = subprocess.Popen([EMULATOR, str(program)], cwd=program.parent, env=guest)
+                child = start_program(program, env, windows)
             except (OSError, RuntimeError) as exc:
                 status.set_text(str(exc))
                 return
@@ -191,6 +240,8 @@ def main():
                 child.terminate()
             return False
 
+        for tab in (win, linux):
+            tab.connect("toggled", lambda button: reload() if button.get_active() else None)
         refresh.connect("clicked", reload)
         launch.connect("clicked", start)
         listing.connect("row-activated", start)

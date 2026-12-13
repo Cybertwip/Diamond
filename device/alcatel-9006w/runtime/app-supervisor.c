@@ -434,7 +434,9 @@ static int shared_runtime(bool service) {
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
 #ifdef DIAMOND_BOX64
-        if (debug_id && debug_kind == DEBUG_APP_WINDOWS && wine32_prepare_runtime() < 0) {
+        if (((debug_id && debug_kind == DEBUG_APP_WINDOWS) ||
+             (!debug_id && !strcmp(app_id, "box86") && !access(RUNTIME "/usr/bin/diamond-windows", X_OK))) &&
+            wine32_prepare_runtime() < 0) {
             fprintf(stderr, "Failed to mount Wine WoW64: %s\n", strerror(errno));
             return -1;
         }
@@ -461,9 +463,15 @@ static int shared_runtime(bool service) {
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
             }
         }
-        if (!strcmp(app_id,"box86") && diamond_bind_box86_sd(RUNTIME "/tmp/diamond-box86",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
-            guest_storage_failed=true;
-            fprintf(stderr,"Linux x86 apps require a writable ext4 SD card: %s\n",strerror(errno));return -1;
+        if (!strcmp(app_id,"box86")) {
+            bool windows = !access(RUNTIME "/usr/bin/diamond-windows", X_OK);
+            if (diamond_bind_box86_sd(RUNTIME "/tmp/diamond-box86", RUNTIME "/tmp/diamond-sd-mount", APP_UID) ||
+                (windows && diamond_bind_sd_environment(RUNTIME DIAMOND_WIN_HOME,
+                    RUNTIME "/tmp/diamond-sd-mount", APP_UID, ".diamond-windows"))) {
+                guest_storage_failed=true;
+                fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
+                return -1;
+            }
         }
         if (!strcmp(app_id,"xbox")) {
             if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;

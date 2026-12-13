@@ -24,11 +24,30 @@ if $boot_only && [[ -n ${J36_BOOT_BIN:-} ]]; then
     init="$J36_BOOT_BIN/init"
     dashboard="$J36_BOOT_BIN/dashboard"
 else
-if ! command -v cargo >/dev/null || ! command -v rustup >/dev/null; then
-    echo "Install Rust with rustup (minimal profile) before building the USB dashboard." >&2
-    exit 1
+if command -v cargo >/dev/null && command -v rustup >/dev/null; then
+    rustup target add "$TARGET"
+else
+    # Plain Multipass workers have no login Rust installation. Use the same
+    # pinned Cargo, rustc, rust-lld and ARM musl std as the tablet dashboard.
+    rust_stage="$SHARED_BUILD_CACHE/dashboard-rust"
+    pixi_stage="$SHARED_BUILD_CACHE/../../boards/alcatel-pixi7/runtime/ui-build"
+    if [[ -d "$pixi_stage/toolchain" ]]; then rust_stage="$pixi_stage"; fi
+    rust_bin=$(python3 - "$ROOT/../alcatel-9006w" "$rust_stage" <<'PY'
+import runpy, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+dashboard = runpy.run_path(str(Path(sys.argv[1]) / "build-diamond-ui.py"))
+cargo, _ = dashboard["prepare_toolchain"](Path(sys.argv[2]))
+print(cargo.parent)
+PY
+    )
+    # A cold install also prints download and installer progress.
+    rust_bin=${rust_bin##*$'\n'}
+    [[ -x "$rust_bin/cargo" && -x "$rust_bin/rustc" ]] || exit 1
+    export PATH="$rust_bin:$PATH" RUSTC="$rust_bin/rustc"
+    export CARGO_HOME="$rust_stage/cargo-home"
 fi
-rustup target add "$TARGET"
 export CARGO_TARGET_DIR="$WORK/rust-target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
 # Resolve only the committed lockfile; download missing dependencies once.
