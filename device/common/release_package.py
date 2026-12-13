@@ -20,6 +20,22 @@ J36_BOOT = ("BOOTIMG", 0x1F40000 // 512, 9 * 1024 * 1024 // 512)
 J36_APPS = ("ANDROID", 0x05000000 // 512, 1200 * 1024 * 1024 // 512)
 J36_SPLASH = ("UBOOT", 0x01D40000 // 512, 0x00200000 // 512)
 SHARED_APPS = "apps.img"
+APPS_CHECKSUM = SHARED_APPS + ".sha256"
+
+
+def apps_checksum(digest):
+    return f"{digest}  {SHARED_APPS}\n".encode("ascii")
+
+
+def apps_checksum_path(image):
+    """Only replace or retire an existing single-image checksum we recognize."""
+    path = image.with_name(APPS_CHECKSUM)
+    if path.exists() or path.is_symlink():
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_size == len(apps_checksum("0" * 64))
+                and re.fullmatch(rb"[0-9a-f]{64}  apps\.img\n", path.read_bytes()),
+                f"Refusing to replace an unrecognized apps checksum: {path}")
+    return path
 
 
 def architecture_layout(directory, board, arch):
@@ -415,6 +431,7 @@ def _publish(sources, shared, verify_checksums):
             source, destination, digest = shared
             require(not destination.is_symlink() and (not destination.exists() or destination.is_file()),
                     f"shared image is not a regular file: {destination}")
+            checksum = apps_checksum_path(destination)
             if destination.is_file() and sha256(destination) == digest:
                 print(f"Reusing {destination}", flush=True)
             else:
@@ -424,6 +441,13 @@ def _publish(sources, shared, verify_checksums):
                 prepared.append((new, destination))
                 shutil.copy2(source, new)
                 require(sha256(new) == digest, "shared apps image differs from the board release")
+            # Give raw flashers an independent digest, even if a previous signed
+            # index remains on disk. Successful signing retires this sidecar.
+            if not checksum.exists() or checksum.read_bytes() != apps_checksum(digest):
+                fd, name = tempfile.mkstemp(prefix=".diamond-apps-", dir=destination.parent)
+                prepared.append((Path(name), checksum))
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(apps_checksum(digest))
         # Complete copies before moving either current directory. Each final
         # rename occurs on its destination filesystem.
         for source, destination in sources:

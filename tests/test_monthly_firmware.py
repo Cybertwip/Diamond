@@ -176,8 +176,11 @@ class MonthlyArtifacts(unittest.TestCase):
         self.assertEqual(packs, {"diamond-arm-apps.ctwpack", "diamond-arm64-apps.ctwpack",
                                  "diamond-arm-alcatel-pixi7.ctwpack", "diamond-arm64-alcatel-pixi7.ctwpack",
                                  "diamond-arm-j36-ultra.ctwpack", "diamond-arm-joinet-j13.ctwpack"})
-        with zipfile.ZipFile(self.output / "diamond-arm64-apps.zip") as archive:
-            self.assertEqual(archive.namelist(), ["arm64/apps.img"])
+        for arch in ("arm", "arm64"):
+            with zipfile.ZipFile(self.output / f"diamond-{arch}-apps.zip") as archive:
+                self.assertEqual(archive.namelist(), [f"{arch}/apps.img", f"{arch}/apps.img.sha256"])
+                digest = hashlib.sha256(archive.read(f"{arch}/apps.img")).hexdigest()
+                self.assertEqual(archive.read(f"{arch}/apps.img.sha256"), f"{digest}  apps.img\n".encode())
         with zipfile.ZipFile(self.output / "diamond-arm-joinet-j13.zip") as archive:
             self.assertIn("arm/joinet-j13/splash.img", archive.namelist())
         with zipfile.ZipFile(self.output / "diamond-tools-linux.zip") as archive:

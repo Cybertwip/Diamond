@@ -68,6 +68,26 @@ class SplitUpdateTests(unittest.TestCase):
     def part(self, data):
         return self.directory / (digest(data).hex() + ".ctw")
 
+    def test_raw_apps_checksum_retired_only_after_signed_publication(self):
+        publish = ctw.publish_apps
+        for arch in (32, 64):
+            folder = self.root / f"arm{arch}"
+            folder.mkdir()
+            raw = folder / "apps.img"
+            checksum = folder / "apps.img.sha256"
+            data = PREFIX.pack(b"DMAPP003", arch, 10) + b"image"
+            self.image.write_bytes(data)
+            sha = digest(data).hex()
+            update_package.release_package.publish_shared_image(self.image, raw, sha)
+            self.assertEqual(checksum.read_text(), f"{sha}  apps.img\n")
+            with patch.object(ctw, "publish_apps", side_effect=OSError("failed")), self.assertRaises(OSError):
+                update_package.sign_apps(raw, arch)
+            self.assertEqual(checksum.read_text(), f"{sha}  apps.img\n")
+            with patch.object(ctw, "publish_apps", side_effect=lambda *args: publish(*args, **self.keys)):
+                update_package.sign_apps(raw, arch)
+            self.assertFalse(checksum.exists())
+            self.verify(folder / "update/apps.ctw", 1, arch, 0, 10, data)
+
     def test_pack_preserves_signed_index_omits_zero_and_duplicate_blocks(self):
         for arch in (32, 64):
             with self.subTest(arch=arch):

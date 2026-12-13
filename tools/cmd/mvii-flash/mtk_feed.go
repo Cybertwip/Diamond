@@ -2572,6 +2572,9 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 		}
 		if isDiamondAppsImage(image) {
 			next, err = verifyAppsSlot(c, next)
+			if err == nil && cfg.mtkBoardPlan.expandedJ36Apps() {
+				next, err = verifyDiamondAppsExtent(c, next)
+			}
 			if err != nil {
 				stop()
 				_ = c.port.Close()
@@ -3063,6 +3066,55 @@ func isDefaultMVIILKImage(cfg config, image string) bool {
 const j36AppsStart uint64 = 0x05000000
 const j36AppsSize uint64 = 0x4b000000
 
+// Diamond LK still loads BOOTIMG at its original address. The larger apps
+// area is a bounded slice of USER spanning stock ANDROID, CACHE and part of
+// USRDATA. Leave all boot partitions and the final 21 MiB BMTPOOL alone.
+const j36DiamondAppsEnd uint64 = 1792 << 20
+const j36DiamondAppsSize = j36DiamondAppsEnd - j36AppsStart
+const j36ReservedTail uint64 = 21 << 20
+
+func (p *boardFlashPlan) expandedJ36Apps() bool {
+	return p != nil && p.options.board == "j36-ultra" && p.options.action == "apps" &&
+		p.selected.Filename == sharedAppsName && p.selected.Partition == "DIAMOND_APPS" &&
+		p.selected.StartSector == j36AppsStart/512 && p.selected.PartitionSectors == j36DiamondAppsSize/512 &&
+		p.bytes > j36AppsSize && p.bytes <= j36DiamondAppsSize
+}
+
+// verifyAppsSlot has already checked MBR and the original ANDROID entry.
+// Recheck the exact adjoining extents on every connection before any writes.
+func verifyDiamondAppsExtent(c *mtkSerialClient, seq uint32) (uint32, error) {
+	sectors, next, err := c.emmcUserSectors(seq)
+	if err != nil {
+		return next, err
+	}
+	if sectors < (j36DiamondAppsEnd+j36ReservedTail)/512 {
+		return next, fmt.Errorf("J36 eMMC USER area (%d sectors) cannot fit Diamond apps and the reserved tail", sectors)
+	}
+	const first = 0x400
+	const second = 0x20600
+	const cache = (j36AppsStart + j36AppsSize) / 512
+	const userdata = 0x6a800000 / 512
+	le := binary.LittleEndian
+	ebr, next, err := c.readMTKFeedBytes(next, first*512, 512, mtkLegacyEMMCPartUser, "CACHE EBR")
+	if err != nil {
+		return next, err
+	}
+	if len(ebr) != 512 || le.Uint16(ebr[510:]) != 0xaa55 ||
+		ebr[482] != 0x83 || le.Uint32(ebr[486:]) != uint32(cache-first) || le.Uint32(ebr[490:]) != uint32(userdata-cache) ||
+		ebr[498] != 5 || le.Uint32(ebr[502:]) != second-first {
+		return next, errors.New("unrecognized J36 CACHE or extended partition geometry")
+	}
+	ebr, next, err = c.readMTKFeedBytes(next, second*512, 512, mtkLegacyEMMCPartUser, "USRDATA EBR")
+	if err != nil {
+		return next, err
+	}
+	if len(ebr) != 512 || le.Uint16(ebr[510:]) != 0xaa55 || ebr[450] != 0x83 ||
+		le.Uint32(ebr[454:]) != userdata-second || uint64(le.Uint32(ebr[458:])) < j36DiamondAppsEnd/512-userdata {
+		return next, errors.New("unrecognized or short J36 USRDATA extent")
+	}
+	return next, nil
+}
+
 func isDiamondAppsImage(image string) bool {
 	base := strings.ToLower(filepath.Base(image))
 	return base == diamondImages.apps || base == legacyImages.apps || base == sharedAppsName
@@ -3171,6 +3223,10 @@ func isJ36AssetSlotImagePath(cfg config, image string) bool {
 
 func validateJ36StockScatterFeedTarget(cfg config, image string, targetOffset, transferLength uint64) error {
 	if isDiamondAppsImage(image) && (targetOffset != j36AppsStart || transferLength > j36AppsSize) {
+		if cfg.mtkBoardPlan.expandedJ36Apps() && targetOffset == j36AppsStart &&
+			filepath.Base(image) == sharedAppsName && transferLength == cfg.mtkBoardPlan.bytes {
+			return nil
+		}
 		return errors.New("apps image exceeds the stock ANDROID extent")
 	}
 	if envFlag("MVII_MTK_IGNORE_SCATTER_OFFSET") {

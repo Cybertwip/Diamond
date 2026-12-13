@@ -15,6 +15,30 @@ sys.path.pop(0)
 
 
 class SharedImageTests(unittest.TestCase):
+    def test_unsigned_standalone_apps_replace_checksum_without_touching_previous_update(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(apps.update_package, "signing_enabled",
+                                                              return_value=False):
+            root = Path(tmp)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            for bits, arch in apps.ARCH.items():
+                image = root / arch / "apps.img"
+                index = image.parent / "update/apps.ctw"
+                index.parent.mkdir(parents=True)
+                index.write_bytes(b"existing signed update")
+                for version in (1, 2):
+                    data = apps.update_package.TAG.pack(b"DMAPP003", bits, version) + bytes(1024)
+                    (bundle / "apps.img").write_bytes(data)
+                    digest = apps.digest_file(bundle / "apps.img")
+                    (bundle / "apps-image.json").write_text(json.dumps({
+                        "board": "diamond-tablet", "architecture": arch, "image_bytes": len(data),
+                        "image_sha256": digest, "ctw_version": version,
+                    }))
+                    apps.publish_apps(bundle, image, arch)
+                    self.assertEqual(image.read_bytes(), data)
+                    self.assertEqual(image.with_name("apps.img.sha256").read_text(), f"{digest}  apps.img\n")
+                    self.assertEqual(index.read_bytes(), b"existing signed update")
+
     @patch.dict(os.environ)
     def test_publish_once_per_abi_and_rebuild_damaged_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

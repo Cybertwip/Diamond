@@ -149,12 +149,35 @@ class ReleasePublicationTests(unittest.TestCase):
             build.write_checksums(staged)
             build.publish_release(args, staged)
             shared = args.package_dir.parent / "apps.img"
+            checksum = shared.with_name("apps.img.sha256")
+            self.assertEqual(checksum.read_text(), f"{build.sha256(shared)}  apps.img\n")
+            checksum.unlink()
             inode = shared.stat().st_ino
             build.publish_release(args, staged)
             self.assertEqual(shared.stat().st_ino, inode)
+            self.assertEqual(checksum.read_text(), f"{build.sha256(shared)}  apps.img\n")
             self.assertEqual(shared.read_bytes(), (staged / "diamond-apps.img").read_bytes())
             self.assertFalse((args.package_dir / "diamond-apps.img").exists())
         self.assertFalse((self.repo / "build/package/arm/apps.img").samefile(shared))
+
+    def test_unrelated_apps_checksum_or_link_prevents_replacement(self):
+        image = self.root / "apps.img"
+        image.write_bytes(b"old")
+        source = self.root / "new"
+        source.write_bytes(b"new")
+        notes = self.root / "notes"
+        notes.write_text("keep this file")
+        checksum = self.root / "apps.img.sha256"
+        checksum.write_text(notes.read_text())
+        for linked in (False, True):
+            if linked:
+                checksum.unlink()
+                checksum.symlink_to(notes)
+            with self.assertRaisesRegex(ValueError, "unrecognized apps checksum"):
+                build.release_package.publish_shared_image(source, image, build.sha256(source))
+            self.assertEqual(image.read_bytes(), b"old")
+            self.assertEqual(checksum.read_text(), "keep this file")
+            self.assertEqual(checksum.is_symlink(), linked)
 
     def test_raw_j36_has_all_flash_targets_without_an_ota_container(self):
         args, staged = self.fixture("j36-ultra")
@@ -288,6 +311,8 @@ class ReleasePublicationTests(unittest.TestCase):
         args.package_dir.mkdir(parents=True)
         shared = args.package_dir.parent / "apps.img"
         shared.write_bytes(b"previous apps")
+        checksum = shared.with_name("apps.img.sha256")
+        checksum.write_text(f"{build.sha256(shared)}  apps.img\n")
         args.reports_dir.mkdir(parents=True)
         (args.package_dir / "old.img").write_bytes(b"old package")
         (args.reports_dir / "old.json").write_bytes(b"old reports")
@@ -304,6 +329,7 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertEqual({p.name for p in args.package_dir.iterdir()}, {"old.img"})
         self.assertEqual((args.package_dir / "old.img").read_bytes(), b"old package")
         self.assertEqual(shared.read_bytes(), b"previous apps")
+        self.assertEqual(checksum.read_text(), f"{build.sha256(shared)}  apps.img\n")
         self.assertEqual({p.name for p in args.reports_dir.iterdir()}, {"old.json"})
         self.assertEqual((args.reports_dir / "old.json").read_bytes(), b"old reports")
         for parent in (args.package_dir.parent, args.reports_dir.parent):

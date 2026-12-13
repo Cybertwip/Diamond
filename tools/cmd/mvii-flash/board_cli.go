@@ -156,7 +156,11 @@ Usage:
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
-Packages default to build/package/arm/<board>. Use --package DIR to select another.
+Apps use build/package/arm/apps.img and its checksum or update/apps.ctw.
+They can be flashed before any board package is built. Select another apps
+directory with --package DIR. J36 large apps use the Diamond layout and erase
+stock cache and userdata. Install the matching Diamond boot before starting it.
+Other images default to build/package/arm/<board>. Use --package DIR to select another.
 --image FILE replaces just the selected image and can differ from the package
 checksum. The package still supplies the loader, layout and matching boot image
 for sealed Pixi 7 apps. Relative paths start in the current working directory.
@@ -424,6 +428,9 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		reboot = "enabled after successful readback (--reboot)"
 	}
 	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: %s\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash, reboot)
+	if plan.expandedJ36Apps() {
+		fmt.Fprintln(out, "WARNING: J36 Diamond apps overwrite stock CACHE and USERDATA without backup. The partition table is unchanged. Use the new Diamond boot before starting the device.")
+	}
 	if o.imagePath != "" && plan.imageHash != plan.release.Images[o.action].SHA256 {
 		fmt.Fprintf(out, "Warning: --image differs from the %s image in %s. Check the SHA-256 above before flashing.\n", o.action, plan.directory)
 	}
@@ -741,6 +748,11 @@ func (p *boardFlashPlan) revalidate() error {
 	return nil
 }
 func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
+	if o.action == "apps" {
+		if p, err := prepareSharedApps(root, o); err != nil || p != nil {
+			return p, err
+		}
+	}
 	dir := o.packageDir
 	if dir == "" {
 		dir = filepath.Join(root, "build/package/arm", o.board)
@@ -822,9 +834,15 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	if p.files[loader] != p.release.Loader.SHA256 {
 		return nil, errors.New("loader does not match release.json")
 	}
+	return p.finishPlan(loader)
+}
+
+func (p *boardFlashPlan) finishPlan(loader string) (*boardFlashPlan, error) {
+	o := p.options
 	if o.board == "j36-ultra" {
 		p.payload = loader
 		cfg := p.mtkConfig("auto")
+		cfg.mtkBoardPlan = p
 		if _, err := loadMTKFeedPayload(cfg); err != nil {
 			return nil, fmt.Errorf("package payload: %w", err)
 		}
@@ -1059,6 +1077,14 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	blocks |= uint64(binary.LittleEndian.Uint32(sb[336:340])) << 32
 	if blocks == 0 || blocks > p.bytes/(1024<<shift) {
 		return errors.New("apps filesystem size differs from its image")
+	}
+	if p.release.Role == "shared-apps" {
+		// The standalone digest covers both ext4 and the appended tree.
+		// No board boot image is required to verify these bytes.
+		if shift != 2 || blocks < 2 || boardSealedAppsBytes(blocks) != p.bytes {
+			return errors.New("shared apps image has inconsistent filesystem or hash tree size")
+		}
+		return nil
 	}
 	if blocks*(1024<<shift) == p.bytes {
 		return nil // Original full-size ext4 image.

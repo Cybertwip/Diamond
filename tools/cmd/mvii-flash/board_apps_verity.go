@@ -127,6 +127,19 @@ func boardVerityDigest(value string) ([]byte, error) {
 	return b, nil
 }
 
+func boardTreeEnd(blocks uint64) uint64 {
+	total := blocks
+	for blocks > 1 {
+		blocks = (blocks + 127) / 128
+		total += blocks
+	}
+	return total * boardVerityBlock
+}
+
+func boardSealedAppsBytes(blocks uint64) uint64 {
+	return alignUp(boardTreeEnd(blocks), boardVerityMiB)
+}
+
 // Verify the complete dm-verity v1 SHA-256 tree, including zero padding, before
 // the normal flash plan is authorized. The boot-pinned root is authoritative.
 func boardVerifySealedApps(image io.ReaderAt, imageBytes, blocks uint64, uuid []byte, start, sectors uint64, fields map[string]string) error {
@@ -149,13 +162,8 @@ func boardVerifySealedApps(image io.ReaderAt, imageBytes, blocks uint64, uuid []
 	if err != nil {
 		return err
 	}
-	treeBlocks := uint64(0)
-	for n := blocks; n > 1; {
-		n = (n + 127) / 128
-		treeBlocks += n
-	}
-	treeEnd := (blocks + treeBlocks) * boardVerityBlock
-	if imageBytes != (treeEnd+boardVerityMiB-1)/boardVerityMiB*boardVerityMiB || imageBytes > boardVerityMax {
+	treeEnd := boardTreeEnd(blocks)
+	if imageBytes != boardSealedAppsBytes(blocks) || imageBytes > boardVerityMax {
 		return errors.New("apps verity hash tree or alignment size differs from image")
 	}
 	// Data digests fit in 16 MiB at the maximum supported image size.

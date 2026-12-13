@@ -55,6 +55,8 @@ def signing_enabled():
 def sign_apps(image, arch):
     version = apps_version(image, arch)
     index = ctw.publish_apps(image, image.parent / "update", arch, version)
+    # Prefer the signed index only after its atomic publication succeeds.
+    release_package.apps_checksum_path(image).unlink(missing_ok=True)
     print(f"Signed ARM{arch} apps update {version}", flush=True)
     contents = index.parent / ctw.CONTENTS_FILE
     if contents.is_file():

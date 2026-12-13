@@ -116,9 +116,10 @@ def plan():
         print(f"sha={sha}\ntag={tag}", file=stream)
 
 
-def archive(source, prefix, output, only=None):
+def archive(source, prefix, output, *, apps_digest=None):
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as package:
-        for path in sorted(source.rglob("*")) if only is None else [source / only]:
+        members = sorted(source.rglob("*")) if apps_digest is None else [source / release_package.SHARED_APPS]
+        for path in members:
             if path.is_symlink() or "\\" in path.name:
                 raise ValueError(f"Unsafe archive member {path}")
             if path.is_dir():
@@ -130,6 +131,10 @@ def archive(source, prefix, output, only=None):
             info.compress_type = zipfile.ZIP_DEFLATED
             with package.open(info, "w") as dest, path.open("rb") as src:
                 shutil.copyfileobj(src, dest, 1 << 20)
+        if apps_digest is not None:
+            # Raw app ZIPs can be flashed separately from the much larger CTW pack.
+            package.writestr((prefix / release_package.APPS_CHECKSUM).as_posix(),
+                             release_package.apps_checksum(apps_digest))
 
 
 def files(directory):
@@ -175,7 +180,7 @@ def package(artifacts, output):
             if apps:
                 shared_digest = header[-1].hex()
             prefix = Path(arch) if apps else Path(arch) / component
-            archive(source, prefix, output / f"{name}.zip", image if apps else None)
+            archive(source, prefix, output / f"{name}.zip", apps_digest=shared_digest if apps else None)
     for platform in PLATFORMS:
         source = artifacts / f"tools-{platform}"
         needed = ("flash.exe", "diamond-debug.py", "libusb-1.0.dll") if platform == "windows" else (
