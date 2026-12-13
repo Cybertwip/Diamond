@@ -529,7 +529,13 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
     }
     if (app && !app_name(args)) return v2_reply(fd,"ERR","Invalid application ID");
     const char *root=package ? pkg->path : app ? paths->apps : paths->files;
+#ifdef DIAMOND_DEBUG_PIXI7
+    // The exchange root stays private (0700). The supervisor can bind a
+    // single session subtree read-only for an unprivileged debug app.
+    mode_t mode=0755;
+#else
     mode_t mode=package || app ? 0755 : 02770;
+#endif
     char *leaf=NULL;
     int parent=file_parent(root,args,&leaf,get ? 0 : mode);
     if (parent<0) return v2_reply(fd,"ERR",strerror(errno));

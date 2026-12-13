@@ -726,6 +726,7 @@ fn usb_popup_labels_never_disclose_protocol_and_only_gamepad_uses_it() {
     assert_eq!(usb_label("gip"),usb_label("hid"));
     assert_eq!(usb_label("standard"),"STANDARD MODE");
     assert_eq!(GamepadProtocol::parse("unknown"),Gip);
+    assert_eq!(Setting::GamepadProtocol.appearance().1,"GAMEPAD");
     assert_eq!([Gip.label(),Hid.label()],["Input Protocol","Human Interface"]);
     assert_eq!(Gip.next().next(),Gip);
 }

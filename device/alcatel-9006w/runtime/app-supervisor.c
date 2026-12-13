@@ -66,6 +66,8 @@ static char debug_entry[1024], debug_source[PATH_MAX];
 static enum debug_app_kind debug_kind;
 static bool debug_install_only;
 #define DEBUG_TARGET "/tmp/debug-package"
+#define DEBUG_EXCHANGE "/tmp/bridge-files"
+static bool debug_exchange;
 
 static bool root_entry(int fd, bool directory_entry) {
     struct stat st;
@@ -340,7 +342,37 @@ static int select_file(const char *path, bool executable) {
     return 0;
 }
 static bool guest_storage_failed;
+// Only the active Power Engine session is visible inside the launch chroot.
+// Bind the directory so atomic replacement of commands remains observable.
+static int debug_mount_session(const char *id) {
+    if (!id || strlen(id)!=36 || strspn(id,"0123456789abcdef-")!=36) {errno=EINVAL;return -1;}
+    const char *parts[]={debug_id,"PowerBridgeDebug",id};
+    char target[PATH_MAX]=RUNTIME DEBUG_EXCHANGE;
+    if (new_directory(target,0755,0)) return -1;
+    int fd=open(DEBUG_FILES,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return -1;
+    for (size_t i=0;i<sizeof parts/sizeof parts[0];i++) {
+        int next=openat(fd,parts[i],O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        close(fd);
+        if (next<0) return -1;
+        fd=next;
+        size_t left=sizeof target-strlen(target);
+        if (!root_entry(fd,true) || snprintf(target+strlen(target),left,"/%s",parts[i])>=(int)left ||
+            new_directory(target,0755,0)) {close(fd);return -1;}
+    }
+    char source[64];
+    snprintf(source,sizeof source,"/proc/self/fd/%d",fd);
+    int result=mount(source,target,NULL,MS_BIND,NULL);
+    close(fd);
+    if (result || mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NOEXEC|MS_NODEV,NULL)) return -1;
+    debug_exchange=true;
+    return 0;
+}
 static int debug_mount(void) {
+    if (debug_kind==DEBUG_APP_LINUX) {
+        for (char **arg=debug_args;*arg;arg++)
+            if (!strcmp(*arg,"--power-bridge-debug") && debug_mount_session(arg[1])) return -1;
+    }
     if (debug_kind==DEBUG_APP_APK) {
         if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
             guest_storage_failed=true;
@@ -491,6 +523,9 @@ static int debug_exec(void) {
     if (setenv("HOME","/tmp/home",1)||setenv("XDG_CONFIG_HOME","/tmp/home/config",1)||
         setenv("XDG_DATA_HOME","/tmp/home/data",1)||setenv("XDG_CACHE_HOME","/tmp/home/cache",1)||
         setenv("DIAMOND_DEBUG_APP_ID",debug_id,1)) return -1;
+    // Previously packaged LinuxArm PowerGame templates read the v1 names.
+    if (debug_exchange && (setenv("DIAMOND_EXCHANGE",DEBUG_EXCHANGE,1) ||
+        setenv("MIXOS_EXCHANGE",DEBUG_EXCHANGE,1) || setenv("MIXOS_DEBUG_APP_ID",debug_id,1))) return -1;
     // Reopen from the private mount (original userdata descriptor remains
     // on a noexec mount) and compare with the pinned package entry.
     int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);

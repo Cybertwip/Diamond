@@ -1551,6 +1551,8 @@ int main(int argc,char **argv) {
                 perror("Debug application environment"); _exit(126);
             }
             if (setenv("DIAMOND_DEBUG_APP_ID",argv[2],1) || setenv("DIAMOND_EXCHANGE","/tmp/bridge-files",1) ||
+                // Compatibility with previously packaged LinuxArm PowerGame templates.
+                setenv("MIXOS_DEBUG_APP_ID",argv[2],1) || setenv("MIXOS_EXCHANGE","/tmp/bridge-files",1) ||
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }

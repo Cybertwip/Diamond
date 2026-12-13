@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,7 @@ static int clean(void) {
     if(chdir(ROOT))return errno==ENOENT?0:-1;
     attr("UDC","\n");
     unlink("os_desc/c.1");
+    unlink("configs/c.1/compat");
     unlink("configs/c.1/pad");
     umount(FFS);
     rmdir("configs/c.1"); rmdir("functions/ffs.gip"); rmdir("functions/hid.pad");
@@ -198,16 +200,56 @@ static bool endpoint_reset(int error) {
     return error==EIDRM || error==ESHUTDOWN || error==ENODEV ||
            error==ECONNRESET || error==ECONNABORTED || error==EPIPE;
 }
-static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
+// FunctionFS can block an IN write indefinitely when no driver polls that
+// interface. Keep at most one GIP packet in flight so HID stays responsive.
+struct gip_writer {
+    int ep,queue[2];
+    atomic_bool busy;
+    atomic_int error;
+};
+static void *write_gip(void *arg) {
+    struct gip_writer *w=arg;
+    uint8_t packet[18];
+    for(;;){
+        ssize_t n=read(w->queue[0],packet,sizeof packet);
+        if(n<0 && errno==EINTR)continue;
+        if(n!=sizeof packet)return NULL;
+        n=write(w->ep,packet,sizeof packet);
+        if(n!=sizeof packet && !(n<0 && (endpoint_reset(errno)||errno==EAGAIN||errno==EINTR)))
+            atomic_store(&w->error,n<0?errno:EIO);
+        atomic_store(&w->busy,false);
+    }
+}
+static ssize_t queue_gip(struct gip_writer *w,const uint8_t packet[18]) {
+    int error=atomic_load(&w->error);
+    if(error){errno=error;return -1;}
+    if(atomic_exchange(&w->busy,true)){errno=EAGAIN;return -1;}
+    ssize_t n=write(w->queue[1],packet,18);
+    if(n!=18)atomic_store(&w->busy,false);
+    return n;
+}
+static int open_hid(void) {
+    // devtmpfs/mdev may publish the node after the UDC has bound.
+    for(int i=0;i<40 && !stopping;i++){
+        int fd=open("/dev/hidg0",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+        if(fd>=0 || (errno!=ENOENT && errno!=ENODEV))return fd;
+        usleep(25000);
+    }
+    return -1;
+}
+static int serve(struct gip_writer *writer,int control,int hid,int out,int pad,bool touch) {
+    bool gip=writer!=NULL;
     struct pad_state state={0};
     uint8_t seq=0;
     bool enabled=!gip, powered=false, dirty=true;
     int64_t last=0;
+    int64_t hid_last=0;
+    bool hid_dirty=true, release=false;
     struct input_absinfo ranges[4];
     bool dropped=false;
     if(!touch&&sample(pad,&state,ranges))return -1;
     while(!stopping){
-        if(touch){struct pad_state latest;touch_state(&latest);if(memcmp(&latest,&state,sizeof state)){state=latest;dirty=true;}}
+        if(touch){struct pad_state latest;touch_state(&latest);if(memcmp(&latest,&state,sizeof state)){state=latest;dirty=hid_dirty=true;}}
         // Finish publishing a complete input frame before consuming another.
         // hidg can return EAGAIN until the previous interrupt IN completes.
         bool pending=dirty && enabled && (!gip || powered);
@@ -222,7 +264,7 @@ static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
             else if(e.type==EV_SYN && e.code==SYN_REPORT) {
                 if(dropped && sample(pad,&state,ranges)) return -1;
                 dropped=false;
-                dirty=true;
+                dirty=hid_dirty=true;
             } else if(!dropped) apply_event(&state,&e,ranges);
         }
         if(fds[1].revents&POLLIN){
@@ -232,7 +274,7 @@ static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
                 continue;
             }
             if(n!=sizeof e)return -1;
-            if(e.type==FUNCTIONFS_ENABLE){enabled=true;powered=false;dirty=true;last=0;seq=0;}
+            if(e.type==FUNCTIONFS_ENABLE){enabled=true;powered=false;dirty=true;last=0;seq=0;hid_dirty=true;release=false;}
             else if(e.type==FUNCTIONFS_DISABLE || e.type==FUNCTIONFS_UNBIND)enabled=false;
             else if(e.type==FUNCTIONFS_SETUP){
                 /* Stall requests not implemented by this interface. */
@@ -243,9 +285,21 @@ static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
         }
         if(enabled && (fds[2].revents&POLLIN)){
             uint8_t byte;
-            if(read(out,&byte,1)==1){powered=true;dirty=true;}
+            if(read(out,&byte,1)==1){powered=true;dirty=true;release=true;}
         }
         int64_t now=now_ms();
+        if(gip && enabled){
+            // A host without a GIP driver uses the standard HID interface
+            // on this same configuration. Release it when GIP takes over.
+            if(release || (!powered && (hid_dirty || now-hid_last>=250))){
+                uint8_t data[15];
+                struct pad_state neutral={0};
+                hid_report(release?&neutral:&state,data);
+                ssize_t sent=write(hid,data,sizeof data);
+                if(sent==sizeof data){hid_dirty=false;release=false;hid_last=now;}
+                else if(sent<0 && !endpoint_reset(errno) && errno!=EAGAIN && errno!=EINTR)return -1;
+            }
+        }
         if(!enabled || (!dirty && now-last<250))continue;
         uint8_t report[18]={0};size_t n;
         if(gip && !powered){
@@ -253,7 +307,7 @@ static int serve(bool gip,int control,int in,int out,int pad,bool touch) {
             report[0]=2;report[1]=0x20;report[2]=seq;report[3]=14;n=18;
         } else if(gip){gip_report(&state,seq,report);n=18;}
         else {hid_report(&state,report);n=15;}
-        ssize_t sent=write(in,report,n);
+        ssize_t sent=gip?queue_gip(writer,report):write(hid,report,n);
         if(sent==(ssize_t)n){seq++;dirty=false;last=now;}
         else if(sent<0 && endpoint_reset(errno)) {dirty=false;last=now;}
         else if(sent<0 && errno!=EAGAIN && errno!=EINTR)return -1;
@@ -269,10 +323,11 @@ int main(int argc,char **argv) {
     struct statfs mounted;
     if((statfs(CONFIG,&mounted) || mounted.f_type!=CONFIGFS_MAGIC) && mount("configfs",CONFIG,"configfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) && errno!=EBUSY){perror("configfs");return 1;}
     if(clean()){perror("previous USB gamepad");return 1;}
-    int rc=1,control=-1,in=-1,out=-1,pad=-1,notify[2]={-1,-1};
+    int rc=1,control=-1,hid=-1,out=-1,pad=-1,notify[2]={-1,-1};
+    struct gip_writer writer={.ep=-1,.queue={-1,-1}};
     struct output_reader reader;
-    pthread_t thread;
-    bool listening=false;
+    pthread_t thread,tx;
+    bool listening=false,writing=false;
     const char *fn=gip?"functions/ffs.gip":"functions/hid.pad";
     if(directory(ROOT)||chdir(ROOT)||attr("idVendor","0x1209")||attr("idProduct",gip?"0x0001":"0x0002")||
        directory("strings/0x409")||attr("strings/0x409/manufacturer","Diamond")||
@@ -284,27 +339,37 @@ int main(int argc,char **argv) {
            (control=open(FFS "/ep0",O_RDWR|O_NONBLOCK|O_CLOEXEC))<0||functionfs(control)||
            attr("os_desc/use","1")||attr("os_desc/b_vendor_code","0x21")||attr("os_desc/qw_sign","MSFT100")||
            symlink(ROOT "/configs/c.1","os_desc/c.1"))goto done;
-    } else if(attr("functions/hid.pad/protocol","0")||attr("functions/hid.pad/subclass","0")||
+    }
+    if((gip && directory("functions/hid.pad"))||
+              attr("functions/hid.pad/protocol","0")||attr("functions/hid.pad/subclass","0")||
               attr("functions/hid.pad/report_length","15")||
               put("functions/hid.pad/report_desc",hid_descriptor,sizeof hid_descriptor))goto done;
     if(symlink(gip?ROOT "/functions/ffs.gip":ROOT "/functions/hid.pad","configs/c.1/pad")||
+       (gip && symlink(ROOT "/functions/hid.pad","configs/c.1/compat"))||
        (!touch&&(pad=builtin())<0)||attr("UDC",argv[2]))goto done;
+    hid=open_hid();
+    if(hid<0)goto done;
     if(gip){
-        in=open(FFS "/ep1",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+        writer.ep=open(FFS "/ep1",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
         out=open(FFS "/ep2",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
-        if(out<0 || pipe2(notify,O_CLOEXEC|O_NONBLOCK))goto done;
+        if(writer.ep<0 || out<0 || pipe2(notify,O_CLOEXEC|O_NONBLOCK) || pipe2(writer.queue,O_CLOEXEC))goto done;
         reader=(struct output_reader){out,notify[1]};
         int err=pthread_create(&thread,NULL,read_output,&reader);
         if(err){errno=err;goto done;}
         listening=true;
-    } else in=open("/dev/hidg0",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
-    if(in<0)goto done;
-    rc=serve(gip,control,in,notify[0],pad,touch)?1:0;
+        err=pthread_create(&tx,NULL,write_gip,&writer);
+        if(err){errno=err;goto done;}
+        writing=true;
+    }
+    rc=serve(gip?&writer:NULL,control,hid,notify[0],pad,touch)?1:0;
 done:
-    if(rc)perror("Virtua USB controller");
+    if(rc)perror("Diamond USB controller");
+    if(writing){pthread_cancel(tx);pthread_join(tx,NULL);}
     if(listening){pthread_cancel(thread);pthread_join(thread,NULL);}
     if(notify[0]>=0){close(notify[0]);close(notify[1]);}
-    if(in>=0)close(in);
+    if(writer.queue[0]>=0){close(writer.queue[0]);close(writer.queue[1]);}
+    if(writer.ep>=0)close(writer.ep);
+    if(hid>=0)close(hid);
     if(out>=0)close(out);
     if(control>=0)close(control);
     if(pad>=0)close(pad);

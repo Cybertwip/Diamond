@@ -86,8 +86,10 @@ class Controller(unittest.TestCase):
                 fd = open(usb, "r+b", buffering=0)
             self.addCleanup(fd.close)
             if mode == "gip":
-                iface, = device.glob("*:*")
+                iface, = device.glob("*:1.0")
                 self.assertEqual((iface / "bInterfaceSubClass").read_text().strip(),"47")
+                compatibility, = device.glob("*:1.1")
+                self.assertEqual((compatibility / "bInterfaceClass").read_text().strip(),"03")
                 usbio(fd, 0x8004550f, ctypes.c_uint(0))  # USBDEVFS_CLAIMINTERFACE
                 ms = control_in(fd, 0x80, 6, 0x03ee, 0)
                 self.assertEqual(ms[2:16], "MSFT100".encode("utf-16-le"))

@@ -31,3 +31,19 @@ install-only uses the real APK Starter and requires the writable ext4
 Android SD environment; it does not launch the app. Windows apps require
 the optional trusted ARMhf Box86/i386 Wine app payload and a separate
 ext4 SD profile. Neither guest runtime changes device/bootloader support.
+
+Use `./diamond-debug status` to check the mounted SD volume and
+`./diamond-debug services` to see service startup results. The paired
+`modem`, `wifi`, `audio`, `storage` and `gamepad` commands read the respective
+health, regulatory, audio, storage and USB controller reports when present.
+These reports require the updated device bridge.
+
+In Files, **DIAMOND** is the dedicated PC transfer volume. **SD Card** shows
+files on the removable card. FAT and exFAT are mounted read-only. A writable
+ext4 card can also hold the private Android and Windows profiles. The device
+can use an unpartitioned card or an existing partition. It never reformats
+the card or shares it with the PC.
+
+Power Engine uses the paired Linux ARMhf target. For a debugger launch the
+supervisor gives that process read-only access to its own PowerBridgeDebug
+session. The editor can publish breakpoints and commands while the app runs.

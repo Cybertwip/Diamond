@@ -1724,7 +1724,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         }},
         Action::GamepadProtocol=>{
             app.usb.protocol=app.usb.protocol.next();
-            if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Gamepad protocol kept in memory: {error}"));}}
+            if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Gamepad setting kept in memory: {error}"));}}
         },
         Action::UsbMode=>{
             if app.usb.available&&!app.usb.token.is_empty(){

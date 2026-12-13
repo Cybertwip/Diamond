@@ -30,32 +30,39 @@ transport also requires pyserial. Firmware and the app image must match.
 
 ```sh
 python3 tools/diamond-debug.py install ./demo.apk app-demo
+python3 tools/diamond-debug.py install ./bundle.apkm app-demo
 python3 tools/diamond-debug.py run app-demo --follow
 python3 tools/diamond-debug.py app-status app-demo --json
 python3 tools/diamond-debug.py logs app-demo --follow
 python3 tools/diamond-debug.py stop app-demo
 ```
 
-`install` stages one APK and waits for the exact supervised guest installer
-exit status; it does not start the app. `deploy demo.apk app-demo` only
-stages it. A compatible APK Starter/ATL apps image and a writable ext4
-Android app environment are required. The app's signer is checked before
-installation or replacement. CLI app ID is the deployment name and is not
-the APK's application ID. The Android compatibility runtime determines
-which APKs can actually run; apps with only unsupported ABIs do not become
-compatible by uploading them. This managed path accepts single APKs with the supported RSA v2 signing
-format; split sets and other signing formats need a different installer.
+Choose one of the two install commands. Use the complete, unencrypted
+`.apkm` archive for a split app. A configuration split such as
+`split_config.armeabi_v7a.apk` needs the matching `base.apk`. APK Starter
+checks the package identity, version and signer of the parts before selecting
+the compatible splits. The managed installer accepts supported RSA and DSA
+v2 signatures. The Android runtime and available ABIs determine whether an
+installed app can run.
+
+`install` waits for the supervised guest installer to finish. Launch separately
+with `run`. Use `deploy` to stage a package without installing it. The CLI app
+ID names the deployment. A compatible APK Starter/ATL apps image and a writable
+ext4 Android environment are required.
 
 ## Windows / Box86
 
 ```sh
-python3 tools/diamond-debug.py deploy ./demo.exe win-demo
-python3 tools/diamond-debug.py deploy ./portable-folder win-demo --exec bin/demo.exe
+python3 tools/diamond-debug.py install ./portable-folder win-demo --exec bin/demo.exe
 python3 tools/diamond-debug.py run win-demo --follow
 python3 tools/diamond-debug.py app-status win-demo --json
 python3 tools/diamond-debug.py logs win-demo --follow
 python3 tools/diamond-debug.py stop win-demo
 ```
+
+Windows install copies the complete directory, including libraries and assets.
+The saved executable path is relative to that directory. You can omit
+`--exec` when there is exactly one executable. Add `--run` for immediate launch.
 
 This path targets portable **32-bit x86 PE executables** and their adjacent
 assets; it does not accept x64, ARM PE, DLLs as entry points, or MSI packages.

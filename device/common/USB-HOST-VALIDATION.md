@@ -31,7 +31,7 @@ selection. Standard is still automatic and is not a popup option.
   If the gamepad helper unexpectedly exits, the supervisor first retries the
   same saved protocol on that attachment. After two retries it reports the
   failure and resumes automatic detection.
-- The GIP implementation uses WinUSB descriptors. A live USB/WinUSB device
+- Input Protocol offers GIP with WinUSB descriptors and a companion HID interface in the same USB configuration. The companion reports controls until the GIP host enables input, then releases them. Human Interface offers HID alone. A live USB/WinUSB device
   is not evidence that Windows loaded a native Xbox/XInput controller driver
   or that a given game supports it. Check recognition and in-game input
   separately rather than treating successful VID/PID enumeration as success.
@@ -54,10 +54,10 @@ and check that supplying power leaves the accessory usable without a popup.
 3. Enter Charge Only. Expect no USB data device in Device Manager. Leave it
    idle and confirm it does not reappear as PC Mode. Physically unplug and plug
    back in; confirm a new popup and the automatic Standard role until selected.
-4. For a baseline controller test select HID in **Settings → Gamepad Protocol**,
+4. For a baseline controller test select **Human Interface** in **Settings → GAMEPAD**,
    then Gamepad in the popup. Check the Windows Game Controllers panel
    (`joy.cpl`) and the intended game separately, including directions, axes,
-   triggers and releases. Repeat after sleep/resume. Then repeat with GIP,
+   triggers and releases. Repeat after sleep/resume. Then repeat with **Input Protocol**,
    noting separately whether Device Manager identifies WinUSB and whether
    the specific controller-aware app actually receives input.
 5. Repeat the same PC/Charge/HID checks on macOS as a regression test. If the

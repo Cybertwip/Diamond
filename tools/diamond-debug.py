@@ -38,7 +38,8 @@ APK_INSTALL_TIMEOUT = 240
 def is_debug_device(vid, pid, product, allow_missing=False):
     accepted=USB_PRODUCTS.get((vid,pid), ())
     return bool(accepted) and (product in accepted or allow_missing and not product)
-COMMANDS = ("devices", "status", "usb", "power", "kernel", "last-kernel", "dashboard-crash", "init-crash", "pc-log", "browser", "xbox", "media")
+COMMANDS = ("devices", "status", "usb", "power", "kernel", "last-kernel", "dashboard-crash", "init-crash", "pc-log",
+            "browser", "xbox", "media", "services", "modem", "wifi", "audio", "gamepad", "storage")
 
 
 def ports():

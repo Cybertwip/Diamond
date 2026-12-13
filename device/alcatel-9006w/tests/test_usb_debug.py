@@ -113,6 +113,14 @@ int main(int argc, char **argv) {
                 self.consent_direct(ch, False)
             self.assertFalse(self.trusted.exists())
             self.assertEqual(self.consent_direct(ch, True), "paired")
+            local = self.root / "breakpoints.json"
+            local.write_text("{}")
+            path = "example/PowerBridgeDebug/00000000-0000-0000-0000-000000000001/breakpoints.json"
+            bridge.operation(ch, "push", [str(local), path], {"files-v2"})
+            target = self.file_dir / path
+            self.assertEqual(target.read_text(), "{}")
+            self.assertEqual(target.parent.stat().st_mode & 0o7777, 0o755)
+            self.assertEqual(target.stat().st_mode & 0o7777, 0o644)
             bridge.write_all(ch, b"MIXDBG/2 BEGIN example\n")
             bridge.transfer_header(ch, b"OK")
             self.assertTrue(any(p.is_dir() for p in self.app_dir.iterdir()))

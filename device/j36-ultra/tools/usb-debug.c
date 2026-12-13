@@ -98,6 +98,12 @@ static int snapshot(const char *command, int app_storage)
     if (!strcmp(command,"init-crash")) return log_tail("/run/diagnostics/boot.log");
     if (!strcmp(command,"last-kernel")) return log_tail("/run/diagnostics/dmesg.log");
     if (!strcmp(command,"pc-log")) return log_tail("/run/diagnostics/usb-mode.log");
+    if (!strcmp(command,"services")) return log_tail("/run/diagnostics/services-state.json");
+    if (!strcmp(command,"modem")) return log_tail("/run/diagnostics/modem-health.json");
+    if (!strcmp(command,"wifi")) return log_tail("/run/diagnostics/wifi-regdb.json");
+    if (!strcmp(command,"audio")) return log_tail("/run/diamond-audio/status.json");
+    if (!strcmp(command,"gamepad")) return log_tail("/run/diagnostics/usb-gamepad.log");
+    if (!strcmp(command,"storage")) return log_tail("/run/diamond-data/status.json");
     if (!strcmp(command,"xbox") || !strcmp(command,"media")) return log_tail("/run/diagnostics/apps-runtime.log");
 #else
     if (!strcmp(command, "browser")) return log_tail("/usb/config/browser.log");
@@ -121,6 +127,7 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Firmware", DEBUG_VERSION);
 #ifdef DIAMOND_DEBUG_PIXI7
         field(out, "Storage", "/run/diamond-storage-kind");
+        field(out, "SD card", "/run/diamond-sd-ready");
 #else
         FILE *cmdline = fopen("/proc/cmdline", "r");
         char option[256];

@@ -45,6 +45,15 @@ The tool still uses the loader and partition layout from `build/package/arm/<boa
 
 An explicit image can differ from the package checksum. Verify the displayed SHA-256 against your trusted source before writing. Omit `--dry-run` to write and add `--yes` to skip the confirmation prompt.
 
+For `apps` and `diamond`, the flasher saves SHA-256 hashes of 1 MiB blocks
+in available partition space after verifying the image. Later flashes read
+the list once and program only changed ranges. The flasher still verifies
+the complete updated image before publishing a new list. Interrupted updates
+leave the previous list invalid. Missing or unusable lists cause a full write.
+The tool preserves unknown tail data and the Pixi boot log reservation.
+Use `--no-pre-read` to force a full write. Splash updates use their existing
+backup and leave the OEM layout unchanged.
+
 If the correct device is already in download mode, `./flash list "$board"` shows compatible connections. A list result does not replace the flasher's model and partition checks.
 
 Start each write command before connecting the powered-off J36 or entering Pixi EDL. Enter download mode as needed for each write:

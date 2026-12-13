@@ -57,4 +57,4 @@ confinement.
 3. Try an invalid or encrypted archive and a read-only volume. The dashboard
    should report an error, not leave a published output folder.
 4. On J36, switching to PC Mode during local work must cancel extraction
-   before the USB export owns the volume. On Pixi, USB Share remains read-only.
+   before the USB export owns the volume. On Pixi, DIAMOND and SD Card are read-only in Files.
