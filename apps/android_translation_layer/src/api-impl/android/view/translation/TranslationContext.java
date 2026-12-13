@@ -245,8 +245,8 @@ public final class TranslationContext implements Parcelable {
 		// static FieldType unparcelFieldName(Parcel in) { ... }
 
 		byte flg = in.readByte();
-		TranslationSpec sourceSpec = (TranslationSpec)in.readTypedObject(TranslationSpec.CREATOR);
-		TranslationSpec targetSpec = (TranslationSpec)in.readTypedObject(TranslationSpec.CREATOR);
+		TranslationSpec sourceSpec = in.readTypedObject(TranslationSpec.CREATOR);
+		TranslationSpec targetSpec = in.readTypedObject(TranslationSpec.CREATOR);
 		int translationFlags = in.readInt();
 		ActivityId activityId = unparcelActivityId(in);
 

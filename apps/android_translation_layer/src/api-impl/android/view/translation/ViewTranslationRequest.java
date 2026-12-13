@@ -289,7 +289,7 @@ public final class ViewTranslationRequest implements Parcelable {
 		// You can override field unparcelling by defining methods like:
 		// static FieldType unparcelFieldName(Parcel in) { ... }
 
-		AutofillId autofillId = (AutofillId)in.readTypedObject(AutofillId.CREATOR);
+		AutofillId autofillId = in.readTypedObject(AutofillId.CREATOR);
 		Map<String, TranslationRequestValue> translationRequestValues = new java.util.LinkedHashMap<>();
 		in.readMap(translationRequestValues, TranslationRequestValue.class.getClassLoader());
 

@@ -269,7 +269,7 @@ public final class FieldClassification implements Parcelable {
         // You can override field unparcelling by defining methods like:
         // static FieldType unparcelFieldName(Parcel in) { ... }
 
-        AutofillId autofillId = (AutofillId) in.readTypedObject(AutofillId.CREATOR);
+        AutofillId autofillId = in.readTypedObject(AutofillId.CREATOR);
         Set<String> hints = unparcelHints(in);
         Set<String> groupHints = unparcelGroupHints(in);
 
