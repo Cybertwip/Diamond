@@ -22,7 +22,7 @@ class Alice(CommsWindow):
 
         self.selected_request = None
         self.threads = []
-        heading=self.app_header(self.body,"Alice","MESSAGES & CONVERSATIONS","message",ALICE)
+        heading=self.app_header(self.body,"Alice","MESSAGES","message",ALICE)
         self.status_label=self.header_status(heading,"Connecting…",ALICE)
         nav=self.command_strip(self.body)
         tab_group=self.frame(nav);tab_group.pack(side="left",fill="x",expand=True)
@@ -36,7 +36,7 @@ class Alice(CommsWindow):
         self.deck=ScreenDeck(self.body);self.deck.pack(fill="both",expand=True)
         left=self.card(self.deck.add("inbox"));left.pack(fill="both",expand=True)
         inbox_header=self.frame(left);inbox_header.pack(fill="x",pady=(0,7))
-        self.section_title(inbox_header,"Inbox","SMS CONVERSATIONS",accent=ALICE).pack(
+        self.section_title(inbox_header,"Conversations",accent=ALICE).pack(
             side="left",fill="x",expand=True)
         self.inbox_summary=self.label(inbox_header,"",font=face(12,True),fg=MUTED)
         self.inbox_summary.pack(side="right",padx=(8,0))
@@ -71,14 +71,14 @@ class Alice(CommsWindow):
         self.recipient_label=self.label(compose,"To",font=face(12,True),fg=MUTED);self.recipient_label.grid(row=0,column=0,sticky="w")
         self.recipient.grid(row=1,column=0,columnspan=2,sticky="ew",pady=(2,5),ipady=5)
         self.editor=tk.Text(compose,height=2,width=1,wrap="word",bg=PANEL,fg=FG,
-                            insertbackground=ACCENT,font=face(15),padx=10,pady=8,relief="flat")
+                            insertbackground=ALICE,font=face(15),padx=10,pady=8,relief="flat")
         self.editor.grid(row=2,column=0,sticky="nsew",padx=(0,9))
         actions=self.frame(compose);actions.grid(row=2,column=1,sticky="se")
         self.compose_count=self.label(actions,"0 characters",font=face(11,True),fg=MUTED)
         self.compose_count.pack(anchor="e",pady=(0,2))
         self.editor.bind("<FocusIn>",lambda e:self.show_keyboard(self.editor))
         self.editor.bind("<Button-1>",lambda e:self.show_keyboard(self.editor))
-        self.send_button=self.button(actions,"Send SMS",self.send_message,tone="positive",height=46)
+        self.send_button=self.button(actions,"Send SMS",self.send_message,tone="primary",height=46)
         self.send_button.pack(fill="x")
         self.track_editor(self.editor,self.update_compose_count)
         history=self.frame(right);history.pack(fill="both",expand=True)

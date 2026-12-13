@@ -433,8 +433,8 @@ class Camera:
         self.refresh(True)
         self.build_selector()
         self.canvas.focus_set()
-        root.after(50, self.tick)
-        root.after(1700, self.periodic_refresh)
+        self.tick_timer = root.after(50, self.tick)
+        self.refresh_timer = root.after(1700, self.periodic_refresh)
 
     @staticmethod
     def label(parent, text, size, fg=MUTED, bg=RAIL, bold=False):
@@ -472,7 +472,7 @@ class Camera:
 
     def periodic_refresh(self):
         self.refresh()
-        self.root.after(1700, self.periodic_refresh)
+        self.refresh_timer = self.root.after(1700, self.periodic_refresh)
 
     def change_mode(self, mode):
         if mode == self.mode:
@@ -794,7 +794,7 @@ class Camera:
             self.action_state()
         if needs_paint:
             self.paint()
-        self.root.after(50, self.tick)
+        self.tick_timer = self.root.after(50, self.tick)
 
     def update_image(self, feed):
         width, height = feed.preview.width, feed.preview.height
@@ -897,6 +897,8 @@ class Camera:
         if self.closing:
             return
         self.closing = True
+        self.root.after_cancel(self.tick_timer)
+        self.root.after_cancel(self.refresh_timer)
         children = []
         for feed in self.feeds:
             if feed.preview:

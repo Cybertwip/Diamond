@@ -43,9 +43,13 @@ static int ctw_node(const char *node, char path[96]) {
  * The last 2 MiB of boot belongs to the persistent console. */
 static int ctw_pixi_match(const char *node, const char *start, const char *size, const char *name) {
     char value[1024];
-    return !ctw_attr(node,"start",value,sizeof value) && !strcmp(value,start) &&
-        !ctw_attr(node,"size",value,sizeof value) && !strcmp(value,size) &&
-        !ctw_attr(node,"uevent",value,sizeof value) && strstr(value,name);
+    if (ctw_attr(node,"start",value,sizeof value) || strcmp(value,start) ||
+        ctw_attr(node,"size",value,sizeof value) || strcmp(value,size) ||
+        ctw_attr(node,"uevent",value,sizeof value)) return 0;
+    const char *match = strstr(value,name);
+    if (!match) return 0;
+    const char end = match[strlen(name)];
+    return end == '\0' || end == '\n';
 }
 
 static int ctw_pixi_slots(char paths[2][96]) {

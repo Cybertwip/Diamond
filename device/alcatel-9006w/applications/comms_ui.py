@@ -15,9 +15,10 @@ FG = '#f1f5fb'
 MUTED = '#9fadc1'
 ACCENT = '#83e0c9'
 BORDER = '#304055'
-POSITIVE = '#196f5e'
+POSITIVE = '#62e4b0'
 DANGER = '#883f53'
-ALICE = '#c2b0ff'
+ALICE = '#c5b5ff'
+AVATARS = ('#394a78', '#4b4071', '#235a58', '#6c4157', '#744b36')
 ALICE_SURFACE = '#40375c'
 STATUS_SURFACE = '#182e35'
 
@@ -124,7 +125,8 @@ def timestamp(value):
 class Action(tk.Canvas):
     """Icon-labelled touch target; pointer activation occurs on release only."""
     def __init__(self,parent,text,command,*,glyph=None,tone='normal',height=42,width=None,
-                 secondary='',font_px=14,selected=False,radius=14,**kwargs):
+                 secondary='',font_px=14,selected=False,radius=14,accent=ACCENT,**kwargs):
+        self.accent=accent
         self.title,self.command,self.glyph=text,command,glyph
         self.tone,self.secondary,self.font_px,self.selected=tone,secondary,font_px,selected
         self.radius=radius
@@ -190,22 +192,32 @@ class Action(tk.Canvas):
         if not self.winfo_exists():return
         self.delete('art');w,h=self.winfo_width(),self.winfo_height()
         if w<3 or h<3:return
-        fill={'positive':POSITIVE,'danger':DANGER,'primary':SELECTED,'quiet':CARD}.get(self.tone,PANEL)
-        if self.selected:fill=SELECTED
-        color=(ACCENT if self.focus_get() is self else FG) if self.enabled else '#78889e'
-        if not self.enabled:fill=CARD
+        active = ALICE_SURFACE if self.accent == ALICE else STATUS_SURFACE
+        fill = {'positive': POSITIVE, 'danger': DANGER, 'primary': self.accent,
+                'quiet': CARD}.get(self.tone, PANEL)
+        if self.selected:
+            fill = active
+        color = self.accent if self.selected else FG
+        if fill in (POSITIVE, self.accent):
+            color = BG
+        if not self.enabled:
+            fill, color = CARD, '#8899b0'
         # Reserve an inset, then enlarge only the drawn button on touch.
         # Widget size, layout and activation region never change.
         inset_x=min(5,max(2,round(w*.02)));inset_y=min(3,max(2,round(h*.02)))
         touched=self.enabled and self.pressed
         dx=1 if touched else inset_x;dy=1 if touched else inset_y
         rounded(self,dx,dy,w-2*dx,h-2*dy,min(self.radius,(h-2*dy)/2),fill)
+        if self.enabled and (self.selected or self.focus_get() is self):
+            mark = color if fill in (POSITIVE, self.accent) else self.accent
+            self.create_line(w*.40, h-dy-4, w*.60, h-dy-4, fill=mark,
+                             width=2, capstyle='round', tags='art')
         factor=1.04 if touched else 1.0
         self.main_font.configure(size=-max(1,round(self.font_px*factor)))
         self.sub_font.configure(size=-max(1,round(10*factor)))
         if self.secondary:
-            self.create_text(w/2,h*.37,text=self.title,fill=color,font=self.main_font,tags='art')
-            self.create_text(w/2,h*.75,text=self.secondary,fill=MUTED,font=self.sub_font,tags='art')
+            self.create_text(w/2,h*(.37 if self.secondary.strip() else .5),text=self.title,fill=color,font=self.main_font,tags='art')
+            self.create_text(w/2,h*.75,text=' '.join(self.secondary),fill=self.accent if self.enabled else MUTED,font=self.sub_font,tags='art')
         else:
             glyphsize=round(19*factor) if self.glyph else 0
             text=fit(self.title,self.main_font,max(0,w-20-glyphsize-(7 if self.glyph and self.title else 0)))
@@ -217,7 +229,8 @@ class Action(tk.Canvas):
 
 class CardList(tk.Canvas):
     """Bounded touch-scroll card list, with stable selection across polling."""
-    def __init__(self,parent,*,empty='Nothing here yet',row_height=64,on_select=None,activate_on_step=True):
+    def __init__(self,parent,*,empty='Nothing here yet',row_height=64,on_select=None,activate_on_step=True,accent=ACCENT):
+        self.accent=accent
         super().__init__(parent,bg=parent.cget('bg'),bd=0,highlightthickness=0,height=120,takefocus=1)
         self.rows=[];self.selected=None;self.empty=empty;self.row_height=row_height;self.on_select=on_select
         self.press=None;self.pressed_id=None
@@ -298,18 +311,21 @@ class CardList(tk.Canvas):
             y=i*self.row_height;selected=row['id']==self.selected
             touched=row['id']==self.pressed_id
             dx=1 if touched else 5;dy=1 if touched else 3
-            rounded(self,dx,y+dy,w-2*dx,self.row_height-2*dy,11,SELECTED if selected else PANEL)
-            a=36;cx=11+a/2;cy=y+(self.row_height-2)/2
-            self.create_oval(cx-a/2,cy-a/2,cx+a/2,cy+a/2,fill='#3b566b' if not selected else '#52728c',outline='',tags='art')
+            active = ALICE_SURFACE if self.accent == ALICE else SELECTED
+            rounded(self,dx,y+dy,w-2*dx,self.row_height-2*dy,13,active if selected else PANEL)
+            a=36;cx=15+a/2;cy=y+self.row_height/2
             avatar=initials(row.get('avatar',row.get('title')))
+            background = AVATARS[sum(map(ord, avatar)) % len(AVATARS)]
+            self.create_oval(cx-a/2,cy-a/2,cx+a/2,cy+a/2,fill=background,
+                             outline=self.accent if selected else '',tags='art')
             if avatar:self.create_text(cx,cy,text=avatar,font=self.title_font,fill=FG,tags='art')
             else:icon(self,row.get('icon','contacts'),cx-10,cy-10,20,FG)
-            tx=58;meta=fit(row.get('meta',''),self.meta_font,max(0,w//3))
+            tx=62;meta=fit(row.get('meta',''),self.meta_font,max(0,w//3))
             mw=self.meta_font.measure(meta);right=w-13-(10 if row.get('unread') else 0)
             self.create_text(tx,y+19,text=fit(row.get('title',''),self.title_font,right-tx-mw-8),anchor='w',font=self.title_font,fill=FG,tags='art')
             if meta:self.create_text(right,y+19,text=meta,anchor='e',font=self.meta_font,fill=MUTED,tags='art')
             self.create_text(tx,y+41,text=fit(row.get('subtitle',''),self.sub_font,w-tx-16),anchor='w',font=self.sub_font,fill=MUTED,tags='art')
-            if row.get('unread'):self.create_oval(w-17,y+14,w-10,y+21,fill=ALICE,outline='',tags='art')
+            if row.get('unread'):self.create_oval(w-17,y+14,w-10,y+21,fill=self.accent,outline='',tags='art')
 
 
 ICONS={'Contacts':'contacts','New':'new','New message':'new','Reply':'reply','More text':'right','Call':'call','Answer':'call','Hang up':'end','Message':'message','Send SMS':'send','Send again':'send','Close':'close','SIM':'sim','Dial':'keypad','Messages':'message','Latest':'refresh','Older':'left','Previous':'left','Next':'right','Refresh':'refresh','SD card':'sd','Save on SIM':'check','Enable modem':'signal','Unlock SIM with PIN':'check','⌫':'backspace','+':'new','Refresh SD':'refresh','Preview selected':'right','Import preview to SIM':'sim','Export SIM to SD':'sd'}
@@ -367,6 +383,7 @@ class ScreenDeck(tk.Frame):
 
 class CommsWindow(Window):
     def __init__(self,title):
+        self.accent = ALICE if title == 'Alice' else ACCENT
         self._keyboard_build=False
         super().__init__(title)
         self.root.configure(bg=BG);self.body.configure(bg=BG);self.keyboard.configure(bg=BG)
@@ -399,7 +416,7 @@ class CommsWindow(Window):
             kw.update(font=face(14,True),pady=4,bg=PANEL,fg=FG)
             return super().button(parent,label,command,**kw)
         glyph=kw.pop('glyph',ICONS.get(label));tone=kw.pop('tone','normal');height=kw.pop('height',42)
-        return Action(parent,label,command,glyph=glyph,tone=tone,height=height,**kw)
+        return Action(parent,label,command,glyph=glyph,tone=tone,height=height,accent=self.accent,**kw)
 
     def draw_keyboard(self,numeric=False):
         self._keyboard_build=True
@@ -407,7 +424,7 @@ class CommsWindow(Window):
         finally:self._keyboard_build=False
 
     def card_list(self,parent,*,empty='Nothing here yet',on_select=None,row_height=64,activate_on_step=True):
-        return CardList(parent,empty=empty,on_select=on_select,row_height=row_height,activate_on_step=activate_on_step)
+        return CardList(parent,empty=empty,on_select=on_select,row_height=row_height,activate_on_step=activate_on_step,accent=self.accent)
 
     def entry(self,parent,**kw):
         kw.setdefault('font',face(15));kw.setdefault('bg',PANEL);kw.setdefault('fg',FG);kw.setdefault('insertbackground',FG)
@@ -419,7 +436,19 @@ class CommsWindow(Window):
         tile = tk.Canvas(row, bg=BG, width=50, height=50, bd=0, highlightthickness=0)
         tile.pack(side="left", padx=(0, 12))
         rounded(tile, 1, 1, 48, 48, 15, ALICE_SURFACE if accent == ALICE else STATUS_SURFACE)
-        icon(tile, glyph, 12, 12, 26, accent)
+        if glyph == 'message':
+            rounded(tile, 17, 19, 25, 17, 7, '#8972cc')
+            tile.create_polygon(32, 35, 39, 40, 39, 33, fill='#8972cc')
+            rounded(tile, 8, 12, 28, 19, 8, accent)
+            tile.create_polygon(11, 28, 11, 35, 19, 29, fill=accent)
+            for x in (16, 22, 28):
+                tile.create_oval(x-1.5, 20, x+1.5, 23, fill=BG, outline='')
+        else:
+            icon(tile, glyph, 8, 12, 28, accent)
+            if glyph == 'call':
+                for x, height in ((26, 3), (31, 6), (36, 4), (41, 2)):
+                    tile.create_line(x, 16-height, x, 16+height, width=2,
+                                     capstyle='round', fill=accent)
         col = self.frame(row)
         col.pack(side="left", fill="x", expand=True)
         self.label(col, subtitle, font=face(10, True), fg=accent, anchor="w").pack(anchor="w")
@@ -427,7 +456,8 @@ class CommsWindow(Window):
         return row
 
     def header_status(self, header, text, accent=ACCENT):
-        badge = self.label(header, text, font=face(12, True), fg=accent, bg=STATUS_SURFACE,
+        badge = self.label(header, text, font=face(12, True), fg=accent,
+                           bg=ALICE_SURFACE if accent == ALICE else STATUS_SURFACE,
                            anchor="e", justify="right", wraplength=205, padx=10, pady=6)
         badge.pack(side="right", padx=(8, 0))
         def fit_badge(event):
@@ -501,11 +531,11 @@ class BubbleHistory(tk.Canvas):
             self.create_text(w-12 if outgoing else 12,y,text=fit(meta,self.meta_font,w-24),anchor='ne' if outgoing else 'nw',font=self.meta_font,fill=MUTED,tags='art')
             y+=19
             # Measure actual wrapped text, then create a rounded background sized to it.
-            text_id=self.create_text(12,y+9,text=body or ' ',anchor='nw',font=self.body_font,fill=FG,width=limit,tags='art')
+            text_id=self.create_text(12,y+9,text=body or ' ',anchor='nw',font=self.body_font,fill=BG if outgoing else FG,width=limit,tags='art')
             box=self.bbox(text_id);bw=min(w-24,max(64,box[2]-box[0]+22));bh=max(35,box[3]-box[1]+18)
             x=w-12-bw if outgoing else 12
             self.coords(text_id,x+10,y+8)
-            rounded(self,x,y,bw,bh,12,ALICE_SURFACE if outgoing else PANEL,tag='art')
+            rounded(self,x,y,bw,bh,16,ALICE if outgoing else PANEL,tag='art')
             self.tag_raise(text_id)
             y+=bh+14
         self.total=max(h,y+8);self.configure(scrollregion=(0,0,w,self.total))

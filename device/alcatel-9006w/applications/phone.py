@@ -14,7 +14,7 @@ class Phone(CommsWindow):
         self.pending_sms = None
         self.saved_messages = None
         self.ussd_reply = ""
-        header = self.app_header(self.body, "Phone", "CELLULAR & CALLS", "call")
+        header = self.app_header(self.body, "Phone", "CELLULAR", "call")
         self.state_label = self.header_status(header, "Connecting…")
         nav = self.command_strip(self.body)
         self.tabs = {}
@@ -90,8 +90,9 @@ class Phone(CommsWindow):
         self.own_number_label=self.label(identity,"My number: not reported",font=face(12,True),fg=MUTED,anchor="w")
         self.own_number_label.pack(fill="x",pady=(2,0))
         self.button(heading,"Carrier codes",lambda:self.show("USSD"),glyph="sim",height=42).pack(side="right")
-        self.number=tk.Entry(card,font=face(32,True),bg=PANEL,fg=FG,insertbackground=ACCENT,justify="center",width=1,highlightthickness=0,bd=0)
-        self.number.pack(fill="x",pady=(0,7),ipady=4)
+        self.number=tk.Entry(card,font=face(32,True),bg=CARD,fg=FG,insertbackground=ACCENT,justify="center",width=1,highlightthickness=0,bd=0)
+        self.number.pack(fill="x",ipady=4)
+        tk.Frame(card, height=2, bg=ACCENT).pack(fill="x", padx=6, pady=(0,5))
         controls=self.frame(card);controls.pack(side="bottom",fill="x",pady=(5,0))
         self.button(controls,"+",lambda:self.number.insert("insert","+"),glyph=None,width=52,height=46,radius=23).pack(side="left",padx=(0,8))
         self.dial_button=self.button(controls,"Call",self.dial,tone="positive",height=46,radius=23)
