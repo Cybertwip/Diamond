@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 #include "mt5387.h"
+#include "mt5387_usb.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,7 +58,55 @@ static void test_display(void) {
     assert(mt5387_read_key(&tv) == SELECT);
     ir[1] = 0xb649fb04;
     assert(mt5387_read_key(&tv) == BACK);
+    ir[1] = 0xd02ffb04;
+    assert(mt5387_read_key(&tv) == INPUT_KEY);
+    ir[1] = 0xf708fb04;
+    assert(mt5387_read_key(&tv) == POWER_KEY);
+    for (unsigned n = 0; n < 6; ++n) {
+        tv.timer.micros += 110000;
+        assert(mt5387_read_key(&tv) == NONE);
+    }
     puts("MT5387 simulated OSD, timer wrap and NEC input passed");
+}
+
+static volatile uint32_t regs[0x1000/4];
+static int respond;
+static uint32_t clock_us(void) {
+    static uint32_t now;
+    now += 10000;
+    unsigned index = (regs[0x80c/4] >> 16) & 255;
+    if (respond && index == 1) regs[0x810/4] &= ~(1u << 16);
+    if (respond && index == 2 && (regs[0x814/4] & (32u << 16))) {
+        regs[0x814/4] = (1u << 16) | 64;
+        regs[0x818/4] = 3;
+        regs[0x828/4] = 0x00adcafe;
+    }
+    return now;
+}
+
+static void test_usb_host(void) {
+    struct mt5387_usb port = {.base = regs, .micros = clock_us};
+    struct tv_usb_host bus;
+    assert(mt5387_usb_host(&port, &bus) != 0);
+    regs[0x420/4] = 0x1f0f;
+    regs[0x860/4] = 0x0606001d;
+    regs[0x864/4] = (8u << 16) | 8;
+    assert(mt5387_usb_host(&port, &bus) != 0); /* overlapping FIFO allocations */
+    regs[0x864/4] = (72u << 16) | 8;
+    regs[0x808/4] = 1;
+    assert(mt5387_usb_host(&port, &bus) != 0 && !regs[0x800/4]);
+    regs[0x808/4] = 0;
+    assert(mt5387_usb_host(&port, &bus) == 0);
+    assert(port.speed == 0x80 && !regs[0x800/4]);
+    uint8_t data[3] = {1, 2, 3};
+    respond = 1;
+    assert(bus.bulk(bus.context, 1, 1, 64, data, 3) == 3);
+    assert(regs[0x824/4] == 0x030201 && regs[0x6ec/4] == 4);
+    assert(bus.bulk(bus.context, 1, 0x82, 64, data, 3) == 3);
+    assert(data[0] == 0xfe && data[1] == 0xca && data[2] == 0xad);
+    respond = 0;
+    assert(bus.bulk(bus.context, 1, 1, 64, data, 3) == -1 && port.failed);
+    puts("MT5387 USB ownership checks, FIFO tails and timeout passed");
 }
 
 enum { FILE_BYTES = 1152 };
@@ -221,6 +270,7 @@ static void test_updates(int fat32) {
 
 int main(void) {
     test_display();
+    test_usb_host();
     test_updates(0);
     test_updates(1);
     return 0;

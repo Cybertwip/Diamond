@@ -38,6 +38,8 @@ struct tv_services {
     const struct tv_upgrade *upgrade;
     const struct tv_tuner *tuner;
     volatile uint32_t *exclusive_key_adc; /* NULL leaves the keypad read-only. */
+    /* Only supply a quiesced USB block satisfying mt5387_usb.h. */
+    volatile uint32_t *exclusive_usb;
     /* Return NULL when the HDMI block is powered down or inaccessible. */
     const volatile uint32_t *(*enabled_receiver)(void *context);
     enum tv_source (*active_source)(void *context);

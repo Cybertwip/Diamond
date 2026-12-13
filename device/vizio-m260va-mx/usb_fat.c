@@ -15,7 +15,8 @@ static uint32_t u16(const uint8_t *p) { return p[0] | ((uint32_t)p[1] << 8); }
 static uint32_t u32(const uint8_t *p) { return u16(p) | (u16(p+2) << 16); }
 
 static int read_block(struct volume *v, uint32_t lba) {
-    return lba < v->io->sectors && !v->io->sector(v->io->context, lba, v->sector);
+    void *disk = v->io->media ? v->io->media : v->io->context;
+    return lba < v->io->sectors && !v->io->sector(disk, lba, v->sector);
 }
 
 static int mount(struct volume *v) {

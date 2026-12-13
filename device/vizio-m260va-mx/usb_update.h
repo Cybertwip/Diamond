@@ -14,6 +14,7 @@ int tv_linux_jump(const void *kernel, const void *fdt);
  * board port. No fixed addresses for the TV's single stock NOR chip. */
 struct tv_upgrade {
     void *context;
+    void *media; /* Defaults to context when a board supplies both interfaces. */
     uint32_t sectors;
     int (*sector)(void *context, uint32_t lba, uint8_t *out);
     uint8_t *staging;

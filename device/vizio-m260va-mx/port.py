@@ -52,6 +52,7 @@ def test(folder):
     cc = ["cc", "-std=c11", "-O2", "-DTV_TEST", *flags(folder)]
     run(folder, *cc, "-c", *CRYPTO)
     run(folder, *cc, *CHECKS, HERE / "mt5387.c", HERE / "usb_update.c", HERE / "usb_fat.c",
+        HERE / "usb_storage.c", HERE / "mt5387_usb.c",
         HERE / "test_port.c", *sorted(folder.glob("*.o")), "-o", "test_port")
     run(folder, folder / "test_port")
 
@@ -66,7 +67,8 @@ def build(folder):
           "-DTV_MT5387", *flags(folder)]
     run(folder, *cc, "-c", *CRYPTO)
     run(folder, *cc, *CHECKS, "-c", HERE / "dashboard.c", HERE / "mt5387.c", HERE / "usb_update.c",
-        HERE / "hardware.c", HERE / "usb_fat.c", HERE / "usb_storage.c", HERE / "linux_jump.S", "font.S")
+        HERE / "hardware.c", HERE / "usb_fat.c", HERE / "usb_storage.c", HERE / "mt5387_usb.c",
+        HERE / "linux_jump.S", "font.S")
     archive = "libdiamond-mt5387.a"
     run(folder, "arm-none-eabi-ar", "rcsD", archive, *sorted(folder.glob("*.o")))
     # Give the link checker a temporary entry point. Only the library is published.

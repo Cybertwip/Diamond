@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 /* MT5387 VA, physical addresses from the V2.19 firmware. */
 #include "mt5387.h"
+#include "mt5387_usb.h"
 
 enum {
     BIM = 0x20008000, OSD1 = 0x20021100, IRRX = 0x20028200,
@@ -175,7 +176,20 @@ int board_standby(void) {
 }
 
 enum update_result board_update(struct tv_pending *pending) {
-    return tv_usb_update(services ? services->upgrade : NULL, pending);
+    const struct tv_upgrade *io = services ? services->upgrade : NULL;
+    if (!io || !services->exclusive_usb) return tv_usb_update(io, pending);
+    static struct tv_msc disk;
+    struct mt5387_usb controller = {.base = services->exclusive_usb, .micros = board_ticks};
+    struct tv_usb_host host;
+    if (mt5387_usb_host(&controller, &host) || tv_msc_open(&disk, &host)) {
+        pending->version = 0;
+        return USB_UNAVAILABLE;
+    }
+    struct tv_upgrade mounted = *io;
+    mounted.media = &disk;
+    mounted.sector = tv_msc_sector;
+    mounted.sectors = disk.sectors;
+    return tv_usb_update(&mounted, pending);
 }
 uint32_t board_seconds(void) { mt5387_poll_timer(&tv); return tv.timer.seconds; }
 uint32_t board_ticks(void) { mt5387_poll_timer(&tv); return tv.timer.micros; }

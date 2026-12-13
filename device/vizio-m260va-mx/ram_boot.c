@@ -30,11 +30,6 @@ void board_log(const char *message) {
     uart[0] = '\n';
 }
 
-static int sector(void *ctx, uint32_t lba, uint8_t *out) {
-    (void)ctx;
-    return tv_msc_sector(&disk, lba, out);
-}
-
 static int prepare(void *ctx, uint32_t bytes) {
     struct trial *bank = ctx;
     if (bytes > BANK_SIZE || bytes <= 128 || bank->bytes) return -1;
@@ -92,7 +87,7 @@ void dashboard(void) {
     struct trial bank = {0};
     struct tv_pending pending = {0};
     const struct tv_upgrade io = {
-        .context = &bank, .sector = sector, .sectors = disk.sectors,
+        .context = &bank, .media = &disk, .sector = tv_msc_sector, .sectors = disk.sectors,
         .staging = (uint8_t *)STAGING, .capacity = BANK_SIZE, .running_version = 1,
         .bank_bytes = BANK_SIZE, .prepare_inactive = prepare, .write_inactive = stage,
         .read_inactive = readback, .schedule_trial = schedule, .run_linux = handoff
