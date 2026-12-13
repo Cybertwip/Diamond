@@ -18,6 +18,9 @@ all: j36-ultra
 .PHONY: apps
 apps:
 	$(PYTHON) device/common/tablet_apps.py --architecture "$(ARCHITECTURE)" $(if $(APPS_BUNDLE),--output "$(APPS_BUNDLE)")
+.PHONY: neogeo
+neogeo:
+	$(PYTHON) apps/neogeo/build.py $(or $(PLATFORM),all)
 .PHONY: x86-runtime
 x86-runtime:
 	$(PYTHON) device/common/box_runtime.py --architecture "$(ARCHITECTURE)"
