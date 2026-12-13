@@ -341,7 +341,7 @@ fn removable_storage(
                 rejected.insert(name, (identity, retry));
             }
         }
-        if !recovery && !stopping {
+        if !recovery && !stopping && !update::split_updates() {
             let bundle = mounted.iter().filter(|(_, disk)| disk.on_otg())
                 .map(|(name,_)| root.join(name).join("update.ctw"))
                 .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));

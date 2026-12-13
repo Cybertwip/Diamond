@@ -4,6 +4,10 @@ use std::time::Instant;
 
 const VERIFIER: &str = "/opt/diamond/bin/usb-debug";
 
+pub fn split_updates() -> bool {
+    Path::new("/etc/diamond-ctw-version").is_file()
+}
+
 pub fn identify(file: &Path) -> io::Result<String> {
     let out = Command::new(VERIFIER)
         .arg("--ctw-identify")
@@ -146,7 +150,7 @@ fn install(splash: &Splash, requested: Option<&str>) -> io::Result<()> {
 
 // Keep the recovery chord and factory reset UI available before applying updates.
 pub fn removable(splash: Option<&Splash>) -> io::Result<()> {
-    if !Path::new("/etc/diamond-ctw-version").is_file()
+    if !split_updates()
         || battery_capacity().is_some_and(|v| v < MIN_BOOT_PERCENT) { return Ok(()); }
     if usb_host_requested().unwrap_or(false) && !usb_storage_ready() {
         if let Err(error) = switch_usb(UsbRole::Host) {
@@ -194,7 +198,8 @@ pub fn boot(animation: &mut Option<Splash>) {
         thread::sleep(Duration::from_millis(50));
     }
     let marker = Path::new(layout::PREFS).join(layout::UPDATE_PENDING);
-    let pending = fs::read_to_string(&marker).ok();
+    let split = split_updates();
+    let pending = if split { None } else { fs::read_to_string(&marker).ok() };
     if !chord && pending.is_none() {
         return;
     }
@@ -209,7 +214,7 @@ pub fn boot(animation: &mut Option<Splash>) {
             splash.update(
                 3,
                 [
-                    "PENDRIVE UPDATE",
+                    if split { "CHECK SD AND USB FOR UPDATES" } else { "PENDRIVE UPDATE" },
                     "RESTORE SETTINGS",
                     "FACTORY RESET DEVICE",
                     "RESTART DEVICE",
@@ -235,6 +240,8 @@ pub fn boot(animation: &mut Option<Splash>) {
             continue;
         }
         let result = match choice {
+            // Normal startup scans both drives immediately after recovery.
+            0 if split => return,
             0 => install(&splash, automatic.take()),
             1 | 2 => {
                 if !Path::new(layout::PREFS_READY).is_file() {
