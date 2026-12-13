@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Build the Alcatel ARMhf or mixed ARM64/ARMhf application runtime on the shared Linux worker.
+"""Build the shared tablet ARMhf or mixed ARM64/ARMhf application runtime on the shared Linux worker.
 
 Debian release signatures authenticate application packages; their complete
 version/hash receipt is retained. Project executables are compiled from source.
@@ -38,7 +38,7 @@ RUNTIME_PACKAGES = (
     "dash", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
     "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
     "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
-    "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2", "wireless-regdb",
+    "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2",
     "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
     "fonts-dejavu-core", "fontconfig", "libsdl2-2.0-0", "libmpg123-0t64", "libfreetype6",
 ) + tuple(dict.fromkeys(word for line in (HERE.parent / "common/android-runtime-packages.txt").read_text().splitlines()
@@ -59,9 +59,7 @@ REQUIRED_ELF = (
     "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli", "usr/bin/qmicli",
     "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli", "usr/sbin/iw", "usr/sbin/ip",
     "usr/sbin/dhcpcd", "usr/sbin/chronyd", "usr/sbin/jitterentropy-rngd", "usr/bin/qrtr-lookup", "usr/bin/rmtfs",
-    "usr/bin/diamond-gpu-render", "usr/bin/diamond-usb-debug",
 )
-GPU_FIRMWARE_FILES = ("a300_pfp.fw", "a300_pm4.fw")
 
 
 def sha256(path: Path) -> str:
@@ -430,41 +428,6 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str, *, arm64=F
     return supervisor, helper
 
 
-def compile_usb_debug(sdk: Path, root: Path, cross_compile: str, *, arm64=False):
-    """Compile the same Diamond USB Debug bridge against authenticated Debian ARMhf libsodium."""
-    sources = HERE.parent / "j36-ultra/tools"
-    output = root / "usr/bin/diamond-usb-debug"
-    library = sdk / "usr/lib" / TRIPLET / "libsodium.a"
-    if not library.is_file():
-        raise RuntimeError("Authenticated Debian ARMhf libsodium archive is missing")
-    run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-static",
-         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-         "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard", "-DDIAMOND_DEBUG_PIXI7",
-         *(["-DDIAMOND_BOX64"] if arm64 else []), sources / "usb-debug.c", library, "-o", output])
-    run([cross_compile + "strip", "--strip-unneeded", output])
-    require_arm_elf(output, static=True)
-    notices = root / "opt/diamond/licenses/libsodium"
-    notices.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(sdk / "usr/share/doc/libsodium-dev/copyright", notices / "copyright")
-    return output
-
-
-def compile_gpu_renderer(sdk: Path, destination: Path, cross_compile: str):
-    """Build only the board's small GLES/KMS worker; Rust stays static."""
-    destination.mkdir(parents=True, exist_ok=True)
-    output = destination / "diamond-gpu-render"
-    run([cross_compile + "gcc", "--sysroot=" + str(sdk), "-O2", "-std=c11",
-         "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
-         "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
-         "-I" + str(sdk / "usr/include/libdrm"), HERE / "runtime/gpu-render.c",
-         "-L" + str(sdk / "usr/lib" / TRIPLET),
-         "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET),
-         "-lEGL", "-lGLESv2", "-lgbm", "-ldrm", "-o", output])
-    run([cross_compile + "strip", "--strip-unneeded", output])
-    require_arm_elf(output)
-    return output
-
-
 def compile_media_players(sdk: Path, destination: Path, cross_compile: str, *, cpu="-mcpu=cortex-a53"):
     """Reuse the J36 decoders and adaptive controls, not its board services."""
     tools = HERE.parent / "j36-ultra/tools"
@@ -482,68 +445,6 @@ def compile_media_players(sdk: Path, destination: Path, cross_compile: str, *, c
         run([*common, tools / source, "-lSDL2", "-lavformat", *deps, "-o", output])
         run([cross_compile + "strip", "--strip-unneeded", output])
         require_arm_elf(output)
-
-
-def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
-    """Install the two upstream A300 CP files and optionally one WCNSS image.
-
-    Never import a modem or another board's calibration/NV. The WCNSS image
-    is separately recorded and is selected only by the 9006W boot profile.
-
-    Resolution and archive hashes come from the authenticated Debian index.
-    The large firmware package is not copied into the application image.
-    """
-    archives, records = apt_download(work / "apt-gpu-firmware", ("firmware-qcom-soc",),
-                                    components=("main", "non-free-firmware"))
-    # Keep just the selected firmware, license and receipts, never the full
-    # extracted Qualcomm archive or files from a different board.
-    def populate(root, source):
-        extract_packages(archives, source)
-        output = root / "usr/lib/firmware/qcom"
-        output.mkdir(parents=True, exist_ok=True)
-        files = {}
-        for name in GPU_FIRMWARE_FILES:
-            candidates = [source / prefix / "qcom" / name for prefix in ("usr/lib/firmware", "lib/firmware")]
-            matching = [p for p in candidates if p.is_file()]
-            if not matching or not 4 <= matching[0].stat().st_size <= 1024 * 1024:
-                raise RuntimeError("Authenticated A300 GPU firmware is missing or invalid: " + name)
-            if any(sha256(p) != sha256(matching[0]) for p in matching[1:]):
-                raise RuntimeError("Conflicting A300 GPU firmware package paths")
-            shutil.copyfile(matching[0], output / name)
-            files[name] = {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
-        licenses = root / "opt/diamond/licenses/gpu-firmware"
-        licenses.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / "usr/share/doc/firmware-qcom-soc/copyright", licenses / "copyright")
-        if include_wcnss:
-            # The kernel uses this redistributable monolithic image on APQ8016;
-            # Linux also documents its compatibility with MSM8916. Do not
-            # install the SBC's separate NV file, or its modem firmware.
-            relative = Path("qcom/apq8016/wcnss.mbn")
-            candidates = [source / prefix / relative for prefix in ("usr/lib/firmware", "lib/firmware")]
-            matching = [p for p in candidates if p.is_file() and not p.is_symlink()]
-            if not matching or not 64 <= matching[0].stat().st_size <= 8 * 1024 * 1024:
-                raise RuntimeError("Authenticated APQ8016 WCNSS firmware is missing or invalid")
-            with matching[0].open("rb") as stream:
-                if stream.read(6) != b"\x7fELF\x01\x01":
-                    raise RuntimeError("APQ8016 WCNSS firmware is not an ELF32 little-endian image")
-            digest = sha256(matching[0])
-            if any(sha256(p) != digest for p in matching[1:]):
-                raise RuntimeError("Conflicting APQ8016 WCNSS firmware package paths")
-            target = root / "usr/lib/firmware" / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(matching[0], target)
-            target.chmod(0o644)
-            (root / "opt/diamond/wcnss-firmware.sha256").write_text(digest + "\n", encoding="ascii")
-            wifi_report = {"file": relative.as_posix(), "sha256": digest,
-                           "bytes": target.stat().st_size, "authenticated_packages": records,
-                           "policy": "default 9006W upstream WCNSS when installed; same-device OEM NV; hardware PAS authentication required"}
-            (root / "opt/diamond/wcnss-firmware.json").write_text(json.dumps(wifi_report, indent=2) + "\n")
-        report = {"files": files, "authenticated_packages": records,
-                  "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
-        (root / "opt/diamond/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
-    debian_cache.stage_payload(work / "gpu-firmware", [1, records, GPU_FIRMWARE_FILES, include_wcnss],
-                                populate, root, replace=True)
-    return json.loads((root / "opt/diamond/gpu-firmware.json").read_text())
 
 
 def rust_environment(work: Path):
@@ -692,25 +593,6 @@ def runtime_inventory(root: Path):
     return entries, hashlib.sha256(encoded).hexdigest()
 
 
-def validated_wcnss_image(root: Path):
-    """Distinguish the one authenticated DSP image from userspace executables."""
-    image = root / "usr/lib/firmware/qcom/apq8016/wcnss.mbn"
-    receipt = root / "opt/diamond/wcnss-firmware.sha256"
-    if not os.path.lexists(image) and not os.path.lexists(receipt):
-        return None
-    if (not image.is_file() or image.is_symlink() or image.stat().st_mode & 0o111
-            or not receipt.is_file() or receipt.is_symlink()
-            or not 64 <= image.stat().st_size <= 8 * 1024 * 1024):
-        raise RuntimeError("Invalid packaged WCNSS image or receipt")
-    digest = receipt.read_text(encoding="ascii").strip()
-    with image.open("rb") as stream:
-        header = stream.read(6)
-    if (header != b"\x7fELF\x01\x01" or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or sha256(image) != digest):
-        raise RuntimeError("Packaged WCNSS firmware integrity check failed")
-    return image
-
-
 AARCH64_LIB = "usr/lib/aarch64-linux-gnu"
 AARCH64_LOADER = "ld-linux-aarch64.so.1"
 
@@ -742,9 +624,8 @@ def stage_arm64_libraries(root, work):
     return records
 
 
-def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture=32, pixi=True):
+def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture=32):
     normalize_links(root)
-    wcnss_image = validated_wcnss_image(root) if pixi else None
     box = root / "usr/bin" / box_runtime.TARGETS[architecture].name
     box_runtime.require_elf(box, architecture)
     if architecture == 64:
@@ -755,8 +636,6 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
         if f"Requesting program interpreter: /lib/{AARCH64_LOADER}]" not in program:
             raise RuntimeError("Box64 requires the staged AArch64 interpreter")
     for name in REQUIRED_ELF:
-        if not pixi and name in ("usr/bin/diamond-gpu-render", "usr/bin/diamond-usb-debug"):
-            continue
         require_arm_elf(root / name, static=name == "usr/bin/7zz")
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
                  "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py",
@@ -785,10 +664,6 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
             head = stream.read(20)
         if head[:4] != b"\x7fELF":
             continue
-        if path == wcnss_image:
-            # PAS-loaded remote-processor firmware is not an ARMhf program
-            # and cannot supply a userspace DT_NEEDED library.
-            continue
         abi = bits(path)
         if abi == 64:
             box_runtime.require_elf(path, 64)
@@ -815,12 +690,21 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
             "unresolved_needed": [], "method": "readelf DT_NEEDED inventory per ABI inside private root"}
 
 
+def prepare_sdk(work):
+    sdk = work / "sdk"
+    sdk_archives, sdk_packages = apt_download(work / "apt-sdk", SDK_PACKAGES)
+    marker = hashlib.sha256("".join(record["sha256"] for record in sdk_packages).encode()).hexdigest()
+    if not (sdk / ".diamond-sdk").is_file() or (sdk / ".diamond-sdk").read_text() != marker:
+        _remove(sdk)
+        extract_packages(sdk_archives, sdk)
+        normalize_links(sdk, remove_dangling=True)
+        (sdk / ".diamond-sdk").write_text(marker)
+    return sdk
+
+
 def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=None,
-                              architecture=32, box_compiler=None, board="alcatel-pixi7"):
-    if board not in ("alcatel-pixi7", "joinet-j13") or (board == "joinet-j13" and architecture != 32):
-        raise ValueError("Unsupported tablet runtime architecture")
-    pixi = board == "alcatel-pixi7"
-    cpu = "-mcpu=cortex-a53" if pixi else "-march=armv7-a"
+                              architecture=32, box_compiler=None):
+    cpu = "-march=armv7-a" if architecture == 32 else "-mcpu=cortex-a53"
     profile = box_runtime.TARGETS[architecture]
     arm64 = architecture == 64
     if jobs is None:
@@ -836,22 +720,13 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
     for command in ("dpkg-deb", "readelf", "rsync", "patch", "pkg-config", "clang", "cmake", cross_compile + "gcc", cross_compile + "g++"):
         _tool(command)
     archives, packages = apt_download(work / "apt-runtime", RUNTIME_PACKAGES)
-    sdk_archives, sdk_packages = apt_download(work / "apt-sdk", SDK_PACKAGES)
+    sdk = prepare_sdk(work)
     with tempfile.TemporaryDirectory(prefix="root-", dir=work) as temporary:
         root = Path(temporary)
         copy_extracted_packages(archives, packages, work / "deb-runtime-base", root)
-        sdk = work / "sdk"
-        marker = hashlib.sha256("".join(record["sha256"] for record in sdk_packages).encode()).hexdigest()
-        if not (sdk / ".diamond-sdk").is_file() or (sdk / ".diamond-sdk").read_text() != marker:
-            _remove(sdk)
-            extract_packages(sdk_archives, sdk)
-            normalize_links(sdk, remove_dangling=True)
-            (sdk / ".diamond-sdk").write_text(marker)
         supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile, arm64=arm64, cpu=cpu)
-        gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile) if pixi else None
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs, cpu=cpu)
         prepare_runtime(root, packages)
-        usb_debug = compile_usb_debug(sdk, root, cross_compile, arm64=arm64) if pixi else None
         # Stage the same pinned stand-alone ARMhf executable as J36. This
         # private app root will be part of the sealed ext4 image, not initramfs.
         sevenzip_notices = root / "opt/diamond/licenses/7zip"
@@ -862,11 +737,6 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         compile_media_players(sdk, root / "usr/bin", cross_compile, cpu=cpu)
         shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
         shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
-        gpu_firmware = None
-        if pixi:
-            shutil.copyfile(gpu_renderer, root / "usr/bin/diamond-gpu-render")
-            (root / "usr/bin/diamond-gpu-render").chmod(0o755)
-            gpu_firmware = prepare_gpu_firmware(root, work, include_wcnss=True)
         for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud"):
             (root / name).chmod(0o755)
         native64 = stage_arm64_libraries(root, shared) if arm64 else []
@@ -882,38 +752,17 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         shutil.copyfile(REPO / "apps" / profile.name / "LICENSE", notices / "LICENSE")
         run(["python3", HERE.parent / "common/build-android-runtime.py",
              "--work", shared / "android-build", "--output", root, "--jobs", str(jobs)])
-        if pixi:
-            # The Qualcomm UDC uses the same GIP/HID encoder as the J36. Build
-            # statically so the USB supervisor can run it outside the apps chroot.
-            pad = root / "usr/bin/diamond-gamepad-usb"
-            run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-static", "-pthread",
-                 "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
-                 '-DFFS_PARENT="/run/diamond-usb"', HERE.parent / "j36-ultra/tools/gamepad-usb.c", "-o", pad])
-            require_arm_elf(pad, static=True)
-            # A tiny compressed, preformatted PUBLIC transfer image. Never format
-            # an SD card, userdata partition, or an existing user's transfer image.
-            template = root / "usr/share/diamond/usb-share.img.gz"
-            template.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="usb-share-", dir=work) as usb_tmp:
-                image = Path(usb_tmp) / "share.img"
-                with image.open("wb") as file:
-                    file.truncate(128 * 1024 * 1024)
-                run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
-                with template.open("wb") as file:
-                    subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
         camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
-        dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture, pixi=pixi)
-        # Hash the staged binary before publishing the tree renames its path.
-        usb_debug_sha256 = sha256(usb_debug) if pixi else None
+        dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture)
         entries, identity = runtime_inventory(root)
         final = work / "root"
         _remove(final)
         root.rename(final)
-    report = {"schema": "diamond.alcatel.application-runtime.v1" if pixi else "diamond.j13.application-runtime.v1",
-              "board": board, "cpu_flag": cpu, "architecture": "arm64+armhf" if arm64 else "armhf",
+    report = {"schema": "diamond.tablet.application-runtime.v1",
+              "cpu_flag": cpu, "architecture": "arm64+armhf" if arm64 else "armhf",
               "kernel_arch": "arm64" if arm64 else "arm", "arm64_packages": native64,
               "distribution": "Debian trixie + trixie-security", "authenticated_apt": True,
               "apt_trust": archive_keyring()[1],
@@ -922,20 +771,17 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "files": len(entries), "dependencies": dependencies, "supervisor": str(supervisor),
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
-              "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
-              "gpu_renderer_sha256": sha256(gpu_renderer) if pixi else None, "gpu_firmware": gpu_firmware,
-              "wcnss_firmware": json.loads((final / "opt/diamond/wcnss-firmware.json").read_text()) if pixi else None,
+              "rendering": "Private Xvfb software bridge. The boot image selects display hardware.",
               "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
               f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),
               "wine32_staged": windows and not arm64, "wow64_staged": windows and arm64,
               "windows": json.loads((final / "opt/diamond/wow64-debian-packages.json").read_text()) if windows and arm64 else None,
               "sevenzip": sevenzip_report,
-              "usb_debug_sha256": usb_debug_sha256,
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/diamond/certificate-paths.json").read_text()),
               "project_sources": {p.relative_to(HERE).as_posix(): sha256(p) for p in
-                                  sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c", HERE / "runtime/gpu-render.c",
+                                  sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c",
                                           *(HERE / "applications").glob("*.py"),
                                           *(HERE / "applications").glob("*.sh"),
                                           *(HERE / "applications").glob("*.conf")])},
@@ -943,9 +789,6 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
                                 ("music-player.c", "video-player.c", "media-controls.h", "media-audio.h",
                                  "audio-output.h", "video-scale.h", "video-scanout.h")},
               "hardware_tested": False}
-    if not pixi:
-        report["rendering"] = "J13 act_fb CPU dashboard with private Xvfb software bridge"
-        report["applications"] = [name for name in report["applications"] if name not in ("Phone", "Alice (SMS)")]
     (work / "application-runtime.json").write_text(json.dumps(report, indent=2) + "\n")
     return final, report
 

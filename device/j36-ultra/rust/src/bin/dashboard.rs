@@ -178,7 +178,7 @@ impl Gpu {
         }
         let libraries=format!("{root}/usr/lib/arm-linux-gnueabihf:{root}/lib/arm-linux-gnueabihf");
         let mut command=Command::new(format!("{root}/usr/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3"));
-        command.args(["--library-path",&libraries,&format!("{root}/usr/bin/diamond-gpu-render")])
+        command.args(["--library-path",&libraries,"/opt/diamond/drivers/usr/bin/diamond-gpu-render"])
             .arg(width.to_string()).arg(height.to_string()).arg(rotation.to_string()).arg(role)
             .env("LIBGL_DRIVERS_PATH",format!("{root}/usr/lib/arm-linux-gnueabihf/dri"))
             .env("GBM_BACKENDS_PATH",format!("{root}/usr/lib/arm-linux-gnueabihf/gbm"))

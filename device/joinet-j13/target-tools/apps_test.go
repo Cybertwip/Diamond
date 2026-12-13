@@ -28,7 +28,7 @@ func TestAppsOnlyOnMatchingAndUnusedJ13Media(t *testing.T) {
 		"proc/cpuinfo":              {Data: []byte("Hardware\t: gs702c\n")},
 		"proc/version":              {Data: []byte(version)},
 		"etc/j13-version":           {Data: []byte(version)},
-		"etc/j13-apps":              {Data: []byte(strings.Repeat("a", 64) + "\n4096\n")},
+		"etc/j13-apps":              {Data: []byte(strings.Repeat("a", 64) + "\n1048576\n")},
 		"sys/class/block/actd/dev":  {Data: []byte("93:24\n")},
 		"sys/class/block/actd/size": {Data: []byte("13221888\n")},
 		"sys/class/block/loop0/dev": {Data: []byte("7:0\n")},
@@ -60,15 +60,15 @@ func TestAppsOnlyOnMatchingAndUnusedJ13Media(t *testing.T) {
 }
 
 func TestAppsPinAndWholeImage(t *testing.T) {
-	data := make([]byte, 4096)
+	data := make([]byte, appsAlignment)
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
-	pin, err := parseAppsPin(digest + "\n4096\n")
+	pin, err := parseAppsPin(digest + "\n1048576\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, invalid := range []string{
-		digest + "\n4096", digest + "\n04100\n", digest + "\n4097\n", digest + "\n0\n",
-		digest + "\n6769606656\n", strings.ToUpper(digest) + "\n4096\n", digest + "\n4096\nextra",
+		digest + "\n1048576", digest + "\n01048576\n", digest + "\n1052672\n", digest + "\n0\n",
+		digest + "\n6769606656\n", strings.ToUpper(digest) + "\n1048576\n", digest + "\n1048576\nextra",
 	} {
 		if _, err := parseAppsPin(invalid); err == nil {
 			t.Errorf("accepted pin %q", invalid)
@@ -113,7 +113,7 @@ func TestAppsRejectLinksAtEveryLevel(t *testing.T) {
 func TestAppsRelease(t *testing.T) {
 	root := t.TempDir()
 	id := strings.Repeat("a", 64)
-	writeAppsFile(t, root, "etc/diamond-apps-board", []byte("joinet-j13\narm\n"), 0644)
+	writeAppsFile(t, root, "etc/diamond-apps-board", []byte("diamond-tablet\narm\n"), 0644)
 	writeAppsFile(t, root, "etc/diamond-apps-release", []byte(id+"\n"), 0644)
 	writeAppsFile(t, root, "etc/diamond-apps.sha256", []byte("fixture\n"), 0644)
 	writeAppsFile(t, root, appsRuntime+"/usr/bin/Xvfb", []byte("fixture"), 0755)
@@ -125,7 +125,7 @@ func TestAppsRelease(t *testing.T) {
 		t.Fatalf("unexpected release ID %q, %v", got, err)
 	}
 	for name, replacement := range map[string]string{
-		"etc/diamond-apps-board":   "joinet-j13\narm64\n",
+		"etc/diamond-apps-board":   "diamond-tablet\narm64\n",
 		"etc/diamond-apps-release": strings.Repeat("B", 64) + "\n",
 		"etc/diamond-apps.sha256":  "",
 		appsSupervisor:             "wrong ELF type",
@@ -139,5 +139,18 @@ func TestAppsRelease(t *testing.T) {
 			t.Errorf("accepted invalid %s", name)
 		}
 		writeAppsFile(t, root, name, before, 0644)
+	}
+	for _, extra := range []string{"etc/diamond-apps-kernel", "opt/diamond/bin/dashboard", "opt/diamond/bin/diamond-target"} {
+		writeAppsFile(t, root, extra, []byte("board-specific"), 0644)
+		if _, err := appsRelease(root); err == nil {
+			t.Errorf("accepted board-specific %s", extra)
+		}
+		if err := os.Remove(filepath.Join(root, extra)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAppsFile(t, root, "etc/diamond-apps-board", []byte("joinet-j13\narm\n"), 0644)
+	if _, err := appsRelease(root); err == nil {
+		t.Error("accepted old J13 apps marker")
 	}
 }

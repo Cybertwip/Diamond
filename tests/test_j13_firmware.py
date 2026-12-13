@@ -26,6 +26,19 @@ ramdisk = load("build-initramfs")
 kernel = load("build-kernel")
 
 
+def sealed_apps_image(path):
+    """Use a synthetic J13 ext4 header with a real two-level verity tree."""
+    verity = ramdisk.shared("apps_verity")
+    data = bytearray(verity.MIB)
+    struct.pack_into("<I", data, 1028, len(data) // verity.BLOCK)
+    struct.pack_into("<I", data, 1048, 2)
+    struct.pack_into("<I", data, 1120, 0x42)
+    data[1080:1082] = b"\x53\xef"
+    data[1144:1156] = b"DIAMOND_APPS"
+    path.write_bytes(data)
+    return verity.seal(path, 2 * verity.MIB, salt=bytes(32))
+
+
 def executable(marker):
     body = bytearray(256)
     body[:7] = b"\x7fELF\x01\x01\x01"
@@ -91,9 +104,8 @@ class RamdiskTests(unittest.TestCase):
 
     def test_optional_apps_image_is_pinned_and_stays_external(self):
         path = self.root / "apps.img"
-        data = bytearray(4096)
-        data[1080:1082] = b"\x53\xef"
-        path.write_bytes(data)
+        sealed_apps_image(path)
+        data = path.read_bytes()
         digest = ramdisk.digest(data)
         self.assertEqual(ramdisk.apps_pin(path), (digest, len(data)))
         with self.assertRaisesRegex(ValueError, "requires the verified stock"):
@@ -107,7 +119,8 @@ class RamdiskTests(unittest.TestCase):
             self.assertEqual(receipt["apps_path"], "/data/diamond/diamond-apps.img")
             files = receipt["files"]
             self.assertIn("sbin/diamond-app", files)
-            self.assertEqual(files["etc/j13-apps"], ramdisk.digest(f"{digest}\n4096\n".encode()))
+            self.assertEqual(files["etc/j13-apps"], ramdisk.digest(f"{digest}\n{len(data)}\n".encode()))
+            self.assertTrue({"opt/diamond/bin/dashboard", "sbin/diamond-target", "bin/busybox"} <= files.keys())
             self.assertFalse(any(name.endswith(".img") for name in files))
             offline = ramdisk.build(self.stage, self.out, stock=stock)
             modules.assert_called_with(stock, with_apps=False)
@@ -127,6 +140,18 @@ class RamdiskTests(unittest.TestCase):
             ramdisk.apps_pin(link)
         with self.assertRaisesRegex(ValueError, "aliases"):
             ramdisk.build(self.stage, image, stock=self.root / "stock", apps=image)
+
+    def test_rejects_unsealed_apps_invalid_padding_and_unsupported_features(self):
+        path = self.root / "apps.img"
+        sealed_apps_image(path)
+        image = path.read_bytes()
+        incompatible = bytearray(image)
+        struct.pack_into("<I", incompatible, 1120, 0xc2)
+        for data in (image[:1024 * 1024], image[:-512], image + bytes(1024 * 1024),
+                     image[:-1] + b"\x01", incompatible):
+            path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                ramdisk.apps_pin(path)
 
     def test_pinned_stock_modules_order_parameters_and_tampering(self):
         stock = self.root / "stock"

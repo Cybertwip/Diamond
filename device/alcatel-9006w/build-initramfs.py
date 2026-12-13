@@ -27,7 +27,7 @@ CONSOLE_APPLETS = ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "ta
 DIAGNOSTIC_APPLETS = ("ps", "grep", "zcat", "ifconfig", "route", "ping", "nslookup",
                       "sha256sum", "date", "hwclock", "rfkill", "touch", "stat", "df", "sync", "pidof")
 APPS_APPLETS = ("awk", "blkid", "cat", "cmp", "find", "grep", "mkdir", "mktemp",
-                "mount", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
+                "mount", "ln", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
                 "stat", "test", "umount")
 FULL_RUNTIME_APPLETS = ("timeout", "dd", "tr", "id", "pidof", "chmod", "chown", "sync", "cp", "usleep")
 
@@ -111,7 +111,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                     application_supervisor: Path | None = None,
                     firmware_profile: Path | None = None,
                     storage_profile: Path | None = None,
-                    device: Path | None = None) -> list[tuple[str, bytes, int]]:
+                    device: Path | None = None,
+                    board_drivers: Path | None = None) -> list[tuple[str, bytes, int]]:
     if usb_stack not in ("android", "configfs"):
         raise ValueError("unknown USB gadget stack")
     binary = busybox.read_bytes()
@@ -210,7 +211,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
             if b"\x00" in data or any(c > 127 for c in data):
                 raise ValueError("Capture profile is not ASCII data")
             entries["etc/diamond/" + name] = data, stat.S_IFREG | 0o644
-        for name in ("diamond-firmware", "diamond-storage", "diamond-services", "diamond-volume", "diamond-gpu-firmware"):
+        for name in ("diamond-firmware", "diamond-storage", "diamond-services", "diamond-volume"):
             entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
         entries["etc/diamond-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
         # Add only a tiny BusyBox-shell companion. The ARMhf 7-Zip executable
@@ -229,6 +230,22 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                              if b"\0" + name.encode() + b"\0" in binary)
     for applet in APPLETS + CONSOLE_APPLETS + optional_applets:
         entries[f"bin/{applet}"] = b"busybox", stat.S_IFLNK | 0o777
+    if board_drivers is not None:
+        if (usb_stack != "configfs" or dashboard is None or board_drivers.is_symlink()
+                or not board_drivers.is_dir()):
+            raise ValueError("Board drivers require a real Pixi boot payload directory")
+        entries["sbin/diamond-gpu-firmware"] = (HERE / "runtime/diamond-gpu-firmware.sh").read_bytes(), stat.S_IFREG | 0o755
+        root = "opt/diamond/drivers"
+        entries[root] = b"", stat.S_IFDIR | 0o755
+        for path in sorted(board_drivers.rglob("*")):
+            name = path.relative_to(board_drivers).as_posix()
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ValueError(f"Invalid board driver entry: {name}")
+            if path.is_dir():
+                entries[root + "/" + name] = b"", stat.S_IFDIR | 0o755
+            else:
+                mode = 0o755 if name.startswith("usr/bin/") else 0o644
+                entries[root + "/" + name] = path.read_bytes(), stat.S_IFREG | mode
     for source, dest in ((modules, "lib/modules"), (firmware, "lib/firmware")):
         if source is None:
             continue
@@ -265,6 +282,7 @@ def main() -> int:
     p.add_argument("--bootlog-config", type=Path, help="Validated BOOT-tail console-log geometry for diamond-status")
     p.add_argument("--device", type=Path, help="Portable model database for live, read-only GPT validation")
     p.add_argument("--application-supervisor", type=Path, help="Static ARM application/service supervisor")
+    p.add_argument("--board-drivers", type=Path, help="Pixi boot firmware and hardware helpers")
     p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware partition profile")
     p.add_argument("--storage-profile", type=Path, help="Capture-bound existing userdata profile; never formats")
     p.add_argument("--usb-stack", choices=("android", "configfs"), default="android",
@@ -274,7 +292,7 @@ def main() -> int:
     try:
         check_output_paths([args.output], [path for path in (args.busybox, args.modules, args.firmware,
                            args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
-                           args.application_supervisor, args.firmware_profile, args.storage_profile, args.device,
+                           args.application_supervisor, args.board_drivers, args.firmware_profile, args.storage_profile, args.device,
                            HERE / "runtime/init", HERE / "runtime/usb-console.sh",
                            HERE / "runtime/diamond-session.sh", HERE / "runtime/usb-console-mainline.sh", HERE / "runtime/usb-mode.sh", HERE / "runtime/usb-debug-mode.sh",
                            HERE / "runtime/apps-mount.sh", HERE / "runtime/startup-log.sh", HERE / "runtime/persistent-diagnostics.sh",
@@ -283,7 +301,7 @@ def main() -> int:
         if args.arch and args.arch != arch:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
         entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config,
-                                  args.application_supervisor, args.firmware_profile, args.storage_profile, args.device)
+                                  args.application_supervisor, args.firmware_profile, args.storage_profile, args.device, args.board_drivers)
         write_atomic(args.output, pack_initramfs(entries))
         kind = "Diamond UI with USB console" if args.dashboard else "diagnostic init"
         print(f"Created {args.output}: {arch} {kind}, {len(entries)} entries")

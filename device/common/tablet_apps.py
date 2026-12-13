@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""One verified userspace filesystem per tablet ABI, independent of board and kernel."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+TABLET = HERE.parent / "alcatel-9006w"
+J36 = HERE.parent / "j36-ultra"
+sys.path.append(str(TABLET))
+import application_runtime as runtime
+import apps_verity
+from build_cache import digest_file, fingerprint_tree, identity, lock, write_marker
+from win32_config import win32_setting
+
+IMAGE = "diamond-apps.img"
+SUPERVISOR = "diamond-app-supervisor"
+ARCH = {32: "arm", 64: "arm64"}
+LICENSES = (J36 / "assets/ui/LICENSE_DEJAVU", J36 / "assets/ui/LICENSE_UNIFONT")
+
+
+def source_key(bits, compiler, box_compiler):
+    """Exclude device profiles, drivers, captured inputs, UI and kernel sources."""
+    android = runpy.run_path(str(HERE / "build-android-runtime.py"))
+    files = [Path(__file__), TABLET / "application_runtime.py", TABLET / "apps_verity.py",
+             TABLET / "runtime/app-input.c", TABLET / "runtime/app-supervisor.c",
+             TABLET / "openxcloud-device-code.patch", J36 / "build-apps-image.py",
+             J36 / "openxcloud-gl.patch", J36 / "openxcloud-handheld.patch", *LICENSES]
+    files.extend(HERE / name for name in (
+        "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
+        "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py"))
+    files.extend(J36 / "tools" / name for name in (
+        "music-player.c", "video-player.c", "media-controls.h", "media-audio.h",
+        "audio-output.h", "video-scale.h", "video-scanout.h"))
+    def include(path):
+        return not {".git", "__pycache__", ".pytest_cache", "target"}.intersection(path.parts)
+    return identity({
+        "architecture": ARCH[bits], "compiler": compiler, "box_compiler": box_compiler,
+        "windows": win32_setting(), "xcloud_fast": runtime.openxcloud_fast_dev(),
+        "refresh": runtime.debian_cache.refresh_label(), "android": android["source_id"](),
+        "files": {p.relative_to(ROOT).as_posix(): digest_file(p) for p in files},
+        "trees": {p.relative_to(ROOT).as_posix(): fingerprint_tree(p, include) for p in (
+            TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud",
+            ROOT / "apps" / runtime.box_runtime.TARGETS[bits].name)},
+    })
+
+
+@contextlib.contextmanager
+def image_tree(source):
+    # mke2fs requires an ordinary single-link tree. Rename within one
+    # filesystem to avoid staging a second multi-gigabyte copy.
+    with tempfile.TemporaryDirectory(prefix="apps-tree-", dir=source.parent) as tmp:
+        tree = Path(tmp)
+        dest = tree / "opt/diamond/runtime"
+        dest.parent.mkdir(parents=True)
+        source.rename(dest)
+        try:
+            yield tree
+        finally:
+            dest.rename(source)
+
+
+def seal_runtime(source, report, output, capacity=apps_verity.MAX_BYTES):
+    arch = report["kernel_arch"]
+    supervisor = Path(report["supervisor"])
+    if (arch not in ARCH.values() or supervisor.is_symlink()
+            or digest_file(supervisor) != report["supervisor_sha256"]
+            or runtime.runtime_inventory(source)[1] != report["runtime_sha256"]):
+        raise ValueError("Application runtime differs from its build receipt")
+    runtime.require_arm_elf(supervisor, static=True)
+    output.mkdir(parents=True, exist_ok=True)
+    image = output / IMAGE
+    release = identity({"format": "diamond-tablet-v1", "architecture": arch,
+                        "runtime": report["runtime_sha256"], "supervisor": report["supervisor_sha256"],
+                        "licenses": [digest_file(path) for path in LICENSES]})
+    builder = runpy.run_path(str(J36 / "build-apps-image.py"))
+    with image_tree(source) as tree:
+        etc = tree / "etc"
+        prefix = tree / "opt/diamond"
+        etc.mkdir()
+        (prefix / "bin").mkdir()
+        (prefix / "share/licenses").mkdir(parents=True)
+        for path in LICENSES:
+            shutil.copyfile(path, prefix / "share/licenses" / path.name)
+        executable = prefix / "bin" / SUPERVISOR
+        shutil.copyfile(supervisor, executable)
+        executable.chmod(0o755)
+        (etc / "diamond-apps-board").write_text(f"diamond-tablet\n{arch}\n")
+        (etc / "diamond-apps-release").write_text(release + "\n")
+        (etc / "diamond-apps.links").write_text("".join(
+            f"{p.relative_to(tree).as_posix()}\t{os.readlink(p)}\n"
+            for p in sorted((prefix / "runtime").rglob("*")) if p.is_symlink()))
+        apps_verity.validate_tree_policy(tree)
+        manifest = etc / "diamond-apps.sha256"
+        manifest.write_text("".join(
+            f"{digest_file(p)}  {p.relative_to(tree).as_posix()}\n"
+            for p in sorted(tree.rglob("*")) if not p.is_symlink() and p.is_file()))
+        manifest_hash = digest_file(manifest)
+        receipt = builder["build"](tree, image, mode="compact", board="diamond-tablet",
+                                   partition_bytes=apps_verity.data_capacity(capacity))
+    fields = apps_verity.seal(image, capacity)
+    apps_verity.verify_standard(image, {**fields, "num_sectors": str(capacity // 512)})
+    total = image.stat().st_size
+    end = apps_verity.tree_end_bytes(int(fields["verity_data_blocks"]))
+    sizes = dict(image_bytes=total, verity_hash_tree_bytes=end - receipt["filesystem"]["filesystem_bytes"],
+                 flash_alignment_padding_bytes=total - end)
+    receipt["size_breakdown"].update(sizes)
+    receipt.update(sizes, architecture=arch, release_id=release, manifest_sha256=manifest_hash,
+                   runtime_sha256=report["runtime_sha256"], executables={SUPERVISOR: report["supervisor_sha256"]},
+                   image_sha256=digest_file(image), partition_capacity_bytes=capacity,
+                   bytes_saved_against_full_slot=capacity-total, layout_policy="content-sized-dm-verity-v1",
+                   verity=fields, verity_full_verification="passed", veritysetup_verification="passed")
+    (output / "apps-image.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt
+
+
+def cached_bundle(bundle, key, arch):
+    try:
+        marker = json.loads((bundle / "verified.json").read_text())
+        if marker["key"] != key:
+            return None
+        for name in ("apps-image.json", "application-runtime.json", SUPERVISOR, IMAGE):
+            path = bundle / name
+            if path.is_symlink() or not path.is_file() or digest_file(path) != marker[name]:
+                return None
+        receipt = json.loads((bundle / "apps-image.json").read_text())
+        report = json.loads((bundle / "application-runtime.json").read_text())
+        if (receipt["architecture"] == report["kernel_arch"] == arch
+                and receipt["image_sha256"] == marker[IMAGE]
+                and receipt["runtime_sha256"] == report["runtime_sha256"]
+                and receipt["executables"][SUPERVISOR] == report["supervisor_sha256"] == marker[SUPERVISOR]):
+            return receipt, report
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_compiler=None):
+    """Serialize competing boards, then export the same sealed bytes to each package."""
+    arch = ARCH[bits]
+    box_compiler = box_compiler or (runtime.box_runtime.TARGETS[bits].compiler if bits == 64 else compiler + "gcc")
+    cache = cache.resolve()
+    os.environ["DIAMOND_SHARED_BUILD_CACHE"] = str(cache)
+    base = cache / "tablet-apps" / arch
+    output.mkdir(parents=True, exist_ok=True)
+    key = source_key(bits, compiler, box_compiler)
+    with lock(base / "build.lock"):
+        bundle = base / "current"
+        saved = cached_bundle(bundle, key, arch)
+        if saved:
+            receipt, report = saved
+            print(f"Reusing verified {arch} tablet apps image {receipt['image_sha256']}", flush=True)
+        else:
+            source, report = runtime.build_application_runtime(
+                base, architecture=bits, cross_compile=compiler, box_compiler=box_compiler, jobs=jobs)
+            with tempfile.TemporaryDirectory(prefix="pack-", dir=base) as tmp:
+                new = Path(tmp) / "bundle"
+                receipt = seal_runtime(source, report, new)
+                shutil.copyfile(report["supervisor"], new / SUPERVISOR)
+                report = {k: v for k, v in report.items() if k != "supervisor"}
+                (new / "application-runtime.json").write_text(json.dumps(report, indent=2) + "\n")
+                hashes = {name: digest_file(new / name) for name in
+                          ("apps-image.json", "application-runtime.json", SUPERVISOR)}
+                if hashes[SUPERVISOR] != report["supervisor_sha256"]:
+                    raise ValueError("App supervisor changed while caching image")
+                write_marker(new / "verified.json", json.dumps({**hashes, IMAGE: receipt["image_sha256"], "key": key}))
+                if bundle.exists():
+                    bundle.rename(Path(tmp) / "previous")
+                new.rename(bundle)
+            # Only the sealed filesystem is reused. The SDK and incremental
+            # compiler caches remain available for the next source change.
+            shutil.rmtree(source)
+            print(f"Built verified {arch} tablet apps image {receipt['image_sha256']}", flush=True)
+        with tempfile.TemporaryDirectory(prefix=".apps-export-", dir=output) as tmp:
+            image = Path(tmp) / IMAGE
+            shutil.copyfile(bundle / IMAGE, image)
+            if digest_file(image) != receipt["image_sha256"]:
+                raise ValueError("Exported tablet apps image differs from sealed image")
+            os.replace(image, output / IMAGE)
+        return receipt, report, bundle / SUPERVISOR

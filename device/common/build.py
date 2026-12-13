@@ -748,11 +748,6 @@ def source_archive(path, args):
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
-        if args.target == "joinet-j13":
-            # The app worker only needs the three ARM binaries. Keep the
-            # device's stock capture, kernel and driver modules on the host.
-            for name in ("dashboard", "diamond-target", "busybox"):
-                archive.add(args.stage / name, arcname="inputs/" + name, recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -788,7 +783,7 @@ def vm_worker_command(args, remote, loader_id=None):
         return command + ["DIAMOND_WIN32=" + win32_setting(),
                           "python3", remote + "/Diamond/device/joinet-j13/build-apps.py",
                           "--worker", "--stage", VM_ROOT + "/boards/arm/joinet-j13",
-                          "--inputs", remote + "/inputs", "--output", remote + "/export",
+                          "--output", remote + "/export",
                           "--cache", VM_ROOT + "/shared-build-cache/arm", "--jobs", str(args.jobs)]
     if args.target in BOARDS and not getattr(args, "kernel_only", False):
         # Normalize before crossing the host/VM boundary; a stale VM-local

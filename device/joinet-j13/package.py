@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import shutil
 import struct
@@ -15,7 +16,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(HERE.parent / "common"))
+sys.path[:0] = [str(HERE.parent / "common"), str(HERE.parent / "alcatel-9006w")]
+import apps_verity
 import build as pipeline
 
 BOARD = json.loads((HERE / "device.json").read_text())
@@ -88,6 +90,40 @@ def apps_pin(ramdisk):
     raise ValueError("invalid J13 ramdisk directory")
 
 
+def apps_data_blocks(stream, size):
+    """Check the ext4 prefix used by Linux 3.4 and the shared image envelope."""
+    stream.seek(1024)
+    sb = stream.read(1024)
+    if (len(sb) != 1024 or sb[56:58] != b"\x53\xef" or sb[120:136].rstrip(b"\0") != b"DIAMOND_APPS"
+            or struct.unpack_from("<I", sb, 24)[0] != 2
+            or struct.unpack_from("<I", sb, 96)[0] & ~0x42):
+        raise ValueError("unexpected J13 apps filesystem")
+    blocks = struct.unpack_from("<I", sb, 4)[0]
+    if size > apps_verity.MAX_BYTES or size != apps_verity.image_bytes(blocks):
+        raise ValueError("unexpected J13 sealed apps image size")
+    end = apps_verity.tree_end_bytes(blocks)
+    stream.seek(end)
+    if stream.read(size - end) != bytes(size - end):
+        raise ValueError("invalid J13 apps alignment padding")
+    return blocks
+
+
+def check_apps_receipt(path, image, blocks, receipt):
+    """Authenticate the shared tree before publishing the J13 full-file pin."""
+    if (receipt.get("board") != BOARD["id"] or receipt.get("architecture") != "arm"
+            or receipt.get("kernel_sha256") != BOARD["boot"]["stock_kernel_sha256"]
+            or receipt.get("e2fsck") != "passed" or receipt.get("image_sha256") != image["sha256"]
+            or not isinstance(receipt.get("release_id"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt["release_id"])):
+        raise ValueError("J13 apps receipt mismatch")
+    fields = receipt.get("verity")
+    if (not isinstance(fields, dict) or set(fields) != apps_verity.KEYS
+            or not all(isinstance(v, str) for v in fields.values())
+            or fields["verity_data_blocks"] != str(blocks)):
+        raise ValueError("J13 apps verity configuration mismatch")
+    apps_verity.verify(path, {**fields, "num_sectors": str(image["size_bytes"] // 512)})
+
+
 def record(directory, name):
     filename, target = FILES[name]
     path = directory / filename
@@ -97,7 +133,7 @@ def record(directory, name):
                 sha256=pipeline.sha256(path))
 
 
-def describe(directory, with_apps):
+def describe(directory, with_apps, *, apps_receipt=None):
     names = ("diamond", "splash", "apps") if with_apps else ("diamond", "splash")
     images = {name: record(directory, name) for name in names}
     profile = BOARD["boot"]
@@ -113,14 +149,11 @@ def describe(directory, with_apps):
         image = images["apps"]
         if pin != f"{image['sha256']}\n{image['size_bytes']}\n".encode():
             raise ValueError("boot.img does not pin this J13 apps image")
-        with (directory / image["filename"]).open("rb") as stream:
-            stream.seek(1024)
-            sb = stream.read(1024)
-        if (sb[56:58] != b"\x53\xef" or sb[120:136].rstrip(b"\0") != b"DIAMOND_APPS"
-                or struct.unpack_from("<I", sb, 4)[0] * 4096 != image["size_bytes"]
-                or struct.unpack_from("<I", sb, 24)[0] != 2
-                or struct.unpack_from("<I", sb, 96)[0] & ~0x42):
-            raise ValueError("unexpected J13 apps filesystem")
+        path = directory / image["filename"]
+        with path.open("rb") as stream:
+            blocks = apps_data_blocks(stream, image["size_bytes"])
+        if apps_receipt is not None:
+            check_apps_receipt(path, image, blocks, apps_receipt)
     elif pin is not None:
         raise ValueError("missing pinned J13 apps image")
     release_id = hashlib.sha256(json.dumps(images, sort_keys=True).encode()).hexdigest()
@@ -149,16 +182,16 @@ def publish(report, output, apps):
         directory = Path(tmp)
         shutil.copyfile(report / "boot.img", directory / "boot.img")
         (directory / "splash.img").write_bytes(make_splash())
+        receipt = None
         if apps:
             shutil.copyfile(apps, directory / "diamond-apps.img")
-        release = describe(directory, apps is not None)
+            receipt = json.loads((apps.parent / "apps-image.json").read_text())
+            if not isinstance(receipt, dict):
+                raise ValueError("invalid J13 apps receipt")
+        release = describe(directory, apps is not None, apps_receipt=receipt)
         if release["images"]["diamond"]["sha256"] != meta["sha256"]:
             raise ValueError("J13 boot receipt mismatch")
         if apps:
-            receipt = json.loads((apps.parent / "apps-image.json").read_text())
-            if (receipt["board"] != BOARD["id"] or receipt["e2fsck"] != "passed"
-                    or receipt["image_sha256"] != release["images"]["apps"]["sha256"]):
-                raise ValueError("J13 apps receipt mismatch")
             for name in ("apps-image.json", "application-runtime.json"):
                 shutil.copyfile(apps.parent / name, report / name)
         (directory / "release.json").write_text(json.dumps(release, indent=2, sort_keys=True) + "\n")

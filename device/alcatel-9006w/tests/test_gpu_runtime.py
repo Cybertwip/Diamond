@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 BOARD = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("gpu_runtime_builder", BOARD / "application_runtime.py")
+sys.path.insert(0, str(BOARD))
+spec = importlib.util.spec_from_file_location("gpu_runtime_builder", BOARD / "board_drivers.py")
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 
@@ -22,13 +23,13 @@ class FirmwareExposure(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond-gpu-fixture-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.source = self.root / "opt/diamond/runtime/usr/lib/firmware/qcom"
+        self.source = self.root / "opt/diamond/drivers/usr/lib/firmware/qcom"
         self.source.mkdir(parents=True)
         (self.root / "run").mkdir()
         (self.root / "proc/device-tree").mkdir(parents=True)
         self.compatible = self.root / "proc/device-tree/compatible"
         self.compatible.write_bytes(b"alcatel,9006w\0qcom,msm8916\0")
-        receipt = self.root / "opt/diamond/runtime/opt/diamond/gpu-firmware.json"
+        receipt = self.root / "opt/diamond/drivers/opt/diamond/gpu-firmware.json"
         receipt.parent.mkdir(parents=True)
         receipt.write_text("{}\n")
         for i, name in enumerate(runtime.GPU_FIRMWARE_FILES):
@@ -52,7 +53,7 @@ os.execv(command[0], command)
         script = script.replace("BB=/bin/busybox", "BB=" + str(shim))
         # Only redirect absolute filesystem roots. The shell control flow,
         # actual applet arguments and firmware bytes are the production code.
-        for name in ("/opt/diamond/runtime", "/proc/device-tree/compatible", "/lib/firmware/qcom", "/run/diamond-gpu-firmware-ready"):
+        for name in ("/opt/diamond/drivers", "/proc/device-tree/compatible", "/lib/firmware/qcom", "/run/diamond-gpu-firmware-ready"):
             script = script.replace(name, str(self.root) + name)
         # The source path suffix contains /lib/firmware too; it must remain
         # relative to ROOT rather than receive a second fixture prefix.

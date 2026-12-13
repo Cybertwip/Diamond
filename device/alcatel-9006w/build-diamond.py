@@ -195,23 +195,31 @@ def linux_build(args, stock):
     helper = boot_builder.build_target_helper(helper_args, [p for p in (stock, board_input(args), args.busybox, dashboard) if p is not None])
     from kernel_products import load_products
     products, kernel_report = load_products(kernel_manifest)
-    application_builder = module("alcatel_application_builder", "application_runtime.py")
-    application_tree, application_report = application_builder.build_application_runtime(
-        args.stage / "applications", cross_compile=armhf if bits == 64 else cross,
-        jobs=args.jobs, architecture=bits, box_compiler=cross + "gcc")
-    assemble_release(args, stock, kernel_manifest, products, kernel_report,
-                     dashboard, ui_report, helper, application_tree, application_report)
+    sys.path.append(str(HERE.parent / "common"))
+    import tablet_apps
+    import board_drivers
+    arch = tablet_apps.ARCH[bits]
+    cache = Path(os.environ.get("DIAMOND_SHARED_BUILD_CACHE") or
+                 REPO / "build/stage/diamond/shared-build-cache" / arch)
+    compiler = armhf if bits == 64 else cross
+    receipt, application_report, supervisor = tablet_apps.build(
+        args.output.parent, cache, bits=bits, jobs=args.jobs, compiler=compiler,
+        box_compiler=cross + "gcc")
+    with tempfile.TemporaryDirectory(prefix="boot-drivers-", dir=args.stage) as temp:
+        drivers = Path(temp)
+        board_drivers.build(drivers, cache / "tablet-apps" / arch / "app-runtime", compiler, bits == 64)
+        assemble_release(args, stock, kernel_manifest, products, kernel_report,
+                         dashboard, ui_report, helper, receipt, application_report, supervisor, drivers)
 
 
 def assemble_release(args, stock, kernel_manifest, products, kernel_report,
-                     dashboard, ui_report, helper, application_tree, application_report):
+                     dashboard, ui_report, helper, receipt, application_report, supervisor, drivers):
     """Use the same checked packers for compiled products and their apps pair.
 
     linux_build supplies freshly compiled inputs. Separating final assembly
     also permits bounded integration validation with those exact recorded
     products, without duplicating the kernel, compiler or application SDK.
     """
-    supervisor = Path(application_report["supervisor"])
     runtime_report = args.stage / "application-runtime.json"
     write_atomic(runtime_report, (json.dumps(application_report, indent=2) + "\n").encode())
     from radio_firmware import profile_for_capture as firmware_profile_for_capture, render_profile as render_firmware_profile
@@ -225,13 +233,13 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     write_atomic(args.stage / "oem-firmware.json", (json.dumps(firmware_report, indent=2) + "\n").encode())
     write_atomic(args.stage / "storage-profile.json", (json.dumps(data_report, indent=2) + "\n").encode())
     apps_builder = module("alcatel_apps_builder", "apps.py")
-    apps_report, apps_config = apps_builder.build_apps(
-        board_input(args), dashboard, helper, args.busybox, kernel_report, args.output.parent, args.stage / "apps",
-        application_runtime=application_tree, application_report=application_report)
+    apps_report, apps_config = apps_builder.bind_apps(
+        board_input(args), kernel_report, args.output.parent, args.stage / "apps",
+        receipt, application_report)
     run([sys.executable, HERE / "build.py", "--kernel-build-manifest", kernel_manifest,
          "--input-dir", args.input_dir, *input_options(args), "--busybox", args.busybox,
          "--runtime", "diamond", "--dashboard", dashboard, "--target-helper", helper,
-         "--apps-config", apps_config,
+         "--apps-config", apps_config, "--board-drivers", drivers,
          "--application-supervisor", supervisor, "--firmware-profile", firmware_profile,
          "--storage-profile", storage_profile,
          "--stage", args.stage / "image", "--output", args.output])

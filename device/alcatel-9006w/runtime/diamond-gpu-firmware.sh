@@ -1,11 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# The application image was already authenticated by apps-mount. Expose its
-# two Adreno CP blobs through the kernel's standard firmware search directory.
+# Expose the boot ramdisk's Adreno blobs through the kernel firmware path.
 # OEM radio firmware and calibration keep their independent measured mounts.
 set -eu
 BB=/bin/busybox
-ROOT=/opt/diamond/runtime
+ROOT=/opt/diamond/drivers
 $BB tr '\000' '\n' </proc/device-tree/compatible | $BB grep -qx 'alcatel,9006w' || exit 1
 [ -f "$ROOT/opt/diamond/gpu-firmware.json" ] || exit 1
 $BB mkdir -p /lib/firmware/qcom

@@ -43,7 +43,8 @@ DEV="$ROOT/dev"
 MOUNTS="$ROOT/proc/mounts"
 CONFIG="$ROOT/etc/diamond-apps.conf"
 MOUNTPOINT="$ROOT/run/diamond-apps"
-TARGET="$ROOT/opt/diamond"
+TARGET="$ROOT/opt/diamond/runtime"
+SUPERVISOR="$ROOT/opt/diamond/bin/diamond-app-supervisor"
 work=
 mounted=0
 bound=0
@@ -229,7 +230,7 @@ verify_uuid() {
 
 check_existing_mounts() {
     [ -r "$MOUNTS" ] || return 1
-    if ! "$BUSYBOX" awk -v source="$device" -v target="$TARGET" -v staging="$MOUNTPOINT" '
+    if ! "$BUSYBOX" awk -v source="$device" -v target="$ROOT/opt/diamond" -v staging="$MOUNTPOINT" '
         $1 == source || $2 == target || $2 == staging ||
         index($2, target "/") == 1 || index($2, staging "/") == 1 { found = 1 }
         END { exit found ? 1 : 0 }
@@ -281,7 +282,7 @@ main() {
     if [ -z "$verity_data_blocks" ]; then
         verify_uuid || return 1
     fi
-    for directory in "$ROOT/run" "$ROOT/opt" "$MOUNTPOINT" "$TARGET"; do
+    for directory in "$ROOT/run" "$ROOT/opt" "$ROOT/opt/diamond" "$ROOT/opt/diamond/bin" "$MOUNTPOINT" "$TARGET"; do
         if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
             fail "Apps mount path is linked or not a directory: $directory"
             return 1
@@ -321,19 +322,35 @@ main() {
         [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
         [ "$("$BUSYBOX" stat -c %s "$marker")" = 65 ] || return 1
         [ "$("$BUSYBOX" cat "$marker")" = "$release_id" ] || return 1
+        marker="$MOUNTPOINT/etc/diamond-apps-board"
+        [ -f "$marker" ] && [ ! -L "$marker" ] &&
+            [ "$("$BUSYBOX" cat "$marker")" = "$(printf 'diamond-tablet\n%s' "$architecture")" ] || {
+            fail 'Apps image is for a different platform or architecture.'
+            return 1
+        }
         [ -d "$MOUNTPOINT/opt/diamond" ] && [ ! -L "$MOUNTPOINT/opt" ] &&
             [ ! -L "$MOUNTPOINT/opt/diamond" ] || return 1
     else
         log 'Legacy image: full SHA-256 verification required.'
         verify_release || return 1
     fi
-    "$BUSYBOX" mount -o bind "$MOUNTPOINT/opt/diamond" "$TARGET" || return 1
+    # Leave the dashboard, board helpers and firmware in the boot ramdisk.
+    # Only the chroot needs its own bind mount. The static supervisor runs
+    # directly from the authenticated, read-only staging mount.
+    source_tree="$MOUNTPOINT/opt/diamond/runtime"
+    supervisor="$MOUNTPOINT/opt/diamond/bin/diamond-app-supervisor"
+    [ -d "$source_tree" ] && [ ! -L "$source_tree" ] &&
+        [ ! -L "$MOUNTPOINT/opt/diamond/bin" ] && [ -f "$supervisor" ] &&
+        [ ! -L "$supervisor" ] && [ -x "$supervisor" ] || return 1
+    [ ! -e "$SUPERVISOR" ] && [ ! -L "$SUPERVISOR" ] || return 1
+    "$BUSYBOX" mount -o bind "$source_tree" "$TARGET" || return 1
     bound=1
-    "$BUSYBOX" mount -o remount,bind,ro,nodev,nosuid "$MOUNTPOINT/opt/diamond" "$TARGET" || return 1
+    "$BUSYBOX" mount -o remount,bind,ro,nodev,nosuid "$source_tree" "$TARGET" || return 1
     if ! is_readonly_mount "$TARGET"; then
         fail 'The apps bind mount did not retain the requested read-only restrictions.'
         return 1
     fi
+    "$BUSYBOX" ln -s "$supervisor" "$SUPERVISOR" || return 1
     complete=1
     log "Activated verified read-only apps release $release_id from $SELECTED."
 }

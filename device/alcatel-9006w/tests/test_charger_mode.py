@@ -36,7 +36,7 @@ class ChargerMode(unittest.TestCase):
                     self.assertEqual(light.read_text(),'8\n')
                     self.assertFalse(marker.exists())
                     if mode=='1':
-                        self.assertEqual((root/'seen').read_text(),'1\n')
+                        self.assertEqual((root/'seen').read_text(),'5\n')
                         self.assertEqual((root/'diagnostics/boot-phase').read_text(),'charger-only\n')
                     else:
                         self.assertFalse((root/'seen').exists())

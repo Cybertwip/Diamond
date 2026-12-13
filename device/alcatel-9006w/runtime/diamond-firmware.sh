@@ -237,7 +237,7 @@ remoteproc_path() {
 wifi_firmware_profile() {
     upstream_marker=/run/diamond-data/system/wifi-upstream-firmware
     oem_marker=/run/diamond-data/system/wifi-oem-firmware
-    upstream_root=/opt/diamond/runtime
+    upstream_root=/opt/diamond/drivers
     upstream_image=$upstream_root/usr/lib/firmware/qcom/apq8016/wcnss.mbn
     upstream_receipt=$upstream_root/opt/diamond/wcnss-firmware.sha256
     # Explicit overrides remain private eMMC diagnostic settings. A malformed

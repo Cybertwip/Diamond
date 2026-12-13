@@ -196,7 +196,10 @@ def validate_tree_policy(tree):
     tree = Path(tree).resolve(strict=True)
     runtime = tree / "opt/diamond/runtime"
     metadata = {"etc/diamond-apps-release", "etc/diamond-apps-board",
-                "etc/diamond-apps-kernel", "etc/diamond-apps.links", "etc/diamond-apps.sha256"}
+                "etc/diamond-apps.links", "etc/diamond-apps.sha256"}
+    supervisor = "opt/diamond/bin/diamond-app-supervisor"
+    if runtime.is_symlink() or not runtime.is_dir():
+        raise ValueError("missing private runtime directory")
     for base, dirs, files in os.walk(tree, followlinks=False):
         for name in dirs + files:
             path = Path(base) / name
@@ -204,6 +207,10 @@ def validate_tree_policy(tree):
             if any(not 32 <= ord(c) <= 126 or c == "\\" for c in rel):
                 raise ValueError(f"unsupported apps path: {rel!r}")
             mode = path.lstat().st_mode
+            if (rel.startswith(("opt/diamond/runtime/usr/lib/firmware/", "opt/diamond/runtime/usr/lib/modules/",
+                                "opt/diamond/runtime/lib/firmware/", "opt/diamond/runtime/lib/modules/"))
+                    or rel.endswith((".ko", ".ko.xz", ".ko.gz", ".ko.zst"))):
+                raise ValueError(f"device firmware or module in tablet apps: {rel}")
             if stat.S_ISDIR(mode):
                 continue
             if stat.S_ISLNK(mode):
@@ -216,12 +223,11 @@ def validate_tree_policy(tree):
                         path.resolve(strict=True) == runtime):
                     raise ValueError(f"unsupported or escaping apps link: {rel}")
             elif (not stat.S_ISREG(mode) or path.lstat().st_nlink != 1 or
-                  not (rel in metadata or rel.startswith("opt/diamond/"))):
+                  not (rel in metadata or rel == supervisor or
+                       rel.startswith(("opt/diamond/runtime/", "opt/diamond/share/licenses/")))):
                 raise ValueError(f"unsupported apps object: {rel}")
-    for name in ("dashboard", "diamond-target"):
-        info = (tree / "opt/diamond/bin" / name).lstat()
-        if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
-            raise ValueError(f"missing executable apps file: {name}")
+    if not (tree / supervisor).is_file() or not (tree / supervisor).stat().st_mode & 0o111:
+        raise ValueError(f"missing executable apps file: {supervisor}")
 
 
 def main():

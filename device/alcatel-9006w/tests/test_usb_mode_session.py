@@ -95,7 +95,7 @@ esac
         fixture.write_text(SCRIPT.read_text().replace("/sys/", str(sys)+"/")
                            .replace("/sbin/diamond-usb-debug-mode", str(SCRIPT.with_name("usb-debug-mode.sh")))
                            .replace("RUN=/run\n", f"RUN={self.run}\n")
-                           .replace("RUNTIME=/opt/diamond/runtime", f"RUNTIME={runtime}")
+                           .replace("DRIVERS=/opt/diamond/drivers", f"DRIVERS={runtime}")
                            .replace("BB=/bin/busybox", f"BB={busybox}"))
         self.fixture = fixture
         self.diag = root / "supervisor.log"

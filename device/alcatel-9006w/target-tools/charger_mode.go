@@ -2,11 +2,33 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"strings"
 	"time"
 )
 
 const keyPower = 116
+
+// Prefer physical cable presence. Our PM8916 monitor reports VBUS via
+// online on kernels without a separate present attribute. A failed read
+// or an indeterminate value must never count toward the unplug timer.
+func chargerInput(files fs.FS) int {
+	const supply = "sys/class/power_supply/pm8916-usb/"
+	data, err := readAttribute(files, supply+"present")
+	if errors.Is(err, fs.ErrNotExist) {
+		data, err = readAttribute(files, supply+"online")
+	}
+	if err == nil {
+		switch strings.TrimSpace(string(data)) {
+		case "1":
+			return 1
+		case "0":
+			return 0
+		}
+	}
+	return -1
+}
 
 func nativeChargePowerKeyRole(name, phys, bus, sysdev, node, driver string, compatible []byte) uint16 {
 	if !strings.HasPrefix(sysdev, "/sys/devices/platform/") || strings.Contains(sysdev, "/usb") ||

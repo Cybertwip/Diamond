@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_j13_adfu_probe import device
+from test_j13_firmware import sealed_apps_image
 
 ROOT = Path(__file__).resolve().parents[1]
 J13 = ROOT / "device/joinet-j13"
@@ -97,13 +98,12 @@ class AppsStagingTests(unittest.TestCase):
             source.mkdir()
             (source / "app").write_bytes(b"sample runtime")
             with self.assertRaisesRegex(ValueError, "test failure"):
-                with apps["image_tree"](source, stage) as tree:
-                    for name in ("diamond-target", "dashboard"):
-                        binary = tree / "opt/diamond/bin" / name
-                        binary.parent.mkdir(exist_ok=True)
-                        binary.write_bytes(b"test")
-                        binary.chmod(0o755)
-                    apps["apps_verity"].validate_tree_policy(tree)
+                with apps["tablet_apps"].image_tree(source) as tree:
+                    binary = tree / "opt/diamond/bin/diamond-app-supervisor"
+                    binary.parent.mkdir()
+                    binary.write_bytes(b"test")
+                    binary.chmod(0o755)
+                    apps["tablet_apps"].apps_verity.validate_tree_policy(tree)
                     self.assertFalse(source.exists())
                     raise ValueError("test failure")
             self.assertEqual((source / "app").read_bytes(), b"sample runtime")
@@ -164,14 +164,10 @@ class PackageTests(unittest.TestCase):
             package.verify(self.directory)
 
     def test_pinned_apps_and_offline_commands(self):
-        img = bytearray(4096)
-        struct.pack_into("<I", img, 1028, 1)
-        struct.pack_into("<I", img, 1048, 2)
-        img[1080:1082] = b"\x53\xef"
-        img[1144:1156] = b"DIAMOND_APPS"
         path = self.directory / "diamond-apps.img"
-        path.write_bytes(img)
-        self.image(f"{hashlib.sha256(img).hexdigest()}\n4096\n".encode())
+        sealed_apps_image(path)
+        img = bytearray(path.read_bytes())
+        self.image(f"{hashlib.sha256(img).hexdigest()}\n{len(img)}\n".encode())
         release = self.release(True)
         self.assertEqual(release["images"]["apps"]["target_path"], "/data/diamond/diamond-apps.img")
         with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()):
@@ -182,13 +178,30 @@ class PackageTests(unittest.TestCase):
             device.return_value.install.assert_called_once_with(
                 "diamond", self.directory / "boot.img", release["images"]["diamond"]["sha256"],
                 backup_dir=recovery.STOCK, restore=False, yes=True)
-        img[0] ^= 1
+        img[1024 * 1024] ^= 1  # First hash block, beyond the mounted ext4 prefix.
         path.write_bytes(img)
         with self.assertRaisesRegex(ValueError, "pin"):
             package.describe(self.directory, True)
         path.unlink()
         with self.assertRaisesRegex(ValueError, "missing pinned"):
             package.describe(self.directory, False)
+
+    def test_apps_receipt_binds_j13_kernel_and_shared_verity_tree(self):
+        path = self.directory / "diamond-apps.img"
+        fields = sealed_apps_image(path)
+        digest = package.pipeline.sha256(path)
+        self.image(f"{digest}\n{path.stat().st_size}\n".encode())
+        receipt = dict(board="joinet-j13", architecture="arm", release_id="a" * 64, e2fsck="passed",
+                       kernel_sha256=package.BOARD["boot"]["stock_kernel_sha256"], image_sha256=digest,
+                       verity=fields)
+        release = package.describe(self.directory, True, apps_receipt=receipt)
+        self.assertEqual(release, package.describe(self.directory, True))
+        for bad in (dict(architecture="arm64"), dict(kernel_sha256="0" * 64), dict(release_id=None),
+                    dict(verity={}),
+                    dict(verity={**fields, "verity_data_blocks": "255"}),
+                    dict(verity={**fields, "verity_root_hash": "0" * 64})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                package.describe(self.directory, True, apps_receipt={**receipt, **bad})
 
     @unittest.skipUnless(shutil.which("mformat") and shutil.which("mcopy"), "requires mtools")
     def test_local_misc_preserves_stock_and_siblings(self):

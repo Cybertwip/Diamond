@@ -63,7 +63,7 @@ bootloader_charger=0
 charge_override=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
-        androidboot.mode=charger) bootloader_charger=1 ;;
+        androidboot.mode=charging|androidboot.mode=chargerlogo|androidboot.mode=charger) bootloader_charger=1 ;;
         diamond.charge_only=1|diamond.charge_only=on) charge_override=1 ;;
         diamond.charge_only=0|diamond.charge_only=off) charge_override=0 ;;
         diamond.root=*) diamond_root=${arg#diamond.root=} ;;
@@ -85,6 +85,8 @@ if [ -n "$diamond_root" ] || [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" != co
 # physical key watcher returns. Publish the mode before starting the child.
 if [ "$charge_only" = 1 ]; then
     printf '%s\n' active >/run/diamond-charge-park
+    echo 'Diamond charger mode requested before apps startup.'
+    printf '<6>diamond-userspace charger-only requested\n' >/dev/kmsg 2>/dev/null || true
 fi
 # It writes no pixels until fb0 is mapped and a complete frame is ready. The
 # dashboard requests release before its first commit. Early spinner is CPU-only.
@@ -177,10 +179,9 @@ if [ -n "$diamond_root" ]; then
     esac
 fi
 
-# Normal full images must not expose an unpaired root shell, even from a
-# different USB personality: it could be used to bypass developer pairing.
+# Dashboard images use the mode supervisor even with no mounted applications.
 # Recovery-only images retain their diagnostic console by default.
-if [ "$diamond_usb_console" = auto ] && [ -f /etc/diamond-application-runtime ] &&
+if [ "$diamond_usb_console" = auto ] && [ -x /opt/diamond/bin/dashboard ] &&
    [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" = configfs ]; then
     diamond_usb_console=mode-only
 fi
@@ -219,7 +220,9 @@ if [ "$charge_only" = 1 ]; then
         saved_light=$(cat "$light" 2>/dev/null)
         case "$saved_light" in
             ''|*[!0-9]*) saved_light= ;;
-            *) printf '%s\n' 1 >"$light" 2>/dev/null || true ;;
+            # Level 1 is only 8/255 on the Pixi panel. Use the board's
+            # 48/255 step while parked and restore the boot level on exit.
+            *) printf '%s\n' 5 >"$light" 2>/dev/null || true ;;
         esac
     fi
     /sbin/diamond-target charger-wait >>/run/diagnostics/charger-mode.log 2>&1 ||

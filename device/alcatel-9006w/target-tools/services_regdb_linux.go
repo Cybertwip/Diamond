@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Use the matching upstream pair from the authenticated application runtime.
+// Use the matching upstream pair packaged in the boot ramdisk.
 // The kernel, not this copy routine, verifies the regulatory signature.
 func stageRegulatoryPair(source, target string) error {
 	names := []string{"regulatory.db", "regulatory.db.p7s"}
@@ -104,7 +104,7 @@ func (m *serviceManager) reloadRegulatoryDB() {
 		b, _ := json.Marshal(report)
 		_ = os.WriteFile("/run/diagnostics/wifi-regdb.json", append(b, '\n'), 0644)
 	}()
-	err := stageRegulatoryPair("/opt/diamond/runtime/usr/lib/firmware", "/lib/firmware")
+	err := stageRegulatoryPair("/opt/diamond/drivers/usr/lib/firmware", "/lib/firmware")
 	if err != nil {
 		report["error"] = err.Error()
 		m.state("wifi-regdb", "upstream regulatory database unavailable: "+err.Error())

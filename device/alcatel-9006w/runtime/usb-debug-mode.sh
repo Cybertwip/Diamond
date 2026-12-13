@@ -4,7 +4,7 @@
 DEBUG_GADGET=$G/diamond-debug
 DEBUG_RUN=$RUN/diamond-usb-debug
 DEBUG_STORE=$RUN/diamond-data/system/usb-debug
-DEBUG_HELPER=$RUNTIME/usr/bin/diamond-usb-debug
+DEBUG_HELPER=$DRIVERS/usr/bin/diamond-usb-debug
 DEBUG_PID=
 DEBUG_OWNED=0
 DEBUG_SERIAL=

@@ -256,7 +256,7 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.runtime = self.root / "app-runtime"
         self.firmware_files = self.root / "firmware/files"
         self.firmware_files.mkdir(parents=True)
-        source = source.replace("/opt/diamond/runtime", str(self.runtime))
+        source = source.replace("/opt/diamond/drivers", str(self.runtime))
         source = source.replace("RUN=/run/diamond-firmware", "RUN=" + shlex.quote(str(self.firmware_files.parent)))
         self.system = self.root / "system"
         self.system.mkdir()

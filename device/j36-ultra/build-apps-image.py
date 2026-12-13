@@ -206,7 +206,7 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
     if (type(partition_bytes) is not int or partition_bytes < 16 * MIB
             or partition_bytes > 8 * 1024 * MIB or partition_bytes % MIB):
         raise ValueError("Apps partition capacity must be a whole MiB from 16 MiB through 8 GiB")
-    if board not in ("j36-ultra", "alcatel-pixi7", "joinet-j13"):
+    if board not in ("j36-ultra", "alcatel-pixi7", "joinet-j13", "diamond-tablet"):
         raise ValueError("Unknown apps filesystem board profile")
     if board != "j36-ultra" and mode != "compact":
         raise ValueError("The tablet apps filesystem uses compact mode")
@@ -245,7 +245,7 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             # The J13's Linux 3.4 ext4 predates metadata checksums and the
             # orphan file. Select an explicit feature set for that reader.
             features = ("none,ext_attr,resize_inode,dir_index,filetype,extent,sparse_super,large_file,extra_isize"
-                        if board == "joinet-j13" else "^has_journal")
+                        if board in ("joinet-j13", "diamond-tablet") else "^has_journal")
             command += ["-O", features, "-I", "256", "-N", construction["requested_inodes"]]
         # No payload files are excluded. A fit error preserves the old outputs.
         run([*command, "-d", source, image])
@@ -281,7 +281,8 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         receipt = {
             "schema": {"j36-ultra": "diamond.j36.apps-image.v1", "alcatel-pixi7": "diamond.alcatel.apps-image.v1",
-                       "joinet-j13": "diamond.j13.apps-image.v1"}[board],
+                       "joinet-j13": "diamond.j13.apps-image.v1",
+                       "diamond-tablet": "diamond.tablet.apps-image.v1"}[board],
             "board": board, "mode": mode,
             "layout_policy": "content-sized-readonly-v2" if construction else "legacy-full-slot-v1",
             "construction": construction,
@@ -304,7 +305,9 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             "source_metadata_unchanged": True, "e2fsck": "passed",
             "mke2fs_version": version,
             "measurement_scope": "This actual staged tree and ext4 image; no browser size or performance comparison.",
-            "compatibility": ("Read-only J13 Linux 3.4 loop image in the data filesystem."
+            "compatibility": ("Read-only tablet userspace compatible with Linux 3.4 ext4 and dm-verity."
+                              if board == "diamond-tablet" else
+                              "Read-only J13 Linux 3.4 loop image in the data filesystem."
                               if board == "joinet-j13" else
                               "Capture-bound Alcatel system image; read-only apps runtime, no J36 signed-update format."
                               if board == "alcatel-pixi7" else

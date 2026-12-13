@@ -3,8 +3,30 @@ package main
 
 import (
 	"testing"
+	"testing/fstest"
 	"time"
 )
+
+func TestChargerInput(t *testing.T) {
+	const usb = "sys/class/power_supply/pm8916-usb/"
+	for _, tc := range []struct {
+		present, online string
+		want            int
+	}{
+		{"1", "0", 1}, {"0", "1", 0}, {"", "1", 1}, {"", "0", 0},
+		{"unknown", "0", -1}, {"", "2", -1}, {"", "", -1},
+	} {
+		files := fstest.MapFS{}
+		for name, value := range map[string]string{"present": tc.present, "online": tc.online} {
+			if value != "" {
+				files[usb+name] = &fstest.MapFile{Data: []byte(value + "\n")}
+			}
+		}
+		if got := chargerInput(files); got != tc.want {
+			t.Errorf("present=%q online=%q got %d, want %d", tc.present, tc.online, got, tc.want)
+		}
+	}
+}
 
 func TestChargeModePhysicalKeyAndUnplug(t *testing.T) {
 	start := time.Unix(0, 0)

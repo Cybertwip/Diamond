@@ -567,6 +567,7 @@ def main() -> int:
     p.add_argument("--dashboard", type=Path, default=env_path("ALCATEL_DASHBOARD"), help="Static ARM32 Diamond dashboard compiled with the alcatel-9006w feature")
     p.add_argument("--apps-config", type=Path, help="Read-only Alcatel apps mount contract generated with the matching apps image")
     p.add_argument("--application-supervisor", type=Path, help="Compiled static full application/service supervisor")
+    p.add_argument("--board-drivers", type=Path, help="Pixi firmware and hardware helpers for the boot ramdisk")
     p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware profile")
     p.add_argument("--storage-profile", type=Path, help="Capture-bound existing userdata profile")
     p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
@@ -598,7 +599,7 @@ def main() -> int:
         inputs = [path for path in (args.stock_boot, args.ramdisk, args.busybox, args.dt_image, args.kernel_image,
                                     args.kernel_source, args.kernel_build_manifest, getattr(args, "source_config", None),
                                     args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
-                                    args.application_supervisor, args.firmware_profile, args.storage_profile, HERE, HERE / "runtime/init",
+                                    args.application_supervisor, args.board_drivers, args.firmware_profile, args.storage_profile, HERE, HERE / "runtime/init",
                                     HERE / "runtime/usb-console.sh", HERE / "target-tools", args.capture, args.device,
                                     args.capture.parent if args.capture else None) if path is not None]
         package_outputs = [] if args.kernel_only else [args.output, metadata_path]
@@ -685,6 +686,7 @@ def main() -> int:
             if args.bootlog_config:
                 runtime_command += ["--bootlog-config", str(args.bootlog_config)]
             for option, value in (("--application-supervisor", args.application_supervisor),
+                                  ("--board-drivers", args.board_drivers),
                                   ("--firmware-profile", args.firmware_profile), ("--storage-profile", args.storage_profile)):
                 if value:
                     runtime_command += [option, str(value)]
@@ -754,6 +756,8 @@ def main() -> int:
                            "apps_mount_mode": "ro,noload,nodev,nosuid" if args.apps_config else None,
                            "settings_storage": "existing-userdata-with-ram-fallback" if args.application_supervisor else "ram" if args.dashboard else None,
                            "full_application_runtime": bool(args.application_supervisor),
+                           "board_drivers": {p.relative_to(args.board_drivers).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                                             for p in sorted(args.board_drivers.rglob("*")) if p.is_file()} if args.board_drivers else {},
                            "application_supervisor_sha256": hashlib.sha256(args.application_supervisor.read_bytes()).hexdigest() if args.application_supervisor else None,
                            "firmware_profile_sha256": hashlib.sha256(args.firmware_profile.read_bytes()).hexdigest() if args.firmware_profile else None,
                            "storage_profile_sha256": hashlib.sha256(args.storage_profile.read_bytes()).hexdigest() if args.storage_profile else None,

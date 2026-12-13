@@ -18,11 +18,11 @@ PWR=/sys/class/power_supply/pm8916-usb/online
 # Prefer cable presence where available. The charger can temporarily stop
 # drawing current during a gadget change without losing VBUS.
 [ ! -r "${PWR%/*}/present" ] || PWR=${PWR%/*}/present
-RUNTIME=/opt/diamond/runtime
+DRIVERS=/opt/diamond/drivers
 IMAGE_DIR=$RUN/diamond-data/system/usb-share
 IMAGE=$IMAGE_DIR/public.img
 LOCAL=$RUN/diamond-usb-share
-PAD_HELPER=$RUNTIME/usr/bin/diamond-gamepad-usb
+PAD_HELPER=$DRIVERS/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
 DEBUG_ALLOWED=${2:-none}
 MODE=
@@ -82,7 +82,7 @@ prepare_image() {
     [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
     [ ! -L "$IMAGE" ] || return 1
     if [ ! -e "$IMAGE" ]; then
-        template=$RUNTIME/usr/share/diamond/usb-share.img.gz
+        template=$DRIVERS/usr/share/diamond/usb-share.img.gz
         [ -f "$template" ] || return 1
         tmp=$("$BB" mktemp "$IMAGE_DIR/.new-XXXXXX") || return 1
         if ! "$BB" gzip -dc "$template" >"$tmp" ||

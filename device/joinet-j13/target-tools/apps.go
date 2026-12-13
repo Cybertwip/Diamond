@@ -18,6 +18,7 @@ const (
 	appsFilename   = "diamond/diamond-apps.img"
 	appsRuntime    = "opt/diamond/runtime"
 	appsSupervisor = "opt/diamond/bin/diamond-app-supervisor"
+	appsAlignment  = 1 << 20
 	actdSectors    = 13221888
 )
 
@@ -40,7 +41,7 @@ func parseAppsPin(data string) (appsPin, error) {
 		return appsPin{}, errors.New("invalid J13 apps pin")
 	}
 	size, err := strconv.ParseInt(lines[1], 10, 64)
-	if err != nil || size < 2048 || size >= actdSectors*512 || size%512 != 0 || lines[1] != strconv.FormatInt(size, 10) {
+	if err != nil || size < appsAlignment || size >= actdSectors*512 || size%appsAlignment != 0 || lines[1] != strconv.FormatInt(size, 10) {
 		return appsPin{}, errors.New("invalid J13 apps size")
 	}
 	return appsPin{lines[0], size}, nil
@@ -88,6 +89,8 @@ func verifiedImage(root string, pin appsPin) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("J13 apps image changed while opening")
 	}
+	// The stock J13 kernel mounts only the ext4 prefix. Authenticate the
+	// shared image's entire hash tree and alignment padding here as well.
 	h := sha256.New()
 	n, err := io.CopyBuffer(h, io.LimitReader(f, pin.size+1), make([]byte, 256*1024))
 	if err != nil || n != pin.size || hex.EncodeToString(h.Sum(nil)) != pin.sha256 {
@@ -109,9 +112,12 @@ func appsRelease(root string) (string, error) {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		return string(data), err
 	}
-	const board = "joinet-j13\narm\n"
+	const board = "diamond-tablet\narm\n"
 	if name, err := readMarker("etc/diamond-apps-board", int64(len(board))); err != nil || name != board {
-		return "", errors.New("expected the J13 ARM32 apps board marker")
+		return "", errors.New("expected the Diamond tablet ARM32 apps marker")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "etc/diamond-apps-kernel")); !errors.Is(err, fs.ErrNotExist) {
+		return "", errors.New("unexpected kernel marker in shared tablet apps")
 	}
 	id, err := readMarker("etc/diamond-apps-release", 65)
 	if err != nil || !strings.HasSuffix(id, "\n") || !hexDigest(id[:64]) {
@@ -126,6 +132,11 @@ func appsRelease(root string) (string, error) {
 	info, err := plainEntry(root, appsSupervisor, false)
 	if err != nil || info.Mode().Perm()&0111 == 0 {
 		return "", errors.New("missing J13 app supervisor")
+	}
+	// Only the supervisor is shared. The dashboard and device helpers
+	// always come from the J13 boot ramdisk.
+	if entries, err := os.ReadDir(filepath.Join(root, filepath.Dir(appsSupervisor))); err != nil || len(entries) != 1 {
+		return "", errors.New("unexpected binaries in shared tablet apps")
 	}
 	f, err := os.Open(filepath.Join(root, appsSupervisor))
 	if err != nil {

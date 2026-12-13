@@ -51,9 +51,6 @@ func chargerWait(output io.Writer) error {
 	if err := identifyBootKeyBoard(files); err != nil {
 		return err
 	}
-	if _, err := identifyPoweroffHandler(files); err != nil {
-		return err
-	}
 	// Explicit charger mode only. If the input device is not ready, allow a
 	// short discovery window; never trap the user in a boot without input.
 	var key *physicalBootKey
@@ -71,39 +68,30 @@ func chargerWait(output io.Writer) error {
 	defer syscall.Close(key.fd)
 	fmt.Fprintln(output, "Charger-only mode; hold Power briefly and release to start Diamond.")
 	policy := chargeModePolicy{}
-	started := time.Now()
-	lastKnown := started
+	// USB and shutdown drivers may probe later than the input device.
+	// Keep accepting the power key even if telemetry never becomes ready.
+	unknown := false
 	for {
 		pressed, interrupted, valid, err := key.sample()
 		if err != nil {
 			return err
 		}
 		now := time.Now()
-		online := -1
-		if data, err := readAttribute(files, "sys/class/power_supply/pm8916-usb/online"); err == nil {
-			switch strings.TrimSpace(string(data)) {
-			case "1":
-				online = 1
-			case "0":
-				online = 0
-			}
+		online := chargerInput(files)
+		if online < 0 && !unknown {
+			fmt.Fprintln(output, "USB state unknown. Waiting for telemetry or the power key.")
 		}
-		if online >= 0 {
-			lastKnown = now
-		}
-		if now.Sub(lastKnown) > 5*time.Second {
-			return errors.New("charger input telemetry unavailable")
-		}
+		unknown = online < 0
 		switch policy.observe(now, pressed, valid, interrupted, online) {
 		case chargeModeBoot:
 			fmt.Fprintln(output, "Power key released; starting normal Diamond boot.")
 			return nil
 		case chargeModePoweroff:
+			if _, err := identifyPoweroffHandler(files); err != nil {
+				return err
+			}
 			fmt.Fprintln(output, "Verified external power removed; requesting ordinary shutdown.")
 			return shutdownTarget("poweroff")
-		}
-		if !policy.sawInput && online == 0 && now.Sub(started) >= 5*time.Second {
-			return errors.New("charger mode requested without verified external power")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

@@ -104,7 +104,7 @@ joinet-j13-target: joinet-j13-check
 	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -buildvcs=false -trimpath -ldflags="-s -w" -o ../../../$(J13_STAGE)/diamond-target .
 joinet-j13-ui: joinet-j13-check
 	$(PYTHON) device/alcatel-9006w/build-diamond-ui.py --board joinet-j13 --prepare-toolchain --stage $(J13_STAGE)/ui --output $(J13_STAGE)/dashboard $(J13_UI_ARGS)
-joinet-j13-apps: joinet-j13-ui joinet-j13-busybox joinet-j13-target
+joinet-j13-apps: joinet-j13-check
 	$(PYTHON) device/joinet-j13/build-apps.py --stage $(J13_STAGE) --output $(J13_STAGE)/apps
 joinet-j13-initramfs: joinet-j13-ui joinet-j13-busybox joinet-j13-target $(if $(filter 1,$(J13_APPS)),joinet-j13-apps)
 	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz $(if $(strip $(J13_STOCK)),--stock "$(J13_STOCK)") $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE)) $(J13_INITRAMFS_ARGS)

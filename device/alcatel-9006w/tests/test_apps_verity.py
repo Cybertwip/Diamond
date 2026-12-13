@@ -87,12 +87,11 @@ class VerityTests(unittest.TestCase):
         root = Path(self.tmp.name)/"tree"
         b = root/"opt/diamond/bin"; r = root/"opt/diamond/runtime"
         b.mkdir(parents=True); r.mkdir()
-        for name in ("dashboard", "diamond-target"):
-            p = b/name; p.write_bytes(b"exe"); p.chmod(0o755)
+        p = b/"diamond-app-supervisor"; p.write_bytes(b"exe"); p.chmod(0o755)
         (r/"lib").write_bytes(b"lib")
         (r/"alias").symlink_to("lib")
         v.validate_tree_policy(root)
-        (r/"bad").symlink_to("../bin/dashboard")
+        (r/"bad").symlink_to("../bin/diamond-app-supervisor")
         with self.assertRaises(ValueError): v.validate_tree_policy(root)
         (r/"bad").unlink()
         os.link(r/"lib",r/"bad")

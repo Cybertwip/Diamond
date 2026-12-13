@@ -15,7 +15,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 PIXI = HERE.parent / "alcatel-9006w"
-sys.path.insert(0, str(PIXI))
+sys.path[:0] = [str(HERE), str(PIXI)]
+from package import apps_data_blocks
 from safe_output import check_output_paths, write_atomic
 
 
@@ -45,18 +46,15 @@ def regular(path: Path, limit: int) -> bytes:
 
 
 def apps_pin(path: Path) -> tuple[str, int]:
-    """Hash the complete external ext4 file without putting it in the ramdisk."""
+    """Pin ext4, the shared verity tree and the whole-MiB padding together."""
     info = path.lstat()
     capacity = BOARD["storage"]["observed_sizes_kib"]["actd"] * 1024
-    if (not stat.S_ISREG(info.st_mode) or not 2048 <= info.st_size < capacity
-            or info.st_size % 512):
-        raise ValueError("expected a regular, sector-aligned apps image that fits on J13 userdata")
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size < capacity:
+        raise ValueError("expected a regular apps image that fits on J13 userdata")
     sha = hashlib.sha256()
     with path.open("rb") as image:
-        head = image.read(2048)
-        if head[1080:1082] != b"\x53\xef":
-            raise ValueError("J13 apps must be a raw ext4 image")
-        sha.update(head)
+        apps_data_blocks(image, info.st_size)
+        image.seek(0)
         while data := image.read(1024 * 1024):
             sha.update(data)
         if image.tell() != info.st_size or path.stat().st_mtime_ns != info.st_mtime_ns:
