@@ -224,11 +224,11 @@ fn removable_storage(
         if !stopping && usb_host_ready() && !recovery && std::time::Instant::now() >= mirror_retry_at {
             mirror_retry_at = std::time::Instant::now() + Duration::from_secs(10);
             if mirror.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_some()) { mirror = None; }
-            if mirror.is_none() && usb_display_attached() && Path::new("/usb/system/bin/j36-mixmirror").exists() {
+            if mirror.is_none() && usb_display_attached() && Path::new("/usb/system/bin/diamond-mirror").exists() {
                 let _ = fs::create_dir_all("/run/j36");
                 match load_modules("/usb/system/display-modules", true) {
                     Ok(()) if !stop.load(Ordering::Acquire) && !shutting_down() => {
-                        mirror = Command::new("/usb/system/bin/j36-mixmirror").args(["-n", "udl"]).spawn().ok();
+                        mirror = Command::new("/usb/system/bin/diamond-mirror").args(["-n", "udl"]).spawn().ok();
                     }
                     Ok(()) => {},
                     Err(error) => eprintln!("Diamond: USB graphics: {error}"),

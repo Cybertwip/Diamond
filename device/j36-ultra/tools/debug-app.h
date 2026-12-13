@@ -8,7 +8,7 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/file.h>
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
 #define DEBUG_ROOT "/run/diamond-data/system/usb-debug"
 #define DEBUG_FILES DEBUG_ROOT "/files"
 #define DEBUG_APPS DEBUG_ROOT "/apps"

@@ -40,7 +40,7 @@
  * app runner's private gamepad proxies, which serve a different purpose: gating
  * game controls while an interactive notification owns input.
  *
- * THE PAD IS GRABBED, and that is not an optimisation.  mixdash is still running
+ * THE PAD IS GRABBED, and that is not an optimisation.  the Diamond dashboard is still running
  * behind the X server -- it is the process that launched it -- and its own reader
  * has /dev/input/event* open.  Without EVIOCGRAB every press would be delivered
  * twice: once here, and once to a dashboard that would walk its card grid behind

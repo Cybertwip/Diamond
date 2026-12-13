@@ -73,7 +73,7 @@ MPL-2.0 OR GPL-2.0-or-later, the dual grant above:
     create_boot_image.py        the MT6592 Android boot.img writer
     sync-mvii-board.sh          the by-hand MVII driver refresh
     tools/j36-eglprobe.c        the EGL/GBM/DRM scanout probe
-    tools/j36-mixmirror.c       the panel-to-USB-HDMI mirror
+    tools/diamond-mirror.c       the panel-to-USB-HDMI mirror
     tools/mfgpower.c            the MFG power-domain bring-up probe
     build-usb.sh                the minimal boot and USB image packager
     stage_modules.py            the USB module dependency resolver

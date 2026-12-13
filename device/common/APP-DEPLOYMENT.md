@@ -1,6 +1,6 @@
 # Deploy and inspect Diamond apps over USB
 
-J36 Ultra and Alcatel Pixi 7 share the existing MIXDBG protocol over USB
+J36 Ultra and Alcatel Pixi 7 share the existing Diamond USB Debug protocol over USB
 CDC ACM. The host signs a fresh device challenge; the first pairing requires
 approval on the device. The protocol carries narrowly scoped deployment and
 app lifecycle commands, not a shell. The old diagnostic console (where
@@ -71,7 +71,7 @@ debugger attachment.
 
 Joinet J13 still boots its stock Android OS. The same host entry point can
 use **authorized stock ADB** for supported APKs, without enabling a fake
-MIXDBG endpoint or writing firmware:
+Diamond USB Debug endpoint or writing firmware:
 
 ```sh
 python3 tools/diamond-debug.py --stock-j13 install ./demo.apk

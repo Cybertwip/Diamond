@@ -3,7 +3,7 @@
  * Copyright (c) 2025-2026 the Diamond project and contributors
  * See device/j36-ultra/LICENSE for the licence text and what it covers.
  *
- * j36-mixmirror.c -- put whatever is on the panel onto a USB-HDMI adapter too.
+ * diamond-mirror.c -- put whatever is on the panel onto a USB-HDMI adapter too.
  *
  * WHY THIS EXISTS, which is the same as saying why the obvious thing does not work.
  *
@@ -17,11 +17,11 @@
  *
  * which is deliberate and has to stay that way.  It is a GLOBAL bool, not a per-driver
  * one: turning it on for udl's sake would also make mtk_drm register an fbdev, and
- * /dev/fb0 -- the one mixdash draws into, the one simplefb owns because the LK already
+ * /dev/fb0 -- the one the Diamond dashboard draws into, the one simplefb owns because the LK already
  * left a working framebuffer there -- would stop being the thing this board boots with.
  * The note at the DRM prune in build-in-vm.sh says the same in more detail.
  *
- * So udl gives a card node with no /dev/fb beside it, and mixdash is Qt Widgets on the
+ * So udl gives a card node with no /dev/fb beside it, and the Diamond dashboard is Qt Widgets on the
  * linuxfb platform plugin, which knows how to open /dev/fb0 and nothing else.  The two
  * halves cannot see each other.  Neither one is broken.
  *
@@ -126,7 +126,7 @@
  * than the kernel's, and a fourth shared library that can be absent from the rootfs is
  * a fourth way for this to fail on the board rather than in the build.
  *
- *     arm-linux-gnueabihf-gcc -O2 -std=gnu11 -static -o j36-mixmirror j36-mixmirror.c
+ *     arm-linux-gnueabihf-gcc -O2 -std=gnu11 -static -o diamond-mirror diamond-mirror.c
  */
 
 #include <dirent.h>
@@ -1536,7 +1536,7 @@ out:
 static void usage(void)
 {
     printf(
-"j36-mixmirror -- mirror /dev/fb0 onto a USB-attached display adapter.\n"
+"diamond-mirror -- mirror /dev/fb0 onto a USB-attached display adapter.\n"
 "\n"
 "  -f PATH   source framebuffer (default /dev/fb0)\n"
 "  -n NAME   accept ONLY this DRM driver name.  Without it, any card that is\n"
@@ -1550,7 +1550,7 @@ static void usage(void)
 "\n"
 "With no options it runs forever: it polls /dev/dri, mirrors while an adapter is\n"
 "there, and goes back to polling when it is unplugged.  Started that way by\n"
-"j36-mixmirror.service.  In that mode it writes its current state to\n"
+"diamond-mirror.service.  In that mode it writes its current state to\n"
 STATUS_PATH ", which is where the dashboard's Diagnostics page reads it\n"
 "from: one keyword on the first line -- starting, no-drm, no-adapter, no-screen,\n"
 "no-mode, mirroring, stopped -- and then the same sentence it put in the\n"

@@ -12,12 +12,12 @@
  *
  * ── WHAT THIS EXISTS TO FIX ──
  *
- * Until now this kernel had no power_supply at all.  mixdash's battery indicator
+ * Until now this kernel had no power_supply at all.  the Diamond dashboard's battery indicator
  * scans /sys/class/power_supply for a supply whose type is "Battery" and finds
  * nothing, so it draws nothing; the rootfs's own batt_led.service opens
  * /sys/class/power_supply/battery/capacity by path, fails, and is masked on the
  * kernel command line to keep it from spinning.  The supply registered here is
- * named literally `battery' so that both are answered at once: mixdash matches on
+ * named literally `battery' so that both are answered at once: the Diamond dashboard matches on
  * the type and does not care about the name, and the LED daemon needs that exact
  * path and nothing else.
  *
@@ -3252,7 +3252,7 @@ static void j36_pmic_poll(struct work_struct *work)
 			  bat_mv);
 
 	/* Only the fields a consumer would redraw for.  A uevent per second per
-	 * microamp of ADC noise would wake mixdash sixty times more often than it
+	 * microamp of ADC noise would wake the Diamond dashboard sixty times more often than it
 	 * has anything to show. */
 	spin_lock_irqsave(&p->lock, flags);
 	changed = p->pub.status != pub.status ||
@@ -3286,7 +3286,7 @@ again:
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /*
- * The name is `battery', literally, and it is load-bearing twice over: mixdash
+ * The name is `battery', literally, and it is load-bearing twice over: the Diamond dashboard
  * scans /sys/class/power_supply for a supply whose type is "Battery" and does not
  * care what it is called, but the rootfs's batt_led.service opens
  * /sys/class/power_supply/battery/capacity by path and cares about nothing else.

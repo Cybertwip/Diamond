@@ -36,7 +36,7 @@
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
-#define MIXDBG_PIXI7 1
+#define DIAMOND_DEBUG_PIXI7 1
 #include "../../j36-ultra/tools/debug-app.h"
 
 #ifndef DIAMOND_RUNTIME_ROOT

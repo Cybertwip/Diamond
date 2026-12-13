@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Exercise Pixi's actual MIXDBG framing, identity and consent over a local PTY."""
+"""Exercise Pixi's actual Diamond USB Debug framing, identity and consent over a local PTY."""
 import importlib.util
 import os
 from pathlib import Path
@@ -37,7 +37,7 @@ class PixiDebugTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         source = self.root / "fixture.c"
-        source.write_text("""#define MIXDBG_PIXI7 1
+        source.write_text("""#define DIAMOND_DEBUG_PIXI7 1
 #define main production_main
 #include "usb-debug.c"
 #undef main

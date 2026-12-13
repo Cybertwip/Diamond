@@ -11,7 +11,7 @@
 #include <sys/klog.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
 #include <sys/ioctl.h>
 #include <sys/vfs.h>
 #include <linux/magic.h>
@@ -93,7 +93,7 @@ static int snapshot(const char *command, int app_storage)
         return n;
     }
     if (!strcmp(command, "kernel")) return klogctl(3, reply, LIMIT); // read without clearing
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
     if (!strcmp(command,"dashboard-crash")) return log_tail("/run/diagnostics/diamond.log");
     if (!strcmp(command,"init-crash")) return log_tail("/run/diagnostics/boot.log");
     if (!strcmp(command,"last-kernel")) return log_tail("/run/diagnostics/dmesg.log");
@@ -119,7 +119,7 @@ static int snapshot(const char *command, int app_storage)
     if (!out) return -1;
     if (!strcmp(command, "status")) {
         field(out, "Firmware", DEBUG_VERSION);
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
         field(out, "Storage", "/run/diamond-storage-kind");
 #else
         FILE *cmdline = fopen("/proc/cmdline", "r");
@@ -135,7 +135,7 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Online CPUs", "/sys/devices/system/cpu/online");
         field(out, "Present CPUs", "/sys/devices/system/cpu/present");
         field(out, "Uptime", "/proc/uptime");
-#ifndef MIXDBG_PIXI7
+#ifndef DIAMOND_DEBUG_PIXI7
         field(out, "Recovery", "/run/diamond-recovery-reason");
         field(out, "Settings volume", "/run/diamond-preferences-volume");
         field(out, "Settings storage error", "/run/diamond-preferences-error");
@@ -146,7 +146,7 @@ static int snapshot(const char *command, int app_storage)
             fprintf(out,"App deployment space (MiB): %llu\n",(unsigned long long)space.f_bavail*space.f_frsize/1048576);
     }
     if (strcmp(command, "power")) {
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
         field(out, "USB mode", "/run/diamond-usb-mode-state");
         field(out, "USB debug error", "/run/diamond-usb-mode-error");
 #else
@@ -171,7 +171,7 @@ static int snapshot(const char *command, int app_storage)
         }
     }
     if (strcmp(command, "usb")) {
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
         field(out, "Battery (%)", "/sys/class/power_supply/pm8916-battery/capacity");
         field(out, "Battery status", "/sys/class/power_supply/pm8916-battery/status");
         field(out, "USB online", "/sys/class/power_supply/pm8916-usb/online");
@@ -212,7 +212,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     struct termios tty;
     if (tcgetattr(fd, &tty) < 0) return;
     cfmakeraw(&tty);
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
     tty.c_cflag |= CLOCAL;
     tty.c_cflag &= ~CRTSCTS;
 #endif
@@ -263,7 +263,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     pairing_reset(&pair);
 }
 
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
 static int pixi_app_store(void)
 {
     struct statfs info;
@@ -279,7 +279,7 @@ static int pixi_app_store(void)
 int main(int argc, char **argv)
 {
     const struct debug_paths paths = { DEBUG_FILES, DEBUG_APPS, DEBUG_LAUNCH };
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
     /* The mode owner passes the port allocated to the separate ACM function.
      * ttyGS0 is permanently reserved for the independent boot console. */
     if (argc != 2 || strlen(argv[1]) != 6 || strncmp(argv[1],"ttyGS",5) ||
@@ -301,7 +301,7 @@ int main(int argc, char **argv)
         int files = directory_at(AT_FDCWD, paths.files, 0);
         if (files < 0) flash = 1;
         else {
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
             /* The dashboard does not share this store with the app UID. */
             struct stat st;
             if (fstat(files,&st) || st.st_uid || (st.st_mode&0022)) flash=1;
@@ -313,7 +313,7 @@ int main(int argc, char **argv)
         int apps = directory_at(AT_FDCWD, paths.apps, 0);
         if (apps < 0) flash = 1;
         else {
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
             struct stat st;
             if (fstat(apps,&st) || st.st_uid || (st.st_mode&0022)) return 1;
 #endif
@@ -331,7 +331,7 @@ int main(int argc, char **argv)
     for (;;) {
         int fd = open(tty_path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         if (fd >= 0) {
-#ifdef MIXDBG_PIXI7
+#ifdef DIAMOND_DEBUG_PIXI7
             if (isatty(fd) && !ioctl(fd,TIOCEXCL))
 #endif
                 serve(fd, flash ? NULL : &paths,&trust);

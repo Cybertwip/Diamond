@@ -71,7 +71,7 @@ mkdir -p "$stage/usb/system/assets/ui"
 cp "$ROOT/assets/ui/font.a8" "$ROOT/assets/ui/LICENSE_DEJAVU" "$ROOT/assets/ui/LICENSE_UNIFONT" "$stage/usb/system/assets/ui/"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mixer.c" -o "$stage/usb/system/bin/mixer"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/ui-sound.c" -o "$stage/usb/system/bin/ui-sound"
-arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/j36-mixmirror.c" -o "$stage/usb/system/bin/j36-mixmirror"
+arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/diamond-mirror.c" -o "$stage/usb/system/bin/diamond-mirror"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s -pthread "$ROOT/tools/gamepad-usb.c" -o "$stage/usb/system/bin/gamepad-usb"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/gamepad-modules" libcomposite usb_f_hid usb_f_fs
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/usb/system/display-modules" udl

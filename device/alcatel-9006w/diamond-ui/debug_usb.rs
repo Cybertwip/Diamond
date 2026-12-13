@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-//! Pixi 7 front end for the existing root-only MIXDBG application IPC.
+//! Pixi 7 front end for the existing root-only Diamond USB Debug application IPC.
 use super::{fit_text, text_width, App, Event, Gamepad, Keyboard, Page, Pointer, Rect, Screen, Touch, TITLE_HEIGHT};
 use super::super::debug_bridge::Launches;
 use std::{

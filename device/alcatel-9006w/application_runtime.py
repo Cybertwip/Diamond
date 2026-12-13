@@ -419,7 +419,7 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
 
 
 def compile_usb_debug(sdk: Path, root: Path, cross_compile: str):
-    """Compile the same MIXDBG bridge against authenticated Debian ARMhf libsodium."""
+    """Compile the same Diamond USB Debug bridge against authenticated Debian ARMhf libsodium."""
     sources = HERE.parent / "j36-ultra/tools"
     output = root / "usr/bin/diamond-usb-debug"
     library = sdk / "usr/lib" / TRIPLET / "libsodium.a"
@@ -427,7 +427,7 @@ def compile_usb_debug(sdk: Path, root: Path, cross_compile: str):
         raise RuntimeError("Authenticated Debian ARMhf libsodium archive is missing")
     run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-static",
          "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-         "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard", "-DMIXDBG_PIXI7",
+         "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard", "-DDIAMOND_DEBUG_PIXI7",
          sources / "usb-debug.c", library, "-o", output])
     run([cross_compile + "strip", "--strip-unneeded", output])
     require_arm_elf(output, static=True)

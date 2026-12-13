@@ -615,7 +615,7 @@ class LaunchLogs:
 
 def main():
     if "--stock-j13" in sys.argv[1:]:
-        # The J13 still runs its stock Android OS, not the MIXDBG daemon.
+        # The J13 still runs its stock Android OS, not the Diamond USB Debug daemon.
         helper=Path(__file__).resolve().parent.parent/"device/joinet-j13/deploy-app.py"
         argv=list(sys.argv[1:])
         argv.remove("--stock-j13")

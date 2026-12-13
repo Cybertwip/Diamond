@@ -404,7 +404,7 @@ class CommonBuildTests(unittest.TestCase):
                                         if not line.endswith("  debug-hello")))
                 runtime = artifacts / "sd-root/opt/diamond/bin"
                 runtime.mkdir(parents=True)
-                (runtime / "mixshutdown").symlink_to("/bin/busybox")
+                (runtime / "diamond-shutdown").symlink_to("/bin/busybox")
             else:
                 self.assertTrue(command[1].endswith("device/j36-ultra/build-update.py"))
                 self.assertEqual(command[2], str(destination))
@@ -641,7 +641,7 @@ class CommonBuildTests(unittest.TestCase):
             self.j36_artifacts(artifacts)
             runtime = artifacts / "sd-root/opt/diamond/bin"
             runtime.mkdir(parents=True)
-            (runtime / "mixshutdown").symlink_to("/bin/busybox")
+            (runtime / "diamond-shutdown").symlink_to("/bin/busybox")
             (runtime / "external").symlink_to(self.root)
             (artifacts / "old-diagnostic.img").write_bytes(b"keep in work directory")
 
@@ -651,7 +651,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual({p.name for p in destination.iterdir()},
                          set(build.J36_KERNEL_FILES + build.J36_RELEASE_FILES) | {"kernel-source.json", "SHA256SUMS"})
         build.verify_checksums(destination)
-        self.assertTrue((artifacts / "sd-root/opt/diamond/bin/mixshutdown").is_symlink())
+        self.assertTrue((artifacts / "sd-root/opt/diamond/bin/diamond-shutdown").is_symlink())
         self.assertEqual((artifacts / "old-diagnostic.img").read_bytes(), b"keep in work directory")
 
     def test_j36_artifact_inventory_rejects_stale_or_unexpected_entries(self):
@@ -661,7 +661,7 @@ class CommonBuildTests(unittest.TestCase):
         good = inventory.read_text()
         for name, content, reason in (
             ("parent traversal", good + "a" * 64 + "  ../secret\n", "unexpected"),
-            ("runtime entry", good + "a" * 64 + "  sd-root/bin/mixshutdown\n", "unexpected"),
+            ("runtime entry", good + "a" * 64 + "  sd-root/bin/diamond-shutdown\n", "unexpected"),
             ("duplicate", good + good.splitlines()[0] + "\n", "duplicate"),
             ("missing boot", "\n".join(line for line in good.splitlines() if not line.endswith("  boot.img")), "incomplete"),
             ("bad hash", good.replace(build.sha256(artifacts / "boot.img"), "f" * 64), "checksum mismatch"),

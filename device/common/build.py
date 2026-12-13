@@ -310,7 +310,7 @@ def j36_artifact_file(directory, name):
 
 def verify_j36_artifacts(directory, kernel_only=False):
     # artifacts/ is a work directory, not a release: sd-root legitimately
-    # contains runtime symlinks such as mixshutdown. Never walk or export that
+    # contains runtime symlinks such as diamond-shutdown. Never walk or export that
     # tree. Validate only the fixed leaf-file contract; final packages still
     # use verify_checksums() and reject all links/special files recursively.
     if directory.is_symlink() or not directory.is_dir():

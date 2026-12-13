@@ -733,7 +733,7 @@ static int probe_surfaceless(void)
  * So this mode opens /dev/fb0 and nothing else.  No DRM node, no master, no
  * modeset, no gbm, no EGL.  On this board /dev/fb0 is simple-framebuffer over the
  * memory the LK left at 0x82700000 -- the fix.smem_start line below is where that
- * is confirmed rather than believed -- and it is also the exact path mixdash draws
+ * is confirmed rather than believed -- and it is also the exact path the Diamond dashboard draws
  * through, so what happens here is what will happen to the dashboard.
  *
  * It answers in three parts, in the order that splits the four causes:
@@ -752,7 +752,7 @@ static int probe_surfaceless(void)
  *      be given back the way a modeset cannot -- the next thing to draw simply
  *      draws over it -- so unlike -p this is safe to run on every boot, and when
  *      it runs just before the dashboard the bars are the handover: bars then a
- *      dashboard means both work, bars that stay means mixdash never started, and
+ *      dashboard means both work, bars that stay means the Diamond dashboard never started, and
  *      no bars at all means nothing userspace draws will ever be seen and the
  *      dashboard is not the thing to debug.
  *
@@ -857,7 +857,7 @@ static void backlight_report(int repair)
          * "/sys/class/backlight/mtk-pwm/max_brightness".  Truncation was never
          * going to happen and would only have meant a failed open if it did --
          * but five paragraphs of gcc note per build is how the one warning that
-         * DID matter (a dangling QStringList in mixdash) went unread.
+         * DID matter (a dangling QStringList in the Diamond dashboard) went unread.
          */
         char path[512];
         long b = -1, mx = -1, pw = -1;
@@ -2688,7 +2688,7 @@ out:
  * and -c and -p both do that, irrecoverably, for the reason written above them.
  *
  * So this mode presents the other way.  It renders with lima into an offscreen
- * FBO and copies the result into /dev/fb0 -- the same mapping mixdash draws
+ * FBO and copies the result into /dev/fb0 -- the same mapping the Diamond dashboard draws
  * through, the same one -f paints bars into.  There is no DRM master here, no
  * connector, no CRTC, no ADDFB2 and no modeset of any kind.  The render node is
  * opened for gbm and for nothing else.  Nothing this mode does has to be given

@@ -102,7 +102,7 @@ static inline int diamond_win_trusted_file(const char *path, unsigned machine, i
 }
 
 /* Call after entering the existing board runtime. Do not confuse a package
- * staged over MIXDBG with a guest whose runtime is present on the image. */
+ * staged over Diamond USB Debug with a guest whose runtime is present on the image. */
 static inline int diamond_debug_windows_preflight(int program_fd)
 {
     if (diamond_debug_windows_pe32(program_fd)<0) {

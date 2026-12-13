@@ -399,7 +399,7 @@ static long j36fb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 /*
  * The same mapping the dma-buf offers, straight off the character device, for a
- * client that wants the pixels and not a GPU. mixdash's software paths and any
+ * client that wants the pixels and not a GPU. the Diamond dashboard's software paths and any
  * shell one-liner can use this instead of /dev/fb0 without the fbdev ioctls.
  */
 static int j36fb_chr_mmap(struct file *file, struct vm_area_struct *vma)
