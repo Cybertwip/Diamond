@@ -192,6 +192,8 @@ class Primitive {
       case Primitive::Type::kPrimDouble: return 1024u;
       case Primitive::Type::kPrimVoid: return 0u;
     }
+    LOG(FATAL) << "Invalid type " << static_cast<int>(type);
+    UNREACHABLE();
   }
 
   // Returns true if it is possible to widen type |from| to type |to|. Both |from| and

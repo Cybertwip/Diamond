@@ -132,6 +132,8 @@ const char* OptimizationPassName(OptimizationPass pass) {
       LOG(FATAL) << "kNone does not represent an actual pass";
       UNREACHABLE();
   }
+  LOG(FATAL) << "Invalid optimization pass " << static_cast<int>(pass);
+  UNREACHABLE();
 }
 
 #define X(x) if (pass_name == OptimizationPassName((x))) return (x)
