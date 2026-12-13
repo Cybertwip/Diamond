@@ -88,6 +88,20 @@ def cpio_entry(stream, name: str, content: bytes, mode: int, inode: int,
     stream.write(bytes((-len(content)) % 4))
 
 
+def pack_initramfs(entries: list[tuple[str, bytes, int]]) -> bytes:
+    """Encode a board's ordered entries, the initial console and newc trailer."""
+    buf = io.BytesIO()
+    for inode, (name, data, mode) in enumerate(entries, 1):
+        cpio_entry(buf, name, data, mode, inode)
+    cpio_entry(buf, "dev/console", b"", stat.S_IFCHR | 0o600, len(entries) + 1, 5, 1)
+    cpio_entry(buf, "TRAILER!!!", b"", 0, len(entries) + 2)
+    buf.write(bytes((-buf.tell()) % 512))
+    compressed = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=compressed, mtime=0) as zipped:
+        zipped.write(buf.getvalue())
+    return compressed.getvalue()
+
+
 def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                     target_helper: Path | None = None,
                     dashboard: Path | None = None,
@@ -270,16 +284,7 @@ def main() -> int:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
         entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config,
                                   args.application_supervisor, args.firmware_profile, args.storage_profile, args.device)
-        buf = io.BytesIO()
-        for inode, (name, data, mode) in enumerate(entries, 1):
-            cpio_entry(buf, name, data, mode, inode)
-        cpio_entry(buf, "dev/console", b"", stat.S_IFCHR | 0o600, len(entries) + 1, 5, 1)
-        cpio_entry(buf, "TRAILER!!!", b"", 0, len(entries) + 2)
-        buf.write(bytes((-buf.tell()) % 512))
-        compressed = io.BytesIO()
-        with gzip.GzipFile(filename="", mode="wb", fileobj=compressed, mtime=0) as zipped:
-            zipped.write(buf.getvalue())
-        write_atomic(args.output, compressed.getvalue())
+        write_atomic(args.output, pack_initramfs(entries))
         kind = "Diamond UI with USB console" if args.dashboard else "diagnostic init"
         print(f"Created {args.output}: {arch} {kind}, {len(entries)} entries")
         return 0

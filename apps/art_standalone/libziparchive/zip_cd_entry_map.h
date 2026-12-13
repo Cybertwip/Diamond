@@ -87,8 +87,8 @@ class CdEntryMapInterface {
  * typical PATH_MAX), consuming 4 bytes in total
  */
 struct ZipStringOffset20 {
-  static constexpr size_t offset_max = (1u << 20) - 1;
-  static constexpr size_t length_max = (1u << 12) - 1;
+  static constexpr uint32_t offset_max = (1u << 20) - 1;
+  static constexpr uint16_t length_max = (1u << 12) - 1;
   uint32_t name_offset : 20;
   uint16_t name_length : 12;
 };
@@ -100,6 +100,8 @@ static_assert(sizeof(struct ZipStringOffset20) == 4);
  * mapped file instead of the entire address, consuming 8 bytes with alignment.
  */
 struct ZipStringOffset32 {
+  static constexpr uint32_t offset_max = UINT32_MAX;
+  static constexpr uint16_t length_max = UINT16_MAX;
   uint32_t name_offset;
   uint16_t name_length;
 };

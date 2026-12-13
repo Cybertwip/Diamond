@@ -363,10 +363,11 @@ static void setStringArrayField(JNIEnv* env, jobject obj, const char* fieldName,
 
 static void setStringField(JNIEnv* env, jobject obj, const char* fieldName, UResourceBundle* bundle, int index) {
   UErrorCode status = U_ZERO_ERROR;
-  int charCount;
-  const UChar* chars;
+  int32_t charCount = 0;
+  const UChar* chars = nullptr;
   UResourceBundle* currentBundle = ures_getByIndex(bundle, index, NULL, &status);
-  switch (ures_getType(currentBundle)) {
+  if (U_SUCCESS(status)) {
+    switch (ures_getType(currentBundle)) {
       case URES_STRING:
          chars = ures_getString(currentBundle, &charCount, &status);
          break;
@@ -378,13 +379,14 @@ static void setStringField(JNIEnv* env, jobject obj, const char* fieldName, URes
          break;
       default:
          status = U_INVALID_FORMAT_ERROR;
+    }
   }
-  ures_close(currentBundle);
-  if (U_SUCCESS(status)) {
+  if (U_SUCCESS(status) && chars != nullptr) {
     setStringField(env, obj, fieldName, jniCreateString(env, chars, charCount));
   } else {
     ALOGE("Error setting String field %s from ICU resource (index %d): %s", fieldName, index, u_errorName(status));
   }
+  ures_close(currentBundle);
 }
 
 static void setCharField(JNIEnv* env, jobject obj, const char* fieldName, const icu::UnicodeString& value) {

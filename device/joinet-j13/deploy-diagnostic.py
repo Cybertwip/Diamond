@@ -3,7 +3,9 @@
 """J13 diagnostic deployment through authorized ADB, never firmware writes."""
 from __future__ import annotations
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -263,6 +266,81 @@ def dump_partition(call, reader, name, output, *, yes=False, confirm=input):
     return record
 
 
+def stock_config(serial):
+    # exec-out preserves the gzip stream on older versions of Android.
+    result = subprocess.run(['adb', '-s', serial, 'exec-out', 'cat', '/proc/config.gz'],
+                            capture_output=True, timeout=30)
+    if result.returncode or not result.stdout.startswith(b'\x1f\x8b'):
+        return None
+    limit = 2 * 1024 * 1024
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(result.stdout)) as stream:
+            data = stream.read(limit + 1)
+    except (OSError, EOFError, zlib.error) as exc:
+        raise DeploymentError('Corrupt /proc/config.gz on the selected device.') from exc
+    if len(data) > limit or b'\0' in data or b'CONFIG_ARM=y' not in data.splitlines():
+        raise DeploymentError('Expected a stock ARM32 kernel configuration.')
+    return data
+
+
+def kernel_inventory(call):
+    check_identity(call)
+    # An ARM32 userspace alone does not identify the CPU. Keep the processor
+    # part and implementer, but omit per-device identifiers such as Serial.
+    cpu_fields = {'processor', 'processor model', 'model name', 'features', 'cpu implementer',
+                  'cpu architecture', 'cpu variant', 'cpu part', 'cpu revision', 'hardware'}
+    cpu = {}
+    for line in call('shell', 'cat', '/proc/cpuinfo').splitlines():
+        field, _, value = line.partition(':')
+        key = field.strip().lower()
+        if key in cpu_fields and value.strip():
+            values = cpu.setdefault(key, [])
+            if value.strip() not in values:
+                values.append(value.strip())
+    props = ('ro.product.cpu.abi', 'ro.product.cpu.abilist', 'ro.product.cpu.abilist64',
+             'ro.bootloader', 'ro.boot.hardware')
+    # Some 3.4 kernels omit these sysfs attributes. Do not infer the channel
+    # order or touch range from the dimensions of the panel.
+    probes = {
+        'framebuffer': 'for attr in name virtual_size bits_per_pixel stride mode; do '
+                       'f=/sys/class/graphics/fb0/$attr; '
+                       'if [ -r "$f" ]; then echo "$attr=$(cat "$f")"; fi; done',
+        'fbset': 'if command -v fbset >/dev/null; then fbset -i 2>/dev/null; fi',
+        'input_axes': 'getevent -lp 2>/dev/null',
+        'modules': 'while read name rest; do echo "$name"; done < /proc/modules',
+        'firmware_files': 'ls /system/etc/firmware /system/vendor/firmware /vendor/firmware 2>/dev/null',
+    }
+    report = {
+        'board': 'joinet-j13', 'kernel': call('shell', 'cat', '/proc/version'),
+        'cpu': cpu, 'properties': {key: call('shell', 'getprop', key) for key in props},
+    }
+    for name, command in probes.items():
+        report[name] = call('shell', command + '; true').splitlines()
+    return report
+
+
+def kernel_info_main(argv):
+    parser = argparse.ArgumentParser(prog='./flash joinet-j13 kernel-info',
+                                     description='Read stock J13 driver and CPU information over ADB.')
+    parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
+    parser.add_argument('--config-output', type=Path,
+                        help='Save the running ARM kernel config locally if exposed by the device.')
+    args = parser.parse_args(argv)
+    serial = choose_serial(invoke('devices'), args.serial)
+    report = kernel_inventory(lambda *cmd: invoke('-s', serial, *cmd))
+    config = stock_config(serial)
+    report['kernel_config_sha256'] = hashlib.sha256(config).hexdigest() if config else None
+    if args.config_output:
+        if config:
+            with args.config_output.open('xb') as out:
+                out.write(config)
+            report['kernel_config_path'] = str(args.config_output)
+        else:
+            print('Stock /proc/config.gz unavailable. No config saved.', file=sys.stderr)
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 def partition_main(argv):
     parser = argparse.ArgumentParser(prog='./flash joinet-j13 partition')
     parser.add_argument('action', choices=('list', 'dump'))
@@ -290,11 +368,12 @@ def partition_main(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["partition"]:
+    if argv and argv[0] in ('partition', 'kernel-info'):
         try:
-            return partition_main(argv[1:])
+            operation = kernel_info_main if argv[0] == 'kernel-info' else partition_main
+            return operation(argv[1:])
         except (DeploymentError, OSError, subprocess.TimeoutExpired, ValueError, EOFError) as e:
-            print(f"J13 partition operation stopped: {e}", file=sys.stderr)
+            print(f"J13 {argv[0]} operation stopped: {e}", file=sys.stderr)
             return 1
     p = argparse.ArgumentParser(description=__doc__, prog='./flash joinet-j13')
     p.add_argument('role', nargs='?', default='diagnostic', choices=('diagnostic', 'diamond', 'apps', 'splash', 'firmware'))

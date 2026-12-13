@@ -346,6 +346,10 @@ fn read_progress(mut reader: impl Read, phase: &Phase, range: (u8,u8)) {
 
 fn run_tool(phase: &Arc<Phase>, sandbox: &Sandbox<'_>, archive: &File, name: &OsStr, stage: &Path,
             range: (u8,u8), tar_only: bool) -> io::Result<()> {
+    // Dashboard previews can run on macOS. The extraction sandbox needs Linux.
+    if !cfg!(target_os = "linux") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Archive extraction requires Linux namespaces"));
+    }
     if phase.stop.load(Ordering::Acquire) { return Err(io::Error::new(io::ErrorKind::Interrupted,"Extraction canceled")); }
     let jail = Temp::in_dir(sandbox.jail_parent, 0o755)?;
     fs::set_permissions(&jail.0, fs::Permissions::from_mode(0o755))?;

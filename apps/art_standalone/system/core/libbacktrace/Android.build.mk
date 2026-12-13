@@ -76,7 +76,8 @@ endif
 ifeq ($(build_type),host)
   # Only build if host builds are supported.
   ifeq ($(build_host),true)
-    LOCAL_CFLAGS += -Wno-extern-c-compat -fno-omit-frame-pointer
+    LOCAL_CLANG_CFLAGS += -Wno-extern-c-compat
+    LOCAL_CFLAGS += -fno-omit-frame-pointer
     include $(BUILD_HOST_$(build_target))
   endif
 endif

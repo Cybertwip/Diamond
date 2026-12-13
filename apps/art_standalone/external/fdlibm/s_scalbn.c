@@ -49,14 +49,12 @@ tiny   = 1.0e-300;
             if (n< -50000) return tiny*x; 	/*underflow*/
 	    }
         if (k==0x7ff) return x+x;		/* NaN or Inf */
-        k = k+n; 
-        if (k >  0x7fe) return huge*ieee_copysign(huge,x); /* overflow  */
+        /* Check the exponent bounds before adding an arbitrary int to k. */
+        if (n > 0x7fe - k) return huge*ieee_copysign(huge,x); /* overflow */
+        if (n <= -54 - k) return tiny*ieee_copysign(tiny,x); /* underflow */
+        k += n;
         if (k > 0) 				/* normal result */
 	    {__HI(x) = (hx&0x800fffff)|(k<<20); return x;}
-        if (k <= -54)
-            if (n > 50000) 	/* in case integer overflow in n+k */
-		return huge*ieee_copysign(huge,x);	/*overflow*/
-	    else return tiny*ieee_copysign(tiny,x); 	/*underflow*/
         k += 54;				/* subnormal result */
         __HI(x) = (hx&0x800fffff)|(k<<20);
         return x*twom54;

@@ -36,8 +36,6 @@
 #include "ThreadEntry.h"
 #include "thread_utils.h"
 
-#include <libgen.h>
-
 bool BacktraceCurrent::ReadWord(uintptr_t ptr, word_t* out_value) {
   if (!VerifyReadWordArgs(ptr, out_value)) {
     return false;
@@ -87,8 +85,11 @@ bool BacktraceCurrent::Unwind(size_t num_ignore_frames, ucontext_t* ucontext) {
 
 bool BacktraceCurrent::DiscardFrame(const backtrace_frame_data_t& frame) {
   if (BacktraceMap::IsValid(frame.map)) {
-    const std::string library = basename(frame.map.name.c_str());
-    if (library == "libunwind.so" || library == "libbacktrace.so") {
+    const std::string& path = frame.map.name;
+    const size_t slash = path.rfind('/');
+    const size_t start = slash == std::string::npos ? 0 : slash + 1;
+    if (path.compare(start, std::string::npos, "libunwind.so") == 0 ||
+        path.compare(start, std::string::npos, "libbacktrace.so") == 0) {
       return true;
     }
   }

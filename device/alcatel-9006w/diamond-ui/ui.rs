@@ -23,6 +23,9 @@ mod usb_ui;
 mod debug_usb;
 mod xbox_touch;
 mod screen_lock;
+#[cfg(feature = "joinet-j13")]
+#[path = "../../joinet-j13/tablet.rs"]
+mod joinet;
 
 use super::{archive_extract,archive_ui,phone_notifications};
 use super::{fit_text, home_scene, menu_card, text_width, shared_dashboard as view, Icon, Screen};
@@ -36,8 +39,12 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     sync::mpsc, thread, time::{Duration, Instant}};
 
 const UI_REVISION: &str = "r22.3.51-charge-park";
+const J13: bool = cfg!(feature = "joinet-j13");
+const TABLET: &str = if J13 { "Joinet J13" } else { "Alcatel 9006W" };
+const TOUCH_WAIT: &str = if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
 const STATE_DIR: &str = "/run/diamond-userdata/diamond";
-const SETTINGS: &str = "/run/diamond-userdata/diamond/alcatel-ui.settings";
+const SETTINGS: &str = if J13 { "/run/diamond-userdata/diamond/j13-ui.settings" }
+                       else { "/run/diamond-userdata/diamond/alcatel-ui.settings" };
 const FILE_ROOT: &str = "/storage/Device";
 const USB_SHARE: &str = "/run/diamond-usb-share";
 const SD_CARD: &str = "/storage/SD";
@@ -76,7 +83,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
         let option = args[at].as_str();
         if option == "--help" || option == "-h" {
             if args.len() != 1 { return Err(invalid("--help must be used alone")); }
-            println!("Diamond dashboard — Alcatel 9006W\n\n\
+            println!("Diamond dashboard — {TABLET}\n\n\
                 dashboard [--rotation 90|270] [--calibrate-touch]\n\
                 dashboard --boot-splash [--rotation 90|270]\n\
                 dashboard --render-preview FILE.ppm [--width 1024 --height 600]\n\
@@ -86,8 +93,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                           [--preview-page home|recents|settings|device|edl|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-notification call|sms|reply|alice]\n\n\
-                Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
-                and keeps the existing USB console independent. Preview renders the same\n\
+                Normal mode queries fb0 and the touchscreen's evdev axes. Preview renders the same\n\
                 Diamond artwork without opening devices, reading sysfs, or running services.\n\
                 Loop modes write 16 fps PPM frames for encoding.");
             return Ok(None);
@@ -110,7 +116,8 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--width" => value.width = argument.parse().map_err(|_| invalid("invalid preview width"))?,
             "--height" => value.height = argument.parse().map_err(|_| invalid("invalid preview height"))?,
             "--rotation" => value.rotation = Some(match argument.as_str() {
-                "90"=>Rotation::R90,"270"=>Rotation::R270,_=>return Err(invalid("Alcatel orientation must be landscape: 90 or 270")),
+                "0" if J13=>Rotation::R0, "180" if J13=>Rotation::R180,
+                "90"=>Rotation::R90,"270"=>Rotation::R270,_=>return Err(invalid("Unsupported tablet rotation")),
             }),
             "--preview-select" => value.preview_select = argument.parse().map_err(|_| invalid("invalid preview selection"))?,
             "--preview-theme" => value.preview_light=match argument.as_str(){"dark"=>false,"light"=>true,_=>return Err(invalid("preview theme must be dark or light"))},
@@ -504,7 +511,7 @@ impl App {
     fn new(preview: bool, rotation: Rotation) -> Self {
         Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
-            touch: if preview { "Not probed in preview".into() } else { "Waiting for Goodix evdev".into() },
+            touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
@@ -1029,7 +1036,7 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
 fn page_title(page:Page)->&'static str {
     match page {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
-        Page::Edl=>"Qualcomm EDL",Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
+        Page::Edl=>if J13 {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
         Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","usb-debug"=>"USB Debug",_=>"Application"},
     }
@@ -1059,7 +1066,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::WarmBoot => "UNAVAILABLE".into(),
         S::Theme => if app.light{"LIGHT"}else{"DARK"}.into(),
         S::Power => "POWER OPTIONS".into(),
-        S::Recovery => "USB FLASHING MODE".into(),
+        S::Recovery => if J13 {"ADFU INFORMATION"} else {"USB FLASHING MODE"}.into(),
         S::Notifications => app.alerts.mode().title().into(),
     })
 }
@@ -1268,6 +1275,14 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             footer(screen,app,&[("LB","UP"),("RB","DOWN"),("B","BACK")],&[Some(Action::Navigate(-1)),Some(Action::Navigate(1)),Some(Action::Back)]);
         },
         Page::Wifi=>app.wifi.draw(screen,app.controller_available),
+        Page::Edl if J13=>{
+            let x=(w-680).max(32)/2;
+            let y=(h-280)/2+20;
+            screen.rounded(x,y,w-2*x,280,22,0x292929);
+            screen.text_case(x+28,y+30,"Actions ADFU",3,0xffffff);
+            wrapped(screen,x+28,y+82,"Recovery requires the physical Volume Up button when connecting USB with the tablet powered off. No software reboot or firmware installation is available.",2,w-2*x-56,0xd1dadd);
+            button(screen,app,Rect{x:x+28,y:y+208,w:w-2*x-56,h:48},"Back",Action::Back,false);
+        },
         Page::Edl=>{
             let y=(h-280)/2+20;let x=(w-680).max(32)/2;let cw=w-2*x;
             screen.rounded(x,y,cw,280,22,0x292929);
@@ -1772,7 +1787,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Edl=>app.page=Page::Edl,
         Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
             let target=match action {
-                Action::ConfirmEdl if app.page==Page::Edl=>Some("edl"),
+                Action::ConfirmEdl if !J13 && app.page==Page::Edl=>Some("edl"),
                 Action::PowerOff if app.page==Page::Power=>Some("poweroff"),
                 Action::Reboot if app.page==Page::Power=>Some("reboot"),_=>None,
             };
@@ -1805,6 +1820,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}}
         },
         Action::AutoRotate=>{
+            if J13 { app.notice("Manual rotation until the MC3230 mounting is known."); return Ok(()); }
             app.auto_rotate=!app.auto_rotate;app.orientation_stability.reset();
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}}
         },
@@ -1944,6 +1960,10 @@ fn run_live(options: Options) -> io::Result<()> {
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut app=App::new(false,Rotation::R90);load_preferences(&mut app);
+    if J13 {
+        app.phone_capable = false;
+        app.auto_rotate = false;
+    }
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
     startup_stage("mapping-framebuffer-without-modeset");
     let mut framebuffer=Framebuffer::open_for_splash(app.rotation)?;
@@ -1961,7 +1981,7 @@ fn run_live(options: Options) -> io::Result<()> {
     eprintln!("Diamond UI revision: {UI_REVISION}");
     eprintln!("Diamond touch input: contact-down hotspot; shared J36 keyboard geometry");
     let _=fs::write("/run/diagnostics/dashboard-ui-revision",format!("{UI_REVISION}\n"));
-    eprintln!("Diamond Alcatel UI: {}",app.display);
+    eprintln!("Diamond {TABLET} UI: {}",app.display);
     eprintln!("Diamond: landscape {}; shared renderer and supervised ARM applications",app.rotation.degrees());
     let assets=Assets::new();
     let started=Instant::now();let mut ready=false;
@@ -1994,16 +2014,22 @@ fn run_live(options: Options) -> io::Result<()> {
         }
     });
     let (orientation_tx,orientation_rx)=mpsc::sync_channel(1);
+    #[cfg(not(feature = "joinet-j13"))]
     thread::spawn(move || loop {
         if let Err(mpsc::TrySendError::Disconnected(_))=orientation_tx.try_send(orientation::read(Path::new("/sys/bus/iio/devices"))){break;}
         thread::sleep(Duration::from_millis(125));
+    });
+    #[cfg(feature = "joinet-j13")]
+    thread::spawn(move || loop {
+        if orientation_tx.send((None, joinet::accelerometer())).is_err() { break; }
+        thread::sleep(Duration::from_secs(2));
     });
     let (work,volume_work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
     let mut volume_visual=(false,None);
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
-    let gpu_enabled=!matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
+    let gpu_enabled=!J13 && !matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
     eprintln!("Diamond: renderer policy {}",if gpu_enabled{"Adreno preferred"}else{"native framebuffer recovery"});
     let _=fs::write("/run/diagnostics/dashboard-renderer-policy",if gpu_enabled{"adreno-preferred\n"}else{"framebuffer-recovery\n"});
     let mut gpu_retry=started;

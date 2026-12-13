@@ -9,7 +9,7 @@ from pathlib import Path
 
 # Strings are evidence leads, not proof of working drivers or a board match.
 FEATURES = {
-    "soc_family": ("atm702x", "atm7029", "atm7051", "gs702c", "mach-owl"),
+    "soc_family": ("atm702x", "atm7029", "atm7051", "gs702c", "mach-owl", "mach-leopard", "ARCH_LEOPARD"),
     "board": ("q88_hd", "q88-hd", "atm7051h_demo"),
     "display": ("act_fb", "asoc_hdmi", "hdmi_plug"),
     "gpu": ("sgx540", "pvrsrvkm", "powervr"),
@@ -78,7 +78,7 @@ def audit(root):
                     if len(hits[key]) < MAX_EXAMPLES:
                         hits[key].append(rel)
     config_dir = root / "arch/arm/configs"
-    configs = sorted(p.name for p in config_dir.glob("*defconfig") if p.is_file() and not p.is_symlink() and re.search(r"atm|actions|owl|q88|gs702", p.name, re.I))
+    configs = sorted(p.name for p in config_dir.glob("*defconfig") if p.is_file() and not p.is_symlink() and re.search(r"atm|actions|owl|q88|gs702|leopard", p.name, re.I))
     return {
         "schema": "diamond.j13.kernel-source-audit.v1",
         "version": version,

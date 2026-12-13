@@ -262,7 +262,7 @@ static double zero  =  0.00000000000000000000e+00;
 	    a = __ieee754_y0(x);
 	    b = __ieee754_y1(x);
 	/* quit if b is -inf */
-	    for(i=1;i<n&&(__HI(b) != 0xfff00000);i++){ 
+	    for(i=1; i<n && (unsigned)__HI(b) != 0xfff00000u; i++){
 		temp = b;
 		b = ((double)(i+i)/x)*b - a;
 		a = temp;

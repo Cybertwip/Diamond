@@ -99,14 +99,14 @@ static decltype(&sigaction64) linked_sigaction64;
 static decltype(&sigprocmask64) linked_sigprocmask64;
 #endif
 
-template<typename T>
-static void lookup_next_symbol(T* output, T wrapper, const char* name) {
+template<typename T, typename Wrapper>
+static void lookup_next_symbol(T* output, Wrapper wrapper, const char* name) {
   void* sym = dlsym(RTLD_NEXT, name);  // NOLINT glibc triggers cert-dcl16-c with RTLD_NEXT.
   if (sym == nullptr) {
     sym = dlsym(RTLD_DEFAULT, name);
-    if (sym == sigchain_sigaction) {
-      fatal("Unable to find next %s in signal chain", name);
-    }
+  }
+  if (sym == nullptr || sym == reinterpret_cast<void*>(wrapper)) {
+    fatal("Unable to find next %s in signal chain", name);
   }
   *output = reinterpret_cast<T>(sym);
 }
@@ -114,8 +114,8 @@ static void lookup_next_symbol(T* output, T wrapper, const char* name) {
 __attribute__((constructor)) static void InitializeSignalChain() {
   static std::once_flag once;
   std::call_once(once, []() {
-    lookup_next_symbol(&linked_sigaction, sigaction, "sigaction");
-    lookup_next_symbol(&linked_sigprocmask, sigprocmask, "sigprocmask");
+    lookup_next_symbol(&linked_sigaction, sigchain_sigaction, "sigaction");
+    lookup_next_symbol(&linked_sigprocmask, sigchain_sigprocmask, "sigprocmask");
 
 #if defined(__BIONIC__)
     lookup_next_symbol(&linked_sigaction64, sigaction64, "sigaction64");

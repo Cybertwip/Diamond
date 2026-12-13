@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include <memory>
+#include <utility>
 
 #include <android/log.h>
 #include <android-base/stringprintf.h>
@@ -1084,12 +1085,25 @@ static void ExpatParser_release(JNIEnv* env, jobject, jlong address) {
   XML_ParserFree(parser);
 }
 
-static int ExpatParser_line(JNIEnv*, jobject, jlong address) {
-  return XML_GetCurrentLineNumber(toXMLParser(address));
+#if XML_MAJOR_VERSION > 2 || (XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION >= 9)
+static constexpr auto getLineNumber = XML_GetCurrentLineNumber64;
+static constexpr auto getColumnNumber = XML_GetCurrentColumnNumber64;
+#else
+static constexpr auto getLineNumber = XML_GetCurrentLineNumber;
+static constexpr auto getColumnNumber = XML_GetCurrentColumnNumber;
+#endif
+
+// SAX uses -1 when a position cannot be represented by its Java int API.
+static jint toSaxPosition(uint64_t position) {
+  return std::in_range<jint>(position) ? static_cast<jint>(position) : -1;
 }
 
-static int ExpatParser_column(JNIEnv*, jobject, jlong address) {
-  return XML_GetCurrentColumnNumber(toXMLParser(address));
+static jint ExpatParser_line(JNIEnv*, jobject, jlong address) {
+  return toSaxPosition(getLineNumber(toXMLParser(address)));
+}
+
+static jint ExpatParser_column(JNIEnv*, jobject, jlong address) {
+  return toSaxPosition(getColumnNumber(toXMLParser(address)));
 }
 
 /**

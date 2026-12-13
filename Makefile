@@ -75,18 +75,27 @@ lk:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --check-architecture
 	bash MVII/lk/build.sh
 
-# J13 builds diagnostic binaries only; firmware installation remains disabled.
-.PHONY: joinet-j13 joinet-j13-busybox joinet-j13-inventory joinet-j13-target
+# The J13 ramdisk and optional vendor kernel are separate development artifacts.
+.PHONY: joinet-j13 joinet-j13-diagnostic joinet-j13-busybox joinet-j13-inventory joinet-j13-target joinet-j13-ui joinet-j13-initramfs joinet-j13-kernel joinet-j13-check
 J13_BUSYBOX_ARCH ?= arm
-joinet-j13: joinet-j13-busybox joinet-j13-target
+J13_STAGE := build/stage/joinet-j13
+J13_REPORT := $(BOARD_REPORT_ROOT)/joinet-j13
+joinet-j13: joinet-j13-initramfs $(if $(strip $(J13_KERNEL_SOURCE) $(J13_KERNEL_CONFIG)),joinet-j13-kernel)
+	@echo 'J13 ARMv7 development ramdisk ready. Firmware installation remains disabled.'
+joinet-j13-check:
+	@test "$(ARCHITECTURE)" = 32 && test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7. Use ARCHITECTURE=32 and J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
+joinet-j13-diagnostic: joinet-j13-busybox joinet-j13-target
 	@echo 'J13 diagnostics ready. Use ./flash joinet-j13 diagnostic --yes to stage via ADB.'
-	@echo 'No J13 boot image is generated; firmware installation remains disabled.'
 joinet-j13-inventory:
 	bash device/joinet-j13/collect-hardware.sh $(J13_ADB_SERIAL)
-joinet-j13-busybox:
-	@test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7; use J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
-	$(PYTHON) device/alcatel-9006w/prepare-busybox.py --arch "$(J13_BUSYBOX_ARCH)" --output build/stage/joinet-j13/busybox $(J13_BUSYBOX_ARGS)
-joinet-j13-target:
-	@test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7; use J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
-	mkdir -p build/stage/joinet-j13
-	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -trimpath -o ../../../build/stage/joinet-j13/diamond-target .
+joinet-j13-busybox: joinet-j13-check
+	$(PYTHON) device/alcatel-9006w/prepare-busybox.py --arch arm --output $(J13_STAGE)/busybox $(J13_BUSYBOX_ARGS)
+joinet-j13-target: joinet-j13-check
+	mkdir -p $(J13_STAGE)
+	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -buildvcs=false -trimpath -ldflags="-s -w" -o ../../../$(J13_STAGE)/diamond-target .
+joinet-j13-ui: joinet-j13-check
+	$(PYTHON) device/alcatel-9006w/build-diamond-ui.py --board joinet-j13 --prepare-toolchain --stage $(J13_STAGE)/ui --output $(J13_STAGE)/dashboard $(J13_UI_ARGS)
+joinet-j13-initramfs: joinet-j13-ui joinet-j13-busybox joinet-j13-target
+	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz
+joinet-j13-kernel: joinet-j13-initramfs
+	$(PYTHON) device/joinet-j13/build-kernel.py --source "$(J13_KERNEL_SOURCE)" --config "$(J13_KERNEL_CONFIG)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --stage $(J13_STAGE)/kernel --output $(J13_REPORT)/kernel $(J13_KERNEL_ARGS)

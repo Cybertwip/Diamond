@@ -46,7 +46,7 @@ class Class;
 class MethodType;
 class String;
 
-template <typename T> struct PACKED(8) DexCachePair {
+template <typename T> struct alignas(8) DexCachePair {
   GcRoot<T> object;
   uint32_t index;
   // The array is initially [ {0,0}, {0,0}, {0,0} ... ]
@@ -126,6 +126,10 @@ using MethodDexCacheType = std::atomic<MethodDexCachePair>;
 
 using MethodTypeDexCachePair = DexCachePair<MethodType>;
 using MethodTypeDexCacheType = std::atomic<MethodTypeDexCachePair>;
+
+static_assert(sizeof(TypeDexCachePair) == sizeof(uint64_t));
+static_assert(sizeof(StringDexCachePair) == sizeof(uint64_t));
+static_assert(sizeof(MethodTypeDexCachePair) == sizeof(uint64_t));
 
 // C++ mirror of java.lang.DexCache.
 class MANAGED DexCache final : public Object {

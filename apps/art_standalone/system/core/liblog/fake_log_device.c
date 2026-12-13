@@ -321,16 +321,15 @@ static const char* getPriorityString(int priority)
  * Make up something to replace it.
  */
 static ssize_t fake_writev(int fd, const struct iovec *iov, int iovcnt) {
-    int result = 0;
-    struct iovec* end = iov + iovcnt;
+    ssize_t result = 0;
+    const struct iovec* end = iov + iovcnt;
     for (; iov < end; iov++) {
-        int w = write(fd, iov->iov_base, iov->iov_len);
-        if (w != iov->iov_len) {
-            if (w < 0)
-                return w;
-            return result + w;
-        }
+        ssize_t w = write(fd, iov->iov_base, iov->iov_len);
+        if (w < 0)
+            return w;
         result += w;
+        if ((size_t)w != iov->iov_len)
+            break;
     }
     return result;
 }

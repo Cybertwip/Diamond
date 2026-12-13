@@ -14,7 +14,8 @@ ifndef ANDROID_COMPILE_WITH_JACK
 ANDROID_COMPILE_WITH_JACK := true
 endif
 
-common_jdk_flags := -source 1.8 -target 1.8 -Xmaxerrs 9999999
+# The dex toolchain still needs Java 8 bytecode. Newer JDKs warn even for --release 8.
+common_jdk_flags := -Xlint:-options -Xmaxerrs 9999999
 
 # Use the indexer wrapper to index the codebase instead of the javac compiler
 ifeq ($(ALTERNATE_JAVAC),)

@@ -47,7 +47,7 @@ std::pair<ZipError, uint64_t> CdEntryMapZip32<ZipStringOffset>::GetCdEntryOffset
 
 template <typename ZipStringOffset>
 ZipError CdEntryMapZip32<ZipStringOffset>::AddToMap(std::string_view name, const uint8_t* start) {
-  const uint64_t hash = ComputeHash(name);
+  const uint32_t hash = ComputeHash(name);
   uint32_t ent = hash & (hash_table_size_ - 1);
 
   /*
@@ -63,10 +63,17 @@ ZipError CdEntryMapZip32<ZipStringOffset>::AddToMap(std::string_view name, const
     ent = (ent + 1) & (hash_table_size_ - 1);
   }
 
-  // `name` has already been validated before entry.
   const char* start_char = reinterpret_cast<const char*>(start);
-  hash_table_[ent].name_offset = static_cast<uint32_t>(name.data() - start_char);
-  hash_table_[ent].name_length = static_cast<uint16_t>(name.size());
+  const auto offset = name.data() - start_char;
+  if (offset <= 0 || std::cmp_greater(offset, ZipStringOffset::offset_max)) {
+    return kInvalidOffset;
+  }
+  if (name.size() > ZipStringOffset::length_max) {
+    return kInvalidEntryName;
+  }
+  // Expose the validated bit widths to the compiler for the 20/12-bit layout.
+  hash_table_[ent].name_offset = static_cast<uint32_t>(offset) & ZipStringOffset::offset_max;
+  hash_table_[ent].name_length = static_cast<uint16_t>(name.size()) & ZipStringOffset::length_max;
   return kSuccess;
 }
 
@@ -126,7 +133,7 @@ std::pair<std::string_view, uint64_t> CdEntryMapZip64::Next(const uint8_t* /*cd_
 std::unique_ptr<CdEntryMapInterface> CdEntryMapInterface::Create(uint64_t num_entries,
         size_t cd_length, uint16_t max_file_name_length) {
   using T = std::unique_ptr<CdEntryMapInterface>;
-  if (num_entries > UINT16_MAX)
+  if (num_entries > UINT16_MAX || cd_length > ZipStringOffset32::offset_max)
     return T(new CdEntryMapZip64());
 
   uint16_t num_entries_ = static_cast<uint16_t>(num_entries);

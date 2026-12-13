@@ -25,9 +25,7 @@
 
 cnode* config_node(const char *name, const char *value)
 {
-    cnode *node;
-
-    node = calloc(sizeof(cnode), 1);
+    cnode *node = calloc(1, sizeof(*node));
     if(node) {
         node->name = name ? name : "";
         node->value = value ? value : "";

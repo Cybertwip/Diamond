@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Linux evdev adapter: Goodix Type A/Type B multitouch, legacy ABS touch and
+// Linux evdev adapter: Goodix and Silead multitouch, legacy ABS touch and
 // keyboard/board keys. Input ranges are queried; panel dimensions are not
 // assumed to equal the controller's raw coordinate range.
 
@@ -40,7 +40,7 @@ impl TraceLog {
             Ok(file)=>Some(file),Err(error)=>{eprintln!("Diamond: touch mapping log unavailable: {error}");None},
         };
         let mut value=Self{file,bytes:0,remaining:TRACE_RECORDS};
-        value.record("Diamond touch mapping v3; expected kernel contract: stock GT967 mounting before evdev. Calibration raw is normalized evdev; native is the calibrated portrait panel; logical is the displayed landscape. Reported ranges and gesture endpoints below are observed at runtime.\n".to_owned());
+        value.record(format!("Diamond touch mapping v3 for {}. Calibration uses normalized evdev coordinates. Native is the panel, logical is the displayed landscape.\n", super::TABLET));
         value.record(format!("kernel={} capture_limit_bytes={TRACE_LIMIT} capture_limit_records={TRACE_RECORDS}\n",
             fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim()));
         value
@@ -473,7 +473,7 @@ impl Input {
     pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
         Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
             calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
-            description: "Waiting for Goodix evdev".into(),contact_frames:Vec::new(),trace:TraceLog::new(),pending:Vec::new(),next_device_id:1 }
+            description: super::TOUCH_WAIT.into(),contact_frames:Vec::new(),trace:TraceLog::new(),pending:Vec::new(),next_device_id:1 }
     }
     pub fn controller_connected(&self)->bool{self.devices.iter().any(|device|device.controller.is_some())}
     pub fn touch_connected(&self)->bool{self.devices.iter().any(|device|device.touch.is_some())}
@@ -560,12 +560,18 @@ impl Input {
         for path in paths {
             if self.devices.iter().any(|d| d.path == path) { continue; }
             let sys_name = PathBuf::from("/sys/class/input").join(path.file_name().unwrap()).join("device/name");
-            let name = fs::read_to_string(sys_name).unwrap_or_default().trim().to_owned();
+            let name = fs::read_to_string(&sys_name).unwrap_or_default().trim().to_owned();
+            #[cfg(not(feature = "joinet-j13"))]
             let is_touch = name.to_ascii_lowercase().contains("goodix");
-            let is_keys = is_key_device(&name);
+            #[cfg(feature = "joinet-j13")]
+            let is_touch = super::joinet::is_touch(&name, &sys_name);
             let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
                 Ok(file)=>file,Err(error)=>{self.trace.record(format!("device={} open failed: {error}\n",path.display()));continue;},
             };
+            #[cfg(not(feature = "joinet-j13"))]
+            let is_keys = is_key_device(&name);
+            #[cfg(feature = "joinet-j13")]
+            let is_keys = is_key_device(&name) || super::joinet::has_tablet_keys(&file);
             let controller=if is_touch{None}else{physical_gamepad::Decoder::open(&file)};
             if !is_touch&&!is_keys&&controller.is_none(){continue;}
             let touch = if is_touch {
@@ -682,6 +688,22 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn j13_type_a_preserves_native_landscape_and_releases_empty_frame() {
+        for rotation in [Rotation::R0, Rotation::R180] {
+            // A synthetic controller with nonzero minima and twice the panel resolution.
+            let mut d = Decoder::new(Protocol::TypeA, Axis { minimum: 2, maximum: 2048 },
+                Axis { minimum: 1, maximum: 1199 }, 1024, 600, rotation).unwrap();
+            let point = if rotation == Rotation::R0 { (0, 599) } else { (1023, 0) };
+            event(&mut d, EV_ABS, ABS_MT_POSITION_X, 2);
+            event(&mut d, EV_ABS, ABS_MT_POSITION_Y, 1199);
+            event(&mut d, EV_SYN, SYN_MT_REPORT, 0);
+            assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Down(point.0, point.1)));
+            event(&mut d, EV_SYN, SYN_MT_REPORT, 0);
+            assert_eq!(event(&mut d, EV_SYN, SYN_REPORT, 0), Some(Touch::Up(point.0, point.1)));
+        }
+    }
     #[test]
     fn display_ownership_change_discards_held_contacts_even_without_rotation() {
         let mut decoder=Decoder::new(Protocol::Slots(1),Axis{minimum:0,maximum:599},
@@ -1076,12 +1098,12 @@ mod tests {
         let settings=ICONS.iter().position(|icon|matches!(icon,Icon::Settings)).unwrap();
         for(rotation,swapped,raw)in [(Rotation::R90,false,(299,512)),(Rotation::R270,false,(300,511)),
             (Rotation::R90,true,(512,300)),(Rotation::R270,true,(511,299))] {
-            let mut app=App::new(true,rotation);app.selected=3;app.carousel=3.;app.focus[3]=1.;
+            let mut app=App::new(true,rotation);app.selected=settings;app.carousel=settings as f32;app.focus[settings]=1.;
             let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);render(&mut screen,&mut app,&assets,0.,0.);
             let mut action=None;let events=portrait_trace(rotation,swapped,&[raw],4);
             assert_eq!(events,vec![Event::Touch(Touch::Down(512,300)),Event::Touch(Touch::Up(512,300))]);
             for event in events{action=app.input(event,1024,600).or(action);}
-            assert_eq!(action,Some(Action::Activate(3)));
+            assert_eq!(action,Some(Action::Activate(settings)));
             let(tx,_rx)=mpsc::channel();dispatch(&mut app,action.unwrap(),1024,600,&tx).unwrap();assert_eq!(app.page,Page::Settings);
         }
     }

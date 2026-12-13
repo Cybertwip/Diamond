@@ -92,7 +92,7 @@ void XzCompress(ArrayRef<const uint8_t> src, std::vector<uint8_t>* dst, int leve
   uint8_t outbuf[BUFSIZ];
   lzma_stream strm = LZMA_STREAM_INIT;
   lzma_ret ret = lzma_easy_encoder(&strm, level, LZMA_CHECK_CRC64);
-  CHECK_EQ(ret, LZMA_OK);
+  CHECK(ret == LZMA_OK) << "lzma_easy_encoder returned " << static_cast<int>(ret);
   strm.next_in = src.data();
   strm.avail_in = src.size();
   strm.next_out = outbuf;
@@ -106,7 +106,7 @@ void XzCompress(ArrayRef<const uint8_t> src, std::vector<uint8_t>* dst, int leve
       strm.avail_out = sizeof(outbuf);
     }
     if (ret != LZMA_OK) {
-      CHECK_EQ(ret, LZMA_STREAM_END);
+      CHECK(ret == LZMA_STREAM_END) << "lzma_code returned " << static_cast<int>(ret);
       break;
     }
   }
@@ -156,7 +156,7 @@ void XzDecompress(ArrayRef<const uint8_t> src, std::vector<uint8_t>* dst) {
   uint8_t outbuf[BUFSIZ];
   lzma_stream strm = LZMA_STREAM_INIT;
   lzma_ret ret = lzma_stream_decoder(&strm, UINT64_MAX, 0);
-  CHECK_EQ(ret, LZMA_OK);
+  CHECK(ret == LZMA_OK) << "lzma_stream_decoder returned " << static_cast<int>(ret);
   strm.next_in = src.data();
   strm.avail_in = src.size();
   strm.next_out = outbuf;
@@ -170,7 +170,7 @@ void XzDecompress(ArrayRef<const uint8_t> src, std::vector<uint8_t>* dst) {
       strm.avail_out = sizeof(outbuf);
     }
     if (ret != LZMA_OK) {
-      CHECK_EQ(ret, LZMA_STREAM_END);
+      CHECK(ret == LZMA_STREAM_END) << "lzma_code returned " << static_cast<int>(ret);
       break;
     }
   }

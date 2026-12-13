@@ -40,6 +40,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -75,7 +76,7 @@ static const uint32_t kMaxEOCDSearch = kMaxCommentLen + sizeof(EocdRecord);
 
 // Set a reasonable cap (256 GiB) for the zip file size. So the data is always valid when
 // we parse the fields in cd or local headers as 64 bits signed integers.
-static constexpr uint64_t kMaxFileLength = 256 * static_cast<uint64_t>(1u << 30u);
+static constexpr off64_t kMaxFileLength = off64_t{256} << 30;
 
 /*
  * A Read-only Zip archive.
@@ -202,9 +203,10 @@ struct CentralDirectoryInfo {
 template <typename T>
 static std::optional<T> TryConsumeUnaligned(uint8_t** readPtr, const uint8_t* bufStart,
                                             size_t bufSize) {
-  if (bufSize < sizeof(T) || *readPtr - bufStart > bufSize - sizeof(T)) {
-    ALOGW("Zip: %zu byte read exceeds the boundary of allocated buf, offset %zu, bufSize %zu",
-          sizeof(T), *readPtr - bufStart, bufSize);
+  const auto offset = *readPtr - bufStart;
+  if (offset < 0 || bufSize < sizeof(T) || static_cast<size_t>(offset) > bufSize - sizeof(T)) {
+    ALOGW("Zip: %zu byte read exceeds the boundary of allocated buf, offset %td, bufSize %zu",
+          sizeof(T), offset, bufSize);
     return std::nullopt;
   }
   return ConsumeUnaligned<T>(readPtr);
@@ -212,7 +214,7 @@ static std::optional<T> TryConsumeUnaligned(uint8_t** readPtr, const uint8_t* bu
 
 static ZipError FindCentralDirectoryInfoForZip64(const char* debugFileName, ZipArchive* archive,
                                                  off64_t eocdOffset, CentralDirectoryInfo* cdInfo) {
-  if (eocdOffset <= sizeof(Zip64EocdLocator)) {
+  if (std::cmp_less_equal(eocdOffset, sizeof(Zip64EocdLocator))) {
     ALOGW("Zip: %s: Not enough space for zip64 eocd locator", debugFileName);
     return kInvalidFile;
   }
@@ -234,10 +236,10 @@ static ZipError FindCentralDirectoryInfoForZip64(const char* debugFileName, ZipA
     return kInvalidFile;
   }
 
-  const int64_t zip64EocdOffset = zip64EocdLocator->zip64_eocd_offset;
-  if (locatorOffset <= sizeof(Zip64EocdRecord) ||
-      zip64EocdOffset > locatorOffset - sizeof(Zip64EocdRecord)) {
-    ALOGW("Zip: %s: Bad zip64 eocd offset %" PRId64 ", eocd locator offset %" PRId64, debugFileName,
+  const uint64_t zip64EocdOffset = zip64EocdLocator->zip64_eocd_offset;
+  if (std::cmp_less_equal(locatorOffset, sizeof(Zip64EocdRecord)) ||
+      zip64EocdOffset > static_cast<uint64_t>(locatorOffset) - sizeof(Zip64EocdRecord)) {
+    ALOGW("Zip: %s: Bad zip64 eocd offset %" PRIu64 ", eocd locator offset %" PRId64, debugFileName,
           zip64EocdOffset, locatorOffset);
     return kInvalidOffset;
   }
@@ -245,15 +247,15 @@ static ZipError FindCentralDirectoryInfoForZip64(const char* debugFileName, ZipA
   Zip64EocdRecord zip64EocdRecordBuf;
   const auto zip64EocdRecord = reinterpret_cast<const Zip64EocdRecord*>(
       archive->mapped_zip.ReadAtOffset(reinterpret_cast<uint8_t*>(&zip64EocdRecordBuf),
-                                       sizeof(zip64EocdRecordBuf), zip64EocdOffset));
+                                       sizeof(zip64EocdRecordBuf), static_cast<off64_t>(zip64EocdOffset)));
   if (!zip64EocdRecord) {
-    ALOGW("Zip: %s: read %zu from offset %" PRId64 " failed %s", debugFileName,
+    ALOGW("Zip: %s: read %zu from offset %" PRIu64 " failed %s", debugFileName,
           sizeof(zip64EocdRecordBuf), zip64EocdOffset, debugFileName);
     return kIoError;
   }
 
   if (zip64EocdRecord->record_signature != Zip64EocdRecord::kSignature) {
-    ALOGW("Zip: %s: Zip64 eocd record signature not found at offset %" PRId64, debugFileName,
+    ALOGW("Zip: %s: Zip64 eocd record signature not found at offset %" PRIu64, debugFileName,
           zip64EocdOffset);
     return kInvalidFile;
   }
@@ -279,6 +281,7 @@ static ZipError FindCentralDirectoryInfo(const char* debug_file_name,
                                          off64_t file_length,
                                          std::span<uint8_t> scan_buffer,
                                          CentralDirectoryInfo* cdInfo) {
+  CHECK(std::in_range<int32_t>(scan_buffer.size())) << scan_buffer.size();
   const auto read_amount = static_cast<uint32_t>(scan_buffer.size());
   const off64_t search_start = file_length - read_amount;
 
@@ -295,8 +298,7 @@ static ZipError FindCentralDirectoryInfo(const char* debug_file_name,
    * doing an initial minimal read; if we don't find it, retry with a
    * second read as above.)
    */
-  CHECK_LE(read_amount, std::numeric_limits<int32_t>::max());
-  int32_t i = read_amount - sizeof(EocdRecord);
+  int32_t i = static_cast<int32_t>(read_amount) - static_cast<int32_t>(sizeof(EocdRecord));
   for (; i >= 0; i--) {
     if (data[i] == 0x50) {
       const uint32_t* sig_addr = reinterpret_cast<const uint32_t*>(&data[i]);
@@ -871,7 +873,7 @@ static int32_t FindEntry(const ZipArchive* archive, std::string_view entryName,
   }
 
   // Check that the local file header name matches the declared name in the central directory.
-  CHECK_LE(entryName.size(), UINT16_MAX);
+  CHECK(std::in_range<uint16_t>(entryName.size())) << entryName.size();
   auto name_length = static_cast<uint16_t>(entryName.size());
   if (lfh->file_name_length != name_length) {
     ALOGW("Zip: lfh name length did not match central directory for %s: %" PRIu16 " %" PRIu16,
@@ -1020,14 +1022,15 @@ static int32_t FindEntry(const ZipArchive* archive, std::string_view entryName,
     return kInvalidOffset;
   }
 
-  if (data->compressed_length > cd_offset - data_offset) {
+  const auto available = static_cast<uint64_t>(cd_offset - data_offset);
+  if (data->compressed_length > available) {
     ALOGW("Zip: bad compressed length in zip (%" PRId64 " + %" PRIu64 " > %" PRId64 ")",
           static_cast<int64_t>(data_offset), data->compressed_length,
           static_cast<int64_t>(cd_offset));
     return kInvalidOffset;
   }
 
-  if (data->method == kCompressStored && data->uncompressed_length > cd_offset - data_offset) {
+  if (data->method == kCompressStored && data->uncompressed_length > available) {
     ALOGW("Zip: bad uncompressed length in zip (%" PRId64 " + %" PRIu64 " > %" PRId64 ")",
           static_cast<int64_t>(data_offset), data->uncompressed_length,
           static_cast<int64_t>(cd_offset));
@@ -1545,7 +1548,7 @@ static int32_t CopyEntryToWriter(MappedZipFile& mapped_zip, const ZipEntry64* en
   std::span<uint8_t> write_span{};
   uint64_t max_read_size;
   if (mapped_zip.GetBasePtr() == nullptr ||
-      mapped_zip.GetFileLength() < entry->uncompressed_length) {
+      std::cmp_less(mapped_zip.GetFileLength(), entry->uncompressed_length)) {
     // Check if we can read directly into the writer.
     write_span = bufferToSpan(writer->GetBuffer(size_t(entry->uncompressed_length)));
     if (write_span.size() >= entry->uncompressed_length) {

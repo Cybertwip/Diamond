@@ -86,7 +86,8 @@ core_cppflags += -DU_USING_ICU_NAMESPACE=0
 # -Wunused-parameter.
 openjdk_cflags := $(libart_cflags) \
     -Wno-unused-parameter \
-    -Wno-unused-variable \
+    -Wno-unused-variable
+openjdk_clang_cflags := \
     -Wno-parentheses-equality \
     -Wno-constant-logical-operand \
     -Wno-sometimes-uninitialized
@@ -128,6 +129,7 @@ LOCAL_SRC_FILES := $(openjdk_core_src_files)
 LOCAL_C_INCLUDES := $(core_c_includes)
 LOCAL_CFLAGS := -D_LARGEFILE64_SOURCE -D_GNU_SOURCE -DLINUX -D__GLIBC__ # Sigh.
 LOCAL_CFLAGS += $(openjdk_cflags)
+LOCAL_CLANG_CFLAGS += $(openjdk_clang_cflags)
 LOCAL_SHARED_LIBRARIES := $(core_shared_libraries) libicuuc libz-host
 LOCAL_SHARED_LIBRARIES += libopenjdkjvmd libnativehelper
 LOCAL_STATIC_LIBRARIES := $(core_static_libraries) libfdlibm
@@ -143,6 +145,7 @@ LOCAL_SRC_FILES := $(openjdk_core_src_files)
 LOCAL_C_INCLUDES := $(core_c_includes)
 LOCAL_CFLAGS := -D_LARGEFILE64_SOURCE -D_GNU_SOURCE -DLINUX -D__GLIBC__ # Sigh.
 LOCAL_CFLAGS += $(openjdk_cflags)
+LOCAL_CLANG_CFLAGS += $(openjdk_clang_cflags)
 LOCAL_SHARED_LIBRARIES := $(core_shared_libraries) libbase
 LOCAL_SHARED_LIBRARIES += libopenjdkjvm libnativehelper
 LOCAL_STATIC_LIBRARIES := libfdlibm

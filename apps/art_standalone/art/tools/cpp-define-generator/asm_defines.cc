@@ -23,6 +23,18 @@
 // and extract the constants and generate the final asm_defines.h header.
 //
 
+#include <type_traits>
+
+// Test the original type before converting unsigned masks to signed asm operands.
+template <typename T>
+constexpr int AsmDefineIsNegative(T value) {
+  if constexpr (std::is_unsigned_v<T>) {
+    return 0;
+  } else {
+    return value < T{} ? 1 : 0;
+  }
+}
+
 // We use "asm volatile" to generate text that will stand out in the
 // compiler generated intermediate assembly file (eg. ">>FOO 42 0<<").
 // We emit all values as 64-bit integers (which we will printed as text).
@@ -31,6 +43,6 @@
 #define ASM_DEFINE(NAME, EXPR) \
 void AsmDefineHelperFor_##NAME() { \
   asm volatile("\n.ascii \">>" #NAME " %0 %1<<\"" \
-  :: "i" (static_cast<int64_t>(EXPR)), "i" ((EXPR) < 0 ? 1 : 0)); \
+  :: "i" (static_cast<int64_t>(EXPR)), "i" (AsmDefineIsNegative(EXPR))); \
 }
 #include "asm_defines.def"

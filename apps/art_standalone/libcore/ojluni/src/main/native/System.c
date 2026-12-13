@@ -22,14 +22,16 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1  // for dladdr
+#endif
+
 #define LOG_TAG "libcore"
 
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-// for dladdr
-#define _GNU_SOURCE
 #include <dlfcn.h>
 
 #include <log/log.h>

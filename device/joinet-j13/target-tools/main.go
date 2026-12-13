@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Diagnostic-only target. Recovery requires a verified board-specific backend.
+// The same binary provides read-only stock diagnostics and J13 initramfs services.
 package main
 
 import (
@@ -18,8 +18,9 @@ func field(path string) string {
 	return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
 }
 func run(args []string, out, errOut io.Writer) int {
-	if len(args) != 1 {
-		fmt.Fprintln(errOut, "Usage: diamond-target status | battery | brom | adfu")
+	if len(args) == 0 || (args[0] == "clock-set" && len(args) != 2) ||
+		(args[0] != "clock-set" && len(args) != 1) {
+		fmt.Fprintln(errOut, "Usage: diamond-target status | battery | drivers | watch-radio | watch-touch | clock-set RFC3339 | poweroff | reboot | brom | adfu")
 		return 2
 	}
 	switch args[0] {
@@ -38,6 +39,17 @@ func run(args []string, out, errOut io.Writer) int {
 		return 0
 	case "battery":
 		if err := json.NewEncoder(out).Encode(batteryReport(os.DirFS("/"))); err != nil {
+			return 1
+		}
+		return 0
+	case "drivers":
+		if err := json.NewEncoder(out).Encode(driverReport(os.DirFS("/"))); err != nil {
+			return 1
+		}
+		return 0
+	case "watch-radio", "watch-touch", "clock-set", "poweroff", "reboot":
+		if err := initramfsCommand(args, out); err != nil {
+			fmt.Fprintln(errOut, err)
 			return 1
 		}
 		return 0

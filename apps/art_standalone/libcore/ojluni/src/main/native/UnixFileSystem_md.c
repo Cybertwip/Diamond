@@ -46,7 +46,7 @@
 
 #if defined(_ALLBSD_SOURCE)
 #define dirent64 dirent
-#define readdir64_r readdir_r
+#define readdir64 readdir
 #define stat64 stat
 #define statvfs64 statvfs
 #endif
@@ -293,8 +293,7 @@ Java_java_io_UnixFileSystem_list0(JNIEnv *env, jobject this,
                                   jobject file)
 {
     DIR *dir = NULL;
-    struct dirent64 *ptr;
-    struct dirent64 *result;
+    struct dirent64 *entry;
     int len, maxlen;
     jobjectArray rv, old;
     jclass str_class;
@@ -308,23 +307,16 @@ Java_java_io_UnixFileSystem_list0(JNIEnv *env, jobject this,
     } END_PLATFORM_STRING(env, path);
     if (dir == NULL) return NULL;
 
-    ptr = malloc(sizeof(struct dirent64) + (PATH_MAX + 1));
-    if (ptr == NULL) {
-        JNU_ThrowOutOfMemoryError(env, "heap allocation failed");
-        closedir(dir);
-        return NULL;
-    }
-
     /* Allocate an initial String array */
     len = 0;
     maxlen = 16;
     rv = (*env)->NewObjectArray(env, maxlen, str_class, NULL);
     if (rv == NULL) goto error;
 
-    /* Scan the directory */
-    while ((readdir64_r(dir, ptr, &result) == 0)  && (result != NULL)) {
+    /* This call owns the stream and copies each name before reading again. */
+    while ((entry = readdir64(dir)) != NULL) {
         jstring name;
-        if (!strcmp(ptr->d_name, ".") || !strcmp(ptr->d_name, ".."))
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
         if (len == maxlen) {
             old = rv;
@@ -334,16 +326,15 @@ Java_java_io_UnixFileSystem_list0(JNIEnv *env, jobject this,
             (*env)->DeleteLocalRef(env, old);
         }
 #ifdef MACOSX
-        name = newStringPlatform(env, ptr->d_name);
+        name = newStringPlatform(env, entry->d_name);
 #else
-        name = JNU_NewStringPlatform(env, ptr->d_name);
+        name = JNU_NewStringPlatform(env, entry->d_name);
 #endif
         if (name == NULL) goto error;
         (*env)->SetObjectArrayElement(env, rv, len++, name);
         (*env)->DeleteLocalRef(env, name);
     }
     closedir(dir);
-    free(ptr);
 
     /* Copy the final results into an appropriately-sized array */
     old = rv;
@@ -358,7 +349,6 @@ Java_java_io_UnixFileSystem_list0(JNIEnv *env, jobject this,
 
  error:
     closedir(dir);
-    free(ptr);
     return NULL;
 }
 

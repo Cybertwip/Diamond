@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# RAM-only Actions bring-up. The bootloader/BSP owns the panel, PMIC and buses.
+[ "$$" -eq 1 ] || exit 1
+export PATH=/sbin:/bin:/opt/diamond/bin HOME=/run
+umask 077
+
+park() {
+    echo "Diamond J13 startup failed at $1" >&2
+    while :; do sleep 60; done
+}
+
+mount -t proc proc /proc || park proc
+mount -t sysfs sysfs /sys || park sysfs
+mount -t devtmpfs devtmpfs /dev || mount -t tmpfs -o mode=0755 tmpfs /dev || park devices
+mkdir -p /dev/input /dev/graphics
+# Legacy Actions kernels can lack devtmpfs. Coldplug and repeat discovery
+# after a failed display open so that late-built platform devices can appear.
+if [ -w /proc/sys/kernel/hotplug ]; then echo /bin/mdev > /proc/sys/kernel/hotplug; fi
+mdev -s
+mount -t tmpfs -o mode=0755,size=32m tmpfs /run || park runtime
+mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
+mkdir -p /run/diagnostics /run/diamond-userdata/diamond /run/Device
+echo joinet-j13 > /run/diamond-j13-initramfs
+echo ram > /run/diamond-storage-kind
+echo ram > /run/diamond-preferences-ready
+# The dashboard presents directly to act_fb. No separate DRM boot presenter.
+echo not-started > /run/diamond-splash-release
+
+/sbin/diamond-target watch-radio &
+while :; do
+    mdev -s
+    /sbin/diamond-target drivers > /run/diagnostics/drivers.json
+    /opt/diamond/bin/dashboard
+    echo "Diamond J13 dashboard exited. Retrying in 3 seconds." >&2
+    sleep 3
+done

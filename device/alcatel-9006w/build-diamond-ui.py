@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Build Diamond's Alcatel entry point as a static ARM32 Linux executable.
+"""Build Diamond's tablet dashboard as a static ARM32 Linux executable.
 
 No J36 bootloader, init, storage service, GPU stack or app image is built here.
 The optional bootstrap installs SHA-pinned official Rust components inside the
@@ -32,6 +32,7 @@ VERSION = "1.85.1"
 DATE = "2025-03-18"
 TARGET = "armv7-unknown-linux-musleabihf"
 FEATURE = "alcatel-9006w"
+TABLETS = {FEATURE: "Alcatel", "joinet-j13": "Joinet J13"}
 # The Rust entry point ships, logs and exposes this marker. Do not mirror its
 # value here: a successful build would then be rejected after a UI revision bump.
 UI_REVISION_DECLARATION = re.compile(
@@ -178,7 +179,7 @@ def prepare_toolchain(stage: Path) -> tuple[Path, Path]:
     return prefix / "bin/cargo", prefix / "bin/rustc"
 
 
-def input_files() -> list[Path]:
+def input_files(feature: str = FEATURE) -> list[Path]:
     crate = ROOT / "device/j36-ultra/rust"
     board = HERE / "diamond-ui"
     if not (board / "ui.rs").is_file():
@@ -187,6 +188,8 @@ def input_files() -> list[Path]:
     files += sorted((crate / "src").rglob("*.rs"))
     files += sorted((crate / "src").rglob("*.tsv"))
     files += sorted(board.rglob("*.rs"))
+    if feature == "joinet-j13":
+        files.append(ROOT / "device/joinet-j13/tablet.rs")
     files += [ROOT / "device/j36-ultra/assets/ui" / name for name in
               ("font.a8", "localized-glyphs.bin", "language-flags.rgba", "firefox-relief.rgba", "alice-icon.rgba")]
     # Shared splash modules may embed this file even though the Alcatel entry
@@ -264,10 +267,13 @@ def executable(value: str | Path | None, name: str) -> Path:
 
 
 def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
-             rustc: str | Path | None = None, prepare_toolchain: bool = False) -> dict:
+             rustc: str | Path | None = None, prepare_toolchain: bool = False,
+             feature: str = FEATURE) -> dict:
     """Build, validate, and atomically publish the dashboard plus output.json."""
     output, stage = Path(output).absolute(), Path(stage).absolute()
-    sources = input_files()
+    if feature not in TABLETS:
+        raise ValueError("unknown touchscreen board")
+    sources = input_files(feature)
     preflight_paths(output, stage, sources)
     before_hash, source_files = source_receipt(sources)
     ui_revision = dashboard_ui_revision(HERE / "diamond-ui" / "ui.rs")
@@ -322,7 +328,7 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
                         "--locked", "--offline"], env=env, cwd=ROOT, check=True, timeout=1200)
     command = [str(cargo_path), "build", "--manifest-path", str(crate / "Cargo.toml"),
                "--locked", "--offline", "--release", "--target", TARGET,
-               "--features", FEATURE, "--bin", "dashboard"]
+               "--features", feature, "--bin", "dashboard"]
     subprocess.run(command, env=env, cwd=ROOT, check=True, timeout=1200)
     artifact = stage / "cargo-target" / TARGET / "release/dashboard"
     if artifact.stat().st_size > MAX_BINARY:
@@ -331,20 +337,23 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     elf = validate_dashboard_elf(data)
     if ui_revision.encode("ascii") not in data:
         raise ValueError(f"compiled dashboard lacks current UI revision {ui_revision!r}; refusing stale output")
-    if source_receipt(sources)[0] != before_hash or input_files() != sources:
+    if feature == "joinet-j13" and b"Joinet J13" not in data:
+        raise ValueError("dashboard lacks the Joinet J13 board marker")
+    if source_receipt(sources)[0] != before_hash or input_files(feature) != sources:
         raise ValueError("dashboard sources changed during compilation; rerun the build")
     preflight_paths(output, stage, sources)
-    report = {"schema": "diamond.alcatel-ui-build.v1", "target": TARGET, "feature": FEATURE,
+    schema = "diamond.j13-ui-build.v1" if feature == "joinet-j13" else "diamond.alcatel-ui-build.v1"
+    report = {"schema": schema, "target": TARGET, "feature": feature,
               "profile": "release", "ui_revision": ui_revision, "toolchain": versions, "source_sha256": before_hash,
               "source_files": source_files, "sha256": hashlib.sha256(data).hexdigest(),
               "size_bytes": len(data), "static_elf": elf, "hardware_tested": False,
-              "runtime": "Alcatel CPU framebuffer and evdev entry point; no J36 init/services"}
+              "runtime": f"{TABLETS[feature]} CPU framebuffer and evdev entry point"}
     write_atomic(output, data)
     output.chmod(0o755)
     write_atomic(Path(str(output) + ".json"), (json.dumps(report, indent=2) + "\n").encode())
     # Commit the cache receipt only after ELF, revision and source checks pass.
     write_atomic(stamp, (before_hash + "\n").encode("ascii"))
-    print(f"Built static Alcatel Diamond dashboard: {output} ({len(data)} bytes, SHA256 {report['sha256']})")
+    print(f"Built static {TABLETS[feature]} Diamond dashboard: {output} ({len(data)} bytes, SHA256 {report['sha256']})")
     return report
 
 
@@ -352,12 +361,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="dashboard executable destination; metadata uses the .json suffix")
     parser.add_argument("--stage", type=Path, required=True, help="isolated build/cache directory")
+    parser.add_argument("--board", choices=tuple(TABLETS), default=FEATURE)
     parser.add_argument("--cargo", help="explicit Cargo executable, version 1.85.1")
     parser.add_argument("--rustc", help="explicit Rust compiler, version 1.85.1")
     parser.add_argument("--prepare-toolchain", action="store_true", help="fetch SHA-pinned official Rust components when no explicit compiler paths are given")
     args = parser.parse_args(argv)
     try:
-        build_ui(args.output, args.stage, cargo=args.cargo, rustc=args.rustc, prepare_toolchain=args.prepare_toolchain)
+        build_ui(args.output, args.stage, cargo=args.cargo, rustc=args.rustc,
+                 prepare_toolchain=args.prepare_toolchain, feature=args.board)
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
         print(f"build-diamond-ui: {exc}", file=sys.stderr)
         return 2

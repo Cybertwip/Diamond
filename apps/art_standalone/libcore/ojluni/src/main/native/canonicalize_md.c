@@ -194,7 +194,8 @@ JDK_canonicalize(char *original, char *resolved, int len)
         return -1;
     }
 
-    if (strlen(original) > PATH_MAX) {
+    const size_t path_len = strlen(original);
+    if (path_len > PATH_MAX) {
         errno = ENAMETOOLONG;
         return -1;
     }
@@ -211,12 +212,8 @@ JDK_canonicalize(char *original, char *resolved, int len)
         char *p, *end, *r = NULL;
         char path[PATH_MAX + 1];
 
-        strncpy(path, original, sizeof(path));
-        if (path[PATH_MAX] != '\0') {
-            errno = ENAMETOOLONG;
-            return -1;
-        }
-        end = path + strlen(path);
+        memcpy(path, original, path_len + 1);
+        end = path + path_len;
 
         for (p = end; p > path;) {
 
@@ -269,7 +266,11 @@ JDK_canonicalize(char *original, char *resolved, int len)
         }
         else {
             /* Nothing resolved, so just return the original path */
-            strcpy(resolved, path);
+            if (path_len >= (size_t)len) {
+                errno = ENAMETOOLONG;
+                return -1;
+            }
+            memcpy(resolved, path, path_len + 1);
             collapse(resolved);
             return 0;
         }

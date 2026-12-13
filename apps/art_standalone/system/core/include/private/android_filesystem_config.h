@@ -106,7 +106,6 @@
 #define AID_SHARED_GID_END   59999 /* start of gids for apps in each user to share */
 
 #define AID_SHARED_RELRO 666666
-#define CAP_BLOCK_SUSPEND 100
 struct android_id_info {
     const char *name;
     unsigned aid;

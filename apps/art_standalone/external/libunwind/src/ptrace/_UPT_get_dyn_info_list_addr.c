@@ -76,9 +76,6 @@ static inline int
 get_list_addr (unw_addr_space_t as, unw_word_t *dil_addr, void *arg,
 	       int *countp)
 {
-/* ANDROID support update. */
-# pragma message("Implement get_list_addr(), please.")
-/* End of ANDROID update. */
   *countp = 0;
   return 0;
 }

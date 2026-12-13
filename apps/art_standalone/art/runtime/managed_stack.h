@@ -41,7 +41,7 @@ template <typename T> class StackReference;
 // may either be shadow frames or lists of frames using fixed frame sizes. Transition records are
 // necessary for transitions between code using different frame layouts and transitions into native
 // code.
-class PACKED(4) ManagedStack {
+class ManagedStack {
  public:
   ManagedStack()
       : tagged_top_quick_frame_(TaggedTopQuickFrame::CreateNotTagged(nullptr)),
@@ -168,6 +168,7 @@ class PACKED(4) ManagedStack {
   ManagedStack* link_;
   ShadowFrame* top_shadow_frame_;
 };
+static_assert(sizeof(ManagedStack) == 3 * sizeof(void*), "ManagedStack must occupy three TLS slots");
 
 }  // namespace art
 

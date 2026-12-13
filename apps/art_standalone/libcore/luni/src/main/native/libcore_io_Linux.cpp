@@ -1545,26 +1545,27 @@ static jobjectArray Linux_getifaddrs(JNIEnv* env, jobject) {
         sockaddr_storage* broadAddr =
             reinterpret_cast<sockaddr_storage*>(ifa->ifa_broadaddr);
 
-        jobject addr, netmask, broad;
+        // Keep entries with missing addresses or a family Java does not represent.
+        jobject addr = nullptr;
+        jobject netmask = nullptr;
+        jobject broad = nullptr;
         jbyteArray hwaddr = NULL;
         if (interfaceAddr != NULL) {
             switch (interfaceAddr->ss_family) {
             case AF_INET:
             case AF_INET6:
                 // IPv4 / IPv6.
-                // interfaceAddr and netmaskAddr are never null.
                 if ((addr = sockaddrToInetAddress(env, *interfaceAddr, NULL)) == NULL) {
                     return NULL;
                 }
-                if ((netmask = sockaddrToInetAddress(env, *netmaskAddr, NULL)) == NULL) {
+                if (netmaskAddr != nullptr &&
+                    (netmask = sockaddrToInetAddress(env, *netmaskAddr, NULL)) == NULL) {
                     return NULL;
                 }
                 if (broadAddr != NULL && (ifa->ifa_flags & IFF_BROADCAST)) {
                     if ((broad = sockaddrToInetAddress(env, *broadAddr, NULL)) == NULL) {
                         return NULL;
                     }
-                } else {
-                    broad = NULL;
                 }
                 break;
             case AF_PACKET:
@@ -1587,13 +1588,8 @@ static jobjectArray Linux_getifaddrs(JNIEnv* env, jobject) {
                     env->SetByteArrayRegion(hwaddr, 0, sll->sll_halen,
                                             reinterpret_cast<const jbyte*>(sll->sll_addr));
                 }
-                addr = netmask = broad = NULL;
                 break;
             }
-        } else {
-            // Preserve the entry even if the interface has no interface address.
-            // http://b/29243557/
-            addr = netmask = broad = NULL;
         }
 
         jobject o = env->NewObject(JniConstants::structIfaddrs, ctor, name, flags, addr, netmask,

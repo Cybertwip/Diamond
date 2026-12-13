@@ -1,7 +1,6 @@
 LOCAL_PATH := $(call my-dir)
 libutils_defaults_nodeps_CFLAGS   =  \
         -Wall \
-        -Wno-exit-time-destructors \
         -DANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION
 libutils_defaults_nodeps_EXPORT_INCLUDE_DIRS = $(LOCAL_PATH)/include
 libutils_defaults_nodeps_INCLUDE_DIRS = $(libutils_defaults_nodeps_EXPORT_INCLUDE_DIRS)
@@ -49,6 +48,7 @@ LOCAL_MODULE_CLASS := SHARED_LIBRARIES
 LOCAL_IS_HOST_MODULE := true
 LOCAL_CPPFLAGS = $(libutils_impl_defaults_CXXFLAGS)
 LOCAL_CFLAGS   = $(libutils_impl_defaults_CFLAGS)
+LOCAL_CLANG_CFLAGS += -Wno-exit-time-destructors
 LOCAL_LDFLAGS  = $(libutils_impl_defaults_LDFLAGS)
 LOCAL_LDLIBS   = $(libutils_impl_defaults_LDLIBS)
 LOCAL_SRC_FILES_ = $(libutils_impl_defaults_SRCS)
@@ -67,6 +67,7 @@ LOCAL_MODULE_CLASS := SHARED_LIBRARIES
 LOCAL_IS_HOST_MODULE := true
 LOCAL_CPPFLAGS = $(libutils_defaults_CXXFLAGS)
 LOCAL_CFLAGS   = $(libutils_defaults_CFLAGS)
+LOCAL_CLANG_CFLAGS += -Wno-exit-time-destructors
 LOCAL_LDFLAGS  = $(libutils_defaults_LDFLAGS)
 LOCAL_LDLIBS   = $(libutils_defaults_LDLIBS)
 LOCAL_SRC_FILES_ =  \

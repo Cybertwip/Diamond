@@ -1470,7 +1470,7 @@ class Thread {
   // first if possible.
   /***********************************************************************************************/
 
-  struct PACKED(4) tls_32bit_sized_values {
+  struct alignas(4) tls_32bit_sized_values {
     // We have no control over the size of 'bool', but want our boolean fields
     // to be 4-byte quantities.
     typedef uint32_t bool32_t;
@@ -1572,6 +1572,7 @@ class Thread {
     // True if everything is in the ideal state for fast interpretation.
     // False if we need to switch to the C++ interpreter to handle special cases.
     std::atomic<bool32_t> use_mterp;
+    static_assert(sizeof(use_mterp) == sizeof(bool32_t));
   } tls32_;
 
   struct PACKED(8) tls_64bit_sized_values {
@@ -1584,7 +1585,7 @@ class Thread {
     RuntimeStats stats;
   } tls64_;
 
-  struct PACKED(sizeof(void*)) tls_ptr_sized_values {
+  struct alignas(void*) tls_ptr_sized_values {
       tls_ptr_sized_values() : card_table(nullptr), exception(nullptr), stack_end(nullptr),
       managed_stack(), suspend_trigger(nullptr), jni_env(nullptr), tmp_jni_env(nullptr),
       self(nullptr), opeer(nullptr), jpeer(nullptr), stack_begin(nullptr), stack_size(0),
@@ -1655,6 +1656,7 @@ class Thread {
       // When doing AOT verification, per-thread VerifierDeps.
       verifier::VerifierDeps* verifier_deps;
     } deps_or_stack_trace_sample;
+    static_assert(sizeof(DepsOrStackTraceSample) == sizeof(void*));
 
     // The next thread in the wait set this thread is part of or null if not waiting.
     Thread* wait_next;
@@ -1673,7 +1675,7 @@ class Thread {
     Context* long_jump_context;
 
     // Additional stack used by method instrumentation to store method and return pc values.
-    // Stored as a pointer since std::deque is not PACKED.
+    // Store a pointer to keep this field in one TLS slot.
     std::deque<instrumentation::InstrumentationStackFrame>* instrumentation_stack;
 
     // JDWP invoke-during-breakpoint support.

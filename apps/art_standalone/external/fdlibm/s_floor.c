@@ -35,8 +35,8 @@ static double huge = 1.0e300;
 	double x;
 #endif
 {
-	int i0,i1,j0;
-	unsigned i,j;
+	int i0,j0;
+	unsigned i1,i,j;
 	i0 =  __HI(x);
 	i1 =  __LO(x);
 	j0 = ((i0>>20)&0x7ff)-0x3ff;
@@ -65,7 +65,7 @@ static double huge = 1.0e300;
 		if(i0<0) {
 		    if(j0==20) i0+=1; 
 		    else {
-			j = i1+(1<<(52-j0));
+			j = i1 + (1u<<(52-j0));
 			if(j<i1) i0 +=1 ; 	/* got a carry */
 			i1=j;
 		    }
