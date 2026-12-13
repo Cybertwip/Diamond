@@ -83,7 +83,11 @@ static void background(unsigned now) {
     text(96, 39, "DIAMOND", 2, WHITE);
     text(206, 39, "TV", 2, MINT);
     text(814, 39, clock, 2, WHITE);
+#ifdef TV_MT5387
+    text(927, 39, "UP", 2, MUTED);
+#else
     text(927, 39, "UTC", 2, MUTED);
+#endif
     rect(48, 82, WIDTH-96, 1, 0x313740);
 }
 
@@ -151,28 +155,48 @@ static void pattern(unsigned mode) {
     label(WIDTH/2,482,"Edge guides    0%    2.5%    5%",2,MUTED);
 }
 
-static void system_info(unsigned now) {
+static void system_info(unsigned now, const char *update) {
     background(now);
     text(85,132,"System",4,WHITE);
     static const char *const rows[][2] = {
         {"Target", "Vizio M260VA / M260VA-MX"},
+#ifdef TV_MT5387
+        {"Machine", "MediaTek MT5387"},
+        {"Processor", "ARM926EJ-S  /  ARMv5TEJ"},
+        {"Display", "OSD plane 1"},
+        {"Remote", "Vizio NEC"}
+#else
         {"Machine", "QEMU Versatile/PB"},
         {"Processor", "ARM926EJ-S  /  ARMv5TEJ"},
         {"Virtual RAM", "64 MiB"},
         {"Display", "1024 x 576  /  PL110"}
+#endif
     };
     for (int i = 0; i < 5; ++i) {
         text(88,209+50*i,rows[i][0],2,MUTED);
         text(389,209+50*i,rows[i][1],2,WHITE);
         rect(88,239+50*i,848,1,0x252e38);
     }
-    text(88,493,"Esc   Home",2,MINT);
+    text(88,480,update,2,MINT);
+    text(88,516,"Back   Home",2,MUTED);
 }
 
 void dashboard(void) {
     enum page page = HOME, selected = DISPLAY;
     unsigned buffer = 0, mode = 0, last = board_ticks(), elapsed = 0;
     unsigned last_second = 0, fraction = 0;
+    static const char *const messages[] = {
+        [USB_UNAVAILABLE] = "USB updates unavailable on this board",
+        [USB_NONE] = "No DIAMOND.CTW found on USB",
+        [USB_INVALID] = "Invalid USB volume or update. No changes made.",
+        [USB_OLD] = "This update is already installed or older.",
+        [USB_READY] = "Verified update. Press OK again to install, Back to cancel.",
+        [USB_CHANGED] = "USB update changed. Check it again.",
+        [USB_FAILED] = "Update failed. Current firmware preserved.",
+        [USB_RESTART] = "Update staged. Restart to try the new firmware."
+    };
+    struct tv_pending pending = {0};
+    const char *status = "OK   Check USB for updates";
     int running = 0, dirty = 1;
     for (;;) {
         uint32_t now = board_seconds(), ticks = board_ticks();
@@ -188,11 +212,17 @@ void dashboard(void) {
         enum key key = board_key();
         if (key != NONE) {
             dirty = 1;
-            if (key == BACK) page = HOME;
+            if (key == BACK) {
+                pending.version = 0;
+                status = "OK   Check USB for updates";
+                page = HOME;
+            }
             else if (page == HOME) {
                 if (key == SELECT) { page = selected; mode = 0; }
                 if (key == LEFT) selected = selected == TIMER ? DEVICE : selected-1;
                 if (key == RIGHT) selected = selected == DEVICE ? TIMER : selected+1;
+            } else if (page == DEVICE && key == SELECT) {
+                status = messages[board_update(&pending)];
             } else if (page == DISPLAY) {
                 mode = (mode + (key == LEFT ? 5 : 1)) % 6;
             } else if (page == TIMER) {
@@ -204,7 +234,7 @@ void dashboard(void) {
             canvas = frames[buffer ^= 1];
             if (page == HOME) home(selected, now);
             if (page == DISPLAY) pattern(mode);
-            if (page == DEVICE) system_info(now);
+            if (page == DEVICE) system_info(now, status);
             if (page == TIMER) {
                 char value[9];
                 time_text(value,elapsed);

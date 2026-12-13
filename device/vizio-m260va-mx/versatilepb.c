@@ -8,6 +8,11 @@
 #define TIMER(offset) REG(0x101e2000 + (offset))
 #define UART(offset) REG(0x101f1000 + (offset))
 
+enum update_result board_update(struct tv_pending *pending) {
+    (void)pending;
+    return USB_UNAVAILABLE;
+}
+
 void board_log(const char *message) {
     while (*message) {
         while (UART(0x18) & (1u << 5)) {}

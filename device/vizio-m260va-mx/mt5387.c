@@ -122,13 +122,17 @@ static struct mt5387 tv = {
     .plane = (volatile uint32_t *)OSD1,
 };
 
-int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz) {
+static const struct tv_upgrade *upgrade;
+
+int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz, const struct tv_upgrade *io) {
     if (mt5387_attach(&tv, arena, timer_hz)) return -1;
+    upgrade = io;
     dashboard();
     return 0;
 }
 
 enum key board_key(void) { return mt5387_read_key(&tv); }
+enum update_result board_update(struct tv_pending *pending) { return tv_usb_update(upgrade, pending); }
 uint32_t board_seconds(void) { mt5387_poll_timer(&tv); return tv.timer.seconds; }
 uint32_t board_ticks(void) { mt5387_poll_timer(&tv); return tv.timer.micros; }
 void board_display(const uint32_t *pixels) { mt5387_present(&tv.screen, pixels); }

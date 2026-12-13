@@ -36,4 +36,4 @@ void mt5387_present(const struct tv_screen *out, const uint32_t *source);
 int mt5387_attach(struct mt5387 *tv, const struct tv_osd *arena, uint32_t timer_hz);
 void mt5387_poll_timer(struct mt5387 *tv);
 enum key mt5387_read_key(struct mt5387 *tv);
-int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz);
+int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz, const struct tv_upgrade *io);
