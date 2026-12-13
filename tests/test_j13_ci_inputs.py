@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -15,6 +16,28 @@ CI = runpy.run_path(str(BOARD / "ci-inputs.py"))
 
 
 class J13RunnerInputs(unittest.TestCase):
+    def test_make_uses_bundled_inputs_without_overwriting_a_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            command = ["make", "-s", "ARCHITECTURE=32", f"J13_STAGE={stage}",
+                       f"J13_STOCK_ROOTS={stage}/stock"]
+            def make(*args):
+                return subprocess.check_output(command + list(args), cwd=BOARD.parents[1], text=True)
+
+            plan = make("-n", "joinet-j13")
+            self.assertIn("ci-inputs.py restore", plan)
+            self.assertIn("build-apps.py", plan)
+            self.assertIn("joinet-j13/package.py", plan)
+            make("joinet-j13-inputs")
+            make("joinet-j13-inputs")
+            stock = stage / "bundled-stock"
+            self.assertTrue((stock / "misc/boot.img").is_file())
+            stock.rename(stage / "stock")
+            plan = make("-n", "joinet-j13")
+            self.assertNotIn("ci-inputs.py restore", plan)
+            self.assertIn(f'--stock "{stage}/stock"', plan)
+            self.assertNotIn("joinet-j13/package.py", make("-n", "joinet-j13", "J13_STOCK="))
+
     def test_restore_and_identify_pinned_arm32_kernel(self):
         profile = json.loads((BOARD / "device.json").read_text())
         boot = runpy.run_path(str(BOARD / "build-boot.py"))
@@ -37,6 +60,7 @@ class J13RunnerInputs(unittest.TestCase):
                     output.writestr(name, b"incorrect")
             with self.assertRaisesRegex(ValueError, "differs from the pinned"):
                 CI["restore"](path, stock)
+            self.assertFalse(stock.exists())
             with zipfile.ZipFile(path, "a") as output:
                 output.writestr("capture.json", b"extra")
             with self.assertRaisesRegex(ValueError, "exactly the pinned"):

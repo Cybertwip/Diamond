@@ -54,8 +54,8 @@ make tools
 make j36-ultra      # J36 Ultra
 # or
 make alcatel-pixi7  # Pixi 7 / 9006W
-# or, after the Joinet stock capture
-make joinet-j13 -j16
+# or
+make joinet-j13 -j16  # Joinet J13 / ARM32
 ```
 
 The default ARM32 packages are in `build/package/arm/<board>/` and share `build/package/arm/apps.img`.

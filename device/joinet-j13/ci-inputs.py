@@ -45,10 +45,7 @@ def restore(archive, stock):
         if sorted(source.namelist()) != sorted(files):
             raise ValueError("Expected exactly the pinned J13 boot files")
         # Reuse an intact extraction without overwriting an existing capture.
-        if stock.exists():
-            for name, expected in files.items():
-                checked(name, (stock / name).read_bytes(), expected)
-            return
+        reuse = stock.exists()
         stock.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=stock.parent) as tmp:
             staged = Path(tmp) / "stock"
@@ -56,10 +53,16 @@ def restore(archive, stock):
                 if source.getinfo(name).file_size > 32 * 1024 * 1024:
                     raise ValueError(f"Oversized J13 input: {name}")
                 data = checked(name, source.read(name), expected)
+                if reuse:
+                    path = stock / name
+                    if path.stat().st_size != len(data) or path.read_bytes() != data:
+                        raise ValueError(f"Existing J13 input differs from the verified archive: {path}")
+                    continue
                 path = staged / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
-            staged.rename(stock)
+            if not reuse:
+                staged.rename(stock)
 
 
 if __name__ == "__main__":

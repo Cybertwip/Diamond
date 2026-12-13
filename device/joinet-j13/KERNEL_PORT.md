@@ -2,7 +2,7 @@
 
 The identified J13 reports `gs702c`, ARMv7, VFPv4 and a 32-bit Android ABI.
 Diamond reuses the Pixi 7 touch dashboard and packages the J13's own Linux
-3.4.0+ kernel and driver modules from a local capture. The build rejects
+3.4.0+ kernel and driver modules. The build rejects
 `ARCHITECTURE=64`. The captured kernel uses a legacy board configuration
 and has no appended DTB.
 
@@ -12,20 +12,22 @@ dashboard corrects the red and blue channels on act_fb. Apps and stock
 restore still need hardware tests.
 See the [short flash guide](../../docs/build-and-flash.md#joinet-j13).
 
-## Build from the tablet
+## Build
 
-From the project root, capture the stock files once using authorized Android ADB.
-Skip the first command if you already have the capture.
+On a fresh checkout, Make verifies and extracts the [bundled boot inputs](kernel/stock-inputs.zip)
+into `build/stage/joinet-j13/bundled-stock/`. You can build without a tablet
+connected. Save a separate [stock recovery backup](#stock-recovery) before flashing.
 
 ```sh
-./flash joinet-j13 kernel-info --capture-stock build/stage/joinet-j13/stock
 make joinet-j13 -j16
 ./flash joinet-j13 verify
 ```
 
-Make looks for `firmware/joinet-j13/stock`, then `build/stage/joinet-j13/stock`.
-Use `J13_STOCK=/path/to/stock` to select a different capture. Keep these
-board-specific files local. The source tree contains hashes and module names.
+Make prefers a local capture in `firmware/joinet-j13/stock`, then
+`build/stage/joinet-j13/stock`. Set `J13_STOCK=/path/to/stock` to choose a
+different capture. To collect one over authorized Android ADB, run
+`./flash joinet-j13 kernel-info --capture-stock build/stage/joinet-j13/stock`.
+Keep personal captures and raw backups local.
 
 Build with Python 3.10+, Pillow, Go and GNU Make. The full app runtime uses
 the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
@@ -48,9 +50,9 @@ Use `make joinet-j13 J13_APPS=0` to publish a smaller boot and splash
 package with no NAND drivers or apps dependency. It replaces the entire
 previous package so an old apps image cannot be paired with the new boot.
 
-Without a stock capture, `make joinet-j13` builds a standalone ramdisk for
-an appropriate BSP with drivers built in. Set `J13_STOCK=` to select that
-mode explicitly. Use `make joinet-j13-boot` to require a capture and
+Use `make joinet-j13 J13_STOCK=` to build a standalone ramdisk for an
+appropriate BSP with drivers built in. Use `make joinet-j13-boot` to build
+the boot image from the selected stock inputs and
 `make joinet-j13-diagnostic` to build just the ARM32 diagnostic helpers.
 If switching modes, check the current receipts because a standalone
 ramdisk build leaves previously generated boot images untouched.

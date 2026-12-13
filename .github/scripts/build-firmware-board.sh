@@ -19,7 +19,9 @@ case "$BOARD" in
     export J13_PVR=1 J13_PVR_INCLUDE="$RUNNER_TEMP/pvr-include"
     mkdir "$J13_PVR_INCLUDE"
     ln -s /usr/include/{EGL,GLES2,KHR} /usr/arm-linux-gnueabihf/include/{asm,asm-generic,linux} "$J13_PVR_INCLUDE/"
-    make -j"$DIAMOND_JOBS" "$BOARD" J13_STOCK_ROOTS= J13_APPS=1 J13_BUSYBOX_ARGS="--source $ALCATEL_BUSYBOX"
+    # Use only the checked-in inputs, even if a runner has a local capture.
+    make -j"$DIAMOND_JOBS" "$BOARD" J13_STOCK_ROOTS= J13_APPS=1 \
+      J13_BUSYBOX_ARGS="--source $ALCATEL_BUSYBOX"
     ./flash joinet-j13 verify --package "$package"
     test -s "$package/stock-boot.img"
     ;;

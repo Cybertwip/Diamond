@@ -6,7 +6,7 @@ Choose the exact board. Back up your data, charge to at least 50% and use a USB 
 | --- | --- | --- |
 | Alcatel Pixi 7 / 9006W | `make alcatel-pixi7 -j16` | [Qualcomm EDL](#pixi-7-edl-cable) |
 | J36 Ultra | `make j36-ultra -j16` | [MediaTek BROM](#pixi-7-and-j36-ultra) |
-| Joinet J13 | `make joinet-j13 -j16` after [stock capture](../device/joinet-j13/KERNEL_PORT.md#build-from-the-tablet) | [Stock recovery](#joinet-j13) · experimental |
+| Joinet J13 | `make joinet-j13 -j16` with [bundled inputs](../device/joinet-j13/KERNEL_PORT.md#build) | [Stock recovery](#joinet-j13) · experimental |
 
 Build firmware on Linux or on macOS with Multipass. Alternatively, download matching [nightly artifacts](nightly-firmware.md) for your board and architecture.
 
