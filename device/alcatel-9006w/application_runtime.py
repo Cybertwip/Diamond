@@ -753,6 +753,13 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
              "--work", shared / f"{profile.name}-build", "--output", root / "usr/bin" / profile.name,
              "--compiler", box_compiler or (profile.compiler if arm64 else cross_compile + "gcc"), "--jobs", str(jobs)])
         if windows:
+            launcher = root / "usr/bin/diamond-windows"
+            run([cross_compile + "gcc", "--sysroot=" + str(sdk), "-Os", "-std=c11",
+                 "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
+                 cpu, "-mfpu=neon-vfpv4", "-mfloat-abi=hard", *(["-DDIAMOND_BOX64"] if arm64 else []),
+                 HERE.parent / "common/windows-launch.c", "-o", launcher])
+            run([cross_compile + "strip", "--strip-unneeded", launcher])
+            require_arm_elf(launcher, static=False)
             run(["python3", HERE.parent / "common/stage-wine32.py",
                  "--work", shared / ("wow64" if arm64 else "wine32"), "--apps-root", root,
                  "--jobs", str(jobs), *(["--wow64"] if arm64 else [])])
@@ -811,7 +818,9 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Private Xvfb software bridge. The boot image selects display hardware.",
-              "applications": ["Books", "NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
+              "applications": ["Books", "NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)",
+                               *(["Windows (WoW64)" if arm64 else "Windows (Wine32)"] if windows else []),
+                               "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
               f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),
               "wine32_staged": windows and not arm64, "wow64_staged": windows and arm64,
               "windows": json.loads((final / "opt/diamond/wow64-debian-packages.json").read_text()) if windows and arm64 else None,

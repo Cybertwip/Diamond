@@ -89,12 +89,14 @@ def configure(env, prefix: Path, card: Path = CARD, mountinfo: str | None = None
     private_dir(card)
     directories = {"HOME": "home", "XDG_DATA_HOME": "data",
                    "XDG_CACHE_HOME": "cache", "XDG_CONFIG_HOME": "config",
-                   "APK_STARTER_MENU_DIR": "launchers", "TMPDIR": "tmp",
-                   "ANDROID_DATA": "art"}
+                   "APK_STARTER_MENU_DIR": "launchers", "TMPDIR": "tmp"}
     for key, name in directories.items():
         path = card / name
         private_dir(path)
         env[key] = str(path)
+    # Diamond's standalone ART ignores ANDROID_DATA and always writes to
+    # XDG_CACHE_HOME/art. Keep the starter's dexopt probes on that same path.
+    env.pop("ANDROID_DATA", None)
     for key in ("APK_STARTER_PROFILE", "APK_STARTER_PROFILE_APPLIED", "APK_STARTER_PROGRAM"):
         env.pop(key, None)
     env["APK_STARTER_NATIVE"] = "1"

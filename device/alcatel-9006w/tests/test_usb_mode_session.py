@@ -19,6 +19,8 @@ class UsbModeSession(unittest.TestCase):
         self.run = root / "run"
         (self.run / "diagnostics").mkdir(parents=True)
         sys = root / "sys"
+        self.loop = sys / "block/loop0/loop/backing_file"
+        self.loop.parent.mkdir(parents=True)
         self.gadget = sys / "kernel/config/usb_gadget"
         self.pad = self.gadget / "diamond-pad"
         self.pc = self.gadget / "diamond-pc"
@@ -171,6 +173,28 @@ esac
         self.assertIn("unavailable after retry", self.lines("diamond-usb-mode-error"))
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
+    def test_pc_waits_for_the_last_private_mount_to_release(self):
+        self.start()
+        self.loop.write_text(str(self.image) + "\n")
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-request", "")
+        time.sleep(0.16)
+        self.assertFalse(self.pc.exists())
+        self.loop.unlink()
+        self.wait_for("diamond-usb-mode-state", "pc")
+        self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
+
+    def test_pc_refuses_a_still_mounted_share_and_restores_acm(self):
+        self.start()
+        self.loop.write_text(str(self.image) + "\n")
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-error", "USB mode pc unavailable")
+        self.wait_samples(3)
+        self.assertIn("still in local use", self.diag.read_text())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+        self.assertFalse(self.pc.exists())
+        self.assertTrue(self.loop.is_file())
+
     def test_transient_power_report_does_not_reset_active_modes(self):
         self.start()
         for mode in ("pc", "charge", "gip", "hid"):
@@ -316,7 +340,7 @@ esac
 BB="$1"
 RUN="$2"
 G="$RUN"
-RUNTIME="$RUN"
+DRIVERS="$RUN"
 publish() { printf '%s' "$2" > "$1"; }
 """ + script.read_text().replace("/sys/devices/",str(self.run)+"/absent/") + """
 mkdir "$DEBUG_RUN"

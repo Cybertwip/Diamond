@@ -45,16 +45,30 @@ error() { printf '[usb-mode] %s\n' "$*" >&2; publish "$ERROR" "$*"; }
 attr() { printf '%s\n' "$2" >"$1"; }
 mounted_local() { "$BB" awk -v p="$LOCAL" '$5==p {f=1} END {exit !f}' /proc/self/mountinfo; }
 
+image_in_use() {
+    for path in /sys/block/loop*/loop/backing_file; do
+        [ -r "$path" ] || continue
+        case "$("$BB" cat "$path")" in *"/usb-share/public.img") return 0;; esac
+    done
+    return 1
+}
+
 detach_local() {
     if mounted_local; then
         [ "$LOCAL_OWNED" = 1 ] || return 1
         "$BB" umount "$LOCAL" || return 1
         LOCAL_OWNED=0
     fi
-    # Refuse any other local loop attachment to the public image.
-    for path in /sys/block/loop*/loop/backing_file; do
-        [ -r "$path" ] || continue
-        case "$("$BB" cat "$path")" in *"/usb-share/public.img") return 1;; esac
+    # AUTOCLEAR can finish after umount returns. Never force another
+    # namespace's loop off the disk or share a still-mounted image.
+    retries=0
+    while image_in_use; do
+        if [ "$retries" -ge 15 ]; then
+            echo '[usb-mode] Public transfer volume still in local use' >&2
+            return 1
+        fi
+        "$BB" usleep 100000
+        retries=$((retries+1))
     done
 }
 attach_local() {
@@ -66,6 +80,8 @@ attach_local() {
     [ ! -L "$LOCAL" ] || return 1
     "$BB" mkdir -p "$LOCAL" || return 1
     if mounted_local; then [ "$LOCAL_OWNED" = 1 ]; return; fi
+    # A failed switch must not allocate another loop over the same file.
+    image_in_use && return 1
     # Read-only locally: the host is the only writer while PC mode is active.
     if "$BB" mount -t vfat -o loop,ro,nodev,nosuid,noexec "$IMAGE" "$LOCAL"; then
         LOCAL_OWNED=1

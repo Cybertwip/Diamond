@@ -411,6 +411,11 @@ static int shared_runtime(bool service) {
     struct stat st;
     if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
+    // A private namespace inherits all live mounts. Long-lived services must
+    // release their copy or the public image stays on a loop device even
+    // after USB Mode unmounts it. Only Books reads the local transfer volume.
+    if ((service || !books_app()) && umount2("/run/diamond-usb-share", MNT_DETACH) &&
+        errno != EINVAL && errno != ENOENT) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
     if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;

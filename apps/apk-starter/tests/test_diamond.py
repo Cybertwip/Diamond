@@ -1,8 +1,22 @@
 from pathlib import Path
 import pytest
 
-from apk_starter import diamond
+from apk_starter import dexopt, diamond
 from apk_starter.errors import StarterError
+from apk_starter.paths import Paths
+
+
+@pytest.mark.parametrize("machine", ["armv7l", "armv8l"])
+def test_pixi_uses_standalone_art_cache(tmp_path, monkeypatch, machine):
+    monkeypatch.setattr(dexopt.platform, "machine", lambda: machine)
+    card = tmp_path / "android"
+    info = f"41 32 179:1 /.diamond-android {card} rw,nosuid,nodev - ext4 /dev/mmcblk1p1 rw"
+    env = {"ANDROID_DATA": "/data", "DIAMOND_APK_ENVIRONMENT": "1"}
+    diamond.configure(env, Path("/opt/diamond-apk"), card, info)
+    paths = Paths.from_env(env)
+    assert "ANDROID_DATA" not in env
+    assert dexopt.dalvik_cache(paths, env) == card / "cache/art/arm"
+    assert dexopt.cache_file(paths, dexopt.boot_image(paths), env).parent == card / "cache/art/arm"
 
 
 def test_card_mount_requires_real_writable_private_mmc():
