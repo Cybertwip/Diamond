@@ -26,7 +26,7 @@ extern int crypto_hash_sha256_update(void *, const unsigned char *, unsigned lon
 extern int crypto_hash_sha256_final(void *, unsigned char *);
 
 enum {
-    CTW3_APPS = 1, CTW3_BOOT = 2,
+    CTW3_APPS = 1, CTW3_BOOT = 2, CTW_COMPONENT = 3,
     CTW3_BLOCK = 4u << 20, CTW3_BLOCKS = 512,
     CTW3_HEADER = 64, CTW3_SIGNATURE = 64, CTW3_TAG = 17, CTW3_SECTOR = 512
 };
@@ -171,7 +171,7 @@ static int ctw3_source(const struct ctw3_image *im, unsigned i, unsigned char *b
         struct stat st;
         int part = ctw3_file(im->directory, name, &st);
         if (part < 0) {
-            if (errno != ENOENT) return -1;
+            if (errno != ENOENT || im->data[8] == CTW_COMPONENT) return -1;
             /* Zero blocks have no file. Their signed digest must still match. */
             memset(buf, 0, n);
         } else {
@@ -179,7 +179,9 @@ static int ctw3_source(const struct ctw3_image *im, unsigned i, unsigned char *b
             int bad = (uint64_t)st.st_size != n + sizeof tag ||
                       ctw3_io(part, tag, sizeof tag, 0, 0) || memcmp(tag, "DMBLK003", 8) ||
                       tag[8] != im->data[9] || !ctw3_le(tag + 9, 8) ||
-                      ctw3_le(tag + 9, 8) > im->version || ctw3_io(part, buf, n, sizeof tag, 0);
+                      ctw3_le(tag + 9, 8) > im->version ||
+                      (im->data[8] == CTW_COMPONENT && ctw3_le(tag + 9, 8) != im->version) ||
+                      ctw3_io(part, buf, n, sizeof tag, 0);
             close(part);
             if (bad) return -1;
         }
