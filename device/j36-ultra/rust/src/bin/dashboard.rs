@@ -6,6 +6,8 @@
 #![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
 #[path = "../shared_dashboard.rs"]
 mod shared_dashboard;
+#[path = "../updates.rs"]
+mod updates;
 #[path = "../notifications.rs"]
 mod phone_notifications;
 #[path = "../archive_extract.rs"]
@@ -3018,6 +3020,7 @@ fn main() -> io::Result<()> {
     let mut status = wifi::Status::default();
     let mut settings_open = false;
     let mut home = true;
+    let mut updates = updates::Updates::new();
     let home_tiles = shared_dashboard::home_tiles(false);
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;home_scene::COUNT];
@@ -3201,6 +3204,7 @@ fn main() -> io::Result<()> {
             info_rx = Some(rx);
         }
         status.update_wifi(&wifi);
+        updates.poll(wifi.connected(),frame);
         status.update_clock();
 
         if let Ok(message) = notice_rx.try_recv() { notice = message; }
@@ -3966,8 +3970,15 @@ fn main() -> io::Result<()> {
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
+        let update_open=updates.visible() && home && child.is_none() && !settings_open && browsing.is_none()
+            && !power_menu && !wifi.active() && !alerts.visible() && !setup_required && !calibration
+            && recent_selection.is_none() && mode_pending.is_none() && clock_editor.is_none() && !standby;
         let alert_keys=!power_menu&&alerts.visible()&&(child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.runner.is_some()));
         for key in pressed {
+            if update_open && !matches!(key,114|115|116) {
+                if updates.key(key) {power_requested=Some(73);}
+                continue;
+            }
             if alert_keys&&!matches!(key,114|115) {
                 if child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.captured) {alerts.key(key,Instant::now());}
                 continue;
@@ -4706,6 +4717,7 @@ fn main() -> io::Result<()> {
         if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
+            if update_open {updates.draw(&mut screen);}
                 screen.present()?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;

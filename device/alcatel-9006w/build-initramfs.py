@@ -188,6 +188,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         if mount_script.count(b"expected_arch=arm\n") != 1:
             raise ValueError("Apps mount script is missing its kernel architecture setting")
         mount_script = mount_script.replace(b"expected_arch=arm\n", f"expected_arch={kernel_arch}\n".encode())
+        entries["etc/diamond-ctw-arch"] = kernel_arch.encode(), stat.S_IFREG | 0o444
         entries["etc/diamond-apps.conf"] = config_data, stat.S_IFREG | 0o644
         entries["sbin/diamond-apps-mount"] = mount_script, stat.S_IFREG | 0o755
     if application_supervisor is not None:

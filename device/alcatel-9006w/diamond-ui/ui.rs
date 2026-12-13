@@ -2008,6 +2008,9 @@ fn startup_stage(stage:&str) {
 fn run_live(options: Options) -> io::Result<()> {
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
+    let mut updates=super::updates::Updates::new();
+    let show_update=|app:&App| app.page==Page::Home && !app.alerts.visible() && !app.screen_lock.captures_input()
+        && !app.usb.active() && !app.debug_usb.active() && !app.busy && !app.app_menu;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     app.phone_capable = Path::new("/run/diamond-modem-present").is_file();
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
@@ -2138,6 +2141,10 @@ fn run_live(options: Options) -> io::Result<()> {
             inputs.discard_pending_contacts();
         }
         if app.screen_lock.tick(polled){frame_clock.invalidate();}
+        if updates.poll(app.status.radio.wifi_connected,polled){
+            app.cancel_gestures();
+            frame_clock.invalidate();
+        }
         if app.phone_capable&&alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
         if app.phone_capable&&app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
@@ -2375,6 +2382,21 @@ fn run_live(options: Options) -> io::Result<()> {
                 continue;
             }
             if app.busy{continue;}
+            if updates.visible() && show_update(&app) && !matches!(event,Event::Power(_)|Event::Key(116)) {
+                let restart=match event {
+                    Event::Key(key)=>updates.key(key),
+                    Event::Touch(touch)=>{
+                        let (phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
+                        updates.touch(phase,x,y,screen.width as i32,screen.height as i32)
+                    }
+                    _=>false,
+                };
+                if restart {
+                    app.page=Page::Power;
+                    dispatch(&mut app,Action::Reboot,screen.width,screen.height,&work)?;
+                }
+                continue;
+            }
             if app.debug_usb.active()&&!matches!(event,Event::Power(_)|Event::Key(116)) {
                 app.debug_usb.event(&event,screen.width as i32,screen.height as i32);
                 continue;
@@ -2540,6 +2562,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 }
             }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
+            if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
             perf_samples+=1;
             perf_render+=render_started.elapsed().as_secs_f64()*1000.;
             perf_bytes+=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len() as u64);

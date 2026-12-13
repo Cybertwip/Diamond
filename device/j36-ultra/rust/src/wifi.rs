@@ -507,6 +507,7 @@ impl Wifi {
         self.selection = 0;
         self.panel_open.store(true, Ordering::Release);
     }
+    pub fn connected(&self) -> bool { self.state.connected }
     pub fn label(&self) -> String { if self.state.connected { "CONNECTED" } else { "CONFIGURE" }.into() }
     pub fn stop(&mut self) { self.stopping.store(true, Ordering::Release); }
     pub fn stopped(&mut self) -> bool {

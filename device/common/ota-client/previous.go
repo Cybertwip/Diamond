@@ -215,6 +215,10 @@ func (p *previous) matches(path string) bool {
 		return false
 	}
 	defer dir.Close()
+	return p.matchesDir(dir)
+}
+
+func (p *previous) matchesDir(dir *os.File) bool {
 	a, err := dir.Stat()
 	b, e := p.dir.Stat()
 	if err != nil || e != nil || !os.SameFile(a, b) {
@@ -246,8 +250,8 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.Rmdir(backup)
 	if err := syscall.Rename(dest, backup); err != nil {
+		_ = syscall.Rmdir(backup)
 		return err
 	}
 	if !old.matches(backup) {
@@ -261,12 +265,18 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 	if err := root.Sync(); err != nil {
 		return err
 	}
-	if !old.matches(backup) {
+	retired, err := openDir(backup)
+	if err != nil {
+		return err
+	}
+	defer retired.Close()
+	if !old.matchesDir(retired) {
 		return errKeep
 	}
-	// Never recursively delete contents supplied by the drive.
+	// Delete only checked names via the open directory. Never follow a
+	// substituted path or recursively delete contents supplied by the drive.
 	for name, info := range old.files {
-		path := filepath.Join(backup, name)
+		path := filepath.Join(anchor(retired), name)
 		current, err := os.Lstat(path)
 		if err != nil || !unchanged(current, info) {
 			return errKeep
@@ -275,5 +285,8 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 			return err
 		}
 	}
-	return nil
+	if !sameDir(retired) {
+		return errKeep
+	}
+	return syscall.Rmdir(backup)
 }
