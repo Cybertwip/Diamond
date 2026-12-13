@@ -92,6 +92,8 @@ def is_windows_exe(path):
 
 def catalog(root, windows=False):
     result = []
+    if root.is_symlink():
+        return result
     supported = is_windows_exe if windows else is_x86_elf
     scanned = 0
     for directory, dirs, files in os.walk(root, followlinks=False):
@@ -115,7 +117,8 @@ def start_program(program, env, windows):
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     root = card / "apps"
     guest = dict(env)
-    if (root.is_symlink() or not program.resolve(strict=True).is_relative_to(root)
+    if (root.is_symlink() or not program.is_relative_to(root)
+            or program.resolve(strict=True) != program
             or not (is_windows_exe(program) if windows else is_x86_elf(program))):
         raise RuntimeError("The selected executable is no longer available.")
     if windows:

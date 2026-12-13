@@ -21,6 +21,68 @@ class Box86Environment(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 launcher.check_mount(card, invalid)
 
+    def test_windows_catalog_uses_native_check_only_for_exe_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as check:
+            root = Path(tmp) / "apps"
+            folder = root / "Card game"
+            folder.mkdir(parents=True)
+            exe = folder / "Play.EXE"
+            exe.write_bytes(b"MZ")
+            (folder / "helper.dll").write_bytes(b"MZ")
+            (folder / ".hidden.exe").write_bytes(b"MZ")
+            (folder / "alias.exe").symlink_to(exe)
+            (root / "alias").symlink_to(folder)
+            check.return_value.returncode = 0
+            self.assertEqual(launcher.catalog(root, windows=True), [exe])
+            check.assert_called_once_with(
+                ["/usr/bin/diamond-windows", "--check", exe.name], cwd=folder)
+            check.return_value.returncode = 1
+            self.assertEqual(launcher.catalog(root, windows=True), [])
+            check.reset_mock()
+            self.assertEqual(launcher.catalog(root / "alias", windows=True), [])
+            check.assert_not_called()
+
+    def test_windows_launch_rechecks_file_and_isolates_prefixes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp).resolve()
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            with patch.object(launcher, "WINDOWS_CARD", card), patch.object(
+                    Path, "read_text", return_value=mount) as mounts, patch.object(
+                    launcher.subprocess, "run") as check, patch.object(
+                    launcher.subprocess, "Popen") as spawn:
+                check.return_value.returncode = 0
+                ids = []
+                env = {"DISPLAY": ":1"}
+                for game in ("one", "two", "one"):
+                    folder = card / "apps" / game
+                    folder.mkdir(parents=True, exist_ok=True)
+                    exe = folder / "Start Here.exe"
+                    exe.write_bytes(b"MZ")
+                    launcher.start_program(exe, env, windows=True)
+                    check.assert_called_with(
+                        [launcher.WINDOWS_LAUNCHER, "--check", exe.name], cwd=folder)
+                    args, kwargs = spawn.call_args
+                    self.assertEqual(args, ([launcher.WINDOWS_LAUNCHER, "--run", exe.name],))
+                    self.assertEqual(kwargs["cwd"], folder)
+                    self.assertFalse(kwargs.get("shell"))
+                    ids.append(kwargs["env"]["DIAMOND_DEBUG_APP_ID"])
+                self.assertRegex(ids[0], r"^sd-[0-9a-f]{32}$")
+                self.assertEqual(ids[0], ids[2])
+                self.assertNotEqual(ids[0], ids[1])
+                self.assertNotIn("DIAMOND_DEBUG_APP_ID", env)
+                spawn.reset_mock()
+                check.return_value.returncode = 1
+                with self.assertRaises(RuntimeError):
+                    launcher.start_program(exe, env, windows=True)
+                check.return_value.returncode = 0
+                (card / "apps" / "alias").symlink_to(folder)
+                with self.assertRaises(RuntimeError):
+                    launcher.start_program(card / "apps" / "alias" / exe.name, env, windows=True)
+                mounts.return_value = mount.replace(".diamond-windows", ".diamond-box86")
+                with self.assertRaises(RuntimeError):
+                    launcher.start_program(exe, env, windows=True)
+                spawn.assert_not_called()
+
     @patch.object(launcher, "BOX64", False)
     def test_catalog_only_linux_elf32_i386(self):
         with tempfile.TemporaryDirectory() as tmp:

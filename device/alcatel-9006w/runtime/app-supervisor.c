@@ -465,9 +465,12 @@ static int shared_runtime(bool service) {
         }
         if (!strcmp(app_id,"box86")) {
             bool windows = !access(RUNTIME "/usr/bin/diamond-windows", X_OK);
-            if (diamond_bind_box86_sd(RUNTIME "/tmp/diamond-box86", RUNTIME "/tmp/diamond-sd-mount", APP_UID) ||
-                (windows && diamond_bind_sd_environment(RUNTIME DIAMOND_WIN_HOME,
-                    RUNTIME "/tmp/diamond-sd-mount", APP_UID, ".diamond-windows"))) {
+            const struct diamond_sd_profile profiles[] = {
+                {RUNTIME "/tmp/diamond-box86", ".diamond-box86"},
+                {RUNTIME DIAMOND_WIN_HOME, ".diamond-windows"},
+            };
+            if (diamond_bind_sd_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID,
+                                         profiles, windows ? 2 : 1)) {
                 guest_storage_failed=true;
                 fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
                 return -1;
