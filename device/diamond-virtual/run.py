@@ -189,14 +189,20 @@ def test_tv(conn, log, report):
 
 
 def run_tv(bits, args):
-    if bits != 32 or args.diagnostic or args.apps or args.usb or args.sd or args.rotation or args.charging:
+    if bits != 32 or args.diagnostic or args.apps or args.sd or args.rotation or args.charging:
         raise ValueError("The native TV prototype accepts only ARM32 without phone hardware or disks")
-    if args.linux:
+    if args.linux or args.usb:
         command = [sys.executable, str(HERE.parent / TV / "softboot.py")]
+        if args.usb:
+            if args.linux:
+                raise ValueError("Use --linux for the test suite or --usb for a single TV package")
+            command += ["--usb", str(args.usb)]
+            if args.smoke:
+                command.append("--smoke")
         if args.offline:
             command.append("--offline")
         return subprocess.check_call(command)
-    package = ROOT / "build/package/armv5te" / TV
+    package = ROOT / "build/stage/armv5te" / TV
     elf = package / "diamond-virt.elf"
     if not elf.is_file():
         raise ValueError(f"First run make {TV}")

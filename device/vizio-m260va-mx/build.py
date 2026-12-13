@@ -42,7 +42,7 @@ def build():
         subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", elf, binary], cwd=tmp, check=True)
         files = {name: (tmp / name).read_bytes() for name in (binary, elf)}
         files["LICENSE_DEJAVU"] = (HERE.parent / "j36-ultra/assets/ui/LICENSE_DEJAVU").read_bytes()
-        publish(ROOT / "build/package/armv5te" / HERE.name, files, {
+        publish(ROOT / "build/stage/armv5te" / HERE.name, files, {
             "schema": "diamond.tv.emulator.v1", "machine": "versatilepb",
             "cpu": "arm926", "architecture": "armv5te", "ram_mib": 64,
             "flashable": False, "board": HERE.name, "entry": elf,

@@ -16,10 +16,8 @@ _start:
     bl dashboard
 2:  b 2b
 
-#ifndef TV_RAM_BOOT
 .section .rodata
 .global font
 font:
     .incbin "ascii.a8"
-#endif
 .section .note.GNU-stack,"",%progbits

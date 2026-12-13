@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 /* QEMU Versatile/PB only. The FAT volume is a read-only USB device.
  * The staging buffer and trial bank live entirely in guest RAM. */
-#include "usb_update.h"
+#include "native.h"
 #include "usb_storage.h"
 #include <string.h>
 
 extern int versatile_usb_open(struct tv_msc *disk);
 extern void versatile_usb_stop(void);
+extern void versatile_display_stop(void);
 static struct tv_msc disk;
 
 enum {
@@ -18,17 +19,6 @@ enum {
 struct trial {
     uint32_t bytes, written, version;
 };
-
-void board_init(void) {}
-
-void board_log(const char *message) {
-    volatile uint32_t *uart = (volatile uint32_t *)0x101f1000;
-    while (*message) {
-        while (uart[6] & 32u) {}
-        uart[0] = (unsigned char)*message++;
-    }
-    uart[0] = '\n';
-}
 
 static int prepare(void *ctx, uint32_t bytes) {
     struct trial *bank = ctx;
@@ -73,36 +63,34 @@ static void handoff(void *ctx, const struct tv_linux *image) {
     memcpy((void *)FDT, image->dtb, image->dtb_size);
     memcpy((void *)INITRD, image->initrd, image->initrd_size);
     versatile_usb_stop();
+    versatile_display_stop();
     board_log("Diamond RAM boot -> Linux ARMv5");
     tv_linux_jump((void *)KERNEL, (void *)FDT);
     board_log("Unsupported CPU state");
 }
 
-void dashboard(void) {
-    if (versatile_usb_open(&disk)) {
-        board_log("USB storage unavailable");
-        return;
+enum update_result board_update(struct tv_pending *pending) {
+    static struct trial bank;
+    if (!disk.sectors) {
+        if (versatile_usb_open(&disk)) {
+            pending->version = 0;
+            board_log("USB storage unavailable");
+            return USB_UNAVAILABLE;
+        }
+        board_log("USB mass storage ready");
     }
-    board_log("USB mass storage ready");
-    struct trial bank = {0};
-    struct tv_pending pending = {0};
     const struct tv_upgrade io = {
         .context = &bank, .media = &disk, .sector = tv_msc_sector, .sectors = disk.sectors,
         .staging = (uint8_t *)STAGING, .capacity = BANK_SIZE, .running_version = 1,
         .bank_bytes = BANK_SIZE, .prepare_inactive = prepare, .write_inactive = stage,
         .read_inactive = readback, .schedule_trial = schedule, .run_linux = handoff
     };
-    enum update_result first = tv_usb_update(&io, &pending);
-    if ((first != USB_RAM_READY && first != USB_READY) || bank.bytes || bank.version) {
-        board_log("FAT package rejected");
-        return;
-    }
-    /* This headless test supplies the second OK on behalf of the operator. */
-    board_log("FAT package verified, simulating confirmation");
-    if (tv_usb_update(&io, &pending) == USB_RESTART && first == USB_READY) {
+    enum update_result result = tv_usb_update(&io, pending);
+    if (result == USB_RESTART) {
         struct tv_linux image;
         if (!tv_linux_parse((const uint8_t *)TRIAL+128, bank.bytes-128, &image))
             handoff(&bank, &image);
+        return USB_FAILED;
     }
-    board_log("Linux handoff failed");
+    return result;
 }

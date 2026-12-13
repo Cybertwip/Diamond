@@ -334,6 +334,7 @@ void dashboard(void) {
                     status = "OK   Check USB for updates";
                 } else if (key == SELECT && !mode) {
                     status = messages[board_update(&pending)];
+                    board_log(status);
                 }
             } else if (page == DISPLAY) {
                 mode = (mode + (key == LEFT ? 5 : 1)) % 6;

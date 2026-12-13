@@ -67,6 +67,6 @@ jobs:
           path: |
             build/reports/**/serial.log
             build/reports/**/dashboard.ppm
-            build/package/armv5te/vizio-m260va-mx/usb/*.JPG
+            build/stage/armv5te/vizio-m260va-mx/usb/*.JPG
           if-no-files-found: warn
           retention-days: 7

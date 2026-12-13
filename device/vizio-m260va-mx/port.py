@@ -15,7 +15,7 @@ CRYPTO = [WOLF / "wolfcrypt/src" / (name + ".c") for name in
           ("ed25519", "sha256", "sha512", "fe_low_mem", "ge_low_mem")]
 ARM = ["-mcpu=arm926ej-s", "-marm", "-mfloat-abi=soft"]
 CHECKS = ["-Wall", "-Wextra", "-Werror"]
-PACKAGE = ROOT / "build/package/armv5te" / HERE.name / "port"
+PACKAGE = ROOT / "build/stage/armv5te" / HERE.name / "port"
 STAGE = ROOT / "build/stage" / HERE.name
 
 

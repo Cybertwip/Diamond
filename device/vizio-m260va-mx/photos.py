@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 BOARD = "armv5te/vizio-m260va-mx"
 CAPTURES = ROOT / "build/reports" / BOARD
-PHOTO_DIR = ROOT / "build/package" / BOARD / "usb"
+PHOTO_DIR = ROOT / "build/stage" / BOARD / "usb"
 PHOTOS = {"DIAMOND.JPG": "dashboard.ppm", "COLORS.JPG": "colors.ppm"}
 
 

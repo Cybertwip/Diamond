@@ -26,10 +26,20 @@ int board_select(enum tv_source source) {
 
 int board_standby(void) { return -1; }
 
+#ifndef TV_RAM_BOOT
 enum update_result board_update(struct tv_pending *pending) {
     (void)pending;
     return USB_UNAVAILABLE;
 }
+#else
+void versatile_display_stop(void) {
+    LCD(0x18) = 0;
+    KMI(0) = 0;
+    TIMER(8) = 0;
+    TIMER(0x0c) = 1;
+    REG(0x10140014) = 1u << 4;
+}
+#endif
 
 void board_log(const char *message) {
     while (*message) {

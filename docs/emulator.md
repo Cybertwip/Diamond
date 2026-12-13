@@ -96,7 +96,7 @@ host's video output to HDMI and put the emulator window on that screen.
 1. Use an empty FAT32 drive of at least 1 GB. [Vizio's photo instructions](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=30)
    specify a write speed above 10 Mb/s and no unrelated files.
 2. Copy **only** `DIAMOND.JPG` and `COLORS.JPG` from
-   `build/package/armv5te/vizio-m260va-mx/usb/` to the root of the drive.
+   `build/stage/armv5te/vizio-m260va-mx/usb/` to the root of the drive.
 3. Open the pictures in the TV's photo viewer. `DIAMOND.JPG` shows a still
    frame of the dashboard. Use `COLORS.JPG` to check color order, grayscale,
    cropping at the 0%, 2.5% and 5% guides, and whether the circle stays round.
