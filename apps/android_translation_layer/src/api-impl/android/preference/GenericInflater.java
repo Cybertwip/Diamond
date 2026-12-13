@@ -58,7 +58,7 @@ abstract class GenericInflater<T, P extends GenericInflater.Parent> {
 
 	private final Object[] mConstructorArgs = new Object[2];
 
-	private static final Class[] mConstructorSignature = new Class[] {
+	private static final Class[] mConstructorSignature = {
 		Context.class, AttributeSet.class};
 
 	private static final HashMap sConstructorMap = new HashMap();
@@ -373,13 +373,13 @@ abstract class GenericInflater<T, P extends GenericInflater.Parent> {
 	 */
 	public final T createItem(String name, String prefix, AttributeSet attrs)
 	    throws ClassNotFoundException, InflateException {
-		Constructor constructor = (Constructor)sConstructorMap.get(name);
+		Constructor<?> constructor = (Constructor<?>) sConstructorMap.get(name);
 
 		try {
 			if (null == constructor) {
 				// Class not found in the cache, see if it's real,
 				// and try to add it
-				Class clazz = mContext.getClassLoader().loadClass(
+				Class<?> clazz = mContext.getClassLoader().loadClass(
 				    prefix != null ? (prefix + name) : name);
 				constructor = clazz.getConstructor(mConstructorSignature);
 				constructor.setAccessible(true);

@@ -203,9 +203,9 @@ public class TransitionInflater {
 
 		try {
 			synchronized (sConstructors) {
-				Constructor constructor = sConstructors.get(className);
+				Constructor<?> constructor = sConstructors.get(className);
 				if (constructor == null) {
-					Class c = mContext.getClassLoader().loadClass(className).asSubclass(expectedType);
+					Class<?> c = mContext.getClassLoader().loadClass(className).asSubclass(expectedType);
 					if (c != null) {
 						constructor = c.getConstructor(sConstructorSignature);
 						constructor.setAccessible(true);

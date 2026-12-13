@@ -696,7 +696,7 @@ public class PropertyValuesHolder implements Cloneable {
 		// TODO: faster implementation...
 		Method returnVal = null;
 		String methodName = getMethodName(prefix, mPropertyName);
-		Class args[] = null;
+		Class<?>[] args = null;
 		if (valueType == null) {
 			try {
 				returnVal = targetClass.getMethod(methodName, args);
@@ -704,8 +704,8 @@ public class PropertyValuesHolder implements Cloneable {
 				// Swallow the error, log it later
 			}
 		} else {
-			args = new Class[1];
-			Class typeVariants[];
+			args = new Class<?>[1];
+			Class<?>[] typeVariants;
 			if (valueType.equals(Float.class)) {
 				typeVariants = FLOAT_VARIANTS;
 			} else if (valueType.equals(Integer.class)) {
@@ -713,10 +713,10 @@ public class PropertyValuesHolder implements Cloneable {
 			} else if (valueType.equals(Double.class)) {
 				typeVariants = DOUBLE_VARIANTS;
 			} else {
-				typeVariants = new Class[1];
+				typeVariants = new Class<?>[1];
 				typeVariants[0] = valueType;
 			}
-			for (Class typeVariant : typeVariants) {
+			for (Class<?> typeVariant : typeVariants) {
 				args[0] = typeVariant;
 				try {
 					returnVal = targetClass.getMethod(methodName, args);
@@ -828,7 +828,7 @@ public class PropertyValuesHolder implements Cloneable {
 		}
 		// We can't just say 'else' here because the catch statement sets mProperty to null.
 		if (mProperty == null) {
-			Class targetClass = target.getClass();
+			Class<?> targetClass = target.getClass();
 			if (mSetter == null) {
 				setupSetter(targetClass);
 			}
@@ -884,7 +884,7 @@ public class PropertyValuesHolder implements Cloneable {
 		} else {
 			try {
 				if (mGetter == null) {
-					Class targetClass = target.getClass();
+					Class<?> targetClass = target.getClass();
 					setupGetter(targetClass);
 					if (mGetter == null) {
 						// Already logged the error - just return to avoid NPE
@@ -1712,7 +1712,7 @@ public class PropertyValuesHolder implements Cloneable {
 
 	static private long getVoidMethod(Class targetClass, String methodName, Class type,
 	                                  int numParams) {
-		Class[] params = new Class[numParams];
+		Class<?>[] params = new Class<?>[numParams];
 		Arrays.fill(params, type);
 		Method method = null;
 		try {
@@ -1720,7 +1720,7 @@ public class PropertyValuesHolder implements Cloneable {
 			method = targetClass.getMethod(methodName, params);
 		} catch (NoSuchMethodException e) {
 			// GetMethodID() also finds non-public methods
-			for (Class c = targetClass; c != null && method == null; c = c.getSuperclass()) {
+			for (Class<?> c = targetClass; c != null && method == null; c = c.getSuperclass()) {
 				try {
 					method = c.getDeclaredMethod(methodName, params);
 				} catch (NoSuchMethodException e2) {

@@ -217,8 +217,8 @@ public class XmlUtils {
 			return;
 		}
 
-		Set s = val.entrySet();
-		Iterator i = s.iterator();
+		Set<?> s = val.entrySet();
+		Iterator<?> i = s.iterator();
 
 		out.startTag(null, "map");
 		if (name != null) {
@@ -226,7 +226,7 @@ public class XmlUtils {
 		}
 
 		while (i.hasNext()) {
-			Map.Entry e = (Map.Entry)i.next();
+			Map.Entry<?, ?> e = (Map.Entry<?, ?>) i.next();
 			writeValueXml(e.getValue(), (String)e.getKey(), out);
 		}
 
@@ -534,7 +534,7 @@ public class XmlUtils {
 	 */
 	public static final HashMap readThisMapXml(XmlPullParser parser, String endTag, String[] name)
 	    throws XmlPullParserException, java.io.IOException {
-		HashMap map = new HashMap();
+		HashMap<String, Object> map = new HashMap<>();
 
 		int eventType = parser.getEventType();
 		do {
@@ -577,7 +577,7 @@ public class XmlUtils {
 	 */
 	public static final ArrayList readThisListXml(XmlPullParser parser, String endTag, String[] name)
 	    throws XmlPullParserException, java.io.IOException {
-		ArrayList list = new ArrayList();
+		ArrayList<Object> list = new ArrayList<>();
 
 		int eventType = parser.getEventType();
 		do {
@@ -618,7 +618,7 @@ public class XmlUtils {
 	 */
 	public static final HashSet readThisSetXml(XmlPullParser parser, String endTag, String[] name)
 	    throws XmlPullParserException, java.io.IOException {
-		HashSet set = new HashSet();
+		HashSet<Object> set = new HashSet<>();
 
 		int eventType = parser.getEventType();
 		do {
