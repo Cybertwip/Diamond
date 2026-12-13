@@ -35,7 +35,6 @@ class UsbModeSession(unittest.TestCase):
         self.link.parent.mkdir(parents=True)
         self.power = sys / "class/power_supply/pm8916-usb/online"
         self.power.parent.mkdir(parents=True)
-        self.power.write_text("1\n")
         log = self.run / "pad-start"
         self.log = log
 
@@ -248,6 +247,10 @@ esac
         self.link.write_text("powered\n")
         self.wait_samples(3)
         self.assertEqual("1", self.lines("diamond-usb-attachment"))
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-request", "")
+        self.wait_samples(1)
+        self.assertFalse(self.pc.exists())
         self.link.write_text("configured\n")
         self.request("1 gip")
         self.wait_for("diamond-usb-mode-state", "gip")
@@ -260,6 +263,25 @@ esac
         self.link.write_text("configured\n")
         self.wait_for("diamond-usb-attachment", "1")
         self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
+
+    def test_idle_link_loss_retires_menu_without_waiting_for_power_removal(self):
+        self.start()
+        self.link.write_text("powered\n")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.assertEqual("", self.lines("diamond-usb-attachment"))
+        self.link.write_text("configured\n")
+        self.wait_for("diamond-usb-attachment", "1")
+        self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
+
+    def test_failed_mode_with_power_but_no_host_cannot_restore_standard(self):
+        self.start()
+        self.request("1 charge")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.link.write_text("not attached\n")
+        self.request("1 debug")  # debug is disabled by this fixture
+        self.wait_for("diamond-usb-attachment", "")
+        self.assertEqual("charge", self.lines("diamond-usb-mode-state"))
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
 
 if __name__ == "__main__":

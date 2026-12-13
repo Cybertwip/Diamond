@@ -174,8 +174,8 @@ recover_pad() {
 }
 # This board's ChipIdea port is peripheral-only. PM8916 reports incoming
 # power, while only a configured UDC proves a host selected a configuration.
-# Keep the discovery ACM bound for a late host. Explicit Charge Only, in
-# contrast, unbinds ACM and keeps its existing session until a real unplug.
+# Keep the discovery ACM bound for a late host. Selecting Charge Only
+# explicitly unbinds ACM and preserves the session until a real unplug.
 automatic_mode() {
     if [ "$POWERED" = 0 ] && [ "$online" = 0 ]; then
         idle=standard
@@ -301,7 +301,10 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
         # A delayed UI write must not change the next cable's gadget mode.
         request_token=${request%% *}
         requested=${request#* }
-        if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ]; then
+        # A tap from an open menu can arrive during the unplug debounce.
+        # Manual Charge Only keeps its token even with the UDC unbound.
+        if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ] &&
+           [ "$online" = 1 ] && { [ "$MODE" != standard ] || [ "$link" = configured ]; }; then
             if ! switch_mode "$requested"; then
                 error "USB mode $requested unavailable"
                 standard || error "USB mode cleanup incomplete"

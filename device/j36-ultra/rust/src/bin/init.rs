@@ -1971,7 +1971,12 @@ impl StorageSession {
         let value = fs::read_to_string("/storage-mode-processing").unwrap_or_default();
         let _ = fs::remove_file("/storage-mode-processing");
         let attachment=fs::read_to_string(layout::USB_ATTACHMENT).unwrap_or_default();
-        let powered=!attachment.is_empty();
+        // An open menu may still have the old token during detach debounce.
+        // Only the discovery reader needs to be configured at selection time.
+        let host_available = !attachment.is_empty() && (self != Self::Standard || {
+            let input = CableInput::read(false);
+            input.receiving() && input.link == Some(true)
+        });
         let command=if let Some((token,mode))=value.trim().split_once(' ') {
             if token!=attachment.trim() {return None;}
             mode
@@ -1980,11 +1985,11 @@ impl StorageSession {
             "debug-on" | "debug-off" => {
                 *debug=command=="debug-on";
                 let _=fs::write(DEBUG_PREFERENCE_PENDING, if *debug {"pc"} else {"off"});
-                if !powered { Self::Standard }
+                if !host_available { Self::Standard }
                 else if matches!(self,Self::Pc|Self::Debug) { Self::select(true,*debug) }
                 else { self }
             }
-            _ if !powered => Self::Standard,
+            _ if !host_available => Self::Standard,
             "pc" => Self::select(true,*debug),
             "charge" => Self::Charge,
             "gip" if Path::new("/usb/system/bin/gamepad-usb").exists() => Self::Gip,
