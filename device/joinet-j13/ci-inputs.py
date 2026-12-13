@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Export or restore only the hash-pinned J13 boot inputs used by CI."""
+"""Export or restore only the hash-pinned J13 boot inputs for local and CI builds."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
+import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -43,14 +44,22 @@ def restore(archive, stock):
     with zipfile.ZipFile(archive) as source:
         if sorted(source.namelist()) != sorted(files):
             raise ValueError("Expected exactly the pinned J13 boot files")
-        stock.mkdir(parents=True, exist_ok=False)
-        for name, expected in files.items():
-            if source.getinfo(name).file_size > 32 * 1024 * 1024:
-                raise ValueError(f"Oversized J13 input: {name}")
-            data = checked(name, source.read(name), expected)
-            path = stock / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        # Reuse an intact extraction without overwriting an existing capture.
+        if stock.exists():
+            for name, expected in files.items():
+                checked(name, (stock / name).read_bytes(), expected)
+            return
+        stock.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=stock.parent) as tmp:
+            staged = Path(tmp) / "stock"
+            for name, expected in files.items():
+                if source.getinfo(name).file_size > 32 * 1024 * 1024:
+                    raise ValueError(f"Oversized J13 input: {name}")
+                data = checked(name, source.read(name), expected)
+                path = staged / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            staged.rename(stock)
 
 
 if __name__ == "__main__":

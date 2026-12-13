@@ -87,7 +87,9 @@ J13_REPORT := $(BOARD_REPORT_ROOT)/joinet-j13
 J13_PACKAGE := $(BOARD_PACKAGE_ROOT)/joinet-j13
 J13_SOURCE_BUILD := $(strip $(J13_KERNEL_SOURCE) $(J13_KERNEL_CONFIG))
 J13_STOCK_ROOTS := firmware/joinet-j13/stock $(J13_STAGE)/stock
-J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(firstword $(foreach dir,$(J13_STOCK_ROOTS),$(if $(wildcard $(dir)/misc/boot.img),$(dir)))))
+J13_CAPTURE := $(firstword $(foreach dir,$(J13_STOCK_ROOTS),$(if $(wildcard $(dir)/misc/boot.img),$(dir))))
+J13_BUNDLED_STOCK := $(J13_STAGE)/bundled-stock
+J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(or $(J13_CAPTURE),$(J13_BUNDLED_STOCK)))
 J13_APPS ?= $(if $(strip $(J13_STOCK)),1,0)
 J13_APPS_IMAGE := $(J13_STAGE)/apps/diamond-apps.img
 joinet-j13: $(if $(strip $(J13_STOCK)),joinet-j13-package,joinet-j13-initramfs) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
@@ -109,6 +111,12 @@ joinet-j13-ui: joinet-j13-check
 	$(PYTHON) device/alcatel-9006w/build-diamond-ui.py --board joinet-j13 --prepare-toolchain --stage $(J13_STAGE)/ui --output $(J13_STAGE)/dashboard $(J13_UI_ARGS)
 joinet-j13-apps: joinet-j13-check
 	$(PYTHON) device/joinet-j13/build-apps.py --stage $(J13_STAGE) --output $(J13_STAGE)/apps
+ifeq ($(J13_STOCK),$(J13_BUNDLED_STOCK))
+.PHONY: joinet-j13-inputs
+joinet-j13-inputs: joinet-j13-check
+	$(PYTHON) device/joinet-j13/ci-inputs.py restore device/joinet-j13/kernel/stock-inputs.zip --stock "$(J13_STOCK)"
+joinet-j13-initramfs: joinet-j13-inputs
+endif
 joinet-j13-initramfs: joinet-j13-ui joinet-j13-busybox joinet-j13-target $(if $(filter 1,$(J13_APPS)),joinet-j13-apps)
 	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz $(if $(strip $(J13_STOCK)),--stock "$(J13_STOCK)") $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE)) $(J13_INITRAMFS_ARGS)
 joinet-j13-boot: joinet-j13-initramfs
