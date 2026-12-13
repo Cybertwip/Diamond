@@ -214,6 +214,14 @@ static int cmp_process(struct cmp_stream *s, int root, const char *slug, uint64_
         if (fstatvfs(root,&info) || info.f_favail < 4) goto out;
         space.bytes = (int64_t)info.f_bavail * info.f_frsize - 16384;
         space.inodes = info.f_favail - 3;
+        /* A failed write can leave most of the free space in our private
+         * staging inode. cmp_save unlinks it before the first new write. */
+        struct stat temp;
+        if (state >= 0 && !fstatat(state,".stage",&temp,AT_SYMLINK_NOFOLLOW) &&
+            S_ISREG(temp.st_mode) && temp.st_nlink == 1) {
+            space.bytes += (int64_t)temp.st_blocks * 512;
+            ++space.inodes;
+        }
     } else if (state < 0) {
         if (mkdirat(root,CMP_STATE,0755) || fsync(root)) goto out;
         state = openat(root,CMP_STATE,CMP_DIR);
@@ -230,7 +238,9 @@ static int cmp_process(struct cmp_stream *s, int root, const char *slug, uint64_
         if ((kind != 1 && kind != 2) || !n || n >= sizeof path || mode > 0777 ||
             size > s->image.length || cmp_read(s,path,-1,n) || memchr(path,0,n)) goto out;
         path[n] = 0;
-        if (strcmp(last,path) >= 0 || !cmp_safe_path(path,kind == 2) ||
+        size_t prev = strlen(last);
+        if (strcmp(last,path) >= 0 || (prev && !strncmp(last,path,prev) && path[prev]=='/') ||
+            !cmp_safe_path(path,kind == 2) ||
             cmp_record(s,root,state,path,kind == 2,mode,size,write ? NULL : &space)) goto out;
         memcpy(last,path,n+1);
     }

@@ -243,25 +243,31 @@ func TestJ36AppsLimitedByInstalledLoop(t *testing.T) {
 		}
 	}
 	const stock, expanded = 1200 << 20, 1712 << 20
-	if !j36AppsFit(stock, marker, root) || j36AppsFit(stock+1, marker, root) {
+	f := newFixture(t, "j36-ultra", "arm")
+	const query = "/updates?board=j36-ultra&arch=arm"
+	f.componentDir = filepath.Join(root, ".diamond-ctw")
+	if path, limit := f.feedRequest(marker, root); path != query+"&components=1" || limit != stock {
 		t.Fatal("unknown installation should allow only stock-sized updates")
 	}
 	write(marker, "/dev/loop12")
 	size := filepath.Join(slot, "size")
 	for _, sectors := range []string{"", "2457600", "3506175", "3506177", "4194304", "3506176 bytes"} {
 		write(size, sectors+"\n")
-		if j36AppsFit(stock+1, marker, root) {
+		if j36AppsCapacity(marker, root) != stock {
 			t.Fatalf("accepted unexpected capacity %q", sectors)
 		}
 	}
 	write(size, fmt.Sprintf("%d\n", expanded/512))
-	if !j36AppsFit(stock+1, marker, root) || !j36AppsFit(expanded, marker, root) ||
-		j36AppsFit(expanded+1, marker, root) {
+	if path, limit := f.feedRequest(marker, root); path != query+"&components=1&appsMiB=1712" || limit != expanded {
 		t.Fatal("incorrect expanded apps boundary")
+	}
+	f.componentDir = ""
+	if path, _ := f.feedRequest(marker, root); path != query {
+		t.Fatal("legacy verifier requested an expanded offer")
 	}
 	for _, device := range []string{"loop12", "/dev/mmcblk0", "/dev/loop0/../loop12", "/dev/loop12\nextra"} {
 		write(marker, device)
-		if j36AppsFit(expanded, marker, root) {
+		if j36AppsCapacity(marker, root) != stock {
 			t.Fatalf("accepted unexpected device %q", device)
 		}
 	}

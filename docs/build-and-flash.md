@@ -13,8 +13,10 @@ Build firmware on Linux or on macOS with Multipass. Alternatively, download matc
 Board files live in `build/package/arm/<board>/`. All three ARM32 builds share
 `build/package/arm/apps.img`. The experimental Pixi build with `ARCHITECTURE=64`
 uses `build/package/arm64/alcatel-pixi7/` and `build/package/arm64/apps.img`.
-The flasher accepts ARM32 packages only. If a new apps build changes the digest,
-rebuild the other boards before flashing them to refresh their boot images and manifests.
+The flasher accepts ARM32 packages only. Run `make apps -j16` and `make tools`
+to flash apps independently. Keep the apps checksum or signed index beside
+the shared image. A board directory is unnecessary for `./flash <board> apps`.
+Use a current apps-enabled boot image on the device.
 
 ## Host tools
 
@@ -36,8 +38,14 @@ On Windows install pyserial for `diamond-debug.py`.
 
 ## Pixi 7 and J36 Ultra
 
-J36 uses LK for the splash. Its 2 GB eMMC has a 1,200 MiB ANDROID slot.
-If the apps dry run reports that the shared image exceeds this slot, skip the apps write.
+J36 uses LK for the splash. **A shared image larger than 1,200 MiB overwrites
+stock CACHE and USERDATA without a backup or migration.** Use the updated
+Diamond boot and LK before starting the device. The expanded layout uses
+1,712 MiB from the 80 MiB offset of the 2 GB eMMC after checking its live
+capacity and partition map. The partition table stays in place. In this layout
+private settings use temporary memory and reset on reboot. Internal swap is
+disabled. Use the validated shared package for this write. The raw `--image`
+override is unavailable for the expanded layout.
 The embedded dashboard can run from boot alone. For incremental updates after the initial installation,
 see [Diamond updates](updates.md).
 

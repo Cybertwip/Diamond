@@ -9,6 +9,7 @@
 #include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #include "ctw-engine.h"
+#include "ctw-component-slot.h"
 
 #if CTW_BOARD == 3
 #include "../joinet-j13/ctw-slots.h"
@@ -80,12 +81,15 @@ static int ctw_slot(int media, int kind, const char *path, uint64_t version) {
         (CTW_BOARD == 1 ? 2048ULL : 1712ULL) << 20 :
         (CTW_BOARD == 1 ? 32ULL : 9ULL) << 20;
     const uint64_t reserve = (CTW_BOARD == 1 && kind == CTW3_BOOT) ? 2ULL<<20 : 0;
-    uint64_t actual = 0, bytes;
+    uint64_t actual = 0, bytes = 0;
     if (kind == CTW3_APPS) version = 0;
     int result = ctw3_check(media, CTW_BOARD, CTW_ARCH, kind, version, release_key, &bytes);
+    int components = !result && kind == CTW3_APPS && ctw_components_present(media) == 1;
+    if (components) result = 1;
     if (result != 1) return result;
     if (bytes > capacity - reserve) return -1;
-    int fd = open(path, O_RDWR|O_CLOEXEC|O_EXCL|O_NOFOLLOW);
+    /* ext4 itself acquires the exclusive block-device claim for file updates. */
+    int fd = open(path, O_RDWR|O_CLOEXEC|O_NOFOLLOW|(components ? 0 : O_EXCL));
     if (fd < 0) return -1;
     struct stat st;
     result = -1;
@@ -96,7 +100,8 @@ static int ctw_slot(int media, int kind, const char *path, uint64_t version) {
         (actual == capacity || (CTW_BOARD == 2 && kind == CTW3_APPS && actual == (1200ULL << 20))) &&
         bytes <= actual - reserve &&
         (kind != CTW3_APPS || ctw3_installed(fd, CTW_ARCH, &version) >= 0)) {
-        result = ctw3_apply(media,fd,actual - reserve,0,CTW_BOARD,CTW_ARCH,kind,version,release_key);
+        result = components ? ctw_component_slot(media,fd,path,CTW_ARCH,release_key,1) :
+                 ctw3_apply(media,fd,actual - reserve,0,CTW_BOARD,CTW_ARCH,kind,version,release_key);
     }
     if (close(fd) && result == 1) result = -2;
     return result;

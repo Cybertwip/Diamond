@@ -19,8 +19,9 @@ and fail if their import differs.
 | `tools-windows` | `build/package/tools/windows/` | `flash.exe`, libusb DLL, `diamond-debug.py`, J13 support |
 
 Extract the entire board folder including its release manifest and checksums.
-For apps, only `apps.img` is needed for flashing. The other files include its
-checksums, build receipts, launcher and BusyBox build inputs for CI. Keep the
+For apps, keep `apps.img` and its `apps.img.sha256`, `SHA256SUMS` or signed
+`update/full/apps.ctw` index. A standalone apps flash works without the board
+folder. Keep the
 tools folder together. On Linux or macOS, run `chmod +x flash diamond-debug`
 in the extracted tools directory if needed. Install libusb on the host.
 From the project root, for example, run
@@ -29,16 +30,17 @@ See [Build and flash](build-and-flash.md) for device-specific instructions.
 
 ARM64 is a build-only Pixi profile. The USB flasher accepts ARM32 releases.
 The J36 uses LK for splash.
-The shared apps build leaves the J36 partition map untouched. If the image
-exceeds the stock 1,200 MiB ANDROID slot, skip apps and use the embedded
-dashboard. Boot and LK are independent of the size of that image.
+The J36 expanded apps layout overwrites stock CACHE and USERDATA.
+Read the [installation warning](build-and-flash.md#pixi-7-and-j36-ultra)
+before flashing. Boot and LK are independent of the size of the apps image.
 
 ## Optional signed updates
 
 See [Diamond updates](updates.md) for the monthly release cutoff and administrator publication steps.
 
 The nine artifact names stay the same. For signed runs, the two apps artifacts
-also contain `update/apps.ctw` and the nonzero 4 MiB blocks it references.
+contain `update/<component>/component.ctw` with independent blocks for each
+app, plus `update/full/apps.ctw` and the full replacement blocks.
 Each of the four board artifacts also includes its own `update.ctw`. The
 J13 stock boot image stays in the J13 artifact. Keep it for recovery.
 
@@ -53,8 +55,9 @@ stops publication of that artifact.
 
 Apps and boot carry independent increasing versions. The workflow checks each
 signed target and version against its build receipt. For a tablet with the
-split updater installed, copy the contents of the matching apps `update/`
-folder into `update/` at the root of the SD card or USB drive. Add the
+component updater installed, copy the selected folders such as `update/books/`
+to the same path on the SD card or USB drive. For a complete replacement
+copy the contents of `update/full/` to an empty `update/` instead. Add the
 matching board's `update.ctw` there only when updating boot. For a J13 boot
 update, include its `stock-boot.img` in that same directory. The updater checks
 SD first and tries USB if there is no eligible SD update. It skips installed

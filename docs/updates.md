@@ -19,43 +19,66 @@ app blocks that already match the installed image. Leave an existing manual
 `update/` folder intact or move it elsewhere before starting a Wi-Fi download.
 If the device lacks working Wi-Fi or a writable mount, use prepared media.
 
-## Look up a CTW file
+## Update just one app
 
-Open `build/package/arm/update/contents.txt` for ARM32 or
-`build/package/arm64/update/contents.txt` for ARM64. Search for an app name
-or paste a hashed filename. The list shows which apps and shared components
-have file data in each 4 MiB block. One app can span several blocks and a
-single block can contain several apps. Install the complete signed set or
-a matching delta. The text list is optional and the device ignores it.
+Use `build/package/arm/update/` for ARM32 or `build/package/arm64/update/`
+for ARM64. Open `contents.txt` for the available folder names, sizes and block
+counts. Each folder contains a signed `component.ctw` and its own blocks of
+up to 4 MiB. The same folder works on all boards with that architecture
+and a component-capable boot image.
 
-To inspect a signed update on the host, run one of these commands.
+For example, to update only Books and Camera on ARM32, start with an empty
+`update/` folder on the drive and copy these two directories intact.
+
+```text
+update/
+  books/
+    component.ctw
+    <hash>.ctw
+  camera/
+    component.ctw
+    <hash>.ctw
+```
+
+To install Books alone, copy only `books/`. Do not flatten the folders.
+Leave `full/` on the computer. If an app requires a new shared library, include
+the corresponding library folder from the same release. The updater replaces
+the files in each signed stream. It preserves files absent from that stream.
+Use a full replacement to remove obsolete files or change filesystem layout.
+
+These commands inspect a catalog, a single signed folder and a board update.
 
 ```sh
-python3 device/common/split_ctw.py list build/package/arm/update/apps.ctw
+python3 device/common/split_ctw.py list build/package/arm/update
+python3 device/common/split_ctw.py list build/package/arm/update/books
 python3 device/common/split_ctw.py list build/package/arm/alcatel-pixi7/update.ctw
 ```
 
-You can replace `apps.ctw` with an individual block filename in the same
-directory. The command checks the signed index and matching `apps.img`.
-Use `--image /path/to/apps.img` if you moved the image. File mapping uses
-`debugfs` from e2fsprogs in read-only mode. Board updates identify their
-target, architecture, version and boot image digest without an apps image.
+The installer verifies signatures, architecture, versions, block hashes and
+paths before replacing files on the internal apps filesystem. Each component
+has its own installed version. The full image must be newer than every
+installed component. The original inventory and offline verity tree describe
+the factory image only. After a file update use a complete signed release
+for recovery. A delta from the original image can lack required blocks.
 
 ## Prepare SD or USB on a computer
 
 Use the matching [signed artifacts](nightly-firmware.md#optional-signed-updates).
 For local builds set `DIAMOND_UPDATE_KEY` to the **path** of the matching
 Ed25519 signing key. Keep it outside the checkout. Without a configured or
-locally provisioned key, the build can still produce raw images.
+locally provisioned key, the build can still produce raw images. Signed apps
+packaging also needs the e2fsprogs `debugfs` utility on the signing host.
 
 | Component | ARM32 source under `build/package/arm/` | Destination on the drive |
 | --- | --- | --- |
-| Shared apps | Contents of `update/`, including `apps.ctw` and its blocks | `update/` |
+| Selected apps | `update/<name>/` with all its CTWs | `update/<name>/` |
+| Complete apps replacement | Contents of `update/full/`, including `apps.ctw` | `update/` |
 | Board boot | `<board>/update.ctw` | `update/update.ctw` |
 | J13 boot fallback | `joinet-j13/stock-boot.img` | `update/stock-boot.img` |
 
 For experimental Pixi ARM64 use `build/package/arm64/` throughout. Copy only
-the desired components. Include the J13 fallback whenever updating J13 boot.
+the desired components. Keep full and individual apps updates separate.
+Include the J13 fallback whenever updating J13 boot.
 For faster transfers, [generate a delta](nightly-firmware.md#optional-signed-updates)
 against the exact previously installed apps index. Use the complete set of
 blocks if you are unsure which version is installed.
@@ -68,7 +91,9 @@ and restarts. Equal versions are skipped and older versions are rejected.
 If installation is interrupted, keep the same update media available for
 retry. Retain the stock recovery files and a working host flash method.
 
-The J36 apps slot is 1,200 MiB. A larger image cannot be installed there.
+J36 accepts a full update up to the size of the installed layout. Only the
+[direct host installation](build-and-flash.md#pixi-7-and-j36-ultra) can
+select the expanded layout.
 USB host mode, SD and Wi-Fi depend on the board drivers. The current Pixi
 USB port runs in peripheral mode. See [board limitations](build-and-flash.md).
 
@@ -80,12 +105,12 @@ USB port runs in peripheral mode. See [board limitations](build-and-flash.md).
 2. The monthly workflow uses the last default-branch push through the 25th
    UTC. It runs on the 26th with retries on the 27th and 28th. Later pushes
    enter the next cycle. No source changes means no new release. The release
-   contains six signed-component packs, nine flash or tool ZIPs and signed
-   checksums. If tagging a historical revision requires additional permission
+   includes one signed pack per app and architecture, full-image and board
+   packs, flash and tool ZIPs, and signed checksums. If tagging a historical revision requires additional permission
    for workflow changes, configure the optional `DIAMOND_RELEASE_TOKEN`.
 3. Deploy the cybertwip.com changes with `migrations/0016_diamond.sql` and
    durable PostgreSQL storage. In **Dashboard → Diamond**, choose a release
-   and components, select **Import and verify**, review the versions and
+   and the app folders for each architecture, select **Import and verify**, review the versions and
    digests, then select **Publish selected**. Devices only see published
    components. The website's `DIAMOND.md` covers capacity and resuming imports.
 

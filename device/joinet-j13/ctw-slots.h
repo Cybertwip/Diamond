@@ -309,8 +309,12 @@ static int j13_apps(int root, int writable, struct j13_update *plan) {
     /* A failed resize may leave the original superblock and a different
      * extent. Only a whole-image update can resume it. */
     int interrupted = !memcmp(pending, "DMPEND03", 8);
-    if (!size && (!version || interrupted)) goto done;
-    if (!interrupted && !j13_extent(sb, (uint64_t)st.st_size, !version)) goto done;
+    if (!size) {
+        unsigned char marker[8];
+        if (!version || (interrupted && (ctw3_io(fd,marker,8,537,0) ||
+                                         memcmp(marker,"DMCMP001",8)))) goto done;
+    }
+    if ((!interrupted || !size) && !j13_extent(sb, (uint64_t)st.st_size, !version)) goto done;
     if (size % J13_MIB || j13_space(fd, &avail) || st.st_blocks < 0) goto done;
     uint64_t allocated = (uint64_t)st.st_blocks * 512;
     uint64_t existing = (uint64_t)st.st_size;

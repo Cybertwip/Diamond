@@ -13,6 +13,7 @@ use std::{
 };
 
 const CLIENT: &str = "/opt/diamond/runtime/usr/bin/diamond-ota";
+const MAX_OFFER_BYTES: usize = 32 << 10; // Matches diamond-ota, including 128 component offers.
 const BOARD: &str = if cfg!(feature = "joinet-j13") {
     "joinet-j13"
 } else if cfg!(feature = "alcatel-9006w") {
@@ -51,6 +52,42 @@ fn offer_text(data: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(data).ok()?;
     let apps = value["apps"]["bytes"].as_u64().unwrap_or(0);
     let boot = value["boot"]["bytes"].as_u64().unwrap_or(0);
+    if let Some(components) = value.get("components") {
+        let parts = components.as_array()?;
+        if !parts.is_empty() {
+            if apps != 0 || parts.len() > 128 {
+                return None;
+            }
+            let mut bytes = boot;
+            let mut names = Vec::new();
+            for part in parts {
+                let slug = part["slug"].as_str()?;
+                let size = part["bytes"].as_u64()?;
+                if slug.is_empty() || size == 0 {
+                    return None;
+                }
+                bytes = bytes.checked_add(size)?;
+                if parts.len() <= 3 {
+                    names.push(component_name(slug));
+                }
+            }
+            let mut label = if names.is_empty() || (names.len() > 1 && names.join(", ").len() > 32)
+            {
+                format!("{} app updates", parts.len())
+            } else {
+                names.join(", ")
+            };
+            if boot > 0 {
+                label.push_str(" and system");
+            }
+            let size = if bytes < 1 << 20 {
+                format!("{} KiB", bytes.div_ceil(1 << 10))
+            } else {
+                format!("{} MiB", bytes.div_ceil(1 << 20))
+            };
+            return Some(format!("{label}  ·  {size}"));
+        }
+    }
     let label = match (apps > 0, boot > 0) {
         (true, true) => "Apps and system",
         (true, false) => "Apps",
@@ -62,6 +99,21 @@ fn offer_text(data: &str) -> Option<String> {
         label,
         apps.checked_add(boot)?.div_ceil(1 << 20)
     ))
+}
+
+fn component_name(slug: &str) -> String {
+    match slug {
+        "neogeo" => "NeoGeo".into(),
+        "openxcloud" => "OpenXCloud".into(),
+        "wi-fi" => "Wi-Fi".into(),
+        _ => {
+            let mut name = slug.replace('-', " ");
+            if let Some(first) = name.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            name
+        }
+    }
 }
 
 // Restrict candidates to mounted physical SD and USB volumes. The client
@@ -183,7 +235,7 @@ impl Updates {
                     .args(["check", BOARD, arch])
                     .output()
                     .ok()
-                    .filter(|p| p.status.success() && p.stdout.len() <= 4096)
+                    .filter(|p| p.status.success() && p.stdout.len() <= MAX_OFFER_BYTES)
                     .and_then(|p| String::from_utf8(p.stdout).ok());
                 let _ = tx.send(Event::Checked(response));
             });
@@ -357,5 +409,32 @@ mod tests {
         u.show(State::Ready, String::new());
         assert!(!u.key(106));
         assert!(u.key(28));
+    }
+    #[test]
+    fn component_offers_show_selected_names_and_combined_size() {
+        assert_eq!(
+            offer_text(r#"{"apps":null,"boot":null,"components":[{"slug":"books","bytes":1025},{"slug":"neogeo","bytes":1024}]}"#).as_deref(),
+            Some("Books, NeoGeo  ·  3 KiB")
+        );
+        assert_eq!(
+            offer_text(r#"{"apps":null,"boot":{"bytes":1048576},"components":[{"slug":"wi-fi","bytes":17}]}"#).as_deref(),
+            Some("Wi-Fi and system  ·  2 MiB")
+        );
+        assert!(offer_text(r#"{"apps":null,"boot":null,"components":[]}"#).is_none());
+        assert!(
+            offer_text(r#"{"apps":{"bytes":42},"components":[{"slug":"books","bytes":44}]}"#)
+                .is_none()
+        );
+        let offer = serde_json::json!({
+            "components": (0..45).map(|i| serde_json::json!({
+                "slug": format!("app-{i}"), "bytes": 1024, "version":"2", "sha256": "0".repeat(64)
+            })).collect::<Vec<_>>()
+        })
+        .to_string();
+        assert!(offer.len() > 4096 && offer.len() <= MAX_OFFER_BYTES);
+        assert_eq!(
+            offer_text(&offer).as_deref(),
+            Some("45 app updates  ·  45 KiB")
+        );
     }
 }

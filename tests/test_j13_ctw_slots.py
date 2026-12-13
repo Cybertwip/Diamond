@@ -184,10 +184,19 @@ class J13Slots(unittest.TestCase):
         finally:
             os.close(media)
 
+    def publish_full(self, version):
+        # The fixture contains only a synthetic superblock. Exercise the real
+        # whole-image signer without asking debugfs to extract app files.
+        previous = self.media
+        self.media = self.base / str(version) / "full"
+        self.media.mkdir(parents=True)
+        ctw._produce(self.new, ctw.APPS, 32, 0, version, previous=None,
+                     output=self.media / "apps.ctw", old_dir=previous, **self.keys)
+
     def test_apps_grow_shrink_and_stale(self):
         for size, version in ((5*MIB, 2), (2*MIB, 3)):
             self.new.write_bytes(apps_image(size, version))
-            ctw.publish_apps(self.new, self.media, 32, version, **self.keys)
+            self.publish_full(version)
             inode = self.app.stat().st_ino
             self.assertEqual(self.apply(), 1)
             self.assertEqual(self.app.stat().st_ino, inode)
@@ -225,7 +234,7 @@ class J13Slots(unittest.TestCase):
     def test_whole_image_has_priority_and_invalid_manifest_blocks_components(self):
         self.app.write_bytes(apps_image(2*MIB, 2))
         self.new.write_bytes(apps_image(3*MIB, 3))
-        ctw.publish_apps(self.new, self.media, 32, 3, **self.keys)
+        self.publish_full(3)
         (self.media / "test-component.ctw").touch()
         self.assertEqual(self.apply(), 1)
         self.assertEqual(self.slots.component_calls(), 0)
@@ -241,7 +250,7 @@ class J13Slots(unittest.TestCase):
         incompatible = apps_image(3*MIB, 4)
         incompatible[1120] |= 0x80
         self.new.write_bytes(incompatible)
-        ctw.publish_apps(self.new, self.media, 32, 4, **self.keys)
+        self.publish_full(4)
         self.assertEqual(self.apply(), -1)
         self.assertEqual(self.app.read_bytes(), before)
 
@@ -251,13 +260,13 @@ class J13Slots(unittest.TestCase):
         self.app.write_bytes(pending)
         for version, expected in ((3, 0), (4, 1)):
             self.new.write_bytes(apps_image(2*MIB, version))
-            ctw.publish_apps(self.new, self.media, 32, version, **self.keys)
+            self.publish_full(version)
             self.assertEqual(self.apply(), expected)
         self.assertEqual(self.app.read_bytes(), self.new.read_bytes())
 
     def test_rejects_aliases_and_insufficient_space_before_modification(self):
         self.new.write_bytes(apps_image(4*MIB, 2))
-        ctw.publish_apps(self.new, self.media, 32, 2, **self.keys)
+        self.publish_full(2)
         old = self.app.read_bytes()
         self.assertEqual(self.apply(free=MIB), -1)
         self.app.parent.chmod(0o755)

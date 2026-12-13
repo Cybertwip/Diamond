@@ -120,11 +120,23 @@ func decodeOffer(data []byte) (offer, error) {
 	return o, nil
 }
 
-func (c *client) latest(ctx context.Context, local installed) (offer, error) {
+func (c *client) feedRequest(marker, blockRoot string) (string, int64) {
 	path := "/updates?board=" + c.board + "&arch=" + c.arch
+	limit := int64(2 << 30)
+	if c.id == 2 {
+		limit = j36AppsCapacity(marker, blockRoot)
+	}
 	if c.componentDir != "" {
 		path += "&components=1"
+		if c.id == 2 && limit == j36ExpandedBytes {
+			path += "&appsMiB=1712"
+		}
 	}
+	return path, limit
+}
+
+func (c *client) latest(ctx context.Context, local installed) (offer, error) {
+	path, limit := c.feedRequest(appsDevice, "/sys/class/block")
 	response, err := c.get(ctx, path, 0)
 	if err != nil {
 		return offer{}, err
@@ -155,7 +167,7 @@ func (c *client) latest(ctx context.Context, local installed) (offer, error) {
 	// the console, while the J13 uses the stock kernel and a 16 MiB ramdisk.
 	bootLimit := map[uint16]int64{1: 30 << 20, 2: 9 << 20, 3: 8962048 + 16<<20}
 	if o.Boot != nil && o.Boot.Bytes > bootLimit[c.id] ||
-		o.Apps != nil && c.id == 2 && !j36AppsFit(o.Apps.Bytes, appsDevice, "/sys/class/block") {
+		o.Apps != nil && o.Apps.Bytes > limit {
 		return offer{}, errors.New("update exceeds this board's available space")
 	}
 	return o, nil
