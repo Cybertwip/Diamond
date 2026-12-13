@@ -35,6 +35,10 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 | Alcatel OneTouch Pixi 7 / 9006W (MSM8916) | `alcatel-pixi7` | [EDL cable and switch diagram](docs/build-and-flash.md#pixi-7-edl-cable) |
 | Joinet J13 | `joinet-j13` | [Stock recovery and ADFU buttons](docs/build-and-flash.md#joinet-j13). Experimental ARMv7 build. |
 
+[Diamond Emulator](docs/emulator.md) boots the ARM32 and ARM64 dashboards in QEMU.
+It also includes Galaxy A06, A15 and A55 diagnostic profiles and a native
+Vizio M260VA / M260VA-MX prototype. These development targets produce no flashable images.
+
 ## Compatibility
 
 Diamond uses Wine and Box86 to run supported 32-bit Windows apps.
