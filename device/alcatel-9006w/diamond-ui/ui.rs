@@ -2660,11 +2660,15 @@ mod tests {
         let fixture = SysfsFixture::new();
         fixture.write("sys/event3/device/name", b"mc3230\n");
         fixture.write("sys/event3/device/enable", b"0\n");
-        fixture.write("sys/event3/device/value", b"0,-86,1\n");
+        fixture.write("sys/event3/device/value", b"86,0,1\n");
         fixture.write("dev/event3", b"");
         let sensor = joinet::Accelerometer::open_at(&fixture.0.join("sys"), &fixture.0.join("dev")).unwrap();
         assert_eq!(fs::read(fixture.0.join("sys/event3/device/enable")).unwrap(), b"1\n");
         assert_eq!(sensor.read().unwrap().0, Some(Rotation::R180));
+        fixture.write("sys/event3/device/value", b"-86,0,1\n");
+        assert_eq!(sensor.read().unwrap().0, Some(Rotation::R0));
+        fixture.write("sys/event3/device/value", b"0,-86,1\n");
+        assert_eq!(sensor.read().unwrap().0, None);
         fixture.write("sys/event3/device/value", b"0,0,0\n");
         assert_eq!(sensor.read().unwrap().0, None);
         fixture.write("sys/event3/device/value", b"bad");

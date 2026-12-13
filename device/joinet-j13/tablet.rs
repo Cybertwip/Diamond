@@ -60,8 +60,8 @@ pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
     }
 }
 
-// The BSP applies gsensor.position before reporting ABS_X/Y/Z. Use its
-// panel axes directly. A second mount transform would swap X and Y again.
+// The BSP already applies gsensor.position. On the J13 held upright with
+// the stock logo at 0 degrees, evdev reports about -86 on ABS_X.
 fn landscape_side([x, y, z]: [i32; 3]) -> Option<Rotation> {
     if [x, y, z].iter().any(|v| !(-128..=127).contains(v)) {
         return None;
@@ -69,14 +69,14 @@ fn landscape_side([x, y, z]: [i32; 3]) -> Option<Rotation> {
     // Ignore free fall, impacts, flat surfaces, portrait and ambiguous diagonals.
     // Compare components relative to the measured gravity vector.
     let length = ((x * x + y * y + z * z) as f32).sqrt();
-    let vertical = y.abs() as f32;
+    let vertical = x.abs() as f32;
     if !(32.0..=115.0).contains(&length)
         || vertical < 0.4 * length
-        || vertical < x.abs() as f32 + 0.15 * length
+        || vertical < y.abs() as f32 + 0.15 * length
     {
         return None;
     }
-    Some(if y > 0 { Rotation::R0 } else { Rotation::R180 })
+    Some(if x < 0 { Rotation::R0 } else { Rotation::R180 })
 }
 
 pub(super) struct Accelerometer {
@@ -150,10 +150,10 @@ mod tests {
 
     #[test]
     fn only_dominant_landscape_gravity_flips_the_dashboard() {
-        assert_eq!(landscape_side([3, 85, 2]), Some(Rotation::R0));
-        assert_eq!(landscape_side([-1, -86, 0]), Some(Rotation::R180));
-        assert_eq!(landscape_side([0, -40, 70]), Some(Rotation::R180));
-        for sample in [[0; 3], [80, 6, 3], [4, 5, -86], [60, -61, 0], [0, 127, 4]] {
+        assert_eq!(landscape_side([-86, 3, 2]), Some(Rotation::R0));
+        assert_eq!(landscape_side([86, -1, 0]), Some(Rotation::R180));
+        assert_eq!(landscape_side([40, 0, 70]), Some(Rotation::R180));
+        for sample in [[0; 3], [3, 86, 0], [-1, -86, 0], [4, 5, -86], [60, -61, 0], [127, 0, 4]] {
             assert_eq!(landscape_side(sample), None);
         }
     }

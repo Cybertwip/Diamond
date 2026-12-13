@@ -140,6 +140,9 @@
       "address": "0x4c",
       "interface": "evdev ABS_X/Y/Z",
       "evdev_axis_range": [-128, 127],
+      "landscape_up_axis": "-ABS_X",
+      "observed_upright_x": -86,
+      "observation": "Owner measured X with the stock logo upright. ABS_Y was dominant in portrait.",
       "stock_position_code": -2,
       "mount_matrix": null
     },
