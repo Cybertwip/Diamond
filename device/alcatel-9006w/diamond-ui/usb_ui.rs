@@ -42,7 +42,8 @@ impl UsbUi {
     // Recheck the live discovery gadget before opening a deferred prompt.
     pub(super) fn prompt_host(&mut self,sysfs:&Path)->bool {
         if self.token.is_empty()||self.token==self.prompted||self.mode!="standard" {return false;}
-        if !bounded_text(sysfs.join("class/power_supply/pm8916-usb/online"),16).is_ok_and(|s|s=="1")
+        let charger=sysfs.join("class/power_supply/pm8916-usb");
+        if !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1")
             || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")) {return false;}
         self.prompted.clone_from(&self.token);
         self.open();

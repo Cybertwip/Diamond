@@ -283,7 +283,42 @@ static bool audio_arguments(int argc, char **argv) {
     }
     return value <= 84; // Verified 0 dB ceiling, also checked by audio.py.
 }
+#define SD_PREFIX "/storage/SD/"
+static int select_sd_media(const char *path) {
+    char copy[PATH_MAX];
+    if (strlen(path) >= sizeof copy || access("/run/diamond-sd-ready", F_OK)) return -1;
+    strcpy(copy, path);
+    int fd = open("/storage/SD", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    // Pin each component without following card symlinks. The app receives
+    // just the file descriptor's read-only bind, never the whole card.
+    char *rest = copy, *part;
+    while ((part = strsep(&rest, "/")) != NULL) {
+        if (!*part || !strcmp(part, ".") || !strcmp(part, "..") ||
+            !strcasecmp(part, ".diamond-android") || !strcasecmp(part, ".diamond-box86") ||
+            !strcasecmp(part, ".diamond-windows") || !strcasecmp(part, ".diamond-contacts") ||
+            !strncasecmp(part, ".diamond-extract-", sizeof(".diamond-extract-") - 1)) {
+            close(fd); errno = EPERM; return -1;
+        }
+        int next = openat(fd, part, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (rest ? O_DIRECTORY : 0));
+        close(fd);
+        if (next < 0) return -1;
+        fd = next;
+        if (!rest) {
+            struct stat st;
+            if (strlen(part) > NAME_MAX || fstat(fd, &st) || !S_ISREG(st.st_mode) || !diamond_sd_device(st.st_dev)) {
+                close(fd); errno = EINVAL; return -1;
+            }
+            strcpy(selected_name, part);
+            selected_fd = fd;
+            return 0;
+        }
+    }
+    close(fd); errno = EINVAL; return -1;
+}
 static int select_file(const char *path, bool executable) {
+    if (!executable && !strncmp(path, SD_PREFIX, sizeof(SD_PREFIX)-1))
+        return select_sd_media(path + sizeof(SD_PREFIX)-1);
     char media_root[PATH_MAX];
     if (strncmp(path, "/storage/Device/", 16) || !realpath("/storage/Device", media_root) ||
         !realpath(path, selected)) return -1;
@@ -974,7 +1009,8 @@ int main(int argc, char **argv) {
     }
     if (width < 320 || height < 200 || width > 1920 || height > 1200 || width < height) return 2;
     bool needs_file = !strcmp(app_id, "media") || !strcmp(app_id, "games");
-    if (file && strncmp(file, "/storage/Device/", 16)) return 2;
+    if (file && strncmp(file, "/storage/Device/", 16) &&
+        (strcmp(app_id, "media") || strncmp(file, SD_PREFIX, sizeof(SD_PREFIX)-1))) return 2;
     if (needs_file != (file != NULL)) { fprintf(stderr, "diamond-app: media/games require one selected file\n"); return 2; }
     gamepad = !strcmp(app_id, "xbox") || !strcmp(app_id, "games");
     if (plan&&debug_id) {

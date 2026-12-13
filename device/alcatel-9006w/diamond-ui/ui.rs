@@ -40,6 +40,8 @@ const STATE_DIR: &str = "/run/diamond-userdata/diamond";
 const SETTINGS: &str = "/run/diamond-userdata/diamond/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
 const USB_SHARE: &str = "/run/diamond-usb-share";
+const SD_CARD: &str = "/storage/SD";
+const SD_READY: &str = "/run/diamond-sd-ready";
 const TARGET_HELPER: &str = "/sbin/diamond-target";
 const TITLE_HEIGHT: i32 = 78;
 const DEVICE_INFO_ROWS: usize = 11;
@@ -372,7 +374,7 @@ impl FileEntry {
             return None;
         }
         if self.path.starts_with(FILE_ROOT) {Some(view::ArchiveRow::Extract)}
-        else if self.path.starts_with(USB_SHARE) {Some(view::ArchiveRow::ReadOnly)}
+        else if self.path.starts_with(USB_SHARE)||self.path.starts_with(SD_CARD) {Some(view::ArchiveRow::ReadOnly)}
         else {None}
     }
     fn zipped_game(&self) -> bool {
@@ -570,8 +572,10 @@ impl App {
     fn refresh_files(&mut self) {
         self.files.clear();
         let shared=self.file_directory.starts_with(USB_SHARE);
-        let root=Path::new(if shared {USB_SHARE}else{FILE_ROOT});
-        if shared&&self.usb.mode=="pc" {self.notice("USB share is owned by the PC. Eject and disconnect first.");return;}
+        let card=self.file_directory.starts_with(SD_CARD);
+        let root=Path::new(if shared {USB_SHARE}else if card {SD_CARD}else{FILE_ROOT});
+        if shared&&self.usb.mode=="pc" {self.notice("Eject DIAMOND on the PC and disconnect first.");return;}
+        if card&&!Path::new(SD_READY).is_file() {self.notice("SD card unavailable");return;}
         if !self.file_directory.starts_with(root)||diamond_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
@@ -587,8 +591,13 @@ impl App {
                     if !self.show_hidden&&label.starts_with('.'){continue;}
                     self.files.push(FileEntry{name:label,path,directory:kind.is_dir()});
                 }
-                if self.file_directory==Path::new(FILE_ROOT)&&self.page==Page::Files(FileKind::Storage)&&self.usb.available&&Path::new(USB_SHARE).is_dir()&&self.usb.mode!="pc" {
-                    self.files.push(FileEntry{name:"USB Share".into(),path:PathBuf::from(USB_SHARE),directory:true});
+                if self.file_directory==Path::new(FILE_ROOT) {
+                    if self.page==Page::Files(FileKind::Storage)&&self.usb.available&&Path::new(USB_SHARE).is_dir()&&self.usb.mode!="pc" {
+                        self.files.push(FileEntry{name:"DIAMOND".into(),path:PathBuf::from(USB_SHARE),directory:true});
+                    }
+                    if self.page!=Page::Files(FileKind::Games)&&Path::new(SD_READY).is_file() {
+                        self.files.push(FileEntry{name:"SD Card".into(),path:PathBuf::from(SD_CARD),directory:true});
+                    }
                 }
                 self.files.sort_by(|a,b|b.directory.cmp(&a.directory).then_with(||a.name.to_lowercase().cmp(&b.name.to_lowercase())));
             }
@@ -1270,7 +1279,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         Page::Power=>{}, // The shared overlay is drawn after the underlying page.
         Page::Files(kind)=>{
             let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
-            let label=if app.file_directory.starts_with(USB_SHARE){format!("USB Share / {}",app.file_directory.strip_prefix(USB_SHARE).unwrap_or(Path::new("")).display())}
+            let label=if let Ok(path)=app.file_directory.strip_prefix(USB_SHARE){format!("DIAMOND / {}",path.display())}
+                else if let Ok(path)=app.file_directory.strip_prefix(SD_CARD){format!("SD Card / {}",path.display())}
                 else if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{
                 name:&entry.name,directory:entry.directory,origin:"",archive:entry.archive_row(kind)
@@ -1732,7 +1742,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Application(_)=>app.close_to(app.app_return,w,h),
             Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
             Page::Files(_)=>{
-                if app.file_directory==Path::new(USB_SHARE){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
+                if app.file_directory==Path::new(USB_SHARE)||app.file_directory==Path::new(SD_CARD){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
                 else if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
                 else{app.page=Page::Home;}
             },_=>app.page=Page::Home,
@@ -1812,7 +1822,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let archive=entry.archive_row(kind);
             if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
-            else if path.starts_with(USB_SHARE){app.notice("USB Share is read-only on Diamond; use the PC to manage these files.");}
+            else if path.starts_with(USB_SHARE){app.notice("Use the PC to manage files on DIAMOND.");}
+            else if path.starts_with(SD_CARD)&&archive.is_some(){app.notice("Copy the archive to device storage before extracting it.");}
             else if archive==Some(view::ArchiveRow::Extract)&&!entry.zipped_game() {
                 return dispatch(app,Action::Extract(index),width,height,work);
             }
@@ -1824,7 +1835,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                         Some("nes"|"sfc"|"smc"|"gb"|"gbc"|"gba"|"gen"|"md"|"sms"|"gg"|"pce"|"cue"|"iso"|"chd"|"zip")=>Some("games"),_=>None,
                     },
                 };
-                if let Some(id)=app_id{app.launch(id,Some(path),width,height);}else{app.notice("Choose a supported media file or game; no application is associated with this file.");}
+                if path.starts_with(SD_CARD)&&app_id!=Some("media"){app.notice("Only media files can be opened directly from SD Card.");}
+                else if let Some(id)=app_id{app.launch(id,Some(path),width,height);}else{app.notice("Choose a supported media file or game; no application is associated with this file.");}
             }
         },
         Action::Launch(id)=>{
@@ -2961,6 +2973,8 @@ mod tests {
         assert_eq!(entry("/storage/Device/Downloads/files.tar.gz",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::Extract));
         assert_eq!(entry("/storage/Device/Downloads/game.zip",false).archive_row(FileKind::Games),None);
         assert_eq!(entry("/run/diamond-usb-share/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
+        assert_eq!(entry("/storage/SD/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
+        assert_eq!(entry("/storage/SD/.diamond-android/fixture.zip",false).archive_row(FileKind::Storage),None);
         assert_eq!(entry("/storage/Device/.diamond-box86/private.zip",false).archive_row(FileKind::Storage),None);
         assert_eq!(entry("/storage/Device/empty.zip",true).archive_row(FileKind::Storage),None);
         let mut app=App::new(true,Rotation::R90);

@@ -15,6 +15,9 @@ STATE=$RUN/diamond-usb-mode-state
 ATTACH=$RUN/diamond-usb-attachment
 ERROR=$RUN/diamond-usb-mode-error
 PWR=/sys/class/power_supply/pm8916-usb/online
+# Prefer cable presence where available. The charger can temporarily stop
+# drawing current during a gadget change without losing VBUS.
+[ ! -r "${PWR%/*}/present" ] || PWR=${PWR%/*}/present
 RUNTIME=/opt/diamond/runtime
 IMAGE_DIR=$RUN/diamond-data/system/usb-share
 IMAGE=$IMAGE_DIR/public.img
@@ -118,7 +121,7 @@ start_pc() {
     attr "$PC/idVendor" 0x1209 && attr "$PC/idProduct" 0x0003 &&
     "$BB" mkdir -p "$PC/strings/0x409" "$PC/configs/c.1/strings/0x409" "$PC/functions/mass_storage.share" &&
     attr "$PC/strings/0x409/manufacturer" Diamond &&
-    attr "$PC/strings/0x409/product" 'Diamond Public USB Share' &&
+    attr "$PC/strings/0x409/product" DIAMOND &&
     attr "$PC/strings/0x409/serialnumber" DIAMOND9006W &&
     attr "$PC/configs/c.1/strings/0x409/configuration" 'Public transfer volume' &&
     attr "$PC/configs/c.1/MaxPower" 500 &&
@@ -167,7 +170,7 @@ recover_pad() {
         PAD_RECOVERIES=$((PAD_RECOVERIES+1))
         [ "$ATTACHED" = 1 ] || break
         printf '[usb-mode] gamepad exited; retry %s in %s mode\n' "$PAD_RECOVERIES" "$stopping_mode" >&2
-        if stop_pad && start_pad "$stopping_mode"; then return 0; fi
+        if stop_pad && disconnect_interval && start_pad "$stopping_mode"; then return 0; fi
     done
     error "USB gamepad unavailable after retry"
     standard || error "USB gamepad cleanup incomplete"
@@ -179,8 +182,10 @@ recover_pad() {
 automatic_mode() {
     if [ "$POWERED" = 0 ] && [ "$online" = 0 ]; then
         idle=standard
-    elif [ "$POWERED" = 1 ] && [ "$online" = 1 ] && [ "$link" = configured ]; then
+    elif [ "$POWERED" = 1 ] && [ "$online" = 1 ] && [ "$configured" -ge 2 ]; then
         idle=standard
+    elif [ "$online" = 1 ] && [ "$link" = configured ]; then
+        return 0
     else
         idle=charge
     fi
@@ -197,17 +202,32 @@ automatic_mode() {
         publish "$ATTACH" "$TOKEN" && ATTACHED=1
     fi
 }
+# Give the host time to retire the previous device before reusing the
+# same port with different descriptors. This applies to every personality.
+disconnect_interval() { "$BB" usleep 350000; }
 standard() {
     stop_debug && stop_pad && stop_pc || return 1
     current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
-    [ "$current" = "$UDC" ] || { [ -z "$current" ] && attr "$ACM/UDC" "$UDC"; } || return 1
+    [ "$current" = "$UDC" ] || { [ -z "$current" ] && disconnect_interval && attr "$ACM/UDC" "$UDC"; } || return 1
     # Teardown can take seconds. Recheck both inputs before announcing a
     # fallback, including after a helper failure or a cable change.
-    online=$("$BB" cat "$PWR" 2>/dev/null || :)
-    link=$("$BB" cat "$LINK" 2>/dev/null || :)
     configured=0
     unconfigured=0
     PAD_RECOVERIES=0
+    # Keep the same attachment through ACM enumeration. Publishing Charge
+    # here on the first "addressed" sample would close a live settings menu.
+    attempts=0
+    while :; do
+        online=$("$BB" cat "$PWR" 2>/dev/null || :)
+        link=$("$BB" cat "$LINK" 2>/dev/null || :)
+        [ "$ATTACHED" = 1 ] && [ "$online" = 1 ] || break
+        if [ "$link" = configured ]; then configured=$((configured+1)); else configured=0; fi
+        attempts=$((attempts+1))
+        [ "$configured" -lt 2 ] && [ "$attempts" -lt 12 ] || break
+        "$BB" usleep 200000
+    done
+    # A final single configured sample still needs confirmation by the loop.
+    if [ "$configured" = 1 ]; then configured=0; link=unknown; fi
     automatic_mode
     attach_local || :
 }
@@ -218,6 +238,7 @@ switch_mode() {
     if [ "$requested" = standard ]; then standard; return; fi
     [ "$ATTACHED" = 1 ] || return 1
     stop_debug && stop_pad && stop_pc && unbind_acm || return 1
+    [ "$requested" = charge ] || disconnect_interval || return 1
     case "$requested" in
         charge) ;;
         debug) start_debug || return 1;;
@@ -293,7 +314,9 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
     if [ -n "$PAD_PID" ] && ! kill -0 "$PAD_PID" 2>/dev/null; then
         recover_pad
     fi
-    if [ -f "$REQ" ] && [ ! -L "$REQ" ] && "$BB" mv -f "$REQ" "$PROCESSING"; then
+    if [ -f "$REQ" ] && [ ! -L "$REQ" ] &&
+       { [ "$ATTACHED" = 0 ] || [ "$online" = 1 ]; } &&
+       "$BB" mv -f "$REQ" "$PROCESSING"; then
         request=
         [ ! -L "$PROCESSING" ] && request=$("$BB" cat "$PROCESSING")
         "$BB" rm -f "$PROCESSING" "$ERROR"

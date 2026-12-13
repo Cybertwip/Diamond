@@ -69,7 +69,10 @@ stop_debug() {
 }
 debug_serial() {
     # Avoid a shared static device serial on different tablets.
-    serial=$("$BB" tr -cd 'a-zA-Z0-9' </sys/devices/soc0/serial_number 2>/dev/null) || serial=
+    serial=
+    if [ -r /sys/devices/soc0/serial_number ]; then
+        serial=$("$BB" tr -cd 'a-zA-Z0-9' </sys/devices/soc0/serial_number 2>/dev/null) || serial=
+    fi
     case "$serial" in ''|0) serial=$("$BB" od -A n -t x1 -N 8 /dev/urandom | "$BB" tr -d ' \n');; esac
     [ -n "$serial" ] && [ "${#serial}" -le 32 ] || return 1
     publish "$DEBUG_RUN/serial" "$serial"

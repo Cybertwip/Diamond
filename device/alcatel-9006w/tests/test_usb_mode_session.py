@@ -283,6 +283,32 @@ esac
         self.assertEqual("charge", self.lines("diamond-usb-mode-state"))
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
+    def test_rebinding_to_discovery_waits_for_enumeration_without_detaching(self):
+        self.start()
+        self.request("1 hid")
+        self.wait_for("diamond-usb-mode-state", "hid")
+        self.link.write_text("addressed\n")
+        self.request("1 standard")
+        self.wait_for("diamond-usb-mode-request", "")
+        self.wait_samples(4)
+        self.assertEqual("1", self.lines("diamond-usb-attachment"))
+        self.assertEqual("hid", self.lines("diamond-usb-mode-state"))
+        self.link.write_text("configured\n")
+        self.wait_for("diamond-usb-mode-state", "standard")
+        self.assertEqual("1", self.lines("diamond-usb-attachment"))
+
+    def test_cable_presence_survives_charger_current_cutoff(self):
+        present = self.power.with_name("present")
+        present.write_text("1\n")
+        self.start()
+        self.request("1 hid")
+        self.wait_for("diamond-usb-mode-state", "hid")
+        self.power.write_text("0\n")
+        time.sleep(0.8)
+        self.assertEqual("hid", self.lines("diamond-usb-mode-state"))
+        present.write_text("0\n")
+        self.wait_for("diamond-usb-attachment", "")
+
 
 if __name__ == "__main__":
     unittest.main()

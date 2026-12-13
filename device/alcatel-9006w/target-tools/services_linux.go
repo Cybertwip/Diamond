@@ -1053,8 +1053,11 @@ func startServices() error {
 	// separately could keep a power request blocked indefinitely.
 	go func() {
 		defer close(startupDone)
+		cardDone := make(chan struct{})
+		go func() { defer close(cardDone); m.watchCard() }()
 		m.startup()
 		m.brokerWG.Wait()
+		<-cardDone
 	}()
 	requests := make(chan *net.UnixConn)
 	closed := make(chan struct{})
