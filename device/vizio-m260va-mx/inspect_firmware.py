@@ -68,8 +68,11 @@ def tpv_loader(data):
     decoded = lzhs.decode(data[start:start+packed])
     if family + b"\0" not in decoded:
         raise ValueError("TPV loader and trailer disagree on product family")
-    return {"family": family.decode("ascii"), "boot_offset": bases[0], "offset": offset,
-            "decoded_bytes": len(decoded), "checksums_verified": ["boot area", "loader LZHS"]}
+    result = {"family": family.decode("ascii"), "boot_offset": bases[0], "offset": offset,
+              "decoded_bytes": len(decoded), "checksums_verified": ["boot area", "loader LZHS"]}
+    if family == b"VIZIO_VA":
+        result["project"] = stock.identify_project(decoded)
+    return result
 
 
 def references(data):
@@ -83,22 +86,38 @@ def references(data):
         yield from matches(run[0][::2], "wide-ascii", run.start(), 2)
 
 
+def inspect_firm(data):
+    decoded, models, version = stock.decode_firm(data)
+    return {"format": "P935", "software_version": version, "models_in_firmware": models,
+            "project": stock.identify_project(decoded), "decoded_bytes": len(decoded),
+            "checksums_verified": ["P935 payload", "firmware LZHS"]}
+
+
 def inspect_records(data, offset):
     result = tpv.inventory(data, offset)
     result.update({"format": "TPV component records", "envelope_bytes": offset,
                    "flashable": False, "note": "USB envelope and board compatibility unverified."
                    if offset else "Unwrapped records for offline comparison only."})
     for item in result["records"]:
+        start = item["payload_offset"]
+        end = start + item["payload_bytes"]
+        if item["tag"] == "firm" and data[start:start+4] == b"P935":
+            result["firm"] = inspect_firm(data[start:end])
         if item["tag"] != "load":
             continue
-        start = item["payload_offset"]
-        loader = tpv_loader(data[start:start+item["payload_bytes"]])
+        loader = tpv_loader(data[start:end])
         if loader:
             loader["boot_offset"] += start
             loader["offset"] += start
             result["loader"] = loader
             if loader["family"] != "VIZIO_VA":
                 result["note"] = "Incompatible product family. Expected VIZIO_VA."
+    loader = result.get("loader", {})
+    if loader.get("family") == "VIZIO_VA" and "firm" not in result and any(
+            item["tag"] == "firm" for item in result["records"]):
+        raise ValueError("Expected P935 firmware for VIZIO_VA")
+    if loader and "firm" in result and loader.get("project") != result["firm"]["project"]:
+        raise ValueError("TPV loader and P935 project mismatch")
     return result
 
 
@@ -117,6 +136,10 @@ def inspect_image(path):
     found = {}
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         digest = hashlib.sha256(data).hexdigest()
+        if data[:4] == b"P935":
+            return {"file": path.name, "bytes": info.st_size, "sha256": digest,
+                    **inspect_firm(data[:]), "flashable": False,
+                    "note": "Standalone stock component without a USB envelope."}
         for offset in (0, tpv.ENVELOPE_BYTES):
             if data[offset:offset+4] in (b"cfig", b"load", b"firm", b"pqda"):
                 return {"file": path.name, "bytes": info.st_size, "sha256": digest,

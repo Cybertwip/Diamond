@@ -134,9 +134,16 @@ class VizioFirmwareTests(unittest.TestCase):
             path = Path(tmp) / "stock.tpv-records"
             path.write_bytes(stream)
             info = inspect_image(path)
+            changed = bytearray(stream)
+            changed[info["records"][2]["payload_offset"] + stock.HEADER_BYTES] ^= 1
+            path.write_bytes(changed)
+            with self.assertRaisesRegex(ValueError, "P935 firmware checksum"):
+                inspect_image(path)
         self.assertFalse(info["flashable"])
         self.assertEqual(info["envelope_bytes"], 0)
         self.assertEqual(info["loader"]["family"], "VIZIO_VA")
+        self.assertEqual(info["loader"]["project"], info["firm"]["project"])
+        self.assertEqual(info["firm"]["software_version"], report["software_version"])
         self.assertEqual(info["records"][2]["sha256"], report["firm"]["sha256"])
         for offset in (stock.LOADER + 128, stock.FIRM + stock.HEADER_BYTES):
             damaged = bytearray(raw)
