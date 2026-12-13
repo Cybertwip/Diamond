@@ -33,7 +33,9 @@ if [ "${1:-}" = joinet-j13 ]; then
     exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/deploy-diagnostic.py" "$@"
 fi
 diamond_flash_binary="$diamond_flash_root/build/package/tools/flash"
-if [ ! -x "$diamond_flash_binary" ]; then
+if [ ! -x "$diamond_flash_binary" ] ||
+   { [ "${1:-}" = j36-ultra ] && [ "${2:-}" = apps ] &&
+     [ ! -s "$diamond_flash_root/build/package/tools/support/device/j36-ultra/MVIIFlash.bin.sha256" ]; }; then
     printf '%s\n' 'Building the native flash tool...'
     make -C "$diamond_flash_root" tools
 fi

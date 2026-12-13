@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,13 +177,9 @@ func sharedAppsDigest(path string, size uint64) (string, error) {
 		return "", err
 	}
 	defer image.Close()
-	var tag [1024]byte
-	if _, err := io.ReadFull(image, tag[:]); err != nil {
+	version, err := readSharedAppsVersion(image)
+	if err != nil {
 		return "", err
-	}
-	version := binary.LittleEndian.Uint64(tag[9:])
-	if string(tag[:8]) != "DMAPP003" || tag[8] != 32 || version == 0 || string(tag[512:520]) == "DMPEND03" {
-		return "", errors.New("expected a complete, versioned ARM32 Diamond apps image")
 	}
 	dir := filepath.Dir(path)
 	if _, err := os.Lstat(path + ".sha256"); !os.IsNotExist(err) {

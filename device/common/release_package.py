@@ -18,6 +18,7 @@ import uuid
 SCHEMA = "diamond.flash-package.v1"
 J36_BOOT = ("BOOTIMG", 0x1F40000 // 512, 9 * 1024 * 1024 // 512)
 J36_APPS = ("ANDROID", 0x05000000 // 512, 1200 * 1024 * 1024 // 512)
+J36_DIAMOND_APPS = ("DIAMOND_APPS", J36_APPS[1], 1712 * 1024 * 1024 // 512)
 J36_SPLASH = ("UBOOT", 0x01D40000 // 512, 0x00200000 // 512)
 SHARED_APPS = "apps.img"
 APPS_CHECKSUM = SHARED_APPS + ".sha256"
@@ -123,6 +124,21 @@ def image_record(directory, name, geometry, *, shared_reference=False):
     result.update(partition=partition, start_sector=start, partition_sectors=sectors,
                   sector_size=512, physical_partition=0)
     return result
+
+
+def j36_apps_record(staged, shared):
+    # Only the apps flash action requires the shared image to fit. Boot and
+    # LK remain usable independently even if the shared image grows too large.
+    apps = image_record(staged, "diamond-apps.img", J36_APPS, shared_reference=shared)
+    if shared:
+        receipt = json_file(staged / "apps-image.json")
+        require(receipt.get("board") == "diamond-tablet" and receipt.get("architecture") == "arm"
+                and receipt.get("image_sha256") == apps["sha256"]
+                and receipt.get("image_bytes") == apps["size_bytes"],
+                "J36 expected the verified shared ARM32 apps image")
+        if apps["size_bytes"] > J36_APPS[2] * 512:
+            apps["partition"], apps["start_sector"], apps["partition_sectors"] = J36_DIAMOND_APPS
+    return apps
 
 
 def alcatel_details(args, staged):
@@ -272,16 +288,8 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
               architecture_layout(getattr(args, "package_dir", None), args.target, args.kernel_arch))
     if not args.kernel_only:
         if args.target == "j36-ultra":
-            # A shared image is referenced by this release. Only the apps
-            # flash action needs it to fit the device's ANDROID partition.
-            apps = image_record(staged, "diamond-apps.img", J36_APPS, shared_reference=shared)
-            if shared:
-                receipt = json_file(staged / "apps-image.json")
-                require(receipt.get("board") == "diamond-tablet" and receipt.get("architecture") == "arm"
-                        and receipt.get("image_sha256") == apps["sha256"]
-                        and receipt.get("image_bytes") == apps["size_bytes"],
-                        "J36 expected the verified shared ARM32 apps image")
-            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT), "apps": apps}
+            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT),
+                                  "apps": j36_apps_record(staged, shared)}
             manifest["images"]["splash"] = image_record(staged, "diamond-lk.img", J36_SPLASH)
             manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
             keep.update(("boot.img", "diamond-apps.img", "MVIIFlash.bin", "diamond-lk.img", "firmware-version.txt"))

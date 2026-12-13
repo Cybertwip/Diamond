@@ -498,6 +498,12 @@ class CommonBuildTests(unittest.TestCase):
                 build.verify_checksums(destination)
             self.assertEqual(startup.call_count, 2)
             startup.assert_called_with(args.vm, args.jobs)
+        probes = [call[6] for call in calls if "diamond-dependencies" in call]
+        self.assertEqual(len(probes), 2)
+        self.assertIn("mtools", build.VM_DEPENDENCIES)
+        for probe in probes:
+            self.assertIn("command -v mkfs.fat", probe)
+            self.assertIn("command -v mmd", probe)
         worker_calls = [call for call in calls if "--worker" in call]
         self.assertEqual(len(worker_calls), 2)
         paths = [next(value for value in call if value.endswith("/device/common/build.py")) for call in worker_calls]

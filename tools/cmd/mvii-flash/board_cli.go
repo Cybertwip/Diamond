@@ -651,7 +651,7 @@ func readBoardInventory(dir string) (map[string]string, error) {
 	result := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		sum, name, ok := strings.Cut(line, "  ")
-		if !ok || !validBoardSHA(sum) || name == "" || filepath.IsAbs(name) || filepath.Clean(name) != name || strings.Contains(name, "\\") || strings.HasPrefix(name, "../") || name == ".." || strings.ContainsAny(name, "\r\n\x00") {
+		if !ok || !validBoardSHA(sum) || name == "" || filepath.IsAbs(name) || filepath.ToSlash(filepath.Clean(name)) != name || strings.Contains(name, "\\") || strings.HasPrefix(name, "../") || name == ".." || strings.ContainsAny(name, "\r\n\x00") {
 			return nil, errors.New("invalid package SHA256SUMS entry")
 		}
 		if _, exists := result[name]; exists {
@@ -865,7 +865,7 @@ func (p *boardFlashPlan) finishPlan(loader string) (*boardFlashPlan, error) {
 		return nil, err
 	}
 	if hex.EncodeToString(p.manifest.Digest[:]) != p.imageHash {
-		return nil, errors.New("image changed during automatic planning")
+		return nil, errors.New("image SHA-256 mismatch during automatic planning")
 	}
 	return p, nil
 }
@@ -947,6 +947,9 @@ func validateBoardRelease(r boardRelease, board string) error {
 			offset, capacity, partition := j36UltraScatterBootImageOffset, j36UltraScatterBootImageSize, "BOOTIMG"
 			if action == "apps" {
 				offset, capacity, partition = j36AppsStart, j36AppsSize, "ANDROID"
+				if sharedJ36 && image.SizeBytes > j36AppsSize && image.Partition == "DIAMOND_APPS" {
+					capacity, partition = j36DiamondAppsSize, "DIAMOND_APPS"
+				}
 			} else if action == "splash" {
 				offset, capacity, partition = j36UltraScatterLKOffset, j36UltraScatterLKSize, "UBOOT"
 			}
@@ -1049,9 +1052,31 @@ func validateBoardBoot(path string, size uint64, board string) error {
 	}
 	return nil
 }
+
+func readSharedAppsVersion(image io.Reader) (uint64, error) {
+	var tag [1024]byte
+	if _, err := io.ReadFull(image, tag[:]); err != nil {
+		return 0, err
+	}
+	version := binary.LittleEndian.Uint64(tag[9:])
+	if string(tag[:8]) != "DMAPP003" || tag[8] != 32 || version == 0 || string(tag[512:520]) == "DMPEND03" {
+		return 0, errors.New("expected a complete, versioned ARM32 Diamond apps image")
+	}
+	return version, nil
+}
+
 func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if p.bytes%(1024*1024) != 0 {
 		return errors.New("apps image must have whole-MiB geometry")
+	}
+	expanded := p.options.board == "j36-ultra" && p.selected.Partition == "DIAMOND_APPS"
+	if expanded {
+		if p.options.imagePath != "" {
+			return errors.New("expanded J36 apps do not accept --image overrides, use --package with verified apps.img")
+		}
+		if !p.expandedJ36Apps() || p.imageHash != p.release.Images["apps"].SHA256 {
+			return errors.New("expanded J36 apps require a matching shared ARM32 image")
+		}
 	}
 	if err := rejectRockchipImage(p.image); err != nil {
 		return err
@@ -1078,8 +1103,14 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if blocks == 0 || blocks > p.bytes/(1024<<shift) {
 		return errors.New("apps filesystem size differs from its image")
 	}
-	if p.release.Role == "shared-apps" {
-		// The standalone digest covers both ext4 and the appended tree.
+	if expanded || p.release.Role == "shared-apps" {
+		if p.release.Role != "shared-apps" {
+			// The standalone path already checked the marker in sharedAppsDigest.
+			if _, err := readSharedAppsVersion(f); err != nil {
+				return err
+			}
+		}
+		// The shared image digest covers both ext4 and the appended tree.
 		// No board boot image is required to verify these bytes.
 		if shift != 2 || blocks < 2 || boardSealedAppsBytes(blocks) != p.bytes {
 			return errors.New("shared apps image has inconsistent filesystem or hash tree size")
