@@ -11,9 +11,13 @@ case "${2:-}" in
     plan|delta|apply-delta)
         exec "${PYTHON:-python3}" "$diamond_flash_root/device/common/image_delta.py" "$@" ;;
 esac
-# J13 recovery discovery reads only USB descriptors. ADB diagnostics remain separate.
+# ADFU discovery and identity are separate from Android diagnostics.
 if [ "${1:-}" = joinet-j13 ] && [ "${2:-}" = adfu ]; then
     shift 2
+    if [ "${1:-}" = info ]; then
+        shift
+        exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/adfu.py" "$@"
+    fi
     if [ "${1:-}" = package-info ]; then
         shift
         exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/adfu-package.py" "$@"
