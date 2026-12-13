@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -394,14 +395,21 @@ def validate_alcatel_package(args, directory, source_report):
 
 
 def publish(staged, destination, work):
-    """Publish a complete directory with temporary rollback only."""
+    """Consume a private staging directory, keeping the current export until verified."""
     verify_checksums(staged)
     destination.parent.mkdir(parents=True, exist_ok=True)
     new = Path(tempfile.mkdtemp(prefix="diamond-package-", dir=destination.parent))
     previous = None
     try:
-        shutil.copytree(staged, new, dirs_exist_ok=True)
-        verify_checksums(new)
+        # The worker's package-run directory is disposable. Move it intact so
+        # publishing a multi-gigabyte apps image needs no extra image-sized copy.
+        try:
+            os.replace(staged, new)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            shutil.copytree(staged, new, dirs_exist_ok=True)
+            verify_checksums(new)
         if destination.exists() or destination.is_symlink():
             if destination.is_symlink() or not destination.is_dir():
                 raise ValueError(f"package output is not a regular directory: {destination}")
@@ -805,9 +813,9 @@ def vm_worker_command(args, remote, loader_id=None):
 VM_CLEANUP_SCRIPT = """\
 set -eu
 if [ -d "$1" ]; then
-    flock --nonblock --exclusive "$1" rm -rf -- "$1" "$2" "$3"
+    flock --nonblock --exclusive "$1" rm -rf -- "$1" "$2"
 else
-    rm -f -- "$2" "$3"
+    rm -f -- "$2"
 fi
 """
 
@@ -817,10 +825,9 @@ def cleanup_vm_run(vm, token):
         raise ValueError("invalid VM session token")
     remote = VM_ROOT + "/runs/" + token
     remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
-    remote_output = "/tmp/diamond-" + token + "-output.tar.gz"
     try:
         run(["multipass", "exec", vm, "--", "sh", "-c", VM_CLEANUP_SCRIPT,
-             "diamond-session-cleanup", remote, remote_input, remote_output], timeout=30)
+             "diamond-session-cleanup", remote, remote_input], timeout=30)
     except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         # Never replace the original compile/transfer failure, or discard a
         # successfully verified host package, because remote cleanup failed.
@@ -840,7 +847,6 @@ def mac_build(args, destination, loader_id=None):
     token = uuid.uuid4().hex
     remote = VM_ROOT + "/runs/" + token
     remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
-    remote_output = "/tmp/diamond-" + token + "-output.tar.gz"
     try:
         with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
             local = Path(temporary)
@@ -879,9 +885,12 @@ def mac_build(args, destination, loader_id=None):
             run([*worker[:4], "flock", "--exclusive", "--no-fork", remote, *worker[4:]])
             if args.target == "kernel-refresh":
                 return
-            run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
-                 "tar", "-czf", remote_output, "-C", remote + "/export", "."])
-            run(["multipass", "transfer", args.vm + ":" + remote_output, local / "output.tar.gz"])
+            # Keep the archive on the host only. The session lock covers the
+            # entire transfer, and extraction starts only after tar succeeds.
+            with (local / "output.tar.gz").open("wb") as output:
+                run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
+                     "tar", "-czf", "-", "-C", remote + "/export", "."],
+                    stdin=subprocess.DEVNULL, stdout=output)
             imported = local / "package"
             imported.mkdir()
             safe_extract(local / "output.tar.gz", imported)

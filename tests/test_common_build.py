@@ -2,6 +2,7 @@
 """Exercise board dispatch, VM argv and package publication without compiling."""
 import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 import io
 import json
 import os
@@ -482,8 +483,11 @@ class CommonBuildTests(unittest.TestCase):
         def fake_process(command, **options):
             command = list(map(str, command))
             calls.append(command)
-            if command[:2] == ["multipass", "transfer"] and command[2].startswith(args.vm + ":"):
-                with tarfile.open(command[3], "w:gz") as archive:
+            if "-czf" in command:
+                self.assertEqual(command[command.index("-czf") + 1], "-")
+                self.assertIn("flock", command)
+                self.assertEqual(options["stdin"], subprocess.DEVNULL)
+                with tarfile.open(fileobj=options["stdout"], mode="w:gz") as archive:
                     archive.add(export, arcname=".")
             return subprocess.CompletedProcess(command, 0)
 
@@ -510,6 +514,8 @@ class CommonBuildTests(unittest.TestCase):
         self.assertNotEqual(paths[0], paths[1])
         self.assertTrue(all(call[2] == "diamond" for call in worker_calls))
         self.assertTrue(all("/home/ubuntu/diamond-work" in call for call in worker_calls))
+        self.assertEqual(len([call for call in calls if "-czf" in call]), 2)
+        self.assertEqual(len([call for call in calls if call[1] == "transfer"]), 2)  # uploads only
         self.assertEqual(len([call for call in calls if "rm" in call]), 2)  # early input archives
         cleanups = [call for call in calls if "diamond-session-cleanup" in call]
         self.assertEqual(len(cleanups), 2)
@@ -588,6 +594,48 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual((args.package_dir / "boot.img").read_bytes(), b"current")
         self.assertFalse((args.stage / "previous-packages").exists())
         self.assertFalse(list(args.package_dir.parent.glob(".diamond-previous-*")))
+
+    def test_worker_publication_reuses_staged_image_on_same_filesystem(self):
+        args = self.args("j36-ultra")
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            staged = Path(temporary)
+            image = staged / "diamond-apps.img"
+            image.write_bytes(b"verified image")
+            identity = image.stat()
+            build.write_checksums(staged)
+            with patch.object(build.shutil, "copytree", side_effect=AssertionError("extra image copy")):
+                build.publish(staged, args.package_dir, args.stage)
+        self.assertTrue(os.path.samestat(identity, (args.package_dir / image.name).stat()))
+        build.verify_checksums(args.package_dir)
+
+    def test_worker_publication_verifies_cross_device_copy_before_replacement(self):
+        args = self.args("j36-ultra")
+        staged = self.root / "ready"
+        staged.mkdir()
+        (staged / "diamond-apps.img").write_bytes(b"fresh")
+        build.write_checksums(staged)
+        args.package_dir.mkdir(parents=True)
+        (args.package_dir / "boot.img").write_bytes(b"current")
+        replace, copytree = os.replace, build.shutil.copytree
+
+        def cross_device(source, destination):
+            if source == staged:
+                raise OSError(errno.EXDEV, "different filesystems")
+            return replace(source, destination)
+
+        def corrupt_copy(source, destination, **options):
+            copytree(source, destination, **options)
+            (destination / "diamond-apps.img").write_bytes(b"truncated")
+
+        with patch.object(build.os, "replace", side_effect=cross_device):
+            with patch.object(build.shutil, "copytree", side_effect=corrupt_copy), \
+                 self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                build.publish(staged, args.package_dir, args.stage)
+            self.assertEqual((args.package_dir / "boot.img").read_bytes(), b"current")
+            self.assertFalse(list(args.package_dir.parent.glob("diamond-package-*")))
+            build.publish(staged, args.package_dir, args.stage)
+        build.verify_checksums(args.package_dir)
+        self.assertFalse((args.package_dir / "boot.img").exists())
 
     def test_checksum_failure_preserves_current_package(self):
         args = self.args("j36-ultra")
