@@ -451,9 +451,8 @@ struct SubtypeCheck {
     current_bits_and_status.int32_alias_ = int32_data;
 
     if (kIsDebugBuild) {
-      SubtypeCheckBitsAndStatus tmp;
-      memcpy(&tmp, &int32_data, sizeof(tmp));
-      DCHECK_EQ(0, memcmp(&tmp, &current_bits_and_status, sizeof(tmp))) << int32_data;
+      // Check that assigning the bit field preserved the loaded word's representation.
+      DCHECK_EQ(int32_data, bit_cast<int32_t>(current_bits_and_status));
     }
     return current_bits_and_status;
   }
