@@ -35,12 +35,14 @@ print:
     add r2, r2, #1
     mov r0, #1
     svc #0
+#ifdef TV_RAM_BOOT
     ldr r0, =0xfee1dead
     ldr r1, =672274793
     ldr r2, =0x01234567         /* RESTART exits the QEMU -no-reboot test */
     mov r3, #0
     mov r7, #88
     svc #0
+#endif
 idle:
     mov r7, #29                 /* pause */
     svc #0

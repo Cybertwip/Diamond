@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 import socket
-import stat
 import struct
 import subprocess
 import sys
@@ -16,8 +15,8 @@ import urllib.request
 
 import port
 import update
-from kernel import STAGE as KERNEL_STAGE
-from guest import CPIO, ROOT, STAGE, publish, sha256
+from kernel import STAGE as KERNEL_STAGE, diagnostic_initramfs
+from guest import ROOT, STAGE, publish, sha256
 from run import qmp
 
 HERE = Path(__file__).resolve().parent
@@ -94,11 +93,7 @@ def build(offline, local):
         gcc = ["arm-none-eabi-gcc", *port.ARM, "-Os", "-ffreestanding",
                "-ffunction-sections", "-fdata-sections"]
         link = ["-nostdlib", "-Wl,--build-id=none,-z,noexecstack,--gc-sections"]
-        run(*gcc, *link, "-Wl,-Ttext=0x10000", HERE / "linux_init.S", "-o", "init")
-        ramdisk = CPIO["pack_initramfs"]([
-            ("dev", b"", stat.S_IFDIR | 0o755),
-            ("init", (folder / "init").read_bytes(), stat.S_IFREG | 0o755),
-        ])
+        ramdisk = diagnostic_initramfs(qemu=True)
         dt = folder / "versatile-pb.dtb"
         dt.write_bytes(pieces[dt.name])
         nodes = subprocess.check_output(["fdtget", "-l", dt, "/"], text=True).splitlines()

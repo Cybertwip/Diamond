@@ -7,11 +7,14 @@ import os
 from pathlib import Path
 import platform
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
 
 from build import HERE, ROOT, publish
+from guest import CPIO
+from port import ARM
 
 COMMON = HERE.parent / "common"
 SOURCE = HERE / "linux"
@@ -27,6 +30,18 @@ OUTPUTS = {
 
 def run(*args):
     subprocess.run(args, check=True)
+
+
+def diagnostic_initramfs(*, qemu=False):
+    """Show the release on the inherited console. Only QEMU requests a restart."""
+    with tempfile.TemporaryDirectory() as tmp:
+        init = Path(tmp) / "init"
+        run("arm-none-eabi-gcc", *ARM, "-nostdlib", "-Wl,--build-id=none,-z,noexecstack,-Ttext=0x10000",
+            *(["-DTV_RAM_BOOT"] if qemu else []), HERE / "linux_init.S", "-o", init)
+        return CPIO["pack_initramfs"]([
+            ("dev", b"", stat.S_IFDIR | 0o755),
+            ("init", init.read_bytes(), stat.S_IFREG | 0o755),
+        ])
 
 
 def compile_kernel(work, jobs):
@@ -76,7 +91,8 @@ def main():
     else:
         parser.error("Use Linux or the Diamond Multipass VM on macOS")
     receipt = json.loads(files.pop("source.json"))
-    for symbol in ("ARCH_MT5387", "ARCH_VERSATILE", "CPU_ARM926T", "AEABI", "BLK_DEV_INITRD"):
+    for symbol in ("ARCH_MT5387", "ARCH_VERSATILE", "CPU_ARM926T", "AEABI", "BLK_DEV_INITRD",
+                   "FB_SIMPLE", "FRAMEBUFFER_CONSOLE", "VT_CONSOLE", "RD_GZIP"):
         if f"CONFIG_{symbol}=y".encode() not in files["config"].splitlines():
             raise ValueError(f"Expected CONFIG_{symbol}")
     for target in ("mt5387-vizio-m260va-mx.dtb", "versatile-pb.dtb"):
@@ -84,6 +100,7 @@ def main():
             raise ValueError(f"Missing device tree header for {target}")
     if files["zImage"][36:40] != bytes.fromhex("18286f01"):
         raise ValueError("Missing ARM zImage header")
+    files["initramfs.cpio.gz"] = diagnostic_initramfs()
     publish(STAGE, files, {"schema": "diamond.tv.kernel.v1", "flashable": False, "cpu": "arm926",
                           "board": HERE.name, "upstream": receipt["url"], "commit": receipt["commit"],
                           "version": receipt["version"]})
