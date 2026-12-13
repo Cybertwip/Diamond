@@ -118,9 +118,10 @@ A shared model family alone cannot establish firmware compatibility.
 The [mainboard schematic](https://www.manualslib.com/manual/3616384/Aoc-Vizio-M260va.html?page=33)
 shows a MediaTek MT5387. [Documentation for the same processor](https://www.manualslib.com/manual/4332473/Sharp-Lc-22ls511ut.html?page=33)
 identifies its 32-bit ARM926EJ-S core. The [DDR2 schematic](https://www.manualslib.com/manual/3616384/Aoc-Vizio-M260va.html?page=34)
-does not confirm the total RAM fitted to a specific set. The supplied backup
-contains an 8 MiB NOR layout. The exact flash chip, CPU clock, installed RAM
-and any additional storage remain unverified on the physical set.
+shows a [512 Mbit Nanya NT5TU32M16CG-25C](https://www.alldatasheet.com/datasheet-pdf/pdf/1820402/NANYA/NT5TU32M16CG-25C.html)
+and marks the second chip NC. This suggests 64 MiB of RAM on that board.
+The supplied backup contains an 8 MiB NOR layout. The exact flash chip, CPU
+clock, installed RAM and any additional storage remain unverified on the set.
 
 [Vizio describes USB as a photo and service port](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=12).
 The [official firmware lookup](https://support.vizio.com/s/firmware-search?language=en_US)
