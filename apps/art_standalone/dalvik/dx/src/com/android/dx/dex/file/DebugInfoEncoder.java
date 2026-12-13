@@ -493,7 +493,7 @@ public final class DebugInfoEncoder {
      */
     private ArrayList<PositionList.Entry> buildSortedPositions() {
         int sz = (positions == null) ? 0 : positions.size();
-        ArrayList<PositionList.Entry> result = new ArrayList(sz);
+        ArrayList<PositionList.Entry> result = new ArrayList<>(sz);
 
         for (int i = 0; i < sz; i++) {
             result.add(positions.get(i));
@@ -534,7 +534,7 @@ public final class DebugInfoEncoder {
      */
     private ArrayList<LocalList.Entry> extractMethodArguments() {
         ArrayList<LocalList.Entry> result
-                = new ArrayList(desc.getParameterTypes().size());
+                = new ArrayList<>(desc.getParameterTypes().size());
         int argBase = getParamBase();
         BitSet seen = new BitSet(regSize - argBase);
         int sz = locals.size();

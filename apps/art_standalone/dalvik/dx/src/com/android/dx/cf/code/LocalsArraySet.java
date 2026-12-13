@@ -57,7 +57,7 @@ public class LocalsArraySet extends LocalsArray {
     public LocalsArraySet(int maxLocals) {
         super(maxLocals != 0);
         primary = new OneLocalsArray(maxLocals);
-        secondaries = new ArrayList();
+        secondaries = new ArrayList<>();
     }
 
     /**
@@ -84,7 +84,7 @@ public class LocalsArraySet extends LocalsArray {
         super(toCopy.getMaxLocals() > 0);
 
         primary = toCopy.primary.copy();
-        secondaries = new ArrayList(toCopy.secondaries.size());
+        secondaries = new ArrayList<>(toCopy.secondaries.size());
 
         int sz = toCopy.secondaries.size();
         for (int i = 0; i < sz; i++) {
@@ -264,7 +264,7 @@ public class LocalsArraySet extends LocalsArray {
         int sz1 = secondaries.size();
         int sz2 = other.secondaries.size();
         int sz = Math.max(sz1, sz2);
-        newSecondaries = new ArrayList(sz);
+        newSecondaries = new ArrayList<>(sz);
 
         for (int i = 0; i < sz; i++) {
             LocalsArray la1 = (i < sz1 ? secondaries.get(i) : null);
@@ -311,7 +311,7 @@ public class LocalsArraySet extends LocalsArray {
         boolean secondariesChanged = false;
 
         newPrimary = primary.merge(other.getPrimary());
-        newSecondaries = new ArrayList(secondaries.size());
+        newSecondaries = new ArrayList<>(secondaries.size());
 
         int sz = secondaries.size();
         for (int i = 0; i < sz; i++) {
@@ -407,7 +407,7 @@ public class LocalsArraySet extends LocalsArray {
 
             int szSecondaries = secondaries.size();
             int sz = Math.max(predLabel + 1, szSecondaries);
-            ArrayList<LocalsArray> newSecondaries = new ArrayList(sz);
+            ArrayList<LocalsArray> newSecondaries = new ArrayList<>(sz);
             for (int i = 0; i < sz; i++) {
                 LocalsArray la = null;
 

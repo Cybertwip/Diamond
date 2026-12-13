@@ -55,7 +55,7 @@ public class MoveParamCombiner {
                 = new RegisterSpec[ssaMeth.getParamWidth()];
 
         // Insns to delete when all done
-        final HashSet<SsaInsn> deletedInsns = new HashSet();
+        final HashSet<SsaInsn> deletedInsns = new HashSet<>();
 
         ssaMeth.forEachInsn(new SsaInsn.Visitor() {
             public void visitMoveInsn (NormalSsaInsn insn) {

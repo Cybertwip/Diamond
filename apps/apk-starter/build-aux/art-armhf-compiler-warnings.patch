@@ -338,3 +338,11 @@
    ~ScopedLockAssertion() RELEASE() {}
  };
  
+--- a/art/build/Android.common_build.mk
++++ b/art/build/Android.common_build.mk
+@@ -284,2 +284,5 @@
+ ART_HOST_CFLAGS += -DART_DEFAULT_INSTRUCTION_SET_FEATURES=default $(art_host_cflags)
++# All ARMhf ART objects use the same toolchain. GCC 7.1's calling convention
++# change for iterators and aligned pairs only matters for mixed builds.
++ART_HOST_CFLAGS += -Wno-psabi
+ ART_HOST_ASFLAGS += $(art_asflags)

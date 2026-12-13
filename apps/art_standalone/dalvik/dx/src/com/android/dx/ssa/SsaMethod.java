@@ -442,10 +442,14 @@ public final class SsaMethod {
             throw new RuntimeException("No use list in back mode");
         }
 
-        useList = new ArrayList[registerCount];
+        // Java cannot create arrays of parameterized types. Only these typed
+        // references populate the new arrays, one list per register.
+        @SuppressWarnings("unchecked")
+        ArrayList<SsaInsn>[] uses = (ArrayList<SsaInsn>[]) new ArrayList<?>[registerCount];
+        useList = uses;
 
         for (int i = 0; i < registerCount; i++) {
-            useList[i] = new ArrayList();
+            useList[i] = new ArrayList<>();
         }
 
         forEachInsn(new SsaInsn.Visitor() {
@@ -475,7 +479,9 @@ public final class SsaMethod {
             }
         });
 
-        unmodifiableUseList = new List[registerCount];
+        @SuppressWarnings("unchecked")
+        List<SsaInsn>[] views = (List<SsaInsn>[]) new List<?>[registerCount];
+        unmodifiableUseList = views;
 
         for (int i = 0; i < registerCount; i++) {
             unmodifiableUseList[i] = Collections.unmodifiableList(useList[i]);
@@ -653,11 +659,10 @@ public final class SsaMethod {
             buildUseList();
         }
 
-        ArrayList<SsaInsn>[] useListCopy
-                = (ArrayList<SsaInsn>[])(new ArrayList[registerCount]);
+        ArrayList<SsaInsn>[] useListCopy = useList.clone();
 
         for (int i = 0; i < registerCount; i++) {
-            useListCopy[i] = (ArrayList<SsaInsn>)(new ArrayList(useList[i]));
+            useListCopy[i] = new ArrayList<>(useList[i]);
         }
 
         return useListCopy;

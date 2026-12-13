@@ -181,6 +181,14 @@ public final class MixedItemSection extends Section {
         items.add(item);
     }
 
+    private <T extends OffsettedItem> T findInterned(T item) {
+        // Each item is its own key, and OffsettedItem.equals checks the item
+        // type before comparing values. HashMap cannot express that relation.
+        @SuppressWarnings("unchecked")
+        T result = (T) interns.get(item);
+        return result;
+    }
+
     /**
      * Interns an item in this instance, returning the interned instance
      * (which may not be the one passed in). This will add the item if no
@@ -192,10 +200,10 @@ public final class MixedItemSection extends Section {
     public synchronized <T extends OffsettedItem> T intern(T item) {
         throwIfPrepared();
 
-        OffsettedItem result = interns.get(item);
+        T result = findInterned(item);
 
         if (result != null) {
-            return (T) result;
+            return result;
         }
 
         add(item);
@@ -212,10 +220,10 @@ public final class MixedItemSection extends Section {
     public <T extends OffsettedItem> T get(T item) {
         throwIfNotPrepared();
 
-        OffsettedItem result = interns.get(item);
+        T result = findInterned(item);
 
         if (result != null) {
-            return (T) result;
+            return result;
         }
 
         throw new NoSuchElementException(item.toString());

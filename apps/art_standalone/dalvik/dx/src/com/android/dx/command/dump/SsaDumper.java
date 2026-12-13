@@ -120,9 +120,7 @@ public class SsaDumper extends BlockDumper {
                 ssaMeth.blockIndexToRopLabel(ssaMeth.getEntryBlockIndex())));
         sb.append('\n');
 
-        ArrayList<SsaBasicBlock> blocks = ssaMeth.getBlocks();
-        ArrayList<SsaBasicBlock> sortedBlocks =
-            (ArrayList<SsaBasicBlock>) blocks.clone();
+        ArrayList<SsaBasicBlock> sortedBlocks = new ArrayList<>(ssaMeth.getBlocks());
         Collections.sort(sortedBlocks, SsaBasicBlock.LABEL_COMPARATOR);
 
         for (SsaBasicBlock block : sortedBlocks) {
