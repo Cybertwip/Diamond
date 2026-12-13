@@ -289,11 +289,9 @@ void Thread::AssertHasDeoptimizationContext() {
       << "No deoptimization context for thread " << *this;
 }
 
-enum : int {
-  kPermitAvailable = 0,  // Incrementing consumes the permit
-  kNoPermit = 1,  // Incrementing marks as waiter waiting
-  kNoPermitWaiterWaiting = 2
-};
+constexpr int kPermitAvailable = 0;  // Incrementing consumes the permit
+constexpr int kNoPermit = 1;  // Incrementing marks as waiter waiting
+constexpr int kNoPermitWaiterWaiting = 2;
 
 void Thread::Park(bool is_absolute, int64_t time) {
   DCHECK(this == Thread::Current());

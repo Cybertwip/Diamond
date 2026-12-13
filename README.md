@@ -6,14 +6,16 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 | :---: | :---: |
 | ![Looping navigation through the Diamond home carousel](docs/images/dashboard-carousel.webp) | ![Diamond touch settings with large two-column controls](docs/images/settings-touch.png) |
 
-*Rendered by the Diamond dashboard. The carousel and tile loops are 720p.*
+*These 720p loops show all 12 apps on a device with a modem. The dashboard previews use a simulated clock, Wi-Fi and cellular signals, and a charging battery.*
 
 <details>
 <summary>See each dashboard tile in motion</summary>
 
-| Games | Media |
+| Games | NeoGeo |
 | :---: | :---: |
-| ![Games controller turning in the carousel](docs/images/dashboard-loops/games.webp) | ![Media headset turning in the carousel](docs/images/dashboard-loops/media.webp) |
+| ![Games controller turning in the carousel](docs/images/dashboard-loops/games.webp) | ![NeoGeo coin turning in the carousel](docs/images/dashboard-loops/neogeo.webp) |
+| **Media** | **Books** |
+| ![Media headset turning in the carousel](docs/images/dashboard-loops/media.webp) | ![Leather-bound book turning in the carousel](docs/images/dashboard-loops/books.webp) |
 | **Storage** | **Settings** |
 | ![Storage USB drive turning in the carousel](docs/images/dashboard-loops/storage.webp) | ![Settings dial turning in the carousel](docs/images/dashboard-loops/settings.webp) |
 | **Xbox** | **Alice** |
