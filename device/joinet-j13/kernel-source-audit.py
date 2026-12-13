@@ -11,16 +11,16 @@ from pathlib import Path
 FEATURES = {
     "soc_family": ("atm702x", "atm7029", "atm7051", "gs702c", "mach-owl", "mach-leopard", "ARCH_LEOPARD"),
     "board": ("q88_hd", "q88-hd", "atm7051h_demo"),
-    "display": ("act_fb", "asoc_hdmi", "hdmi_plug"),
+    "display": ("act_fb", "asoc_fb", "asoc_lcd", "act_pwm_backlight", "asoc_hdmi", "hdmi_plug"),
     "gpu": ("sgx540", "pvrsrvkm", "powervr"),
     "touch": ("gslx680", "gsl1680"),
     "accelerometer": ("mc3230",),
-    "wifi": ("rtl8723cs", "8723cs"),
+    "wifi": ("8723cs", "8703bs", "rtl8703b"),
     "camera": ("gc0309",),
     "pmic": ("act260x", "atc260x"),
-    "audio": ("actsnd", "atc260x-audio"),
+    "audio": ("actsnd", "atc260x-audio", "atc260x_audio"),
     "usb": ("aotg_udc", "aotg"),
-    "storage": ("act_nand", "act_mmc", "actblk", "act_block"),
+    "storage": ("act_nand", "act_mmc", "asoc_mmc", "nandunit", "virnand", "actblk", "act_block"),
 }
 SOURCE_DIRS = ("arch/arm", "drivers", "sound", "firmware", "include")
 SUFFIXES = {".c", ".h", ".s", ".dts", ".dtsi", ".mk", ".txt", ".config"}

@@ -26,7 +26,7 @@ class KernelInfoTests(unittest.TestCase):
                 '/proc/version': 'Linux version 3.4.0+',
                 '/proc/cpuinfo': 'CPU part : 0xc05\nCPU part : 0xc05\nSerial : private-id',
             }[args[4]]
-        self.assertTrue(args[3].startswith(('getevent -lp', 'for attr ', 'for pos ', 'if command -v fbset',
+        self.assertTrue(args[3].startswith(('getevent -lp', 'for attr ', 'for pos ', 'df ', 'if command -v fbset',
                                             'while read name', 'ls /system/')))
         return 'ABS_MT_POSITION_X : min 0, max 1023' if args[3].startswith('getevent') else ''
 

@@ -298,7 +298,7 @@ def kernel_inventory(call):
             if value.strip() not in values:
                 values.append(value.strip())
     props = ('ro.product.cpu.abi', 'ro.product.cpu.abilist', 'ro.product.cpu.abilist64',
-             'ro.bootloader', 'ro.boot.hardware')
+             'ro.bootloader', 'ro.boot.hardware', 'ro.boot.bootdev', 'ro.bootdev')
     # Some 3.4 kernels omit these sysfs attributes. Do not infer the channel
     # order or touch range from the dimensions of the panel.
     probes = {
@@ -310,6 +310,9 @@ def kernel_inventory(call):
         'camera_modules': 'for pos in front back; do f=/sys/camera_detect/${pos}_name; '
                           'if [ -r "$f" ]; then echo "$pos=$(cat "$f")"; fi; done',
         'modules': 'while read name rest; do echo "$name"; done < /proc/modules',
+        'nand': 'for attr in mark phy_cap log_cap; do f=/proc/nand/$attr; '
+                'if [ -r "$f" ]; then echo "$attr=$(cat "$f")"; fi; done',
+        'filesystems': 'df /data /system /misc /cache /mnt/media /system/vendor/app 2>/dev/null',
         'firmware_files': 'ls /system/etc/firmware /system/vendor/firmware /vendor/firmware 2>/dev/null',
     }
     report = {

@@ -153,6 +153,11 @@
   },
   "storage": {
     "layout_type": "Actions proprietary act block devices",
+    "boot_medium": "nand",
+    "nand_mark": "FxxL94C",
+    "physical_capacity_mib": 8400,
+    "logical_capacity_mib": 7668,
+    "capacity_provenance": "Read-only stock J13 ADB query on 2026-12-13. Both ro.boot.bootdev and ro.bootdev report nand. /proc/nand/phy_cap and log_cap report 8400 and 7668. The seven logical devices total 7668 MiB.",
     "observed_sizes_kib": {
       "acta": 49152,
       "actb": 49152,
@@ -198,7 +203,7 @@
     "unidentified_devices": [
       "acta"
     ],
-    "provenance": "ADB /proc/partitions and /proc/mounts; logical volume sizes and roles only, no physical starts or boot role proven"
+    "provenance": "ADB /proc/partitions and /proc/mounts establish logical volume sizes and mount points. A stock boot.img is present on actb at /misc, with physical starts and bootloader selection still unverified."
   },
   "stock_build": {
     "display_id": "Joinet J13 QUAD CORE 20171218 GQ 0309",

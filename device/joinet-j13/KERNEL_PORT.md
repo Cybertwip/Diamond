@@ -43,6 +43,22 @@ mode explicitly. Use `make joinet-j13-boot` to require a capture and
 If switching modes, check the current receipts because a standalone
 ramdisk build leaves previously generated boot images untouched.
 
+## Storage and installation
+
+The stock J13 reports NAND as its boot medium. Its driver reports 8,400 MiB
+physical and 7,668 MiB logical. The seven Actions volumes account for all
+7,668 MiB. Android assigns 6,456 MiB to `/data` and 48 MiB to the read-only
+`/misc` filesystem containing the stock `boot.img`. Use
+`./flash joinet-j13 kernel-info` for current free space and
+`./flash joinet-j13 partition list` for the logical volume inventory.
+
+**Do not write the generated image directly to an `act*` device.** A raw
+write to `actb` would overwrite its filesystem and the other board files.
+`./flash joinet-j13 adfu probe` reads USB descriptors only. The development
+image is an Android boot image. Installation requires a verified J13 boot
+selection and restore path, and ADFU flashing would also require a compatible
+Actions loader and firmware package.
+
 ## Drivers and startup
 
 The offline builder checks the boot image against [device.json](device.json)

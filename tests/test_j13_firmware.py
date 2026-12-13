@@ -143,6 +143,21 @@ class RamdiskTests(unittest.TestCase):
 class KernelTests(unittest.TestCase):
     base = "CONFIG_ARM=y\nCONFIG_CPU_V7=y\nCONFIG_ARCH_LEOPARD=y\nCONFIG_MACH_LEOPARD_EVB=y\n"
 
+    def test_audit_recognizes_the_stock_module_aliases_without_claiming_a_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / "Makefile").write_text("VERSION = 3\nPATCHLEVEL = 4\nSUBLEVEL = 0\n")
+            configs = source / "arch/arm/configs"
+            configs.mkdir(parents=True)
+            (configs / "leopard_evb_defconfig").write_text(self.base)
+            (source / "drivers").mkdir()
+            (source / "drivers/Makefile").write_text("obj-m += asoc_fb.o atc260x_audio.o wlan_8703bs.o\n")
+            report = load("kernel-source-audit").audit(source)
+            self.assertIn("leopard_evb_defconfig", report["candidate_configs"])
+            for name in ("soc_family", "display", "audio", "wifi"):
+                self.assertGreater(report["features"][name]["matching_files"], 0)
+            self.assertFalse(report["board_boot_verified"])
+
     def test_preserves_bsp_and_checks_required_symbols(self):
         config, required = kernel.merge(self.base + "CONFIG_LOCALVERSION=\"+\"\n", Path("/tmp/test.cpio"), True)
         self.assertIn('CONFIG_LOCALVERSION="+"', config)
