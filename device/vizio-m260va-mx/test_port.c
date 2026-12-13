@@ -6,6 +6,31 @@
 #include <string.h>
 
 static void test_display(void) {
+    static _Alignas(16) uint32_t memory[TV_OSD_BYTES/4];
+    uint32_t active[] = {1, TV_OSD_BASE >> 4};
+    struct mt5387 startup = {
+        .plane = active, .osd = {memory, TV_OSD_BASE, sizeof(memory)}
+    };
+    uint32_t ckgen[80] = {[0x118/4] = (1u << 15) | (1u << 17), [0x108/4] = 1u << 15};
+    memory[0] = 14u << 28;
+    memory[1] = active[1]+2;
+    memory[4] = 1366 | (768 << 12) | (342u << 23);
+    assert(!mt5387_boot_display(&startup, ckgen));
+    assert(startup.screen.pixels == memory+8 && startup.screen.pitch == 5472);
+    ckgen[0x108/4] |= 1u << 17; /* Backlight off */
+    assert(mt5387_boot_display(&startup, ckgen));
+    ckgen[0x108/4] = 0; /* LVDS off */
+    assert(mt5387_boot_display(&startup, ckgen));
+    ckgen[0x108/4] = 1u << 15;
+    active[0] = 0;
+    assert(mt5387_boot_display(&startup, ckgen));
+    active[0] = 1;
+    active[1] |= 1u << 28; /* Invalid descriptor that would wrap to the arena */
+    assert(mt5387_boot_display(&startup, ckgen));
+    active[1] = TV_OSD_BASE >> 4;
+    memory[4] -= 1;
+    assert(mt5387_boot_display(&startup, ckgen));
+
     _Alignas(16) uint32_t map[32] = {0};
     struct tv_osd arena = {map, 0x100000, sizeof(map)};
     uint32_t plane[] = {1, arena.physical >> 4};

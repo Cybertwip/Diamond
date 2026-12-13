@@ -50,6 +50,7 @@ void fixture(void) {
     }
 #else
     uint32_t *desc = (uint32_t *)0x03800000;
+    const volatile uint32_t *pixels = desc+1024;
     const uint32_t plane[] = {1, (uintptr_t)desc >> 4};
     desc[0] = 14u << 28;
     desc[1] = plane[1]+256;
@@ -62,9 +63,12 @@ void fixture(void) {
     serial("ARM926 calling recovered program\n");
     if (enter(0, &request) != -1 || enter(TV_WARM_V1, &request) ||
         request.prepared_fdt != request.kernel_base+TV_FDT_OFFSET ||
-        *(uint32_t *)(uintptr_t)request.prepared_fdt != 0xedfe0dd0) {
+        *(uint32_t *)(uintptr_t)request.prepared_fdt != 0xedfe0dd0 ||
+        pixels[0] != 0xff171c23 || pixels[280*1368+690] != 0xff64ebbc ||
+        pixels[1366] || pixels[1367]) {
         serial("Preparation failed\n");
     } else {
+        serial("Diamond splash rendered into 1366x768 ARGB, padding preserved\n");
         serial("MT5387 tree prepared, switching to Versatile/PB peripherals\n");
         tv_linux_jump((void *)(uintptr_t)request.kernel_base, (void *)0x03400000);
     }

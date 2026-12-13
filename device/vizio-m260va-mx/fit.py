@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Fit the ARM926 warm application to the VA backup and test its inner TPV record."""
+"""Fit the ARM926 launcher to the VA backup and test its inner TPV record."""
 import hashlib
 import json
 import os
@@ -45,28 +45,39 @@ def link(folder, pieces):
     return (folder / "warm.raw").read_bytes()
 
 
-def check_boot(folder, recovered, pieces):
-    """Run the recovered A32 program under a separate, explicit test caller."""
-    port.run(folder, *GCC, "-Wl,-Ttext=0x00c00000", HERE / "test_warm.c",
+def check_boot(folder, *, startup=False):
+    """Use the same recovered image for both entry conventions."""
+    if startup:
+        # The real board tree cannot drive Versatile/PB peripherals. Check
+        # the first zImage instruction and ARM Linux argument registers.
+        flags = ["-DTEST_X935"]
+        extra = ["-device", "loader,file=x935.raw,addr=0xd00000,force-raw=on",
+                 "-d", "in_asm,cpu", "-dfilter", "0x02000000+4", "-D", "entry.trace"]
+    else:
+        flags = []
+        extra = ["-device", "loader,file=fixture.dtb,addr=0x03400000,force-raw=on"]
+    port.run(folder, *GCC, *flags, "-Wl,-Ttext=0x00c00000", HERE / "test_warm.c",
              HERE / "linux_jump.S", "-lc", "-lgcc", "-lnosys", "-o", "caller.elf")
-    softboot.prepare_versatile(folder / "fixture.dtb", pieces["versatile-pb.dtb"],
-                               0x02600000, len(pieces[package.INITRD]))
-    (folder / "recovered.raw").write_bytes(recovered)
     cmd = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", "64",
            "-nodefaults", "-no-reboot", "-nic", "none", "-audio", "none",
            "-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", "caller.elf",
-           "-device", "loader,file=recovered.raw,addr=0x10000,force-raw=on",
-           "-device", "loader,file=fixture.dtb,addr=0x03400000,force-raw=on"]
-    log = REPORT / "serial.log"
+           "-device", "loader,file=recovered.raw,addr=0x10000,force-raw=on", *extra]
+    log = REPORT / ("startup.log" if startup else "serial.log")
     with log.open("wb") as stream:
         proc = subprocess.Popen(cmd, cwd=folder, stdout=stream, stderr=subprocess.STDOUT)
         try:
             end = time.monotonic() + 30
             while time.monotonic() < end and proc.poll() is None:
                 serial = log.read_text(errors="replace")
-                if "Preparation failed" in serial or "Kernel panic" in serial:
+                if "failed" in serial or "Kernel panic" in serial:
                     break
-                if "MT5387 tree prepared" in serial and "Diamond Linux PID 1 ready, kernel " in serial:
+                if startup and "X935 startup scan and filename checks passed" in serial:
+                    trace = (folder / "entry.trace").read_text()
+                    if ("0x02000000:" in trace and
+                            "R00=00000000 R01=ffffffff R02=02500000" in trace):
+                        print("X935 scan defaults, filename filter and headless zImage entry passed")
+                        return
+                elif "MT5387 tree prepared" in serial and "Diamond Linux PID 1 ready, kernel " in serial:
                     print(serial.split("Run /init as init process")[-1].strip())
                     return
                 time.sleep(.1)
@@ -74,7 +85,7 @@ def check_boot(folder, recovered, pieces):
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=5)
-    raise ValueError(f"Recovered program failed to reach Linux PID 1. See {log}")
+    raise ValueError(f"Recovered program failed its boot check. See {log}")
 
 
 def main():
@@ -99,14 +110,23 @@ def main():
         print(f"P935 {len(component)} bytes, {layout['rounded_bytes']} block-aligned, "
               f"{layout['erased_tail_bytes']} erased bytes before resources, "
               f"fits erased tail: {layout['fits_erased_tail']}", flush=True)
-        check_boot(folder, recovered, pieces)
+        (folder / "recovered.raw").write_bytes(recovered)
+        softboot.prepare_versatile(folder / "fixture.dtb", pieces["versatile-pb.dtb"],
+                                   0x02600000, len(pieces[package.INITRD]))
+        check_boot(folder)
+        startup = info["loader"]["decoded_sha256"] == stock.VA_LOADER_SHA256
+        if startup:
+            (folder / "x935.raw").write_bytes(stock.decode_loader(data))
+            check_boot(folder, startup=True)
         report = {"board": HERE.name, "source_sha256": info["sha256"], "project": info["project"],
                   "kernel": meta["linux"], "layout": layout, "load_address": 0x10000,
                   "program_bytes": len(raw), "program_sha256": hashlib.sha256(raw).hexdigest(),
                   "record_sha256": softboot.sha256(candidate), "record_bytes": candidate.stat().st_size,
                   "round_trip": "identical", "usb_envelope": False, "flashable": False,
-                  "test": "Diamond warm ABI, simulated display, ARM926 Versatile/PB, PID 1",
-                  "note": "No stock entry contract or verified TPV USB envelope. Do not flash."}
+                  "startup_test": ("X935 config and filename helpers, simulated blx r0, "
+                                   "headless zImage entry" if startup else "unknown loader, skipped"),
+                  "test": "Diamond warm ABI, 1366x768 simulated display, ARM926 Versatile/PB, PID 1",
+                  "note": "Unverified hardware startup and TPV USB envelope. Do not flash."}
         os.replace(candidate, OUTPUT / RECORD)
         (REPORT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Verified inner record at {(OUTPUT / RECORD).relative_to(port.ROOT)}")

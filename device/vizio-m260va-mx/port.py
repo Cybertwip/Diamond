@@ -51,7 +51,8 @@ def test(folder):
         (folder / name).write_bytes(update.sign(content, 2, key, public, board=board))
     cc = ["cc", "-std=c11", "-O2", "-DTV_TEST", *flags(folder)]
     run(folder, *cc, "-c", *CRYPTO)
-    run(folder, *cc, *CHECKS, HERE / "mt5387.c", HERE / "usb_update.c", HERE / "usb_fat.c",
+    run(folder, *cc, *CHECKS, HERE / "mt5387.c", HERE / "hardware.c",
+        HERE / "usb_update.c", HERE / "usb_fat.c",
         HERE / "usb_storage.c", HERE / "mt5387_usb.c", HERE / "mt5387_linux.c",
         HERE / "test_port.c", *sorted(folder.glob("*.o")), "-o", "test_port")
     run(folder, "dtc", "-I", "dts", "-O", "dtb", "-o", "board.dtb", HERE / "linux/mt5387-vizio-m260va-mx.dts")
