@@ -1,0 +1,226 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+/* Standalone ARMv5TE TV dashboard. No OS, filesystem or floating point. */
+#include "native.h"
+
+enum { WHITE = 0xf3f6fa, MUTED = 0xa2afbe, MINT = 0x64ebbc };
+enum page { HOME, TIMER, DISPLAY, DEVICE };
+static uint32_t frames[2][HEIGHT][WIDTH] __attribute__((aligned(64)));
+static uint32_t (*canvas)[WIDTH];
+extern const unsigned char font[][27][18];
+static const uint32_t bars[] = {
+    0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000
+};
+
+static uint32_t blend(uint32_t bg, uint32_t fg, unsigned a) {
+    const unsigned rb = 0xff00ff, g = 0x00ff00;
+    return ((((fg & rb) * a + (bg & rb) * (256 - a)) >> 8) & rb)
+         | ((((fg & g) * a + (bg & g) * (256 - a)) >> 8) & g);
+}
+
+static void rect(int x, int y, int w, int h, unsigned color) {
+    for (int j = y; j < y+h; ++j)
+        for (int i = x; i < x+w; ++i) canvas[j][i] = color;
+}
+
+static void disc(int x, int y, int r, unsigned color) {
+    for (int j = -r; j <= r; ++j)
+        for (int i = -r; i <= r; ++i)
+            if (i*i + j*j <= r*r) canvas[y+j][x+i] = color;
+}
+
+static void rounded(int x, int y, int w, int h, int r, unsigned color) {
+    rect(x+r, y, w-2*r, h, color);
+    rect(x, y+r, w, h-2*r, color);
+    for (int i = 0; i < 2; ++i) {
+        int cx = i ? x+w-r-1 : x+r;
+        disc(cx, y+r, r, color);
+        disc(cx, y+h-r-1, r, color);
+    }
+}
+
+static void text(int x, int y, const char *s, int size, unsigned color) {
+    for (; *s; ++s, x += size*6) {
+        unsigned index = (unsigned char)*s - 32;
+        if (index >= 95 || !index) continue;
+        for (int j = 0; j < size*9; ++j) {
+            for (int i = 0; i < size*6; ++i) {
+                unsigned alpha = font[index][j*3/size][i*3/size];
+                uint32_t *p = &canvas[y+j][x+i];
+                *p = blend(*p, color, alpha + (alpha == 255));
+            }
+        }
+    }
+}
+
+static void label(int cx, int y, const char *s, int size, unsigned color) {
+    int n = 0;
+    while (s[n]) ++n;
+    text(cx - n*size*3, y, s, size, color);
+}
+
+static void digits(char *out, unsigned n) {
+    out[0] = '0' + (n/10)%10;
+    out[1] = '0' + n%10;
+}
+
+static void time_text(char *out, unsigned seconds) {
+    digits(out, seconds/3600);
+    digits(out+3, seconds/60%60);
+    digits(out+6, seconds%60);
+    out[2] = out[5] = ':';
+    out[8] = 0;
+}
+
+static void background(unsigned now) {
+    char clock[9];
+    time_text(clock, now % 86400);
+    for (int y = 0; y < HEIGHT; ++y)
+        rect(0, y, WIDTH, 1, blend(0x171c23, 0x040609, y*256/HEIGHT));
+    for (int i = -14; i < 15; ++i) {
+        int w = i < 0 ? 15+i : 15-i;
+        rect(64-w, 48+i, 2*w, 1, i < 0 ? 0xa5ffde : MINT);
+    }
+    text(96, 39, "DIAMOND", 2, WHITE);
+    text(206, 39, "TV", 2, MINT);
+    text(814, 39, clock, 2, WHITE);
+    text(927, 39, "UTC", 2, MUTED);
+    rect(48, 82, WIDTH-96, 1, 0x313740);
+}
+
+static void icon(int x, int y, enum page app, unsigned bg) {
+    if (app == TIMER) {
+        rounded(x-11, y-61, 22, 12, 4, MINT);
+        disc(x,y,47,MINT);
+        disc(x,y,40,bg);
+        rect(x-3,y-30,6,33,WHITE);
+        rect(x,y-3,23,6,WHITE);
+        disc(x,y,5,WHITE);
+    } else if (app == DISPLAY) {
+        rounded(x-64,y-44,128,84,8,WHITE);
+        for (int i = 0; i < 8; ++i) rect(x-56+i*14,y-36,14,68,bars[i]);
+        rounded(x-26,y+47,52,6,2,WHITE);
+    } else {
+        for (int i = -24; i <= 24; i += 16) {
+            rect(x+i-3,y-53,6,107,0x8ebeff);
+            rect(x-53,y+i-3,107,6,0x8ebeff);
+        }
+        rounded(x-40,y-40,80,80,9,0x8ebeff);
+        rounded(x-34,y-34,68,68,6,bg);
+        label(x,y-13,"ARM",3,WHITE);
+    }
+}
+
+static void home(enum page selected, unsigned now) {
+    static const char *const names[] = {"", "Stopwatch", "Display test", "System"};
+    background(now);
+    text(54,111,"NATIVE APPS",2,MUTED);
+    for (enum page app = TIMER; app <= DEVICE; ++app) {
+        int x = WIDTH/2 + ((int)app - DISPLAY)*302;
+        int active = app == selected;
+        unsigned bg = active ? 0x122d2b : 0x191f28;
+        rounded(x-137,168,274,248,22,active ? MINT : 0x303842);
+        rounded(x-134,171,268,242,20,bg);
+        icon(x,266,app,bg);
+        label(x,351,names[app],3,active ? WHITE : MUTED);
+    }
+    label(WIDTH/2,495,"Arrows   Move       Enter   Open",2,MUTED);
+}
+
+static void pattern(unsigned mode) {
+    if (mode) {
+        static const unsigned solid[] = {0,0xff0000,0x00ff00,0x0000ff,WHITE,0};
+        rect(0,0,WIDTH,HEIGHT,solid[mode]);
+        return;
+    }
+    rect(0,0,WIDTH,HEIGHT,0x131720);
+    for (int edge = 0; edge <= 50; edge += 25) {
+        int y = edge*HEIGHT/WIDTH;
+        unsigned tone = edge == 0 ? MINT : 0x717984;
+        rect(edge,y,WIDTH-2*edge,3,tone);
+        rect(edge,HEIGHT-3-y,WIDTH-2*edge,3,tone);
+        rect(edge,y,3,HEIGHT-2*y,tone);
+        rect(WIDTH-3-edge,y,3,HEIGHT-2*y,tone);
+    }
+    label(WIDTH/2,66,"DIAMOND    /    16:9 DISPLAY TEST",3,WHITE);
+    for (int i = 0; i < 8; ++i) rect(72+i*110,128,110,222,bars[i]);
+    for (int i = 0; i < 16; ++i) rect(72+i*55,370,55,80,i*0x111111u);
+    disc(WIDTH/2,239,83,0x0d1320);
+    disc(WIDTH/2,239,78,WHITE);
+    disc(WIDTH/2,239,73,0x0d1320);
+    label(WIDTH/2,224,"16:9",4,WHITE);
+    label(WIDTH/2,482,"Edge guides    0%    2.5%    5%",2,MUTED);
+}
+
+static void system_info(unsigned now) {
+    background(now);
+    text(85,132,"System",4,WHITE);
+    static const char *const rows[][2] = {
+        {"Target", "Vizio M260VA-MX prototype"},
+        {"Machine", "QEMU Versatile/PB"},
+        {"Processor", "ARM926EJ-S  /  ARMv5TEJ"},
+        {"Virtual RAM", "64 MiB"},
+        {"Display", "1024 x 576  /  PL110"}
+    };
+    for (int i = 0; i < 5; ++i) {
+        text(88,209+50*i,rows[i][0],2,MUTED);
+        text(389,209+50*i,rows[i][1],2,WHITE);
+        rect(88,239+50*i,848,1,0x252e38);
+    }
+    text(88,493,"Esc   Home",2,MINT);
+}
+
+void dashboard(void) {
+    enum page page = HOME, selected = DISPLAY;
+    unsigned buffer = 0, mode = 0, last = board_ticks(), elapsed = 0;
+    unsigned last_second = 0, fraction = 0;
+    int running = 0, dirty = 1;
+    for (;;) {
+        uint32_t now = board_seconds(), ticks = board_ticks();
+        if (running) {
+            fraction += ticks - last;
+            if (fraction >= 1000000) {
+                elapsed = (elapsed + fraction/1000000) % 360000;
+                fraction %= 1000000;
+                if (page == TIMER) dirty = 1;
+            }
+        }
+        last = ticks;
+        enum key key = board_key();
+        if (key != NONE) {
+            dirty = 1;
+            if (key == BACK) page = HOME;
+            else if (page == HOME) {
+                if (key == SELECT) { page = selected; mode = 0; }
+                if (key == LEFT) selected = selected == TIMER ? DEVICE : selected-1;
+                if (key == RIGHT) selected = selected == DEVICE ? TIMER : selected+1;
+            } else if (page == DISPLAY) {
+                mode = (mode + (key == LEFT ? 5 : 1)) % 6;
+            } else if (page == TIMER) {
+                if (key == SELECT) running = !running;
+                else { elapsed = fraction = 0; running = 0; }
+            }
+        }
+        if (dirty || (page != DISPLAY && last_second != now)) {
+            canvas = frames[buffer ^= 1];
+            if (page == HOME) home(selected, now);
+            if (page == DISPLAY) pattern(mode);
+            if (page == DEVICE) system_info(now);
+            if (page == TIMER) {
+                char value[9];
+                time_text(value,elapsed);
+                background(now);
+                label(WIDTH/2,140,running ? "RUNNING" : "STOPWATCH",3,MINT);
+                label(WIDTH/2,210,value,12,WHITE);
+                label(WIDTH/2,461,"Enter   Start or pause      Left   Reset      Esc   Home",2,MUTED);
+            }
+            board_display(&canvas[0][0]);
+            if (dirty) {
+                static const char *const pages[] = {"HOME","STOPWATCH","DISPLAY","SYSTEM"};
+                board_log(pages[page]);
+            }
+            dirty = 0;
+            last_second = now;
+        }
+        board_wait();
+    }
+}

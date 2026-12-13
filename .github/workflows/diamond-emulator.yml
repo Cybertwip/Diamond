@@ -1,0 +1,60 @@
+name: Diamond Emulator
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/diamond-emulator.yml'
+      - 'emulate'
+      - 'Makefile'
+      - 'device/diamond-virtual/**'
+      - 'device/samsung/**'
+      - 'device/alcatel-9006w/diamond-ui/**'
+      - 'device/alcatel-9006w/build-*.py'
+      - 'device/j36-ultra/rust/**'
+      - 'device/j36-ultra/assets/ui/**'
+      - 'tests/test_diamond_emulator.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diamond-emulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boot:
+    name: Linux boot ARM${{ matrix.bits }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        bits: [32, 64]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install QEMU and disk utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-system-gui e2fsprogs binutils
+      - name: Boot the shared virtual board
+        run: make test-emulator ARCHITECTURE=${{ matrix.bits }}
+      - name: Check storage, model selection and architecture mismatch
+        env:
+          DIAMOND_EMULATOR_TEST_BITS: ${{ matrix.bits }}
+        run: python3 tests/test_diamond_emulator.py -v
+      - name: Boot five Galaxy profiles and their diagnostic ramdisks
+        if: matrix.bits == 64
+        run: make test-samsung
+      - name: Save serial logs and dashboard captures
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: emulator-reports-arm${{ matrix.bits }}
+          path: |
+            build/reports/**/serial.log
+            build/reports/**/dashboard.ppm
+          if-no-files-found: warn
+          retention-days: 7

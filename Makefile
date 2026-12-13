@@ -22,11 +22,24 @@ test-emulator: diamond-virtual
 	./emulate diamond-virtual --smoke
 
 GALAXY_BOARDS := galaxy-a06-4g galaxy-a06-5g galaxy-a15-4g galaxy-a15-5g galaxy-a55-5g
-.PHONY: samsung $(GALAXY_BOARDS)
-samsung $(GALAXY_BOARDS): ARCHITECTURE = 64
+.PHONY: samsung test-samsung $(GALAXY_BOARDS)
+samsung test-samsung $(GALAXY_BOARDS): ARCHITECTURE = 64
 samsung: $(GALAXY_BOARDS) diamond-virtual
 $(GALAXY_BOARDS):
 	$(PYTHON) device/samsung/build.py $@ --architecture "$(ARCHITECTURE)"
+test-samsung: samsung
+	@set -e; for board in $(GALAXY_BOARDS); do \
+		./emulate "$$board" --smoke --no-apps --native-resolution; \
+		./emulate "$$board" --diagnostic --native-resolution; \
+	done
+
+.PHONY: vizio-m260va-mx test-vizio
+vizio-m260va-mx test-vizio: ARCHITECTURE = 32
+vizio-m260va-mx:
+	@test "$(ARCHITECTURE)" = 32 || { echo 'The ARM926 prototype requires ARCHITECTURE=32.'; exit 1; }
+	$(PYTHON) device/vizio-m260va-mx/build.py
+test-vizio: vizio-m260va-mx
+	./emulate vizio-m260va-mx --smoke
 
 .PHONY: apps
 apps:

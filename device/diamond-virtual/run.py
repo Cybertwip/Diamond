@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Run a real Linux kernel with the Diamond dashboard on QEMU virt."""
+"""Boot Diamond on QEMU virt or the ARM926 TV prototype on Versatile/PB."""
 import argparse
 import json
 import os
@@ -14,6 +14,7 @@ import time
 
 from guest import ARCH, CPIO, HERE, ROOT, sha256
 
+TV = "vizio-m260va-mx"
 GALAXY = json.loads((HERE.parent / "samsung/boards.json").read_text())
 
 
@@ -132,6 +133,67 @@ def test_touch(conn, log):
         raise ValueError(f"Dashboard did not receive the tablet press. See {log}")
 
 
+def test_tv(conn, log, report):
+    def press(key, expected):
+        offset = log.stat().st_size
+        qmp(conn, "send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 60})
+        for _ in range(40):
+            time.sleep(.1)
+            if expected in log.read_bytes()[offset:].decode(errors="replace").splitlines():
+                return
+        raise ValueError(f"No {expected} after {key}. See {log}")
+
+    def capture(name):
+        shot = report / (name + ".ppm")
+        qmp(conn, "screendump", filename=str(shot))
+        return shot.read_bytes().split(b"\n", 3)[-1]
+
+    press("ret", "DISPLAY")
+    pattern = capture("colors")
+    for index, color in enumerate((0xffffff, 0xffff00, 0x00ffff, 0x00ff00,
+                                   0xff00ff, 0xff0000, 0x0000ff, 0)):
+        offset = (160*1024 + 127 + 110*index)*3
+        if pattern[offset:offset+3] != color.to_bytes(3, "big"):
+            raise ValueError(f"Incorrect TV color bar {index}. See {report}/colors.ppm")
+    press("esc", "HOME")
+    press("right", "HOME")
+    press("ret", "SYSTEM")
+    capture("system")
+    press("esc", "HOME")
+    press("left", "HOME")
+    press("left", "HOME")
+    press("ret", "STOPWATCH")
+    press("ret", "STOPWATCH")
+    before = capture("stopwatch")
+    time.sleep(1.2)
+    after = capture("stopwatch")
+    if before[210*3072:318*3072] == after[210*3072:318*3072]:
+        raise ValueError("Stopwatch failed to advance")
+    press("esc", "HOME")
+
+
+def run_tv(bits, args):
+    if bits != 32 or args.diagnostic or args.apps or args.usb or args.sd or args.rotation or args.charging:
+        raise ValueError("The native TV prototype accepts only ARM32 without phone hardware or disks")
+    package = ROOT / "build/package/armv5te" / TV
+    elf = package / "diamond-virt.elf"
+    if not elf.is_file():
+        raise ValueError(f"First run make {TV}")
+    manifest = json.loads((package / "manifest.json").read_text())
+    if (manifest.get("schema") != "diamond.tv.emulator.v1" or
+            manifest.get("sha256", {}).get(elf.name) != sha256(elf)):
+        raise ValueError(f"Rebuild the virtual TV with make {TV}")
+    cmd = ["qemu-system-arm", "-machine", "versatilepb", "-cpu", "arm926", "-m", "64",
+           "-nodefaults", "-no-reboot", "-monitor", "none", "-nic", "none",
+           "-audio", "none", "-kernel", str(elf)]
+    print("Diamond TV · virtual ARM926 · native apps only", flush=True)
+    if args.smoke:
+        with tempfile.TemporaryDirectory(prefix="diamond-tv-", dir="/tmp") as tmp:
+            return smoke(cmd, Path(tmp), ROOT / "build/reports/armv5te" / TV,
+                         "armv5te", None, args, 1024, 576)
+    raise SystemExit(subprocess.call(cmd + ["-name", "Diamond TV - ARM926", "-serial", "stdio"]))
+
+
 def smoke(cmd, tmp, report, arch, apps, args, width, height):
     report.mkdir(parents=True, exist_ok=True)
     log = report / "serial.log"
@@ -142,7 +204,9 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
     markers = [f"DIAMOND READY {arch} {width},{height}", f"DIAMOND PROFILE {args.board} ",
                "DIAMOND DATA mounted", "DIAMOND MEDIA /storage/SD",
                "QEMU Virtio Tablet", "Single; X"]
-    if args.diagnostic:
+    if args.board == TV:
+        markers = ["DIAMOND ARM926 Versatile/PB native 64 MiB", "HOME"]
+    elif args.diagnostic:
         markers = [f"Diamond Galaxy: target={args.board} ", "Diamond Galaxy: Starting software dashboard",
                    "Diamond Galaxy UI:", "Diamond: first dashboard framebuffer commit completed"]
     if args.usb:
@@ -180,7 +244,9 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
                         time.sleep(.1)
                     else:
                         raise ValueError(f"Dashboard display is blank. See {shot}")
-                    if not args.diagnostic:
+                    if args.board == TV:
+                        test_tv(conn, log, report)
+                    elif not args.diagnostic:
                         test_touch(conn, log)
                     qmp(conn, "quit")
             proc.wait(timeout=10)
@@ -196,7 +262,7 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("board", nargs="?", default="diamond-virtual", choices=["diamond-virtual", *GALAXY])
+    parser.add_argument("board", nargs="?", default="diamond-virtual", choices=["diamond-virtual", *GALAXY, TV])
     parser.add_argument("--architecture", type=int, choices=ARCH)
     parser.add_argument("--native-resolution", action="store_true", help="Use the full Galaxy panel resolution")
     parser.add_argument("--battery", type=int, default=85, help="Simulated percentage (0-100)")
@@ -218,6 +284,8 @@ def main():
         bits = args.architecture or int(os.getenv("ARCHITECTURE", os.getenv("DIAMOND_ARCHITECTURE", default)))
         if bits not in ARCH:
             raise ValueError("Select ARCHITECTURE=32 or 64")
+        if args.board == TV:
+            return run_tv(bits, args)
         if args.board in GALAXY and bits != 64:
             raise ValueError("Galaxy targets require ARCHITECTURE=64")
         if not 0 <= args.battery <= 100:

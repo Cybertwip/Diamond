@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+/* QEMU Versatile/PB only. The MT5387 has different peripherals. */
+#include "native.h"
+
+#define REG(address) (*(volatile uint32_t *)(address))
+#define LCD(offset) REG(0x10120000 + (offset))
+#define KMI(offset) REG(0x10006000 + (offset))
+#define TIMER(offset) REG(0x101e2000 + (offset))
+#define UART(offset) REG(0x101f1000 + (offset))
+
+void board_log(const char *message) {
+    while (*message) {
+        while (UART(0x18) & (1u << 5)) {}
+        UART(0) = (unsigned char)*message++;
+    }
+    UART(0) = '\n';
+}
+
+void board_init(void) {
+    board_log("DIAMOND ARM926 Versatile/PB native 64 MiB");
+    KMI(0) = 4;                  /* Enable PL050 keyboard. */
+    KMI(8) = 0xf4;               /* Start PS/2 scan codes. */
+    LCD(0) = (WIDTH / 16 - 1) << 2;
+    LCD(4) = HEIGHT - 1;
+    LCD(8) = (WIDTH - 1) << 16;
+    TIMER(0x00) = 20000;         /* SP804 periodic 20 ms wake-up. */
+    TIMER(0x08) = 0xe2;
+    REG(0x10140010) = 1u << 4;   /* VIC timer 0, IRQ masked on the core. */
+    TIMER(0x20) = 0xffffffffu;
+    TIMER(0x28) = 0x82;          /* Timer 1 counts down at 1 MHz. */
+}
+
+void board_display(const uint32_t *pixels) {
+    LCD(0x10) = (uintptr_t)pixels;
+    LCD(0x18) = (1u << 11) | (1u << 8) | (1u << 5) | (5u << 1) | 1u;
+}
+
+uint32_t board_seconds(void) {
+    return REG(0x101e8000);      /* PL031 UTC. */
+}
+
+uint32_t board_ticks(void) {
+    return ~TIMER(0x24);
+}
+
+void board_wait(void) {
+    TIMER(0x0c) = 1;
+    __asm__ volatile("mcr p15, 0, %0, c7, c0, 4" :: "r"(0) : "memory");
+}
+
+enum key board_key(void) {
+    static int release;
+    while (KMI(4) & 0x10) {
+        unsigned code = KMI(8) & 255;
+        if (code == 0xe0) continue;
+        if (code == 0xf0) { release = 1; continue; }
+        if (release) { release = 0; continue; }
+        switch (code) {
+        case 0x6b: case 0x75: return LEFT;
+        case 0x74: case 0x72: return RIGHT;
+        case 0x5a: case 0x29: return SELECT;
+        case 0x76: case 0x66: return BACK;
+        }
+    }
+    return NONE;
+}
