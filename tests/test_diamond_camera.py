@@ -42,6 +42,18 @@ class SourcePolicyTests(unittest.TestCase):
                 camera.network_source(url)
             self.assertNotIn(url, str(error.exception))
 
+    def test_lens_cycle_prefers_builtins_and_excludes_in_use_nodes(self):
+        rear = camera.Source("local", "/dev/video0", "Main", channel=0)
+        front = camera.Source("local", "/dev/video0", "Front", channel=1)
+        usb = camera.Source("local", "/dev/video3", "External", usb=True)
+        devices = [rear, front, usb]
+        self.assertEqual(camera.next_lens(devices, rear, set()), front)
+        self.assertEqual(camera.next_lens(devices, front, set()), rear)
+        self.assertIsNone(camera.next_lens(devices, usb, {rear.address}))
+        self.assertIsNone(camera.next_lens([rear], rear, set()))
+        argv = camera.ffmpeg_command("ffmpeg", front, 320, 200)
+        self.assertEqual(argv[argv.index("-channel")+1], "1")
+
     def test_local_device_probe_skips_non_devices_and_symlinks(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
@@ -234,6 +246,32 @@ class CameraIntegration(unittest.TestCase):
                 app.type_key("192.168.1.42/camera")
                 self.assertEqual(app.entry_var.get(), "rtsp://192.168.1.42/camera")
                 app.hide_keys()
+            finally:
+                app.close()
+
+    def test_rotation_switches_live_source_but_never_autostarts(self):
+        local = [camera.Source("local", f"/dev/video{i}", name) for i, name in enumerate(("Rear", "Front"))]
+
+        def command(executable, source, width, height):
+            return [executable, "-loglevel", "error", "-re", "-f", "lavfi", "-i",
+                    f"color=red:s={width}x{height}:r=10", "-threads", "1",
+                    "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+        with patch.object(camera, "ffmpeg_command", command):
+            root = tk.Tk()
+            app = camera.Camera(root, discover=lambda: local)
+            try:
+                root.update()
+                app.rotate.invoke()
+                self.assertIsNone(app.selected.preview)
+                self.assertEqual(app.index, 1)
+                app.start.invoke()
+                self.pump(root, lambda: app.selected.frame is not None)
+                previous = app.selected.preview.process
+                app.rotate.invoke()
+                self.pump(root, lambda: app.selected.frame is not None)
+                self.assertIsNotNone(previous.poll())
+                self.assertEqual(app.selected.source, local[0])
+                self.assertIsNone(app.feeds[1].preview)
             finally:
                 app.close()
 

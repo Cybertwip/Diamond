@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlsplit
 import uuid
 import zlib
 
-BG, RAIL, PANEL, INK = "#080e18", "#101a29", "#172438", "#edf4ff"
-MUTED, ACCENT, LINE = "#a4b5cc", "#83d9ff", "#304766"
+BG, RAIL, PANEL, INK = "#0a0c10", "#12161c", "#20262e", "#f5f8fc"
+MUTED, ACCENT, LINE = "#aebac8", "#ffe06e", "#363e47"
 V4L2_QUERYCAP = 0x80685600
 VIDEO_CAPTURE, VIDEO_CAPTURE_MPLANE, DEVICE_CAPS = 0x1, 0x1000, 0x80000000
 VIDEO_NODE = re.compile(r"video[0-9]{1,4}\Z", re.ASCII)
@@ -42,6 +42,35 @@ class Source:
     address: str
     label: str
     detail: str = ""
+    channel: int | None = None
+    usb: bool = False
+
+
+def camera_inputs(fd):
+    """Drivers can expose front and rear sensors on the same capture node."""
+    inputs = []
+    for index in range(16):
+        # struct v4l2_input, including trailing alignment on ARM EABI.
+        data = bytearray(80)
+        struct.pack_into("=I", data, 0, index)
+        try:
+            fcntl.ioctl(fd, 0xc050561a, data, True)  # VIDIOC_ENUMINPUT
+        except OSError:
+            break
+        if struct.unpack_from("=I", data, 36)[0] == 2:  # V4L2_INPUT_TYPE_CAMERA
+            name = data[4:36].split(b"\0", 1)[0].decode("utf8", "replace").strip()
+            inputs.append((index, name or f"Lens {index+1}"))
+    return inputs if len(inputs) > 1 else [(None, "")]
+
+
+def next_lens(devices, current, occupied):
+    """Prefer the other internal lens. Exclusive nodes belong to one feed."""
+    choices = [s for s in devices if s.address not in occupied]
+    if current and not current.usb and sum(not s.usb for s in choices) > 1:
+        choices = [s for s in choices if not s.usb]
+    if current not in choices or len(choices) < 2:
+        return None
+    return choices[(choices.index(current) + 1) % len(choices)]
 
 
 def capture_devices(directory=Path("/dev")):
@@ -63,7 +92,9 @@ def capture_devices(directory=Path("/dev")):
             name = " ".join(name.split()) or "Camera"
             bus = cap[48:80].split(b"\0", 1)[0]
             kind = "USB camera" if bus.startswith(b"usb") else "Device camera"
-            devices.append(Source("local", str(node), name, f"{kind} · {node.name}"))
+            for channel, lens in camera_inputs(fd):
+                devices.append(Source("local", str(node), lens or name, f"{kind} · {node.name}",
+                                      channel, bus.startswith(b"usb")))
         except OSError:
             continue
         finally:
@@ -106,6 +137,8 @@ def ffmpeg_command(executable, source, width, height):
         if not VIDEO_NODE.fullmatch(Path(source.address).name) or Path(source.address).parent != Path("/dev"):
             raise ValueError("The selected camera is not a valid video device.")
         cmd += ["-f", "v4l2"]
+        if source.channel is not None:
+            cmd += ["-channel", str(source.channel)]
     elif source.kind == "network":
         cmd += ["-rw_timeout", "5000000", "-protocol_whitelist", "tcp,tls,udp,rtp,http,https",
                 "-format_whitelist", NET_FORMATS, "-probesize", "1048576", "-analyzeduration", "3000000"]
@@ -267,7 +300,63 @@ class Feed:
     stopping: Preview | None = None
     frame: bytes | None = None
     image: tk.PhotoImage | None = None
+    thumbnail: tk.PhotoImage | None = None
     message: str = "Preview is off"
+    pending: Source | None = None
+
+
+class LensControl(tk.Canvas):
+    """Large touch targets with a vector shutter or camera reversal mark."""
+    def __init__(self, parent, command, shutter=False):
+        super().__init__(parent, width=66, height=66, bg=BG, bd=0, takefocus=True,
+                         highlightthickness=1, highlightcolor=ACCENT, highlightbackground=BG)
+        self.shutter, self.command = shutter, command
+        self.pressed = False
+        self.bind("<ButtonPress-1>", self.press)
+        self.bind("<ButtonRelease-1>", self.release)
+        self.bind("<Leave>", self.cancel)
+        self.paint()
+
+    def invoke(self):
+        if self.cget("state") != "disabled":
+            self.command()
+
+    def press(self, _event):
+        if self.cget("state") != "disabled":
+            self.focus_set()
+            self.pressed = True
+            self.paint()
+
+    def cancel(self, _event):
+        self.pressed = False
+        self.paint()
+
+    def release(self, event):
+        if self.pressed:
+            self.cancel(event)
+            self.invoke()
+
+    def enable(self, enabled):
+        self.configure(state="normal" if enabled else "disabled")
+        self.paint()
+
+    def paint(self):
+        self.delete("all")
+        color = INK if self.cget("state") != "disabled" else "#555e67"
+        if self.shutter:
+            self.create_oval(3, 3, 63, 63, outline=color, width=3)
+            p = 13 if self.pressed else 8
+            self.create_oval(p, p, 66-p, 66-p, fill=color, outline="")
+        else:
+            self.create_oval(7, 7, 59, 59, fill=LINE if self.pressed else PANEL, outline="")
+            for direction in (1, -1):
+                points = [(33+direction*x, 33+direction*y) for x, y in
+                          [(-14, -4), (-9, -13), (3, -16), (12, -8)]]
+                self.create_line(*points, fill=color, width=2, smooth=True, arrow="last",
+                                 arrowshape=(6, 8, 5))
+            self.create_rectangle(24, 27, 42, 39, width=2, outline=color)
+            self.create_rectangle(29, 24, 36, 27, fill=color, outline="")
+            self.create_oval(30, 30, 36, 36, outline=color, width=2)
 
 
 class Camera:
@@ -290,44 +379,47 @@ class Camera:
         root.geometry(f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        header = tk.Frame(root, bg=BG)
-        header.pack(fill="x", padx=16, pady=(11, 8))
-        self.label(header, "CAMERA", 9, ACCENT, BG, True).pack(anchor="w")
-        tk.Label(header, text="Camera Studio", font=("DejaVu Sans", 19, "bold"),
-                 fg=INK, bg=BG, pady=0).pack(side="left")
-        self.badge = self.label(header, "●  CAMERA OFF", 9, MUTED, BG, True)
-        self.badge.pack(side="right", padx=7)
+        narrow = root.winfo_screenwidth() < 540
         self.top = tk.Frame(root, bg=BG)
-        self.top.pack(fill="x", padx=16)
+        self.top.pack(fill="x", padx=12, pady=6)
+        if not narrow:
+            self.label(self.top, "CAMERA", 11, INK, BG, True).pack(side="left", padx=(0, 15))
         self.device_tab = self.button(self.top, "Device / USB", lambda: self.change_mode("local"))
         self.network_tab = self.button(self.top, "IP camera", lambda: self.change_mode("network"))
         self.exit = self.button(self.top, "Exit", self.close)
-        for tab in (self.device_tab, self.network_tab, self.exit):
-            tab.pack(side="left" if tab != self.exit else "right", padx=(0, 6))
+        self.device_tab.pack(side="left")
+        self.network_tab.pack(side="left", padx=4)
+        self.exit.pack(side="right")
+        self.badge = self.label(self.top, "OFF", 9, MUTED, BG, True)
+        self.badge.pack(side="right", padx=5)
+        self.selector = tk.Frame(root, bg=RAIL)
+        self.selector.pack(fill="x", padx=10)
+        self.status = self.label(root, "", 9, MUTED, BG)
+        self.status.configure(wraplength=max(220, root.winfo_screenwidth()-32), justify="center")
+        self.status.pack(side="bottom", fill="x", padx=10, pady=(0, 6))
+        self.deck = tk.Frame(root, bg=BG)
+        self.deck.pack(side="bottom", fill="x", padx=10, pady=3)
+        self.deck.columnconfigure((0, 2), weight=1, uniform="sides")
+        feeds = tk.Frame(self.deck, bg=BG)
+        feeds.grid(row=0, column=0, sticky="w")
+        self.feed_buttons = [self.button(feeds, str(i+1) if narrow else f"Feed {i+1}",
+                                         lambda i=i: self.select_tile(i)) for i in range(FEEDS)]
+        for button in self.feed_buttons:
+            button.pack(side="left", padx=2)
+        self.capture = LensControl(self.deck, self.capture_photo, shutter=True)
+        self.capture.grid(row=0, column=1)
+        actions = tk.Frame(self.deck, bg=BG)
+        actions.grid(row=0, column=2, sticky="e")
+        self.rotate = LensControl(actions, self.switch_lens)
+        self.rotate.pack(side="left")
+        self.start = self.button(actions, "Preview", self.toggle, primary=True)
+        self.start.pack(side="left", padx=2)
         self.body = tk.Frame(root, bg=BG)
-        self.body.pack(fill="both", expand=True, padx=16, pady=(9, 8))
-        self.selector = tk.Frame(self.body, bg=RAIL)
-        self.selector.pack(side="left", fill="y", padx=(0, 10))
-        self.selector.configure(width=183)
-        self.selector.pack_propagate(False)
-        self.canvas = tk.Canvas(self.body, bg="#04070c", highlightthickness=1,
-                                highlightbackground=LINE, width=1, height=1)
-        self.canvas.pack(side="left", fill="both", expand=True)
+        self.body.pack(fill="both", expand=True, padx=10, pady=(6, 0))
+        self.canvas = tk.Canvas(self.body, bg="#050709", highlightthickness=0, width=1, height=1)
+        self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.paint)
         self.canvas.bind("<Button-1>", self.select_at)
-        self.deck = tk.Frame(root, bg=BG)
-        self.deck.pack(fill="x", padx=16, pady=(0, 12))
-        self.feed_buttons = [self.button(self.deck, f"Feed {index + 1}", lambda i=index: self.select_tile(i))
-                             for index in range(FEEDS)]
-        for button in self.feed_buttons:
-            button.pack(side="left", padx=(0, 5))
-        self.start = self.button(self.deck, "Start preview", self.toggle, primary=True)
-        self.start.pack(side="left", padx=(0, 6))
-        self.capture = self.button(self.deck, "Capture photo", self.capture_photo)
-        self.capture.pack(side="left", padx=(0, 8))
-        self.status = self.label(root, "Select a source and a feed to begin.", 9, MUTED, BG)
-        self.status.configure(wraplength=max(220, root.winfo_screenwidth() - 32), justify="left", anchor="w")
-        self.status.pack(fill="x", padx=16, pady=(0, 10))
         self.entry_var = tk.StringVar()
         for key in ("Left", "Right", "Up", "Down"):
             root.bind("<" + key + ">", self.navigate)
@@ -362,21 +454,21 @@ class Camera:
         self.status.configure(text=message)
 
     def refresh(self, force=False):
-        selected = self.devices[self.index].address if self.devices else None
+        selected = self.devices[self.index] if self.devices else None
         found = self.discover()
         if not force and found == self.devices:
             return
         self.devices = found
-        self.index = next((i for i, d in enumerate(found) if d.address == selected), 0)
+        self.index = next((i for i, d in enumerate(found) if d == selected), 0)
         if self.mode == "local" and hasattr(self, "source_label") and self.source_label.winfo_exists():
             self.update_source()
         for index, feed in enumerate(self.feeds):
             if (feed.preview and feed.source and feed.source.kind == "local" and
-                    not any(device.address == feed.source.address for device in found)):
+                    feed.source not in found):
                 self.stop("Camera disconnected. Reconnect it, then start preview.", index)
         if force and self.mode == "local" and not self.selected.preview:
-            self.set_status("Ready. Start preview to activate the camera." if found else
-                            "No capture device detected. Plug in a USB camera or tap Refresh.")
+            self.set_status("Preview to start  ·  Circular shutter saves to SD" if found else
+                            "Connect a USB camera or choose IP camera.")
 
     def periodic_refresh(self):
         self.refresh()
@@ -389,7 +481,7 @@ class Camera:
         self.mode = mode
         self.keys = False
         self.build_selector()
-        self.set_status("Enter a stream URL, then tap Connect." if mode == "network" else
+        self.set_status("Enter an RTSP or direct HTTP(S) video address." if mode == "network" else
                         "Select a device, then start preview.")
 
     def build_selector(self):
@@ -402,34 +494,28 @@ class Camera:
         self.network_tab.configure(bg=ACCENT if self.mode == "network" else PANEL,
                                    fg=BG if self.mode == "network" else INK)
         self.sidebar_controls = []
-        self.label(self.selector, "SOURCE", 9, ACCENT, RAIL, True).pack(anchor="w", padx=10, pady=(9, 4))
         if self.mode == "local":
-            self.source_label = self.label(self.selector, "", 12, INK, RAIL, True)
-            self.source_label.configure(wraplength=158, justify="left")
-            self.source_label.pack(anchor="w", padx=10)
+            prev = self.button(self.selector, "‹", lambda: self.select(-1))
+            next_ = self.button(self.selector, "›", lambda: self.select(1))
+            refresh = self.button(self.selector, "Refresh", lambda: self.refresh(True))
+            prev.pack(side="left", padx=4, pady=4)
+            refresh.pack(side="right", padx=4)
+            next_.pack(side="right")
+            self.source_label = self.label(self.selector, "", 11, INK, RAIL, True)
+            self.source_label.pack(fill="x", padx=6)
             self.source_detail = self.label(self.selector, "", 8, MUTED)
-            self.source_detail.pack(anchor="w", padx=10, pady=(3, 9))
-            nav = tk.Frame(self.selector, bg=RAIL)
-            nav.pack(fill="x", padx=8, pady=(0, 6))
-            prev = self.button(nav, "◀", lambda: self.select(-1))
-            next_ = self.button(nav, "▶", lambda: self.select(1))
-            for widget in (prev, next_):
-                widget.pack(side="left", fill="x", expand=True, padx=2)
-            refresh = self.button(self.selector, "Refresh devices", lambda: self.refresh(True))
-            refresh.pack(fill="x", padx=9)
+            self.source_detail.pack(fill="x", padx=6)
             self.sidebar_controls.extend([prev, next_, refresh])
             self.update_source()
         else:
-            self.label(self.selector, "Network camera", 11, INK, RAIL, True).pack(anchor="w", padx=10)
-            entry = tk.Entry(self.selector, textvariable=self.entry_var, font=("DejaVu Sans", 10),
+            self.label(self.selector, "URL", 9, ACCENT, RAIL, True).pack(side="left", padx=10)
+            keyboard = self.button(self.selector, "Keyboard", self.show_keys)
+            keyboard.pack(side="right", padx=4)
+            entry = tk.Entry(self.selector, textvariable=self.entry_var, font=("DejaVu Sans", 11),
                              relief="flat", bg=BG, fg=INK, insertbackground=ACCENT,
                              highlightthickness=2, highlightbackground=LINE, highlightcolor=ACCENT)
-            entry.pack(fill="x", padx=9, pady=(8, 5), ipady=6)
+            entry.pack(side="left", fill="x", expand=True, padx=4, pady=5, ipady=7)
             self.entry = entry
-            keyboard = self.button(self.selector, "Screen keyboard", self.show_keys)
-            keyboard.pack(fill="x", padx=9, pady=(0, 5))
-            tip = self.label(self.selector, "RTSP or direct HTTP(S)\nstream. Not a web page.", 8, MUTED)
-            tip.pack(anchor="w", padx=9, pady=(3, 4))
             self.sidebar_controls.extend([entry, keyboard])
         self.action_state()
         self.paint()
@@ -507,17 +593,17 @@ class Camera:
 
     def select(self, step):
         if self.devices:
-            self.set_status("Camera selected. Start preview in an available feed.")
+            self.set_status("Use Preview on a free feed or switch the active lens.")
             self.index = (self.index + step) % len(self.devices)
             self.update_source()
 
     def update_source(self):
         if self.devices:
             current = self.devices[self.index]
-            self.source_label.configure(text=current.label)
+            self.source_label.configure(text=current.label[:44])
             self.source_detail.configure(text=current.detail + f" · {self.index + 1}/{len(self.devices)}")
         else:
-            self.source_label.configure(text="No camera")
+            self.source_label.configure(text="No local camera")
             self.source_detail.configure(text="Connect a capture device")
         self.action_state()
 
@@ -527,6 +613,9 @@ class Camera:
 
     def select_tile(self, index):
         self.tile_index = index
+        if self.selected.source in self.devices and self.mode == "local":
+            self.index = self.devices.index(self.selected.source)
+            self.update_source()
         self.set_status(self.selected.message + (" · No SD card for photos" if self.output is None else ""))
         self.action_state()
         self.paint()
@@ -540,6 +629,8 @@ class Camera:
 
     def tile_rects(self):
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if not (self.feeds[1-self.tile_index].preview or self.feeds[1-self.tile_index].pending):
+            return [(0, 0, width, height) if i == self.tile_index else (0, 0, 0, 0) for i in range(FEEDS)]
         gap = 4
         horizontal = width >= height * 1.15
         if horizontal:
@@ -548,18 +639,39 @@ class Camera:
         half = (height - gap) // 2
         return [(0, 0, width, half), (0, half + gap, width, height - half - gap)]
 
+    def alternative(self):
+        if self.mode != "local" or not self.devices or self.selected.stopping:
+            return None
+        active = self.selected.source or self.devices[self.index]
+        used = {(f.source or f.pending).address for f in self.feeds
+                if f is not self.selected and (f.source or f.pending)}
+        return next_lens(self.devices, active, used)
+
+    def switch_lens(self):
+        source = self.alternative()
+        if source is None:
+            return
+        self.index = self.devices.index(source)
+        if self.selected.preview:
+            # The old decoder must release the device before -channel changes.
+            self.stop("Switching camera…")
+            self.selected.pending = source
+        else:
+            self.set_status("Selected " + source.label + "  ·  Preview is off")
+        self.update_source()
+
     def action_state(self):
         feed = self.selected
         running = feed.preview is not None
-        label = "Stop feed" if running else ("Connect" if self.mode == "network" else "Start preview")
+        label = "Stop" if running else ("Connect" if self.mode == "network" else "Preview")
+        self.rotate.enable(self.alternative() is not None)
         allowed = running or (feed.stopping is None and (self.mode == "network" or self.devices))
         self.start.configure(text=label, state="normal" if allowed else "disabled")
         ready = running and feed.frame is not None and not self.saving and self.output is not None
-        self.capture.configure(text="Capture photo" if self.output else "Photo needs SD",
-                               state="normal" if ready else "disabled")
+        self.capture.enable(ready)
         live = sum(bool(f.frame) for f in self.feeds)
         pending = sum(bool(f.preview) for f in self.feeds)
-        self.badge.configure(text=f"●  {live} LIVE" if live else ("●  CONNECTING" if pending else "●  CAMERAS OFF"),
+        self.badge.configure(text=f"● {live} LIVE" if live else ("… " if pending else "OFF"),
                              fg="#68e0bb" if live else (ACCENT if pending else MUTED))
         for i, button in enumerate(self.feed_buttons):
             is_current = i == self.tile_index
@@ -580,20 +692,31 @@ class Camera:
                 source = self.devices[self.index]
             else:
                 source = network_source(self.entry_var.get())
+            self.open_source(self.tile_index, source)
+        except ValueError as error:
+            self.set_status(str(error))
+
+    def open_source(self, index, source):
+        feed = self.feeds[index]
+        if self.closing or (source.kind == "local" and source not in self.devices):
+            return
+        try:
             if any(f.source and f.source.address == source.address for f in self.feeds):
                 self.set_status("This camera is already in another feed.")
                 return
-            self.hide_keys()
+            if index == self.tile_index:
+                self.hide_keys()
             self.root.update_idletasks()
-            _x, _y, w, h = self.tile_rects()[self.tile_index]
+            _x, _y, w, h = self.tile_rects()[index]
             width, height = frame_size(w - 8, h - 34)
             feed.preview = Preview(ffmpeg_command(self.ffmpeg, source, width, height), width, height)
             feed.source = source
         except (OSError, ValueError) as error:
             self.set_status(str(error) if isinstance(error, ValueError) else "Could not start the camera decoder.")
             return
-        feed.message = "Opening the selected camera …"
-        self.set_status(feed.message)
+        feed.message = "Opening camera…"
+        if index == self.tile_index:
+            self.set_status(feed.message)
         self.action_state()
         self.paint()
 
@@ -604,9 +727,9 @@ class Camera:
             feed.preview.stop()
             feed.stopping = feed.preview
             feed.preview = None
-        feed.source = None
+        feed.source = feed.pending = None
         feed.frame = None
-        feed.image = None
+        feed.image = feed.thumbnail = None
         feed.message = message
         if index == self.tile_index:
             self.set_status(message)
@@ -637,6 +760,9 @@ class Camera:
         for index, feed in enumerate(self.feeds):
             if feed.stopping and feed.stopping.process.poll() is not None:
                 feed.stopping = None
+                if feed.pending is not None:
+                    self.open_source(index, feed.pending)
+                    feed.pending = None
                 self.action_state()
             if not feed.preview:
                 continue
@@ -683,24 +809,44 @@ class Camera:
             if min(w, h) < 10:
                 continue
             feed = self.feeds[i]
-            outline = ACCENT if i == self.tile_index else LINE
-            canvas.create_rectangle(x+2, y+2, x+w-2, y+h-2, outline=outline, width=1, tags="preview")
+            color = ACCENT if i == self.tile_index else MUTED
+            cx, cy = x+w//2, y+h//2
+            def stroke(*points, ink=color):
+                canvas.create_line(*points, fill=ink, width=2, tags="preview")
+
             if feed.image is not None:
-                canvas.create_image(x+w//2, y+(h+24)//2, image=feed.image, tags="preview")
+                image = feed.image
+                factor = max((image.width()+w-1)//w, (image.height()+h-1)//h, 1)
+                if factor > 1:
+                    feed.thumbnail = image.subsample(factor)
+                    image = feed.thumbnail
+                canvas.create_image(cx, cy, image=image, tags="preview")
             else:
-                text = feed.message if feed.preview or feed.message != "Preview is off" else "Preview is off"
-                canvas.create_text(x+w//2, y+(h+24)//2, text=text, fill=MUTED, width=max(36,w-17),
-                                   justify="center", font=("DejaVu Sans", 9), tags="preview")
-            canvas.create_rectangle(x+3, y+3, x+w-3, y+26, fill=RAIL, outline="", tags="preview")
-            kind = "NETWORK" if feed.source and feed.source.kind == "network" else "DEVICE"
-            status = f" · {kind}" if feed.preview else ""
-            canvas.create_text(x+9, y+15, text=f"FEED {i+1}" + status, anchor="w",
-                               fill=outline, font=("DejaVu Sans", 8, "bold"), tags="preview")
+                canvas.create_rectangle(x, y, x+w, y+h, fill="#0c1117", outline="", tags="preview")
+                for fraction in (1, 2):
+                    stroke(x+w*fraction//3, y, x+w*fraction//3, y+h, ink="#151d26")
+                    stroke(x, y+h*fraction//3, x+w, y+h*fraction//3, ink="#151d26")
+                if h > 160:
+                    for radius, ink in ((32, LINE), (23, MUTED), (15, LINE), (6, color)):
+                        canvas.create_oval(cx-radius, cy-16-radius, cx+radius, cy-16+radius,
+                                           outline=ink, width=2, tags="preview")
+                    for a in range(0, 360, 30):
+                        canvas.create_arc(cx-28, cy-44, cx+28, cy+12, start=a, extent=4,
+                                          outline=MUTED, style="arc", width=2, tags="preview")
+                canvas.create_text(cx, cy+(43 if h>160 else 5), text=feed.message, fill=MUTED,
+                                   width=w-26, justify="center", font=("DejaVu Sans", 10), tags="preview")
+            # Focus corners sit outside the central subject and the saved frame.
+            for a, b in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                px, py = cx-a*(w//2-8), cy-b*(h//2-8)
+                stroke(px+14*a, py, px, py, px, py+14*b)
+            label = feed.source.label if feed.source else "Ready"
+            canvas.create_text(x+23, y+24, text=f"{i+1:02}   {label[:max(6, (w-84)//9)]}",
+                               anchor="w", fill=INK, font=("DejaVu Sans", 9, "bold"), tags="preview")
 
     def controls(self):
         if self.keys:
             return self.key_controls
-        return [self.device_tab, self.network_tab, *self.sidebar_controls, *self.feed_buttons, self.start, self.capture, self.exit]
+        return [self.device_tab, self.network_tab, *self.sidebar_controls, *self.feed_buttons, self.start, self.capture, self.rotate, self.exit]
 
     def navigate(self, event):
         active = self.root.focus_get()
@@ -724,7 +870,7 @@ class Camera:
 
     def activate(self, event):
         active = self.root.focus_get()
-        if isinstance(active, tk.Button) and active in self.controls():
+        if isinstance(active, (tk.Button, LensControl)) and active in self.controls():
             active.invoke()
         elif isinstance(active, tk.Entry):
             if event.keysym == "space":
