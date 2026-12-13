@@ -123,6 +123,114 @@ func TestBoardCLIOnlyKnownMinimalCommands(t *testing.T) {
 		}
 	}
 }
+func TestBoardImageOption(t *testing.T) {
+	o, err := parseBoardOptions([]string{"alcatel-pixi7", "apps", "--image=some path/apps.img", "--package", "release", "--yes"})
+	if err != nil || o.imagePath != "some path/apps.img" || o.packageDir != "release" || !o.yes {
+		t.Fatal(o, err)
+	}
+	for _, args := range [][]string{
+		{"j36-ultra", "diamond", "--image"},
+		{"j36-ultra", "diamond", "--image="},
+		{"j36-ultra", "apps", "--image", "--yes"},
+		{"alcatel-pixi7", "splash", "--image", "one", "--image=two"},
+		{"alcatel-pixi7", "diagnostic", "--image", "one"},
+		{"j36-ultra", "--reboot", "--image", "one"},
+		{"list", "--image", "one"},
+	} {
+		if _, err := parseBoardOptions(args); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
+func TestBoardImageOverride(t *testing.T) {
+	for _, board := range []string{"alcatel-pixi7", "j36-ultra"} {
+		for _, action := range []string{"apps", "splash", "diamond"} {
+			t.Run(board+"/"+action, func(t *testing.T) {
+				f := newBoardFixture(t, board)
+				if action == "splash" {
+					f.addSplash(t)
+				}
+				target := f.release.Images[action]
+				data := bytes.Clone(f.files[target.Filename])
+				if action == "diamond" {
+					binary.LittleEndian.PutUint32(data[8:12], 4096)
+					data = append(data, make([]byte, 2048)...)
+				}
+				data[len(data)-1] ^= 1
+				path := filepath.Join(f.root, "custom image.img")
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(f.dir, target.Filename)); err != nil {
+					t.Fatal(err)
+				}
+				o, err := parseBoardOptions([]string{board, action, "--image", path, "--yes"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Both writers must receive a private copy with the canonical
+				// filename, even when the original package image is absent.
+				checkSnapshot := func(image string) {
+					t.Helper()
+					got, err := os.ReadFile(image)
+					if err != nil || !bytes.Equal(got, data) || filepath.Base(image) != target.Filename {
+						t.Fatalf("wrong snapshot %q: %v", image, err)
+					}
+				}
+				svc := boardServices{
+					writeMTK: func(cfg config, image string, _ os.FileInfo) error {
+						checkSnapshot(image)
+						if cfg.rawOffset != fmt.Sprintf("0x%x", target.StartSector*512) || (cfg.mtkBeforeBoardWrite != nil) != (action == "splash") {
+							t.Fatal("incorrect MTK target or splash backup policy")
+						}
+						return nil
+					},
+					listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
+						return []qdl.DeviceInfo{{ID: "test"}}, nil
+					},
+					writeQDL: func(_ context.Context, plan *boardFlashPlan, _ qdl.DeviceInfo, _ io.Writer) error {
+						checkSnapshot(plan.image)
+						op := plan.qualcomm.Operations[0]
+						if op.Label != target.Partition || op.NumSectors*512 != uint64(len(data)) || plan.imageHash != boardTestHash(data) {
+							t.Fatal("incorrect Qualcomm image or destination", op)
+						}
+						return nil
+					},
+				}
+				var out bytes.Buffer
+				if err := executeBoardCommand(context.Background(), f.root, o, boardNoPromptReader{t}, &out, svc); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(out.String(), path) || !strings.Contains(out.String(), boardTestHash(data)) || !strings.Contains(out.String(), "--image differs") {
+					t.Fatal(out.String())
+				}
+			})
+		}
+	}
+}
+
+func TestBoardImageOverrideValidation(t *testing.T) {
+	f := newBoardFixture(t, "alcatel-pixi7")
+	o := f.options("apps")
+	o.imagePath = filepath.Join(f.root, "renamed.img")
+	if _, err := prepareBoardFlash(f.root, o); err == nil {
+		t.Fatal("missing override fell back to packaged image")
+	}
+	data := boardTestApps()
+	data[1144] = 'X'
+	if err := os.WriteFile(o.imagePath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBoardFlash(f.root, o); err == nil || !strings.Contains(err.Error(), "MIXOS_APPS") {
+		t.Fatal("renamed apps image escaped label validation", err)
+	}
+	o.action = "diamond"
+	if _, err := prepareBoardFlash(f.root, o); err == nil || !strings.Contains(err.Error(), "within 65536 bytes") {
+		t.Fatal("oversized override passed boot partition check", err)
+	}
+}
+
 func TestBoardDryRunAllImagesNeverAccessesDevice(t *testing.T) {
 	for _, board := range []string{"j36-ultra", "alcatel-pixi7"} {
 		f := newBoardFixture(t, board)
