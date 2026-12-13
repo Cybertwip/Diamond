@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Exercise production Alice geometry, shaders and versioned GPU startup.
+"""Exercise dashboard artwork, Alice geometry, shaders and versioned GPU startup.
 
 Host-only tests: Rust and Mesa EGL/GLES2 suffice; no display/device is opened.
 The mesh preview uses the production CPU rasterizer, not a reimplementation.
@@ -20,6 +20,13 @@ import unittest
 J36 = Path(__file__).resolve().parents[1]
 ROOT = J36.parents[1]
 DASHBOARD = J36 / "rust/src/bin/dashboard.rs"
+
+
+def artwork_atlas():
+    neo = (J36 / "assets/ui/neogeo-icon.rgba").read_bytes()
+    alice = (J36 / "assets/ui/alice-icon.rgba").read_bytes()
+    assert len(neo) == 256 * 256 * 4 and len(alice) == 128 * 128 * 4
+    return neo + b"".join(alice[i:i+512] + bytes(512) for i in range(0, len(alice), 512))
 
 
 def function(source, name):
@@ -126,9 +133,9 @@ class GLES:
             raise AssertionError("production shader program failed to link")
         self.g.glUseProgram(p)
         self.g.glUniform1i(self.g.glGetUniformLocation(p, b"turn"), 1)
-        for unit, uniform, side, fmt, pixels in [
-            (0, b"glyphs", 4, 0x1906, bytes([128]) * 16),
-            (1, b"artwork", 128, 0x1908, (J36 / "assets/ui/alice-icon.rgba").read_bytes()),
+        for unit, uniform, width, height, fmt, pixels in [
+            (0, b"glyphs", 4, 4, 0x1906, bytes([128]) * 16),
+            (1, b"artwork", 256, 384, 0x1908, artwork_atlas()),
         ]:
             texture = C.c_uint()
             self.g.glGenTextures(1, C.byref(texture))
@@ -137,7 +144,7 @@ class GLES:
             for param, value in [(0x2800, 0x2601), (0x2801, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F)]:
                 self.g.glTexParameteri(0x0DE1, param, value)
             data = C.create_string_buffer(pixels)
-            self.g.glTexImage2D(0x0DE1, 0, fmt, side, side, 0, fmt, 0x1401, data)
+            self.g.glTexImage2D(0x0DE1, 0, fmt, width, height, 0, fmt, 0x1401, data)
             self.g.glUniform1i(self.g.glGetUniformLocation(p, uniform), unit)
         self.g.glEnable(0x0BE2)
         self.g.glBlendFunc(0x0302, 0x0303)
@@ -179,15 +186,23 @@ class AliceRenderer(unittest.TestCase):
             # Include a translucent edge, an opaque interior and transparent outside.
             samples = [next(i for i in range(0, len(rgba), 4) if 60 < rgba[i+3] < 190),
                        next(i for i in range(0, len(rgba), 4) if rgba[i+3] > 250), 0]
+            neo = (J36 / "assets/ui/neogeo-icon.rgba").read_bytes()
             for path in [J36 / "tools/mali-render.c", ROOT / "device/alcatel-9006w/runtime/gpu-render.c"]:
                 with self.subTest(board=path.parent.parent.name):
                     source = path.read_text()
                     gl.program(shader(source, "VERTEX"), shader(source, "FRAGMENT"))
                     self.assertEqual(gl.pixel((-1., -1.), (1., 0., 0.)), [255, 0, 0])
                     self.assertLessEqual(abs(gl.pixel((.5, .5), (0., 1., 0.))[1] - 128), 1)
+                    # Opaque points in the yellow and blue portions of the original mark.
+                    for x, y in [(52, 86), (87, 188)]:
+                        at = (y * 256 + x) * 4
+                        expected = list(neo[at:at+3])
+                        self.assertGreater(max(expected), 180)
+                        got = gl.pixel((2.+(x+.5)/256, (y+.5)/384))
+                        self.assertTrue(all(abs(a-b) <= 2 for a, b in zip(got, expected)), (got, expected))
                     for at in samples:
                         x, y = at // 4 % 128, at // 4 // 128
-                        got = gl.pixel((2.+(x+.5)/128, (y+.5)/128), (.8, .8, .8))
+                        got = gl.pixel((2.+(x+.5)/256, (256+y+.5)/384), (.8, .8, .8))
                         expected = [round(v * .8 * rgba[at+3]/255) for v in rgba[at:at+3]]
                         self.assertTrue(all(abs(a-b) <= 2 for a, b in zip(got, expected)), (got, expected, x, y))
         finally:
@@ -213,26 +228,25 @@ struct Gpu{child:Option<Child>,frames:mpsc::SyncSender<GpuPacket>,results:mpsc::
 in_flight:bool,vertices:Vec<u8>}
 '''
         harness += function(source, "blend") + "\n"
+        harness += f'#[path={json.dumps(str(mesh.with_name("artwork.rs")))}] mod artwork;\n'
         harness += f'#[path={json.dumps(str(mesh))}] mod alice_mesh;\n'
         depth = home[home.index("pub(super) struct MeshDepth"):home.index("impl Model {")]
-        harness += 'mod home_scene {pub(crate) use super::alice_mesh;\n' + depth + '}\n'
+        harness += 'mod home_scene {pub(crate) use super::artwork;\n' + depth + '}\n'
         gpu_methods = "\n".join(function(source, n) for n in ("spawn", "vertex", "model_vertex", "clip_vertex"))
         harness += "impl Screen {" + methods + "}\nimpl Gpu {" + gpu_methods + "}\n"
-        mesh_source = mesh.read_text()
-        harness += "mod translucent_seam {use super::*;const SIDE:usize=128;use super::alice_mesh::RGBA;"
-        harness += "\n".join(function(mesh_source, name) for name in ("texel", "sample", "triangle"))
         harness += '''
+mod translucent_seam {use super::*;use super::artwork::ALICE;
 #[test] fn shared_edges_have_exactly_one_owner_in_both_windings(){
- let at=RGBA.chunks_exact(4).position(|p|p[3]>80&&p[3]<160).unwrap();
+ const SIDE:usize=128;\n let at=ALICE.rgba.chunks_exact(4).position(|p|p[3]>80&&p[3]<160).unwrap();
  let uv=[(at%SIDE) as f32/SIDE as f32+0.5/SIDE as f32,(at/SIDE) as f32/SIDE as f32+0.5/SIDE as f32];
- let tex=sample(uv[0],uv[1]);
+ let tex=ALICE.sample(uv[0],uv[1]);
  let rgb=tex[..3].iter().fold(0u32,|rgb,v|(rgb<<8)|(v*255.).round() as u32);
  let expected=blend(0,rgb,tex[3]).to_le_bytes();
  for reverse in [false,true] {
   let mut screen=Screen{width:2,height:2,stride:8,pixels:vec![0;16],gpu:None};
   for mut p in [[(0.,0.),(2.,0.),(2.,2.)],[(2.,2.),(0.,2.),(0.,0.)]] {
    if reverse {p.swap(0,1);}
-   triangle(&mut screen,p,[uv;3],[1.;3]);
+   ALICE.triangle(&mut screen,p,[uv;3]);
   }
   for p in screen.pixels.chunks_exact(4){assert_eq!(p,expected,"shared-edge alpha coverage");}
  }
@@ -251,17 +265,17 @@ in_flight:bool,vertices:Vec<u8>}
  }
 }
 #[test] fn actual_handshake_rejects_old_workers_and_uploads_texture_once(){
- for version in [3u8,4,5,6,7,8] {
-   let py=format!("import sys,hashlib; r=sys.stdin.buffer; w=sys.stdout.buffer; assert len(r.read(1048576))==1048576; w.write(bytes([{version}])); w.flush(); data=r.read(65536); assert hashlib.sha256(data).hexdigest()=='TEXTURE_HASH'; w.write(bytes([1])); w.flush(); count=int.from_bytes(r.read(4),'little'); assert count==3; assert len(r.read(120))==120; w.write(bytes([1])); w.flush()");
+ for version in [7u8,8,9,10,11,12] {
+   let py=format!("import sys,hashlib; r=sys.stdin.buffer; w=sys.stdout.buffer; assert len(r.read(1048576))==1048576; w.write(bytes([{version}])); w.flush(); data=r.read(256*384*4); assert hashlib.sha256(data).hexdigest()=='TEXTURE_HASH'; w.write(bytes([1])); w.flush(); count=int.from_bytes(r.read(4),'little'); assert count==3; assert len(r.read(120))==120; w.write(bytes([1])); w.flush()");
    let mut cmd=Command::new("python3");cmd.args(["-c",&py]);cmd.stderr(Stdio::null());
-   let result=Gpu::spawn(cmd,if version==6 || version==7 {7}else{8});
-   if version<7 {assert!(result.is_err());continue;}
+   let result=Gpu::spawn(cmd,if version<10 {version+3}else{version});
+   if version<10 {assert!(result.is_err());continue;}
    let mut gpu=result.unwrap();gpu.frames.send(GpuPacket{vertices:vec![0;120],surface:Vec::new()}).unwrap();
    gpu.results.recv_timeout(Duration::from_secs(3)).unwrap().0.unwrap();
    assert!(gpu.child.take().unwrap().wait().unwrap().success());
  }
 }
-'''.replace("TEXTURE_HASH", hashlib.sha256((J36 / "assets/ui/alice-icon.rgba").read_bytes()).hexdigest())
+'''.replace("TEXTURE_HASH", hashlib.sha256(artwork_atlas()).hexdigest())
         with tempfile.TemporaryDirectory(prefix="diamond-alice-test-") as directory:
             test = Path(directory) / "test.rs"
             binary = Path(directory) / "test"
