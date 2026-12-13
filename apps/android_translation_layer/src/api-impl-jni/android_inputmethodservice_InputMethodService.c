@@ -70,9 +70,9 @@ handle_surrounding_text(void *data,
                         uint32_t anchor)
 {
 	DEBUG("(cursor=%d, '%s')\n", cursor, text);
-	osk.cursor = cursor;
-	osk.text_len = strnlen(text, sizeof(osk.surrounding));
-	strncpy(osk.surrounding, text, sizeof(osk.surrounding));
+	g_strlcpy(osk.surrounding, text, sizeof(osk.surrounding));
+	osk.text_len = strlen(osk.surrounding);
+	osk.cursor = MIN(cursor, osk.text_len);
 }
 
 static void
@@ -180,10 +180,17 @@ JNIEXPORT jboolean JNICALL Java_android_inputmethodservice_InputMethodService_00
 {
 	const char *data = (*env)->GetStringUTFChars(env, text, NULL);
 
+	if (!data)
+		return false;
 	INFO("nativeSetCompositingText('%s', cur=%d)\n", data, newCursorPosition);
 
 	if (osk.input_method) {
 		size_t text_len = strlen(data);
+		/* Keep the preedit and the later commit identical, including UTF-8 boundaries. */
+		if (text_len >= sizeof(osk.compositing)) {
+			(*env)->ReleaseStringUTFChars(env, text, data);
+			return false;
+		}
 		int cursor;
 
 		if (newCursorPosition > 0)
@@ -192,10 +199,11 @@ JNIEXPORT jboolean JNICALL Java_android_inputmethodservice_InputMethodService_00
 			cursor = -1 * newCursorPosition;
 
 		zwp_input_method_v2_set_preedit_string(osk.input_method, data, cursor, cursor);
-		strncpy(osk.compositing, data, sizeof(osk.compositing));
+		memcpy(osk.compositing, data, text_len + 1);
 		zwp_input_method_v2_commit(osk.input_method, osk.serial);
 	}
 
+	(*env)->ReleaseStringUTFChars(env, text, data);
 	return true;
 }
 
@@ -213,11 +221,13 @@ JNIEXPORT jboolean JNICALL Java_android_inputmethodservice_InputMethodService_00
 			start = tmp;
 		}
 
-		beforeLength = (end - start);
+		if (start < 0 || osk.cursor > osk.text_len || end - start > cursor)
+			return false;
+		beforeLength = end - start;
 		afterLength = 0;
 
-		strncpy(tmp, &osk.surrounding[cursor - beforeLength], beforeLength);
-		cursor = strlen(tmp);
+		memcpy(tmp, &osk.surrounding[cursor - beforeLength], beforeLength);
+		cursor = beforeLength;
 
 		zwp_input_method_v2_delete_surrounding_text(osk.input_method, beforeLength, afterLength);
 		zwp_input_method_v2_set_preedit_string(osk.input_method, tmp, cursor, cursor);

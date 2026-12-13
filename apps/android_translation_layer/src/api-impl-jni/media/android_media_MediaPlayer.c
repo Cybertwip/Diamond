@@ -304,13 +304,15 @@ static gboolean graph_build(struct player *p)
 	}
 	avfilter_inout_free(&inputs);
 	avfilter_inout_free(&outputs);
+	if (ok && !p->filtered) {
+		p->filtered = av_frame_alloc();
+		ok = p->filtered != NULL;
+	}
 	if (!ok) {
 		printf("MediaPlayer: can't set up the playback speed and pitch (%s)\n", chain->str);
 		graph_free(p);
 	}
 	g_string_free(chain, TRUE);
-	if (!p->filtered)
-		p->filtered = av_frame_alloc();
 	return ok;
 }
 
@@ -320,23 +322,32 @@ static int graph_filter(struct player *p, int frames)
 {
 	if (!p->graph && !graph_build(p))
 		return frames;
+	AVFrame *in = NULL;
 	if (frames > 0) {
-		AVFrame *in = av_frame_alloc();
+		in = av_frame_alloc();
+		if (!in)
+			return frames;
 		in->format = AV_SAMPLE_FMT_S16;
-		av_channel_layout_copy(&in->ch_layout, &(AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO);
+		in->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
 		in->sample_rate = p->rate;
 		in->nb_samples = frames;
 		in->pts = p->graph_pts;
-		p->graph_pts += frames;
-		if (av_frame_get_buffer(in, 0) == 0) {
-			memcpy(in->data[0], p->buffer, frames * OUT_CHANNELS * sizeof(int16_t));
-			av_buffersrc_add_frame(p->graph_in, in);
+		if (av_frame_get_buffer(in, 0) < 0) {
+			av_frame_free(&in);
+			return frames;
 		}
-		av_frame_free(&in);
-	} else {
-		av_buffersrc_add_frame(p->graph_in, NULL);
-		p->graph_flushed = TRUE;
+		memcpy(in->data[0], p->buffer, frames * OUT_CHANNELS * sizeof(int16_t));
 	}
+	/* NULL signals end of stream. Only advance the graph after it accepts the frame. */
+	int ret = av_buffersrc_add_frame(p->graph_in, in);
+	av_frame_free(&in);
+	if (ret < 0) {
+		fprintf(stderr, "MediaPlayer: audio filter input failed (%d)\n", ret);
+		graph_free(p);
+		return frames;
+	}
+	p->graph_pts += frames;
+	p->graph_flushed = frames == 0;
 	int out = 0;
 	while (av_buffersink_get_frame(p->graph_out, p->filtered) >= 0) {
 		int n = p->filtered->nb_samples;
@@ -654,6 +665,7 @@ JNIEXPORT void JNICALL Java_android_media_MediaPlayer_native_1videoSeek(JNIEnv *
 	v->skip_until = msec;
 }
 
+#if GTK_CHECK_VERSION(4, 20, 0)
 /* a plane into dst, packed and turned */
 static void copy_plane(guchar *dst, const uint8_t *src, int src_stride, int width, int height, int bpp, int degrees)
 {
@@ -665,7 +677,6 @@ static void copy_plane(guchar *dst, const uint8_t *src, int src_stride, int widt
 		memcpy(dst + (size_t)y * width * bpp, src + (size_t)y * src_stride, (size_t)width * bpp);
 }
 
-#if GTK_CHECK_VERSION(4, 20, 0)
 /* 8-bit YUV 4:2:0 as it is to GTK, which converts it when drawing (no conversion per frame here) */
 static GdkTexture *yuv_texture(struct video *v, AVFrame *frame)
 {
