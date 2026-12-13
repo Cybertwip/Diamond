@@ -21,6 +21,10 @@ struct tv_timer {
     uint32_t previous, hz, remainder, micros, seconds, fraction;
 };
 
+/* The ARM zImage decompressor uses BSS, stack and heap above the file.
+ * Give it a full MiB of private space even for a maximum-size kernel. */
+enum { TV_KERNEL_MAX = 4 << 20, TV_FDT_OFFSET = 5 << 20, TV_INITRD_OFFSET = 6 << 20 };
+
 struct mt5387 {
     struct tv_screen screen;
     struct tv_osd osd;

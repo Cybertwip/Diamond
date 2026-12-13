@@ -31,10 +31,9 @@ def verifier(folder, pieces):
     if (meta.get("board") != HERE.name or meta.get("cpu") != "arm926" or
             softboot.sha256(archive) != meta["sha256"].get(archive.name)):
         raise ValueError("Rebuild the MT5387 driver library")
-    tree = (len(pieces["zImage"]) + 7) & ~7
-    rd = (tree + len(pieces[DTB]) + 4095) & ~4095
     dt = folder / "versatile-pb.dtb"
-    softboot.prepare_versatile(dt, pieces[dt.name], 0x02000000 + rd, len(pieces[INITRD]))
+    # Same placement as the verified board handoff, kernel base + TV_INITRD_OFFSET.
+    softboot.prepare_versatile(dt, pieces[dt.name], 0x02600000, len(pieces[INITRD]))
     (folder / "fixture.S").write_text(
         '.section .rodata\n.global versatile_dtb, versatile_end\n'
         'versatile_dtb:\n.incbin "versatile-pb.dtb"\nversatile_end:\n'

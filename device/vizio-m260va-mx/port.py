@@ -58,8 +58,8 @@ def test(folder):
     run(folder, folder / "test_port")
     for bpp, fmt in [(2, "r5g6b5"), (4, "a8r8g8b8")]:
         for node, prop, expected in (
-            ("/chosen", "linux,initrd-start", "2001000"),
-            ("/chosen", "linux,initrd-end", "2001040"),
+            ("/chosen", "linux,initrd-start", "2600000"),
+            ("/chosen", "linux,initrd-end", "2600040"),
             ("/reserved-memory/osd@0", "reg", "3800000 1000"),
             ("/chosen/framebuffer@0", "reg", "3800020 40"),
             ("/chosen/framebuffer@0", "width", "4"),

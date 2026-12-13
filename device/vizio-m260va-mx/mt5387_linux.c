@@ -106,10 +106,9 @@ int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
     if (!tv || !image || !dest || !fdt || !image->kernel || !image->dtb || !image->initrd ||
         physical < ZIMAGE_MIN || physical >= RAM_SIZE || physical % 4096 ||
         !bytes || bytes > RAM_SIZE-physical || image->kernel_size < 48 ||
-        image->kernel_size > bytes || image->dtb_size < 40 || image->initrd_size < 18) return -1;
-    uint32_t tree = (image->kernel_size+7) & ~7u;
-    if (tree > bytes || image->dtb_size > bytes-tree) return -1;
-    uint32_t rd = (tree+image->dtb_size+4095) & ~4095u;
+        image->kernel_size > TV_KERNEL_MAX || image->dtb_size < 40 ||
+        image->dtb_size > TV_INITRD_OFFSET-TV_FDT_OFFSET || image->initrd_size < 18) return -1;
+    const uint32_t tree = TV_FDT_OFFSET, rd = TV_INITRD_OFFSET;
     if (rd > bytes || image->initrd_size > bytes-rd) return -1;
     uint32_t used = rd+image->initrd_size;
     const struct tv_osd *osd = &tv->osd;

@@ -70,7 +70,8 @@ static void test_display(void) {
 }
 
 static void test_linux(void) {
-    _Alignas(16) uint8_t osd[4096], dest[8192], tree[4096];
+    _Alignas(16) uint8_t osd[4096], tree[4096];
+    static _Alignas(16) uint8_t dest[TV_INITRD_OFFSET+4096];
     FILE *input = fopen("board.dtb", "rb");
     assert(input);
     uint32_t size = fread(tree, 1, sizeof(tree), input);
@@ -84,11 +85,13 @@ static void test_linux(void) {
         .timer = {.hz = 54000000}
     };
     uint32_t base = 0x02000000, fdt = 0;
-    assert(mt5387_prepare_linux(&tv, &image, dest, base, 4159, &fdt));
+    assert(mt5387_prepare_linux(&tv, &image, dest, base, TV_INITRD_OFFSET+63, &fdt));
     assert(mt5387_prepare_linux(&tv, &image, dest, base-4096, sizeof(dest), &fdt));
     assert(mt5387_prepare_linux(&tv, &image, dest, 0x03fff000, sizeof(dest), &fdt));
     assert(mt5387_prepare_linux(&tv, &image, dest, tv.osd.physical-4096, sizeof(dest), &fdt));
-    assert(mt5387_prepare_linux(&tv, &image, tree, base, sizeof(dest), &fdt));
+    struct tv_linux overlap = image;
+    overlap.dtb = dest+32;
+    assert(mt5387_prepare_linux(&tv, &overlap, dest, base, sizeof(dest), &fdt));
     tv.screen.pixels = osd+sizeof(osd)-32;
     assert(mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
     tv.screen.pixels = osd+32;
@@ -107,10 +110,10 @@ static void test_linux(void) {
     for (int bpp = 2; bpp <= 4; bpp += 2) {
         tv.screen.pixel_bytes = bpp;
         assert(!mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
-        assert(fdt == base+64 && !memcmp(kernel, dest, sizeof(kernel)) &&
-               !memcmp(initrd, dest+4096, sizeof(initrd)));
+        assert(fdt == base+TV_FDT_OFFSET && !memcmp(kernel, dest, sizeof(kernel)) &&
+               !memcmp(initrd, dest+TV_INITRD_OFFSET, sizeof(initrd)));
         FILE *output = fopen(bpp == 2 ? "handoff2.dtb" : "handoff4.dtb", "wb");
-        assert(output && fwrite(dest+64, 1, size, output) == size && !fclose(output));
+        assert(output && fwrite(dest+TV_FDT_OFFSET, 1, size, output) == size && !fclose(output));
     }
 }
 
