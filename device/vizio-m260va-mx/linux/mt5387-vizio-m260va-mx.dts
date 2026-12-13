@@ -9,8 +9,34 @@
 	interrupt-parent = <&bim>;
 
 	chosen {
-		/* A warm loader supplies the active framebuffer and initrd range. */
+		#address-cells = <1>;
+		#size-cells = <1>;
+		/* The warm loader replaces these placeholders in a private RAM copy. */
 		bootargs = "console=tty0 rdinit=/init";
+		linux,initrd-start = <0>;
+		linux,initrd-end = <0>;
+
+		framebuffer@0 {
+			compatible = "simple-framebuffer";
+			reg = <0 0>;
+			width = <0>;
+			height = <0>;
+			stride = <0>;
+			format = "a8r8g8b8";
+			status = "disabled";
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		osd@0 {
+			/* Preserve region descriptors as well as the live pixel buffer. */
+			reg = <0 0>;
+			no-map;
+		};
 	};
 
 	cpus {
