@@ -16,6 +16,7 @@ import urllib.request
 
 import port
 import update
+from kernel import STAGE as KERNEL_STAGE
 from guest import CPIO, ROOT, STAGE, publish, sha256
 from run import qmp
 
@@ -64,8 +65,26 @@ def fat16(package):
     return disk
 
 
-def build(offline):
-    kernel = fetch("zImage", offline)
+def inputs(offline, local):
+    if not local:
+        return {name: fetch(name, offline) for name in HASHES}, {"sources": HASHES}
+    manifest = json.loads((KERNEL_STAGE / "manifest.json").read_text())
+    if (manifest.get("schema") != "diamond.tv.kernel.v1" or manifest.get("board") != HERE.name or
+            manifest.get("cpu") != "arm926" or manifest.get("flashable") is not False):
+        raise ValueError("Build the ARM926 kernel first with make vizio-kernel")
+    files = {}
+    for name in HASHES:
+        data = (KERNEL_STAGE / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != manifest["sha256"].get(name):
+            raise ValueError(f"{name} differs from the MT5387 build")
+        files[name] = data
+    return files, {"sources": manifest["sha256"], "linux": manifest["version"],
+                   "commit": manifest["commit"]}
+
+
+def build(offline, local):
+    pieces, metadata = inputs(offline, local)
+    STAGE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=STAGE) as tmp:
         folder = Path(tmp)
 
@@ -81,13 +100,17 @@ def build(offline):
             ("init", (folder / "init").read_bytes(), stat.S_IFREG | 0o755),
         ])
         dt = folder / "versatile-pb.dtb"
-        dt.write_bytes(fetch(dt.name, offline))
-        run("fdtput", "-t", "x", dt, "/memory", "reg", "0", "4000000")
+        dt.write_bytes(pieces[dt.name])
+        nodes = subprocess.check_output(["fdtget", "-l", dt, "/"], text=True).splitlines()
+        memory = [name for name in nodes if name in ("memory", "memory@0")]
+        if len(memory) != 1:
+            raise ValueError("Expected a single Versatile RAM node")
+        run("fdtput", "-t", "x", dt, "/" + memory[0], "reg", "0", "4000000")
         run("fdtput", "-t", "s", dt, "/chosen", "bootargs",
             "console=ttyAMA0,115200 rdinit=/init panic=-1")
         run("fdtput", "-t", "x", dt, "/chosen", "linux,initrd-start", "3000000")
         run("fdtput", "-t", "x", dt, "/chosen", "linux,initrd-end", f"{0x3000000+len(ramdisk):x}")
-        payload = update.linux_payload(kernel, dt.read_bytes(), ramdisk)
+        payload = update.linux_payload(pieces["zImage"], dt.read_bytes(), ramdisk)
         key, public = port.test_key(folder)
         files = {}
         for name, ram_only in (("boot-test.ctw", True), ("upgrade-test.ctw", False)):
@@ -102,7 +125,7 @@ def build(offline):
             *sorted(folder.glob("*.o")), "-lc", "-lgcc", "-lnosys", "-o", "handoff.elf")
         files["handoff.elf"] = (folder / "handoff.elf").read_bytes()
         files["LICENSE_DEJAVU"] = (HERE.parent / "j36-ultra/assets/ui/LICENSE_DEJAVU").read_bytes()
-        return files
+        return files, metadata
 
 
 CASES = {
@@ -214,16 +237,18 @@ def main():
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--usb", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--local-kernel", action="store_true",
+                        help="Boot the MT5387-enabled zImage with the Versatile/PB device tree")
     args = parser.parse_args()
     if args.usb:
         boot(load_test(args.usb), args.usb.name, interactive=not args.smoke)
         return
-    files = build(args.offline)
+    files, metadata = build(args.offline, args.local_kernel)
     for name in CASES:
         boot(files, name)
     publish(PACKAGE, files, {"schema": SCHEMA, "flashable": False, "machine": "versatilepb",
                              "board": "qemu-versatile", "cpu": "arm926", "ram_mib": 64,
-                             "sources": HASHES, "signing": "ephemeral test key",
+                             **metadata, "signing": "ephemeral test key",
                              "media": "USB mass storage FAT16"})
 
 
