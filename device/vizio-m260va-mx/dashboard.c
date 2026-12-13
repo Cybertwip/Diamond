@@ -58,6 +58,21 @@ static void label(int cx, int y, const char *s, int size, unsigned color) {
     text(cx - n*size*3, y, s, size, color);
 }
 
+/* Keep the same palette, type and cut diamond as the native home page. */
+const uint32_t *dashboard_boot_screen(void) {
+    canvas = frames[0];
+    for (int y = 0; y < HEIGHT; ++y)
+        rect(0, y, WIDTH, 1, blend(0x171c23, 0x040609, y*256/HEIGHT));
+    for (int y = -52; y <= 52; ++y) {
+        int w = y < 0 ? 53+y : 53-y;
+        rect(WIDTH/2-w, 223+y, w, 1, y < 0 ? 0xb5ffe4 : 0x43c79e);
+        rect(WIDTH/2, 223+y, w, 1, y < 0 ? MINT : 0x239979);
+    }
+    label(WIDTH/2, 308, "DIAMOND", 5, WHITE);
+    label(WIDTH/2, 385, "Starting Linux", 2, MUTED);
+    return &canvas[0][0];
+}
+
 static void digits(char *out, unsigned n) {
     out[0] = '0' + (n/10)%10;
     out[1] = '0' + n%10;

@@ -15,3 +15,4 @@ void board_display(const uint32_t *pixels);
 void board_log(const char *message);
 enum update_result board_update(struct tv_pending *pending);
 void dashboard(void);
+const uint32_t *dashboard_boot_screen(void);

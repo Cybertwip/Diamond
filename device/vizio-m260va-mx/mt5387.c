@@ -4,7 +4,7 @@
 #include "mt5387_usb.h"
 
 enum {
-    BIM = 0x20008000, OSD1 = 0x20021100, IRRX = 0x20028200,
+    BIM = 0x20008000, IRRX = 0x20028200,
     TIMER2_LIMIT = 0x70/4, TIMER2_VALUE = 0x74/4, TIMER_CTRL = 0x78/4,
     TIMER2_ENABLE_RELOAD = 3u << 16,
     IR_COUNT = 0, IR_MID = 1, IR_CLEAR_BUSY = 0x18/4,
@@ -23,7 +23,9 @@ int mt5387_display(struct tv_screen *out, const volatile uint32_t *plane, const 
     if (!out || !plane || !arena || !arena->cpu || !arena->bytes ||
         ((uintptr_t)arena->cpu | arena->physical) % 16 ||
         arena->bytes > UINT32_MAX - arena->physical || (plane[0] & 5) != 1) return -1;
-    uint32_t header = plane[1] << 4;
+    uint32_t pointer = plane[1];
+    if (pointer > UINT32_MAX >> 4) return -1;
+    uint32_t header = pointer << 4;
     const volatile uint32_t *desc = map_osd(arena, header, 32);
     if (!desc || (desc[0] & (1u << 27)) || (desc[6] & (1u << 11))) return -1;
     unsigned mode = desc[0] >> 28;
@@ -39,6 +41,22 @@ int mt5387_display(struct tv_screen *out, const volatile uint32_t *plane, const 
     void *pixels = map_osd(arena, start, bytes);
     if (!pixels || (header < start + bytes && start < header + 32)) return -1;
     *out = (struct tv_screen){pixels, width, height, pitch, bpp};
+    return 0;
+}
+
+/* Preserve an already driven VA panel. Do not turn on clocks or LVDS
+ * using a compiled default for a different panel size. */
+int mt5387_boot_display(struct mt5387 *tv, const volatile uint32_t *ckgen) {
+    struct tv_av_status av = tv_av_read(ckgen, NULL);
+    if (!tv || av.lvds_power != TV_PRESENT || av.backlight != TV_PRESENT ||
+        tv->osd.physical != TV_OSD_BASE || tv->osd.bytes != TV_OSD_BYTES ||
+        !tv->plane) return -1;
+    uint32_t pointer = tv->plane[1];
+    struct tv_screen screen;
+    if (mt5387_display(&screen, tv->plane, &tv->osd) ||
+        screen.width != 1366 || screen.height != 768 ||
+        tv->plane[1] != pointer || (tv->plane[0] & 5) != 1) return -1;
+    tv->screen = screen;
     return 0;
 }
 
@@ -123,7 +141,7 @@ enum key mt5387_read_key(struct mt5387 *tv) {
 static struct mt5387 tv = {
     .bim = (volatile uint32_t *)BIM,
     .ir = (volatile uint32_t *)IRRX,
-    .plane = (volatile uint32_t *)OSD1,
+    .plane = (volatile uint32_t *)TV_OSD1,
 };
 
 static struct tv_buttons keys;
