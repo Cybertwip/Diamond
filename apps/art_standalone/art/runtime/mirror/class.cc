@@ -704,7 +704,7 @@ ArtMethod* Class::FindClassMethod(ObjPtr<DexCache> dex_cache,
 ArtMethod* Class::FindConstructor(std::string_view signature, PointerSize pointer_size) {
   // Internal helper, never called on proxy classes. We can skip GetInterfaceMethodIfProxy().
   DCHECK(!IsProxyClass());
-  std::string_view name("<init>");
+  constexpr std::string_view name = "<init>";
   for (ArtMethod& method : GetDirectMethodsSliceUnchecked(pointer_size)) {
     if (method.GetName() == name && method.GetSignature() == signature) {
       return &method;

@@ -236,7 +236,11 @@ static void DeleteJITCodeEntryInternal(
   std::atomic_thread_fence(std::memory_order_release);
 
   // Aggressively clear the entry as an extra check of the synchronisation.
-  memset(entry, 0, sizeof(*entry));
+  entry->next_.store(nullptr, std::memory_order_relaxed);
+  entry->prev_ = nullptr;
+  entry->symfile_addr_ = nullptr;
+  entry->symfile_size_ = 0;
+  entry->register_timestamp_ = 0;
 
   delete entry;
   if (free_symfile) {

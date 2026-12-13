@@ -18,6 +18,8 @@
 
 #include <signal.h>
 
+#include <algorithm>
+
 #include "base/logging.h"  // For VLOG.
 #include "base/utils.h"
 
@@ -36,8 +38,7 @@ static void SigAltStack(stack_t* new_stack, stack_t* old_stack) {
 // handler or do a stack unwind, this is too small.  We allocate 32K
 // instead of the minimum signal stack size.
 // TODO: We shouldn't do logging (with locks) in signal handlers.
-static /*constexpr*/ int kHostAltSigStackSize =
-    32 * KB < MINSIGSTKSZ ? MINSIGSTKSZ : 32 * KB;
+static const size_t kHostAltSigStackSize = std::max<long>(32 * KB, MINSIGSTKSZ);
 
 void Thread::SetUpAlternateSignalStack() {
   // Create and set an alternate signal stack.

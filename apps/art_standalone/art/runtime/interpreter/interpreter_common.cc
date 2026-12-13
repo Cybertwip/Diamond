@@ -949,8 +949,9 @@ static ObjPtr<mirror::Class> GetClassForBootstrapArgument(EncodedArrayValueItera
     case EncodedArrayValueIterator::ValueType::kArray:
     case EncodedArrayValueIterator::ValueType::kAnnotation:
     case EncodedArrayValueIterator::ValueType::kNull:
-      return nullptr;
+      break;
   }
+  return nullptr;
 }
 
 static bool GetArgumentForBootstrapMethod(Thread* self,
@@ -1028,11 +1029,10 @@ static bool GetArgumentForBootstrapMethod(Thread* self,
     case EncodedArrayValueIterator::ValueType::kArray:
     case EncodedArrayValueIterator::ValueType::kAnnotation:
     case EncodedArrayValueIterator::ValueType::kNull:
-      // Unreachable - unsupported types that have been checked when
-      // determining the effect call site type based on the bootstrap
-      // argument types.
-      UNREACHABLE();
+      break;
   }
+  // The bootstrap call site type check already rejected unsupported types.
+  UNREACHABLE();
 }
 
 static bool PackArgumentForBootstrapMethod(Thread* self,
@@ -1071,11 +1071,10 @@ static bool PackArgumentForBootstrapMethod(Thread* self,
     case EncodedArrayValueIterator::ValueType::kArray:
     case EncodedArrayValueIterator::ValueType::kAnnotation:
     case EncodedArrayValueIterator::ValueType::kNull:
-      // Unreachable - unsupported types that have been checked when
-      // determining the effect call site type based on the bootstrap
-      // argument types.
-      UNREACHABLE();
+      break;
   }
+  // The bootstrap call site type check already rejected unsupported types.
+  UNREACHABLE();
 }
 
 static bool PackCollectorArrayForBootstrapMethod(Thread* self,

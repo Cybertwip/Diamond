@@ -275,7 +275,7 @@ std::optional<incfs::IncFsFileMap> ZipFileRO::createEntryIncFsFileMap(ZipEntryRO
     if (!newMap.Create(fd, ze.offset, actualLen, mFileName)) {
         return std::nullopt;
     }
-    return std::move(newMap);
+    return newMap;
 }
 
 /*

@@ -57,6 +57,10 @@ class HInductionVarAnalysis : public HOptimization {
     kPeriodic
   };
 
+  friend std::ostream& operator<<(std::ostream& os, InductionClass kind) {
+    return os << static_cast<int>(kind);
+  }
+
   enum InductionOp {
     // Operations.
     kNop,

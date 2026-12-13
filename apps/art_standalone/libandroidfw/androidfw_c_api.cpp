@@ -1,3 +1,6 @@
+#include <memory>
+#include <utility>
+
 #include <androidfw/AssetManager2.h>
 #include <androidfw/AttributeResolution.h>
 #include <androidfw/ObbFile.h>
@@ -232,12 +235,14 @@ extern "C" struct Theme *AssetManager_newTheme(struct AssetManager *asset_manage
   return reinterpret_cast<struct Theme *>(theme);
 }
 
+struct DynamicRefTable {
+  std::shared_ptr<const android::DynamicRefTable> ref;
+};
+
 extern "C" struct DynamicRefTable *AssetManager_getDynamicRefTableForCookie(struct AssetManager *asset_manager, ApkAssetsCookie cookie)
 {
   GuardedAssetManager2 *assetManager = reinterpret_cast<GuardedAssetManager2 *>(asset_manager);
-  std::shared_ptr<const android::DynamicRefTable> *shared_ptr_ptr = (std::shared_ptr<const android::DynamicRefTable> *)malloc(sizeof(std::shared_ptr<const android::DynamicRefTable>));
-  *shared_ptr_ptr = assetManager->GetDynamicRefTableForCookie(cookie);
-  return reinterpret_cast<struct DynamicRefTable *>(shared_ptr_ptr);
+  return new DynamicRefTable{assetManager->GetDynamicRefTableForCookie(cookie)};
 }
 
 extern "C" void Theme_delete(struct Theme *theme)
@@ -393,9 +398,8 @@ extern "C" void AssetDir_delete(struct AssetDir *assetDir)
 
 extern "C" struct ResXMLTree *ResXMLTree_new2(struct DynamicRefTable *dynamicRefTable)
 {
-  std::shared_ptr<const android::DynamicRefTable> *shared_ptr_ptr = reinterpret_cast<std::shared_ptr<const android::DynamicRefTable> *>(dynamicRefTable);
-  android::ResXMLTree *tree = new android::ResXMLTree(*shared_ptr_ptr);
-  free(shared_ptr_ptr);
+  std::unique_ptr<DynamicRefTable> table(dynamicRefTable);
+  auto* tree = new android::ResXMLTree(std::move(table->ref));
   return reinterpret_cast<struct ResXMLTree *>(tree);
 }
 

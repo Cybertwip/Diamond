@@ -88,7 +88,7 @@ bool VarHandleInvokeAccessor(Thread* self,
                                                   operands,
                                                   result);
   } else {
-    DCHECK_EQ(match_kind, mirror::VarHandle::MatchKind::kNone);
+    DCHECK(match_kind == mirror::VarHandle::MatchKind::kNone);
     ThrowWrongMethodTypeException(var_handle->PrettyDescriptorForAccessMode(access_mode),
                                   callsite_type->PrettyDescriptor());
     return false;

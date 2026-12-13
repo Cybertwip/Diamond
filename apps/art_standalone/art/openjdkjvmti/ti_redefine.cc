@@ -1194,6 +1194,7 @@ bool Redefiner::ClassRedefinition::CheckVerification(const RedefinitionDataIter&
       return false;
     }
   }
+  UNREACHABLE();
 }
 
 // Looks through the previously allocated cookies to see if we need to update them with another new

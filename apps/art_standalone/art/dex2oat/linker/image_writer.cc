@@ -795,7 +795,7 @@ bool ImageWriter::Write(int image_fd,
                              sizeof(ImageHeader));
     // Copy and compress blocks.
     size_t out_offset = sizeof(ImageHeader);
-    for (const std::pair<uint32_t, uint32_t> block : block_sources) {
+    for (const auto& block : block_sources) {
       ArrayRef<const uint8_t> raw_image_data(image_info.image_.Begin() + block.first,
                                              block.second);
       std::vector<uint8_t> compressed_data;
@@ -2998,7 +2998,7 @@ void ImageWriter::CopyAndFixupObject(Object* obj) {
     }
   }
   DCHECK_LE(offset + n, image_info.image_.Size());
-  memcpy(dst, src, n);
+  memcpy(static_cast<void*>(dst), src, n);
 
   // Write in a hash code of objects which have inflated monitors or a hash code in their monitor
   // word.
@@ -3418,7 +3418,7 @@ void ImageWriter::CopyAndFixupMethod(ArtMethod* orig,
         nullptr, Runtime::Current()->GetClassLinker()->GetImagePointerSize());
   }
 
-  memcpy(copy, orig, ArtMethod::Size(target_ptr_size_));
+  memcpy(static_cast<void*>(copy), orig, ArtMethod::Size(target_ptr_size_));
 
   CopyAndFixupReference(
       copy->GetDeclaringClassAddressWithoutBarrier(), orig->GetDeclaringClassUnchecked());

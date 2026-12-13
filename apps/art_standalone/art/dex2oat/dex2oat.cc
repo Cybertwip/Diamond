@@ -113,6 +113,7 @@ using std::atomic_uintmax_t;
 #include <sys/utsname.h>
 #endif
 
+#include "android-base/file.h"
 #include "android-base/stringprintf.h"
 #include "android-base/strings.h"
 
@@ -917,18 +918,13 @@ class Dex2Oat final {
     }
 
     if (!IsBootImage() && parser_options->boot_image_filename.empty()) {
-      if(android_root_.empty()) {
-        Dl_info libart_so_dl_info;
-        // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-        dladdr(art_sigsegv_fault, &libart_so_dl_info);
-        // make sure we didn't get NULL
-        if(libart_so_dl_info.dli_fname) {
-          // it's simpler if we can modify the string, so strdup it
-          char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-          *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-          parser_options->boot_image_filename += libart_so_full_path;
-          parser_options->boot_image_filename += "/../java/dex/art/oat/boot.art";
-          free(libart_so_full_path);
+      if (android_root_.empty()) {
+        // Locate the default image relative to a symbol exported by libart.so.
+        Dl_info libart_so_dl_info{};
+        if (dladdr(reinterpret_cast<const void*>(&art_sigsegv_fault), &libart_so_dl_info) != 0 &&
+            libart_so_dl_info.dli_fname != nullptr) {
+          parser_options->boot_image_filename = android::base::Dirname(libart_so_dl_info.dli_fname) +
+              "/../java/dex/art/oat/boot.art";
         } else {
           parser_options->boot_image_filename += "/tmp";
         }

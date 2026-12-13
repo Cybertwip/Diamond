@@ -47,8 +47,8 @@ static const unsigned int US = 1000;
 static const unsigned int S = 1000 * 1000 * 1000;
 
 // Return the difference between two timespec values.  The difference is in nanoseconds.  If the
-// return value would exceed 2s (2^31 nanoseconds) then UINT_MAX is returned.
-unsigned int diffInNs(timespec const &a, timespec const &b) {
+// return value would exceed 2s, return the signed overflow sentinel -1.
+int diffInNs(timespec const &a, timespec const &b) {
   timespec r = { 0, 0 };
   r.tv_nsec = a.tv_nsec - b.tv_nsec;
   if (r.tv_nsec < 0) {
@@ -56,9 +56,9 @@ unsigned int diffInNs(timespec const &a, timespec const &b) {
     r.tv_nsec += S;
   }
   r.tv_sec = r.tv_sec + (a.tv_sec - b.tv_sec);
-  if (r.tv_sec > 2) return UINT_MAX;
+  if (r.tv_sec > 2) return -1;
   unsigned int result = (r.tv_sec * S) + r.tv_nsec;
-  if (result > 2 * S) return UINT_MAX;
+  if (result > 2 * S) return -1;
   return result;
 }
 
@@ -90,8 +90,7 @@ void ResourceTimer::record() {
 
   struct timespec end;
   clock_gettime(CLOCK_MONOTONIC, &end);
-  // Get the difference in microseconds.
-  const unsigned int ticks = diffInNs(end, start_);
+  const int ticks = diffInNs(end, start_);
   ScopedTimer t(counter_[toIndex(api_)]);
   t->record(ticks);
   active_ = false;
@@ -122,13 +121,13 @@ ResourceTimer::Timer::Timer() {
 }
 
 ResourceTimer::Timer::~Timer() {
-  for (int d = 0; d < MaxDimension; d++) {
+  for (size_t d = 0; d < MaxDimension; d++) {
     delete[] buckets[d];
   }
 }
 
 void ResourceTimer::Timer::freeBuckets() {
-  for (int d = 0; d < MaxDimension; d++) {
+  for (size_t d = 0; d < MaxDimension; d++) {
     delete[] buckets[d];
     buckets[d] = 0;
   }
@@ -139,7 +138,7 @@ void ResourceTimer::Timer::reset() {
   memset(largest, 0, sizeof(largest));
   memset(&pvalues, 0, sizeof(pvalues));
   // Zero the histogram, keeping any allocated dimensions.
-  for (int d = 0; d < MaxDimension; d++) {
+  for (size_t d = 0; d < MaxDimension; d++) {
     if (buckets[d] != 0) memset(buckets[d], 0, sizeof(int) * MaxBuckets);
   }
 }
@@ -153,7 +152,7 @@ void ResourceTimer::Timer::copy(Timer &dst, Timer &src, bool reset) {
     memset(src.buckets, 0, sizeof(src.buckets));
     src.reset();
   } else {
-    for (int d = 0; d < MaxDimension; d++) {
+    for (size_t d = 0; d < MaxDimension; d++) {
       if (src.buckets[d] != nullptr) {
         dst.buckets[d] = new int[MaxBuckets];
         memcpy(dst.buckets[d], src.buckets[d], sizeof(int) * MaxBuckets);
@@ -171,8 +170,8 @@ void ResourceTimer::Timer::record(int ticks) {
   if (ticks > maxtime) maxtime = ticks;
 
   // Do not add oversized events to the histogram.
-  if (ticks != UINT_MAX) {
-    for (int d = 0; d < MaxDimension; d++) {
+  if (ticks >= 0) {
+    for (size_t d = 0; d < MaxDimension; d++) {
       if (ticks < range[d]) {
         if (buckets[d] == 0) {
           buckets[d] = new int[MaxBuckets];
@@ -226,9 +225,9 @@ void ResourceTimer::Timer::compute() {
   float l99 = (count * 99.0) / 100.0;
 
   int sum = 0;
-  for (int d = 0; d < MaxDimension; d++) {
+  for (size_t d = 0; d < MaxDimension; d++) {
     if (buckets[d] == 0) continue;
-    for (int j = 0; j < MaxBuckets && sum < count; j++) {
+    for (size_t j = 0; j < MaxBuckets && sum < count; j++) {
       // Empty buckets don't contribute to the answers.  Skip them.
       if (buckets[d][j] == 0) continue;
       sum += buckets[d][j];

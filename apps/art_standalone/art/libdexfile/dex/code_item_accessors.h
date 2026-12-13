@@ -131,10 +131,10 @@ class CodeItemDataAccessor : public CodeItemInstructionAccessor {
 
  private:
   // Fields mirrored from the dex/cdex code item.
-  uint16_t registers_size_;
-  uint16_t ins_size_;
-  uint16_t outs_size_;
-  uint16_t tries_size_;
+  uint16_t registers_size_ = 0u;
+  uint16_t ins_size_ = 0u;
+  uint16_t outs_size_ = 0u;
+  uint16_t tries_size_ = 0u;
 };
 
 // Abstract accesses to code item data including debug info offset. More heavy weight than the other

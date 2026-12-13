@@ -235,16 +235,16 @@ class ArenaDelete {
 
  protected:
   // Used for variable sized objects such as RegisterLine.
-  ALWAYS_INLINE void ProtectMemory(T* ptr, size_t size) const {
+  ALWAYS_INLINE void ProtectMemory(void* ptr, size_t size) const {
     if (kRunningOnMemoryTool) {
       // Writing to the memory will fail ift we already destroyed the pointer with
       // DestroyOnlyDelete since we make it no access.
       memset(ptr, kMagicFill, size);
       MEMORY_TOOL_MAKE_NOACCESS(ptr, size);
     } else if (kIsDebugBuild) {
-      CHECK(ArenaStack::ArenaTagForAllocation(reinterpret_cast<void*>(ptr)) == ArenaFreeTag::kUsed)
+      CHECK(ArenaStack::ArenaTagForAllocation(ptr) == ArenaFreeTag::kUsed)
           << "Freeing invalid object " << ptr;
-      ArenaStack::ArenaTagForAllocation(reinterpret_cast<void*>(ptr)) = ArenaFreeTag::kFree;
+      ArenaStack::ArenaTagForAllocation(ptr) = ArenaFreeTag::kFree;
       // Write a magic value to try and catch use after free error.
       memset(ptr, kMagicFill, size);
     }

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <ostream>
 #include <type_traits>
 #include <cmath>
 
@@ -126,6 +127,10 @@ enum IfCondition {
   kCondLast = kCondAE,
 };
 
+inline std::ostream& operator<<(std::ostream& os, IfCondition condition) {
+  return os << static_cast<int>(condition);
+}
+
 enum GraphAnalysisResult {
   kAnalysisSkipped,
   kAnalysisInvalidBytecode,
@@ -134,6 +139,10 @@ enum GraphAnalysisResult {
   kAnalysisFailIrreducibleLoopAndStringInit,
   kAnalysisSuccess,
 };
+
+inline std::ostream& operator<<(std::ostream& os, GraphAnalysisResult result) {
+  return os << static_cast<int>(result);
+}
 
 template <typename T>
 static inline typename std::make_unsigned<T>::type MakeUnsigned(T x) {

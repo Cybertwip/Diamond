@@ -688,7 +688,7 @@ static jclass GetClassLoaderClass(ClassLoaderContext::ClassLoaderType type) {
       return WellKnownClasses::dalvik_system_InMemoryDexClassLoader;
     case ClassLoaderContext::kInvalidClassLoader: break;  // will fail after the switch.
   }
-  LOG(FATAL) << "Invalid class loader type " << type;
+  LOG(FATAL) << "Invalid class loader type " << static_cast<int>(type);
   UNREACHABLE();
 }
 
@@ -857,7 +857,7 @@ const char* ClassLoaderContext::GetClassLoaderTypeName(ClassLoaderType type) {
     case kDelegateLastClassLoader: return kDelegateLastClassLoaderString;
     case kInMemoryDexClassLoader: return kInMemoryDexClassLoaderString;
     default:
-      LOG(FATAL) << "Invalid class loader type " << type;
+      LOG(FATAL) << "Invalid class loader type " << static_cast<int>(type);
       UNREACHABLE();
   }
 }

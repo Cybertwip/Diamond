@@ -798,7 +798,7 @@ std::unique_ptr<const LoadedPackage> LoadedPackage::Load(const Chunk& chunk,
     loaded_package->type_specs_[type_id] = std::move(type_spec);
   }
 
-  return std::move(loaded_package);
+  return loaded_package;
 }
 
 bool LoadedArsc::LoadTable(const Chunk& chunk, const LoadedIdmap* loaded_idmap,

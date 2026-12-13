@@ -85,9 +85,7 @@ using ArtJvmtiEventDdmPublishChunk = void (*)(jvmtiEnv *jvmti_env,
                                               const jbyte* data);
 
 struct ArtJvmtiEventCallbacks : jvmtiEventCallbacks {
-  ArtJvmtiEventCallbacks() : DdmPublishChunk(nullptr) {
-    memset(this, 0, sizeof(jvmtiEventCallbacks));
-  }
+  ArtJvmtiEventCallbacks() : jvmtiEventCallbacks{}, DdmPublishChunk(nullptr) {}
 
   // Copies extension functions from other callback struct if it exists. There must not have been
   // any modifications to this struct when it is called.

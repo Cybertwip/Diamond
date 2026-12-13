@@ -1047,7 +1047,7 @@ class JvmtiFunctions {
                                 static_cast<size_t>(size_of_callbacks));
     copy_size = art::RoundDown(copy_size, sizeof(void*));
     // Copy non-extension events.
-    memcpy(tmp.get(), callbacks, copy_size);
+    memcpy(static_cast<jvmtiEventCallbacks*>(tmp.get()), callbacks, copy_size);
 
     // replace the event table.
     art_env->event_callbacks = std::move(tmp);

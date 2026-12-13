@@ -62,9 +62,8 @@
 #ifndef __NR_ARM_cacheflush
 #define __NR_ARM_cacheflush               (__NR_SYSCALL_BASE + 983042)
 #endif
-extern "C" __attribute__((weak)) int cacheflush(void *addr, int len, int op)
-{
-	return syscall(__NR_ARM_cacheflush, addr, len, op);
+extern "C" __attribute__((weak)) int cacheflush(uintptr_t start, uintptr_t limit, int flags) {
+  return syscall(__NR_ARM_cacheflush, start, limit, flags);
 }
 #endif
 
@@ -96,11 +95,9 @@ int CacheFlush(uintptr_t start, uintptr_t limit) {
 bool TouchAndFlushCacheLinesWithinPage(uintptr_t start, uintptr_t limit, size_t attempts) {
   CHECK_LT(start, limit);
   CHECK_EQ(RoundDown(start, kPageSize), RoundDown(limit - 1, kPageSize)) << "range spans pages";
-  // Declare a volatile variable so the compiler does not elide reads from the page being touched.
-  volatile uint8_t v = 0;
   for (size_t i = 0; i < attempts; ++i) {
     // Touch page to maximize chance page is resident.
-    v = *reinterpret_cast<uint8_t*>(start);
+    (void)*reinterpret_cast<const volatile uint8_t*>(start);
 
     if (LIKELY(CacheFlush(start, limit) == 0)) {
       return true;

@@ -526,7 +526,7 @@ class LoadClassSlowPathARMVIXL : public SlowPathCodeARMVIXL {
     if (must_resolve_type) {
       DCHECK(IsSameDexFile(cls_->GetDexFile(), arm_codegen->GetGraph()->GetDexFile()));
       dex::TypeIndex type_index = cls_->GetTypeIndex();
-      __ Mov(calling_convention.GetRegisterAt(0), type_index.index_);
+      __ Mov(calling_convention.GetRegisterAt(0), static_cast<int32_t>(type_index.index_));
       arm_codegen->InvokeRuntime(kQuickResolveType, instruction_, dex_pc, this);
       CheckEntrypointTypes<kQuickResolveType, void*, uint32_t>();
       // If we also must_do_clinit, the resolved type is now in the correct register.
@@ -814,7 +814,7 @@ class ReadBarrierForHeapReferenceSlowPathARMVIXL : public SlowPathCodeARMVIXL {
         // factor (2) cannot overflow in practice, as the runtime is
         // unable to allocate object arrays with a size larger than
         // 2^26 - 1 (that is, 2^28 - 4 bytes).
-        __ Lsl(index_reg, index_reg, TIMES_4);
+        __ Lsl(index_reg, index_reg, static_cast<int32_t>(TIMES_4));
         static_assert(
             sizeof(mirror::HeapReference<mirror::Object>) == sizeof(int32_t),
             "art::mirror::HeapReference<art::mirror::Object> and int32_t have different sizes.");
@@ -1156,7 +1156,7 @@ static void GenerateLongDataProc(HDataProcWithShifterOp* instruction,
                        Operand(second_hi, ShiftType::ASR, 31),
                        codegen);
     } else {
-      DCHECK_EQ(shift, ShiftType::LSR);
+      DCHECK(shift == ShiftType::LSR);
       GenerateDataProc(kind,
                        out,
                        first,
@@ -4450,7 +4450,7 @@ void InstructionCodeGeneratorARMVIXL::GenerateMinMaxFloat(HInstruction* minmax, 
 
   // handle NaN input.
   __ Bind(&nan);
-  __ Movt(temp1, High16Bits(kNanFloat));  // 0x7FC0xxxx is a NaN.
+  __ Movt(temp1, static_cast<int32_t>(High16Bits(kNanFloat)));  // 0x7FC0xxxx is a NaN.
   __ Vmov(out, temp1);
 
   if (done.IsReferenced()) {
@@ -7008,7 +7008,7 @@ void InstructionCodeGeneratorARMVIXL::VisitLoadClass(HLoadClass* cls) NO_THREAD_
     }
     case HLoadClass::LoadKind::kBootImageLinkTimePcRelative: {
       DCHECK(codegen_->GetCompilerOptions().IsBootImage());
-      DCHECK_EQ(read_barrier_option, kWithoutReadBarrier);
+      DCHECK(read_barrier_option == kWithoutReadBarrier);
       CodeGeneratorARMVIXL::PcRelativePatchInfo* labels =
           codegen_->NewBootImageTypePatch(cls->GetDexFile(), cls->GetTypeIndex());
       codegen_->EmitMovwMovtPlaceholder(labels, out);
@@ -7031,7 +7031,7 @@ void InstructionCodeGeneratorARMVIXL::VisitLoadClass(HLoadClass* cls) NO_THREAD_
       break;
     }
     case HLoadClass::LoadKind::kJitBootImageAddress: {
-      DCHECK_EQ(read_barrier_option, kWithoutReadBarrier);
+      DCHECK(read_barrier_option == kWithoutReadBarrier);
       uint32_t address = reinterpret_cast32<uint32_t>(cls->GetClass().Get());
       DCHECK_NE(address, 0u);
       __ Ldr(out, codegen_->DeduplicateBootImageAddressLiteral(address));
@@ -9316,7 +9316,7 @@ static void EmitGrayCheckAndFastPath(ArmVIXLAssembler& assembler,
   // Given the numeric representation, it's enough to check the low bit of the rb_state.
   static_assert(ReadBarrier::NonGrayState() == 0, "Expecting non-gray to have value 0");
   static_assert(ReadBarrier::GrayState() == 1, "Expecting gray to have value 1");
-  __ Tst(ip, Operand(LockWord::kReadBarrierStateMaskShifted));
+  __ Tst(ip, Operand(static_cast<uint32_t>(LockWord::kReadBarrierStateMaskShifted)));
   __ B(ne, slow_path, /* is_far_target= */ false);
   // To throw NPE, we return to the fast path; the artificial dependence below does not matter.
   if (throw_npe != nullptr) {
@@ -9444,7 +9444,7 @@ void CodeGeneratorARMVIXL::CompileBakerReadBarrierThunk(ArmVIXLAssembler& assemb
       __ CompareAndBranchIfZero(root_reg, &return_label, /* is_far_target= */ false);
       MemOperand lock_word(root_reg, mirror::Object::MonitorOffset().Int32Value());
       __ Ldr(ip, lock_word);
-      __ Tst(ip, LockWord::kMarkBitStateMaskShifted);
+      __ Tst(ip, static_cast<uint32_t>(LockWord::kMarkBitStateMaskShifted));
       __ B(eq, &not_marked);
       __ Bind(&return_label);
       __ Bx(lr);
@@ -9468,7 +9468,7 @@ void CodeGeneratorARMVIXL::CompileBakerReadBarrierThunk(ArmVIXLAssembler& assemb
       __ Mov(ip, root_reg);
       __ Bx(ep_reg);
       __ Bind(&forwarding_address);
-      __ Lsl(root_reg, ip, LockWord::kForwardingAddressShift);
+      __ Lsl(root_reg, ip, static_cast<uint32_t>(LockWord::kForwardingAddressShift));
       __ Bx(lr);
       break;
     }

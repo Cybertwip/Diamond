@@ -289,7 +289,7 @@ void Thread::AssertHasDeoptimizationContext() {
       << "No deoptimization context for thread " << *this;
 }
 
-enum {
+enum : int {
   kPermitAvailable = 0,  // Incrementing consumes the permit
   kNoPermit = 1,  // Incrementing marks as waiter waiting
   kNoPermitWaiterWaiting = 2
@@ -685,8 +685,9 @@ static size_t FixStackSize(size_t stack_size) {
   }
 
   // It's not possible to request a stack smaller than the system-defined PTHREAD_STACK_MIN.
-  if (stack_size < PTHREAD_STACK_MIN) {
-    stack_size = PTHREAD_STACK_MIN;
+  const auto min_stack_size = PTHREAD_STACK_MIN;
+  if (min_stack_size > 0) {
+    stack_size = std::max(stack_size, static_cast<size_t>(min_stack_size));
   }
 
   if (Runtime::Current()->ExplicitStackOverflowChecks()) {

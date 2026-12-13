@@ -363,7 +363,7 @@ static inline JValue Execute(
         }
       }
     } else {
-      DCHECK_EQ(kInterpreterImplKind, kSwitchImplKind);
+      DCHECK(kInterpreterImplKind == kSwitchImplKind);
       if (transaction_active) {
         return ExecuteSwitchImpl<false, true>(self, accessor, shadow_frame, result_register,
                                               false);
@@ -391,7 +391,7 @@ static inline JValue Execute(
                                               false);
       }
     } else {
-      DCHECK_EQ(kInterpreterImplKind, kSwitchImplKind);
+      DCHECK(kInterpreterImplKind == kSwitchImplKind);
       if (transaction_active) {
         return ExecuteSwitchImpl<true, true>(self, accessor, shadow_frame, result_register,
                                              false);

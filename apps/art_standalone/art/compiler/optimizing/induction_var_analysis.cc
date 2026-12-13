@@ -833,7 +833,7 @@ HInductionVarAnalysis::InductionInfo* HInductionVarAnalysis::SolveOp(HLoopInform
                                  /*fetch*/ nullptr,
                                  type_);
         default:
-          LOG(FATAL) << op;
+          LOG(FATAL) << static_cast<int>(op);
           UNREACHABLE();
       }
     }

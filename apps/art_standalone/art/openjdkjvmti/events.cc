@@ -1026,6 +1026,7 @@ static DeoptRequirement GetDeoptRequirement(ArtJvmtiEvent event, jthread thread)
     case ArtJvmtiEvent::kDdmPublishChunk:
       return DeoptRequirement::kNone;
   }
+  UNREACHABLE();
 }
 
 jvmtiError EventHandler::HandleEventDeopt(ArtJvmtiEvent event, jthread thread, bool enable) {
@@ -1339,7 +1340,7 @@ jvmtiError EventHandler::SetEvent(ArtJvmTiEnv* env,
       new_thread_state = true;
       DCHECK(GetThreadEventState(event, target));
     } else {
-      DCHECK_EQ(mode, JVMTI_DISABLE);
+      DCHECK(mode == JVMTI_DISABLE);
 
       env->event_masks.DisableEvent(env, target, event);
       RecalculateGlobalEventMaskLocked(event);

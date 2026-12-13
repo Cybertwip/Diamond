@@ -2934,7 +2934,7 @@ ObjPtr<mirror::Class> ClassLinker::FindClass(Thread* self,
     }
   }
   ObjPtr<mirror::Class> result_ptr;
-  bool descriptor_equals;
+  bool descriptor_equals = false;
   if (descriptor[0] == '[') {
     result_ptr = CreateArrayClass(self, descriptor, hash, class_loader);
     DCHECK_EQ(result_ptr == nullptr, self->IsExceptionPending());
@@ -7481,7 +7481,7 @@ class ClassLinker::LinkInterfaceMethodsHelper {
         const size_t old_size = LengthPrefixedArray<ArtMethod>::ComputeSize(old_methods->size(),
                                                                             method_size_,
                                                                             method_alignment_);
-        memset(old_methods, 0xFEu, old_size);
+        memset(static_cast<void*>(old_methods), 0xFEu, old_size);
       }
     }
   }
@@ -8943,7 +8943,8 @@ ObjPtr<mirror::MethodHandle> ClassLinker::ResolveMethodHandleForField(
     case DexFile::MethodHandleType::kInvokeConstructor:
     case DexFile::MethodHandleType::kInvokeDirect:
     case DexFile::MethodHandleType::kInvokeInterface:
-      UNREACHABLE();
+    default:
+      UNREACHABLE();  // ResolveMethodHandle only dispatches field handles here.
   }
 
   ArtField* target_field =
@@ -9227,6 +9228,10 @@ ObjPtr<mirror::MethodHandle> ClassLinker::ResolveMethodHandle(Thread* self,
     case DexFile::MethodHandleType::kInvokeInterface:
       return ResolveMethodHandleForMethod(self, method_handle, referrer);
   }
+  ThrowClassFormatError(referrer->GetDeclaringClass(),
+                        "Invalid method handle type %u",
+                        static_cast<unsigned>(method_handle.method_handle_type_));
+  return nullptr;
 }
 
 bool ClassLinker::IsQuickResolutionStub(const void* entry_point) const {

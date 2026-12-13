@@ -797,9 +797,10 @@ inline static void MethodHandleFieldGet(Thread* self,
       DoFieldGetCommon<Primitive::kPrimNot>(self, shadow_frame, obj, field, result);
       break;
     case Primitive::kPrimVoid:
-      LOG(FATAL) << "Unreachable: " << field_type;
-      UNREACHABLE();
+      break;
   }
+  LOG(FATAL) << "Unreachable: " << field_type;
+  UNREACHABLE();
 }
 
 // Helper for setters in invoke-polymorphic.
@@ -839,9 +840,10 @@ inline bool MethodHandleFieldPut(Thread* self,
       return DoFieldPutCommon<Primitive::kPrimNot, kAssignabilityCheck, kTransaction>(
           self, shadow_frame, obj, field, value);
     case Primitive::kPrimVoid:
-      LOG(FATAL) << "Unreachable: " << field_type;
-      UNREACHABLE();
+      break;
   }
+  LOG(FATAL) << "Unreachable: " << field_type;
+  UNREACHABLE();
 }
 
 static JValue GetValueFromShadowFrame(const ShadowFrame& shadow_frame,
@@ -1055,7 +1057,7 @@ bool DoVarHandleInvokeTranslation(Thread* self,
       return false;
     }
   } else {
-    DCHECK_EQ(method_handle->GetHandleKind(), mirror::MethodHandle::Kind::kInvokeVarHandle);
+    DCHECK(method_handle->GetHandleKind() == mirror::MethodHandle::Kind::kInvokeVarHandle);
     if (!mh_invoke_type->IsConvertible(vh_type.Get())) {
       ThrowWrongMethodTypeException(vh_type.Get(), mh_invoke_type.Get());
       return false;

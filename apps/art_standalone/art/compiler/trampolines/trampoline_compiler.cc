@@ -88,7 +88,7 @@ static std::unique_ptr<const std::vector<uint8_t>> CreateTrampoline(
   MemoryRegion code(entry_stub->data(), entry_stub->size());
   __ FinalizeInstructions(code);
 
-  return std::move(entry_stub);
+  return entry_stub;
 }
 
 #undef ___
@@ -130,7 +130,7 @@ static std::unique_ptr<const std::vector<uint8_t>> CreateTrampoline(
   MemoryRegion code(entry_stub->data(), entry_stub->size());
   __ FinalizeInstructions(code);
 
-  return std::move(entry_stub);
+  return entry_stub;
 }
 }  // namespace arm64
 #endif  // ART_ENABLE_CODEGEN_arm64
@@ -162,7 +162,7 @@ static std::unique_ptr<const std::vector<uint8_t>> CreateTrampoline(
   MemoryRegion code(entry_stub->data(), entry_stub->size());
   __ FinalizeInstructions(code);
 
-  return std::move(entry_stub);
+  return entry_stub;
 }
 }  // namespace mips
 #endif  // ART_ENABLE_CODEGEN_mips
@@ -194,7 +194,7 @@ static std::unique_ptr<const std::vector<uint8_t>> CreateTrampoline(
   MemoryRegion code(entry_stub->data(), entry_stub->size());
   __ FinalizeInstructions(code);
 
-  return std::move(entry_stub);
+  return entry_stub;
 }
 }  // namespace mips64
 #endif  // ART_ENABLE_CODEGEN_mips
@@ -215,7 +215,7 @@ static std::unique_ptr<const std::vector<uint8_t>> CreateTrampoline(ArenaAllocat
   MemoryRegion code(entry_stub->data(), entry_stub->size());
   __ FinalizeInstructions(code);
 
-  return std::move(entry_stub);
+  return entry_stub;
 }
 }  // namespace x86
 #endif  // ART_ENABLE_CODEGEN_x86
@@ -236,7 +236,7 @@ static std::unique_ptr<const std::vector<uint8_t>> CreateTrampoline(ArenaAllocat
   MemoryRegion code(entry_stub->data(), entry_stub->size());
   __ FinalizeInstructions(code);
 
-  return std::move(entry_stub);
+  return entry_stub;
 }
 }  // namespace x86_64
 #endif  // ART_ENABLE_CODEGEN_x86_64

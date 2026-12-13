@@ -1207,7 +1207,7 @@ void ConcurrentCopying::PushOntoLocalMarkStack(mirror::Object* ref) {
     DCHECK_EQ(thread_running_gc_, self);
     DCHECK(self->GetThreadLocalMarkStack() == nullptr);
   }
-  DCHECK_EQ(mark_stack_mode_.load(std::memory_order_relaxed), kMarkStackModeThreadLocal);
+  DCHECK(mark_stack_mode_.load(std::memory_order_relaxed) == kMarkStackModeThreadLocal);
   if (UNLIKELY(gc_mark_stack_->IsFull())) {
     ExpandGcMarkStack();
   }
@@ -3215,7 +3215,7 @@ void ConcurrentCopying::FillWithDummyObject(Thread* const self,
   // gc_grays_immune_objects_ to true so that we won't cause a DCHECK failure in MarkImmuneSpace().
   ScopedGcGraysImmuneObjects scoped_gc_gray_immune_objects(this);
   CHECK_ALIGNED(byte_size, kObjectAlignment);
-  memset(dummy_obj, 0, byte_size);
+  memset(static_cast<void*>(dummy_obj), 0, byte_size);
   // Avoid going through read barrier for since kDisallowReadBarrierDuringScan may be enabled.
   // Explicitly mark to make sure to get an object in the to-space.
   mirror::Class* int_array_class = down_cast<mirror::Class*>(

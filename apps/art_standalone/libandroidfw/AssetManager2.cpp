@@ -447,7 +447,7 @@ void AssetManager2::SetConfigurations(std::vector<ResTable_config> configuration
     if (configurations_.size() != configurations.size()) {
       diff = -1;
     } else {
-      for (int i = 0; i < configurations_.size(); i++) {
+      for (size_t i = 0; i < configurations_.size(); i++) {
         diff |= configurations_[i].diff(configurations[i]);
       }
     }
@@ -786,7 +786,8 @@ base::expected<FindEntryResult, NullOrIOError> AssetManager2::FindEntry(
     bool has_locale = false;
     if (result->config.locale == 0) {
       if (default_locale_ != 0) {
-        ResTable_config conf = {.locale = default_locale_};
+        ResTable_config conf{};
+        conf.locale = default_locale_;
         // Since we know conf has a locale and only a locale, match will tell us if that locale
         // matches
         has_locale = conf.match(config);
@@ -1608,7 +1609,7 @@ void AssetManager2::FinishOperation() const {
 const AssetManager2::ApkAssetsPtr& AssetManager2::GetApkAssets(ApkAssetsCookie cookie) const {
   DCHECK(number_of_running_scoped_operations_ > 0) << "Must have an operation running";
 
-  if (cookie < 0 || cookie >= apk_assets_.size()) {
+  if (cookie < 0 || static_cast<size_t>(cookie) >= apk_assets_.size()) {
     static const ApkAssetsPtr empty{};
     return empty;
   }
@@ -1794,7 +1795,7 @@ base::expected<std::monostate, IOError> Theme::SetTo(const Theme& source) {
     auto op_src = source.asset_manager_->StartOperation();
     auto op_dst = asset_manager_->StartOperation();
 
-    for (size_t i = 0; i < source.asset_manager_->GetApkAssetsCount(); i++) {
+    for (int i = 0; i < source.asset_manager_->GetApkAssetsCount(); i++) {
       const auto& src_asset = source.asset_manager_->GetApkAssets(i);
       if (!src_asset) {
         continue;
@@ -1908,7 +1909,8 @@ base::expected<std::monostate, IOError> Theme::SetTo(const Theme& source) {
       // Since the entries were cleared, the attribute resource id has yet been mapped to any value.
       keys_.insert(key_it, dest_attr_id);
       entries_.insert(entry_it, Entry{data_dest_cookie, entry.type_spec_flags,
-                                      Res_value{.dataType = entry.value.dataType,
+                                      Res_value{.size = 0, .res0 = 0,
+                                                .dataType = entry.value.dataType,
                                                 .data = attribute_data}});
     }
   }

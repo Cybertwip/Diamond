@@ -37,9 +37,9 @@
 #include <thread>
 #include <vector>
 
-// for dladdr
-#define _GNU_SOURCE
 #include <dlfcn.h>
+
+#include "android-base/file.h"
 
 #include "android-base/strings.h"
 
@@ -1828,10 +1828,20 @@ void Runtime::AttachAgent(JNIEnv* env, const std::string& agent_arg, jobject cla
   if (agent != nullptr) {
     agents_.push_back(std::move(agent));
   } else {
-    LOG(WARNING) << "Agent attach failed (result=" << error << ") : " << error_msg;
+    LOG(WARNING) << "Agent attach failed (result=" << static_cast<int>(error) << ") : " << error_msg;
     ScopedObjectAccess soa(Thread::Current());
     ThrowIOException("%s", error_msg.c_str());
   }
+}
+
+std::string Runtime::GetStandaloneJavaDirectory() {
+  // Use a symbol exported by libart.so to locate the installation.
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(art_sigsegv_fault), &info) == 0 ||
+      info.dli_fname == nullptr) {
+    return {};
+  }
+  return android::base::Dirname(info.dli_fname) + "/../java/dex/art";
 }
 
 void Runtime::InitNativeMethods() {
@@ -1858,17 +1868,9 @@ void Runtime::InitNativeMethods() {
     if (!java_vm_->LoadNativeLibrary(
           env, "libjavacore.so", nullptr, WellKnownClasses::java_lang_Object, &error_msg)) {
       // if the above didn't work, try loading from the install path
-      Dl_info libart_so_dl_info;
-      // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-      dladdr(art_sigsegv_fault, &libart_so_dl_info);
-      // make sure we didn't get NULL
-      if(libart_so_dl_info.dli_fname) {
-        // it's simpler if we can modify the string, so strdup it
-        char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-        *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-        std::string bootclasspath_prefix = (std::string)libart_so_full_path + "/../java/dex/art/";
-        free(libart_so_full_path);
-        if (!java_vm_->LoadNativeLibrary(env, bootclasspath_prefix+"natives/libjavacore.so", nullptr, WellKnownClasses::java_lang_Object, &error_msg2)) {
+      const std::string java_dir = GetStandaloneJavaDirectory();
+      if (!java_dir.empty()) {
+        if (!java_vm_->LoadNativeLibrary(env, java_dir + "/natives/libjavacore.so", nullptr, WellKnownClasses::java_lang_Object, &error_msg2)) {
           LOG(FATAL) << "LoadNativeLibrary failed for \"libjavacore.so\": " << error_msg << "\n"
                         "also failed to load from install path: " << error_msg2;
         }
@@ -1887,17 +1889,9 @@ void Runtime::InitNativeMethods() {
     if (!java_vm_->LoadNativeLibrary(
           env, kOpenJdkLibrary, nullptr, WellKnownClasses::java_lang_Object, &error_msg)) {
       // if the above didn't work, try loading from the install path
-      Dl_info libart_so_dl_info;
-      // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-      dladdr(art_sigsegv_fault, &libart_so_dl_info);
-      // make sure we didn't get NULL
-      if(libart_so_dl_info.dli_fname) {
-        // it's simpler if we can modify the string, so strdup it
-        char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-        *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-        std::string bootclasspath_prefix = (std::string)libart_so_full_path + "/../java/dex/art/";
-        free(libart_so_full_path);
-        if (!java_vm_->LoadNativeLibrary(env, bootclasspath_prefix+"natives/" + kOpenJdkLibrary, nullptr, WellKnownClasses::java_lang_Object, &error_msg2)) {
+      const std::string java_dir = GetStandaloneJavaDirectory();
+      if (!java_dir.empty()) {
+        if (!java_vm_->LoadNativeLibrary(env, java_dir + "/natives/" + kOpenJdkLibrary, nullptr, WellKnownClasses::java_lang_Object, &error_msg2)) {
           LOG(FATAL) << "LoadNativeLibrary failed for \"" << kOpenJdkLibrary << "\": " << error_msg << "\n"
                         "also failed to load from install path: " << error_msg2;
         }

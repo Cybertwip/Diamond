@@ -48,7 +48,7 @@ std::unique_ptr<RegisterAllocator> RegisterAllocator::Create(ScopedArenaAllocato
       return std::unique_ptr<RegisterAllocator>(
           new (allocator) RegisterAllocatorGraphColor(allocator, codegen, analysis));
     default:
-      LOG(FATAL) << "Invalid register allocation strategy: " << strategy;
+      LOG(FATAL) << "Invalid register allocation strategy: " << static_cast<int>(strategy);
       UNREACHABLE();
   }
 }

@@ -83,6 +83,7 @@ void CHAGuardVisitor::VisitBasicBlock(HBasicBlock* block) {
     DCHECK(it.Current()->IsInBlock());
     it.Current()->Accept(this);
   }
+  instruction_iterator_ = nullptr;
 }
 
 void CHAGuardVisitor::RemoveGuard(HShouldDeoptimizeFlag* flag) {

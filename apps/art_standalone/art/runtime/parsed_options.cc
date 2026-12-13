@@ -21,10 +21,7 @@
 
 #include <sys/stat.h>
 
-// for dladdr
-#define _GNU_SOURCE
-#include <dlfcn.h>
-
+#include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/strings.h>
 
@@ -44,8 +41,6 @@
 #ifndef DEFFILEMODE
 #define DEFFILEMODE (S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH)/* 0666*/
 #endif
-
-extern "C" NO_INLINE __attribute__((visibility("default"))) void art_sigsegv_fault();
 
 namespace art {
 
@@ -575,19 +570,10 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
 
   // if we didn't get bootclasspath via env either, use the default (seems weird to hardcode this, but openjdk does it as well)
   if(!args.Exists(M::BootClassPath)) {
-    Dl_info libart_so_dl_info;
-    // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-    dladdr(art_sigsegv_fault, &libart_so_dl_info);
-    // make sure we didn't get NULL
-    if(libart_so_dl_info.dli_fname) {
-      // it's simpler if we can modify the string, so strdup it
-      char *path_to_jars = "/../java/dex/art/";
-      char *libart_so_full_path = malloc(strlen(libart_so_dl_info.dli_fname) + strlen(path_to_jars) + 1); // overallocating but that's fine
-      strcpy(libart_so_full_path, libart_so_dl_info.dli_fname);
-      *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-      strcat(libart_so_full_path, path_to_jars);
-      char *bootclasspath_prefix = realpath(libart_so_full_path, NULL);
-      free(libart_so_full_path);
+    const std::string java_dir = Runtime::GetStandaloneJavaDirectory();
+    std::string bootclasspath_prefix;
+    if (!java_dir.empty() && android::base::Realpath(java_dir, &bootclasspath_prefix)) {
+      std::string bootclasspath_final =
       std::string bootclasspath_final = (std::string)
                                         bootclasspath_prefix + "/core-oj-hostdex.jar"      + ':' +
                                         bootclasspath_prefix + "/apachehttp-hostdex.jar"   + ':' +
@@ -599,7 +585,6 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
                                         bootclasspath_prefix + "/junit-runner-hostdex.jar" + ':' +
                                         bootclasspath_prefix + "/okhttp-hostdex.jar"       + ':' +
                                         bootclasspath_prefix + "/wolfssljni-hostdex.jar";
-      free(bootclasspath_prefix);
 
       if(args.Exists(M::BootClassPath_a))
         bootclasspath_final = bootclasspath_final + ':' + *args.Get(M::BootClassPath_a);
@@ -690,20 +675,8 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
     const char* android_root = getenv("ANDROID_ROOT");
     std::string image = "";
     if(!android_root) {
-      Dl_info libart_so_dl_info;
-      // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-      dladdr(art_sigsegv_fault, &libart_so_dl_info);
-      // make sure we didn't get NULL
-      if(libart_so_dl_info.dli_fname) {
-        // it's simpler if we can modify the string, so strdup it
-        char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-        *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-        image += libart_so_full_path;
-        image += "/../java/dex/art/oat/boot.art";
-        free(libart_so_full_path);
-      } else {
-        image += "/tmp";
-      }
+      const std::string java_dir = Runtime::GetStandaloneJavaDirectory();
+      image = java_dir.empty() ? "/tmp" : java_dir + "/oat/boot.art";
     } else { // if ANDROID_ROOT is set, don't clobber the home directory
       image += android_root;
       image += "/framework/boot.art";

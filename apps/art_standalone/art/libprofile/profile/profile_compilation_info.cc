@@ -846,7 +846,8 @@ bool ProfileCompilationInfo::ReadInlineCache(
       READ_UINT(uint8_t, buffer, dex_classes_size, error);
       if (dex_profile_index >= number_of_dex_files) {
         *error = "dex_profile_index out of bounds ";
-        *error += std::to_string(dex_profile_index) + " " + std::to_string(number_of_dex_files);
+        *error += std::to_string(static_cast<unsigned>(dex_profile_index)) + " " +
+                  std::to_string(static_cast<unsigned>(number_of_dex_files));
         return false;
       }
       for (; dex_classes_size > 0; dex_classes_size--) {
@@ -874,7 +875,7 @@ bool ProfileCompilationInfo::ReadMethods(SafeBuffer& buffer,
   uint32_t unread_bytes_before_operation = buffer.CountUnreadBytes();
   if (unread_bytes_before_operation < line_header.method_region_size_bytes) {
     *error += "Profile EOF reached prematurely for ReadMethod";
-    return kProfileLoadBadData;
+    return false;
   }
   size_t expected_unread_bytes_after_operation = buffer.CountUnreadBytes()
       - line_header.method_region_size_bytes;
@@ -911,9 +912,10 @@ bool ProfileCompilationInfo::ReadClasses(SafeBuffer& buffer,
                                          const ProfileLineHeader& line_header,
                                          /*out*/std::string* error) {
   size_t unread_bytes_before_op = buffer.CountUnreadBytes();
-  if (unread_bytes_before_op < line_header.class_set_size) {
+  const size_t expected_bytes_read = line_header.class_set_size * sizeof(uint16_t);
+  if (unread_bytes_before_op < expected_bytes_read) {
     *error += "Profile EOF reached prematurely for ReadClasses";
-    return kProfileLoadBadData;
+    return false;
   }
 
   uint16_t last_class_index = 0;
@@ -930,7 +932,6 @@ bool ProfileCompilationInfo::ReadClasses(SafeBuffer& buffer,
     }
   }
   size_t total_bytes_read = unread_bytes_before_op - buffer.CountUnreadBytes();
-  uint32_t expected_bytes_read = line_header.class_set_size * sizeof(uint16_t);
   if (total_bytes_read != expected_bytes_read) {
     *error += "Profile data inconsistent for ReadClasses";
     return false;

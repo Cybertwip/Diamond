@@ -2386,7 +2386,7 @@ extern "C" TwoWordReturn artQuickGenericJniTrampoline(Thread* self, ArtMethod** 
     jit->MethodEntered(self, called);
   }
 
-  uint32_t cookie;
+  uint32_t cookie = 0;
   uint32_t* sp32;
   // Skip calling JniMethodStart for @CriticalNative.
   if (LIKELY(!critical_native)) {

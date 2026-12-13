@@ -258,6 +258,9 @@ class Runtime {
 
   ~Runtime();
 
+  // Directory of the standalone Java libraries relative to the loaded libart.
+  static std::string GetStandaloneJavaDirectory();
+
   const std::vector<std::string>& GetBootClassPath() const {
     return boot_class_path_;
   }

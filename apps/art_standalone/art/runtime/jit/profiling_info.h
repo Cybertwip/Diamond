@@ -103,9 +103,9 @@ class ProfilingInfo {
   void ClearGcRootsInInlineCaches() {
     for (size_t i = 0; i < number_of_inline_caches_; ++i) {
       InlineCache* cache = &cache_[i];
-      memset(&cache->classes_[0],
-             0,
-             InlineCache::kIndividualCacheSize * sizeof(GcRoot<mirror::Class>));
+      for (auto& root : cache->classes_) {
+        root.AddressWithoutBarrier()->Clear();
+      }
     }
   }
 

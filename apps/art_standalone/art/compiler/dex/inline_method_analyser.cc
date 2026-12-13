@@ -164,10 +164,11 @@ size_t CountForwardedConstructorArguments(const CodeItemDataAccessor* code_item,
                                           const Instruction* invoke_direct,
                                           uint16_t zero_vreg_mask) {
   DCHECK_EQ(invoke_direct->Opcode(), Instruction::INVOKE_DIRECT);
-  size_t number_of_args = invoke_direct->VRegA_35c();
-  DCHECK_NE(number_of_args, 0u);
   uint32_t args[Instruction::kMaxVarArgRegs];
-  invoke_direct->GetVarArgs(args);
+  const size_t number_of_args = invoke_direct->GetVarArgs(args);
+  if (number_of_args == 0u || number_of_args > Instruction::kMaxVarArgRegs) {
+    return static_cast<size_t>(-1);
+  }
   uint16_t this_vreg = args[0];
   DCHECK_EQ(this_vreg, code_item->RegistersSize() - code_item->InsSize());  // Checked by verifier.
   size_t forwarded = 1u;

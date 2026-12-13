@@ -169,12 +169,12 @@ class IntrinsicOptimizations : public ValueObject {
  protected:
   bool IsBitSet(uint32_t bit) const {
     DCHECK_LT(bit, sizeof(uint32_t) * kBitsPerByte);
-    return (*value_ & (1 << bit)) != 0u;
+    return (*value_ & (1u << bit)) != 0u;
   }
 
   void SetBit(uint32_t bit) {
     DCHECK_LT(bit, sizeof(uint32_t) * kBitsPerByte);
-    *(const_cast<uint32_t* const>(value_)) |= (1 << bit);
+    *const_cast<uint32_t*>(value_) |= (1u << bit);
   }
 
  private:

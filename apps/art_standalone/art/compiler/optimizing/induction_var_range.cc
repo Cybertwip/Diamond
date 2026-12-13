@@ -886,7 +886,7 @@ InductionVarRange::Value InductionVarRange::MulRangeAndConstant(
     bool is_min) const {
   if (CanLongValueFitIntoInt(value)) {
     Value c(static_cast<int32_t>(value));
-    return MulValue(GetVal(info, trip, in_body, is_min == value >= 0), c);
+    return MulValue(GetVal(info, trip, in_body, is_min == (value >= 0)), c);
   }
   return Value();
 }
@@ -899,7 +899,7 @@ InductionVarRange::Value InductionVarRange::DivRangeAndConstant(
     bool is_min) const {
   if (CanLongValueFitIntoInt(value)) {
     Value c(static_cast<int32_t>(value));
-    return DivValue(GetVal(info, trip, in_body, is_min == value >= 0), c);
+    return DivValue(GetVal(info, trip, in_body, is_min == (value >= 0)), c);
   }
   return Value();
 }

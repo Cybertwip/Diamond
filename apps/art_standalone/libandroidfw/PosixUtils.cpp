@@ -39,7 +39,7 @@ static std::optional<std::string> ReadFile(int fd) {
   if (r != 0) {
     return std::nullopt;
   }
-  return std::move(str);
+  return str;
 }
 
 namespace android {

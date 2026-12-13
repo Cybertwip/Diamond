@@ -262,12 +262,8 @@ struct key_value_pair_t {
     KEY     key;
     VALUE   value;
     key_value_pair_t() { }
-    key_value_pair_t(const key_value_pair_t& o) : key(o.key), value(o.value) { }
-    key_value_pair_t& operator=(const key_value_pair_t& o) {
-        key = o.key;
-        value = o.value;
-        return *this;
-    }
+    key_value_pair_t(const key_value_pair_t&) = default;
+    key_value_pair_t& operator=(const key_value_pair_t&) = default;
     key_value_pair_t(const KEY& k, const VALUE& v) : key(k), value(v)  { }
     explicit key_value_pair_t(const KEY& k) : key(k) { }
     inline bool operator < (const key_value_pair_t& o) const {

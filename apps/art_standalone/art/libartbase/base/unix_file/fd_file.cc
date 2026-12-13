@@ -21,6 +21,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <cstring>
+#include <tuple>
 
 #if defined(__BIONIC__)
 #include <android/fdsan.h>
@@ -553,11 +554,10 @@ bool FdFile::Erase(bool unlink) {
     ret_result = Unlink();
   }
 
-  int result;
-  result = SetLength(0);
-  result = Flush();
-  result = Close();
-  // Ignore the errors.
+  // Erase is best effort. Only the unlink result is reported.
+  std::ignore = SetLength(0);
+  std::ignore = Flush();
+  std::ignore = Close();
 
   return ret_result;
 }

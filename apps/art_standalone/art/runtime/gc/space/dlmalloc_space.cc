@@ -269,7 +269,7 @@ size_t DlMallocSpace::FreeList(Thread* self, size_t num_ptrs, mirror::Object** p
         LOG(ERROR) << "FreeList[" << i << "] (" << ptrs[i] << ") not in bounds of heap " << *this;
       } else {
         size_t size = mspace_usable_size(ptrs[i]);
-        memset(ptrs[i], 0xEF, size);
+        memset(static_cast<void*>(ptrs[i]), 0xEF, size);
       }
     }
     CHECK_EQ(num_broken_ptrs, 0u);

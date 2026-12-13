@@ -17,6 +17,8 @@
 #ifndef ART_COMPILER_COMPILER_H_
 #define ART_COMPILER_COMPILER_H_
 
+#include <ostream>
+
 #include "base/mutex.h"
 #include "base/os.h"
 #include "dex/invoke_type.h"
@@ -50,6 +52,10 @@ class Compiler {
     kQuick,
     kOptimizing
   };
+
+  friend std::ostream& operator<<(std::ostream& os, Kind kind) {
+    return os << static_cast<int>(kind);
+  }
 
   static Compiler* Create(const CompilerOptions& compiler_options,
                           CompiledMethodStorage* storage,

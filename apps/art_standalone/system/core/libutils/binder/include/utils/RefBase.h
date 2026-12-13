@@ -704,6 +704,12 @@ void wp<T>::clear()
 // this class just serves as a namespace so TYPE::moveReferences can stay
 // private.
 class ReferenceMover {
+    // Vector relocates overlapping storage without changing reference counts.
+    // Only the tracking IDs below change when an element moves.
+    static void relocate(void* dest, const void* src, size_t bytes) {
+        memmove(dest, src, bytes);
+    }
+
 public:
     // it would be nice if we could make sure no extra code is generated
     // for sp<TYPE> or wp<TYPE> when TYPE is a descendant of RefBase:
@@ -725,7 +731,7 @@ public:
             virtual ~Renamer() { }
         };
 
-        memmove(dest, src, n*sizeof(sp<TYPE>));
+        relocate(dest, src, n * sizeof(sp<TYPE>));
         TYPE::renameRefs(n, Renamer(dest, src));
     }
 
@@ -745,7 +751,7 @@ public:
             virtual ~Renamer() { }
         };
 
-        memmove(dest, src, n*sizeof(wp<TYPE>));
+        relocate(dest, src, n * sizeof(wp<TYPE>));
         TYPE::renameRefs(n, Renamer(dest, src));
     }
 };

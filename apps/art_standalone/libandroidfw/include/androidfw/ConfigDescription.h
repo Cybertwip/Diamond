@@ -147,8 +147,7 @@ struct ConfigDescription : public ResTable_config {
   bool operator>(const ConfigDescription& o) const;
 };
 
-inline ConfigDescription::ConfigDescription() {
-  memset(this, 0, sizeof(*this));
+inline ConfigDescription::ConfigDescription() : ResTable_config() {
   size = sizeof(android::ResTable_config);
 }
 

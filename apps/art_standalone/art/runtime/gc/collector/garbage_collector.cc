@@ -124,7 +124,7 @@ uint64_t GarbageCollector::ExtractRssFromMincore(
     vec_len = std::max(vec_len, length / kPageSize);
   }
   std::unique_ptr<unsigned char[]> vec(new unsigned char[vec_len]);
-  for (const auto it : *gc_ranges) {
+  for (const auto& it : *gc_ranges) {
     size_t length = static_cast<uint8_t*>(it.second) - static_cast<uint8_t*>(it.first);
     if (mincore(it.first, length, vec.get()) == 0) {
       for (size_t i = 0; i < length / kPageSize; i++) {

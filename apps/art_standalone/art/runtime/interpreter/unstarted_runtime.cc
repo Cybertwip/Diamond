@@ -587,7 +587,7 @@ static void GetResourceAsStream(Thread* self,
   }
 
   MemMap mem_map;
-  size_t map_size;
+  size_t map_size = 0u;
   std::string last_error_msg;  // Only store the last message (we could concatenate).
 
   for (const std::string& jar_file : boot_class_path) {

@@ -290,7 +290,7 @@ void* RosAlloc::AllocPages(Thread* self, size_t num_pages, uint8_t page_map_type
     }
     if (kIsDebugBuild) {
       // Clear the first page since it is not madvised due to the magic number.
-      memset(res, 0, kPageSize);
+      memset(static_cast<void*>(res), 0, kPageSize);
     }
     if (kTraceRosAlloc) {
       LOG(INFO) << "RosAlloc::AllocPages() : 0x" << std::hex << reinterpret_cast<intptr_t>(res)
@@ -947,7 +947,7 @@ inline void RosAlloc::Run::ZeroHeaderAndSlotHeaders() {
     slot = next_slot;
   }
   // Zero the header.
-  memset(this, 0, headerSizes[idx]);
+  memset(static_cast<void*>(this), 0, headerSizes[idx]);
   // Check that the entire run is all zero.
   if (kIsDebugBuild) {
     const size_t size = numOfPages[idx] * kPageSize;

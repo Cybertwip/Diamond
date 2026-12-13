@@ -846,14 +846,12 @@ int64_t ValueGetter<int64_t>::Get(ShadowFrameGetter* getter) {
 
 template <>
 float ValueGetter<float>::Get(ShadowFrameGetter* getter) {
-  uint32_t raw_value = getter->Get();
-  return *reinterpret_cast<float*>(&raw_value);
+  return bit_cast<float>(getter->Get());
 }
 
 template <>
 double ValueGetter<double>::Get(ShadowFrameGetter* getter) {
-  int64_t raw_value = getter->GetLong();
-  return *reinterpret_cast<double*>(&raw_value);
+  return bit_cast<double>(getter->GetLong());
 }
 
 template <>

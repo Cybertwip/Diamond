@@ -676,6 +676,7 @@ class GetLocalVariableClosure : public CommonLocalVariableClosure {
         LOG(FATAL) << "Unexpected primitive type " << slot_type;
         UNREACHABLE();
     }
+    UNREACHABLE();
   }
 
   jvmtiError Execute(art::ArtMethod* method, art::StackVisitor& visitor)
@@ -808,6 +809,7 @@ class SetLocalVariableClosure : public CommonLocalVariableClosure {
         LOG(FATAL) << "Unexpected primitive type " << slot_type;
         UNREACHABLE();
     }
+    UNREACHABLE();
   }
 
   jvmtiError Execute(art::ArtMethod* method, art::StackVisitor& visitor)

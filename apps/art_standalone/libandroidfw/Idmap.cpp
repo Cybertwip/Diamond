@@ -198,7 +198,7 @@ IdmapResMap::Result IdmapResMap::Lookup(uint32_t target_res_id) const {
   if (inline_entry != end_inline_entry &&
       (0x00FFFFFFU & dtohl(inline_entry->target_id)) == target_res_id) {
     std::map<ConfigDescription, Res_value> values_map;
-    for (int i = 0; i < inline_entry->value_count; i++) {
+    for (uint32_t i = 0; i < inline_entry->value_count; i++) {
       const auto& value = inline_entry_values_[inline_entry->start_value_index + i];
       const auto& config = configurations_[value.config_index];
       values_map[config] = value.value;

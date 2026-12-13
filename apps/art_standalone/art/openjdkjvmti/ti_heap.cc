@@ -18,6 +18,7 @@
 
 #include "art_field-inl.h"
 #include "art_jvmti.h"
+#include "base/casts.h"
 #include "base/macros.h"
 #include "base/mutex.h"
 #include "class_linker.h"
@@ -1573,7 +1574,8 @@ jvmtiError HeapExtensions::IterateThroughHeapExt(jvmtiEnv* env,
       REQUIRES_SHARED(art::Locks::mutator_lock_) {
     jint heap_id = GetHeapId(obj);
     using ArtExtensionAPI = jint (*)(jlong, jlong, jlong*, jint length, void*, jint);
-    return reinterpret_cast<ArtExtensionAPI>(cb_callbacks->heap_iteration_callback)(
+    // The extension stores its six-argument callback in JVMTI's standard slot.
+    return art::bit_cast<ArtExtensionAPI>(cb_callbacks->heap_iteration_callback)(
         class_tag, size, tag, length, cb_user_data, heap_id);
   };
   return DoIterateThroughHeap(ArtIterateHeap,

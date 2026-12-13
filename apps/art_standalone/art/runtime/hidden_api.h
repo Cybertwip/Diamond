@@ -465,6 +465,7 @@ inline bool ShouldDenyAccessToMember(T* member,
       UNREACHABLE();
     }
   }
+  UNREACHABLE();
 }
 
 // Helper method for callers where access context can be determined beforehand.
