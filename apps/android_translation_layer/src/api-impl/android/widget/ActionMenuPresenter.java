@@ -1042,8 +1042,8 @@ public class ActionMenuPresenter extends BaseMenuPresenter
             if (preLayout) {
                 // We track translation for pre-layout because a view might be mid-animation
                 // and we need this information to know where to animate from
-                left += view.getTranslationX();
-                top += view.getTranslationY();
+                left = (int) (left + view.getTranslationX());
+                top = (int) (top + view.getTranslationY());
             }
             this.view = view;
         }

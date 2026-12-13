@@ -409,8 +409,8 @@ public class OverScroller {
 			float oldVelocityY = mScrollerY.mCurrVelocity;
 			if (Math.signum(velocityX) == Math.signum(oldVelocityX)
 			    && Math.signum(velocityY) == Math.signum(oldVelocityY)) {
-				velocityX += oldVelocityX;
-				velocityY += oldVelocityY;
+				velocityX = (int) (velocityX + oldVelocityX);
+				velocityY = (int) (velocityY + oldVelocityY);
 			}
 		}
 		mMode = FLING_MODE;
@@ -634,7 +634,7 @@ public class OverScroller {
 				final float t_inf = SPLINE_TIME[index];
 				final float t_sup = SPLINE_TIME[index + 1];
 				final float timeCoef = t_inf + (x - x_inf) / (x_sup - x_inf) * (t_sup - t_inf);
-				mDuration *= timeCoef;
+				mDuration = (int) (mDuration * timeCoef);
 			}
 		}
 

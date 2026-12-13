@@ -1232,7 +1232,10 @@ public class PhoneNumberUtils {
         }
 
         // 1-fill any trailing odd nibble/quartet.
-        if ((digitCount & 0x01) == 1) result[extraBytes + (digitCount >> 1)] |= 0xF0;
+        if ((digitCount & 0x01) == 1) {
+            final int lastByte = extraBytes + (digitCount >> 1);
+            result[lastByte] = (byte) (result[lastByte] | 0xF0);
+        }
 
         int offset = 0;
         if (includeLength) result[offset++] = (byte)(resultLen - 1);

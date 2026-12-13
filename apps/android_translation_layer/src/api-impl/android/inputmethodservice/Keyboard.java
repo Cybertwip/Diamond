@@ -648,7 +648,7 @@ public class Keyboard {
                 float scaleFactor = (float)(newWidth - totalGap) / totalWidth;
                 for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
                     Key key = row.mKeys.get(keyIndex);
-                    key.width *= scaleFactor;
+                    key.width = (int) (key.width * scaleFactor);
                     key.x = x;
                     x += key.width + key.gap;
                 }

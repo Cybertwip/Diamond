@@ -415,8 +415,8 @@ public class Scroller {
 			float oldVelocityY = ndy * oldVel;
 			if (Math.signum(velocityX) == Math.signum(oldVelocityX)
 			    && Math.signum(velocityY) == Math.signum(oldVelocityY)) {
-				velocityX += oldVelocityX;
-				velocityY += oldVelocityY;
+				velocityX = (int) (velocityX + oldVelocityX);
+				velocityY = (int) (velocityY + oldVelocityY);
 			}
 		}
 		mMode = FLING_MODE;

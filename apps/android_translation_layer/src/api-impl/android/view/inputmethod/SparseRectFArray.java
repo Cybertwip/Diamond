@@ -84,7 +84,7 @@ public final class SparseRectFArray implements Parcelable {
 		// For performance reasons, only the first rectangle is used for the hash code now.
 		for (int i = 0; i < 4; i++) {
 			hash *= 31;
-			hash += mCoordinates[i];
+			hash = (int) (hash + mCoordinates[i]);
 		}
 		hash *= 31;
 		hash += mFlagsArray[0];
