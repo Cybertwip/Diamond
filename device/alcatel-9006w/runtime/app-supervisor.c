@@ -104,6 +104,10 @@ static int debug_prepare(void) {
     } else if (debug_kind==DEBUG_APP_WINDOWS) {
         if (!dir || !strchr(debug_entry,'.') || diamond_debug_windows_pe32(debug_program)) return -1;
     } else {
+#ifdef DIAMOND_BOX64
+        if (debug_native_arm64(debug_program))
+            return diamond_debug_guest_source(debug_package, debug_source);
+#endif
         Elf32_Ehdr elf;
         if (pread(debug_program,&elf,sizeof elf,0)!=sizeof elf || memcmp(elf.e_ident,ELFMAG,SELFMAG) ||
             elf.e_ident[EI_CLASS]!=ELFCLASS32||elf.e_ident[EI_DATA]!=ELFDATA2LSB||

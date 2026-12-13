@@ -37,11 +37,11 @@ J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "diamond-apps.img", "apps-i
                      "debug-hello", "firmware-version.txt")
 J36_FEED_RECEIPT = "feed-loader-build.json"
 VM_ROOT = "/home/ubuntu/diamond-work"
-VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v6"
+VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v5"
+VM_ARM64_DEPENDENCIES = ("gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross", "squashfs-tools")
 VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl", "bc", "bison",
                    "flex", "libssl-dev", "libelf-dev", "libyaml-dev", "bzip2", "xz-utils", "gzip", "cpio", "ccache",
-                   "device-tree-compiler", "gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross", "squashfs-tools",
-                   "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
+                   "device-tree-compiler", "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
                    "rsync", "zstd", "lz4", "kmod", "e2fsprogs", "dosfstools", "cmake",
                    "meson", "ninja-build", "pkg-config", "python3-mako", "python3-ply", "python3-jinja2",
                    "debian-archive-keyring", "clang", "libclang-dev", "patch", "dpkg-dev", "cryptsetup-bin", "mmdebstrap", "qemu-user-static", "binfmt-support", "libglib2.0-bin")
@@ -861,15 +861,18 @@ def mac_build(args, destination, loader_id=None):
             run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
                  "tar", "-xzf", remote_input, "-C", remote])
             run(["multipass", "exec", args.vm, "--", "rm", "-f", "--", remote_input])
+            arm64 = args.target == "alcatel-pixi7" and args.architecture == 64
+            marker = VM_DEPENDENCIES_MARKER + ("-arm64" if arm64 else "")
+            packages = VM_DEPENDENCIES + (VM_ARM64_DEPENDENCIES if arm64 else ())
             dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "sh", "-c",
                                            'test -f "$1" && command -v veritysetup >/dev/null',
-                                           "diamond-dependencies", VM_DEPENDENCIES_MARKER],
+                                           "diamond-dependencies", marker],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if dependencies.returncode:
                 run(["multipass", "exec", args.vm, "--", "sudo", "apt-get", "update"])
                 run(["multipass", "exec", args.vm, "--", "sudo", "env", "DEBIAN_FRONTEND=noninteractive",
-                     "apt-get", "install", "-y", *VM_DEPENDENCIES])
-                run(["multipass", "exec", args.vm, "--", "touch", VM_DEPENDENCIES_MARKER])
+                     "apt-get", "install", "-y", *packages])
+                run(["multipass", "exec", args.vm, "--", "touch", marker, *([VM_DEPENDENCIES_MARKER] if arm64 else [])])
             worker = vm_worker_command(args, remote, loader_id)
             run([*worker[:4], "flock", "--exclusive", "--no-fork", remote, *worker[4:]])
             if args.target == "kernel-refresh":

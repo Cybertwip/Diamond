@@ -99,7 +99,7 @@ def archive_keyring():
 
 def apt_download(work: Path, packages, *, refresh=None, components=("main",), arch="armhf"):
     """Resolve a target closure without using host installed packages."""
-    if arch not in ("armhf", "arm64", "amd64", "i386"):
+    if arch not in ("armhf", "arm64"):
         raise ValueError("Unsupported Debian runtime architecture")
     work = Path(work).resolve()
     shared = os.environ.get("DIAMOND_SHARED_BUILD_CACHE")

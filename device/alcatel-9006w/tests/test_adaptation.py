@@ -272,7 +272,7 @@ class OutputSafetyTests(unittest.TestCase):
                   "--partition-size", "32768", "--output", str(output)]
         result += ["--kernel-image" if script == "build.py" else "--kernel", str(self.kernel)]
         if script == "build.py":
-            result += ["--stage", str(self.path / "stage")]
+            result += ["--input-dir", str(self.path), "--stage", str(self.path / "stage")]
         return result
 
     def test_direct_hardlink_and_symlink_aliases_preserve_stock(self):

@@ -8,6 +8,37 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#ifdef DIAMOND_BOX64
+#include <elf.h>
+#include <stdint.h>
+
+/* The 32-bit bridge and supervisor support native AArch64 applications
+ * on this kernel too. Validate the entry point before publishing or launching. */
+static inline int debug_native_arm64(int fd)
+{
+    Elf64_Ehdr e;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof e ||
+        pread(fd, &e, sizeof e, 0) != sizeof e || memcmp(e.e_ident, ELFMAG, SELFMAG) ||
+        e.e_ident[EI_CLASS] != ELFCLASS64 || e.e_ident[EI_DATA] != ELFDATA2LSB ||
+        e.e_machine != EM_AARCH64 || (e.e_type != ET_EXEC && e.e_type != ET_DYN) ||
+        !e.e_entry || e.e_phentsize != sizeof(Elf64_Phdr) || e.e_phoff < sizeof e ||
+        e.e_phoff > (uint64_t)st.st_size ||
+        (uint64_t)e.e_phnum * sizeof(Elf64_Phdr) > (uint64_t)st.st_size - e.e_phoff)
+        return 0;
+    for (unsigned i = 0; i < e.e_phnum; ++i) {
+        Elf64_Phdr ph;
+        if (pread(fd, &ph, sizeof ph, (off_t)(e.e_phoff + i * sizeof ph)) != sizeof ph)
+            return 0;
+        if (ph.p_type == PT_LOAD && (ph.p_flags & PF_X) && ph.p_offset <= (uint64_t)st.st_size &&
+            ph.p_filesz <= (uint64_t)st.st_size - ph.p_offset &&
+            e.e_entry >= ph.p_vaddr && e.e_entry - ph.p_vaddr < ph.p_filesz)
+            return 1;
+    }
+    return 0;
+}
+#endif
+
 #ifdef DIAMOND_DEBUG_PIXI7
 #define DEBUG_ROOT "/run/diamond-data/system/usb-debug"
 #define DEBUG_FILES DEBUG_ROOT "/files"

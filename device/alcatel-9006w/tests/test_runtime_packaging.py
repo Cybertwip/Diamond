@@ -166,6 +166,22 @@ class RuntimePackagingTests(unittest.TestCase):
                 self.assertIn("aliases an input", result.stderr)
                 self.assertEqual(self.helper.read_bytes(), original)
 
+    def test_arm64_boot_pins_the_64_bit_apps_config_and_keeps_static_arm_helpers(self):
+        from apps import make_config
+        dashboard = self.path / "dashboard"
+        dashboard.write_bytes(elf())
+        self.busybox.write_bytes(elf() + b"\0" + b"\0".join(x.encode() for x in packager.APPS_APPLETS) + b"\0")
+        config = self.path / "apps.conf"
+        for arch in ("arm", "arm64"):
+            config.write_bytes(make_config({"start_sector": 192, "num_sectors": 131072},
+                                           {"filesystem": {"uuid": "cf83b238-bad8-4cb9-9e34-50a7f21cf17b"}},
+                                           "a" * 64, "b" * 64, arch))
+            entries = {name: data for name, data, mode in packager.archive_entries(
+                self.busybox, None, None, self.helper, dashboard, "configfs", config)}
+            self.assertIn(f"expected_arch={arch}\n".encode(), entries["sbin/diamond-apps-mount"])
+            self.assertEqual(packager.require_static_arm(entries["sbin/diamond-target"]), "arm")
+            self.assertEqual(entries["etc/diamond-apps.conf"], config.read_bytes())
+
     def test_diamond_archive_contains_real_dashboard_supervisor_and_font_notices(self):
         dashboard = self.path / "dashboard"
         dashboard.write_bytes(elf() + b"compiled-dashboard-marker")

@@ -63,7 +63,7 @@ def validate_config(data):
             raise ValueError("Unknown, duplicate or empty apps runtime field")
         values[key] = value
     if set(values) not in (CONFIG_KEYS, CONFIG_KEYS | apps_verity.KEYS) or values["board"] != "alcatel-pixi7" or values["architecture"] not in ("arm", "arm64"):
-        raise ValueError("Apps runtime configuration is not the complete Alcatel ARM32 profile")
+        raise ValueError("Apps runtime configuration is not a complete Alcatel apps profile")
     for key in ("start_sector", "num_sectors"):
         if not re.fullmatch(r"[1-9][0-9]{0,14}", values[key]):
             raise ValueError("Invalid apps partition sector count or start")
@@ -161,7 +161,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     kernel_release = kernel_report.get("kernel_release") or kernel_report.get("release")
     if not isinstance(kernel_release, str) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", kernel_release):
         raise ValueError("Compiled kernel report has no usable release string")
-    version = "Diamond alcatel-pixi7 " + kernel_release
+    version = "Diamond alcatel-pixi7 " + ("arm64 " if bits == 64 else "") + kernel_release
     identity = {"board": "alcatel-pixi7", "architecture": bits, "kernel_release": kernel_release,
                 "kernel": kernel_report["kernel"]["sha256"], "executables": identities,
                 **input_binding, "partition": partition,

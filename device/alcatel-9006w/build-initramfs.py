@@ -170,6 +170,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         config_data = apps_config.read_bytes()
         kernel_arch = validate_config(config_data)["architecture"]
         mount_script = (HERE / "runtime/apps-mount.sh").read_bytes()
+        if mount_script.count(b"expected_arch=arm\n") != 1:
+            raise ValueError("Apps mount script is missing its kernel architecture setting")
         mount_script = mount_script.replace(b"expected_arch=arm\n", f"expected_arch={kernel_arch}\n".encode())
         entries["etc/diamond-apps.conf"] = config_data, stat.S_IFREG | 0o644
         entries["sbin/diamond-apps-mount"] = mount_script, stat.S_IFREG | 0o755
@@ -179,7 +181,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
             raise ValueError("The application supervisor requires the verified mainline ARM32 apps runtime")
         supervisor = application_supervisor.read_bytes()
         if require_static_arm(supervisor, "Application supervisor") != arch:
-            raise ValueError("Application supervisor architecture differs from kernel")
+            raise ValueError("Application supervisor architecture differs from BusyBox")
         entries["sbin/diamond-app"] = (HERE / "runtime/diamond-app.sh").read_bytes(), stat.S_IFREG | 0o755
         entries["sbin/diamond-diagnostics"] = (b"#!/bin/sh\nexec /sbin/diamond-app service diamond-diagnostics \"$@\"\n", stat.S_IFREG | 0o755)
         # These programs are ARMhf userspace binaries in the verified apps
@@ -240,7 +242,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--busybox", required=True, type=Path)
-    p.add_argument("--arch", choices=("arm", "arm64"), help="Check BusyBox against the actual device kernel architecture")
+    p.add_argument("--arch", choices=("arm", "arm64"), help="Check the static userspace ABI of BusyBox and its helpers")
     p.add_argument("--modules", type=Path, help="Contents of matching kernel lib/modules (version directories)")
     p.add_argument("--firmware", type=Path, help="Verified device firmware files; upstream donor blobs are never auto-installed")
     p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 diamond-target helper matching BusyBox and the actual kernel")

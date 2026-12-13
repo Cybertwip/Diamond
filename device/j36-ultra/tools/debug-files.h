@@ -87,6 +87,9 @@ static int file_parent(const char *root, char *path, char **leaf, mode_t mode)
 
 static int arm_application(int fd)
 {
+#ifdef DIAMOND_BOX64
+    if (debug_native_arm64(fd)) return 0;
+#endif
     Elf32_Ehdr e;
     struct stat info;
     if (fstat(fd, &info)) return -1;

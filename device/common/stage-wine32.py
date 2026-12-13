@@ -47,8 +47,8 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def call(command, capture=False):
-    return subprocess.run(command, check=True, text=True,
+def call(command, capture=False, *, cwd=None):
+    return subprocess.run(command, check=True, text=True, cwd=cwd,
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
@@ -71,10 +71,10 @@ def package_options(work, arch="i386"):
     return [item for setting in settings for item in ("-o",setting)]
 
 
-def packages(work, arch="i386"):
+def packages(work, arch="i386", *, pe_only=False):
     if not KEY.is_file() or KEY.is_symlink() or sha256(KEY) != KEY_SHA256:
         raise ValueError("Bundled Debian archive key did not verify")
-    package = {"i386": "wine32", "amd64": "wine64"}[arch]
+    package = "libwine" if pe_only else {"i386": "wine32", "amd64": "wine64"}[arch]
     request = f"{package}={WINE_VERSION}"
     with lock(work / ".download.lock"):
         return debian_cache.resolve(work, work / "archives", arch=arch, packages=[request],
@@ -86,11 +86,17 @@ def _download(work, request, arch="i386"):
     opts = package_options(work, arch)
     common = ["apt-get", *opts]
     call([*common,"update"])
-    selected = re.findall(r"^Inst ([a-z0-9][a-z0-9+.:\-]*) \(([^ ]+) ",
-                          call([*common,"--simulate","--no-install-recommends","-y","install",request],capture=True),re.M)
-    expected = {(name.partition(":")[0],version) for name,version in selected}
-    if not (0 < len(expected) <= 512 and {(request.partition("=")[0],WINE_VERSION),("libwine",WINE_VERSION)} <= expected):
-        raise ValueError("APT did not resolve the paired Wine/libwine release")
+    pe_only = request.startswith("libwine=")
+    if pe_only:
+        # WoW64 uses only libwine's PE files. Avoid downloading a second
+        # Linux dependency closure for an i386 loader we never execute.
+        expected = {("libwine", WINE_VERSION)}
+    else:
+        selected = re.findall(r"^Inst ([a-z0-9][a-z0-9+.:\-]*) \(([^ ]+) ",
+                              call([*common,"--simulate","--no-install-recommends","-y","install",request],capture=True),re.M)
+        expected = {(name.partition(":")[0],version) for name,version in selected}
+        if not (0 < len(expected) <= 512 and {(request.partition("=")[0],WINE_VERSION),("libwine",WINE_VERSION)} <= expected):
+            raise ValueError("APT did not resolve the paired Wine/libwine release")
     index = call(["apt-cache",*opts,"show",*[f"{name}={version}" for name,version in sorted(expected)]],capture=True)
     hashes = {}
     for record in index.split("\n\n"):
@@ -100,7 +106,10 @@ def _download(work, request, arch="i386"):
             hashes[(values["Package"],values["Version"],values["Architecture"])] = values["SHA256"]
     if not all((name,version,arch) in hashes or (name,version,"all") in hashes for name,version in expected):
         raise ValueError("Wine dependencies missing from the signed Debian index")
-    call([*common,"--download-only","--no-install-recommends","-y","install",request])
+    if pe_only:
+        call([*common, "download", request], cwd=work / "archives")
+    else:
+        call([*common, "--download-only", "--no-install-recommends", "-y", "install", request])
     result = []
     for path in sorted((work/"archives").glob("*.deb")):
         fields = call(["dpkg-deb","-f",str(path),"Package","Version","Architecture"],capture=True)
@@ -246,15 +255,15 @@ def create_squashfs(staged, work, jobs):
 def stage_wow64(destination, work, jobs):
     """Wine's 64-bit Unix loader runs both PE architectures through WoW64."""
     elf(destination / "usr/bin/box64", 183)
-    for name in (*WOW64_TREES, WOW64_SQUASHFS, WOW64_RECEIPT):
+    for name in (*WOW64_TREES, WOW64_SQUASHFS, WOW64_RECEIPT, "opt/diamond/licenses/wow64"):
         target = destination / name
         if not target.parent.resolve().is_relative_to(destination) or os.path.lexists(target):
             raise ValueError(f"Unsafe or occupied WoW64 destination: {target}")
     amd64 = packages(work / "amd64", "amd64")
     # Only PE modules from the matching i386 release belong in the guest.
-    i386 = [(p, r) for p, r in packages(work / "i386") if r["package"] == "libwine"]
-    if not any(r["package"] == "libwine" and r["version"] == WINE_VERSION and r["architecture"] == "i386"
-               for _, r in i386):
+    i386 = packages(work / "i386", pe_only=True)
+    if len(i386) != 1 or not all(r["package"] == "libwine" and r["version"] == WINE_VERSION
+                                and r["architecture"] == "i386" for _, r in i386):
         raise ValueError("WoW64 requires matching i386 libwine")
     records = [r for _, r in amd64 + i386]
 

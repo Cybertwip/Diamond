@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 BOARD = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("tested_application_runtime", BOARD / "application_runtime.py")
@@ -27,6 +28,27 @@ class RuntimeLinkTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_box64_loader_is_staged_separately_from_armhf(self):
+        from test_runtime_packaging import elf
+        (self.root / "lib").symlink_to("usr/lib")
+        armhf = self.root / "usr/lib" / runtime.TRIPLET
+        armhf.mkdir()
+        (armhf / "libc.so.6").write_bytes(elf())
+        native = self.root / runtime.AARCH64_LIB
+        def extract(archives, raw):
+            lib = raw / runtime.AARCH64_LIB
+            lib.mkdir(parents=True)
+            (lib / runtime.AARCH64_LOADER).write_bytes(elf("arm64"))
+            (lib / "libc.so.6").write_bytes(elf("arm64"))
+        with patch.object(runtime, "apt_download", return_value=([], [])) as apt, \
+                patch.object(runtime, "extract_packages", side_effect=extract):
+            runtime.stage_arm64_libraries(self.root, self.root.parent / "cache")
+            self.assertEqual(apt.call_args.kwargs["arch"], "arm64")
+        loader = self.root / "lib" / runtime.AARCH64_LOADER
+        self.assertEqual(loader.resolve(strict=True), native.resolve() / runtime.AARCH64_LOADER)
+        self.assertEqual((armhf / "libc.so.6").read_bytes(), elf())
+        self.assertEqual((native / "libc.so.6").read_bytes(), elf("arm64"))
 
     def test_absolute_distribution_links_become_internal_relative_links(self):
         link = self.root / "usr/lib/libtest.so"

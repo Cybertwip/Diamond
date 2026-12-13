@@ -121,25 +121,25 @@ class CommonBuildTests(unittest.TestCase):
                 self.args("alcatel-pixi7", "--reports-dir", str(forbidden))
 
     def test_architecture64_refusal_precedes_every_build_side_effect(self):
-        for board, reason in (("j36-ultra", "cannot execute an ARM64 kernel"),):
-            for host in ("linux", "mac"):
-                with self.subTest(board=board, host=host):
-                    error = io.StringIO()
-                    with patch.object(build.kernel_source, "prepare") as prepare, \
-                         patch.object(build.kernel_source, "refresh") as refresh, \
-                         patch.object(build.multipass_host, "ensure_vm") as vm, \
-                         patch.object(build.host_tools, "prepare") as tools, \
-                         patch.object(build, "run") as command, patch.object(Path, "mkdir") as mkdir, \
-                         redirect_stderr(error), self.assertRaises(SystemExit) as stopped:
-                        build.main([board, "--architecture", "64", "--host", host, "--kernel-only"])
-                    self.assertEqual(stopped.exception.code, 2)
-                    self.assertIn(reason, error.getvalue())
-                    prepare.assert_not_called()
-                    refresh.assert_not_called()
-                    vm.assert_not_called()
-                    tools.assert_not_called()
-                    command.assert_not_called()
-                    mkdir.assert_not_called()
+        board = "j36-ultra"
+        for host in ("linux", "mac"):
+            with self.subTest(board=board, host=host):
+                error = io.StringIO()
+                with patch.object(build.kernel_source, "prepare") as prepare, \
+                     patch.object(build.kernel_source, "refresh") as refresh, \
+                     patch.object(build.multipass_host, "ensure_vm") as vm, \
+                     patch.object(build.host_tools, "prepare") as tools, \
+                     patch.object(build, "run") as command, patch.object(Path, "mkdir") as mkdir, \
+                     redirect_stderr(error), self.assertRaises(SystemExit) as stopped:
+                    build.main([board, "--architecture", "64", "--host", host, "--kernel-only"])
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("cannot execute an ARM64 kernel", error.getvalue())
+                prepare.assert_not_called()
+                refresh.assert_not_called()
+                vm.assert_not_called()
+                tools.assert_not_called()
+                command.assert_not_called()
+                mkdir.assert_not_called()
 
     def test_architecture_cli_overrides_shared_then_make_environment(self):
         with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "64", "ARCHITECTURE": "32"}):

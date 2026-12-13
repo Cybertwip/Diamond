@@ -137,6 +137,30 @@ int main(int argc, char **argv) {
 
 
 class WineStager(unittest.TestCase):
+    def test_wow64_i386_download_selects_only_authenticated_libwine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            archive = work / "archives/libwine_i386.deb"
+            request = "libwine=" + wine.WINE_VERSION
+            def apt(command, capture=False, *, cwd=None):
+                fields = f"Package: libwine\nVersion: {wine.WINE_VERSION}\nArchitecture: i386\n"
+                if command[0] == "apt-cache":
+                    return fields + f"SHA256: {wine.hashlib.sha256(b'fixture').hexdigest()}\n"
+                if command[0] == "dpkg-deb":
+                    return fields
+                self.assertIn("APT::Architecture=i386", command)
+                if command[-1] == "update":
+                    return
+                self.assertEqual(command[-2:], ["download", request])
+                self.assertEqual(cwd, archive.parent)
+                archive.write_bytes(b"fixture")
+            with patch.object(wine, "call", side_effect=apt):
+                files = wine.packages(work, pe_only=True)
+                self.assertEqual([p for p, _ in files], [archive])
+                archive.write_bytes(b"changed")
+                with self.assertRaisesRegex(RuntimeError, "authenticated Debian index"):
+                    wine.packages(work, pe_only=True)
+
     def test_wow64_uses_only_amd64_unix_and_both_pe_trees(self):
         def executable(cpu):
             data = bytearray(64)
@@ -144,7 +168,8 @@ class WineStager(unittest.TestCase):
             struct.pack_into("<HH", data, 16, 3, cpu)
             return data
 
-        def resolved(work, arch="i386"):
+        def resolved(work, arch="i386", *, pe_only=False):
+            self.assertEqual(pe_only, arch == "i386")
             return [(arch, {"architecture": arch, "package": "libwine", "version": wine.WINE_VERSION})]
 
         def put(path, data):
