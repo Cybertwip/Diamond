@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Pass one fitted VA firmware record to an authorized local TPV packager."""
+"""Output the fitted VA firmware for offline inspection or authorized TPV packaging."""
 import hashlib
 import json
 import os
@@ -13,6 +13,7 @@ import tpv
 
 OUTPUT = stock.ROOT / "build/package/armv5te/vizio-m260va-mx"
 REQUEST = "package-request.json"
+UNSIGNED = "diamond-unsigned.pkg"
 
 
 def package_request(info, record):
@@ -53,6 +54,42 @@ def check_result(request, record, data, verification):
             any(verification.get(key) != request[key] for key in
                 ("model", "project", "family", "installed_version"))):
         raise ValueError("Missing TPV verification for this package, project or installed version")
+
+
+def unsigned_program(data):
+    item, = tpv.records(data)
+    if item.tag != b"firm" or item.flags or not item.body.startswith(tpv.MEDIA.pack(b"iMtK", 0)):
+        raise ValueError("Expected a single unwrapped firmware record")
+    program = stock.decode_p935(item.payload())
+    if not program.startswith(stock.WARM_ID, 4):
+        raise ValueError("Expected the Diamond ARM926 launcher")
+    return program
+
+
+def publish_unsigned(record, program_sha256, output=OUTPUT):
+    """Write exactly the tested TPV record, without a placeholder USB envelope."""
+    if hashlib.sha256(unsigned_program(record)).hexdigest() != program_sha256:
+        raise ValueError("Unsigned firmware differs from the tested program")
+    if output.is_symlink():
+        raise ValueError("Refusing to publish through a symlink")
+    output.mkdir(parents=True, exist_ok=True)
+    dest = output / UNSIGNED
+    if dest.is_symlink() or any(p != dest for p in output.iterdir()):
+        raise ValueError(f"Refusing to mix unsigned output with other files in {output}")
+    if dest.exists():
+        if not dest.is_file():
+            raise ValueError(f"Expected a regular file at {dest}")
+        old = dest.read_bytes()
+        if old == record:
+            return dest
+        unsigned_program(old)  # Never replace an unrelated file.
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        candidate = Path(tmp) / UNSIGNED
+        candidate.write_bytes(record)
+        if candidate.read_bytes() != record:
+            raise ValueError("Unsigned package readback failed")
+        os.replace(candidate, dest)
+    return dest
 
 
 def publish(request, record, stage, adapter):

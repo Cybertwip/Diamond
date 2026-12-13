@@ -142,9 +142,8 @@ make test-vizio-package
 
 The first command uses the normal Diamond update signer and stages
 `build/stage/armv5te/vizio-m260va-mx/post-install/DIAMOND.CTW`.
-The stock USB directory `build/package/armv5te/vizio-m260va-mx/` stays
-empty until a compatible first-install package is available. The second command reads
-that file and repeats the test. Both run the ARM926 board library's
+This command leaves `build/package/armv5te/vizio-m260va-mx/` untouched.
+The second command reads the staged CTW and repeats the test. Both run the ARM926 board library's
 FAT reader, signature check, device-tree preparation and RAM layout checks
 in QEMU. Linux then uses the Versatile/PB peripheral tree with the exact
 kernel and initramfs from the CTW. The test checks for the kernel version
@@ -163,7 +162,9 @@ build also checks an offline TPV `firm` record. Run `make vizio-fit`
 to repeat that stage with the existing signed diagnostic. The build reads
 the backup, verifies its checksums, and uses its P935 header layout and
 load address. It encodes the ARM926 launcher, dashboard, drivers and
-embedded CTW using LZHS. It updates the component length and checksum,
+embedded CTW using LZHS. The encoder transforms Thumb branch offsets,
+selects LZSS matches of 3–34 bytes in a 4 KiB window and emits the
+MediaTek Huffman codes. It updates the component length and checksum,
 leaving the unknown header fields unchanged.
 
 The fit test checks the resource boundary at `0x5e0000` and compares
@@ -194,6 +195,23 @@ byte with the original build. QEMU runs it at `0x10000` in three cases.
 
 **Do not flash this record.** It lacks the authenticated stock USB envelope.
 These tests exercise neither the TV's installer nor cold panel power-up.
+
+### Building a headerless package
+
+After staging the Linux diagnostic with `make vizio-ram-update`, run
+`make vizio-pkg-unsigned`. The command builds and tests the firmware
+and writes one file to the board output directory.
+
+```text
+build/package/armv5te/vizio-m260va-mx/diamond-unsigned.pkg
+```
+
+**Offline use only. Do not flash this file.** It begins with the TPV `firm`
+record and contains the P935 Diamond program, including its signed Linux
+diagnostic. The outer USB authentication header is absent. Stock V2.19
+cannot install this package. The original loader, storage map and panel
+settings are excluded. The authenticated target never falls back to this
+format. Set `EPK2EXTRACT` to cross-check the payload before publishing.
 
 ### Preparing a stock USB package
 
@@ -313,6 +331,32 @@ has a BDC/CDB header and exceeds the V2.19 loader's 64 MiB file limit.
 It cannot supply the VA package envelope. The inspector recognizes this
 container even after a rename and reports the MG521 release only for a
 matching SHA-256 digest. Keep both files off the M260VA-MX update drive.
+
+### Checking extraction with OpenLGTV
+
+To compare with [epk2extract](https://github.com/openlgtv/epk2extract),
+build its CLI separately and use the normal `vizio-fit` prerequisites.
+The check runs locally in a temporary staging directory. It requires
+neither a vendor signing service nor any keys for extraction.
+
+```sh
+EPK2EXTRACT=/path/to/epk2extract make test-vizio-epk
+```
+
+The test extracts the X935 loader's compressed member, the installed P935
+firmware and Diamond's fitted P935. It compares every decoded byte and
+checks the Diamond result against the ARM926 program used in QEMU. When
+the known AOC reference is present, the test repacks all 14 extracted
+record bodies and compares the full archive SHA-256 with the original.
+The AOC header is only included in that hash. Setting `EPK2EXTRACT` for
+`make vizio-pkg` or `make vizio-pkg-unsigned` runs the same checks before
+publishing.
+Results go to `build/reports/armv5te/vizio-m260va-mx/warm/epk2extract.json`.
+
+[Revision ea8ef804](https://github.com/openlgtv/epk2extract/tree/ea8ef80472030cebe7bcbe116a120b3eb3979cdb)
+reported the whole VA NOR and the MG521 UTV as unsupported. The scanner
+located the two valid LZHS members in the NOR at `0x2780` and `0x30090`.
+It found none in the UTV. Extraction does not authenticate an update.
 
 ### Comparing TPV packages
 

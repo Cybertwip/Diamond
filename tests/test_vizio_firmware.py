@@ -59,6 +59,7 @@ class VizioFirmwareTests(unittest.TestCase):
         # A literal 1, then a three-byte run one byte back.
         member = lzhs.HEADER.pack(4, 3, 4, bytes(7)) + bytes.fromhex("18 00 40")
         self.assertEqual(lzhs.decode(member), bytes([1]) * 4)
+        self.assertEqual(lzhs.encode(bytes([1]) * 4), member)
         for bad in [member[:-1], member + b"\0",
                     lzhs.HEADER.pack(4, 3, 0, bytes(7)) + member[16:],
                     lzhs.HEADER.pack(5, 3, 4, bytes(7)) + member[16:],
@@ -80,6 +81,20 @@ class VizioFirmwareTests(unittest.TestCase):
                       bytes.fromhex("00 00 00 f0 00 f8 ff f7 fb ff 80")):
             self.assertEqual(lzhs.decode(lzhs.encode(plain)), plain)
 
+    def test_lzhs_backreference_bounds(self):
+        # A 4096-byte distance wraps to zero in the 12-bit field. Exercise
+        # both sides of the split between distance prefix and low seven bits.
+        marker = bytes(range(34))
+        for distance in (34, 127, 128, 255, 256, 2048, 4095, 4096, 4097):
+            data = marker + b"\xff" * (distance-len(marker)) + marker
+            encoded = lzhs.encode(data)
+            with self.subTest(distance=distance):
+                self.assertEqual(lzhs.decode(encoded), data)
+                self.assertEqual(lzhs.encode(data), encoded)
+                if distance >= 128:
+                    self.assertLess(len(encoded), len(data))
+        self.assertLess(len(lzhs.encode(b"A"*4096)), 512)
+
     def test_warm_component_round_trip(self):
         header = bytearray(stock.HEADER_BYTES)
         struct.pack_into("<4sIII", header, 0, b"P935", 0, 2, 0x10000)
@@ -99,6 +114,35 @@ class VizioFirmwareTests(unittest.TestCase):
             self.assertEqual(stock.decode_p935(record.payload()), raw)
             with self.assertRaisesRegex(ValueError, "P935 firmware checksum"):
                 stock.decode_p935(record.payload()[:-1] + bytes([record.payload()[-1] ^ 1]))
+
+    def test_unsigned_output_is_only_the_fitted_record(self):
+        header = bytearray(stock.HEADER_BYTES)
+        struct.pack_into("<4sIII", header, 0, b"P935", 0, 2, 0x10000)
+        struct.pack_into("<16s32s16s", header, 32, b"TPV", b"VIZIO_VA", b"IDTV")
+        program = bytes(4) + stock.WARM_ID + b"test"
+        record = stock.warm_record(header, program)
+        digest = hashlib.sha256(program).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "vizio-m260va-mx"
+            with self.assertRaises(ValueError):
+                stock_usb.publish_unsigned(record, "wrong", out)
+            self.assertFalse(out.exists())
+            dest = stock_usb.publish_unsigned(record, digest, out)
+            self.assertEqual(list(out.iterdir()), [out / "diamond-unsigned.pkg"])
+            self.assertEqual(dest.read_bytes(), record)
+            self.assertEqual(stock_usb.publish_unsigned(record, digest, out), dest)
+            info = inspect_image(dest)
+            self.assertFalse(info["flashable"])
+            self.assertEqual(info["envelope_bytes"], 0)
+            self.assertEqual([item["tag"] for item in info["records"]], ["firm"])
+            for wrong in (record + record, bytes(tpv.ENVELOPE_BYTES) + record, record[:-1]):
+                with self.assertRaises(ValueError):
+                    stock_usb.publish_unsigned(wrong, digest, out)
+            (out / "upgrade.pkg").write_bytes(b"keep")
+            with self.assertRaisesRegex(ValueError, "mix"):
+                stock_usb.publish_unsigned(record, digest, out)
+            self.assertEqual(dest.read_bytes(), record)
+            self.assertEqual((out / "upgrade.pkg").read_bytes(), b"keep")
 
     def test_erased_tail_measurement(self):
         raw = bytearray(b"\xff" * stock.RESOURCES)

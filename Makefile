@@ -34,8 +34,8 @@ test-samsung: samsung
 	done
 
 .PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock vizio-records
-.PHONY: vizio-emulator vizio-ram-update test-vizio-package vizio-fit vizio-pkg
-# The stock USB folder is reserved for Vizio firmware. CTWs require Diamond.
+.PHONY: vizio-emulator vizio-ram-update test-vizio-package vizio-fit vizio-pkg vizio-pkg-unsigned test-vizio-epk
+# The board folder contains only the requested package. CTWs require Diamond.
 vizio-m260va: vizio-m260va-mx
 vizio-m260va-mx: vizio-emulator vizio-ram-update
 ifneq ($(wildcard firmware/vizio-m260va-mx/VIZIO_M260VA.bin),)
@@ -53,6 +53,10 @@ test-vizio-package:
 	$(PYTHON) device/vizio-m260va-mx/package.py --verify-only
 vizio-fit: vizio-drivers
 	$(PYTHON) device/vizio-m260va-mx/fit.py
+test-vizio-epk: vizio-fit
+	$(PYTHON) device/vizio-m260va-mx/check_epk.py
+vizio-pkg-unsigned: vizio-drivers
+	$(PYTHON) device/vizio-m260va-mx/fit.py --unsigned-pkg
 vizio-pkg: vizio-drivers
 	$(PYTHON) device/vizio-m260va-mx/fit.py --pkg
 test-vizio: vizio-emulator

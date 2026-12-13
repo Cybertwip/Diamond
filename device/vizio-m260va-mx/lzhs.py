@@ -30,6 +30,22 @@ _WIDTHS = (
 )
 _SYMBOL = _codebook([int(c, 16) for c in _WIDTHS])
 _DISTANCE = _codebook([2, 3, 4] + [5] * 7 + [6] * 22)
+WINDOW = 4096
+MIN_RUN = 3
+MAX_RUN = 34
+
+
+def _encoder(table):
+    """Invert the canonical decoder table, ignoring lookahead bits."""
+    bits = len(table).bit_length() - 1
+    result = {}
+    for prefix, (symbol, width) in enumerate(table):
+        result.setdefault(symbol, (prefix >> (bits-width), width))
+    return result
+
+
+_LENGTH_CODES = _encoder(_SYMBOL)
+_DISTANCE_CODES = _encoder(_DISTANCE)
 
 
 def _thumb_calls(data, *, encode):
@@ -62,7 +78,7 @@ def decode(member):
     # Read ahead up to 13 bits from any bit alignment. The final symbol can
     # need a zero-extended lookup, but must consume only actual input bits.
     data = member[HEADER.size:] + bytes(3)
-    output = bytearray(4096)
+    output = bytearray(WINDOW)
     limit = len(output) + size
     bit = 0
     while len(output) < limit:
@@ -82,8 +98,8 @@ def decode(member):
         high, width = _DISTANCE[(window >> (18 - (bit & 7))) & 63]
         low = (window >> (17 - (bit & 7) - width)) & 127
         bit += width + 7
-        distance = (high << 7 | low) or 4096
-        length = symbol - 256 + 3
+        distance = (high << 7 | low) or WINDOW
+        length = symbol - 256 + MIN_RUN
         # Runs that overlap the output repeat the referenced bytes.
         start = len(output) - distance
         run = output[start:start + length]
@@ -99,25 +115,39 @@ def decode(member):
     return output
 
 
-def encode(data):
-    """Encode a member with literal Huffman codes.
+def _lzss_codes(data):
+    """Emit literals or an LZHS length followed by a 12-bit distance."""
+    pos = 0
+    while pos < len(data):
+        limit = min(MAX_RUN, len(data) - pos)
+        match = -1
+        if limit >= MIN_RUN:
+            # Allow the end of a match to overlap the current position. A
+            # distance of one, for example, repeats the previous byte.
+            match = data.rfind(data[pos:pos+MIN_RUN], max(0, pos-WINDOW), pos+MIN_RUN-1)
+        if match < 0:
+            yield _LENGTH_CODES[data[pos]]
+            pos += 1
+            continue
+        length = MIN_RUN
+        while length < limit and data[match+length] == data[pos+length]:
+            length += 1
+        distance = (pos - match) % WINDOW
+        yield _LENGTH_CODES[256 + length - MIN_RUN]
+        yield _DISTANCE_CODES[distance >> 7]
+        yield distance & 127, 7
+        pos += length
 
-    The signed zImage and initramfs are already compressed. Encoding
-    literals only keeps this writer small and still fits the VA profile.
-    """
+
+def encode(data):
+    """Apply the Thumb branch transform, LZSS and MediaTek Huffman coding."""
     if not 0 < len(data) <= MAX_OUTPUT:
         raise ValueError("Invalid LZHS input size")
-    # First entry of each range in the lookup table is its canonical
-    # code shifted to the high end of a 13-bit window.
-    codes = {}
-    for index, (symbol, width) in enumerate(_SYMBOL):
-        codes.setdefault(symbol, (index >> (13-width), width))
     filtered = bytearray(data)
     _thumb_calls(filtered, encode=True)
     packed = bytearray()
     bits = count = 0
-    for symbol in filtered:
-        code, width = codes[symbol]
+    for code, width in _lzss_codes(filtered):
         bits = bits << width | code
         count += width
         while count >= 8:

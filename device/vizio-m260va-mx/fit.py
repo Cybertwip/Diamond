@@ -192,7 +192,9 @@ def check_boot(folder, *, startup=False, display=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pkg", action="store_true", help="Request an authenticated USB package")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--pkg", action="store_true", help="Request an authenticated USB package")
+    output.add_argument("--unsigned-pkg", action="store_true", help="Write the headerless offline package")
     args = parser.parse_args()
     data = stock.DEFAULT_INPUT.read_bytes()
     info, original = stock.parse_backup(data)
@@ -228,6 +230,7 @@ def main():
         check_boot(folder, display=startup)
         report = {"board": HERE.name, "source_sha256": info["sha256"], "project": info["project"],
                   "kernel": meta["linux"], "layout": layout, "load_address": 0x10000,
+                  "codec": "LZHS (Thumb BL, LZSS, canonical Huffman)",
                   "program_bytes": len(raw), "program_sha256": hashlib.sha256(raw).hexdigest(),
                   "record_sha256": softboot.sha256(candidate), "record_bytes": candidate.stat().st_size,
                   "round_trip": "identical", "usb_envelope": False, "flashable": False,
@@ -246,9 +249,17 @@ def main():
         (REPORT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Verified inner record at {(OUTPUT / RECORD).relative_to(port.ROOT)}")
     print(report["note"])
-    if args.pkg:
+    if args.pkg or args.unsigned_pkg:
         if not startup:
             raise ValueError("This loader has no verified startup profile")
+        if os.environ.get("EPK2EXTRACT"):
+            import check_epk
+            check_epk.main()
+        if args.unsigned_pkg:
+            path = stock_usb.publish_unsigned(encoded, report["program_sha256"])
+            print(f"{path.relative_to(port.ROOT)}  {len(encoded)} bytes  SHA-256 {report['record_sha256']}")
+            print("Headerless package for offline testing only. Stock Vizio cannot install it.")
+            return
         path = stock_usb.publish(request, encoded, OUTPUT, os.environ.get("VIZIO_TPV_PACKAGER"))
         print(f"TPV adapter verified {path}. Physical hardware has not been tested.")
 
