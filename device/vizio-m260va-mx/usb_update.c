@@ -52,6 +52,11 @@ static int authenticate(const uint8_t *file, uint32_t bytes, int ram_only) {
     return !rc && !memcmp(digest, file+DIGEST, sizeof(digest));
 }
 
+int tv_linux_verify(const uint8_t *file, uint32_t bytes, struct tv_linux *out) {
+    if (!file || !authenticate(file, bytes, 1)) return -1;
+    return tv_linux_parse(file+HEADER, bytes-HEADER, out);
+}
+
 enum update_result tv_usb_update(const struct tv_upgrade *io, struct tv_pending *pending) {
     if (!pending) return USB_UNAVAILABLE;
     struct tv_pending expected = *pending;
@@ -65,12 +70,12 @@ enum update_result tv_usb_update(const struct tv_upgrade *io, struct tv_pending 
     if (result != USB_READY) return result;
     uint8_t *file = io->staging;
     int ram_only = length >= 8 && !memcmp(file, "DMLX0001", 8);
-    if (!authenticate(file, length, ram_only)) return USB_INVALID;
     struct tv_linux linux_image;
     if (ram_only) {
+        if (tv_linux_verify(file, length, &linux_image)) return USB_INVALID;
         if (!io->run_linux) return USB_UNAVAILABLE;
-        if (tv_linux_parse(file+HEADER, length-HEADER, &linux_image)) return USB_INVALID;
     } else {
+        if (!authenticate(file, length, 0)) return USB_INVALID;
         if (!can_install) return USB_UNAVAILABLE;
         if (length > io->bank_bytes) return USB_INVALID;
     }

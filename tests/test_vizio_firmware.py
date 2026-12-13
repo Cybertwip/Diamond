@@ -49,8 +49,17 @@ class VizioFirmwareTests(unittest.TestCase):
 
     def test_thumb_filter(self):
         buf = bytearray.fromhex("00 00 00 f0 03 f8 00 f0 00 f8")
-        lzhs._restore_thumb_calls(buf)
+        lzhs._thumb_calls(buf, encode=False)
         self.assertEqual(buf, bytes.fromhex("00 00 00 f0 00 f8 ff f7 fb ff"))
+        lzhs._thumb_calls(buf, encode=True)
+        self.assertEqual(buf, bytes.fromhex("00 00 00 f0 03 f8 00 f0 00 f8"))
+
+    def test_lzhs_writer(self):
+        with self.assertRaises(ValueError):
+            lzhs.encode(b"")
+        for plain in (b"\0", b"\xff", bytes(range(256)),
+                      bytes.fromhex("00 00 00 f0 00 f8 ff f7 fb ff 80")):
+            self.assertEqual(lzhs.decode(lzhs.encode(plain)), plain)
 
     def test_matching_project_required(self):
         boot = b"VIZIO_VA\x005387DTD_example_A\0"

@@ -8,6 +8,7 @@ struct tv_linux {
 };
 
 int tv_linux_parse(const uint8_t *data, uint32_t bytes, struct tv_linux *out);
+int tv_linux_verify(const uint8_t *file, uint32_t bytes, struct tv_linux *out);
 int tv_linux_jump(const void *kernel, const void *fdt);
 
 /* A USB block reader and an inactive firmware bank are supplied by the

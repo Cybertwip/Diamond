@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Read the MT5387 LZHS members used in the Vizio VA NOR image."""
+"""Decode and encode the MT5387 LZHS members used in the Vizio VA NOR image."""
 import struct
 
 HEADER = struct.Struct("<IIB7s")
@@ -32,7 +32,7 @@ _SYMBOL = _codebook([int(c, 16) for c in _WIDTHS])
 _DISTANCE = _codebook([2, 3, 4] + [5] * 7 + [6] * 22)
 
 
-def _restore_thumb_calls(data):
+def _thumb_calls(data, *, encode):
     # The encoder makes the Thumb BL target relative to the start of the
     # member. Restore the signed halfword displacement from the PC.
     i = 0
@@ -40,7 +40,8 @@ def _restore_thumb_calls(data):
         if data[i + 1] & 0xf8 == 0xf0 and data[i + 3] & 0xf8 == 0xf8:
             hi, lo = struct.unpack_from("<HH", data, i)
             target = ((hi & 0x7ff) << 11) | (lo & 0x7ff)
-            relative = target - (i + 4) // 2
+            pc = (i + 4) // 2
+            relative = target + pc if encode else target - pc
             struct.pack_into("<HH", data, i, 0xf000 | (relative >> 11 & 0x7ff),
                              0xf800 | (relative & 0x7ff))
             i += 4
@@ -92,7 +93,37 @@ def decode(member):
     if len(output) != limit or (bit + 7) // 8 != packed:
         raise ValueError("LZHS input or output length mismatch")
     del output[:4096]
-    _restore_thumb_calls(output)
+    _thumb_calls(output, encode=False)
     if sum(output) & 255 != checksum:
         raise ValueError("Incorrect LZHS checksum")
     return output
+
+
+def encode(data):
+    """Encode a member with literal Huffman codes.
+
+    The signed zImage and initramfs are already compressed. Encoding
+    literals only keeps this writer small and still fits the VA profile.
+    """
+    if not 0 < len(data) <= MAX_OUTPUT:
+        raise ValueError("Invalid LZHS input size")
+    # First entry of each range in the lookup table is its canonical
+    # code shifted to the high end of a 13-bit window.
+    codes = {}
+    for index, (symbol, width) in enumerate(_SYMBOL):
+        codes.setdefault(symbol, (index >> (13-width), width))
+    filtered = bytearray(data)
+    _thumb_calls(filtered, encode=True)
+    packed = bytearray()
+    bits = count = 0
+    for symbol in filtered:
+        code, width = codes[symbol]
+        bits = bits << width | code
+        count += width
+        while count >= 8:
+            count -= 8
+            packed.append(bits >> count)
+            bits &= (1 << count) - 1
+    if count:
+        packed.append(bits << (8-count))
+    return HEADER.pack(len(data), len(packed), sum(data) & 255, bytes(7)) + packed

@@ -52,7 +52,7 @@ def firmware_references(main):
     }
 
 
-def decode_firm(component, padding=None):
+def decode_p935(component, padding=None):
     if len(component) < HEADER_BYTES:
         raise ValueError("Truncated P935 firmware header")
     magic, size, codec, address, _, _, checksum, _ = struct.unpack_from("<4s7I", component)
@@ -69,7 +69,11 @@ def decode_firm(component, padding=None):
     for at, name in [(32, b"TPV"), (48, b"VIZIO_VA"), (80, b"IDTV")]:
         if not component.startswith(name + b"\0", at):
             raise ValueError("Inconsistent TPV / VIZIO_VA / IDTV identification")
-    main = lzhs.decode(payload)
+    return lzhs.decode(payload)
+
+
+def decode_firm(component, padding=None):
+    main = decode_p935(component, padding)
     version = re.search(rb"VIZIO_VA\x00+(V[0-9]+\.[0-9]+)\x00+IDTV\x00", main)
     models = [model for model in ("M260VA", "M260VA-MX") if model.encode() + b"\0" in main]
     if not version or len(models) != 2:
