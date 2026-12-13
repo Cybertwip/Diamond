@@ -138,6 +138,30 @@ static int diamond_sd_unmounted_root(const char *mountpoint) {
     return diamond_sd_mount_card(mountpoint,false);
 }
 
+// Bind only the named directory. Public content is always read-only and noexec.
+// Reader state alone uses a private, writable directory.
+static bool diamond_bind_directory(int volume, const char *name, const char *target, bool state, bool create) {
+    if (volume < 0) return false;
+    struct stat parent, item;
+    bool created = create && mkdirat(volume, name, state ? 0700 : 0755) == 0;
+    int fd = openat(volume, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = false;
+    if (state && created && (fchown(fd, 65534, 65534) || fchmod(fd, 0700))) goto done;
+    if (!state && created && fchmod(fd, 0755)) goto done;
+    if (fstat(volume, &parent) || fstat(fd, &item) || item.st_dev != parent.st_dev ||
+        (state && (item.st_uid != 65534 || item.st_gid != 65534 || (item.st_mode & 0777) != 0700))) goto done;
+    char source[64];
+    snprintf(source, sizeof source, "/proc/self/fd/%d", fd);
+    if (mkdir(target, 0700) || mount(source, target, NULL, MS_BIND, NULL)) goto done;
+    unsigned long flags = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV | MS_NOEXEC;
+    ok = !mount(NULL, target, NULL, flags | (state ? 0 : MS_RDONLY), NULL);
+    if (!ok) umount(target);
+done:
+    close(fd);
+    return ok;
+}
+
 static int diamond_bind_sd_profile(int card,const char *target,uid_t owner,const char *name) {
     bool created=mkdirat(card,name,0700)==0;
     if(!created&&errno!=EEXIST)return -1;
@@ -162,7 +186,8 @@ struct diamond_sd_profile { const char *target, *name; };
 
 // Pin one card across all profiles, including when mounted on demand.
 static int diamond_bind_sd_profiles(const char *scratch,uid_t owner,
-                                    const struct diamond_sd_profile *profiles,size_t count) {
+                                    const struct diamond_sd_profile *profiles,size_t count,
+                                    const struct diamond_sd_profile *inbox) {
     int card=diamond_sd_mounted_root();
     bool private_mount=false;
     if(card==-2)return -1;
@@ -171,6 +196,9 @@ static int diamond_bind_sd_profiles(const char *scratch,uid_t owner,
     size_t bound=0;
     while(bound<count && !diamond_bind_sd_profile(card,profiles[bound].target,owner,profiles[bound].name))
         ++bound;
+    // A missing or inaccessible public folder must not prevent opening installed apps.
+    if(bound==count && inbox)
+        diamond_bind_directory(card,inbox->name,inbox->target,false,true);
     int result=bound==count?0:-1;
     int saved=errno;
     close(card);
@@ -180,7 +208,7 @@ static int diamond_bind_sd_profiles(const char *scratch,uid_t owner,
 }
 static int diamond_bind_sd_environment(const char *target,const char *scratch,uid_t owner,const char *name) {
     const struct diamond_sd_profile profile={target,name};
-    return diamond_bind_sd_profiles(scratch,owner,&profile,1);
+    return diamond_bind_sd_profiles(scratch,owner,&profile,1,NULL);
 }
 static int diamond_bind_android_sd(const char *target,const char *scratch,uid_t owner) {
     return diamond_bind_sd_environment(target,scratch,owner,".diamond-android");

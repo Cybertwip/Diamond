@@ -1,19 +1,72 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Unprivileged entry point for the dashboard's SD card Windows catalog.
+// Unprivileged entry point for the dashboard's Windows catalog.
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
 #include "debug-windows.h"
 
+#ifdef DIAMOND_BOX64
+#define SYSTEM_PE DIAMOND_WIN_LIB "/x86_64-windows"
+#else
+#define SYSTEM_PE DIAMOND_WIN_LIB "/i386-windows"
+#endif
+
+// Inspect the compound file's root storage. Documents, patches and transforms
+// can have the same file signature, but do not have CLSID_MsiDatabase.
+static int check_msi(int fd) {
+    static const uint8_t clsid[16] = {0x84,0x10,0x0c,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46};
+    unsigned char header[512], root[128];
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+        diamond_win_read(fd, header, sizeof header, 0) ||
+        memcmp(header, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8) ||
+        diamond_win_le16(header + 28) != 0xfffe) goto bad;
+    unsigned version = diamond_win_le16(header + 26);
+    unsigned shift = diamond_win_le16(header + 30);
+    if (!((version == 3 && shift == 9) || (version == 4 && shift == 12))) goto bad;
+    off_t directory = ((off_t)diamond_win_le32(header + 48) + 1) << shift;
+    if (directory > st.st_size - (off_t)sizeof root ||
+        diamond_win_read(fd, root, sizeof root, directory) || root[66] != 5 ||
+        memcmp(root + 80, clsid, sizeof clsid)) goto bad;
+    return 0;
+bad:
+    errno = ENOEXEC;
+    return -1;
+}
+
+static int install_msi(int fd, const char *name) {
+    if (check_msi(fd) || diamond_win_runtime_preflight() ||
+        diamond_win_trusted_file(SYSTEM_PE "/msiexec.exe", 0, 0) ||
+        diamond_win_trusted_file(SYSTEM_PE "/msi.dll", 0, 0)) return -1;
+    // Use Wine's own installer and an absolute drive path. Keep the package
+    // directory as cwd for external cabinets and pass the path as one argument.
+    char directory[PATH_MAX], package[PATH_MAX];
+    if (!getcwd(directory, sizeof directory)) return -1;
+    if (strpbrk(directory, "\\:") ||
+        snprintf(package, sizeof package, "Z:%s/%s", directory, name) >= (int)sizeof package) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (char *c = package; *c; ++c) if (*c == '/') *c = '\\';
+    char *args[] = {"/i", package, NULL};
+    return diamond_win_run_pinned(fd, name, SYSTEM_PE "/msiexec.exe", args);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3 || strchr(argv[2], '/') || !*argv[2]) return 2;
+    if (argc != 3 || strpbrk(argv[2], "/\\:") || strlen(argv[2]) <= 4) return 2;
+    const char *suffix = argv[2] + strlen(argv[2]) - 4;
+    int msi = !strcasecmp(suffix, ".msi");
+    if (!msi && strcasecmp(suffix, ".exe")) return 2;
     int fd = open(argv[2], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 1;
-    if (!strcmp(argv[1], "--check")) return diamond_debug_windows_pe32(fd) ? 1 : 0;
-    if (strcmp(argv[1], "--run")) return 2;
-    // Revalidate the selected file and use the same trusted Wine, Box and
-    // per-app profile checks as USB-deployed Windows programs.
-    if (diamond_debug_windows_preflight(fd) || diamond_debug_windows_exec(fd, argv[2], NULL)) {
-        perror("Windows launch");
-        return 1;
+    if (!strcmp(argv[1], "--check"))
+        return (msi ? check_msi(fd) : diamond_debug_windows_pe32(fd)) ? 1 : 0;
+    if (msi && !strcmp(argv[1], "--install")) {
+        install_msi(fd, argv[2]);
+    } else if (!msi && !strcmp(argv[1], "--run")) {
+        if (!diamond_debug_windows_preflight(fd)) diamond_debug_windows_exec(fd, argv[2], NULL);
+    } else {
+        return 2;
     }
-    return 0;
+    perror(msi ? "Windows installation" : "Windows launch");
+    return 1;
 }

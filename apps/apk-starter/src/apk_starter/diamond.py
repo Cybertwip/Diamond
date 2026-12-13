@@ -19,6 +19,8 @@ from .errors import StarterError
 from .paths import Paths
 
 CARD = Path("/tmp/diamond-android")
+USB_APKS = Path("/tmp/DIAMOND/android")
+SD_APKS = Path("/tmp/SD/android")
 SEED_CODE = 76
 SEED_SHA256 = "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11"
 FLAG = "DIAMOND_APK_ENVIRONMENT"
@@ -104,6 +106,14 @@ def configure(env, prefix: Path, card: Path = CARD, mountinfo: str | None = None
     env["PATH"] = f"{prefix}/bin:/usr/bin:/bin"
     env["LD_LIBRARY_PATH"] = f"{prefix}/lib:{prefix}/lib/art"
     env["GDK_BACKEND"] = "x11"
+
+
+def apk_folders(env) -> list[Path]:
+    """Public input folders bound read-only by the dashboard supervisor."""
+    if env.get(FLAG) != "1":
+        return []
+    return [path for path in (USB_APKS, SD_APKS)
+            if not path.is_symlink() and path.is_dir() and os.access(path, os.R_OK | os.X_OK)]
 
 
 def ensure_aurora(paths: Paths, env) -> None:

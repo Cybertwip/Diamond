@@ -171,6 +171,6 @@ def build(root, work, cross_compile, arm64):
         with image.open("wb") as file:
             file.truncate(128 * 1024 * 1024)
         run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
-        run(["mmd", "-i", image, "::/books"])
+        run(["mmd", "-i", image, "::/books", "::/android", "::/windows"])
         with template.open("wb") as file:
             subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)

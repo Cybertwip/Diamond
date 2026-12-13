@@ -83,7 +83,7 @@ attach_local() {
     # A failed switch must not allocate another loop over the same file.
     image_in_use && return 1
     # Read-only locally: the host is the only writer while PC mode is active.
-    if "$BB" mount -t vfat -o loop,ro,nodev,nosuid,noexec "$IMAGE" "$LOCAL"; then
+    if "$BB" mount -t vfat -o loop,ro,nodev,nosuid,noexec,dmask=0022,fmask=0133 "$IMAGE" "$LOCAL"; then
         LOCAL_OWNED=1
     else
         error "Public USB share is not locally mounted"
@@ -107,8 +107,26 @@ prepare_image() {
             "$BB" rm -f "$tmp"; return 1
         fi
         "$BB" sync
+        detach_local
+        return
     fi
     [ -f "$IMAGE" ] && [ "$("$BB" stat -c '%u:%a:%h:%s' "$IMAGE")" = 0:600:1:134217728 ] || return 1
+    # Older DIAMOND volumes predate the app folders. Provision missing
+    # directories only while detached from both the UI and the computer.
+    if mounted_local && [ -d "$LOCAL/android" ] && [ -d "$LOCAL/windows" ] && [ -d "$LOCAL/books" ]; then
+        detach_local
+        return
+    fi
+    detach_local || return 1
+    setup=$IMAGE_DIR/setup
+    [ ! -L "$setup" ] && "$BB" mkdir -p "$setup" || return 1
+    if "$BB" mount -t vfat -o loop,rw,nodev,nosuid,noexec "$IMAGE" "$setup"; then
+        for folder in android windows books; do
+            [ -e "$setup/$folder" ] || "$BB" mkdir "$setup/$folder" ||
+                echo "[usb-mode] Cannot create DIAMOND/$folder" >&2
+        done
+        "$BB" umount "$setup" || return 1
+    fi
     detach_local
 }
 

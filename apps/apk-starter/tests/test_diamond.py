@@ -6,6 +6,22 @@ from apk_starter.errors import StarterError
 from apk_starter.paths import Paths
 
 
+def test_apk_picker_uses_public_folders_only_on_diamond(tmp_path, monkeypatch):
+    usb, sd = (tmp_path / drive / "android" for drive in ("DIAMOND", "SD"))
+    monkeypatch.setattr(diamond, "USB_APKS", usb)
+    monkeypatch.setattr(diamond, "SD_APKS", sd)
+    env = {diamond.FLAG: "1"}
+    assert not diamond.apk_folders(env)
+    sd.mkdir(parents=True)
+    assert diamond.apk_folders(env) == [sd]
+    usb.mkdir(parents=True)
+    assert diamond.apk_folders(env) == [usb, sd]
+    assert not diamond.apk_folders({})
+    usb.rmdir()
+    usb.symlink_to(sd)
+    assert diamond.apk_folders(env) == [sd]
+
+
 @pytest.mark.parametrize("machine", ["armv7l", "armv8l"])
 def test_pixi_uses_standalone_art_cache(tmp_path, monkeypatch, machine):
     monkeypatch.setattr(dexopt.platform, "machine", lambda: machine)

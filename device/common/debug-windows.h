@@ -125,12 +125,8 @@ static inline int diamond_win_trusted_file(const char *path, unsigned machine, i
 
 /* Call after entering the existing board runtime. Do not confuse a package
  * staged over Diamond USB Debug with a guest whose runtime is present on the image. */
-static inline int diamond_debug_windows_preflight(int program_fd)
+static inline int diamond_win_runtime_preflight(void)
 {
-    if (diamond_debug_windows_pe32(program_fd)<0) {
-        fprintf(stderr,"Windows deploy requires a native x86 executable supported by this image.\n");
-        errno=ENOEXEC; return -1;
-    }
     if (diamond_win_trusted_file(DIAMOND_WIN_BOX,DIAMOND_WIN_HOST_CPU,1) ||
         diamond_win_trusted_file(DIAMOND_WIN_LOADER,DIAMOND_WIN_GUEST_CPU,1) ||
         diamond_win_trusted_file(DIAMOND_WIN_SERVER,DIAMOND_WIN_GUEST_CPU,1) ||
@@ -149,20 +145,28 @@ static inline int diamond_debug_windows_preflight(int program_fd)
     return 0;
 }
 
-/* Called in the unprivileged/no-new-privileges child, using its existing
- * private chroot/Xvfb and inherited debug stdout/stderr. cwd is the pinned
- * entry directory, so adjacent DLLs/assets remain reachable. */
-static inline int diamond_debug_windows_exec(int program_fd, const char *entry_leaf, char *const *args)
+static inline int diamond_debug_windows_preflight(int program_fd)
+{
+    if (diamond_debug_windows_pe32(program_fd)<0) {
+        fprintf(stderr,"Windows deploy requires a native x86 executable supported by this image.\n");
+        errno=ENOEXEC; return -1;
+    }
+    return diamond_win_runtime_preflight();
+}
+
+/* The caller validates the PE or MSI first. Run from the pinned file's
+ * directory so adjacent DLLs, CAB files and assets remain reachable. */
+static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
+                                         char *guest, char *const *args)
 {
     size_t n=entry_leaf?strlen(entry_leaf):0;
     if (!geteuid() || !getegid() || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) {
         errno=EPERM; return -1;
     }
-    if (n<=4 || n>NAME_MAX || strcasecmp(entry_leaf+n-4,".exe") || strchr(entry_leaf,'/') ||
+    if (n<=4 || n>NAME_MAX || strchr(entry_leaf,'/') ||
         strchr(entry_leaf,'\\') || strchr(entry_leaf,':')) {
         errno=EINVAL; return -1;
     }
-    if (diamond_debug_windows_pe32(program_fd)<0) return -1;
     struct stat pinned, current, home;
     if (fstat(program_fd,&pinned)<0 || lstat(entry_leaf,&current)<0) return -1;
     if (!S_ISREG(current.st_mode) || current.st_dev!=pinned.st_dev || current.st_ino!=pinned.st_ino) {
@@ -191,8 +195,6 @@ static inline int diamond_debug_windows_exec(int program_fd, const char *entry_l
             errno=EPERM; return -1;
         }
     } else if (errno!=ENOENT) return -1;
-    char guest[NAME_MAX+3];
-    guest[0]='.'; guest[1]='/'; memcpy(guest+2,entry_leaf,n+1);
     char *argv[DIAMOND_WIN_ARGS+4]={(char *)DIAMOND_WIN_BOX,(char *)DIAMOND_WIN_LOADER,guest};
     size_t i=0;
     if (args) for (; args[i]; ++i) {
@@ -225,5 +227,17 @@ static inline int diamond_debug_windows_exec(int program_fd, const char *entry_l
     umask(0077);
     execv(DIAMOND_WIN_BOX,argv);
     return -1;
+}
+
+static inline int diamond_debug_windows_exec(int program_fd, const char *entry_leaf, char *const *args)
+{
+    size_t n=entry_leaf?strlen(entry_leaf):0;
+    if (n<=4 || n>NAME_MAX || strcasecmp(entry_leaf+n-4,".exe")) {
+        errno=EINVAL; return -1;
+    }
+    if (diamond_debug_windows_pe32(program_fd)<0) return -1;
+    char guest[NAME_MAX+3];
+    guest[0]='.'; guest[1]='/'; memcpy(guest+2,entry_leaf,n+1);
+    return diamond_win_run_pinned(program_fd,entry_leaf,guest,args);
 }
 #endif

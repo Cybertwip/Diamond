@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import aurora, dexopt, diag, microg, offload, permissions, splits, theme
+from . import aurora, dexopt, diag, diamond, microg, offload, permissions, splits, theme
 from .cli import (APP_ID, ENTRY_PREFIX, add_menu_entry, clear_data, has_menu_entry, install_files, lang_from_env,
                   microg_hint, native_notice, offload_app, prepare_all, remove_app, remove_menu_entry, setup_microg, VERSION)
 from .apkinfo import read_apk_info
@@ -256,6 +256,7 @@ class Window(Gtk.ApplicationWindow):
             action.connect("activate", lambda _a, v, h=handler: h(v.get_string()))
             self.add_action(action)
         for name, handler in (("choose-apk", self.choose_apk), ("get-apps", self.get_apps),
+                              ("choose-sd-apk", lambda: self.choose_apk(folder=diamond.SD_APKS)),
                               ("setup-microg", self.ask_setup_microg)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _v, h=handler: h())
@@ -584,7 +585,15 @@ class Window(Gtk.ApplicationWindow):
         """«Add apps»: «Get apps» sets Aurora Store up or starts it; microG only while it is not installed."""
         microg_todo = not microg.installed(self.paths)
         self.add_menu.remove_all()
-        self.add_menu.append(_("Install APK…"), "win.choose-apk")
+        folders = diamond.apk_folders(self.env)
+        if folders:
+            self.add_menu.append(_("Install APK from {folder}…").format(
+                folder=f"{folders[0].parent.name}/android"), "win.choose-apk")
+            if len(folders) > 1:
+                self.add_menu.append(_("Install APK from {folder}…").format(
+                    folder="SD/android"), "win.choose-sd-apk")
+        else:
+            self.add_menu.append(_("Install APK…"), "win.choose-apk")
         self.add_menu.append(_("Get apps (Aurora Store)"), "win.get-apps")
         if microg_todo:
             self.add_menu.append(_("Set up microG…"), "win.setup-microg")
@@ -1051,7 +1060,7 @@ class Window(Gtk.ApplicationWindow):
                 self.alert(_("Cannot open the log folder"), f"{folder}: {e.message}")
         (launcher.open_containing_folder if marked else launcher.launch)(self, None, opened)
 
-    def choose_apk(self, expected_package: str | None = None) -> None:
+    def choose_apk(self, expected_package: str | None = None, *, folder: Path | None = None) -> None:
         apks = Gtk.FileFilter(name=_("Android apps"))
         for suffix in ("apk", "apks", "xapk"):
             apks.add_suffix(suffix)
@@ -1060,6 +1069,9 @@ class Window(Gtk.ApplicationWindow):
         filters.append(apks)
         dialog = Gtk.FileDialog(title=_("Restore original APK files") if expected_package else _("Install APK"),
                                 filters=filters, default_filter=apks)
+        folders = diamond.apk_folders(self.env)
+        if folders:
+            dialog.set_initial_folder(Gio.File.new_for_path(str(folder if folder in folders else folders[0])))
 
         def chosen(d: Gtk.FileDialog, res) -> None:
             try:

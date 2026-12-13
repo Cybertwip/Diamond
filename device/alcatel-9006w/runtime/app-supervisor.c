@@ -411,12 +411,29 @@ static int shared_runtime(bool service) {
     struct stat st;
     if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
-    // A private namespace inherits all live mounts. Long-lived services must
-    // release their copy or the public image stays on a loop device even
-    // after USB Mode unmounts it. Only Books reads the local transfer volume.
-    if ((service || !books_app()) && umount2("/run/diamond-usb-share", MNT_DETACH) &&
-        errno != EINVAL && errno != ENOENT) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
+    bool android = !service && !strcmp(app_id,"android");
+    bool windows = !service && !strcmp(app_id,"box86") && !access(RUNTIME "/usr/bin/diamond-windows", X_OK);
+    const struct diamond_sd_profile inbox = android
+        ? (struct diamond_sd_profile){RUNTIME "/tmp/SD/android", "android"}
+        : (struct diamond_sd_profile){RUNTIME "/tmp/SD/windows", "windows"};
+    if (!service) {
+        if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
+        if (books_app()) books_volume("/run/diamond-usb-share", RUNTIME "/tmp/books-share", false, false);
+        if (android || windows) {
+            if (new_directory(RUNTIME "/tmp/DIAMOND", 0755, 0) ||
+                new_directory(RUNTIME "/tmp/SD", 0755, 0)) return -1;
+            int volume = open("/run/diamond-usb-share", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (volume >= 0) {
+                diamond_bind_directory(volume, inbox.name,
+                    android ? RUNTIME "/tmp/DIAMOND/android" : RUNTIME "/tmp/DIAMOND/windows", false, false);
+                close(volume);
+            }
+        }
+    }
+    // Keep only the selected read-only subdirectory. Detach the original
+    // before recursively binding /run so services cannot pin the USB image.
+    if (umount2("/run/diamond-usb-share", MNT_DETACH) && errno != EINVAL && errno != ENOENT) return -1;
     if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
@@ -428,14 +445,12 @@ static int shared_runtime(bool service) {
         const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/diamond-app";
         if (!debug_id && !camera_app() && !neogeo_app() && !books_app() && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
             bind_mount("/run/diamond-data/media", RUNTIME "/storage/Device", false))) return -1;
-        if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
-            bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
+        if (bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
             bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
             bind_mount(SESSION "/bridge", RUNTIME "/tmp/bridge", false) ||
             mount("tmpfs", RUNTIME "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=2m")) return -1;
 #ifdef DIAMOND_BOX64
-        if (((debug_id && debug_kind == DEBUG_APP_WINDOWS) ||
-             (!debug_id && !strcmp(app_id, "box86") && !access(RUNTIME "/usr/bin/diamond-windows", X_OK))) &&
+        if (((debug_id && debug_kind == DEBUG_APP_WINDOWS) || windows) &&
             wine32_prepare_runtime() < 0) {
             fprintf(stderr, "Failed to mount Wine WoW64: %s\n", strerror(errno));
             return -1;
@@ -444,7 +459,6 @@ static int shared_runtime(bool service) {
         if (debug_id&&debug_mount()) return -1;
         if (books_app()) {
             books_card(RUNTIME "/tmp/books-sd", RUNTIME "/tmp/diamond-sd-mount");
-            books_volume("/run/diamond-usb-share", RUNTIME "/tmp/books-share", false, false);
             books_volume("/run/diamond-data/media", RUNTIME "/tmp/books-device", false, true);
             books_volume("/run/diamond-data/apps", RUNTIME "/tmp/books-state", true, true);
         }
@@ -457,20 +471,20 @@ static int shared_runtime(bool service) {
             (void)diamond_camera_nodes(RUNTIME,APP_UID);
             camera_sd_ready=diamond_camera_sd(RUNTIME,APP_UID);
         }
-        if (!strcmp(app_id,"android")) {
-            if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
+        if (android) {
+            const struct diamond_sd_profile profile = {RUNTIME "/tmp/diamond-android", ".diamond-android"};
+            if (diamond_bind_sd_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID, &profile, 1, &inbox)) {
                 guest_storage_failed=true;
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
             }
         }
         if (!strcmp(app_id,"box86")) {
-            bool windows = !access(RUNTIME "/usr/bin/diamond-windows", X_OK);
             const struct diamond_sd_profile profiles[] = {
                 {RUNTIME "/tmp/diamond-box86", ".diamond-box86"},
                 {RUNTIME DIAMOND_WIN_HOME, ".diamond-windows"},
             };
             if (diamond_bind_sd_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID,
-                                         profiles, windows ? 2 : 1)) {
+                                         profiles, windows ? 2 : 1, windows ? &inbox : NULL)) {
                 guest_storage_failed=true;
                 fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
                 return -1;
