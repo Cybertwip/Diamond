@@ -69,7 +69,8 @@ public class GestureStroke {
                 bx.bottom = p.y;
                 len = 0;
             } else {
-                len += Math.hypot(p.x - tmpPoints[(i - 1) * 2], p.y - tmpPoints[(i -1) * 2 + 1]);
+                len = (float) (len + Math.hypot(p.x - tmpPoints[(i - 1) * 2],
+                        p.y - tmpPoints[(i - 1) * 2 + 1]));
                 bx.union(p.x, p.y);
             }
             index++;

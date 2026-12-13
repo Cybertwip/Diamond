@@ -687,17 +687,13 @@ class Runtime {
     return non_standard_exits_enabled_;
   }
 
-  void SetNonStandardExitsEnabled() {
-    DoAndMaybeSwitchInterpreter([=](){ non_standard_exits_enabled_ = true; });
-  }
+  void SetNonStandardExitsEnabled();
 
   bool AreAsyncExceptionsThrown() const {
     return async_exceptions_thrown_;
   }
 
-  void SetAsyncExceptionsThrown() {
-    DoAndMaybeSwitchInterpreter([=](){ async_exceptions_thrown_ = true; });
-  }
+  void SetAsyncExceptionsThrown();
 
   // Change state and re-check which interpreter should be used.
   //

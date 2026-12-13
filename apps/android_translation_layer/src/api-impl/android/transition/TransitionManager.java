@@ -456,7 +456,7 @@ public class TransitionManager {
 		final ArrayList<Transition> runningTransitions = getRunningTransitions().get(sceneRoot);
 		if (runningTransitions != null && !runningTransitions.isEmpty()) {
 			// Make a copy in case this is called by an onTransitionEnd listener
-			ArrayList<Transition> copy = new ArrayList(runningTransitions);
+			ArrayList<Transition> copy = new ArrayList<>(runningTransitions);
 			for (int i = copy.size() - 1; i >= 0; i--) {
 				final Transition transition = copy.get(i);
 				transition.forceToEnd(sceneRoot);

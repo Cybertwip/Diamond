@@ -115,7 +115,7 @@ public final class DateTransformation extends InternalTransformation implements
         @Override
         public DateTransformation createFromParcel(Parcel parcel) {
             return new DateTransformation(parcel.readParcelable(null, android.view.autofill.AutofillId.class),
-                    (DateFormat) parcel.readSerializable(android.icu.text.DateFormat.class.getClassLoader(), android.icu.text.DateFormat.class));
+                    parcel.readSerializable(android.icu.text.DateFormat.class.getClassLoader(), android.icu.text.DateFormat.class));
         }
 
         @Override

@@ -612,13 +612,6 @@ static inline bool IsBackwardBranch(int32_t branch_offset) {
   return branch_offset <= 0;
 }
 
-// The arg_offset is the offset to the first input register in the frame.
-void ArtInterpreterToCompiledCodeBridge(Thread* self,
-                                        ArtMethod* caller,
-                                        ShadowFrame* shadow_frame,
-                                        uint16_t arg_offset,
-                                        JValue* result);
-
 static inline bool IsStringInit(const DexFile* dex_file, uint32_t method_idx)
     REQUIRES_SHARED(Locks::mutator_lock_) {
   const dex::MethodId& method_id = dex_file->GetMethodId(method_idx);

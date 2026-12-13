@@ -3809,7 +3809,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 			android.content.Intent sharingIntent = new android.content.Intent(android.content.Intent.ACTION_SEND);
 			sharingIntent.setType("text/plain");
 			sharingIntent.removeExtra(android.content.Intent.EXTRA_TEXT);
-			selectedText = (String)TextUtils.trimToParcelableSize(selectedText);
+			selectedText = TextUtils.trimToParcelableSize(selectedText);
 			sharingIntent.putExtra(android.content.Intent.EXTRA_TEXT, selectedText);
 			getContext().startActivity(android.content.Intent.createChooser(sharingIntent, null));
 			setSelection(getSelectionEnd());

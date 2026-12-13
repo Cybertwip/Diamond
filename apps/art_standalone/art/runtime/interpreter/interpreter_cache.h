@@ -19,6 +19,8 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <utility>
 
 #include "base/bit_utils.h"
 #include "base/macros.h"
@@ -45,8 +47,11 @@ class Thread;
 // Aligned to 16-bytes to make it easier to get the address of the cache
 // from assembly (it ensures that the offset is valid immediate value).
 class ALIGNED(16) InterpreterCache {
-  // Aligned since we load the whole entry in single assembly instruction.
-  typedef std::pair<const void*, size_t> Entry ALIGNED(2 * sizeof(size_t));
+  using Entry = std::pair<const void*, size_t>;
+  // Both mterp implementations load the adjacent words as one instruction.
+  static_assert(offsetof(Entry, first) == 0u);
+  static_assert(offsetof(Entry, second) == sizeof(size_t));
+  static_assert(sizeof(Entry) == 2 * sizeof(size_t));
 
  public:
   // 2x size increase/decrease corresponds to ~0.5% interpreter performance change.
@@ -87,7 +92,8 @@ class ALIGNED(16) InterpreterCache {
     return index;
   }
 
-  std::array<Entry, kSize> data_;
+  // Align the base of the array. The checked stride keeps every entry aligned.
+  alignas(2 * sizeof(size_t)) std::array<Entry, kSize> data_;
 };
 
 }  // namespace art

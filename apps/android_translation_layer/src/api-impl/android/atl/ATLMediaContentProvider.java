@@ -794,57 +794,57 @@ public class ATLMediaContentProvider extends ContentProvider {
 				qb.setTables("files");
 				break;
 			case AUDIO_GENRES_ID_MEMBERS:
-				wheres.add("genre_id=" + Long.parseLong(segments.get(3)));
-				// fall-through
 			case AUDIO_GENRES_ALL_MEMBERS:
+				if (match == AUDIO_GENRES_ID_MEMBERS)
+					wheres.add("genre_id=" + Long.parseLong(segments.get(3)));
 				qb.setTables("audio");
 				break;
 			default:
 				media = false;
 				switch (match) {
 					case IMAGES_THUMBNAILS_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case IMAGES_THUMBNAILS:
+						if (match == IMAGES_THUMBNAILS_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("thumbnails");
 						break;
 					case VIDEO_THUMBNAILS_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case VIDEO_THUMBNAILS:
+						if (match == VIDEO_THUMBNAILS_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("videothumbnails");
 						break;
 					case AUDIO_MEDIA_ID_GENRES_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(5)));
-						// fall-through
 					case AUDIO_MEDIA_ID_GENRES:
+						if (match == AUDIO_MEDIA_ID_GENRES_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(5)));
 						wheres.add("_id IN (SELECT genre_id FROM audio WHERE _id=" + Long.parseLong(segments.get(3)) + ")");
 						qb.setTables("audio_genres");
 						break;
 					case AUDIO_GENRES_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case AUDIO_GENRES:
+						if (match == AUDIO_GENRES_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("audio_genres");
 						break;
 					case AUDIO_PLAYLISTS_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case AUDIO_PLAYLISTS:
+						if (match == AUDIO_PLAYLISTS_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("audio_playlists");
 						wheres.add("volume_name IN (" + includeVolumes + ")");
 						break;
 					case AUDIO_PLAYLISTS_ID_MEMBERS_ID:
-						wheres.add("audio_playlists_map._id=" + Long.parseLong(segments.get(5)));
-						// fall-through
 					case AUDIO_PLAYLISTS_ID_MEMBERS:
+						if (match == AUDIO_PLAYLISTS_ID_MEMBERS_ID)
+							wheres.add("audio_playlists_map._id=" + Long.parseLong(segments.get(5)));
 						wheres.add("playlist_id=" + Long.parseLong(segments.get(3)) + " AND audio._id=audio_id");
 						qb.setTables("audio_playlists_map, audio");
 						break;
 					case AUDIO_ARTISTS_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case AUDIO_ARTISTS:
+						if (match == AUDIO_ARTISTS_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("audio_artists");
 						break;
 					case AUDIO_ARTISTS_ID_ALBUMS:
@@ -852,15 +852,15 @@ public class ATLMediaContentProvider extends ContentProvider {
 						qb.setTables("audio_artists_albums");
 						break;
 					case AUDIO_ALBUMART_ID:
-						wheres.add("album_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case AUDIO_ALBUMART:
+						if (match == AUDIO_ALBUMART_ID)
+							wheres.add("album_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("album_art");
 						break;
 					case AUDIO_ALBUMS_ID:
-						wheres.add("_id=" + Long.parseLong(segments.get(3)));
-						// fall-through
 					case AUDIO_ALBUMS:
+						if (match == AUDIO_ALBUMS_ID)
+							wheres.add("_id=" + Long.parseLong(segments.get(3)));
 						qb.setTables("audio_albums");
 						break;
 					default:

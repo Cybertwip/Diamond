@@ -33,7 +33,7 @@ public class AsyncPlayer {
 					+ " uri=" + uri + " }";
 		}
 	}
-	private final LinkedList<Command> mCmdQueue = new LinkedList();
+	private final LinkedList<Command> mCmdQueue = new LinkedList<>();
 	private void startSound(Command cmd) {
 		try {
 			if (mDebug) Log.d(mTag, "Starting playback");

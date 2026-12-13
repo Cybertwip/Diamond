@@ -28,9 +28,9 @@
 #endif
 
 /*
- * Used to exclude some functions from CFI.
+ * Only Clang supports the "cfi" kind of no_sanitize.
  */
-#if __has_attribute(no_sanitize)
+#if defined(__clang__) && __has_attribute(no_sanitize)
 #define UTILS_VECTOR_NO_CFI __attribute__((no_sanitize("cfi")))
 #else
 #define UTILS_VECTOR_NO_CFI

@@ -4785,7 +4785,7 @@ public class AccessibilityNodeInfo implements Parcelable {
 		final ArrayList<AccessibilityAction> otherActions = other.mActions;
 		if (otherActions != null && otherActions.size() > 0) {
 			if (mActions == null) {
-				mActions = new ArrayList(otherActions);
+				mActions = new ArrayList<>(otherActions);
 			} else {
 				mActions.addAll(other.mActions);
 			}

@@ -60,7 +60,7 @@ class ReflectiveProperty<T, V> extends Property<T, V> {
                 // Try public field instead
                 try {
                     mField = propertyHolder.getField(name);
-                    Class fieldType = mField.getType();
+                    Class<?> fieldType = mField.getType();
                     if (!typesMatch(valueType, fieldType)) {
                         throw new NoSuchPropertyException("Underlying type (" + fieldType + ") " +
                                 "does not match Property type (" + valueType + ")");
@@ -73,7 +73,7 @@ class ReflectiveProperty<T, V> extends Property<T, V> {
                 }
             }
         }
-        Class getterType = mGetter.getReturnType();
+        Class<?> getterType = mGetter.getReturnType();
         // Check to make sure our getter type matches our valueType
         if (!typesMatch(valueType, getterType)) {
             throw new NoSuchPropertyException("Underlying type (" + getterType + ") " +

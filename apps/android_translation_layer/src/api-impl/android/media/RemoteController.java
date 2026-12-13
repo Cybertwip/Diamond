@@ -339,7 +339,7 @@ import java.util.List;
             mEditorMetadata = metadata;
             mEditableKeys = editableKeys;
 
-            mEditorArtwork = (Bitmap) metadata.getParcelable(
+            mEditorArtwork = metadata.getParcelable(
                     String.valueOf(MediaMetadataEditor.BITMAP_KEY_ARTWORK), android.graphics.Bitmap.class);
             if (mEditorArtwork != null) {
                 cleanupBitmapFromBundle(MediaMetadataEditor.BITMAP_KEY_ARTWORK);

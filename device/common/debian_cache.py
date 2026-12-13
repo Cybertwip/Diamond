@@ -53,18 +53,30 @@ def resolve(work, archives, *, arch, packages, sources, keyring_sha256, fetch, f
     return result
 
 
-def _merge(source, destination, replace):
-    # Keep shared parent modes and never follow an existing output link.
+def _merge(source, destination, replace, aliases=None, *, root=None, relative=Path()):
+    # Preserve shared parent modes. An installer may opt in to an exact
+    # in-tree directory alias already created by the board's staging code.
+    if root is None:
+        root = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     for path in source.iterdir():
+        name = relative / path.name
         target = destination / path.name
         if target.is_symlink():
-            raise FileExistsError(target)
+            expected = (aliases or {}).get(name)
+            if expected is None or path.is_symlink() or not path.is_dir():
+                raise FileExistsError(target)
+            real = root / expected
+            if (not real.is_relative_to(root) or real == root or not real.is_dir()
+                    or real.resolve() != real or target.resolve() != real):
+                raise FileExistsError(target)
+            _merge(path, real, replace, aliases, root=root, relative=name)
+            continue
         if path.is_symlink():
             target.symlink_to(os.readlink(path))
         elif path.is_dir():
             if target.is_dir():
-                _merge(path, target, replace)
+                _merge(path, target, replace, aliases, root=root, relative=name)
             else:
                 shutil.copytree(path, target, symlinks=True)
         elif target.exists() and not (replace and target.is_file() and target.stat().st_nlink == 1):
@@ -73,7 +85,7 @@ def _merge(source, destination, replace):
             shutil.copy2(path, target)
 
 
-def stage_payload(cache, inputs, populate, destination, *, replace=False):
+def stage_payload(cache, inputs, populate, destination, *, replace=False, directory_aliases=None):
     """Publish only completed overlays. Each build gets a separate writable copy."""
     key = identity(inputs)
     entry = cache / key
@@ -95,4 +107,4 @@ def stage_payload(cache, inputs, populate, destination, *, replace=False):
                 populate(tree, scratch)
                 (bundle / "sha256").write_text(fingerprint_tree(tree, lambda _: True))
                 bundle.rename(entry)
-        _merge(payload, destination, replace)
+        _merge(payload, destination, replace, directory_aliases)

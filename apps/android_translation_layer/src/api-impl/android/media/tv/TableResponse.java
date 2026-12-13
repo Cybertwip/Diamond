@@ -211,7 +211,7 @@ public final class TableResponse extends BroadcastInfoResponse implements Parcel
         } else {
             mTableByteArray = null;
         }
-        mTableSharedMemory = (SharedMemory) source.readTypedObject(SharedMemory.CREATOR);
+        mTableSharedMemory = source.readTypedObject(SharedMemory.CREATOR);
     }
 
     /**

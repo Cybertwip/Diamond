@@ -161,7 +161,7 @@ public final class BluetoothGattServer implements BluetoothProfile {
                     mServices.add(tmp);
 
                     try {
-                        mCallback.onServiceAdded((int) status, tmp);
+                        mCallback.onServiceAdded(status, tmp);
                     } catch (Exception ex) {
                         Log.w(TAG, "Unhandled exception in callback", ex);
                     }

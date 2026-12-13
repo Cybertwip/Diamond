@@ -541,7 +541,7 @@ public final class StringBlock implements Closeable {
 								 Paint.FontMetricsInt fm, TextPaint paint) {
 			int size = mSize;
 			if (paint != null) {
-				size *= paint.density;
+				size = (int) (size * paint.density);
 			}
 
 			if (fm.bottom - fm.top < size) {

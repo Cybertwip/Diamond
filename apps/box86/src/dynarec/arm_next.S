@@ -22,3 +22,4 @@ arm_next:
     pop     {r0, r1, r12, r14}
     bx      r3
 
+    .section .note.GNU-stack,"",%progbits

@@ -817,7 +817,7 @@ public abstract class Transition implements Cloneable {
 		if (mTargetTypeExcludes != null && target != null) {
 			int numTypes = mTargetTypeExcludes.size();
 			for (int i = 0; i < numTypes; ++i) {
-				Class type = mTargetTypeExcludes.get(i);
+				Class<?> type = mTargetTypeExcludes.get(i);
 				if (type.isInstance(target)) {
 					return false;
 				}
@@ -1951,7 +1951,7 @@ public abstract class Transition implements Cloneable {
 		}
 
 		WindowId windowId = sceneRoot.getWindowId();
-		final ArrayMap<Animator, AnimationInfo> oldAnimators = new ArrayMap(runningAnimators);
+		final ArrayMap<Animator, AnimationInfo> oldAnimators = new ArrayMap<>(runningAnimators);
 		runningAnimators.clear();
 
 		for (int i = numOldAnims - 1; i >= 0; i--) {

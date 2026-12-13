@@ -167,25 +167,27 @@ void* DlMallocSpace::CreateMspace(void* begin, size_t morecore_start, size_t ini
 mirror::Object* DlMallocSpace::AllocWithGrowth(Thread* self, size_t num_bytes,
                                                size_t* bytes_allocated, size_t* usable_size,
                                                size_t* bytes_tl_bulk_allocated) {
-  mirror::Object* result;
+  void* storage;
   {
     MutexLock mu(self, lock_);
     // Grow as much as possible within the space.
     size_t max_allowed = Capacity();
     mspace_set_footprint_limit(mspace_, max_allowed);
     // Try the allocation.
-    result = AllocWithoutGrowthLocked(self, num_bytes, bytes_allocated, usable_size,
-                                      bytes_tl_bulk_allocated);
+    storage = AllocWithoutGrowthLocked(self, num_bytes, bytes_allocated, usable_size,
+                                       bytes_tl_bulk_allocated);
     // Shrink back down as small as possible.
     size_t footprint = mspace_footprint(mspace_);
     mspace_set_footprint_limit(mspace_, footprint);
   }
-  if (result != nullptr) {
-    // Zero freshly allocated memory, done while not holding the space's lock.
-    memset(result, 0, num_bytes);
-    // Check that the result is contained in the space.
-    CHECK(!kDebugSpaces || Contains(result));
+  if (storage == nullptr) {
+    return nullptr;
   }
+  // Zero freshly allocated memory, done while not holding the space's lock.
+  memset(storage, 0, num_bytes);
+  auto* result = static_cast<mirror::Object*>(storage);
+  // Check that the result is contained in the space.
+  CHECK(!kDebugSpaces || Contains(result));
   return result;
 }
 
