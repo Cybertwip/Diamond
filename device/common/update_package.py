@@ -54,8 +54,11 @@ def signing_enabled():
 
 def sign_apps(image, arch):
     version = apps_version(image, arch)
-    ctw.publish_apps(image, image.parent / "update", arch, version)
+    index = ctw.publish_apps(image, image.parent / "update", arch, version)
     print(f"Signed ARM{arch} apps update {version}", flush=True)
+    contents = index.parent / ctw.CONTENTS_FILE
+    if contents.is_file():
+        print(f"Apps and components by CTW file: {contents}", flush=True)
 
 
 def sign_boot(directory, arch, board):

@@ -19,6 +19,28 @@ app blocks that already match the installed image. Leave an existing manual
 `update/` folder intact or move it elsewhere before starting a Wi-Fi download.
 If the device lacks working Wi-Fi or a writable mount, use prepared media.
 
+## Look up a CTW file
+
+Open `build/package/arm/update/contents.txt` for ARM32 or
+`build/package/arm64/update/contents.txt` for ARM64. Search for an app name
+or paste a hashed filename. The list shows which apps and shared components
+have file data in each 4 MiB block. One app can span several blocks and a
+single block can contain several apps. Install the complete signed set or
+a matching delta. The text list is optional and the device ignores it.
+
+To inspect a signed update on the host, run one of these commands.
+
+```sh
+python3 device/common/split_ctw.py list build/package/arm/update/apps.ctw
+python3 device/common/split_ctw.py list build/package/arm/alcatel-pixi7/update.ctw
+```
+
+You can replace `apps.ctw` with an individual block filename in the same
+directory. The command checks the signed index and matching `apps.img`.
+Use `--image /path/to/apps.img` if you moved the image. File mapping uses
+`debugfs` from e2fsprogs in read-only mode. Board updates identify their
+target, architecture, version and boot image digest without an apps image.
+
 ## Prepare SD or USB on a computer
 
 Use the matching [signed artifacts](nightly-firmware.md#optional-signed-updates).

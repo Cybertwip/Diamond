@@ -27,10 +27,11 @@ ramdisk = load("build-initramfs")
 kernel = load("build-kernel")
 
 
-def sealed_apps_image(path):
+def sealed_apps_image(path, *, tag=b""):
     """Use a synthetic J13 ext4 header with a real two-level verity tree."""
     verity = ramdisk.shared("apps_verity")
     data = bytearray(verity.MIB)
+    data[:len(tag)] = tag
     struct.pack_into("<I", data, 1028, len(data) // verity.BLOCK)
     struct.pack_into("<I", data, 1048, 2)
     struct.pack_into("<I", data, 1120, 0x42)

@@ -143,12 +143,15 @@ jobs:
         run: |
           set -euo pipefail
           case "$PLATFORM" in
-            macos) brew install libusb pkg-config ;;
-            windows) sudo apt-get update -qq && sudo apt-get install -y gcc-mingw-w64-x86-64 pkg-config ;;
-            linux) sudo apt-get update -qq && sudo apt-get install -y libusb-1.0-0-dev pkg-config ;;
+            macos) brew install libusb pkg-config llvm lld ;;
+            windows) sudo apt-get update -qq && sudo apt-get install -y gcc-mingw-w64-x86-64 pkg-config clang llvm lld ;;
+            linux) sudo apt-get update -qq && sudo apt-get install -y libusb-1.0-0-dev pkg-config clang llvm lld ;;
           esac
           make tools PLATFORM="$PLATFORM"
           cd "build/package/tools/$PLATFORM"
+          test -s support/device/alcatel-9006w/device.json
+          test -s support/device/alcatel-9006w/firehose/prog_firehose.mbn
+          (cd support/device/j36-ultra && shasum -a 256 -c MVIIFlash.bin.sha256)
           if [[ "$PLATFORM" == windows ]]; then
             test -s flash.exe && test -s libusb-1.0.dll
             x86_64-w64-mingw32-objdump -p flash.exe | grep -i 'DLL Name: libusb-1.0.dll'

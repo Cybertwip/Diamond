@@ -111,6 +111,76 @@ def apps_data_blocks(stream, size):
     return blocks
 
 
+def _apps_checksum(path, size, version):
+    """Read only the selected image's checksum, even in a full CI bundle."""
+    sidecar = path.with_name(path.name + ".sha256")
+    index = path.parent / "update/apps.ctw"
+    sums = path.parent / "SHA256SUMS"
+    if sidecar.exists() or sidecar.is_symlink():
+        sums = sidecar
+    elif path.name == release_package.SHARED_APPS and (
+            index.parent.is_symlink() or index.exists() or index.is_symlink()):
+        # Use the CTW whole-image digest for raw flash preflight. The device's
+        # signed update path separately authenticates CTW signatures and parts.
+        header = struct.Struct("<8sBBHQQI32s")
+        block = 4 << 20
+        length = header.size + 32 * ((size + block - 1) // block) + 64
+        if index.parent.is_symlink() or index.is_symlink() or not index.is_file():
+            raise ValueError("invalid J13 apps.ctw index")
+        with index.open("rb") as stream:
+            data = stream.read(length + 1)
+        if len(data) != length:
+            raise ValueError("invalid J13 apps.ctw length")
+        fields = header.unpack_from(data)
+        if fields[:-1] != (b"DMCTW003", 1, 32, 0, version, size, block):
+            raise ValueError("apps.ctw does not describe this ARM32 apps image")
+        return fields[-1].hex()
+    elif not sums.exists() and not sums.is_symlink():
+        return None
+    if sums.is_symlink() or not sums.is_file() or sums.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError(f"invalid apps checksum file {sums}")
+    lines = sums.read_text().splitlines()
+    matches = [line[:64] for line in lines if line[64:] == "  " + path.name]
+    if (len(matches) != 1 or not re.fullmatch(r"[0-9a-f]{64}", matches[0])
+            or (sums == sidecar and len(lines) != 1)):
+        raise ValueError(f"expected one SHA-256 for {path.name} in {sums}")
+    return matches[0]
+
+
+def apps_for_flash(directory, override=None):
+    """Select the standalone ARM32 image without consulting a stale board release."""
+    if override is not None:
+        path = override
+    elif release_package.architecture_layout(directory, BOARD["id"], "arm"):
+        path = image_path(directory, release_package.SHARED_APPS)
+    else:
+        path = directory / release_package.SHARED_APPS
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("expected a regular J13 apps image")
+    if path.is_file():
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            tag = stream.read(1024)
+            apps_data_blocks(stream, size)
+        magic, bits, version = struct.unpack_from("<8sBQ", tag)
+        if tag[512:520] == b"DMPEND03":
+            raise ValueError("incomplete J13 apps update")
+        expected = _apps_checksum(path, size, version)
+        if ((expected is not None or magic.startswith(b"DMAPP"))
+                and (magic != b"DMAPP003" or bits != 32 or not version)):
+            raise ValueError("expected a versioned ARM32 Diamond apps image")
+        if expected is not None:
+            if release_package.sha256(path) != expected:
+                raise ValueError(f"SHA-256 mismatch for {path}")
+            return path, expected
+    if override is None and (directory / "release.json").is_file():
+        # Older releases can carry an untagged image pinned by boot.img.
+        image = verify(directory)["images"].get("apps")
+        if image is not None:
+            return image_path(directory, image["filename"]), image["sha256"]
+    raise ValueError(f"missing ARM32 apps image or checksum for {path}. Run make apps")
+
+
 def check_apps_receipt(path, image, blocks, receipt):
     """Authenticate the shared tree before publishing the J13 full-file pin."""
     if (receipt.get("board") != BOARD["id"] or receipt.get("architecture") != "arm"
@@ -144,7 +214,7 @@ def record(directory, name, shared_apps=None):
                 sha256=release_package.sha256(path))
 
 
-def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None):
+def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None, board_only=False):
     names = ("diamond", "splash", "apps") if with_apps else ("diamond", "splash")
     images = {name: record(directory, name, shared_apps) for name in names}
     profile = BOARD["boot"]
@@ -165,6 +235,14 @@ def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None):
             blocks = apps_data_blocks(stream, image["size_bytes"])
         if apps_receipt is not None:
             check_apps_receipt(path, image, blocks, apps_receipt)
+    elif board_only and pin is not None:
+        # Reconstruct the original shared image record from this boot ramdisk.
+        # A newer apps.img is independent of the board's boot and splash files.
+        match = re.fullmatch(rb"([0-9a-f]{64})\n([1-9][0-9]{0,9})\n", pin)
+        if not match or int(match[2]) > apps_verity.MAX_BYTES or int(match[2]) % apps_verity.MIB:
+            raise ValueError("invalid shared J13 apps pin")
+        images["apps"] = dict(filename=release_package.SHARED_APPS, target_path=FILES["apps"][1],
+                              size_bytes=int(match[2]), sha256=match[1].decode())
     elif pin is not None:
         raise ValueError("missing pinned J13 apps image")
     release_id = hashlib.sha256(json.dumps(images, sort_keys=True).encode()).hexdigest()
@@ -175,7 +253,7 @@ def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None):
                 adfu_install_supported=False, hardware_tested=False)
 
 
-def verify(directory):
+def verify(directory, *, board_only=False):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"missing J13 package at {directory}. Run make joinet-j13 -j16")
     release_package.verify_checksums(directory, required=("release.json", "firmware-version.txt", "boot.img", "splash.img"))
@@ -188,8 +266,9 @@ def verify(directory):
     if images.get("apps", {}).get("filename") == release_package.SHARED_APPS:
         if local:
             raise ValueError("ambiguous local and shared J13 apps")
-        shared = image_path(directory, release_package.SHARED_APPS)
-    if release != describe(directory, local or shared is not None, shared_apps=shared):
+        if not board_only:
+            shared = image_path(directory, release_package.SHARED_APPS)
+    if release != describe(directory, local or shared is not None, shared_apps=shared, board_only=board_only):
         raise ValueError("J13 release does not match this board and its images")
     return release
 

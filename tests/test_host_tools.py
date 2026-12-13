@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Native tool preparation: real filesystem publication, modeled compilers."""
+import hashlib
 import importlib.util
 import io
 import json
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
@@ -24,10 +25,13 @@ class NativeHostToolTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="native tools ")
         self.addCleanup(self.temporary.cleanup)
-        self.repo = Path(self.temporary.name) / "checkout with spaces"
+        self.repo = Path(self.temporary.name).resolve() / "checkout with spaces"
         (self.repo / "tools").mkdir(parents=True)
         (self.repo / "tools/diamond-debug.py").write_text("#!/usr/bin/env python3\n")
         self.calls = []
+        self.host = "linux"
+        self.loader = b"newly built J36 loader"
+        self.loader_status = 0
 
     def tool(self, name, path=None):
         return "/compiler path/" + name
@@ -35,10 +39,63 @@ class NativeHostToolTests(unittest.TestCase):
     def process(self, command, **options):
         self.calls.append((command, options))
         if command[1:3] == ["env", "-json"]:
-            return subprocess.CompletedProcess(command, 0, json.dumps({"GOHOSTOS": "linux", "GOHOSTARCH": "amd64"}), "")
+            return subprocess.CompletedProcess(command, 0, json.dumps({"GOHOSTOS": self.host, "GOHOSTARCH": "amd64"}), "")
         if command[1] == "build":
             Path(command[command.index("-o") + 1]).write_bytes(b"native executable fixture")
+        if command[0] == "bash":
+            self.assertEqual(command[1], self.repo / "MVII/flash/build.sh")
+            Path(command[2]).mkdir()
+            if self.loader_status:
+                return subprocess.CompletedProcess(command, self.loader_status)
+            (Path(command[2]) / "MVIIFlash.bin").write_bytes(self.loader)
+            (Path(command[2]) / "MVIIFlash.elf").write_bytes(b"private staging only")
         return subprocess.CompletedProcess(command, 0, "", "")
+
+    def standalone(self, platform=None):
+        for folder, files in helper.BOARD_SUPPORT.items():
+            for name in files:
+                path = self.repo / "device" / folder / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.name)
+        self.host = "darwin" if platform == "macos" else "linux"
+        with patch.object(helper.shutil, "which", side_effect=self.tool), \
+             patch.object(helper.host_usb, "prepare", return_value=()), \
+             patch.object(helper.subprocess, "run", side_effect=self.process), redirect_stdout(io.StringIO()):
+            return helper.prepare(self.repo, platform=platform, standalone=True).parent / "support/device"
+
+    def test_tools_include_independent_board_inputs_and_fresh_loader(self):
+        for platform in (None, "linux", "macos", "windows"):
+            with self.subTest(platform=platform):
+                root = self.standalone(platform)
+                for relative in ("alcatel-9006w/device.json", "alcatel-9006w/firehose/prog_firehose.mbn",
+                                 "joinet-j13/flash.py"):
+                    self.assertEqual((root / relative).read_text(), Path(relative).name)
+                loader = root / "j36-ultra/MVIIFlash.bin"
+                self.assertEqual(loader.read_bytes(), self.loader)
+                self.assertFalse(loader.with_suffix(".elf").exists())
+                digest = hashlib.sha256(self.loader).hexdigest()
+                self.assertEqual(loader.with_suffix(".bin.sha256").read_bytes(),
+                                 f"{digest}  MVIIFlash.bin\n".encode())
+                loader.write_bytes(b"stale")
+                self.standalone(platform)
+                self.assertEqual(loader.read_bytes(), self.loader)
+
+    def test_missing_llvm_only_optional_for_native_and_never_reuses_stale_loader(self):
+        self.loader_status = 77
+        with redirect_stderr(io.StringIO()) as log:
+            root = self.standalone()
+        self.assertIn("Skipping J36 loader", log.getvalue())
+        self.assertTrue((root / "alcatel-9006w/device.json").is_file())
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.standalone("linux")
+        self.assertFalse((self.repo / "build/package/tools/linux/flash").exists())
+        (root / "j36-ultra").mkdir()
+        (root / "j36-ultra/MVIIFlash.bin").write_bytes(b"stale")
+        with self.assertRaisesRegex(ValueError, "Cannot refresh"):
+            self.standalone()
+        self.loader_status = 1
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.standalone()
 
     def test_only_unified_flash_and_debug_helper_are_atomically_published_as_executables(self):
         with patch.object(helper.shutil, "which", side_effect=self.tool), \

@@ -110,6 +110,85 @@ class AppsStagingTests(unittest.TestCase):
             self.assertEqual(list(stage.iterdir()), [source])
 
 
+class IndependentAppsTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "arm"
+        self.root.mkdir()
+        self.image = self.root / "apps.img"
+        sealed_apps_image(self.image, tag=struct.pack("<8sBQ", b"DMAPP003", 32, 101))
+        self.board = self.root / "joinet-j13"
+        self.sha = package.release_package.sha256(self.image)
+        self.sidecar = self.root / "apps.img.sha256"
+        self.index = self.root / "update/apps.ctw"
+        self.index.parent.mkdir()
+        self.header = struct.pack("<8sBBHQQI32s", b"DMCTW003", 1, 32, 0, 101,
+                                  self.image.stat().st_size, 4 << 20, bytes.fromhex(self.sha))
+        self.manifest = self.header + bytes.fromhex(self.sha) + bytes(64)
+
+    def test_default_apps_without_board_or_with_stale_board(self):
+        self.index.write_bytes(self.manifest)
+        with patch.object(package, "PACKAGE", self.board), patch.object(recovery, "Recovery") as device, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli["main"](["apps", "--yes"]), 0)
+            device.return_value.install.assert_called_once_with(
+                "apps", self.image, self.sha, backup_dir=recovery.STOCK, restore=False, yes=True)
+            self.board.mkdir()
+            (self.board / "release.json").write_text("{}")
+            device.reset_mock()
+            for source in ([], ["--package", self.root], ["--image", self.image]):
+                with self.subTest(source=source):
+                    self.assertEqual(cli["main"](["apps", "--dry-run", *map(str, source)]), 0)
+            device.assert_not_called()
+
+    def test_sidecar_and_ci_bundle_checksums(self):
+        line = f"{self.sha}  apps.img\n"
+        with self.assertRaisesRegex(ValueError, "make apps"):
+            package.apps_for_flash(self.board)
+        sums = self.root / "SHA256SUMS"
+        sums.write_text("a" * 64 + "  busybox/busybox\n" + line)
+        self.assertEqual(package.apps_for_flash(self.board), (self.image, self.sha))
+        sums.write_text(line * 2)
+        with self.assertRaisesRegex(ValueError, "one SHA-256"):
+            package.apps_for_flash(self.board)
+        self.index.write_bytes(b"stale CTW")
+        self.sidecar.write_text(line)
+        self.assertEqual(package.apps_for_flash(self.board), (self.image, self.sha))
+        self.sidecar.write_text("0" * 64 + "  apps.img\n")
+        self.index.write_bytes(self.manifest)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            package.apps_for_flash(self.board)
+
+    def test_rejects_bad_index_before_usb(self):
+        with patch.object(package, "PACKAGE", self.board), patch.object(recovery, "Recovery") as device, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for offset in (0, 8, 9, 10, 12, 20, 28, 32):
+                with self.subTest(offset=offset):
+                    damaged = bytearray(self.manifest)
+                    damaged[offset] ^= 1
+                    self.index.write_bytes(damaged)
+                    self.assertEqual(cli["main"](["apps", "--yes"]), 1)
+            self.index.write_bytes(self.header)
+            self.assertEqual(cli["main"](["apps", "--yes"]), 1)
+            device.assert_not_called()
+
+    def test_rejects_wrong_architecture_unversioned_pending_or_linked_apps(self):
+        for offset, data in ((8, b"@"), (9, bytes(8)), (512, b"DMPEND03"), (1144, b"X")):
+            with self.subTest(offset=offset):
+                sealed_apps_image(self.image, tag=struct.pack("<8sBQ", b"DMAPP003", 32, 101))
+                with self.image.open("r+b") as stream:
+                    stream.seek(offset)
+                    stream.write(data)
+                self.sidecar.write_text(package.release_package.sha256(self.image) + "  apps.img\n")
+                with self.assertRaises(ValueError):
+                    package.apps_for_flash(self.board)
+        path = self.root / "link"
+        path.symlink_to(self.image)
+        with self.assertRaisesRegex(ValueError, "regular"):
+            package.apps_for_flash(self.board, path)
+
+
 class PackageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -182,6 +261,17 @@ class PackageTests(unittest.TestCase):
         path.write_bytes(b"other release")
         with self.assertRaisesRegex(ValueError, "pin"):
             package.verify(self.directory)
+        self.assertEqual(package.verify(self.directory, board_only=True), release)
+        path.unlink()
+        with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()):
+            for name in ("diamond", "splash"):
+                self.assertEqual(cli["main"]([name, "--package", str(self.directory), "--dry-run"]), 0)
+            device.assert_not_called()
+        release["images"]["apps"]["sha256"] = "0" * 64
+        (self.directory / "release.json").write_text(json.dumps(release))
+        package.release_package.write_checksums(self.directory)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            package.verify(self.directory, board_only=True)
 
     def test_pinned_apps_and_offline_commands(self):
         path = self.directory / "diamond-apps.img"

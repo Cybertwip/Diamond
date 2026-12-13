@@ -865,7 +865,8 @@ def mac_build(args, destination, loader_id=None):
             marker = VM_DEPENDENCIES_MARKER + ("-arm64" if arm64 else "")
             packages = VM_DEPENDENCIES + (VM_ARM64_DEPENDENCIES if arm64 else ())
             dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "sh", "-c",
-                                           'test -f "$1" && command -v veritysetup >/dev/null',
+                                           'test -f "$1" && command -v veritysetup >/dev/null '
+                                           '&& command -v mkfs.fat >/dev/null && command -v mmd >/dev/null',
                                            "diamond-dependencies", marker],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if dependencies.returncode:

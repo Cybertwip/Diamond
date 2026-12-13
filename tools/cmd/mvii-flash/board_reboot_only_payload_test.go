@@ -107,6 +107,7 @@ FORBIDDEN_HANDLER(handle_compressed_data)
 FORBIDDEN_HANDLER(handle_data)
 FORBIDDEN_HANDLER(handle_finish)
 FORBIDDEN_HANDLER(handle_read)
+FORBIDDEN_HANDLER(handle_user_capacity)
 FORBIDDEN_HANDLER(handle_run_stage1)
 `
 

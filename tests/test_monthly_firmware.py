@@ -117,7 +117,7 @@ class MonthlyArtifacts(unittest.TestCase):
         self.artifacts.mkdir()
         self.common = self.root / "device/common"
         self.common.mkdir(parents=True)
-        for name in ("update_package.py", "release_package.py", "split_ctw.py"):
+        for name in ("update_package.py", "release_package.py", "split_ctw.py", "ctw_contents.py"):
             shutil.copyfile(monthly.COMMON / name, self.common / name)
         self.public = self.root / "device/j36-ultra/resources/update-public.pem"
         self.public.parent.mkdir(parents=True)

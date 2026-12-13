@@ -17,7 +17,10 @@ from misc_volume import misc_copy
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="./flash joinet-j13", description=__doc__)
     parser.add_argument("component", choices=("verify", "recovery", *package.FILES))
-    parser.add_argument("--package", type=Path, default=package.PACKAGE)
+    source_options = parser.add_mutually_exclusive_group()
+    source_options.add_argument("--package", type=Path, default=package.PACKAGE,
+                                help="J13 board package or shared apps directory")
+    source_options.add_argument("--image", type=Path, help="select a standalone ARM32 apps image")
     parser.add_argument("--serial", help="select one USB device already in stock recovery")
     parser.add_argument("--stock-dir", type=Path, default=recovery.STOCK,
                         help="directory containing verified stock volume and file backups")
@@ -33,6 +36,10 @@ def main(argv=None):
     component = args.component
     if args.stock and (component not in recovery.ORIGINALS or args.prepare_misc):
         parser.error("--stock restores only diamond or splash in recovery")
+    if args.image and component != "apps":
+        parser.error("--image selects the shared apps image only")
+    if args.prepare_misc and component == "apps":
+        parser.error("only boot and splash belong in the J13 misc filesystem")
     if args.backup and component != "recovery":
         parser.error("--backup needs the recovery command")
     if component in ("verify", "recovery") and (args.yes or args.prepare_misc):
@@ -51,8 +58,10 @@ def main(argv=None):
         if args.stock:
             filename, digest = recovery.ORIGINALS[component]
             source = recovery.verified_file(args.stock_dir / filename, digest)
+        elif component == "apps":
+            source, digest = package.apps_for_flash(args.package, args.image)
         else:
-            release = package.verify(args.package)
+            release = package.verify(args.package, board_only=component != "verify")
             if component == "verify":
                 print(json.dumps(release, indent=2))
                 return 0
@@ -64,7 +73,7 @@ def main(argv=None):
         print(f"J13 ARMv7  {source.name}  {source.stat().st_size} bytes  SHA-256 {digest}")
         print(f"Stock recovery destination: {vol}/{dest}", flush=True)
         if component == "apps":
-            print("The flash host verified the apps SHA-256 against this release's boot.img.")
+            print("Apps SHA-256 verified. Running apps requires an apps-enabled J13 boot image.")
         if args.prepare_misc:
             misc_copy(args.package, component, release, *args.prepare_misc)
             print(f"Prepared local FAT image {args.prepare_misc[1]}. No USB access or installation.")

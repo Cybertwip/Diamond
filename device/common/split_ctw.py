@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 from contextlib import contextmanager
 import ctypes
 import errno
@@ -17,6 +18,8 @@ import sys
 import tempfile
 from typing import NamedTuple
 
+import ctw_contents
+
 
 PUBLIC_KEY = Path(__file__).resolve().parents[1] / "j36-ultra/resources/update-public.pem"
 DEFAULT_KEY = Path.home() / "Library/Application Support/PowerEngine/Licensing/keys/diamond-j36-update.pem"
@@ -28,6 +31,8 @@ PART = struct.Struct("<8sBQ")
 SIGNATURE = 64
 MAGIC, PART_MAGIC = b"DMCTW003", b"DMBLK003"
 ZERO_HASH = hashlib.sha256(bytes(BLOCK)).digest()
+CONTENTS_FILE = "contents.txt"
+CONTENTS_TITLE = "Diamond CTW contents"
 
 
 def signing_key() -> Path:
@@ -79,6 +84,10 @@ class Manifest(NamedTuple):
     size: int
     hashes: tuple[bytes, ...]
     signed: bytes
+
+    @property
+    def image_digest(self):
+        return HEADER.unpack_from(self.signed)[-1]
 
 
 def _read(path, public_key, kind=APPS, board=0):
@@ -142,6 +151,10 @@ def _prior(directory, public_key):
     allowed = {"apps.ctw", *(h.hex() + ".ctw" for h in previous.hashes)}
     for item in directory.iterdir():
         _require_regular(item)
+        if item.name == CONTENTS_FILE:
+            with item.open("rb") as stream:
+                if stream.readline(64) == (CONTENTS_TITLE + "\n").encode():
+                    continue
         if item.name not in allowed:
             raise ValueError(f"Unexpected file in managed CTW directory: {item}")
     return previous
@@ -157,6 +170,89 @@ def _check_version(previous, arch, version, body=None):
 
 def _zero(digest, length):
     return digest == (ZERO_HASH if length == BLOCK else hashlib.sha256(bytes(length)).digest())
+
+
+def _block_ranges(indices):
+    start = end = indices[0]
+    for index in indices[1:]:
+        if index != end + 1:
+            yield str(start) if start == end else f"{start}-{end}"
+            start = index
+        end = index
+    yield str(start) if start == end else f"{start}-{end}"
+
+
+def _describe_apps(meta, descriptions, part=None):
+    lines = [CONTENTS_TITLE, f"apps.ctw   Shared apps index   ARM{meta.arch}   Version {meta.version}",
+             f"apps.img   {meta.size} bytes   SHA-256 {meta.image_digest.hex()}",
+             "", "Image blocks start at 0 and hold up to 4 MiB. All-zero blocks require no file.",
+             "One block can contain several apps. Install the signed set or a matching delta.",
+             "The labels and example files are for reference only.", ""]
+    rows = []
+    groups = defaultdict(list)
+    for index, digest in enumerate(meta.hashes):
+        length = min(BLOCK, meta.size - index * BLOCK)
+        name = digest.hex() + ".ctw"
+        if _zero(digest, length) or (part and part != name):
+            continue
+        labels, examples = (["Apps image"], []) if descriptions is None else descriptions.get(
+            index, (["Filesystem metadata"], []))
+        for label in labels:
+            groups[label].append(index)
+        sample = "  (" + ", ".join(examples) + ")" if examples else ""
+        rows.append(f"{index:5}  {name}  {', '.join(labels)}{sample}")
+    if part and not rows:
+        raise ValueError("Block is not part of this signed apps update")
+    if not part and groups:
+        lines.append(f"{'App or component':34}  Blocks")
+        for label in sorted(groups, key=str.casefold):
+            lines.append(f"{label:34}  {', '.join(_block_ranges(groups[label]))}")
+        lines.append("")
+    lines.append(f"Block  {'CTW file':68}  Apps and components (example files)")
+    return "\n".join(lines + rows) + "\n"
+
+
+def _check_image(image, meta, *, skip=0):
+    digest = hashlib.sha256()
+    with image.open("rb") as stream:
+        stream.seek(skip)
+        while data := stream.read(BLOCK):
+            digest.update(data)
+    if digest.digest() != meta.image_digest:
+        raise ValueError("Image does not match the signed update")
+
+
+def list_contents(path, image=None, *, public_key=PUBLIC_KEY):
+    """Inspect the signed index, optionally selecting one of its adjacent app blocks."""
+    path = Path(path)
+    if path.is_dir():
+        path /= "apps.ctw" if (path / "apps.ctw").exists() else "update.ctw"
+    _require_regular(path)
+    with path.open("rb") as stream:
+        header = stream.read(HEADER.size)
+    part = None
+    if header.startswith(PART_MAGIC):
+        if not PART.size < path.stat().st_size <= PART.size + BLOCK:
+            raise ValueError("Invalid CTW block size")
+        if hashlib.sha256(path.read_bytes()[PART.size:]).hexdigest() + ".ctw" != path.name:
+            raise ValueError("CTW block does not match its filename")
+        part, path = path.name, path.parent / "apps.ctw"
+    elif len(header) == HEADER.size and HEADER.unpack(header)[1] == BOOT:
+        target = HEADER.unpack(header)[3]
+        meta = _read(path, public_key, BOOT, target)
+        _check_image(path, meta, skip=len(meta.signed))
+        board = next(name for name, ident in BOARDS.items() if ident == target)
+        return (f"{CONTENTS_TITLE}\n{path.name}   {board}   ARM{meta.arch}   Version {meta.version}\n"
+                f"boot.img   Kernel and ramdisk   {meta.size} bytes   SHA-256 {meta.image_digest.hex()}\n")
+    meta = _read(path, public_key)
+    if part:
+        _, bits, version = PART.unpack_from(header)
+        if bits != meta.arch or not 0 < version <= meta.version:
+            raise ValueError("Invalid CTW block target or version")
+    image = Path(image) if image is not None else path.parent.parent / "apps.img"
+    _require_regular(image)
+    _check_image(image, meta)
+    return _describe_apps(meta, ctw_contents.image_contents(image, BLOCK), part)
 
 
 def _reuse(source, dest, arch, version, digest, length):
@@ -202,6 +298,13 @@ def _produce(image, kind, arch, board, version, key, public_key, previous, outpu
                     with part.open("xb") as chunk:
                         chunk.write(PART.pack(PART_MAGIC, arch, version))
                         chunk.write(data)
+        descriptions = None
+        if kind == APPS:
+            try:
+                descriptions = ctw_contents.image_contents(image, BLOCK)
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                # A host without debugfs can still publish the signed update.
+                print(f"Skipping optional CTW contents list: {exc}", file=sys.stderr)
         after = image.stat()
         if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
                 or size != after.st_size or source.tell() != size):
@@ -213,6 +316,7 @@ def _produce(image, kind, arch, board, version, key, public_key, previous, outpu
         stream.write(_signature(body, public_key, key=key))
         stream.flush()
         os.fsync(stream.fileno())
+    return descriptions
 
 
 def publish_apps(image: Path, directory: Path, arch: int, version: int, *,
@@ -221,8 +325,11 @@ def publish_apps(image: Path, directory: Path, arch: int, version: int, *,
     directory = Path(directory)
     with _stage(directory) as staged:
         previous = _prior(directory, public_key)
-        _produce(Path(image), APPS, arch, 0, version, key, public_key, previous,
-                 staged / "apps.ctw", directory)
+        descriptions = _produce(Path(image), APPS, arch, 0, version, key, public_key, previous,
+                                staged / "apps.ctw", directory)
+        if descriptions is not None:
+            meta = _read(staged / "apps.ctw", public_key)
+            (staged / CONTENTS_FILE).write_text(_describe_apps(meta, descriptions), encoding="utf-8")
         _swap(staged, directory)
     return directory / "apps.ctw"
 
@@ -281,9 +388,14 @@ def main():
     delta.add_argument("directory", type=Path)
     delta.add_argument("previous_manifest", type=Path)
     delta.add_argument("destination", type=Path)
+    listing = commands.add_parser("list", help="Show the apps, components or board in a signed update")
+    listing.add_argument("path", type=Path, help="Update directory, apps.ctw, block file or board update.ctw")
+    listing.add_argument("--image", type=Path, help="Matching apps.img, if stored separately")
     args = parser.parse_args()
     try:
-        if args.command == "delta":
+        if args.command == "list":
+            print(list_contents(args.path, args.image), end="")
+        elif args.command == "delta":
             print(export_delta(args.directory, args.previous_manifest, args.destination))
         elif args.command == "boot":
             print(publish_boot(args.image, args.destination, args.architecture, args.board, args.version))

@@ -122,9 +122,74 @@ class SplitUpdateTests(unittest.TestCase):
                 path = self.root / f"arm{arch}" / board / "update.ctw"
                 self.assertEqual(ctw.publish_boot(self.image, path, arch, board, 101, **self.keys), path)
                 self.verify(path, 2, arch, ident, 101, data)
+                listing = ctw.list_contents(path.parent, public_key=self.public)
+                self.assertIn(f"{board}   ARM{arch}   Version 101", listing)
+                self.assertIn("Kernel and ramdisk", listing)
+                self.assertIn(digest(data).hex(), listing)
                 with self.assertRaises(ValueError):
                     ctw.publish_boot(self.image, path, arch, board, 100, **self.keys)
                 self.verify(path, 2, arch, ident, 101, data)
+                path.write_bytes(path.read_bytes()[:-1] + b"x")
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    ctw.list_contents(path, public_key=self.public)
+
+    @unittest.skipUnless(shutil.which("mke2fs") and ctw.ctw_contents.debugfs_path(), "requires e2fsprogs")
+    def test_apps_contents_match_physical_blocks_and_signed_image(self):
+        root = self.root / "tree"
+        runtime = root / "opt/diamond/runtime"
+        programs = runtime / "usr/bin"
+        programs.mkdir(parents=True)
+        (programs / "neogeo").write_bytes(b"n" * (BLOCK + 4096))
+        (programs / "box64").hardlink_to(programs / "neogeo")
+        (programs / "openxcloud").symlink_to("neogeo")
+        books = runtime / "opt/diamond/books"
+        books.mkdir(parents=True)
+        (books / "reader with spaces.py").write_text("books")
+        self.directory.parent.mkdir(parents=True)
+        image = self.directory.parent / "apps.img"
+        subprocess.run(["mke2fs", "-q", "-t", "ext4", "-b", "4096", "-d", root,
+                        "-F", image, "24M"], check=True, capture_output=True)
+        for arch in (32, 64):
+            directory = self.root / f"arm{arch}" / "update"
+            index = ctw.publish_apps(image, directory, arch, 11, **self.keys)
+            report = directory / "contents.txt"
+            listing = report.read_text()
+            self.assertEqual(listing, ctw.list_contents(index, image, public_key=self.public))
+            self.assertIn(f"ARM{arch}   Version 11", listing)
+            self.assertIn("Books", listing)
+            self.assertNotIn("OpenXCloud", listing)
+            self.assertIn("\nNeoGeo ", listing)
+            rows = [line for line in listing.splitlines() if "NeoGeo" in line and ".ctw" in line]
+            self.assertGreaterEqual(len(rows), 2)
+            for row in rows:
+                self.assertIn("Box64", row)
+                block, filename, _ = row.split(maxsplit=2)
+                with image.open("rb") as stream:
+                    stream.seek(int(block) * BLOCK)
+                    data = stream.read(BLOCK)
+                self.assertIn(b"n" * 1024, data)
+                self.assertEqual(filename, digest(data).hex() + ".ctw")
+            part = directory / filename
+            self.assertIn(rows[-1], ctw.list_contents(part, image, public_key=self.public))
+            ctw.publish_apps(image, directory, arch, 12, **self.keys)
+            self.assertIn("Version 12", report.read_text())
+            report.write_text("keep this unrelated file")
+            with self.assertRaisesRegex(ValueError, "Unexpected file"):
+                ctw.publish_apps(image, directory, arch, 13, **self.keys)
+            self.assertEqual(report.read_text(), "keep this unrelated file")
+
+    def test_listing_rejects_unrelated_images_and_blocks(self):
+        index = self.apps(b"the apps image", 7)
+        part = self.part(b"the apps image")
+        part.write_bytes(PREFIX.pack(b"DMBLK003", 64, 7) + b"the apps image")
+        with self.assertRaisesRegex(ValueError, "target or version"):
+            ctw.list_contents(part, self.image, public_key=self.public)
+        part.write_bytes(PREFIX.pack(b"DMBLK003", 32, 7) + b"wrong payload")
+        with self.assertRaisesRegex(ValueError, "filename"):
+            ctw.list_contents(part, self.image, public_key=self.public)
+        self.image.write_bytes(b"different")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            ctw.list_contents(index, self.image, public_key=self.public)
 
     def test_signed_apps_reuse_unique_blocks_omit_zeros_and_drop_obsolete_parts(self):
         a = b"1" * BLOCK

@@ -5,11 +5,17 @@ out="${1:-$here/../../build/stage/mvii-flash}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 if [[ "$(uname -s)" == Darwin ]]; then
-    export PATH="/usr/local/opt/llvm/bin:/usr/local/opt/lld/bin:$PATH"
+    export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/usr/local/opt/llvm/bin:/usr/local/opt/lld/bin:$PATH"
 fi
 if [[ -n "${MVII_LLVM_ROOT:-}" ]]; then export PATH="$MVII_LLVM_ROOT/bin:$PATH"; fi
 clang="${CLANG:-clang}"
 objcopy="${LLVM_OBJCOPY:-llvm-objcopy}"
+if [[ "${2:-}" == --if-available ]]; then
+    # The native launcher can serve other boards on hosts without LLVM.
+    for tool in "$clang" ld.lld "$objcopy"; do
+        command -v "$tool" >/dev/null || exit 77
+    done
+fi
 flags=(
     --target=armv7a-none-eabi
     -DMT6592_DEBUG_UART_BASE=MT6592_UART0_BASE

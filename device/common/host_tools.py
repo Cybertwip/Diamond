@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,11 +21,12 @@ if os.name != "nt":
     import kernel_source
 
 TARGETS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
-JOINET_SUPPORT = {
+BOARD_SUPPORT = {
     "joinet-j13": ("flash.py", "package.py", "recovery.py", "misc_volume.py",
                    "build-boot.py", "device.json", "kernel/stock.json"),
     "common": ("release_package.py",),
-    "alcatel-9006w": ("apps_verity.py", "boot_image.py", "safe_output.py"),
+    "alcatel-9006w": ("apps_verity.py", "boot_image.py", "safe_output.py",
+                      "device.json", "firehose/prog_firehose.mbn"),
 }
 
 REPO = Path(__file__).resolve().parents[2]
@@ -52,7 +54,51 @@ def require_libusb(pkg_config, environment):
         raise ValueError("libusb development files are missing. On macOS run brew install libusb pkg-config")
 
 
-def prepare(repo=REPO, go="go", jobs=None, platform=None):
+def build_board_support(repo, temporary, destination, *, required):
+    # Compile the freestanding ARM loader with the host toolchain in a fresh
+    # directory, independent of both the cgo target and any built board image.
+    loader = Path("device/j36-ultra/MVIIFlash.bin")
+    output = temporary / "feed"
+    command = ["bash", repo / "MVII/flash/build.sh", output]
+    if not required:
+        command.append("--if-available")
+    available = required or shutil.which("bash") is not None
+    if available:
+        result = subprocess.run(command, cwd=repo, env=child_environment())
+        if not required and result.returncode == 77:
+            available = False
+        else:
+            result.check_returncode()
+    support = temporary / "support"
+    if available:
+        source = output / loader.name
+        if not stat.S_ISREG(source.lstat().st_mode) or not 0 < source.stat().st_size <= 16 << 20:
+            raise ValueError("J36 loader build did not produce a valid MVIIFlash.bin")
+        target = support / loader
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(source, target)
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        target.with_suffix(".bin.sha256").write_bytes(f"{digest}  {loader.name}\n".encode("ascii"))
+    else:
+        if (destination / "support" / loader).exists():
+            raise ValueError("Cannot refresh the bundled J36 loader. Install bash, clang, lld and llvm.")
+        print("Skipping J36 loader. Install bash, clang, lld and llvm to build it.", file=sys.stderr)
+    for folder, files in BOARD_SUPPORT.items():
+        for name in files:
+            relative = Path("device") / folder / name
+            target = support / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / relative, target)
+    for source in support.rglob("*"):
+        if source.is_file():
+            target = destination / source.relative_to(temporary)
+            checked_directory(target.parent, destination)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+
+
+def prepare(repo=REPO, go="go", jobs=None, platform=None, *, standalone=False):
+    """Build the launcher. Standalone tools also carry their own board inputs."""
     repo = Path(repo).resolve()
     destination = repo / "build/package/tools"
     if platform:
@@ -116,15 +162,8 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None):
             helper = temporary / debug_name
             shutil.copyfile(repo / "tools/diamond-debug.py", helper)
             helper.chmod(0o755)
-            if platform:
-                for folder, files in JOINET_SUPPORT.items():
-                    for name in files:
-                        relative = Path("device") / folder / name
-                        target_file = destination / "support" / relative
-                        checked_directory(target_file.parent, destination)
-                        target_file.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(repo / relative, temporary / "support-file")
-                        os.replace(temporary / "support-file", target_file)
+            if platform or standalone:
+                build_board_support(repo, temporary, destination, required=bool(platform))
             for source in extras:
                 name = source.name if source.suffix == ".dll" else "libusb-COPYING.txt"
                 shutil.copyfile(source, temporary / name)
@@ -141,7 +180,7 @@ def main(argv=None):
     parser.add_argument("--platform", choices=TARGETS)
     args = parser.parse_args(argv)
     try:
-        prepare(go=args.go, platform=args.platform)
+        prepare(go=args.go, platform=args.platform, standalone=True)
         return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Host tool preparation failed: {exc}", file=sys.stderr)

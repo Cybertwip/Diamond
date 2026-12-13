@@ -18,6 +18,7 @@ enum {
     FRAME_RUN_STAGE1 = 0x0007u,
     FRAME_DATA_LZ4 = 0x0009u,
     FRAME_REBOOT_NORMAL = 0x000au,
+    FRAME_USER_CAPACITY = 0x000bu,
     FEED_CAP_LZ4 = 1u << 16,
     FEED_CAP_REBOOT_NORMAL = 1u << 17,
     FRAME_ACK = 0x8001u,
@@ -26,6 +27,7 @@ enum {
     FRAME_PROGRESS = 0x8004u,
     FRAME_READ_DATA = 0x8005u,
     FRAME_STAGE1_STATUS = 0x8006u,
+    FRAME_USER_CAPACITY_DATA = 0x8007u,
     FRAME_ERROR = 0x80ffu,
     MAX_FEED_CHUNK = 64u * 1024u,
     MAX_FRAME_PAYLOAD = MAX_FEED_CHUNK + 16u,
@@ -576,6 +578,21 @@ static void handle_read(const struct frame* f) {
     send_frame(FRAME_READ_DATA, f->seq, g_frame_payload, 12u + length);
 }
 
+/* Report EXT_CSD SEC_COUNT in 512-byte sectors without starting a transfer. */
+static void handle_user_capacity(const struct frame* f) {
+    uint8_t payload[16];
+    if (f->len != 0u) {
+        send_status(FRAME_ERROR, f->seq, FLASH_ERR_FRAME, "USER_CAPACITY payload must be empty");
+        return;
+    }
+    mt6592_watchdog_disable();
+    uint64_t sectors = mt6592_emmc_user_capacity_sectors();
+    put_le32(payload, sectors ? FLASH_OK : FLASH_ERR_MSDC);
+    put_le32(payload + 4, EMMC_BLOCK_SIZE);
+    put_le64(payload + 8, sectors);
+    send_frame(FRAME_USER_CAPACITY_DATA, f->seq, payload, sizeof(payload));
+}
+
 static void handle_reboot(const struct frame* f) {
     send_log("host requested payload reset to BROM");
     mt6592_set_brom_usbdl_flag();
@@ -672,6 +689,9 @@ void mvii_arm_flash_stage_main(void) {
                 break;
             case FRAME_READ:
                 handle_read(&f);
+                break;
+            case FRAME_USER_CAPACITY:
+                handle_user_capacity(&f);
                 break;
             case FRAME_REBOOT:
                 handle_reboot(&f);
