@@ -424,7 +424,7 @@ def main(argv=None):
     p.add_argument('--dry-run', action='store_true', help='read-only stock identity check')
     a = p.parse_args(argv)
     if a.role != 'diagnostic':
-        p.exit(2, 'J13 firmware installation is disabled: exact Actions OEM firmware, layout and recovery not verified. No writes.\n')
+        p.exit(2, 'Use ./flash joinet-j13 recovery to check stock recovery before installing firmware.\n')
     try:
         serial = choose_serial(invoke('devices'), a.serial)
         deploy(lambda *args, **kw: invoke('-s', serial, *args, **kw), STAGE, yes=a.yes, reboot=a.reboot, dry_run=a.dry_run)

@@ -166,6 +166,12 @@ class Recovery:
             raise ValueError("could not check space on the target filesystem")
         return int(fields[0]) * int(fields[1])
 
+    def installed_sha(self, path):
+        # Permit a stock restore when the target file itself is missing.
+        exists = self.shell(f"test ! -L {path} && (test ! -e {path} || "
+                            f"(test -f {path} && echo present))")
+        return self.sha(path) if exists == "present" else None
+
     def inspect(self, *, apps=False):
         self.identify()
         with self.mount("actb") as point:
@@ -173,7 +179,7 @@ class Recovery:
             result = {"board": BOARD["id"], "transport": "stock-recovery-adb",
                       "acta_sha256": PROFILE["acta_sha256"], "actb_free_bytes": self.available(point)}
             for name in ("boot.img", "boot_pic.bin"):
-                result[name] = self.sha(f"{point}/{name}")
+                result[name] = self.installed_sha(f"{point}/{name}")
         if apps:
             with self.mount("actd") as point:
                 result["actd_free_bytes"] = self.available(point)
@@ -218,8 +224,10 @@ class Recovery:
         self.shell(f"test ! -L {path} && (test ! -e {path} || test -f {path})")
         return path
 
-    def replace(self, point, component, source, digest):
+    def replace(self, point, component, source, digest, expected):
         dest = self.validate_path(point, component)
+        if component != "apps" and self.installed_sha(dest) != expected:
+            raise ValueError("installed firmware changed during the update")
         size = source.stat().st_size
         if self.available(point) < size + 1024 * 1024:
             raise ValueError("insufficient free space for a staged copy. Existing file preserved")
@@ -249,8 +257,7 @@ class Recovery:
         if component == "apps":
             with self.mount(vol) as point:
                 path = self.validate_path(point, component)
-                exists = self.shell(f"if test -f {path}; then echo present; fi")
-                current = self.sha(path) if exists else None
+                current = self.installed_sha(path)
         else:
             current = info[name]
         if current == digest:
@@ -266,7 +273,7 @@ class Recovery:
         if not yes and input("Proceed with this file update? [y/N] ").strip().lower() not in ("y", "yes"):
             raise ValueError("cancelled before writing")
         with self.mount(vol, writable=True) as point:
-            self.replace(point, component, source, digest)
+            self.replace(point, component, source, digest, current)
         with self.mount(vol) as point:
             self.matches(self.validate_path(point, component), digest)
         self.unmounted()

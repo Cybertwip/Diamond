@@ -78,7 +78,7 @@ def probe(find, wait=0, *, now=time.monotonic, sleep=time.sleep):
             return describe(devices[0])
         remaining = deadline - now()
         if remaining <= 0:
-            raise ProbeError("Actions USB device not detected. Power off J13, hold Volume Up, then connect its USB data cable.")
+            raise ProbeError("Power off the J13. Hold Volume Up while connecting USB, or press Power + Volume Up.")
         sleep(min(0.25, remaining))
 
 

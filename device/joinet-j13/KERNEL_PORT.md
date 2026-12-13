@@ -6,19 +6,14 @@ Diamond reuses the Pixi 7 touch dashboard and packages the J13's own Linux
 `ARCHITECTURE=64`. The captured kernel uses a legacy board configuration
 and has no appended DTB.
 
-**Bootloader acceptance and NAND recovery remain unverified.** The build
-does not install images. Android ADB is used for stock capture and diagnostics
-only. The firmware commands use the Actions ADFU USB interface.
+**Experimental.** Stock recovery reads, file hashes and offline image
+replacement have been checked on this board. Diamond installation, boot
+and restore still need hardware tests. See the [short flash guide](../../docs/build-and-flash.md#joinet-j13).
 
 ## Build from the tablet
 
-Use an authorized Android ADB connection for the first capture, Python
-3.10+ with Pillow, Go and GNU Make. Full builds use Linux or the same
-Multipass worker on macOS as the Pixi 7. The app runtime needs the ARMhf
-toolchain, e2fsprogs and shared Debian and Android build dependencies.
-The dashboard builder prepares its pinned Rust toolchain for ARMv7 musl.
-The first build needs network access for uncached components. Run these
-commands from the Diamond root.
+From the project root, capture the stock files once using authorized Android ADB.
+Skip the first command if you already have the capture.
 
 ```sh
 ./flash joinet-j13 kernel-info --capture-stock build/stage/joinet-j13/stock
@@ -26,11 +21,13 @@ make joinet-j13 -j16
 ./flash joinet-j13 verify
 ```
 
-Supply `--serial SERIAL` to select one tablet if needed. The read-only
-capture requires a new directory. Reuse an existing capture with
-`make joinet-j13 J13_STOCK=/path/to/stock`. Keep the stock files and images
-containing them local. The checked-in profile contains hashes and module
-names. No vendor binaries are included in the source tree.
+Make looks for `firmware/joinet-j13/stock`, then `build/stage/joinet-j13/stock`.
+Use `J13_STOCK=/path/to/stock` to select a different capture. Keep these
+board-specific files local. The source tree contains hashes and module names.
+
+Build with Python 3.10+, Pillow, Go and GNU Make. The full app runtime uses
+the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
+downloads uncached tools and packages.
 
 The complete release is published in `build/package/arm/joinet-j13/`.
 Build receipts and the standalone ramdisk live under
@@ -55,41 +52,93 @@ mode explicitly. Use `make joinet-j13-boot` to require a capture and
 If switching modes, check the current receipts because a standalone
 ramdisk build leaves previously generated boot images untouched.
 
-## Storage and installation
+## Stock recovery
 
-The stock J13 reports NAND as its boot medium. Its driver reports 8,400 MiB
-physical and 7,668 MiB logical. The seven Actions volumes account for all
-7,668 MiB. Android assigns 6,456 MiB to `/data` and 48 MiB to the read-only
-`/misc` filesystem containing the stock `boot.img`. Use
-`./flash joinet-j13 kernel-info` for current free space and
-`./flash joinet-j13 partition list` for the logical volume inventory.
+The tablet reports NAND with 8,400 MiB physical and 7,668 MiB logical capacity.
+Stock recovery exposes these volumes through its own ADB daemon.
 
-**Do not write the generated images directly to `act*` devices.** The
-stock `actb` FAT volume also contains modules, panel settings and board
-configuration. The apps file belongs on the data filesystem. The J13
-system volume has only 768 MiB.
+| Volume | Size | Role |
+| --- | --- | --- |
+| `acta` | 48 MiB | FAT16 with `recovery.img` and `rec_bak.img`. Backup only. |
+| `actb` | 48 MiB | FAT16 mounted at `/misc` by Android. Keep `boot.img`, `boot_pic.bin`, modules and settings together. |
+| `actd` | 6,456 MiB | ext4 data. The installer stages one apps file under `/data/diamond`. |
 
-Check the local package without connecting the tablet.
+Power off and hold **Volume Down** while connecting USB, or press **Power +
+Volume Down**. From Android you can also use `adb reboot recovery`. Wait
+for `adb devices` to show **recovery** before starting the temporary
+administrator session. This recovery uses a different serial from Android.
 
 ```sh
-./flash joinet-j13 diamond --dry-run
-./flash joinet-j13 apps --dry-run
-./flash joinet-j13 splash --dry-run
+adb root
+# Wait for the device to reconnect in recovery.
+./flash joinet-j13 recovery
 ```
 
-For recovery detection, power the J13 off, hold Volume Up and connect
-a USB data cable. Install PyUSB and libusb on the host. The first
-command below reads descriptors. The second sends the Actions inquiry
-and validates the response and status.
+Save the factory backup once before writing. Skip this step if the verified
+backup already exists. Choose a new directory for a second copy and use
+`--stock-dir DIR` with subsequent installs to use it.
+
+```sh
+./flash joinet-j13 recovery --backup firmware/joinet-j13
+(cd firmware/joinet-j13 && shasum -a 256 -c SHA256SUMS)
+```
+
+The backup checks the whole unmounted boot and recovery volumes against
+the captured build, then copies the original boot and splash files for
+restore. It skips user data. The stock daemon supports `adb pull` and
+BusyBox. It lacks `adb exec-out` and `adb unroot`. Rebooting ends this session.
+
+Check the package offline with `./flash joinet-j13 verify` or add
+`--dry-run` to any file command. Run each install separately, leaving boot
+until last. Omit apps for a dashboard-only build. Splash is optional.
+Use `--yes` to accept the displayed replacement without prompting.
+
+```sh
+./flash joinet-j13 apps
+./flash joinet-j13 splash
+./flash joinet-j13 diamond
+```
+
+The installer checks the USB transport, recovery build, partition sizes,
+stock backups, board settings and free space. It stages a temporary file
+on the destination filesystem, verifies its SHA-256, renames it, unmounts,
+then verifies the result from a read-only mount. Leave USB connected until
+the command completes. Never write an image directly over an `act*` device.
+
+When all files verify, choose **Reboot system now** in recovery. To roll
+back, return with **Volume Down**, run `adb root`, then restore the affected
+files. The apps file stays on the data partition.
+
+```sh
+./flash joinet-j13 diamond --stock
+./flash joinet-j13 splash --stock
+```
+
+For offline inspection only, these commands update disposable copies of the
+factory FAT volume. Each preserves the original and all sibling files.
+
+```sh
+./flash joinet-j13 diamond --prepare-misc firmware/joinet-j13/actb.img local-boot-test.img
+./flash joinet-j13 splash --prepare-misc firmware/joinet-j13/actb.img local-splash-test.img
+```
+
+## ADFU identification
+
+Power off and hold **Volume Up** while connecting USB, or press **Power +
+Volume Up**. Use a normal data cable, PyUSB and libusb. ADFU allows
+identification. Use stock recovery for file installation.
 
 ```sh
 ./flash joinet-j13 adfu probe --wait 30
 ./flash joinet-j13 adfu info
+./flash joinet-j13 adfu storage
 ```
 
-The observed device uses USB `10d6:10d6`, bulk OUT `01` and IN `82`.
-Its 18-byte response to inquiry `0xcc` was
-`004341444655445202450000000000000000` (contains `CADFUDR`).
+The J13 uses USB `10d6:10d6`, bulk OUT `01` and IN `82`. Inquiry `0xcc`
+returned `004341444655445202450000000000000000`. The ROM rejected standard
+SCSI inquiry with status 1 and zero data bytes. The storage check stops
+there. It cannot supply a partition map or authorize writes.
+
 The framing follows [actions_flash](https://github.com/ilyakurdyukov/actions_flash)
 and [actions-adfu](https://github.com/sonigeez/actions-adfu/blob/main/src/actions_adfu/protocol.py).
 Other Actions chips can share the response. It establishes communication
@@ -98,23 +147,6 @@ kernel and storage stack. It cannot serve as a standalone ROM loader.
 The [related Actions Linux driver](https://github.com/LeMaker/linux-actions/blob/7f697bae5f80090b20b4a58ea27ed578411e028f/drivers/usb/gadget/adfuserver.c#L1885-L1910)
 also waits for a separate upgrade application to initialize storage.
 Do not assume that its Linux update commands are available in the ROM.
-
-`./flash joinet-j13 diamond --yes`, `./flash joinet-j13 apps` and
-`./flash joinet-j13 splash` check the package and recovery response,
-then return an error before uploading anything. A compatible GS702C
-loader, verified logical file access, backup and restore are still needed.
-There is no Android installation fallback. Keep the boot and apps files
-together because the ramdisk verifies the complete apps digest.
-
-If a full stock FAT backup is available, mtools can prepare a **local copy**
-for inspection. The following operations require the captured stock boot
-and splash hashes, verify both files after replacement, and preserve the
-input. They never open USB. A stock file capture alone lacks this volume.
-
-```sh
-./flash joinet-j13 diamond --prepare-misc stock-actb.img local-boot-test.img
-./flash joinet-j13 splash --prepare-misc stock-actb.img local-splash-test.img
-```
 
 ## Drivers and startup
 
