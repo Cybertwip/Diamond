@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# Runs only on the QEMU virt board. Never initialize or repair block devices.
+export PATH=/bin:/sbin:/opt/diamond/bin HOME=/run
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mkdir -p /dev/pts /dev/shm /run/diagnostics /run/diamond-apps /run/diamond-userdata \
+    /storage/Device /storage/SD /storage/USB /opt/diamond/runtime /root
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
+
+fail() {
+    echo "DIAMOND ERROR: $*"
+    poweroff -f
+    while :; do sleep 1; done
+}
+arch=$(cat /etc/diamond-arch)
+echo "DIAMOND LINUX $arch $(uname -r)"
+profile=diamond-virtual
+capacity=85
+status=Discharging
+rotation=0
+for param in $(cat /proc/cmdline); do
+    case "$param" in
+        diamond.profile=*) profile=${param#*=} ;;
+        diamond.battery=*) capacity=${param#*=} ;;
+        diamond.charging=1) status=Charging ;;
+        diamond.rotation=180) rotation=180 ;;
+        diamond.smoke=1) export DIAMOND_SMOKE=1 ;;
+    esac
+done
+echo "$profile" >/etc/diamond-model
+power=/run/virtual-power/battery
+mkdir -p "$power"
+echo Battery >"$power/type"
+echo 1 >"$power/present"
+echo "$capacity" >"$power/capacity"
+echo "$status" >"$power/status"
+echo "DIAMOND PROFILE $profile rotation=$rotation battery=$capacity $status"
+while read -r module; do
+    insmod "/lib/modules/$module.ko" || fail "module $module"
+done </etc/modules
+ip link set lo up
+if [ -e /sys/class/net/eth0 ]; then
+    ip link set eth0 up
+    udhcpc -q -n -t 3 -i eth0 -s /etc/dhcp &
+fi
+for i in $(seq 1 60); do
+    [ -e /dev/fb0 ] && [ -e /dev/input/event0 ] && [ -e /dev/vda ] && break
+    sleep 0.1
+done
+[ -e /dev/fb0 ] || fail "virtio-gpu did not create fb0"
+for disk in /sys/block/vd*; do
+    [ -r "$disk/serial" ] || continue
+    dev=/dev/${disk##*/}
+    case "$(cat "$disk/serial")" in
+        diamond-data)
+            mount -t ext4 -o nosuid,nodev "$dev" /run/diamond-userdata || fail "data mount"
+            mkdir -p /run/diamond-userdata/diamond /run/diamond-userdata/files
+            mount --bind /run/diamond-userdata/files /storage/Device || fail "Device bind"
+            echo persistent >/run/diamond-storage-kind
+            touch /run/diamond-preferences-ready
+            echo "DIAMOND DATA mounted"
+            ;;
+        diamond-sd|diamond-usb)
+            case "$(cat "$disk/serial")" in
+                diamond-sd) dir=/storage/SD ;;
+                diamond-usb) dir=/storage/USB ;;
+            esac
+            mount -t ext4 -o nodev,nosuid "$dev" "$dir" ||
+                mount -t vfat -o nodev,nosuid "$dev" "$dir" || fail "media mount $dir"
+            mkdir -p "$dir"/books "$dir"/games "$dir"/media "$dir"/neogeo
+            if [ "$dir" = /storage/SD ]; then touch /run/diamond-sd-ready; fi
+            echo "DIAMOND MEDIA $dir"
+            ;;
+        diamond-apps)
+            root=/run/diamond-apps
+            mount -t ext4 -o ro,noload,nodev,nosuid "$dev" "$root" || fail "apps mount"
+            [ "$(cat "$root/etc/diamond-apps-board")" = "$(printf 'diamond-tablet\n%s' "$arch")" ] ||
+                fail "wrong apps architecture"
+            [ -x "$root/opt/diamond/bin/diamond-app-supervisor" ] || fail "missing apps supervisor"
+            mount --bind "$root/opt/diamond/runtime" /opt/diamond/runtime || fail "runtime bind"
+            ln -s "$root/opt/diamond/bin/diamond-app-supervisor" /opt/diamond/bin/diamond-app-supervisor
+            echo "$dev" >/run/diamond-apps-device
+            echo "DIAMOND APPS mounted $arch"
+            ;;
+    esac
+done
+for name in /sys/class/input/event*/device/name; do echo "DIAMOND INPUT $(cat "$name")"; done
+echo not-started >/run/diamond-splash-release
+dashboard --rotation "$rotation" &
+pid=$!
+while kill -0 "$pid" 2>/dev/null; do
+    if [ -f /run/diamond-ui-ready ]; then
+        echo "DIAMOND READY $arch $(cat /sys/class/graphics/fb0/virtual_size)"
+        break
+    fi
+    sleep 0.1
+done
+wait "$pid"
+fail "dashboard exited ($?)"

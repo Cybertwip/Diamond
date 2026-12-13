@@ -1,0 +1,26 @@
+{
+  "arm": {
+    "kernel": {
+      "path": "pool/main/l/linux/linux-image-6.1.0-50-armmp_6.1.176-1_armhf.deb",
+      "sha256": "ddd1d8dd0c6beabb9eb96bcfab26549eb30c63331bae31de481ffae4af0e982a",
+      "snapshot": "ae5950a72772d73d3f2a2b045dbdfaf7c104f8ee"
+    },
+    "busybox": {
+      "path": "pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_armhf.deb",
+      "sha256": "2f68dbeaebeda49f3cde34ac421d5add85fb1c837ff7c4a4971945340d9d66ff",
+      "snapshot": "a90d4d0faf10938cfa9b5287663e4ad910a81287"
+    }
+  },
+  "arm64": {
+    "kernel": {
+      "path": "pool/main/l/linux-signed-arm64/linux-image-6.1.0-50-arm64_6.1.176-1_arm64.deb",
+      "sha256": "914f75b57a8e165d85fb910c3e2dcc7000a05a9fea3f42f90b26e8dd590d5f06",
+      "snapshot": "b1240e42a82183916a039c2ffa7720377205e99d"
+    },
+    "busybox": {
+      "path": "pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_arm64.deb",
+      "sha256": "732c9135564fc71337e0e05fb4da4d11e6c28c1834bce3e405e575afef2a52f5",
+      "snapshot": "87bf504541e6583e6fef6ec0bc67537f53c327f2"
+    }
+  }
+}

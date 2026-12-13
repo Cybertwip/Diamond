@@ -15,6 +15,19 @@ BOARD_REPORT_ROOT := build/reports/$(PACKAGE_ARCH)
 HOST_TOOL_TAGS ?= $(shell pkg-config --exists libusb-1.0 2>/dev/null && echo libusb)
 MVII_FLASH_DRIVERS ?= $(abspath MVII/flash)
 all: j36-ultra
+.PHONY: diamond-virtual test-emulator
+diamond-virtual:
+	$(PYTHON) device/diamond-virtual/build.py --architecture "$(ARCHITECTURE)"
+test-emulator: diamond-virtual
+	./emulate diamond-virtual --smoke
+
+GALAXY_BOARDS := galaxy-a06-4g galaxy-a06-5g galaxy-a15-4g galaxy-a15-5g galaxy-a55-5g
+.PHONY: samsung $(GALAXY_BOARDS)
+samsung $(GALAXY_BOARDS): ARCHITECTURE = 64
+samsung: $(GALAXY_BOARDS) diamond-virtual
+$(GALAXY_BOARDS):
+	$(PYTHON) device/samsung/build.py $@ --architecture "$(ARCHITECTURE)"
+
 .PHONY: apps
 apps:
 	$(PYTHON) device/common/tablet_apps.py --architecture "$(ARCHITECTURE)" $(if $(APPS_BUNDLE),--output "$(APPS_BUNDLE)")

@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+import runpy
+import sys
+from pathlib import Path
+
+directory = Path(__file__).resolve().parent / "device/diamond-virtual"
+sys.path.insert(0, str(directory))
+sys.argv[1:] = ["--architecture=" + arg.split("=", 1)[1] if arg.startswith("ARCHITECTURE=") else arg
+                for arg in sys.argv[1:]]
+runpy.run_path(str(directory / "run.py"), run_name="__main__")

@@ -18,7 +18,8 @@ const EV_ABS: u16 = 3;
 const SYN_REPORT: u16 = 0;
 const SYN_MT_REPORT: u16 = 2;
 const SYN_DROPPED: u16 = 3;
-const BTN_TOUCH: u16 = 330;
+// QEMU's absolute virtio tablet reports contact as BTN_LEFT.
+const BTN_TOUCH: u16 = if cfg!(feature = "diamond-virtual") { 0x110 } else { 330 };
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const ABS_MT_SLOT: u16 = 47;
@@ -562,7 +563,17 @@ impl Input {
             let sys_name = PathBuf::from("/sys/class/input").join(path.file_name().unwrap()).join("device/name");
             let name = fs::read_to_string(&sys_name).unwrap_or_default().trim().to_owned();
             #[cfg(not(feature = "joinet-j13"))]
-            let is_touch = name.to_ascii_lowercase().contains("goodix");
+            let is_touch = if cfg!(feature = "diamond-virtual") {
+                name.eq_ignore_ascii_case("QEMU Virtio Tablet")
+            } else if cfg!(feature = "samsung-galaxy") {
+                // INPUT_PROP_DIRECT distinguishes a touchscreen from a touchpad.
+                // Check position axes below before accepting any input.
+                fs::read_to_string(sys_name.with_file_name("properties")).ok()
+                    .and_then(|props| u32::from_str_radix(props.split_whitespace().last()?, 16).ok())
+                    .is_some_and(|props| props & (1 << 1) != 0)
+            } else {
+                name.to_ascii_lowercase().contains("goodix")
+            };
             #[cfg(feature = "joinet-j13")]
             let is_touch = super::joinet::is_touch(&name, &sys_name);
             let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {

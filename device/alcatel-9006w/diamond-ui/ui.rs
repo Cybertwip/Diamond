@@ -40,11 +40,17 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
 
 const UI_REVISION: &str = "r22.3.51-charge-park";
 const J13: bool = cfg!(feature = "joinet-j13");
-const DEFAULT_ROTATION: Rotation = if J13 { Rotation::R180 } else { Rotation::R90 };
-const TABLET: &str = if J13 { "Joinet J13" } else { "Alcatel 9006W" };
-const TOUCH_WAIT: &str = if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
+const VIRTUAL: bool = cfg!(feature = "diamond-virtual");
+const GALAXY: bool = cfg!(feature = "samsung-galaxy");
+const DEFAULT_ROTATION: Rotation = if VIRTUAL { Rotation::R0 } else if J13 { Rotation::R180 } else { Rotation::R90 };
+const TABLET: &str = if VIRTUAL { "Emulator" } else if GALAXY { "Galaxy" } else if J13 { "Joinet J13" } else { "Alcatel 9006W" };
+const TOUCH_WAIT: &str = if VIRTUAL { "Waiting for virtio tablet" }
+    else if GALAXY { "Waiting for direct evdev touch" }
+    else if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
 const STATE_DIR: &str = "/run/diamond-userdata/diamond";
-const SETTINGS: &str = if J13 { "/run/diamond-userdata/diamond/j13-ui.settings" }
+const SETTINGS: &str = if VIRTUAL { "/run/diamond-userdata/diamond/virtual-ui.settings" }
+                       else if GALAXY { "/run/diamond-userdata/diamond/galaxy-ui.settings" }
+                       else if J13 { "/run/diamond-userdata/diamond/j13-ui.settings" }
                        else { "/run/diamond-userdata/diamond/alcatel-ui.settings" };
 const FILE_ROOT: &str = "/storage/Device";
 const USB_SHARE: &str = "/run/diamond-usb-share";
@@ -122,7 +128,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--width" => value.width = argument.parse().map_err(|_| invalid("invalid preview width"))?,
             "--height" => value.height = argument.parse().map_err(|_| invalid("invalid preview height"))?,
             "--rotation" => value.rotation = Some(match argument.as_str() {
-                "0" if J13=>Rotation::R0, "180" if J13=>Rotation::R180,
+                "0" if J13||VIRTUAL=>Rotation::R0, "180" if J13||VIRTUAL=>Rotation::R180,
                 "90"=>Rotation::R90,"270"=>Rotation::R270,_=>return Err(invalid("Unsupported tablet rotation")),
             }),
             "--preview-select" => value.preview_select = argument.parse().map_err(|_| invalid("invalid preview selection"))?,
@@ -348,7 +354,8 @@ impl Status {
     }
     fn read(gauge:&mut touch_policy::BatteryDisplay) -> Self {
         let light = brightness();
-        let mut battery=battery_read(Path::new("/sys/class/power_supply"));
+        let supplies=if VIRTUAL {"/run/virtual-power"} else {"/sys/class/power_supply"};
+        let mut battery=battery_read(Path::new(supplies));
         let estimate=battery.as_ref().ok().filter(|b|b.estimated).and_then(|b|b.capacity);
         let filtered=gauge.sample(estimate);
         if let Ok(value)=&mut battery {
@@ -1130,7 +1137,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::WarmBoot => "UNAVAILABLE".into(),
         S::Theme => if app.light{"LIGHT"}else{"DARK"}.into(),
         S::Power => "POWER OPTIONS".into(),
-        S::Recovery => if J13 {"ADFU INFORMATION"} else {"USB FLASHING MODE"}.into(),
+        S::Recovery => if VIRTUAL || GALAXY {"UNAVAILABLE"} else if J13 {"ADFU INFORMATION"} else {"USB FLASHING MODE"}.into(),
         S::Notifications => app.alerts.mode().title().into(),
     })
 }
@@ -1153,6 +1160,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::WarmBoot=>Action::Info("Warm boot is unavailable on this device."),
         S::Theme=>Action::Theme,
         S::Power=>Action::Power,
+        S::Recovery if VIRTUAL || GALAXY=>Action::Info("Recovery is unavailable on this target."),
         S::Recovery=>Action::Edl,
         S::Notifications=>Action::ToggleNotifications,
     })
@@ -1337,10 +1345,17 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             #[cfg(feature = "joinet-j13")]
             rows.extend([("BOARD".into(), TABLET.into()), ("HDMI".into(), app.status.hdmi.clone())]);
             #[cfg(not(feature = "joinet-j13"))]
-            rows.extend([
+            if VIRTUAL || GALAXY {
+                rows.extend([
+                    ("BOARD".into(), TABLET.into()),
+                    ("PROFILE".into(), attribute("/etc/diamond-model")),
+                ]);
+            } else {
+                rows.extend([
                 ("MODEM".into(),if !app.status.radio.available{"UNAVAILABLE"}else if !app.status.radio.registered{"NOT REGISTERED"}else{"REGISTERED"}.into()),
                 ("IMEI".into(),app.device_identity.label().to_owned()),
-            ]);
+                ]);
+            }
             debug_assert_eq!(rows.len(),DEVICE_INFO_ROWS);
             app.info_scroll=app.info_scroll.min(rows.len().saturating_sub(view::info_visible(h)));
             view::device_info(screen,&rows,app.info_scroll);
@@ -1871,7 +1886,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Edl=>app.page=Page::Edl,
         Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
             let target=match action {
-                Action::ConfirmEdl if !J13 && app.page==Page::Edl=>Some("edl"),
+                Action::ConfirmEdl if !J13 && !VIRTUAL && !GALAXY && app.page==Page::Edl=>Some("edl"),
                 Action::PowerOff if app.page==Page::Power=>Some("poweroff"),
                 Action::Reboot if app.page==Page::Power=>Some("reboot"),_=>None,
             };
@@ -2051,6 +2066,8 @@ fn run_live(options: Options) -> io::Result<()> {
     let show_update=|app:&App| app.page==Page::Home && !app.alerts.visible() && !app.screen_lock.captures_input()
         && !app.usb.active() && !app.debug_usb.active() && !app.busy && !app.app_menu;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
+    // Use the absolute axis ranges reported by the direct touchscreen or virtio tablet.
+    if VIRTUAL || GALAXY { app.calibrated=true; app.auto_rotate=false; }
     app.phone_capable = Path::new("/run/diamond-modem-present").is_file();
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
     startup_stage("mapping-framebuffer-without-modeset");
@@ -2128,12 +2145,14 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut volume_visual=(false,None);
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
-    let gpu_enabled=if J13 {
+    let gpu_enabled=if VIRTUAL || GALAXY {
+        false
+    }else if J13 {
         Path::new("/opt/diamond/bin/pvr-render").is_file()
     }else{
         !matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"))
     };
-    let policy=if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
+    let policy=if VIRTUAL || GALAXY {"software-fbdev"} else if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
     eprintln!("Diamond: renderer policy {policy}");
     let _=fs::write("/run/diagnostics/dashboard-renderer-policy",format!("{policy}\n"));
     let mut gpu_retry=started;
@@ -2375,6 +2394,9 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
         }
         while let Some(event)=events.pop_front(){
+            if VIRTUAL && matches!(event, Event::Touch(Touch::Down(..))) && std::env::var_os("DIAMOND_SMOKE").is_some() {
+                eprintln!("DIAMOND TOUCH down");
+            }
             frame_clock.invalidate();
             if app.screen_lock.captures_input() {
                 let now=Instant::now();

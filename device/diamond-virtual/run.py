@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Run a real Linux kernel with the Diamond dashboard on QEMU virt."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+from guest import ARCH, HERE, ROOT, sha256
+
+GALAXY = json.loads((HERE.parent / "samsung/boards.json").read_text())
+
+
+def dimensions(board, native):
+    if board == "diamond-virtual":
+        return 1024, 600
+    short, long = GALAXY[board]["panel"]
+    # The touch dashboard runs in landscape. Keep the exact aspect ratio
+    # while reducing the framebuffer blit cost under software emulation.
+    return (long, short) if native else (long * 576 // short, 576)
+
+
+def ext4(path, size, seed=None):
+    if path.is_file() and not path.is_symlink():
+        return
+    mkfs = shutil.which("mkfs.ext4")
+    if not mkfs:
+        for prefix in ("/opt/homebrew/opt/e2fsprogs", "/usr/local/opt/e2fsprogs", "/usr", ""):
+            candidate = Path(prefix + "/sbin/mkfs.ext4")
+            if candidate.is_file():
+                mkfs = str(candidate)
+                break
+    if not mkfs:
+        raise ValueError("Install e2fsprogs to create virtual disks.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # mkfs only ever sees a newly created, private regular file.
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        new = Path(tmp) / "new.raw"
+        with new.open("xb") as f:
+            f.truncate(size << 20)
+        populate = ["-d", str(seed)] if seed else []
+        subprocess.run([mkfs, "-q", "-F", *populate, new], check=True)
+        os.link(new, path)
+
+
+def disk(tag, path, *, readonly=False, snapshot=False):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Expected a regular {tag} image: {path}")
+    options = f"if=none,format=raw,id={tag},file={str(path.absolute()).replace(',', ',,')}"
+    if readonly:
+        options += ",readonly=on"
+    if snapshot:
+        options += ",snapshot=on"
+    return ["-drive", options, "-device", f"virtio-blk-device,drive={tag},serial=diamond-{tag}"]
+
+
+def qemu_args(bits, package, width, height, args):
+    cpu, program = {32: ("cortex-a15", "arm"), 64: ("cortex-a53", "aarch64")}[bits]
+    params = (f"console=ttyAMA0 rdinit=/init panic=1 loglevel=4 diamond.profile={args.board} "
+              f"diamond.battery={args.battery} diamond.charging={int(args.charging)} "
+              f"diamond.rotation={args.rotation} diamond.smoke={int(args.smoke)}")
+    return ["qemu-system-" + program, "-machine", "virt,gic-version=2,highmem=off", "-cpu", cpu,
+            "-global", "virtio-mmio.force-legacy=false",
+            "-m", "1024", "-smp", "1" if bits == 32 else "2", "-nodefaults", "-no-reboot", "-monitor", "none",
+            "-kernel", str(package / "vmlinuz"), "-initrd", str(package / "initramfs.cpio.gz"),
+            "-append", params,
+            "-device", f"virtio-gpu-device,xres={width},yres={height}",
+            "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
+            "-device", "virtio-rng-device",
+            *(["-nic", "none"] if args.offline else
+              ["-netdev", "user,id=net", "-device", "virtio-net-device,netdev=net"])]
+
+
+def qmp(stream, cmd, **args):
+    stream.write(json.dumps({"execute": cmd, "arguments": args}).encode() + b"\n")
+    while True:
+        reply = json.loads(stream.readline())
+        if "error" in reply:
+            raise ValueError(f"QEMU {cmd}: {reply['error']}")
+        if "return" in reply:
+            return reply["return"]
+
+
+def smoke(cmd, tmp, report, arch, apps, args, width, height):
+    report.mkdir(parents=True, exist_ok=True)
+    log = report / "serial.log"
+    sock = tmp / "monitor"
+    cmd += ["-display", "none", "-serial", "file:" + str(log),
+            "-qmp", "unix:" + str(sock) + ",server=on,wait=off"]
+    start = time.monotonic()
+    markers = [f"DIAMOND READY {arch} {width},{height}", f"DIAMOND PROFILE {args.board} ",
+               "DIAMOND DATA mounted", "DIAMOND MEDIA /storage/SD",
+               "QEMU Virtio Tablet", "Single; X"]
+    if args.usb:
+        markers.append("DIAMOND MEDIA /storage/USB")
+    if apps:
+        markers.append("DIAMOND APPS mounted " + arch)
+    if "-netdev" in cmd:
+        markers.append("DIAMOND NETWORK eth0")
+    log.write_bytes(b"")
+    with subprocess.Popen(cmd) as proc:
+        try:
+            while True:
+                text = log.read_text(errors="replace")
+                missing = [x for x in markers if x not in text]
+                if proc.poll() is not None or "DIAMOND ERROR" in text or time.monotonic()-start > args.timeout:
+                    raise ValueError(f"Boot failed, missing {missing}. See {log}\n{text[-1250:]}")
+                if not missing:
+                    break
+                time.sleep(.2)
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(10)
+                s.connect(str(sock))
+                with s.makefile("rwb", buffering=0) as conn:
+                    if "QMP" not in json.loads(conn.readline()):
+                        raise ValueError("No QMP greeting")
+                    qmp(conn, "qmp_capabilities")
+                    shot = report / "dashboard.ppm"
+                    # Wait for the deferred fbdev upload, especially with TCG.
+                    for _ in range(20):
+                        qmp(conn, "screendump", filename=str(shot))
+                        frame = shot.read_bytes()
+                        if frame.startswith(f"P6\n{width} {height}\n".encode()) and len(set(frame[64:])) >= 16:
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise ValueError(f"Dashboard display is blank. See {shot}")
+                    # Send a press in the empty space above the app carousel.
+                    qmp(conn, "input-send-event", events=[
+                        {"type": "abs", "data": {"axis": "x", "value": 16384}},
+                        {"type": "abs", "data": {"axis": "y", "value": 6800}},
+                        {"type": "btn", "data": {"button": "left", "down": True}}])
+                    time.sleep(.15)
+                    qmp(conn, "input-send-event", events=[
+                        {"type": "btn", "data": {"button": "left", "down": False}}])
+                    for _ in range(80):
+                        if "DIAMOND TOUCH down" in log.read_text(errors="replace"):
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise ValueError(f"Dashboard did not receive the tablet press. See {log}")
+                    qmp(conn, "quit")
+            proc.wait(timeout=10)
+            print(f"Diamond {arch} dashboard ready in {time.monotonic()-start:.1f}s. {shot}")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("board", nargs="?", default="diamond-virtual", choices=["diamond-virtual", *GALAXY])
+    parser.add_argument("--architecture", type=int, choices=ARCH)
+    parser.add_argument("--native-resolution", action="store_true", help="Use the full Galaxy panel resolution")
+    parser.add_argument("--battery", type=int, default=85, help="Simulated percentage (0-100)")
+    parser.add_argument("--charging", action="store_true")
+    parser.add_argument("--rotation", type=int, choices=(0, 180), default=0)
+    parser.add_argument("--smoke", action="store_true", help="Boot headlessly with disposable disks and check the dashboard")
+    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--offline", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--no-apps", action="store_true")
+    group.add_argument("--apps", type=Path)
+    for role in ("sd", "usb"):
+        parser.add_argument("--"+role, type=Path, help="Directory or raw filesystem image, used as a disposable copy")
+    args = parser.parse_args()
+    try:
+        default = "64" if args.board in GALAXY else "32"
+        bits = args.architecture or int(os.getenv("ARCHITECTURE", os.getenv("DIAMOND_ARCHITECTURE", default)))
+        if bits not in ARCH:
+            raise ValueError("Select ARCHITECTURE=32 or 64")
+        if args.board in GALAXY and bits != 64:
+            raise ValueError("Galaxy targets require ARCHITECTURE=64")
+        if not 0 <= args.battery <= 100:
+            raise ValueError("Battery percentage must be in 0..100")
+        arch = ARCH[bits]
+        base = ROOT / "build/package" / arch
+        package = base / "diamond-virtual"
+        if not (package / "manifest.json").is_file():
+            raise ValueError(f"Build first with make diamond-virtual ARCHITECTURE={bits}")
+        manifest = json.loads((package / "manifest.json").read_text())
+        if manifest.get("architecture") != arch or manifest.get("schema") != "diamond.emulator.v1":
+            raise ValueError("Incompatible emulator manifest")
+        for name in ("vmlinuz", "initramfs.cpio.gz"):
+            if sha256(package / name) != manifest.get("sha256", {}).get(name):
+                raise ValueError("Incomplete emulator package. Rebuild before launch.")
+        width, height = dimensions(args.board, args.native_resolution)
+        cmd = qemu_args(bits, package, width, height, args)
+        if not shutil.which(cmd[0]):
+            raise ValueError(f"Missing {cmd[0]}. Install QEMU system emulation.")
+        apps = args.apps or (base / "apps.img" if not args.no_apps and (base / "apps.img").exists() else None)
+        print(f"Diamond Emulator · {args.board} · ARM{bits} · {apps or 'standalone dashboard'}", flush=True)
+        with tempfile.TemporaryDirectory(prefix="diamond-", dir="/tmp") as scratch:
+            tmp = Path(scratch)
+            state = tmp if args.smoke else ROOT / "build/emulator" / arch / args.board
+            for tag in ("data", "sd", "usb"):
+                source = getattr(args, tag, None)
+                if tag == "usb" and source is None:
+                    continue
+                if source and not source.is_dir():
+                    cmd += disk(tag, source, snapshot=True)
+                else:
+                    path = (tmp if source else state) / (tag + ".raw")
+                    ext4(path, 512 if tag != "data" else 256, source)
+                    cmd += disk(tag, path)
+            if apps:
+                cmd += disk("apps", apps, readonly=True)
+            if args.smoke:
+                report = ROOT / "build/reports" / arch / args.board
+                smoke(cmd, tmp, report, arch, apps, args, width, height)
+            else:
+                title = GALAXY.get(args.board, {}).get("name", args.board)
+                raise SystemExit(subprocess.call(cmd + ["-name", f"Diamond Emulator - {title} ARM{bits}", "-serial", "stdio"]))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"Diamond Emulator: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

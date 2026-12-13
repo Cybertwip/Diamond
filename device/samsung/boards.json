@@ -1,0 +1,27 @@
+{
+  "galaxy-a06-4g": {
+    "name": "Samsung Galaxy A06 4G", "device": "a06",
+    "models": ["SM-A065F", "SM-A065M"],
+    "panel": [720, 1600]
+  },
+  "galaxy-a06-5g": {
+    "name": "Samsung Galaxy A06 5G", "device": "a06x",
+    "models": ["SM-A066B", "SM-A066E", "SM-A066M"],
+    "panel": [720, 1600]
+  },
+  "galaxy-a15-4g": {
+    "name": "Samsung Galaxy A15 4G", "device": "a15",
+    "models": ["SM-A155F", "SM-A155M", "SM-A155N"],
+    "panel": [1080, 2340]
+  },
+  "galaxy-a15-5g": {
+    "name": "Samsung Galaxy A15 5G", "device": "a15x",
+    "models": ["SM-A1560", "SM-A156B", "SM-A156E", "SM-A156M", "SM-A156U", "SM-A156U1", "SM-A156W"],
+    "panel": [1080, 2340]
+  },
+  "galaxy-a55-5g": {
+    "name": "Samsung Galaxy A55 5G", "device": "a55x",
+    "models": ["SM-A5560", "SM-A556B", "SM-A556E"],
+    "panel": [1080, 2340]
+  }
+}

@@ -82,11 +82,15 @@ def host_triple() -> str:
     return host
 
 
-def components(host: str) -> list[dict]:
+def components(host: str, *, include_arm64: bool = False) -> list[dict]:
     result = []
+    targets = [(TARGET, ARM_STD_HASH)]
+    if include_arm64:
+        targets.append(("aarch64-unknown-linux-musl",
+                        "6c43b9165de9fd3b92ca371fd09cf725846557e2a8881b7b2557f674fa5e08ae"))
     for package, target, digest in [
         *[(name, host, digest) for name, digest in zip(("rustc", "cargo", "rust-std"), HOST_HASHES[host])],
-        ("rust-std", TARGET, ARM_STD_HASH),
+        *[("rust-std", target, digest) for target, digest in targets],
     ]:
         filename = f"{package}-{VERSION}-{target}.tar.xz"
         result.append({"filename": filename, "sha256": digest,
@@ -147,10 +151,10 @@ def extract_component(archive: Path, directory: Path) -> Path:
     return directory / expected
 
 
-def prepare_toolchain(stage: Path) -> tuple[Path, Path]:
+def prepare_toolchain(stage: Path, *, include_arm64: bool = False) -> tuple[Path, Path]:
     """Install verified components in stage, returning (cargo, rustc)."""
     host = host_triple()
-    records = components(host)
+    records = components(host, include_arm64=include_arm64)
     base = stage / "toolchain"
     base.mkdir(parents=True, exist_ok=True)
     prefix = base / f"rust-{VERSION}-{host}"

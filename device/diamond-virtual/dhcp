@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+case "$1" in
+    bound|renew)
+        ifconfig "$interface" "$ip" netmask "$subnet"
+        ip route replace default via "${router%% *}"
+        : >/etc/resolv.conf
+        for server in $dns; do echo "nameserver $server" >>/etc/resolv.conf; done
+        echo "DIAMOND NETWORK $interface $ip"
+        ;;
+esac
