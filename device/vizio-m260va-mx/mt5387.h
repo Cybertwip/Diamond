@@ -23,6 +23,7 @@ struct tv_timer {
 
 struct mt5387 {
     struct tv_screen screen;
+    struct tv_osd osd;
     struct tv_timer timer;
     volatile uint32_t *bim;
     volatile uint32_t *ir;
@@ -45,8 +46,15 @@ struct tv_services {
     enum tv_source (*active_source)(void *context);
     int (*select_source)(void *context, enum tv_source source);
     int (*standby)(void *context);
+    /* Optional dedicated Linux buffer, outside the loader, stack, staging
+     * area and display. quiesce must stop all DMA except the live OSD and
+     * leave the CPU in the identity-mapped state required by linux_jump.S. */
+    uint32_t linux_base, linux_bytes;
+    int (*quiesce)(void *context);
 };
 
+int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
+                         void *dest, uint32_t physical, uint32_t bytes, uint32_t *fdt);
 int mt5387_display(struct tv_screen *out, const volatile uint32_t *plane, const struct tv_osd *arena);
 void mt5387_present(const struct tv_screen *out, const uint32_t *source);
 int mt5387_attach(struct mt5387 *tv, const struct tv_osd *arena, uint32_t timer_hz);
