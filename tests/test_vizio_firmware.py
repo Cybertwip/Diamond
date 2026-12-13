@@ -18,6 +18,24 @@ sys.path.pop(0)
 
 
 class VizioFirmwareTests(unittest.TestCase):
+    def test_diamond_update_is_never_a_stock_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "upgrade.pkg"
+            payload = b"test"
+            for magic in (b"DMLX0001", b"DMTV0001"):
+                header = struct.pack("<8s16sII32s", magic, b"vizio-m260va-mx", 17,
+                                     len(payload), hashlib.sha256(payload).digest())
+                path.write_bytes(header + bytes(64) + payload)
+                report = inspect_image(path)
+                self.assertFalse(report["flashable"])
+                self.assertEqual(report["format"], "Diamond TV CTW")
+                self.assertEqual(report["ram_only"], magic == b"DMLX0001")
+                self.assertEqual(report["board"], "vizio-m260va-mx")
+                self.assertEqual(report["version"], 17)
+                path.write_bytes(header + bytes(64) + payload[::-1])
+                with self.assertRaisesRegex(ValueError, "payload hash"):
+                    inspect_image(path)
+
     def test_lzhs_literals_overlapping_run_and_bounds(self):
         # A literal 1, then a three-byte run one byte back.
         member = lzhs.HEADER.pack(4, 3, 4, bytes(7)) + bytes.fromhex("18 00 40")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Verify and publish a single RAM-only USB file for an existing Diamond loader."""
+"""Stage a RAM-only update for an existing Diamond loader, separate from stock USB files."""
 import argparse
 import hashlib
 import json
@@ -17,7 +17,7 @@ import softboot
 import update
 
 HERE = port.HERE
-OUTPUT = port.ROOT / "build/package/armv5te" / HERE.name
+OUTPUT = port.ROOT / "build/stage/armv5te" / HERE.name / "post-install"
 DTB = "mt5387-vizio-m260va-mx.dtb"
 INITRD = "initramfs.cpio.gz"
 sys.path.insert(0, str(HERE.parent / "common"))
@@ -55,7 +55,7 @@ def check_output():
         return dest
     for p in OUTPUT.iterdir():
         if p != dest or not p.is_file():
-            raise ValueError(f"Move unrelated output out of the USB folder first: {p}")
+            raise ValueError(f"Unexpected file in the post-install staging directory: {p}")
     if dest.exists():
         with dest.open("rb") as stream:
             if stream.read(24) != b"DMLX0001" + update.BOARD.ljust(16, b"\0"):
@@ -65,7 +65,7 @@ def check_output():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-only", action="store_true", help="Read back the published USB file")
+    parser.add_argument("--verify-only", action="store_true", help="Check the staged Diamond-only file")
     parser.add_argument("--version", type=int, help="Positive 32-bit version, defaults to Unix seconds")
     args = parser.parse_args()
     dest = check_output()

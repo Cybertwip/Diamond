@@ -35,9 +35,10 @@ test-samsung: samsung
 
 .PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock vizio-records
 .PHONY: vizio-emulator vizio-ram-update test-vizio-package
-# The only USB output is a signed RAM diagnostic for a running Diamond loader.
+# The stock USB folder is reserved for Vizio firmware. CTWs require Diamond.
 vizio-m260va: vizio-m260va-mx
 vizio-m260va-mx: vizio-emulator vizio-ram-update
+	@echo "MT5387 bring-up only. No stock Vizio USB package was generated."
 vizio-emulator vizio-ram-update test-vizio vizio-usb-photos: ARCHITECTURE = 32
 vizio-emulator:
 	@test "$(ARCHITECTURE)" = 32 || { echo 'The ARM926 prototype requires ARCHITECTURE=32.'; exit 1; }

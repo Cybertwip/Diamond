@@ -136,6 +136,16 @@ def inspect_image(path):
     found = {}
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         digest = hashlib.sha256(data).hexdigest()
+        if data[:8] in (b"DMLX0001", b"DMTV0001"):
+            if len(data) <= 128 or struct.unpack_from("<I", data, 28)[0] != len(data)-128:
+                raise ValueError("Invalid Diamond TV package length")
+            if hashlib.sha256(memoryview(data)[128:]).digest() != data[32:64]:
+                raise ValueError("Diamond TV package payload hash mismatch")
+            return {"file": path.name, "bytes": info.st_size, "sha256": digest,
+                    "format": "Diamond TV CTW", "ram_only": data[:8] == b"DMLX0001",
+                    "board": data[8:24].rstrip(b"\0").decode("ascii"),
+                    "version": struct.unpack_from("<I", data, 24)[0], "flashable": False,
+                    "note": "Requires a running Diamond loader. Stock Vizio cannot install this file."}
         if data[:4] == b"P935":
             return {"file": path.name, "bytes": info.st_size, "sha256": digest,
                     **inspect_firm(data[:]), "flashable": False,
@@ -160,7 +170,7 @@ def inspect_image(path):
 
 
 def default_images(folder):
-    extensions = {".bin", ".utv", ".img", ".rom", ".pkg", ".upg", ".fw"}
+    extensions = {".bin", ".utv", ".img", ".rom", ".pkg", ".upg", ".fw", ".ctw"}
     return sorted(path for root in (folder, folder / "reference") if not root.is_symlink()
                   for path in root.glob("*") if path.suffix.lower() in extensions)
 

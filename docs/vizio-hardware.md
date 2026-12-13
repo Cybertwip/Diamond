@@ -113,3 +113,49 @@ Run `make test-vizio-drivers` for the host checks. `test_hardware.c`
 uses register arrays and an I²C fixture. The tests cover key debounce and
 timer wrap, pin direction and mux checks, both HDMI selections, progressive
 and interlaced readings, PLL command bytes, status and transport errors.
+
+## Warm handoff to Linux
+
+`make vizio-drivers` cross-compiles the ARM926EJ-S library and checks
+that it links. `mt5387_start` expects an initialized OSD1 display plane
+at `0x20021100`, a running BIM timer 2, IR and board services. The
+display code accepts a single RGB565 or ARGB8888 region in an exclusively
+owned OSD arena. It keeps the existing timing, panel and backlight.
+
+The USB host driver expects a powered and quiescent controller. In the
+V2.19 main image the descriptor at `0x75602c` identifies the block at
+`0x20029000`. The PHY check at `0x2de44e` reads the ID at offset
+`0x420`. The transmit and FIFO paths at `0x2d70a6` and `0x2d7638` use
+the core at offset `0x800` and byte count at `0x6ec`. The board owner
+must supply the clocks, PHY, VBUS, distinct TX1/RX2 FIFOs and exclusive
+access with USB interrupts and DMA stopped. The reader uses the
+[USB bulk-only transport](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf)
+to read a single mass storage drive. QEMU uses a separate OHCI driver.
+
+The board supplies a page-aligned RAM window above or at 32 MiB with
+no loader, stack, USB staging area or active buffers in it. The handoff
+checks the TV's 64 MiB profile and refuses to overwrite the OSD. Offsets
+are relative to the start of that window.
+
+| Offset | Use |
+| --- | --- |
+| 0 | ARM zImage of up to 4 MiB |
+| 4 MiB | Space reserved for decompressor BSS, stack and heap |
+| 5 MiB | Private device tree with the actual timer rate and display |
+| 6 MiB | Gzip initramfs and diagnostic PID 1 |
+
+The board must reserve the whole OSD arena, including its descriptors,
+outside the low 16 MiB. The handoff fills in the live framebuffer address,
+stride and format, then calls the board's `quiesce` callback to prepare
+for [ARM Linux entry](https://docs.kernel.org/arch/arm/booting.html).
+The CPU must be in supervisor mode with identity-mapped code and stack,
+MMU and data cache off, and DMA stopped apart from the reserved display.
+
+`make vizio-kernel` builds the MT5387 machine description, primary BIM
+interrupt controller and timer drivers. Timer 0 uses IRQ 3 for clock
+events. Timer 2 counts down as a clock source. The register layout
+is consistent with a [related BIM header](https://github.com/icplus/Umind-eCos-mt7628/blob/master/ra305x_ap_adv/ra305x_router/drivers/usbhost/include/inc/x_bim.h).
+The actual board must establish the counter rate (27 or 54 MHz).
+The [signed RAM test](emulator.md#signed-ram-diagnostic-for-a-running-diamond-loader)
+prepares this tree and then runs Linux with QEMU peripherals. The
+MT5387 interrupt delivery, clock rate and display still need hardware tests.

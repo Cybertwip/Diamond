@@ -80,16 +80,81 @@ Both names run the same native ARM926 prototype. Install `arm-none-eabi-gcc`
 and `arm-none-eabi-objcopy` in addition to QEMU. Photo export uses FFmpeg.
 
 ```sh
-make vizio-m260va
+make vizio-emulator
 ./emulate vizio-m260va
 make vizio-usb-photos
 ```
 
-`vizio-m260va-mx` is an equivalent build and emulator target. Use Left and
+`vizio-m260va-mx` is an equivalent emulator profile. Use Left and
 Right to choose an app, Enter to open it and Escape to return home. Enter
 starts or pauses the stopwatch and Left resets it. In Display, Enter cycles
 through a test pattern and solid colors. To interact on the TV, connect the
 host's video output to HDMI and put the emulator window on that screen.
+I opens the inputs screen, P blanks or wakes the display, and Left or
+Right on System opens the hardware page. The input readings in QEMU are
+simulated. See the [board I/O notes](vizio-hardware.md) for hardware coverage.
+
+### ARM926 Linux and USB
+
+**Stock Vizio V2.19 cannot run a Diamond CTW.** Leave the update drive
+disconnected from a stock TV. The first installation still requires a
+compatible Vizio USB package and a way to enter Diamond with the panel,
+RAM and peripherals initialized. Renaming a CTW to `.pkg` cannot do this.
+
+These tests are independent of the firmware backup and the release key.
+Install the GNU ARM bare-metal toolchain with newlib, a C compiler, QEMU
+system ARM, OpenSSL 3 and the device tree compiler including `fdtget`
+and `fdtput`. The local Linux build uses the Diamond VM on macOS or the
+Linux host with `arm-linux-gnueabihf-gcc`, Git, make, bc, flex and bison.
+
+```sh
+make test-vizio-drivers
+make test-vizio-linux
+make test-vizio-kernel
+```
+
+`test-vizio-linux` downloads the [QEMU ARMv5 test kernel and device tree](https://github.com/qemu/qemu/blob/master/tests/functional/arm/test_tuxrun.py)
+and checks both file hashes. Run `./emulate vizio-m260va-mx --linux --offline`
+to reuse them. `test-vizio-kernel` builds and boots the local kernel with
+both MT5387 and Versatile/PB support. The two tests exercise a signed RAM
+boot and an update to an inactive bank simulated entirely in memory. Each
+checks cancellation, confirmation, USB readback and Linux reaching PID 1.
+For an interactive run, use the test packages from the most recent run.
+
+```sh
+tv=build/stage/armv5te/vizio-m260va-mx/linux-ram
+./emulate vizio-m260va-mx --usb "$tv/boot-test.ctw"
+./emulate vizio-m260va-mx --usb "$tv/upgrade-test.ctw"
+```
+
+Open System, press Enter to check the drive, then Enter again to confirm
+or Escape to cancel. These packages have a QEMU board ID and disposable
+test key. Test images, ELF files, drivers and kernel objects stay under
+`build/stage/`. Serial logs and screen captures go to
+`build/reports/armv5te/vizio-m260va-mx/linux-ram/`.
+
+### Signed RAM diagnostic for a running Diamond loader
+
+```sh
+make vizio-m260va-mx
+make test-vizio-package
+```
+
+The first command uses the normal Diamond update signer and stages
+`build/stage/armv5te/vizio-m260va-mx/post-install/DIAMOND.CTW`.
+The stock USB directory `build/package/armv5te/vizio-m260va-mx/` stays
+empty until a compatible first-install package is available. The second command reads
+that file and repeats the test. Both run the ARM926 board library's
+FAT reader, signature check, device-tree preparation and RAM layout checks
+in QEMU. Linux then uses the Versatile/PB peripheral tree with the exact
+kernel and initramfs from the CTW. The test checks for the kernel version
+from PID 1. It cannot validate the physical TV's clocks, USB PHY or panel.
+
+Only a board already running the Diamond loader can read this file from
+the root of a FAT16 or FAT32 drive. The diagnostic runs from RAM, prints
+the Linux release and waits. It leaves flash unchanged. A persistent
+Diamond upgrade requires an inactive bank and a recoverable boot selector.
+Neither has been established on this TV's NOR layout.
 
 ### USB photo test
 

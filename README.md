@@ -37,7 +37,9 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 [Diamond Emulator](docs/emulator.md) boots the ARM32 and ARM64 dashboards in QEMU.
 It also includes Galaxy A06, A15 and A55 diagnostic profiles and a native
-Vizio M260VA / M260VA-MX prototype. These development targets produce no flashable images.
+[Vizio M260VA / M260VA-MX prototype](docs/emulator.md#vizio-m260va-and-m260va-mx).
+Its signed ARM926 Linux RAM diagnostic requires a running Diamond loader.
+Stock Vizio firmware cannot install it.
 
 ## Compatibility
 
