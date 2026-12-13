@@ -31,11 +31,11 @@ class GpuAppLifecycle(unittest.TestCase):
         self.assertIn('vertices:std::mem::take(&mut self.vertices)', RUST)
 
     def test_wire_protocol_versions_and_dropped_frame_handling(self):
-        self.assertIn('Self::spawn(command,7)', RUST)
-        self.assertIn('reply(7)', ADRENO)
-        self.assertIn('Self::spawn(command, 8)', RUST)
-        self.assertIn('putchar(8)', MALI)
-        self.assertIn('protocol == 8 && status[0] == 2', RUST)
+        self.assertIn('Self::spawn(command,10)', RUST)
+        self.assertIn('reply(10)', ADRENO)
+        self.assertIn('Self::spawn(command, 11)', RUST)
+        self.assertIn('putchar(11)', MALI)
+        self.assertIn('protocol == 11 && status[0] == 2', RUST)
         self.assertIn('putchar(2)', MALI)
         self.assertIn('errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR', MALI)
 
