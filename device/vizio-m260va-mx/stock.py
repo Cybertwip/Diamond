@@ -28,6 +28,10 @@ CONFIG = 0x700000
 BLOCK_BYTES = 0x10000
 HEADER_BYTES = 0x90
 WARM_ID = b"Diamond MT5387 warm v1\0"
+# The offsets below describe the two decoded programs from the local VA
+# backup. The version string alone cannot identify a particular X935 build.
+VA_LOADER_SHA256 = "a23d0286be8e51fce9fdb0e10f45486b1404b72b91a8ac04a084287f2916c0cc"
+VA_MAIN_SHA256 = "a1a83a3e0b2e467ceb319b7375a7290304d0b74e2cc9e6e34851f2afa72c23f4"
 
 
 def word_sum(data):
@@ -51,6 +55,33 @@ def firmware_references(main):
         "mt5387_fbm_profiles_mib": sorted({int(size) for size in profiles}),
         "nucleus_plus": b"Nucleus PLUS - Integrator" in main,
     }
+
+
+def usb_discovery(boot, main):
+    """Distinguish startup discovery from the running TV's upgrade view."""
+    match = re.search(rb"VIZIO_[A-Z0-9_]+_MT5387_[A-Z0-9_]+\x00", boot)
+    result = {
+        "filename_prefix": match[0][:-1].decode("ascii") if match else None,
+        "default_filename": "upgrade.pkg" if b"upgrade.pkg\0" in boot else None,
+        "fat_mount": b"/mnt/usb_0\0" in boot,
+    }
+    if hashlib.sha256(boot).hexdigest() == VA_LOADER_SHA256:
+        # X935 +0x550 calls the USB check before the P935 load at +0x572.
+        # The filename comparison at +0x5b32 ends at the sixth underscore.
+        # +0x60b8 loads the polling deadline for already detected media.
+        result["startup"] = {
+            "scan_before_firm": True,
+            "medium_wait_ms": struct.unpack_from("<I", boot, 0x6370)[0],
+            "directory": "/",
+            "search_order": [result["filename_prefix"] + "_*.pkg", result["default_filename"]],
+            "maximum_file_bytes": 1 << 26,
+        }
+    if hashlib.sha256(main).hexdigest() == VA_MAIN_SHA256:
+        # P935 at 0x10000. The callback at 0x15d9c0 checks the wake reason
+        # before subscribing to USB events. This value is not a key code.
+        result["running_tv"] = {"wake_reason": main[0x14d9ce], "log_label": "MENU pressed",
+                                "first_filename": "upgrade.pkg"}
+    return result
 
 
 def decode_p935(component, padding=None):
@@ -115,7 +146,7 @@ def fit_report(data, original, component):
             "erase_block_bytes": BLOCK_BYTES}
 
 
-def parse_backup(data):
+def decode_loader(data):
     if len(data) != NOR_SIZE:
         raise ValueError("Expected an 8 MiB VA NOR backup")
     # The raw boot area has a TPV trailer. The first stage and the X935
@@ -128,7 +159,11 @@ def parse_backup(data):
     for at, name in [(0, b"TPV"), (16, b"#DH@FiRm"), (32, b"VIZIO_VA"), (64, b"IDTV")]:
         if not data.startswith(name + b"\0", TRAILER + at):
             raise ValueError("Inconsistent MediaTek loader trailer")
-    boot = lzhs.decode(data[LOADER + 64:LOADER + 64 + length])
+    return lzhs.decode(data[LOADER + 64:LOADER + 64 + length])
+
+
+def parse_backup(data):
+    boot = decode_loader(data)
     end = FIRM + HEADER_BYTES + struct.unpack_from("<I", data, FIRM + 4)[0]
     if end > RESOURCES:
         raise ValueError("P935 component extends into the resource area")
@@ -137,21 +172,17 @@ def parse_backup(data):
     if data[PICTURE:PICTURE + 4] != b"PQHD":
         raise ValueError("Missing picture settings header")
 
-    match = re.search(rb"VIZIO_[A-Z0-9_]+_MT5387_[A-Z0-9_]+\x00", boot)
     report = {
         "format": "VIZIO_VA NOR", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
         "models_in_firmware": models, "software_version": version,
         "project": identify_project(boot, main),
         "firmware_references": firmware_references(main),
-        "loader": {"offset": LOADER, "format": "X935", "decoded_bytes": len(boot)},
+        "loader": {"offset": LOADER, "format": "X935", "decoded_bytes": len(boot),
+                   "decoded_sha256": hashlib.sha256(boot).hexdigest()},
         "firm": {"offset": FIRM, "format": "P935", "bytes": len(component),
                  "decoded_bytes": len(main), "sha256": hashlib.sha256(component).hexdigest()},
         "picture_settings_offset": PICTURE,
-        "usb_loader": {
-            "filename_prefix": match[0][:-1].decode("ascii") if match else None,
-            "default_filename": "upgrade.pkg" if b"upgrade.pkg\0" in boot else None,
-            "fat_mount": b"/mnt/usb_0\0" in boot,
-        },
+        "usb_loader": usb_discovery(boot, main),
         "checksums_verified": ["boot area", "loader LZHS", "P935 payload", "firmware LZHS"],
         "flashable": False,
         "note": "Stock inner firmware only. No USB package or signature has been validated.",

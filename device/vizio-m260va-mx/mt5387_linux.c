@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-/* Warm handoff for the 64 MiB Vizio VA profile. Firmware supplies the OSD
- * and the memory it has released. Never obtain load addresses from USB. */
+/* Linux handoff for the 64 MiB Vizio VA profile. Never obtain load addresses from USB. */
 #include "mt5387.h"
 #include <string.h>
 
@@ -101,25 +100,14 @@ static int overlaps(const void *a, uint32_t an, const void *b, uint32_t bn) {
     return x <= y ? y-x < an : x-y < bn;
 }
 
-int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
-                         void *dest, uint32_t physical, uint32_t bytes, uint32_t *fdt) {
-    if (!tv || !image || !dest || !fdt || !image->kernel || !image->dtb || !image->initrd ||
-        physical < ZIMAGE_MIN || physical >= RAM_SIZE || physical % 4096 ||
-        !bytes || bytes > RAM_SIZE-physical || image->kernel_size < 48 ||
-        image->kernel_size > TV_KERNEL_MAX || image->dtb_size < 40 ||
-        image->dtb_size > TV_INITRD_OFFSET-TV_FDT_OFFSET || image->initrd_size < 18) return -1;
-    const uint32_t tree = TV_FDT_OFFSET, rd = TV_INITRD_OFFSET;
-    if (rd > bytes || image->initrd_size > bytes-rd) return -1;
-    uint32_t used = rd+image->initrd_size;
+static int configure_display(const struct mt5387 *tv, uint8_t **p, void *dest,
+                             uint32_t physical, uint32_t used) {
     const struct tv_osd *osd = &tv->osd;
     const struct tv_screen *s = &tv->screen;
     if (!osd->cpu || !s->pixels || osd->physical < LOW_RESERVED || osd->physical >= RAM_SIZE ||
         !osd->bytes || osd->bytes > RAM_SIZE-osd->physical ||
         (osd->physical | osd->bytes) % 4096 ||
         (physical < osd->physical+osd->bytes && osd->physical < physical+used) ||
-        overlaps(dest, used, image->kernel, image->kernel_size) ||
-        overlaps(dest, used, image->dtb, image->dtb_size) ||
-        overlaps(dest, used, image->initrd, image->initrd_size) ||
         overlaps(dest, used, osd->cpu, osd->bytes)) return -1;
     uintptr_t delta = (uintptr_t)s->pixels - (uintptr_t)osd->cpu;
     if (delta >= osd->bytes || !s->height || !s->width || s->width > 1920 || s->height > 1080 ||
@@ -127,13 +115,6 @@ int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
         s->pitch > (osd->bytes-delta)/s->height ||
         (tv->timer.hz != 27000000 && tv->timer.hz != 54000000)) return -1;
 
-    uint8_t *data = dest, *p[FIELD_COUNT] = {0};
-    memcpy(data+tree, image->dtb, image->dtb_size);
-    if (fields(data+tree, image->dtb_size, p) || memcmp(p[MODEL], model, sizeof(model)) ||
-        memcmp(p[FB_TYPE], framebuffer, sizeof(framebuffer)) || get32(p[RAM]) ||
-        get32(p[RAM]+4) != RAM_SIZE || memcmp(p[STATUS], "disabled", 9)) return -1;
-    put32(p[RD_START], physical+rd);
-    put32(p[RD_END], physical+used);
     put32(p[CLOCK_HZ], tv->timer.hz);
     put32(p[OSD_REG], osd->physical);
     put32(p[OSD_REG]+4, osd->bytes);
@@ -144,8 +125,51 @@ int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
     put32(p[STRIDE], s->pitch);
     memcpy(p[FORMAT], s->pixel_bytes == 4 ? "a8r8g8b8" : "r5g6b5\0\0", 9);
     memcpy(p[STATUS], "okay\0\0\0\0", 9);
+    return 0;
+}
+
+static int prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
+                         void *dest, uint32_t physical, uint32_t bytes, uint32_t *fdt) {
+    if (!image || !dest || !fdt || !image->kernel || !image->dtb || !image->initrd ||
+        physical < ZIMAGE_MIN || physical >= RAM_SIZE || physical % 4096 ||
+        !bytes || bytes > RAM_SIZE-physical || image->kernel_size < 48 ||
+        image->kernel_size > TV_KERNEL_MAX || image->dtb_size < 40 ||
+        image->dtb_size > TV_INITRD_OFFSET-TV_FDT_OFFSET || image->initrd_size < 18) return -1;
+    const uint32_t tree = TV_FDT_OFFSET, rd = TV_INITRD_OFFSET;
+    if (rd > bytes || image->initrd_size > bytes-rd) return -1;
+    uint32_t used = rd+image->initrd_size;
+    if (overlaps(dest, used, image->kernel, image->kernel_size) ||
+        overlaps(dest, used, image->dtb, image->dtb_size) ||
+        overlaps(dest, used, image->initrd, image->initrd_size)) return -1;
+
+    uint8_t *data = dest, *p[FIELD_COUNT] = {0};
+    memcpy(data+tree, image->dtb, image->dtb_size);
+    if (fields(data+tree, image->dtb_size, p) || memcmp(p[MODEL], model, sizeof(model)) ||
+        memcmp(p[FB_TYPE], framebuffer, sizeof(framebuffer)) || get32(p[RAM]) ||
+        get32(p[RAM]+4) != RAM_SIZE || memcmp(p[STATUS], "disabled", 9)) return -1;
+    put32(p[RD_START], physical+rd);
+    put32(p[RD_END], physical+used);
+    if (tv) {
+        if (configure_display(tv, p, dest, physical, used)) return -1;
+    } else {
+        /* The X935 entry supplies neither an active plane nor its memory bounds.
+         * Leave simplefb disabled and retain the signed board clock setting. */
+        if (get32(p[CLOCK_HZ]) != 27000000 && get32(p[CLOCK_HZ]) != 54000000) return -1;
+        put32(p[OSD_REG], TV_BOOT_BASE+TV_BOOT_BYTES);
+        put32(p[OSD_REG]+4, RAM_SIZE-(TV_BOOT_BASE+TV_BOOT_BYTES));
+    }
     memcpy(data, image->kernel, image->kernel_size);
     memcpy(data+rd, image->initrd, image->initrd_size);
     *fdt = physical+tree;
     return 0;
+}
+
+int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
+                         void *dest, uint32_t physical, uint32_t bytes, uint32_t *fdt) {
+    if (!tv) return -1;
+    return prepare_linux(tv, image, dest, physical, bytes, fdt);
+}
+
+int mt5387_prepare_headless(const struct tv_linux *image, void *dest, uint32_t *fdt) {
+    return prepare_linux(NULL, image, dest, TV_BOOT_BASE, TV_BOOT_BYTES, fdt);
 }

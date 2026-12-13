@@ -107,6 +107,14 @@ class VizioFirmwareTests(unittest.TestCase):
             "mt5387_fbm_profiles_mib": [64], "nucleus_plus": False,
         })
 
+    def test_usb_strings_do_not_identify_a_startup_path(self):
+        text = (b"VIZIO_VA19222426_USA_MT5387_ALL_ATSC\0upgrade.pkg\0"
+                b"/mnt/usb_0\0MENU pressed.\0")
+        result = stock.usb_discovery(text, text)
+        self.assertEqual(result["default_filename"], "upgrade.pkg")
+        self.assertNotIn("startup", result)
+        self.assertNotIn("running_tv", result)
+
     def test_foreign_tpv_loader_with_vizio_filename(self):
         # Synthetic loader containing the literal string AOC_TEST and a NUL.
         member = lzhs.HEADER.pack(9, 10, 0x72, bytes(7)) + bytes.fromhex(
@@ -183,6 +191,12 @@ class VizioFirmwareTests(unittest.TestCase):
         self.assertFalse(report["flashable"])
         self.assertIn("M260VA-MX", report["models_in_firmware"])
         self.assertEqual(report["usb_loader"]["default_filename"], "upgrade.pkg")
+        usb = report["usb_loader"]
+        self.assertTrue(usb["startup"]["scan_before_firm"])
+        self.assertEqual(usb["startup"]["medium_wait_ms"], 5000)
+        self.assertEqual(usb["startup"]["search_order"],
+                         ["VIZIO_VA19222426_USA_MT5387_ALL_ATSC_*.pkg", "upgrade.pkg"])
+        self.assertEqual(usb["running_tv"]["wake_reason"], 61)
         self.assertEqual(component, raw[stock.FIRM:stock.FIRM + report["firm"]["bytes"]])
         self.assertTrue(component.startswith(b"P935"))
         stream = stock.component_records(raw, component)

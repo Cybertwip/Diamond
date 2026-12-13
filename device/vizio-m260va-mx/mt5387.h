@@ -59,6 +59,9 @@ struct tv_services {
 
 int mt5387_prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
                          void *dest, uint32_t physical, uint32_t bytes, uint32_t *fdt);
+/* X935 supplies no display descriptor. Keep the upper 16 MiB outside Linux. */
+enum { TV_BOOT_BASE = 32 << 20, TV_BOOT_BYTES = 16 << 20 };
+int mt5387_prepare_headless(const struct tv_linux *image, void *dest, uint32_t *fdt);
 int mt5387_display(struct tv_screen *out, const volatile uint32_t *plane, const struct tv_osd *arena);
 void mt5387_present(const struct tv_screen *out, const uint32_t *source);
 int mt5387_attach(struct mt5387 *tv, const struct tv_osd *arena, uint32_t timer_hz);

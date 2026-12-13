@@ -156,6 +156,37 @@ the Linux release and waits. It leaves flash unchanged. A persistent
 Diamond upgrade requires an inactive bank and a recoverable boot selector.
 Neither has been established on this TV's NOR layout.
 
+### Fitting Diamond to the Vizio backup
+
+When `firmware/vizio-m260va-mx/VIZIO_M260VA.bin` is present, the board
+build also checks an offline TPV `firm` record. Run `make vizio-fit`
+to repeat that stage with the existing signed diagnostic. The build reads
+the backup, verifies its checksums, and uses its P935 header layout and
+load address. It encodes the ARM926 launcher, dashboard, drivers and
+embedded CTW using LZHS. It updates the component length and checksum,
+leaving the unknown header fields unchanged.
+
+The fit test checks the resource boundary at `0x5e0000` and compares
+the complete encoded component, rounded up to 64 KiB, with the erased
+blocks after the original firmware. Erased space alone cannot establish
+that the bootloader can use it as a second bank. Nothing is written to
+those blocks or to the backup.
+
+The test reads back the record, decodes it and compares the recovered
+program byte for byte with the original build. A separate QEMU caller
+invokes that program at `0x10000` with Diamond's warm handoff arguments
+and a simulated display. The program verifies the embedded CTW and
+prepares the MT5387 device tree. The caller switches to the Versatile/PB
+peripheral description to run Linux and checks for PID 1.
+
+* The internal record is `build/stage/armv5te/vizio-m260va-mx/warm/diamond.tpv-records`.
+* Measurements and serial output are in `build/reports/armv5te/vizio-m260va-mx/warm/`.
+
+**Do not flash this record.** It lacks the stock USB envelope. The V2.19
+bootloader has also never been shown to pass Diamond's handoff arguments.
+The launcher requires a powered display, validated RAM and a board owner
+that can supply these arguments. It does not replace the cold-start code.
+
 ### USB photo test
 
 1. Use an empty FAT32 drive of at least 1 GB. [Vizio's photo instructions](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=30)
