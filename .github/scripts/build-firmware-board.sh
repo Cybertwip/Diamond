@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 set -euo pipefail
 
-: "${DIAMOND_PREBUILT_APPS:?download this run's apps bundle first}"
+: "${DIAMOND_PREBUILT_APPS:?download the apps bundle first}"
 export DIAMOND_JOBS="$(nproc)"
 arch=arm
 if [[ "$ARCHITECTURE" == 64 ]]; then arch=arm64; fi

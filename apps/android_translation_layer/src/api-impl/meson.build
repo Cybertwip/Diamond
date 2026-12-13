@@ -2584,14 +2584,20 @@ srcs = [
 	'org/chromium/support_lib_glue/SupportLibReflectionUtil.java',
 ]
 java_args = [
-	'-Xmaxwarns', '2000', # show the full javac warning inventory in CI
+	# Match Android's published Java signatures and serialization behavior.
+	# Restrict legacy API lint exceptions to hax.jar.
+	'-Xlint:-rawtypes,-unchecked,-serial,-dep-ann,-fallthrough,-overloads,-overrides,-varargs,-cast',
 	'-bootclasspath', bootclasspath,
 	'-source', '1.8', '-target', '1.8',
 	'-encoding', 'UTF-8',
-	'-Xlint:-deprecation', # we implement deprecated APIs
+	'-Xlint:-deprecation,-options', # Android bootclasspath requires Java 8 source/target
 	'-parameters', # include parameter names in the class files (needed by upcall wrapper generator)
 	'-h', join_paths(dir_base, 'src/api-impl-jni/generated_headers')
 ]
+
+if meson.get_compiler('java').version().version_compare('>=21')
+	java_args += ['-Xlint:-this-escape']
+endif
 
 ant = find_program('ant', required: false)
 

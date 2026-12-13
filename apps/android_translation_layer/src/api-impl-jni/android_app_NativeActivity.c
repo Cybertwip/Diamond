@@ -254,6 +254,21 @@ static void * looper_thread_worker(void *looper)
 	printf("!!!!! pollOnce returned\n");
 }*/
 
+static pthread_once_t bridge_once = PTHREAD_ONCE_INIT;
+static bool (*NativeBridgeIsSupported)(const char *);
+static void *(*NativeBridgeLoadLibrary)(const char *, int);
+static void *(*NativeBridgeGetTrampoline)(void *, const char *, const char *, uint32_t);
+
+static void load_native_bridge(void)
+{
+	void *handle = dlopen("libnativebridge.so", RTLD_LAZY);
+	if (!handle)
+		return;
+	NativeBridgeIsSupported = dlsym(handle, "NativeBridgeIsSupported");
+	NativeBridgeLoadLibrary = dlsym(handle, "NativeBridgeLoadLibrary");
+	NativeBridgeGetTrampoline = dlsym(handle, "NativeBridgeGetTrampoline");
+}
+
 jlong Java_android_app_NativeActivity_loadNativeCode(JNIEnv *env, jobject clazz, jstring path, jstring funcName,
                                                      jobject messageQueue, jstring internalDataDir, jstring obbDir,
                                                      jstring externalDataDir, int sdkVersion,
@@ -262,18 +277,11 @@ jlong Java_android_app_NativeActivity_loadNativeCode(JNIEnv *env, jobject clazz,
 	const char *pathStr = (*env)->GetStringUTFChars(env, path, NULL);
 	struct NativeCode *code = NULL;
 
-	static void *libnb_handle = NULL;
-	bool (*NativeBridgeIsSupported)(const char *);
-	void *(*NativeBridgeLoadLibrary)(const char *, int);
-	void *(*NativeBridgeGetTrampoline)(void *, const char *, const char *, uint32_t);
-	if (!libnb_handle) {
-		libnb_handle = dlopen("libnativebridge.so", RTLD_LAZY);
-		NativeBridgeIsSupported = dlsym(libnb_handle, "NativeBridgeIsSupported");
-		NativeBridgeLoadLibrary = dlsym(libnb_handle, "NativeBridgeLoadLibrary");
-		NativeBridgeGetTrampoline = dlsym(libnb_handle, "NativeBridgeGetTrampoline");
-	}
-
-	bool use_native_bridge = NativeBridgeIsSupported(pathStr);
+	if (!pathStr)
+		return 0;
+	pthread_once(&bridge_once, load_native_bridge);
+	bool use_native_bridge = NativeBridgeIsSupported && NativeBridgeLoadLibrary &&
+	                         NativeBridgeGetTrampoline && NativeBridgeIsSupported(pathStr);
 
 	void *handle;
 	if (use_native_bridge)

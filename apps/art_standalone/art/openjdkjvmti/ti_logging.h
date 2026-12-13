@@ -52,7 +52,6 @@ namespace openjdkjvmti {
                                   __LINE__,                  \
                                   ::android::base::DEFAULT,  \
                                   SEVERITY_LAMBDA(severity), \
-                                  _LOG_TAG_INTERNAL,         \
                                   -1)
 
 class JvmtiLogMessage {
@@ -62,10 +61,9 @@ class JvmtiLogMessage {
                   unsigned int line,
                   android::base::LogId id,
                   android::base::LogSeverity severity,
-                  const char* tag,
                   int error)
       : env_(ArtJvmTiEnv::AsArtJvmTiEnv(env)),
-        real_log_(file, line, id, severity, tag, error),
+        real_log_(file, line, id, severity, error),
         real_log_stream_(real_log_.stream()) {
     DCHECK(env_ != nullptr);
   }

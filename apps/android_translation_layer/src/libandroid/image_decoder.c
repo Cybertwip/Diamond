@@ -49,7 +49,10 @@ typedef struct AImageDecoder {
 	GdkPixbufAnimation *animation;
 	GdkPixbufAnimationIter *iter;
 	GdkPixbuf *first_frame; /* the composited first frame, to see when an animation starts over */
+	/* GdkPixbufAnimationIter still takes a GTimeVal in its public ABI. */
+	G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	GTimeVal time;
+	G_GNUC_END_IGNORE_DEPRECATIONS
 	int32_t frame_index;
 	bool finished;
 	char *mime_type;
@@ -425,7 +428,12 @@ int AImageDecoder_advanceFrame(AImageDecoder *decoder)
 		decoder->finished = true;
 		return ANDROID_IMAGE_DECODER_FINISHED;
 	}
-	g_time_val_add(&decoder->time, (glong)delay * 1000);
+	decoder->time.tv_sec += delay / 1000;
+	decoder->time.tv_usec += (delay % 1000) * 1000;
+	if (decoder->time.tv_usec >= G_USEC_PER_SEC) {
+		decoder->time.tv_usec -= G_USEC_PER_SEC;
+		decoder->time.tv_sec++;
+	}
 	G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	gdk_pixbuf_animation_iter_advance(decoder->iter, &decoder->time);
 	G_GNUC_END_IGNORE_DEPRECATIONS

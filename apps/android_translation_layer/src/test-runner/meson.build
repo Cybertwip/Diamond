@@ -62,7 +62,7 @@ java_args = [
 	'-bootclasspath', bootclasspath,
 	'-source', '1.8', '-target', '1.8',
 	'-encoding', 'UTF-8',
-	'-Xlint:-deprecation', # we implement deprecated APIs
+	'-Xlint:-deprecation,-options', # Android bootclasspath requires Java 8 source/target
 	'-h', join_paths(dir_base, 'src/api-impl-jni/generated_headers')
 ]
 

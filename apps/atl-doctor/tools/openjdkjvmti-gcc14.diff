@@ -47,26 +47,6 @@
      art::Thread* thread,
      JNIEnv* jnienv,
      jclass class_being_redefined,
---- art/openjdkjvmti/ti_logging.h.orig	2026-10-25 06:03:10.295889768 +0000
-+++ art/openjdkjvmti/ti_logging.h	2026-10-25 06:03:10.313492662 +0000
-@@ -52,7 +52,7 @@
-                                   __LINE__,                  \
-                                   ::android::base::DEFAULT,  \
-                                   SEVERITY_LAMBDA(severity), \
--                                  _LOG_TAG_INTERNAL,         \
-+                                  nullptr,         \
-                                   -1)
- 
- class JvmtiLogMessage {
-@@ -65,7 +65,7 @@
-                   const char* tag,
-                   int error)
-       : env_(ArtJvmTiEnv::AsArtJvmTiEnv(env)),
--        real_log_(file, line, id, severity, tag, error),
-+        real_log_(file, line, id, severity, error),
-         real_log_stream_(real_log_.stream()) {
-     DCHECK(env_ != nullptr);
-   }
 --- art/openjdkjvmti/OpenjdkJvmTi.cc.orig	2026-10-25 06:05:50.261781319 +0000
 +++ art/openjdkjvmti/OpenjdkJvmTi.cc	2026-10-25 06:05:50.262928946 +0000
 @@ -72,6 +72,7 @@
