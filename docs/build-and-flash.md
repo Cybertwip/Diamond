@@ -1,6 +1,6 @@
 # Build and flash Diamond
 
-The firmware targets are the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Verify the exact model, not just the chipset or product family. The [Joinet J13 port](../device/joinet-j13/KERNEL_PORT.md) is for diagnostics on stock Android; it does not produce a flashable Diamond image.
+Diamond supports firmware installation on the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 7 / 9006W (MSM8916)**. Verify the exact model before installation. The [Joinet J13 port](../device/joinet-j13/KERNEL_PORT.md) builds an ARMv7 development ramdisk and can package an offline boot image from a local capture of the tablet. J13 flashing remains disabled.
 
 ## Build
 
