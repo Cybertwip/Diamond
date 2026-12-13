@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "device/vizio-m260va-mx"))
 import lzhs
 import stock
+import stock_usb
 import tpv
 from inspect_firmware import default_images, inspect_image, tpv_loader
 sys.path.pop(0)
@@ -91,6 +92,31 @@ class VizioFirmwareTests(unittest.TestCase):
         raw[-1] = 0
         with self.assertRaisesRegex(ValueError, "Unexpected data"):
             stock.fit_report(raw, base, b"x")
+
+    def test_no_usb_publication_without_authorized_packager(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "authorized TPV"):
+                stock_usb.publish({}, b"", stage, None)
+            self.assertEqual(list(stage.iterdir()), [])
+
+    def test_verification_is_bound_to_package_and_board(self):
+        # Exercise the local result checks in memory. This does not authenticate a package.
+        record = tpv.Record(b"firm", b"test").encode()
+        data = bytes(range(tpv.ENVELOPE_BYTES)) + record
+        identity = {"model": "test", "family": "family", "project": "project",
+                    "installed_version": "V2.19"}
+        request = {**identity, "record_sha256": hashlib.sha256(record).hexdigest()}
+        result = {**identity, "authenticated": True, "newer_than_installed": True,
+                  "sha256": hashlib.sha256(data).hexdigest()}
+        stock_usb.check_result(request, record, data, result)
+        for field in result:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "verification"):
+                stock_usb.check_result(request, record, data, {**result, field: None})
+        for altered in (data[1:], data + record, data[:-1]+b"z", bytes(tpv.ENVELOPE_BYTES)+record):
+            with self.subTest(altered=altered[:2]), self.assertRaises(ValueError):
+                stock_usb.check_result(request, record, altered,
+                                       {**result, "sha256": hashlib.sha256(altered).hexdigest()})
 
     def test_matching_project_required(self):
         boot = b"VIZIO_VA\x005387DTD_example_A\0"
@@ -181,6 +207,10 @@ class VizioFirmwareTests(unittest.TestCase):
         })
         self.assertEqual(comparison["sha256"], report["sha256"])
         self.assertEqual(comparison["candidate_only"], ["firm"])
+        offsets = comparison["distribution_record_offsets"]
+        self.assertEqual(offsets["cfig"], [tpv.ENVELOPE_BYTES])
+        self.assertEqual(offsets["load"], [321])
+        self.assertNotIn("firm", offsets)
         self.assertNotEqual(comparison["reference_pqda"], comparison["candidate_pqda"])
         self.assertFalse(report["flashable"])
         self.assertEqual(len(report["records"]), 14)
@@ -215,6 +245,13 @@ class VizioFirmwareTests(unittest.TestCase):
             self.assertTrue(raw.startswith(b"GAID", panel["picture_data_offset"]))
         self.assertEqual(component, raw[stock.FIRM:stock.FIRM + report["firm"]["bytes"]])
         self.assertTrue(component.startswith(b"P935"))
+        fitted = stock.warm_record(component, bytes(4) + stock.WARM_ID)
+        spec = stock_usb.package_request(report, fitted)
+        self.assertEqual((spec["manufacturer"], spec["family"], spec["product"]),
+                         ("TPV", "VIZIO_VA", "IDTV"))
+        self.assertEqual(spec["installed_version"], "V2.19")
+        self.assertEqual(spec["record_sha256"], hashlib.sha256(fitted).hexdigest())
+        self.assertEqual(spec["source_sha256"], hashlib.sha256(raw).hexdigest())
         stream = stock.component_records(raw, component)
         self.assertEqual([item.tag for item in tpv.records(stream)],
                          [b"cfig", b"load", b"firm", b"pqda"])
@@ -222,6 +259,10 @@ class VizioFirmwareTests(unittest.TestCase):
             path = Path(tmp) / "stock.tpv-records"
             path.write_bytes(stream)
             info = inspect_image(path)
+            path.write_bytes(stream[:info["records"][1]["payload_offset"] +
+                                    info["records"][1]["payload_bytes"]] + fitted)
+            with self.assertRaisesRegex(ValueError, "project mismatch"):
+                inspect_image(path)
             changed = bytearray(stream)
             changed[info["records"][2]["payload_offset"] + stock.HEADER_BYTES] ^= 1
             path.write_bytes(changed)

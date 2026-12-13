@@ -91,7 +91,7 @@ def inspect_firm(data):
     if decoded[4:4+len(stock.WARM_ID)] == stock.WARM_ID:
         return {"format": "Diamond MT5387 warm P935", "decoded_bytes": len(decoded),
                 "checksums_verified": ["P935 payload", "firmware LZHS"],
-                "note": "Requires a Diamond warm handoff. No stock USB envelope."}
+                "note": "ARM926 launcher. Stock USB authentication has not been verified."}
     decoded, models, version = stock.stock_identity(decoded)
     return {"format": "P935", "software_version": version, "models_in_firmware": models,
             "project": stock.identify_project(decoded), "decoded_bytes": len(decoded),
@@ -121,8 +121,10 @@ def inspect_records(data, offset):
     if loader.get("family") == "VIZIO_VA" and "firm" not in result and any(
             item["tag"] == "firm" for item in result["records"]):
         raise ValueError("Expected P935 firmware for VIZIO_VA")
-    if loader and "firm" in result and loader.get("project") != result["firm"]["project"]:
-        raise ValueError("TPV loader and P935 project mismatch")
+    if loader and "firm" in result:
+        project = result["firm"].get("project")
+        if not project or loader.get("project") != project:
+            raise ValueError("TPV loader and P935 project mismatch")
     return result
 
 
@@ -154,7 +156,7 @@ def inspect_image(path):
         if data[:4] == b"P935":
             return {"file": path.name, "bytes": info.st_size, "sha256": digest,
                     **inspect_firm(data[:]), "flashable": False,
-                    "note": "Standalone stock component without a USB envelope."}
+                    "note": "Standalone component without a USB envelope."}
         for offset in (0, tpv.ENVELOPE_BYTES):
             if data[offset:offset+4] in (b"cfig", b"load", b"firm", b"pqda"):
                 return {"file": path.name, "bytes": info.st_size, "sha256": digest,

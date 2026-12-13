@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Fit the ARM926 launcher to the VA backup and test its inner TPV record."""
+import argparse
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import package
 import port
 import softboot
 import stock
+import stock_usb
 import tpv
 import update
 
@@ -47,6 +49,13 @@ def link(folder, pieces):
     return (folder / "warm.raw").read_bytes()
 
 
+def at_kernel_entry(path):
+    if not path.exists():
+        return False
+    trace = path.read_text(errors="replace")
+    return ("0x02000000:" in trace and "R00=00000000 R01=ffffffff R02=02500000" in trace)
+
+
 def check_startup_screen(folder):
     """Exercise the stock entry with RAM standing in for a powered OSD1.
 
@@ -70,16 +79,16 @@ def check_startup_screen(folder):
            "-device", "loader,file=x935.raw,addr=0xd00000,force-raw=on",
            "-device", "loader,file=recovered.raw,addr=0x10000,force-raw=on",
            "-d", "in_asm,cpu", "-dfilter", "0x02000000+4", "-D", "display.trace"]
-    with subprocess.Popen(cmd, cwd=folder) as proc:
+    with (REPORT / "display.log").open("wb") as log, subprocess.Popen(
+            cmd, cwd=folder, stderr=log) as proc:
         try:
             limit = time.monotonic()+20
             while time.monotonic() < limit and proc.poll() is None:
-                path = folder / "display.trace"
-                if path.exists() and "R00=00000000 R01=ffffffff R02=02500000" in path.read_text():
+                if at_kernel_entry(folder / "display.trace"):
                     break
                 time.sleep(.05)
             else:
-                raise ValueError("Simulated startup display did not reach the zImage")
+                raise ValueError(f"Simulated startup did not reach the zImage. See {log.name}")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -91,11 +100,15 @@ def check_startup_screen(folder):
     dtb = folder / "display.dtb"
     dtb.write_bytes(tree[:struct.unpack_from(">I", tree, 4)[0]])
     for prop, kind, expected in (("status", "s", "okay"), ("reg", "x", f"{pixels:x} {len(frame):x}"),
-                                  ("stride", "i", "5472"), ("format", "s", "a8r8g8b8")):
+                                 ("width", "i", "1366"), ("height", "i", "768"),
+                                 ("stride", "i", "5472"), ("format", "s", "a8r8g8b8")):
         value = subprocess.check_output(["fdtget", "-t", kind, dtb, "/chosen/framebuffer@0", prop],
                                         text=True).strip()
         if value != expected:
             raise ValueError(f"Startup framebuffer {prop} = {value}, expected {expected}")
+    if (struct.unpack_from("<I", frame)[0] != 0xff171c23 or
+            struct.unpack_from("<I", frame, 280*5472+690*4)[0] != 0xff64ebbc):
+        raise ValueError("Expected Diamond splash background and logo pixels")
     rgb = bytearray()
     for row in range(768):
         line = frame[row*5472:(row+1)*5472]
@@ -133,12 +146,11 @@ def check_boot(folder, *, startup=False):
             end = time.monotonic() + 30
             while time.monotonic() < end and proc.poll() is None:
                 serial = log.read_text(errors="replace")
-                if "failed" in serial or "Kernel panic" in serial:
+                if any(message in serial for message in (
+                        "Discovery failed", "Boot entry failed", "Preparation failed", "Kernel panic")):
                     break
                 if startup and "X935 startup scan and filename checks passed" in serial:
-                    trace = (folder / "entry.trace").read_text()
-                    if ("0x02000000:" in trace and
-                            "R00=00000000 R01=ffffffff R02=02500000" in trace):
+                    if at_kernel_entry(folder / "entry.trace"):
                         print("X935 scan defaults, filename filter and headless zImage entry passed")
                         return
                 elif "MT5387 tree prepared" in serial and "Diamond Linux PID 1 ready, kernel " in serial:
@@ -153,6 +165,9 @@ def check_boot(folder, *, startup=False):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pkg", action="store_true", help="Request an authenticated USB package")
+    args = parser.parse_args()
     data = stock.DEFAULT_INPUT.read_bytes()
     info, original = stock.parse_backup(data)
     if info["project"] != "5387DTD_TPVLST_P_atdna":
@@ -165,7 +180,8 @@ def main():
         raw = link(folder, pieces)
         candidate = folder / RECORD
         candidate.write_bytes(stock.warm_record(original, raw))
-        record, = tpv.records(candidate.read_bytes())
+        encoded = candidate.read_bytes()
+        record, = tpv.records(encoded)
         component = record.payload()
         recovered = stock.decode_p935(component)
         if record.tag != b"firm" or recovered != raw:
@@ -193,10 +209,20 @@ def main():
                                    else "unknown loader, skipped"),
                   "test": "Diamond warm ABI, 1366x768 simulated display, ARM926 Versatile/PB, PID 1",
                   "note": "Unverified hardware startup and TPV USB envelope. Do not flash."}
+        if startup:
+            request = stock_usb.package_request(info, encoded)
+            spec = folder / stock_usb.REQUEST
+            spec.write_text(json.dumps(request, indent=2) + "\n")
+            os.replace(spec, OUTPUT / spec.name)
         os.replace(candidate, OUTPUT / RECORD)
         (REPORT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Verified inner record at {(OUTPUT / RECORD).relative_to(port.ROOT)}")
     print(report["note"])
+    if args.pkg:
+        if not startup:
+            raise ValueError("This loader has no verified startup profile")
+        path = stock_usb.publish(request, encoded, OUTPUT, os.environ.get("VIZIO_TPV_PACKAGER"))
+        print(f"TPV adapter verified {path}. Physical hardware has not been tested.")
 
 
 if __name__ == "__main__":
