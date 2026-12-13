@@ -196,6 +196,11 @@ def extract_packages(archives, destination: Path):
 
 def copy_extracted_packages(archives, records, cache: Path, destination: Path):
     """Reuse the raw package tree behind an authenticated, ordered APT receipt."""
+    def stage(source):
+        # Debian packages can hard-link executables (e.g. perl and perl5.x).
+        # Each regular file in the sealed runtime must have its own inode.
+        run(["cp", "-a", "--no-preserve=links", "--reflink=auto", str(source) + "/.", destination])
+
     if [archive.name for archive in archives] != [record["file"] for record in records]:
         raise ValueError("Package archives do not match the verified extraction receipt")
     key = hashlib.sha256(json.dumps([1, records], sort_keys=True).encode()).hexdigest()
@@ -215,9 +220,11 @@ def copy_extracted_packages(archives, records, cache: Path, destination: Path):
             print(f"Reusing extracted Debian runtime packages: {key[:12]}", flush=True)
         else:
             # Do not consume or remove an ambiguous cache entry.
-            extract_packages(archives, destination)
+            with tempfile.TemporaryDirectory(prefix=".unpack-", dir=cache) as tmp:
+                extract_packages(archives, Path(tmp) / "root")
+                stage(Path(tmp) / "root")
             return
-        run(["cp", "-a", "--reflink=auto", str(entry / "root") + "/.", destination])
+        stage(entry / "root")
 
 
 def normalize_links(root: Path, *, remove_dangling=False):

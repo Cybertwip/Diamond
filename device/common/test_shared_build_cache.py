@@ -385,16 +385,28 @@ class SharedAptTests(unittest.TestCase):
             def extract(_, path):
                 path.mkdir(parents=True)
                 (path / "library").write_bytes(b"signed package payload")
+                (path / "library").chmod(0o755)
+                os.link(path / "library", path / "versioned")
+                (path / "alias").symlink_to("library")
 
             with mock.patch.object(apt_runtime, "extract_packages", side_effect=extract) as extractor:
                 cache = root / "cache"
                 apt_runtime.copy_extracted_packages(archives, records, cache, dest[0])
                 (dest[0] / "library").write_bytes(b"modified later by the app builder")
+                self.assertEqual((dest[0] / "versioned").read_bytes(), b"signed package payload")
                 apt_runtime.copy_extracted_packages(archives, records, cache, dest[1])
                 self.assertEqual((dest[1] / "library").read_bytes(), b"signed package payload")
                 self.assertEqual(extractor.call_count, 1)
-                apt_runtime.copy_extracted_packages(archives, [dict(records[0], sha256="b" * 64)], cache, dest[2])
+                next(cache.glob("*/receipt")).write_text("invalid")
+                fallback = root / "fallback"
+                apt_runtime.copy_extracted_packages(archives, records, cache, fallback)
                 self.assertEqual(extractor.call_count, 2)
+                apt_runtime.copy_extracted_packages(archives, [dict(records[0], sha256="b" * 64)], cache, dest[2])
+                self.assertEqual(extractor.call_count, 3)
+                for tree in [*dest, fallback]:
+                    self.assertEqual((tree / "library").stat().st_nlink, 1)
+                    self.assertTrue(os.access(tree / "versioned", os.X_OK))
+                    self.assertEqual(os.readlink(tree / "alias"), "library")
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "Linux APT worker tooling needed")
     def test_private_indices_and_shared_authenticated_archive(self):
