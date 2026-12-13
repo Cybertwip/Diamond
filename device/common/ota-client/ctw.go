@@ -46,10 +46,10 @@ func requireEOF(r io.Reader) error {
 func (c *client) readManifest(ctx context.Context, kind byte, img *image, check bool) (*manifest, error) {
 	n := int((img.Bytes + blockSize - 1) / blockSize)
 	length := int64(headerSize + n*sha256.Size + ed25519.SignatureSize)
-	name, board := "apps.ctw", uint16(0)
+	name := "apps.ctw"
 	total, prefix := length, int64(0)
 	if kind == boot {
-		name, board = "update.ctw", c.id
+		name = "update.ctw"
 		total += img.Bytes
 		if check {
 			prefix = length
@@ -83,6 +83,23 @@ func (c *client) readManifest(ctx context.Context, kind byte, img *image, check 
 			return nil, err
 		}
 	}
+	m, err := c.verifyManifest(kind, img, raw)
+	if err != nil {
+		return nil, err
+	}
+	if kind == boot && !check {
+		keep = true
+		m.body = res.Body
+	}
+	return m, nil
+}
+
+// Reuse the same verification when identifying an earlier download on disk.
+func (c *client) verifyManifest(kind byte, img *image, raw []byte) (*manifest, error) {
+	board := uint16(0)
+	if kind == boot {
+		board = c.id
+	}
 	sig := len(raw) - ed25519.SignatureSize
 	if !ed25519.Verify(c.key, raw[:sig], raw[sig:]) {
 		return nil, errors.New("invalid CTW signature")
@@ -95,12 +112,7 @@ func (c *client) readManifest(ctx context.Context, kind byte, img *image, check 
 		hex.EncodeToString(raw[32:64]) != img.SHA256 {
 		return nil, errors.New("signed CTW header does not match the device and offer")
 	}
-	m := &manifest{image: img, signed: raw, version: v}
-	if kind == boot && !check {
-		keep = true
-		m.body = res.Body
-	}
-	return m, nil
+	return &manifest{image: img, signed: raw, version: v}, nil
 }
 
 func (c *client) part(ctx context.Context, dir string, m *manifest, hash [32]byte, data []byte, seen map[[32]byte]bool) error {
@@ -122,7 +134,24 @@ func (c *client) part(ctx context.Context, dir string, m *manifest, hash [32]byt
 	}
 	defer r.Close()
 	var tag [17]byte
-	if _, err := io.ReadFull(r, tag[:]); err != nil {
+	if err := c.readPart(r, m, hash, tag[:], data); err != nil {
+		return err
+	}
+	if seen[hash] {
+		return nil
+	}
+	seen[hash] = true
+	return save(path, func(f *os.File) error {
+		if _, err := f.Write(tag[:]); err != nil {
+			return err
+		}
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+func (c *client) readPart(r io.Reader, m *manifest, hash [32]byte, tag, data []byte) error {
+	if _, err := io.ReadFull(r, tag); err != nil {
 		return err
 	}
 	version := binary.LittleEndian.Uint64(tag[9:])
@@ -138,17 +167,7 @@ func (c *client) part(ctx context.Context, dir string, m *manifest, hash [32]byt
 	if sha256.Sum256(data) != hash {
 		return errors.New("incorrect app block digest")
 	}
-	if seen[hash] {
-		return nil
-	}
-	seen[hash] = true
-	return save(path, func(f *os.File) error {
-		if _, err := f.Write(tag[:]); err != nil {
-			return err
-		}
-		_, err := f.Write(data)
-		return err
-	})
+	return nil
 }
 
 // Hash the full prospective image in order, including implicit zero blocks
