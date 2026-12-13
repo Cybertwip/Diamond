@@ -59,9 +59,9 @@ def sign_apps(image, arch):
     # Prefer the signed index only after its atomic publication succeeds.
     checksum.unlink(missing_ok=True)
     print(f"Signed ARM{arch} apps update {version}", flush=True)
-    contents = index.parent / ctw.CONTENTS_FILE
+    contents = image.parent / "update" / ctw.CONTENTS_FILE
     if contents.is_file():
-        print(f"Apps and components by CTW file: {contents}", flush=True)
+        print(f"Apps and components: {contents}", flush=True)
 
 
 def sign_boot(directory, arch, board):

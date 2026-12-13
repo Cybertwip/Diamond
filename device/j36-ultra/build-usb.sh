@@ -141,6 +141,7 @@ version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtim
 printf '%s\n' "$version" > "$stage/init/firmware-version"
 mkdir -p "$stage/init/etc"
 printf '%s\n' "${DIAMOND_CTW_VERSION:-$(date +%s%N)}" > "$stage/init/etc/diamond-ctw-version"
+printf '1\n' > "$stage/init/etc/diamond-ctw-components"
 printf 'Diamond Virtua %s\n' "$version" > "$stage/firmware-version.txt"
 # Hash the complete staged release, including links, modes and the host-built LK.
 # The two ID files are added only after computing the digest.

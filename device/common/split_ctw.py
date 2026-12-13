@@ -19,6 +19,7 @@ import tempfile
 from typing import NamedTuple
 
 import ctw_contents
+import ctw_components
 
 
 PUBLIC_KEY = Path(__file__).resolve().parents[1] / "j36-ultra/resources/update-public.pem"
@@ -144,19 +145,37 @@ def _swap(staged, directory):
         raise OSError(ctypes.get_errno(), "Could not atomically exchange CTW directories")
 
 
+def full_directory(directory: Path) -> Path:
+    """Also accept CTW3 releases published before component folders."""
+    full = directory / "full"
+    if full.is_symlink() or directory.is_symlink():
+        raise ValueError("Linked CTW directories are not supported")
+    return full if full.is_dir() else directory
+
+
 def _prior(directory, public_key):
     if not directory.exists() or not any(directory.iterdir()):
         return None
-    previous = _read(directory / "apps.ctw", public_key)
+    full = full_directory(directory)
+    previous = _read(full / "apps.ctw", public_key)
     allowed = {"apps.ctw", *(h.hex() + ".ctw" for h in previous.hashes)}
     for item in directory.iterdir():
+        if full != directory and item.is_dir():
+            if item != full:
+                ctw_components.validate_previous(item, public_key, previous.arch, previous.version)
+            continue
         _require_regular(item)
         if item.name == CONTENTS_FILE:
             with item.open("rb") as stream:
                 if stream.readline(64) == (CONTENTS_TITLE + "\n").encode():
                     continue
-        if item.name not in allowed:
+        if full != directory or item.name not in allowed:
             raise ValueError(f"Unexpected file in managed CTW directory: {item}")
+    if full != directory:
+        for item in full.iterdir():
+            _require_regular(item)
+            if item.name not in allowed:
+                raise ValueError(f"Unexpected file in full CTW directory: {item}")
     return previous
 
 
@@ -222,9 +241,37 @@ def _check_image(image, meta, *, skip=0):
         raise ValueError("Image does not match the signed update")
 
 
+def _component_listing(directory, meta, public_key):
+    lines = [CONTENTS_TITLE, f"ARM{meta.arch}   Version {meta.version}", "",
+             "Copy each selected folder, including component.ctw and all its blocks,",
+             "into update/ on SD or USB. Leave full/ on the computer.",
+             "For a complete replacement copy the contents of full/ into an empty update/.", "",
+             f"{'Component folder':36} {'Files':>7} {'Blocks':>7} {'Payload bytes':>15}"]
+    for folder in sorted(directory.iterdir()):
+        if folder.name in (CONTENTS_FILE, "full"):
+            continue
+        child = ctw_components.read_manifest(folder, public_key)
+        if (child.slug, child.arch, child.version) != (folder.name, meta.arch, meta.version):
+            raise ValueError("Unexpected component in CTW release")
+        lines.append(f"{child.slug + '/':36} {child.file_count:7} {len(child.hashes):7} {child.size:15}")
+    lines.extend(["", f"full/apps.ctw   {meta.size} bytes   SHA-256 {meta.image_digest.hex()}"])
+    return "\n".join(lines) + "\n"
+
+
 def list_contents(path, image=None, *, public_key=PUBLIC_KEY):
     """Inspect the signed index, optionally selecting one of its adjacent app blocks."""
     path = Path(path)
+    if path.is_dir() and full_directory(path) != path:
+        return _component_listing(path, _read(path / "full/apps.ctw", public_key), public_key)
+    folder = path if path.is_dir() else path.parent
+    if (folder / ctw_components.MANIFEST).exists():
+        meta = ctw_components.validate_previous(folder, public_key)
+        names = [digest.hex() + ".ctw" for digest in meta.hashes]
+        if path != folder and path.name != ctw_components.MANIFEST and path.name not in names:
+            raise ValueError("Unknown component block")
+        return (f"{CONTENTS_TITLE}\n{meta.slug}   ARM{meta.arch}   Version {meta.version}\n"
+                f"{meta.file_count} files   {meta.size} bytes   {len(names)} blocks\n" +
+                "".join(f"{i:5}  {name}\n" for i, name in enumerate(names)))
     if path.is_dir():
         path /= "apps.ctw" if (path / "apps.ctw").exists() else "update.ctw"
     _require_regular(path)
@@ -249,7 +296,8 @@ def list_contents(path, image=None, *, public_key=PUBLIC_KEY):
         _, bits, version = PART.unpack_from(header)
         if bits != meta.arch or not 0 < version <= meta.version:
             raise ValueError("Invalid CTW block target or version")
-    image = Path(image) if image is not None else path.parent.parent / "apps.img"
+    release = path.parent.parent if path.parent.name == "full" else path.parent
+    image = Path(image) if image is not None else release.parent / "apps.img"
     _require_regular(image)
     _check_image(image, meta)
     return _describe_apps(meta, ctw_contents.image_contents(image, BLOCK), part)
@@ -299,7 +347,7 @@ def _produce(image, kind, arch, board, version, key, public_key, previous, outpu
                         chunk.write(PART.pack(PART_MAGIC, arch, version))
                         chunk.write(data)
         descriptions = None
-        if kind == APPS:
+        if kind == APPS and output.parent.name != "full":
             try:
                 descriptions = ctw_contents.image_contents(image, BLOCK)
             except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -321,17 +369,38 @@ def _produce(image, kind, arch, board, version, key, public_key, previous, outpu
 
 def publish_apps(image: Path, directory: Path, arch: int, version: int, *,
                  key=None, public_key=PUBLIC_KEY) -> Path:
-    """Replace a complete architecture update with a signed index and deduplicated blocks."""
-    directory = Path(directory)
+    """Publish components and the recovery set together, or a legacy raw CTW3 image."""
+    directory, image = Path(directory), Path(image)
+    _require_regular(image)
+    with image.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        tag = stream.read(PART.size)
+        stream.seek(1080)
+        split = tag.startswith(b"DMAPP003") and stream.read(2) == b"\x53\xef"
+    if split and tag != PART.pack(b"DMAPP003", arch, version):
+        raise ValueError("Apps tag and requested architecture/version differ")
     with _stage(directory) as staged:
         previous = _prior(directory, public_key)
-        descriptions = _produce(Path(image), APPS, arch, 0, version, key, public_key, previous,
-                                staged / "apps.ctw", directory)
-        if descriptions is not None:
+        _check_version(previous, arch, version)
+        full = staged
+        if split:
+            ctw_components.publish(image, staged, arch, version, key=key, public_key=public_key)
+            full = staged / "full"
+            full.mkdir()
+        descriptions = _produce(image, APPS, arch, 0, version, key, public_key, previous,
+                                full / "apps.ctw", full_directory(directory))
+        after = image.stat()
+        if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_size != after.st_size):
+            raise ValueError("Apps image changed between CTW generations")
+        if split:
+            meta = _read(full / "apps.ctw", public_key)
+            (staged / CONTENTS_FILE).write_text(_component_listing(staged, meta, public_key), encoding="utf-8")
+        elif descriptions is not None:
             meta = _read(staged / "apps.ctw", public_key)
             (staged / CONTENTS_FILE).write_text(_describe_apps(meta, descriptions), encoding="utf-8")
         _swap(staged, directory)
-    return directory / "apps.ctw"
+    return full_directory(directory) / "apps.ctw"
 
 
 def publish_boot(image: Path, destination: Path, arch: int, board: str, version: int, *,
@@ -352,7 +421,7 @@ def publish_boot(image: Path, destination: Path, arch: int, board: str, version:
 def export_delta(directory: Path, previous_manifest: Path, destination: Path, *,
                  public_key=PUBLIC_KEY) -> Path:
     """Export the signed target index and only blocks changed at their respective offsets."""
-    directory, destination = Path(directory), Path(destination)
+    directory, destination = full_directory(Path(directory)), Path(destination)
     previous = _read(Path(previous_manifest), public_key)
     current = _read(directory / "apps.ctw", public_key)
     if current.arch != previous.arch or current.version <= previous.version:

@@ -238,6 +238,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["sbin/diamond-gpu-firmware"] = (HERE / "runtime/diamond-gpu-firmware.sh").read_bytes(), stat.S_IFREG | 0o755
         if version := os.environ.get("DIAMOND_CTW_VERSION"):
             entries["etc/diamond-ctw-version"] = (str(int(version)) + "\n").encode(), stat.S_IFREG | 0o444
+            entries["etc/diamond-ctw-components"] = b"1\n", stat.S_IFREG | 0o444
         root = "opt/diamond/drivers"
         entries[root] = b"", stat.S_IFDIR | 0o755
         for path in sorted(board_drivers.rglob("*")):

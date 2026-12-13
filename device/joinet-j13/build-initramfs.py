@@ -175,6 +175,7 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
         files["usr/share/licenses/diamond/libsodium"] = regular(stage / "apps/libsodium-copyright", 256 * 1024), stat.S_IFREG | 0o644
         version = str(update_package.build_version()) + "\n"
         files["etc/diamond-ctw-version"] = version.encode(), stat.S_IFREG | 0o444
+        files["etc/diamond-ctw-components"] = b"1\n", stat.S_IFREG | 0o444
         if b"mount-apps" not in helper:
             raise ValueError("diamond-target lacks the J13 apps mount helper")
         files["etc/j13-apps"] = f"{pin[0]}\n{pin[1]}\n".encode(), stat.S_IFREG | 0o600
