@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Export or restore only the hash-pinned J13 boot inputs used by CI."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+
+
+def inputs():
+    profile = json.loads((HERE / "kernel/stock.json").read_text())
+    board = json.loads((HERE / "device.json").read_text())
+    yield "misc/boot.img", board["boot"]["stock_boot_sha256"]
+    for group, directory in (("modules", "misc/modules"), ("apps_storage", "lib/modules")):
+        for item in profile[group]:
+            yield directory + "/" + item["file"], item["sha256"]
+    yield from profile["resources"].items()
+    for line in (HERE / "kernel/pvr.sha256").read_text().splitlines():
+        digest, name = line.split()
+        yield name, digest
+
+
+def checked(name, data, expected):
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"J13 input differs from the pinned stock capture: {name}")
+    return data
+
+
+def export(stock, archive):
+    with zipfile.ZipFile(archive, "x") as output:
+        for name, expected in sorted(inputs()):
+            data = checked(name, (stock / name).read_bytes(), expected)
+            output.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+    print(hashlib.sha256(archive.read_bytes()).hexdigest(), archive)
+
+
+def restore(archive, stock):
+    # Only write paths from the checked-in profile, never archive-provided paths.
+    files = dict(inputs())
+    with zipfile.ZipFile(archive) as source:
+        if sorted(source.namelist()) != sorted(files):
+            raise ValueError("Expected exactly the pinned J13 boot files")
+        stock.mkdir(parents=True, exist_ok=False)
+        for name, expected in files.items():
+            if source.getinfo(name).file_size > 32 * 1024 * 1024:
+                raise ValueError(f"Oversized J13 input: {name}")
+            data = checked(name, source.read(name), expected)
+            path = stock / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("export", "restore"))
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--stock", type=Path, required=True)
+    args = parser.parse_args()
+    if args.operation == "export":
+        export(args.stock, args.archive)
+    else:
+        restore(args.archive, args.stock)
