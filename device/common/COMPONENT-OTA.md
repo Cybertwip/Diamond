@@ -1,11 +1,12 @@
-# Diamond signed component OTA (v1)
+# Legacy Diamond host-side component OTA (v1)
+
+For current firmware, see [Diamond updates](../../docs/updates.md) for signed
+split packages, the Wi-Fi notification and installation before dashboard startup.
 
 The first delivery path runs on the Mac/Linux host. A static HTTPS site
 publishes authenticated metadata and content-addressed images. The existing
-USB recovery transports install them; devices do not yet check Wi-Fi for
-updates themselves. Normal flash actions and the J36 USB `update.ctw` remain
-supported. V1 selects complete *components*, not block deltas or individual
-APK updates. The boot component is an Android-format boot image with the
+USB recovery transports install them. This legacy flow selects complete
+components. The boot component is an Android-format boot image with the
 kernel, device tree where applicable, and ramdisk together.
 
 | Board | Update units | Physical verification |

@@ -38,8 +38,8 @@ On Windows install pyserial for `diamond-debug.py`.
 
 J36 uses LK for the splash. Its 2 GB eMMC has a 1,200 MiB ANDROID slot.
 If the apps dry run reports that the shared image exceeds this slot, skip the apps write.
-The embedded dashboard can run from boot alone. For a signed J36 update using an image that fits,
-use `bash build-device.sh j36-ultra --mali` with the signing key.
+The embedded dashboard can run from boot alone. For incremental updates after the initial installation,
+see [Diamond updates](updates.md).
 
 1. Set `board` once and check the package offline.
 
@@ -107,7 +107,7 @@ Use Go 1.23+, Python 3, `pkg-config` and libusb development files for the host t
 
 The default macOS worker is `diamond`. Set `DIAMOND_VM` for another instance and `DIAMOND_JOBS` to limit jobs. New workers use up to 12 CPUs. Reuse the VM to retain Debian, Wine, GPU and Android build caches. Set a new `DIAMOND_RUNTIME_REFRESH` label to refresh Debian packages, then keep that label for subsequent builds.
 
-For Pixi 7 and J36, `--image FILE` selects one image and `--package DIR` selects a release. Check the SHA-256 independently when overriding an image. [Sealed Pixi apps](../device/alcatel-9006w/APPS-VERITY.md) must match the boot image. Both boards verify full images after incremental writes. See [Component OTA](../device/common/COMPONENT-OTA.md) for signed updates.
+For Pixi 7 and J36, `--image FILE` selects one image and `--package DIR` selects a release. Check the SHA-256 independently when overriding an image. [Sealed Pixi apps](../device/alcatel-9006w/APPS-VERITY.md) must match the boot image on initial installation. Both boards verify full images after incremental writes. See [Diamond updates](updates.md) for signed updates.
 
 </details>
 

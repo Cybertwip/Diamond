@@ -35,6 +35,8 @@ dashboard. Boot and LK are independent of the size of that image.
 
 ## Optional signed updates
 
+See [Diamond updates](updates.md) for the monthly release cutoff and administrator publication steps.
+
 The nine artifact names stay the same. For signed runs, the two apps artifacts
 also contain `update/apps.ctw` and the nonzero 4 MiB blocks it references.
 Each of the four board artifacts also includes its own `update.ctw`. The
@@ -53,7 +55,8 @@ Apps and boot carry independent increasing versions. The workflow checks each
 signed target and version against its build receipt. For a tablet with the
 split updater installed, copy the contents of the matching apps `update/`
 folder into `update/` at the root of the SD card or USB drive. Add the
-matching board's `update.ctw` there only when updating boot. The updater checks
+matching board's `update.ctw` there only when updating boot. For a J13 boot
+update, include its `stock-boot.img` in that same directory. The updater checks
 SD first and tries USB if there is no eligible SD update. It skips installed
 versions and refuses downgrades.
 

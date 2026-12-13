@@ -2,12 +2,13 @@
 
 | Board | USB Video Class | Built-in camera |
 |---|---|---|
-| J36 Ultra / MT6592 | ARM V4L2/UVC modules and their load order are staged at `/usb/system/camera-modules` on the eMMC/SD apps image, not in BOOTIMG. The normal init checks for a real UVC video-control interface on its MUSB host before it loads the modules. It does not change OTG role or VBUS policy. | No identified sensor, board route or matching upstream MT6592 camera capture pipeline. J36's current generated DT has no camera node or endpoint. |
+| J36 Ultra / MT6592 | The boot ramdisk stages ARM V4L2/UVC modules and their load order at `/usb/system/camera-modules`. Init checks for a UVC video-control interface on its MUSB host before loading them. OTG role and VBUS policy stay unchanged. | No identified sensor, board route or matching upstream MT6592 camera capture pipeline. J36's current generated DT has no camera node or endpoint. |
 | Alcatel Pixi 7 9006W / MSM8916 | ARM V4L2/UVC and the ChipIdea host implementation are built into the mainline kernel. The production board DT is still **peripheral only**: USB Debug/PC/charge behavior and existing PM8916 VBUS-input policy are unchanged. A locally plugged-in USB webcam cannot work until the board's host role is verified and enabled. | Linux has a [MSM8916 CAMSS driver](https://docs.kernel.org/6.12/admin-guide/media/qcom_camss.html), but this board's sensor identity, power/clock and CSI endpoints are not established for mainline. No sensor node is enabled. |
 | Joinet J13 / Actions ATM7051H candidate | Stock USB and camera capability alone do not establish a Diamond kernel port. | The [stock inventory](../joinet-j13/device.json) shows `camera_gc0309` and `camera_host`. The stock I²C label is not enough to derive a mainline bus address or pin configuration. `act_vout` is an output, not another camera. The [kernel-source audit](../joinet-j13/KERNEL_PORT.md) is still unresolved. |
 
-IP camera streaming is a userspace network feature, not a sensor driver;
-it does not depend on USB host mode, CSI, or the kernel UVC driver.
+The camera switch cycles between available V4L2 capture devices and inputs.
+It becomes active when another camera is available. IP streaming only needs
+a network connection to the camera. Neither feature requires a modem.
 
 ## Pixi evidence and next validation
 

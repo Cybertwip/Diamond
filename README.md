@@ -59,6 +59,8 @@ make joinet-j13 -j16
 ```
 
 The default ARM32 packages are in `build/package/arm/<board>/` and share `build/package/arm/apps.img`.
+To build just the shared apps image, run `make apps -j16` or `make apps ARCHITECTURE=64 -j16`.
+See [Diamond updates](docs/updates.md) for signed SD, USB and Wi-Fi updates and the monthly release process.
 For the [experimental Pixi 7 ARM64 profile](docs/build-and-flash.md#experimental-pixi-7-arm64-build),
 use `make alcatel-pixi7 ARCHITECTURE=64 -j12`. Bootloader support is unverified.
 Firmware builds skip test suites and test-only binaries. Run `make test-build-pipeline` separately for build and packaging tests.
@@ -67,5 +69,5 @@ The ARM32 Android runtime uses [vendored app sources](apps/VENDORED-ANDROID.md),
 **Installing Diamond?** Read the [build and flash guide](docs/build-and-flash.md) first. Back up your data and confirm the exact board before writing firmware.
 
 - [Deploy and debug apps](device/common/APP-DEPLOYMENT.md)
-- [Signed component updates](device/common/COMPONENT-OTA.md)
+- [Legacy host-side component updates](device/common/COMPONENT-OTA.md)
 - [License notices](LICENSES.md)
